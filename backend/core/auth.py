@@ -1,0 +1,89 @@
+"""Authentication & authorization infrastructure (Phase 3G).
+
+JWT issuance/verification, password hashing, the ``get_current_user`` FastAPI
+dependency (including the Security Patch 2E email-verification defense-in-depth
+gate), and the barn-setup role guard. Relocated verbatim from ``server.py``
+during the app-assembly refactor — behavior is identical.
+"""
+from datetime import datetime, timezone, timedelta
+from typing import Optional
+
+import bcrypt
+import jwt as pyjwt
+from fastapi import Depends, HTTPException
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+
+from core.config import JWT_SECRET, JWT_ALG, user_verification_ok
+from core.db import db
+from core.permissions import require
+from core.tenancy import resolve_barn_id
+from core.logging_config import set_user_context
+from auth_security import JWT_EXP_HOURS
+
+security = HTTPBearer(auto_error=False)
+
+
+def hash_pwd(p: str) -> str:
+    return bcrypt.hashpw(p.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+
+
+def verify_pwd(p: str, h: str) -> bool:
+    try:
+        return bcrypt.checkpw(p.encode('utf-8'), h.encode('utf-8'))
+    except Exception:
+        return False
+
+
+def create_token(user_id: str, role: str, barn_id: Optional[str] = None) -> str:
+    payload = {
+        'sub': user_id,
+        'role': role,
+        'exp': datetime.now(timezone.utc) + timedelta(hours=JWT_EXP_HOURS),
+    }
+    # Phase 4A: forward-compat barn_id claim. Authorization/scoping always reads
+    # the fresh user document, never this claim.
+    if barn_id is not None:
+        payload['barn_id'] = barn_id
+    return pyjwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
+
+
+async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depends(security)):
+    if not creds:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        payload = pyjwt.decode(creds.credentials, JWT_SECRET, algorithms=[JWT_ALG])
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    user = await db.users.find_one({"id": payload['sub']}, {"_id": 0, "password_hash": 0})
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    # Admin-3 (round-2 Codex blocker, round-3 fix): suspension MUST be
+    # enforced on every product endpoint that uses the SHARED core/auth
+    # dependency — not only on the auth-router endpoints. Block here so
+    # any router that calls `Depends(get_current_user)` from
+    # `core.auth` (horses, barns, schedules, owners, etc.) rejects a
+    # suspended user's still-valid token on the next request. Response
+    # text is intentionally generic so a probing client cannot
+    # distinguish suspended vs invalid token.
+    if (user.get("account_status") or "").strip().lower() == "suspended":
+        raise HTTPException(status_code=401, detail="Session unavailable")
+    # Defense-in-depth (Security Patch 2E hardening): when email verification is
+    # enforced, block unverified users even if they hold an old/pre-issued token.
+    # Missing email_verified is treated as verified (legacy/backfilled users).
+    if not user_verification_ok(user):
+        raise HTTPException(status_code=403, detail="Email not verified")
+    # Phase 4A: attach the authoritative barn scope from the user doc
+    # (source of truth — never the JWT claim; missing => primary, legacy-safe).
+    user["barn_id"] = resolve_barn_id(user)
+    # Phase 10A: best-effort log correlation (opaque ids only; never affects auth).
+    set_user_context(user_id=user.get("id"), barn_id=user.get("barn_id"))
+    return user
+
+
+def require_setup_role(user):
+    """Stable Owner / Admin / Barn Manager can edit barn-level setup.
+
+    Phase 4C: behavior-identical re-expression through the centralized
+    capability map (same roles, same 403 message).
+    """
+    require(user, "barn:manage")

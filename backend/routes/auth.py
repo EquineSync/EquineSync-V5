@@ -1,0 +1,740 @@
+"""routes/auth.py — JWT auth + refresh-token rotation endpoints.
+
+Factored out of server.py per blueprint §14. Exposes a build_router(...)
+factory that depends only on the Mongo db handle.
+"""
+from __future__ import annotations
+
+import logging
+import html as html_lib
+import os
+from datetime import datetime, timezone, timedelta
+from typing import Optional
+
+import bcrypt
+import jwt as pyjwt
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from pydantic import BaseModel, EmailStr
+
+from auth_security import (
+    JWT_EXP_HOURS,
+    issue_refresh_token,
+    consume_refresh_token,
+    revoke_refresh_token,
+    revoke_all_user_refresh_tokens,
+)
+from core.config import (
+    JWT_SECRET,
+    JWT_ALG,
+    app_base_url,
+    is_production,
+    enforce_email_verification,
+    user_verification_ok,
+    email_verify_ttl_hours,
+    password_reset_ttl_hours,
+    login_lockout_enabled,
+    login_max_attempts,
+    login_lockout_minutes,
+    login_attempt_window_minutes,
+)
+from core.rate_limit import auth_rate_limiter
+from mailer import send as send_email
+from core.auth_tokens import (
+    issue_token,
+    consume_token,
+    PURPOSE_PASSWORD_RESET,
+    PURPOSE_EMAIL_VERIFY,
+)
+from core.login_attempts import check_lockout, record_failure, clear_attempts
+from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id, facility_status_for
+from core import audit
+
+logger = logging.getLogger(__name__)
+
+ROLES = ["admin", "barn_manager", "trainer", "groom", "working_student",
+         "horse_owner", "rider", "parent", "veterinarian", "farrier",
+         "barn_owner", "service_provider"]
+
+# Marketplace signup roles (Equine Sync public signup flow).
+# horse_owner + rider auto-approve. trainer/barn_owner/service_provider are
+# flagged pending_review for admin verification; they still get a session
+# (login-with-banner UX) but their role-status is recorded explicitly.
+MARKETPLACE_ROLES = ["horse_owner", "rider", "trainer", "barn_owner", "service_provider"]
+MARKETPLACE_PENDING_REVIEW_ROLES = {"trainer", "barn_owner", "service_provider"}
+MARKETPLACE_TIERS = {
+    "free",
+    "owner_rider",
+    "trainer_provider",
+    "barn_facility",
+    "individual_owner",
+    "private_owner_plus",
+    "service_provider_free",
+    "service_provider_premium",
+    "starter_barn",
+    "advanced_barn",
+    "elite_barn",
+    "trainer_no_lesson",
+    "trainer_lesson_15",
+    "trainer_lesson_50",
+}
+MODERN_STRIPE_PLAN_TIERS = {
+    "individual_owner",
+    "private_owner_plus",
+    "service_provider_premium",
+    "starter_barn",
+    "advanced_barn",
+    "elite_barn",
+    "trainer_no_lesson",
+    "trainer_lesson_15",
+    "trainer_lesson_50",
+}
+
+
+# ---------------- helpers ----------------
+
+def hash_pwd(p: str) -> str:
+    return bcrypt.hashpw(p.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+
+def verify_pwd(p: str, h: str) -> bool:
+    try:
+        return bcrypt.checkpw(p.encode("utf-8"), h.encode("utf-8"))
+    except Exception:
+        return False
+
+
+def create_token(user_id: str, role: str, barn_id: Optional[str] = None) -> str:
+    payload = {
+        "sub": user_id,
+        "role": role,
+        "exp": datetime.now(timezone.utc) + timedelta(hours=JWT_EXP_HOURS),
+    }
+    # Phase 4A: forward-compat barn_id claim (never used for authorization).
+    if barn_id is not None:
+        payload["barn_id"] = barn_id
+    return pyjwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+security = HTTPBearer(auto_error=False)
+
+
+def make_current_user_dependency(db):
+    """Returns a FastAPI dependency that resolves the current user from JWT."""
+    async def _get(creds: Optional[HTTPAuthorizationCredentials] = Depends(security)):
+        if not creds:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        try:
+            payload = pyjwt.decode(creds.credentials, JWT_SECRET, algorithms=[JWT_ALG])
+        except Exception:
+            raise HTTPException(status_code=401, detail="Invalid token")
+        user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0, "password_hash": 0})
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        # Admin-3 (round-2 Codex blocker): suspended users must lose
+        # access on the NEXT request — existing tokens stop working as
+        # soon as the suspend mutation lands. The response stays generic
+        # to avoid disclosing the reason to a probing client.
+        if (user.get("account_status") or "").strip().lower() == "suspended":
+            raise HTTPException(status_code=401, detail="Session unavailable")
+        # Defense-in-depth: block unverified users when enforcement is on, even
+        # if they hold a pre-issued token. Missing field => treated as verified.
+        if not user_verification_ok(user):
+            raise HTTPException(status_code=403, detail="Email not verified")
+        # Phase 4A: attach authoritative barn scope from the user doc.
+        user["barn_id"] = resolve_barn_id(user)
+        return user
+    return _get
+
+
+def user_safe(user: dict) -> dict:
+    return {k: v for k, v in user.items() if k not in ("password_hash", "_id")}
+
+
+async def user_safe_with_context(db, user: dict) -> dict:
+    safe = user_safe(user)
+    role = (safe.get("role") or "").strip().lower()
+    if role in {"admin", "barn_owner"} and not safe.get("platform_role"):
+        progress = await db.onboarding_progress.find_one(
+            {"user_id": safe["id"]}, {"_id": 0, "completed": 1}
+        )
+        completed = bool(progress.get("completed")) if progress else False
+        safe["onboarding_completed"] = completed
+        safe["facility_setup_complete"] = completed
+    return safe
+
+
+async def client_meta(request: Optional[Request]):
+    ua = request.headers.get("user-agent") if request else None
+    ip = request.client.host if request and request.client else None
+    return ua, ip
+
+
+# ---------------- request bodies ----------------
+
+# Public self-registration always creates a safe, low-privilege account
+# (Security Patch 2E). Privileged roles (admin/barn_manager/trainer/staff) are
+# ONLY granted via the authenticated admin invite flow or the startup seed.
+PUBLIC_REGISTRATION_ROLE = "horse_owner"
+
+
+def should_issue_session_on_register(email_verified: bool, enforce: bool) -> bool:
+    """Decide whether registration may return access/refresh tokens.
+
+    When email-verification enforcement is ON, a freshly registered (unverified)
+    user must NOT receive a usable session — they have to verify first. When
+    enforcement is OFF (default), the existing auto-login behavior is preserved.
+    """
+    return email_verified or not enforce
+
+
+class UserCreate(BaseModel):
+    email: EmailStr
+    password: str
+    full_name: str
+    # NOTE: `role` is intentionally accepted-but-ignored on public registration.
+    # Any client-supplied value is discarded; the server forces a safe default.
+    role: Optional[str] = None
+
+
+class LoginBody(BaseModel):
+    # Use str (not EmailStr) so reserved/special-use TLDs (.test/.localhost
+    # used by seed accounts + integration tests) aren't rejected upstream.
+    email: str
+    password: str
+
+
+class RefreshBody(BaseModel):
+    refresh_token: str
+
+
+class ForgotPasswordBody(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordBody(BaseModel):
+    token: str
+    new_password: str
+
+
+class TokenBody(BaseModel):
+    token: str
+
+
+class ResendVerificationBody(BaseModel):
+    email: EmailStr
+
+
+class MarketplaceSignupBody(BaseModel):
+    """Public marketplace signup payload — distinct from /auth/register.
+
+    /auth/register stays locked to PUBLIC_REGISTRATION_ROLE per Security Patch 2E.
+    /auth/signup is the consumer-facing onboarding flow that accepts the five
+    marketplace roles and an optional profile blob.
+    """
+    email: EmailStr
+    password: str
+    full_name: str
+    role: str
+    phone: Optional[str] = None
+    location: Optional[str] = None
+    tier: Optional[str] = None  # legacy marketplace tier or modern plan code
+    profile: Optional[dict] = None  # role-specific skippable fields
+
+
+# ---------------- transactional email helpers ----------------
+
+async def _send_verification_email(user: dict, raw: str, ttl_hours: int):
+    base = app_base_url()
+    verify_url = f"{base}/verify-email?token={raw}" if base else f"/verify-email?token={raw}"
+    verify_url_html = html_lib.escape(verify_url, quote=True)
+    try:
+        await send_email(
+            to=user["email"],
+            subject="Confirm your EquineSync email",
+            template="verify_email",
+            variables={
+                "full_name": user.get("full_name", "there"),
+                "verify_url": verify_url,
+                "verify_url_html": verify_url_html,
+                "ttl_label": f"{ttl_hours} hours",
+            },
+            base="_base_auth",
+        )
+    except Exception:
+        logger.exception("verification email send failed")
+
+
+async def _send_email_verified_app_download(user: dict):
+    try:
+        await send_email(
+            to=user["email"],
+            subject="You're verified — download EquineSync",
+            template="email_verified_app_download",
+            variables={
+                "full_name": user.get("full_name", "there"),
+                "download_url": html_lib.escape(_app_download_url(), quote=True),
+            },
+            base="_base_auth",
+        )
+    except Exception:
+        logger.exception("email-verified app-download follow-up failed")
+
+
+def _app_download_url() -> str:
+    configured = (
+        os.environ.get("MOBILE_APP_DOWNLOAD_URL")
+        or os.environ.get("APP_DOWNLOAD_URL")
+        or ""
+    ).strip()
+    if configured.startswith(("https://", "http://")):
+        return configured
+    base = app_base_url()
+    return base or "https://app.equine-sync.com"
+
+
+async def _send_reset_email(user: dict, raw: str, ttl_hours: int):
+    base = app_base_url()
+    reset_url = f"{base}/reset-password?token={raw}" if base else f"/reset-password?token={raw}"
+    label = "1 hour" if ttl_hours == 1 else f"{ttl_hours} hours"
+    try:
+        await send_email(
+            to=user["email"],
+            subject="Reset your EquineSync password",
+            template="password_reset",
+            variables={
+                "full_name": user.get("full_name", "there"),
+                "reset_url": reset_url,
+                "ttl_label": label,
+            },
+            base="_base_auth",
+        )
+    except Exception:
+        logger.exception("reset email send failed")
+
+
+# ---------------- router factory ----------------
+
+def build_router(db) -> APIRouter:
+    router = APIRouter()
+    get_current_user = make_current_user_dependency(db)
+
+    @router.post("/auth/register", dependencies=[Depends(auth_rate_limiter)])
+    async def register(request: Request, body: UserCreate):
+        # Security Patch 2E: never trust a client-supplied role on public
+        # registration. Privileged roles come only from admin invites / seed.
+        existing = await db.users.find_one({"email": body.email.lower()})
+        if existing:
+            raise HTTPException(400, "Email already registered")
+        user = {
+            "id": new_id(),
+            "email": body.email.lower(),
+            "full_name": body.full_name,
+            "role": PUBLIC_REGISTRATION_ROLE,
+            # Phase 4D: public self-serve registration intentionally stays bound
+            # to the primary barn with a non-privileged role (Security Patch 2E).
+            # Joining any other barn is invite-only.
+            "barn_id": PRIMARY_BARN_ID,
+            "password_hash": hash_pwd(body.password),
+            "email_verified": False,
+            "created_at": now_iso(),
+        }
+        await db.users.insert_one(user)
+        # Issue + send an email-verification token (best-effort; never blocks signup).
+        verify_ttl = email_verify_ttl_hours()
+        raw_verify = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, verify_ttl)
+        await _send_verification_email(user, raw_verify, verify_ttl)
+
+        # Security Patch 2E: when verification is enforced, do NOT hand back a
+        # usable session for an unverified account — the user must verify first.
+        if not should_issue_session_on_register(user["email_verified"], enforce_email_verification()):
+            resp = {
+                "pending_verification": True,
+                "message": "Account created. Please verify your email before signing in.",
+                "user": await user_safe_with_context(db, user),
+            }
+            if not is_production():
+                resp["dev_verification_token"] = raw_verify
+            return resp
+
+        token = create_token(user["id"], user["role"], resolve_barn_id(user))
+        ua, ip = await client_meta(request)
+        refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip)
+        resp = {
+            "token": token,
+            "refresh_token": refresh,
+            "expires_in_seconds": JWT_EXP_HOURS * 3600,
+            "user": await user_safe_with_context(db, user),
+        }
+        # Dev convenience only — never leak the raw token in production.
+        if not is_production():
+            resp["dev_verification_token"] = raw_verify
+        return resp
+
+    @router.post("/auth/signup", dependencies=[Depends(auth_rate_limiter)])
+    async def marketplace_signup(request: Request, body: MarketplaceSignupBody):
+        """EquineSync public marketplace signup (riders, owners, trainers,
+        barns, service providers). Distinct from /auth/register — that path
+        remains role-locked per Security Patch 2E. Privileged marketplace
+        roles get role_status='pending_review' for admin verification.
+        """
+        role = (body.role or "").strip().lower()
+        if role not in MARKETPLACE_ROLES:
+            raise HTTPException(400, f"Invalid role. Choose one of {MARKETPLACE_ROLES}.")
+        if body.tier and body.tier not in MARKETPLACE_TIERS:
+            raise HTTPException(400, f"Invalid tier. Choose one of {sorted(MARKETPLACE_TIERS)}.")
+        if len(body.password) < 8:
+            raise HTTPException(400, "Password must be at least 8 characters")
+        existing = await db.users.find_one({"email": body.email.lower()})
+        if existing:
+            raise HTTPException(400, "Email already registered")
+        role_status = "pending_review" if role in MARKETPLACE_PENDING_REVIEW_ROLES else "active"
+        chosen_tier = body.tier or "free"
+        is_modern_stripe_plan = chosen_tier in MODERN_STRIPE_PLAN_TIERS
+        is_paid = chosen_tier not in {"free", "service_provider_free"}
+        # Legacy Phase 14 marketplace tiers used a local 7-day no-card trial.
+        # Modern subscription plans must complete Stripe Checkout first; Stripe
+        # owns the 14-day trial/payment state after checkout.session.completed.
+        if is_modern_stripe_plan:
+            sub_status = "pending_payment"
+            trial_expires_at = None
+        elif is_paid:
+            sub_status = "trialing"
+            from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+            trial_expires_at = (_dt.now(_tz.utc) + _td(days=7)).isoformat()
+        else:
+            sub_status = "free"
+            trial_expires_at = None
+        user = {
+            "id": new_id(),
+            "email": body.email.lower(),
+            "full_name": body.full_name,
+            "role": role,
+            "role_status": role_status,
+            "barn_id": PRIMARY_BARN_ID,
+            "password_hash": hash_pwd(body.password),
+            "email_verified": False,
+            "phone": body.phone,
+            "location": body.location,
+            "profile": body.profile or {},
+            "membership_tier": chosen_tier,
+            "subscription_plan_code": chosen_tier,
+            "subscription_customer_type": (
+                "individual_owner"
+                if chosen_tier in {"individual_owner", "private_owner_plus"}
+                else "facility"
+                if chosen_tier in {"starter_barn", "advanced_barn", "elite_barn"}
+                else "trainer"
+                if chosen_tier.startswith("trainer_")
+                else "service_provider"
+                if chosen_tier.startswith("service_provider")
+                else "legacy_marketplace"
+            ),
+            "subscription_status": sub_status,
+            "trial_expires_at": trial_expires_at,
+            "trial_used": is_paid and not is_modern_stripe_plan,
+            "signup_source": "marketplace",
+            "created_at": now_iso(),
+        }
+        await db.users.insert_one(user)
+        # Best-effort verification email (never blocks signup).
+        verify_ttl = email_verify_ttl_hours()
+        raw_verify = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, verify_ttl)
+        await _send_verification_email(user, raw_verify, verify_ttl)
+        # Best-effort marketplace welcome email — never blocks signup.
+        try:
+            from mailer import send as _send_mail
+            role_label = role.replace("_", " ").title()
+            tier_label = chosen_tier.replace("_", " ").title()
+            extra = ""
+            if role_status == "pending_review":
+                extra = (
+                    "Our team is reviewing your application to make sure your "
+                    "credentials check out. You'll have full read access in the "
+                    "meantime — we'll email you the moment you're verified."
+                )
+            elif is_paid:
+                extra = (
+                    f"Your 7-day free trial of the {tier_label} tier starts now. "
+                    "No card on file — we'll remind you before it ends."
+                )
+            html = f"""
+            <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>
+              <div style='font-family: Cormorant Garamond, serif; font-size: 32px; margin-bottom: 8px;'>Welcome to EquineSync.</div>
+              <p style='line-height: 1.6;'>Hi {user['full_name']},</p>
+              <p style='line-height: 1.6;'>You're in as a <strong>{role_label}</strong>. {extra}</p>
+              <p style='line-height: 1.6;'>Pop back into your dashboard whenever you're ready — your profile, network, and tools are waiting.</p>
+              <p style='line-height: 1.6; color: #6b6f7d; font-size: 13px; margin-top: 32px;'>Every horse. Every task. In sync.</p>
+            </div>
+            """
+            await _send_mail(
+                to=user["email"],
+                subject="Welcome to EquineSync",
+                html=html,
+            )
+        except Exception:
+            logger_local = __import__("logging").getLogger(__name__)
+            logger_local.exception("welcome email failed (non-blocking)")
+
+        # Per user direction: allow full login but mark with a banner — so we
+        # always issue a session here (email-verify gate still respected if ON).
+        if not should_issue_session_on_register(user["email_verified"], enforce_email_verification()):
+            resp = {
+                "pending_verification": True,
+                "message": "Account created. Please verify your email before signing in.",
+                "user": await user_safe_with_context(db, user),
+            }
+            if not is_production():
+                resp["dev_verification_token"] = raw_verify
+            return resp
+
+        token = create_token(user["id"], user["role"], resolve_barn_id(user))
+        ua, ip = await client_meta(request)
+        refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip)
+        await audit.record(
+            action="auth.marketplace_signup", user=user, request=request,
+            resource_type="user", resource_id=user["id"],
+            metadata={"role": role, "role_status": role_status, "tier": user["membership_tier"]},
+        )
+        resp = {
+            "token": token,
+            "refresh_token": refresh,
+            "expires_in_seconds": JWT_EXP_HOURS * 3600,
+            "user": await user_safe_with_context(db, user),
+        }
+        if not is_production():
+            resp["dev_verification_token"] = raw_verify
+        return resp
+
+    @router.post("/auth/login", dependencies=[Depends(auth_rate_limiter)])
+    async def login(request: Request, body: LoginBody):
+        email = body.email.lower()
+        ua, ip = await client_meta(request)
+        # Account-level brute-force lockout (Phase 2D).
+        if login_lockout_enabled():
+            remaining = await check_lockout(db, email)
+            if remaining:
+                mins = (remaining + 59) // 60
+                await audit.record(
+                    action="auth.login.locked", actor_email=email, request=request,
+                    resource_type="session", outcome="denied", status_code=423,
+                    metadata={"reason": "account_locked", "retry_after_minutes": mins},
+                )
+                raise HTTPException(
+                    423,
+                    f"Account temporarily locked due to repeated failed attempts. "
+                    f"Try again in {mins} minute(s).",
+                )
+        user = await db.users.find_one({"email": email})
+        if not user or not verify_pwd(body.password, user.get("password_hash", "")):
+            if login_lockout_enabled():
+                await record_failure(
+                    db, email,
+                    max_attempts=login_max_attempts(),
+                    window_minutes=login_attempt_window_minutes(),
+                    lockout_minutes=login_lockout_minutes(),
+                    ip=ip,
+                )
+            await audit.record(
+                action="auth.login.failure", actor_email=email, request=request,
+                barn_id=(resolve_barn_id(user) if user else None),
+                resource_type="session", outcome="failure", status_code=401,
+                metadata={"reason": "invalid_credentials"},
+            )
+            raise HTTPException(401, "Invalid credentials")
+        # Successful auth — clear any failed-attempt history.
+        if login_lockout_enabled():
+            await clear_attempts(db, email)
+        # Admin-3 (round-2 Codex blocker): block login for suspended
+        # accounts. Generic 401 so a probing client cannot distinguish
+        # bad password vs suspended account; the audit row carries the
+        # real reason for the operations team.
+        if (user.get("account_status") or "").strip().lower() == "suspended":
+            await audit.record(
+                action="auth.login.failure", user=user, request=request,
+                resource_type="session", outcome="denied", status_code=401,
+                metadata={"reason": "account_suspended"},
+            )
+            raise HTTPException(401, "Invalid credentials")
+        # Email-verification gate is OFF by default (ENFORCE_EMAIL_VERIFICATION).
+        # Missing field is treated as verified so existing users are never locked out.
+        if enforce_email_verification() and not user.get("email_verified", True):
+            raise HTTPException(
+                403,
+                "Email not verified. Please check your inbox for the verification link.",
+            )
+        token = create_token(user["id"], user["role"], resolve_barn_id(user))
+        refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip)
+        await audit.record(
+            action="auth.login.success", user=user, request=request,
+            resource_type="session", resource_id=user["id"],
+        )
+        return {
+            "token": token,
+            "refresh_token": refresh,
+            "expires_in_seconds": JWT_EXP_HOURS * 3600,
+            "user": await user_safe_with_context(db, user),
+        }
+
+    @router.post("/auth/refresh", dependencies=[Depends(auth_rate_limiter)])
+    async def refresh(request: Request, body: RefreshBody):
+        res = await consume_refresh_token(db, body.refresh_token)
+        user = res["user"]
+        old = res["record"]
+        # Admin-3 (round-2 Codex blocker): a suspended user MUST NOT
+        # receive a fresh session via refresh. Revoke the consumed
+        # refresh token (already done by consume) and the in-flight
+        # rotation here, then 401 with the same generic message.
+        if (user.get("account_status") or "").strip().lower() == "suspended":
+            await revoke_refresh_token(db, body.refresh_token)
+            await audit.record(
+                action="auth.token.refresh_denied", user=user, request=request,
+                resource_type="session", outcome="denied", status_code=401,
+                metadata={"reason": "account_suspended"},
+            )
+            raise HTTPException(401, "Session unavailable")
+        await revoke_refresh_token(db, body.refresh_token)
+        token = create_token(user["id"], user["role"], resolve_barn_id(user))
+        ua, ip = await client_meta(request)
+        new_refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip)
+        await db.refresh_tokens.update_one(
+            {"id": old["id"]}, {"$set": {"rotated_to": new_refresh[:8] + "…"}},
+        )
+        await audit.record(
+            action="auth.token.refreshed", user=user, request=request,
+            resource_type="session", resource_id=user["id"],
+        )
+        return {
+            "token": token,
+            "refresh_token": new_refresh,
+            "expires_in_seconds": JWT_EXP_HOURS * 3600,
+            "user": await user_safe_with_context(db, user),
+        }
+
+    @router.post("/auth/logout")
+    async def logout(body: RefreshBody, request: Request, user=Depends(get_current_user)):
+        try:
+            await revoke_refresh_token(db, body.refresh_token)
+        except Exception:
+            logger.exception("logout: refresh revoke failed")
+        await audit.record(
+            action="auth.logout", user=user, request=request,
+            resource_type="session", resource_id=user["id"],
+        )
+        return {"ok": True}
+
+    @router.post("/auth/logout-all")
+    async def logout_all(request: Request, user=Depends(get_current_user)):
+        await revoke_all_user_refresh_tokens(db, user["id"])
+        await audit.record(
+            action="auth.logout_all", user=user, request=request,
+            resource_type="session", resource_id=user["id"],
+            metadata={"scope": "all_sessions"},
+        )
+        return {"ok": True}
+
+    @router.get("/auth/me")
+    async def me(user=Depends(get_current_user)):
+        # Phase Admin-4b (additive): expose a generic `facility_status`
+        # so the frontend can render a "Facility unavailable" banner
+        # for soft-disabled barns. Other fields unchanged.
+        user["facility_status"] = await facility_status_for(db, user)
+        return await user_safe_with_context(db, user)
+
+    # ---------------- password reset ----------------
+
+    @router.post("/auth/forgot-password", dependencies=[Depends(auth_rate_limiter)])
+    async def forgot_password(request: Request, body: ForgotPasswordBody):
+        user = await db.users.find_one({"email": body.email.lower()})
+        # Always return the same response to avoid leaking which emails exist.
+        resp = {
+            "ok": True,
+            "message": "If an account exists for that email, a reset link has been sent.",
+        }
+        if user:
+            ttl = password_reset_ttl_hours()
+            raw = await issue_token(db, user["id"], PURPOSE_PASSWORD_RESET, ttl)
+            await _send_reset_email(user, raw, ttl)
+            if not is_production():
+                resp["dev_token"] = raw
+        await audit.record(
+            action="auth.password_reset.requested", request=request,
+            user=(user or None), actor_email=body.email.lower(),
+            resource_type="user", resource_id=(user["id"] if user else None),
+            metadata={"email_dispatched": bool(user)},
+        )
+        return resp
+
+    @router.post("/auth/reset-password", dependencies=[Depends(auth_rate_limiter)])
+    async def reset_password(request: Request, body: ResetPasswordBody):
+        if len(body.new_password) < 8:
+            raise HTTPException(400, "Password must be at least 8 characters")
+        rec = await consume_token(db, body.token, PURPOSE_PASSWORD_RESET)
+        if not rec:
+            raise HTTPException(400, "Invalid or expired reset token")
+        await db.users.update_one(
+            {"id": rec["user_id"]},
+            {"$set": {"password_hash": hash_pwd(body.new_password)}},
+        )
+        # Invalidate all existing sessions after a password change.
+        await revoke_all_user_refresh_tokens(db, rec["user_id"])
+        u = await db.users.find_one(
+            {"id": rec["user_id"]},
+            {"_id": 0, "id": 1, "email": 1, "role": 1, "barn_id": 1},
+        )
+        await audit.record(
+            action="auth.password_reset.completed", request=request, user=u,
+            actor_email=(u or {}).get("email"),
+            resource_type="user", resource_id=rec["user_id"],
+            metadata={"sessions_revoked": True},
+        )
+        return {"ok": True, "message": "Password updated. Please sign in with your new password."}
+
+    # ---------------- email verification ----------------
+
+    @router.post("/auth/verify-email")
+    async def verify_email(body: TokenBody, request: Request):
+        rec = await consume_token(db, body.token, PURPOSE_EMAIL_VERIFY)
+        if not rec:
+            raise HTTPException(400, "Invalid or expired verification token")
+        await db.users.update_one(
+            {"id": rec["user_id"]}, {"$set": {"email_verified": True}}
+        )
+        u = await db.users.find_one(
+            {"id": rec["user_id"]},
+            {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1, "barn_id": 1},
+        )
+        if u and u.get("email"):
+            await _send_email_verified_app_download(u)
+        await audit.record(
+            action="auth.email.verified", request=request, user=u,
+            resource_type="user", resource_id=rec["user_id"],
+        )
+        return {"ok": True, "message": "Email verified."}
+
+    @router.post("/auth/resend-verification", dependencies=[Depends(auth_rate_limiter)])
+    async def resend_verification(request: Request, body: ResendVerificationBody):
+        user = await db.users.find_one({"email": body.email.lower()})
+        resp = {
+            "ok": True,
+            "message": "If an account exists and is unverified, a new link has been sent.",
+        }
+        if user and not user.get("email_verified", True):
+            ttl = email_verify_ttl_hours()
+            raw = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, ttl)
+            await _send_verification_email(user, raw, ttl)
+            if not is_production():
+                resp["dev_token"] = raw
+        return resp
+
+    return router

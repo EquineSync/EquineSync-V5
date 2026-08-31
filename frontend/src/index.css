@@ -1,0 +1,334 @@
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================
+   EQUINESYNC BRAND TOKENS — Valencia brand color system
+   Strategy: Light by default; dark mode flips bg/ink via class
+   ============================================================ */
+@layer base {
+  :root {
+    /* Canonical EquineSync brand variables */
+    --es-graphite: #232734;
+    --es-slate: #2E3550;
+    --es-frost: #F7F8FA;
+    --es-mist: #E3E6EB;
+    --es-lilac: #B8AECF;
+    --es-lavender: #D8D2E3;
+    --es-ice: #DCEAF4;
+    --es-silver-blue: #BCC9D6;
+    --es-text: #1E2128;
+    --es-muted: #667085;
+    --es-disabled: #98A2B3;
+    --es-success: #7FA98B;
+    --es-warning: #D7B67A;
+    --es-critical: #B46A6A;
+
+    /* Surfaces */
+    --bg:              var(--es-frost);
+    --surface:         var(--es-mist);
+    --surface-2:       #FFFFFF;
+    --surface-3:       #FFFFFF;
+    --hairline:        var(--es-mist);
+    --border-soft:     var(--es-silver-blue);
+
+    /* Ink */
+    --ink:             var(--es-text);
+    --ink-muted:       var(--es-muted);
+    --ink-soft:        var(--es-disabled);
+
+    /* Brand & accents */
+    --navy:            var(--es-slate);
+    --navy-deep:       var(--es-graphite);
+    --navy-lift:       #37405E;
+    --icy:             var(--es-ice);
+    --icy-light:       #EEF7FC;
+    --lavender:        var(--es-lavender);
+    --lavender-deep:   var(--es-lilac);
+    --silver:          var(--es-silver-blue);
+    --champagne:       var(--es-lilac);
+
+    /* Status */
+    --sage:            var(--es-success);
+    --amber:           var(--es-warning);
+    --clay:            var(--es-critical);
+
+    /* shadcn tokens (HSL) — light theme */
+    --background:      210 13% 97%;
+    --foreground:      225 14% 14%;
+    --card:            264 50% 99%;
+    --card-foreground: 232 8% 18%;
+    --popover:         264 50% 99%;
+    --popover-foreground: 232 8% 18%;
+    --primary:         226 27% 25%;       /* Slate Navy */
+    --primary-foreground: 252 28% 97%;
+    --secondary:       220 17% 91%;       /* Platinum Mist */
+    --secondary-foreground: 232 8% 18%;
+    --muted:           254 28% 93%;
+    --muted-foreground: 236 7% 42%;
+    --accent:          261 24% 75%;       /* Smoky Lilac */
+    --accent-foreground: 232 8% 18%;
+    --destructive:     345 19% 46%;       /* mauve */
+    --destructive-foreground: 252 28% 97%;
+    --border:          258 30% 87%;
+    --input:           258 30% 87%;
+    --ring:            261 24% 75%;
+    --radius: 0.875rem;
+  }
+
+  /* ============ DARK MODE (optional, opt-in via .dark on <html>) ============ */
+  .dark {
+    --bg:              var(--es-graphite);
+    --surface:         var(--es-slate);
+    --surface-2:       #30384F;
+    --surface-3:       #37405E;
+    --hairline:        rgba(227,230,235,0.16);
+    --border-soft:     rgba(188,201,214,0.32);
+
+    --ink:             var(--es-frost);
+    --ink-muted:       var(--es-silver-blue);
+    --ink-soft:        var(--es-disabled);
+
+    --navy:            var(--es-slate);
+    --icy:             var(--es-ice);
+    --icy-light:       #EEF7FC;
+    --lavender:        var(--es-lavender);
+    --silver:          var(--es-silver-blue);
+    --champagne:       var(--es-lilac);
+
+    --background:      232 14% 12%;
+    --foreground:      252 22% 95%;
+    --card:            232 14% 17%;
+    --card-foreground: 252 22% 95%;
+    --popover:         232 14% 17%;
+    --popover-foreground: 252 22% 95%;
+    --primary:         222 56% 79%;
+    --primary-foreground: 232 14% 12%;
+    --secondary:       232 14% 21%;
+    --secondary-foreground: 252 22% 95%;
+    --muted:           232 14% 21%;
+    --muted-foreground: 252 12% 70%;
+    --accent:          222 56% 79%;
+    --accent-foreground: 232 14% 12%;
+    --destructive:     345 19% 56%;
+    --destructive-foreground: 252 22% 95%;
+    --border:          232 14% 26%;
+    --input:           232 14% 21%;
+    --ring:            222 56% 79%;
+  }
+}
+
+@layer base {
+  * { @apply border-border; }
+  html, body, #root { height: 100%; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    background-color: var(--bg);
+    /* Frost/lilac atmosphere from the Valencia guide; restrained, no neon. */
+    background-image:
+      radial-gradient(1400px circle at 14% -10%, rgba(220,234,244,0.35), transparent 55%),
+      radial-gradient(1100px circle at 92% 12%, rgba(216,210,227,0.30), transparent 55%),
+      radial-gradient(1200px circle at 50% 110%, rgba(188,201,214,0.18), transparent 60%);
+    background-attachment: fixed;
+    color: var(--ink);
+    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Cormorant Garamond', serif;
+    letter-spacing: -0.014em;
+    font-weight: 400;
+    color: var(--ink);
+  }
+  ::selection { background: var(--icy); color: var(--navy); }
+  button, [role="button"], a { -webkit-tap-highlight-color: transparent; }
+  input, textarea, select { font-size: 16px; }
+}
+
+@layer components {
+  /* ============ Surfaces ============ */
+  .surface-1 { background-color: var(--surface); }
+  .surface-2 { background-color: var(--surface-2); }
+  .surface-3 { background-color: var(--surface-3); }
+  .hairline { border-top: 1px solid var(--hairline); }
+  .hairline-b { border-bottom: 1px solid var(--hairline); }
+
+  /* ============ Cards ============ */
+  .equine-card {
+    position: relative;
+    background:
+      linear-gradient(180deg, rgba(255,255,255,0.86) 0%, rgba(247,248,250,0.92) 100%),
+      var(--surface-2);
+    border: 1px solid var(--hairline);
+    border-radius: 18px;
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.85),
+      0 1px 2px rgba(46,52,72,0.04),
+      0 2px 12px rgba(35,39,52,0.04);
+  }
+  .equine-card-hover {
+    transition: background-color 0.35s ease, border-color 0.35s ease, box-shadow 0.35s ease, transform 0.2s ease;
+  }
+  .equine-card-hover:hover {
+    border-color: var(--border-soft);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.9),
+      0 1px 2px rgba(46,52,72,0.05),
+      0 10px 24px -16px rgba(35,39,52,0.18),
+      0 2px 12px rgba(35,39,52,0.05);
+  }
+  .equine-card-elevated {
+    background:
+      linear-gradient(180deg, #FFFFFF, var(--es-frost));
+    border: 1px solid var(--hairline);
+    border-radius: 18px;
+    box-shadow:
+      inset 0 1px 0 #ffffff,
+      0 16px 36px -24px rgba(35,39,52,0.22),
+      0 2px 12px rgba(35,39,52,0.04);
+  }
+
+  /* ============ Glass header — frosted interface ============ */
+  .glass {
+    background: rgba(247,248,250,0.82);
+    backdrop-filter: blur(20px) saturate(180%);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    border-bottom: 1px solid rgba(227,230,235,0.82);
+  }
+
+  /* ============ Typography accents ============ */
+  .label-eyebrow {
+    @apply text-[10.5px] tracking-[0.24em] uppercase font-semibold;
+    color: var(--navy);
+    opacity: 0.7;
+  }
+  .label-eyebrow-muted {
+    @apply text-[10px] tracking-[0.22em] uppercase font-medium;
+    color: var(--ink-soft);
+  }
+
+  /* ============ Buttons ============ */
+  .btn-primary {
+    @apply rounded-full px-5 py-2.5 font-medium transition-all duration-200 active:scale-[0.97];
+    background: linear-gradient(180deg, var(--navy-lift) 0%, var(--navy) 100%);
+    color: var(--es-frost);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.18),
+      0 1px 2px rgba(46,52,72,0.2),
+      0 8px 18px -8px rgba(46,52,72,0.35);
+    min-height: 44px;
+  }
+  .btn-primary:hover {
+    background: linear-gradient(180deg, #37405E 0%, var(--es-slate) 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.22),
+      0 10px 22px -8px rgba(46,52,72,0.45);
+  }
+  .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  .btn-secondary {
+    @apply rounded-full px-5 py-2.5 font-medium transition-all duration-200 active:scale-[0.97];
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--border-soft);
+    min-height: 44px;
+  }
+  .btn-secondary:hover {
+    background: var(--surface-2);
+    border-color: var(--lavender-deep);
+  }
+
+  .btn-accent {
+    @apply rounded-full px-5 py-2.5 font-medium transition-all duration-200 active:scale-[0.97];
+    background: linear-gradient(180deg, var(--es-lavender) 0%, var(--es-lilac) 100%);
+    color: var(--navy);
+    border: 1px solid rgba(46,52,72,0.08);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.6),
+      0 6px 16px -8px rgba(184,174,207,0.7);
+    min-height: 44px;
+  }
+
+  /* ============ Scrollbar ============ */
+  .scrollbar-luxe::-webkit-scrollbar { width: 8px; height: 8px; }
+  .scrollbar-luxe::-webkit-scrollbar-track { background: transparent; }
+  .scrollbar-luxe::-webkit-scrollbar-thumb {
+    background: var(--border-soft);
+    border-radius: 8px;
+  }
+  .scrollbar-luxe::-webkit-scrollbar-thumb:hover { background: var(--lavender-deep); }
+
+  /* ============ Sidebar — graphite/slate with lilac accents ============ */
+  .nav-active-rail { position: relative; }
+  .nav-active-rail::before {
+    content: "";
+    position: absolute;
+    left: -3px;
+    top: 6px;
+    bottom: 6px;
+    width: 3px;
+    border-radius: 3px;
+    background: linear-gradient(180deg, var(--es-lavender), var(--es-lilac));
+    box-shadow: 0 0 14px rgba(184,174,207,0.42);
+  }
+
+  /* ============ Pills ============ */
+  .pill {
+    @apply inline-flex items-center px-2.5 py-1 rounded-full text-[10.5px] tracking-[0.16em] uppercase border font-medium;
+    letter-spacing: 0.18em;
+  }
+
+  /* ============ Editorial section divider ============ */
+  .section-eyebrow { @apply flex items-center gap-3 mb-5; }
+  .section-eyebrow .line {
+    flex: 1;
+    height: 1px;
+    background: linear-gradient(90deg, var(--hairline), transparent);
+  }
+
+  /* ============ Mobile FAB — smoky lilac action accent ============ */
+  .fab {
+    @apply fixed bottom-20 right-5 z-30 rounded-full flex items-center justify-center transition-all duration-200 active:scale-95 lg:bottom-6 lg:right-6;
+    width: 60px; height: 60px;
+    background: linear-gradient(135deg, var(--es-lavender), var(--es-lilac) 62%, #9F93BD);
+    color: var(--navy);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.6),
+      0 10px 28px -6px rgba(184,174,207,0.48),
+      0 18px 40px -12px rgba(46,52,72,0.25);
+  }
+  .fab:hover { transform: translateY(-2px); }
+
+  .tap-44 { min-height: 44px; min-width: 44px; }
+
+  .equine-divider {
+    height: 1px;
+    background: linear-gradient(90deg, transparent, var(--hairline) 20%, var(--hairline) 80%, transparent);
+    margin: 1.25rem 0;
+  }
+
+  /* ============ Inputs ============ */
+  .input-field {
+    @apply w-full rounded-xl px-4 py-3 transition-colors duration-200 outline-none;
+    background: var(--surface-2);
+    color: var(--ink);
+    border: 1px solid var(--border-soft);
+  }
+  .input-field:focus { border-color: var(--icy); box-shadow: 0 0 0 3px rgba(167,183,231,0.2); }
+  .input-field::placeholder { color: var(--ink-soft); }
+}
+
+@layer base {
+  [data-debug-wrapper="true"] { display: contents !important; }
+  a[href*="emergent.sh"] { display: none !important; }
+}
+
+@keyframes fadeInUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+.animate-fade-in { animation: fadeInUp 0.5s ease-out both; }
+.animate-fade-in-delay-1 { animation: fadeInUp 0.5s ease-out 0.05s both; }
+.animate-fade-in-delay-2 { animation: fadeInUp 0.5s ease-out 0.1s both; }
+.animate-fade-in-delay-3 { animation: fadeInUp 0.5s ease-out 0.15s both; }

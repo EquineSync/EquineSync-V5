@@ -1,0 +1,42 @@
+appId: com.equinesync.app
+---
+- launchApp:
+    clearState: true
+- assertVisible: "EquineSync"
+- runFlow:
+    when:
+      visible:
+        id: "auth-email-input"
+    commands:
+      - tapOn:
+          id: "auth-email-input"
+      - inputText: ${EMAIL}
+      - hideKeyboard
+      - tapOn:
+          id: "auth-password-input"
+      - inputText: ${PASSWORD}
+      - tapOn: "AUTH SESSION"
+      - tapOn:
+          id: "auth-sign-in-button"
+- runFlow:
+    when:
+      visible: "Not Now"
+    commands:
+      - tapOn: "Not Now"
+- assertVisible: "Signed in"
+- scrollUntilVisible:
+    element: ${EXPECTED_HOME}
+    direction: DOWN
+- assertVisible: ${EXPECTED_HOME}
+- assertVisible:
+    id: "role-context-role"
+- assertVisible:
+    id: "role-context-account"
+- assertVisible:
+    id: "role-context-membership"
+- scrollUntilVisible:
+    element:
+      id: ${DENIED_HOME_STATUS_ID}
+    direction: DOWN
+- assertVisible:
+    id: ${DENIED_HOME_STATUS_ID}

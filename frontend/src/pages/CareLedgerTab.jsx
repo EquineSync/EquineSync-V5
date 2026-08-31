@@ -1,0 +1,2000 @@
+/**
+ * CareLedgerTab — Phase HorseOps-1A/1B Care Ledger surface.
+ *
+ * Compact UI label: "Care Ledger" (billing-safe).
+ *
+ * Read:  GET /api/horse-ledger/{horse_id}
+ * Write (manager only, Phase HorseOps-1B):
+ *   PATCH /api/horse-ledger/{horse_id}/care-profile
+ *   PUT   /api/horse-ledger/{horse_id}/owner-visibility-policy
+ *   PUT   /api/horse-ledger/templates/owner-visibility
+ *   POST  /api/horse-ledger/templates/owner-visibility/apply
+ *   POST  /api/horse-ledger/{horse_id}/equipment
+ *   PATCH /api/horse-ledger/{horse_id}/equipment/{equipment_id}
+ *   POST  /api/horse-ledger/{horse_id}/service-providers
+ *   POST  /api/horse-ledger/{horse_id}/provider-assignments
+ *   PATCH /api/horse-ledger/{horse_id}/provider-assignments/{assignment_id}
+ *
+ * Privacy stays backend-authoritative — the UI never decides what the
+ * owner can see. We only show edit affordances when the current user's
+ * role is `admin` or `barn_manager`. Owners never see edit controls;
+ * the read view is unchanged from 1-A.
+ */
+import React, { useCallback, useEffect, useState } from "react";
+import { api } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { buildHorseOpsDraftKey, clearHorseOpsDraft, loadHorseOpsDraft, saveHorseOpsDraft } from "../lib/horseOpsDrafts";
+
+const SECTION_LABELS = {
+  feeding:           "Feeding",
+  hay_access:        "Hay & Hay Nets",
+  stall_bedding:     "Stall & Bedding",
+  turnout:           "Turnout",
+  handling_behavior: "Behavior & Handling",
+  riding_training:   "Riding & Training",
+};
+
+const MUTATOR_ROLES = new Set(["admin", "barn_manager"]);
+
+// Phase HorseOps-1C — any same-barn staff role may create a daily check.
+// PATCH is further restricted (author or manager) by the backend.
+const STAFF_ROLES = new Set(["admin", "barn_manager", "groom", "trainer",
+                              "vet", "staff"]);
+
+const CHECK_TYPE_LABELS = {
+  feed:    "Feed",
+  hay:     "Hay",
+  hay_net: "Hay net",
+  water:   "Water",
+  bedding: "Bedding",
+  general: "General",
+};
+
+const STATUS_LABELS = {
+  ok:              "OK",
+  needs_attention: "Needs attention",
+  missed:          "Missed",
+  not_applicable:  "N/A",
+};
+
+const KV = ({ label, value }) => (
+  <div className="py-1.5 flex gap-3 text-[13px]">
+    <div className="text-equine-platinum/55 min-w-[140px]">{label}</div>
+    <div className="text-equine-silver">{value ?? "—"}</div>
+  </div>
+);
+
+const HiddenPlaceholder = ({ label }) => (
+  <div
+    data-testid={`horse-ledger-empty-${label}`}
+    className="text-[12.5px] text-equine-platinum/45 italic py-2"
+  >
+    Operational — staff only.
+  </div>
+);
+
+const EditButton = ({ section, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    data-testid={`horse-ledger-edit-${section}`}
+    className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/60 hover:text-equine-silver border border-equine-silver/15 px-2.5 py-1 rounded transition-colors"
+  >
+    Edit
+  </button>
+);
+
+const SectionShell = ({ id, title, canEdit, onEdit, children }) => (
+  <section
+    data-testid={`horse-ledger-section-${id}`}
+    className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+  >
+    <div className="flex items-center justify-between mb-2">
+      <div className="label-eyebrow">{title}</div>
+      {canEdit && onEdit ? <EditButton section={id} onClick={onEdit} /> : null}
+    </div>
+    {children}
+  </section>
+);
+
+const StructuredLegacyEnvelope = ({ envelope, renderStructured }) => {
+  if (envelope === null || envelope === undefined) return <KV label="Status" value="No data" />;
+  const { structured, legacy } = envelope;
+  return (
+    <>
+      {structured && renderStructured ? renderStructured(structured) : null}
+      {legacy && (
+        <div className="mt-3 pt-3 border-t border-equine-silver/10">
+          <div className="text-[10.5px] tracking-[0.22em] uppercase text-equine-platinum/40 mb-1">
+            Legacy value (from existing record)
+          </div>
+          <div className="text-[13px] text-equine-silver/70 whitespace-pre-wrap">
+            {Array.isArray(legacy) ? legacy.join(", ") : String(legacy)}
+          </div>
+        </div>
+      )}
+      {!structured && !legacy && <KV label="Status" value="No data" />}
+    </>
+  );
+};
+
+// Hoisted structured-section renderers — declared outside the component
+// so React reconciliation stays stable on every parent render.
+const renderFeedingStructured = (s) => (
+  <>
+    {s.grain_feed_type && <KV label="Grain / feed" value={s.grain_feed_type} />}
+    {s.amount_value != null && <KV label="Amount" value={`${s.amount_value} ${s.amount_unit || ""}`} />}
+    {Array.isArray(s.supplements) && s.supplements.length > 0 && (
+      <KV label="Supplements" value={s.supplements.map((x) => x?.name || x).join(", ")} />
+    )}
+  </>
+);
+
+const renderTurnoutStructured = (s) => (
+  <>
+    {s.pasture_paddock_assignment && <KV label="Paddock" value={s.pasture_paddock_assignment} />}
+    {s.turnout_group && <KV label="Group" value={s.turnout_group} />}
+  </>
+);
+
+const renderRidingTrainingStructured = (s) => (
+  <>
+    {s.discipline && <KV label="Discipline" value={s.discipline} />}
+    {s.current_level && <KV label="Level" value={s.current_level} />}
+    {s.goals_short_term && <KV label="Short-term goals" value={s.goals_short_term} />}
+  </>
+);
+
+// ---------------------------------------------------------------------
+// Drawer primitive — right-side slide-in. Matches QuickAddSheet vocab
+// (max-w-md, ESC close, backdrop click close, sticky header + footer).
+// ---------------------------------------------------------------------
+const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children, saveLabel = "Save" }) => {
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-stretch justify-end" data-testid="horse-ledger-drawer">
+      <div
+        className="flex-1 bg-equine-black/70 backdrop-blur-sm"
+        onClick={onClose}
+        data-testid="horse-ledger-drawer-backdrop"
+      />
+      <div className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 shadow-2xl flex flex-col">
+        <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 sticky top-0 bg-equine-black z-10 flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="label-eyebrow text-[10.5px] text-equine-platinum/55">{eyebrow}</div>
+            <div className="text-[18px] font-serif text-equine-silver mt-1 truncate">{title}</div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={saving}
+            aria-label="Close"
+            data-testid="horse-ledger-drawer-close"
+            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-platinum/65 hover:text-equine-silver hover:bg-equine-silver/10 disabled:opacity-40"
+          >
+            ×
+          </button>
+        </header>
+        <form
+          className="min-h-0 flex-1 overflow-y-auto px-5 py-4 pb-6 space-y-3"
+          onSubmit={(e) => { e.preventDefault(); onSave(); }}
+          data-testid="horse-ledger-drawer-form"
+        >
+          {children}
+          {error ? (
+            <div
+              className="text-[12.5px] text-equine-platinum/85 border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
+              data-testid="horse-ledger-drawer-error"
+            >
+              {error}
+            </div>
+          ) : null}
+          {/* hidden submit so Enter works */}
+          <button type="submit" hidden />
+        </form>
+        <footer className="shrink-0 px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] border-t border-equine-silver/10 flex justify-end gap-2 sticky bottom-0 bg-equine-black">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={saving}
+            data-testid="horse-ledger-drawer-cancel"
+            className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-platinum/55 px-4 py-2 hover:text-equine-silver"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onSave}
+            disabled={saving}
+            data-testid="horse-ledger-drawer-save"
+            className="min-h-11 text-[12px] tracking-[0.18em] uppercase bg-equine-silver/15 hover:bg-equine-silver/25 text-equine-silver border border-equine-silver/25 px-5 py-2 rounded disabled:opacity-40"
+          >
+            {saving ? "Saving…" : saveLabel}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+};
+
+const Field = ({ label, name, value, onChange, type = "text", placeholder, testid }) => (
+  <label className="block">
+    <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">{label}</span>
+    <input
+      type={type}
+      value={value ?? ""}
+      placeholder={placeholder}
+      onChange={(e) => onChange(name, type === "number" ? (e.target.value === "" ? "" : Number(e.target.value)) : e.target.value)}
+      data-testid={testid}
+      className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none"
+    />
+  </label>
+);
+
+const TextArea = ({ label, name, value, onChange, placeholder, testid, rows = 3 }) => (
+  <label className="block">
+    <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">{label}</span>
+    <textarea
+      rows={rows}
+      value={value ?? ""}
+      placeholder={placeholder}
+      onChange={(e) => onChange(name, e.target.value)}
+      data-testid={testid}
+      className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none resize-y"
+    />
+  </label>
+);
+
+const Select = ({ label, name, value, onChange, options, testid }) => (
+  <label className="block">
+    <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">{label}</span>
+    <select
+      value={value ?? ""}
+      onChange={(e) => onChange(name, e.target.value)}
+      data-testid={testid}
+      className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none"
+    >
+      <option value="">—</option>
+      {options.map((o) => (
+        <option key={o} value={o}>{o}</option>
+      ))}
+    </select>
+  </label>
+);
+
+const Toggle = ({ label, name, value, onChange, testid }) => (
+  <label className="flex min-h-11 items-center justify-between gap-3 py-2">
+    <span className="text-[13px] text-equine-silver">{label}</span>
+    <button
+      type="button"
+      onClick={() => onChange(name, !value)}
+      data-testid={testid}
+      className={`min-h-11 min-w-11 rounded-full transition-colors flex items-center justify-center ${value ? "bg-equine-silver/20" : "bg-equine-silver/5"}`}
+    >
+      <span className={`block w-8 h-5 rounded-full border border-equine-silver/20 relative ${value ? "bg-equine-silver/60" : "bg-equine-silver/15"}`}>
+        <span className={`absolute top-0.5 block w-4 h-4 rounded-full bg-equine-black transition-transform ${value ? "translate-x-3.5" : "translate-x-0.5"}`} />
+      </span>
+    </button>
+  </label>
+);
+
+const SchedulePresetPicker = ({ section, value, onPreset, testid }) => {
+  const rows = Array.isArray(value) ? value : [];
+  const presets = SCHEDULE_PRESETS[section] || [];
+  return (
+    <div data-testid={testid} className="border border-equine-silver/10 rounded p-3 bg-equine-black/35">
+      <div className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 mb-2">
+        Schedule
+      </div>
+      <div className="flex flex-wrap gap-2 mb-3">
+        {presets.map((preset) => (
+          <button
+            key={preset.label}
+            type="button"
+            onClick={() => onPreset(preset.rows)}
+            data-testid={`${testid}-preset-${preset.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
+            className="min-h-10 text-[11px] tracking-[0.14em] uppercase text-equine-platinum/65 hover:text-equine-silver border border-equine-silver/15 px-3 py-2 rounded"
+          >
+            {preset.label}
+          </button>
+        ))}
+      </div>
+      <div className="text-[12px] text-equine-platinum/55 leading-relaxed">
+        Safe owner-facing shape:{" "}
+        {section === "feeding"
+          ? "{time, label, amount}"
+          : "{time, label, duration, paddock}"}
+      </div>
+      {rows.length > 0 ? (
+        <div className="mt-3 space-y-1" data-testid={`${testid}-preview`}>
+          {rows.map((row, idx) => (
+            <div key={`${idx}-${row.time || row.label}`} className="text-[12.5px] text-equine-silver/85">
+              {Object.entries(row).map(([k, v]) => `${k}: ${v}`).join(" · ")}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="mt-3 text-[12.5px] text-equine-platinum/45">No schedule preset selected.</div>
+      )}
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------
+// Section editors. Each one shapes the PATCH body for /care-profile.
+// ---------------------------------------------------------------------
+const PROVIDER_CATEGORIES = ["vet", "farrier", "body_worker", "chiropractor", "massage", "acupuncturist", "saddle_fitter", "nutritionist", "dentist", "trainer", "other"];
+
+// Allowlist keys we expose in the visibility policy UI per section. The
+// backend rejects forbidden keys; this list is purely for ergonomics.
+const POLICY_KEYS = {
+  feeding:         ["grain_feed_type", "amount_value", "amount_unit", "schedule", "supplements"],
+  hay_access:      ["access_type", "hay_type", "quantity_per_feeding"],
+  turnout:         ["schedule", "pasture_paddock_assignment", "turnout_group"],
+  riding_training: ["discipline", "current_level", "goals_short_term", "goals_long_term", "competition_goals"],
+  equipment:       ["category", "label"],
+};
+
+const SCHEDULE_PRESETS = {
+  feeding: [
+    {
+      label: "AM / PM feed",
+      rows: [
+        { time: "AM", label: "Morning feed", amount: "standard" },
+        { time: "PM", label: "Evening feed", amount: "standard" },
+      ],
+    },
+    {
+      label: "Three meals",
+      rows: [
+        { time: "AM", label: "Breakfast", amount: "light" },
+        { time: "Midday", label: "Lunch", amount: "light" },
+        { time: "PM", label: "Dinner", amount: "standard" },
+      ],
+    },
+  ],
+  turnout: [
+    {
+      label: "AM turnout",
+      rows: [
+        { time: "AM", label: "Morning turnout", duration: "4h", paddock: "assigned" },
+      ],
+    },
+    {
+      label: "Split turnout",
+      rows: [
+        { time: "AM", label: "Morning turnout", duration: "3h", paddock: "assigned" },
+        { time: "PM", label: "Afternoon turnout", duration: "2h", paddock: "assigned" },
+      ],
+    },
+  ],
+};
+
+export default function CareLedgerTab({ horseId }) {
+  const { user } = useAuth();
+  const role = (user?.role || "").toLowerCase();
+  const canEdit = MUTATOR_ROLES.has(role);
+
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [drawer, setDrawer] = useState(null); // {kind: string, ...payload}
+
+  const refetch = () => {
+    setLoading(true);
+    return api.get(`/horse-ledger/${horseId}`)
+      .then((r) => { setData(r.data); setErr(null); })
+      .catch((e) => setErr(e?.response?.data?.detail || "Could not load Care Ledger."))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get(`/horse-ledger/${horseId}`)
+      .then((r) => { if (!cancelled) { setData(r.data); setErr(null); } })
+      .catch((e) => { if (!cancelled) setErr(e?.response?.data?.detail || "Could not load Care Ledger."); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [horseId]);
+
+  if (loading) return <div className="text-equine-platinum/60" data-testid="horse-ledger-loading">Loading Care Ledger…</div>;
+  if (err) return <div className="text-equine-platinum/70" data-testid="horse-ledger-error">{err}</div>;
+  if (!data) return null;
+
+  const isOwner = data.view === "owner";
+
+  const openDrawer = (kind, extra = {}) => setDrawer({ kind, ...extra });
+  const closeDrawer = () => setDrawer(null);
+
+  return (
+    <div data-testid="horse-ledger-tab" className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <div className="label-eyebrow">Care Ledger</div>
+          <div className="text-[12.5px] text-equine-platinum/55 mt-1">
+            {isOwner
+              ? "Owner view — operational details visible to your barn's staff only."
+              : canEdit
+                ? "Staff view — full operational profile. Tap Edit on any section."
+                : "Staff view — full operational profile."}
+          </div>
+        </div>
+        {canEdit && !isOwner ? (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => openDrawer("visibility_policy")}
+              data-testid="horse-ledger-edit-visibility_policy"
+              className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/60 hover:text-equine-silver border border-equine-silver/15 px-3 py-1.5 rounded"
+            >
+              Owner visibility
+            </button>
+            <button
+              type="button"
+              onClick={() => openDrawer("visibility_template")}
+              data-testid="horse-ledger-edit-visibility_template"
+              className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/60 hover:text-equine-silver border border-equine-silver/15 px-3 py-1.5 rounded"
+            >
+              Barn template
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      {canEdit && !isOwner ? <ManagerPulse /> : null}
+
+      {/* Feeding */}
+      <SectionShell id="feeding" title={SECTION_LABELS.feeding}
+                    canEdit={canEdit && !isOwner}
+                    onEdit={() => openDrawer("feeding")}>
+        <StructuredLegacyEnvelope envelope={data.feeding} renderStructured={renderFeedingStructured} />
+      </SectionShell>
+
+      {/* Hay & Hay Nets */}
+      <SectionShell id="hay_access" title={SECTION_LABELS.hay_access}
+                    canEdit={canEdit && !isOwner}
+                    onEdit={() => openDrawer("hay_access")}>
+        {data.hay_access?.structured ? (
+          <>
+            <KV label="Access type" value={data.hay_access.structured.access_type} />
+            <KV label="Hay type" value={data.hay_access.structured.hay_type} />
+            <KV label="Per feeding" value={data.hay_access.structured.quantity_per_feeding} />
+            {!isOwner && Array.isArray(data.hay_access.structured.hay_nets) && (
+              <KV label="Hay nets" value={`${data.hay_access.structured.hay_nets.length} configured`} />
+            )}
+          </>
+        ) : (
+          <KV label="Status" value="No structured hay profile yet." />
+        )}
+      </SectionShell>
+
+      {/* Stall & Bedding — owners never see this section */}
+      <SectionShell id="stall_bedding" title={SECTION_LABELS.stall_bedding}
+                    canEdit={canEdit && !isOwner}
+                    onEdit={() => openDrawer("stall_bedding")}>
+        {isOwner ? (
+          <HiddenPlaceholder label="stall_bedding" />
+        ) : data.stall_bedding?.structured ? (
+          <>
+            <KV label="Stall" value={data.stall_bedding.structured.stall_number} />
+            <KV label="Bedding type" value={data.stall_bedding.structured.bedding_type} />
+            <KV label="Depth" value={data.stall_bedding.structured.bedding_depth_preference} />
+            <KV label="Banked" value={data.stall_bedding.structured.banked_bedding_required ? "Required" : "—"} />
+          </>
+        ) : (
+          <KV label="Status" value="No structured bedding profile yet." />
+        )}
+      </SectionShell>
+
+      {/* Turnout */}
+      <SectionShell id="turnout" title={SECTION_LABELS.turnout}
+                    canEdit={canEdit && !isOwner}
+                    onEdit={() => openDrawer("turnout")}>
+        <StructuredLegacyEnvelope envelope={data.turnout} renderStructured={renderTurnoutStructured} />
+      </SectionShell>
+
+      {/* Handling & Behavior — owners never see this section */}
+      <SectionShell id="handling_behavior" title={SECTION_LABELS.handling_behavior}
+                    canEdit={canEdit && !isOwner}
+                    onEdit={() => openDrawer("handling_behavior")}>
+        {isOwner ? (
+          <HiddenPlaceholder label="handling_behavior" />
+        ) : (
+          <StructuredLegacyEnvelope envelope={data.handling_behavior} />
+        )}
+      </SectionShell>
+
+      {/* Riding & Training */}
+      <SectionShell id="riding_training" title={SECTION_LABELS.riding_training}
+                    canEdit={canEdit && !isOwner}
+                    onEdit={() => openDrawer("riding_training")}>
+        <StructuredLegacyEnvelope envelope={data.riding_training} renderStructured={renderRidingTrainingStructured} />
+      </SectionShell>
+
+      {/* Equipment */}
+      <SectionShell id="equipment" title="Equipment"
+                    canEdit={canEdit && !isOwner}
+                    onEdit={() => openDrawer("equipment_new")}>
+        {Array.isArray(data.equipment) && data.equipment.length > 0 ? (
+          <ul className="space-y-1.5">
+            {data.equipment.map((eq) => (
+              <li key={eq.id} className="flex items-center justify-between text-[13px]">
+                <span className="text-equine-silver">
+                  {eq.category}{eq.label ? ` — ${eq.label}` : ""}
+                  {eq.status && eq.status !== "active" ? (
+                    <span className="ml-2 text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45">
+                      ({eq.status})
+                    </span>
+                  ) : null}
+                </span>
+                {canEdit && !isOwner ? (
+                  <button
+                    type="button"
+                    onClick={() => openDrawer("equipment_edit", { equipment: eq })}
+                    data-testid={`horse-ledger-equipment-edit-${eq.id}`}
+                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55 hover:text-equine-silver"
+                  >
+                    Edit
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <KV label="Status" value="No equipment recorded." />
+        )}
+      </SectionShell>
+
+      {/* Service providers (staff view only — owners see hidden list per backend) */}
+      <SectionShell id="service_providers" title="Service providers"
+                    canEdit={canEdit && !isOwner}
+                    onEdit={() => openDrawer("provider_new")}>
+        {Array.isArray(data.service_providers) && data.service_providers.length === 0 ? (
+          <KV label="Status" value="No providers assigned yet." />
+        ) : (
+          <ul className="space-y-1.5">
+            {(data.service_providers || []).map((sp, idx) => (
+              <li key={sp.id || idx} className="text-[13px] text-equine-silver/80 flex items-center justify-between">
+                <span>{sp.category}{sp.name ? ` — ${sp.name}` : ""}</span>
+                {canEdit && !isOwner && sp.assignment_id ? (
+                  <button
+                    type="button"
+                    onClick={() => openDrawer("assignment_edit", { assignment: sp })}
+                    data-testid={`horse-ledger-assignment-edit-${sp.assignment_id}`}
+                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55 hover:text-equine-silver"
+                  >
+                    Edit
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+        {canEdit && !isOwner ? (
+          <button
+            type="button"
+            onClick={() => openDrawer("assignment_new")}
+            data-testid="horse-ledger-assignment-new"
+            className="mt-3 text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 hover:text-equine-silver"
+          >
+            + Assign provider to horse
+          </button>
+        ) : null}
+      </SectionShell>
+
+      {/* Daily Checks — Phase HorseOps-1C. Staff-only, owner UI gets nothing. */}
+      {STAFF_ROLES.has(role) && !isOwner ? (
+        <DailyChecksSection
+          horseId={horseId}
+          checks={data.daily_checks_recent || []}
+          currentUserId={user?.id}
+          role={role}
+          requiredExperience={data.handling_behavior?.structured?.required_staff_experience_level || null}
+          callerExperience={user?.experience_level || null}
+          onAddCheck={(type) => openDrawer("daily_check_new", { check_type: type })}
+          onAmend={(check) => openDrawer("daily_check_amend", { check })}
+        />
+      ) : null}
+
+      {/* Alerts — Phase HorseOps-1D. Staff-only, owner UI gets nothing. */}
+      {STAFF_ROLES.has(role) && !isOwner ? (
+        <AlertsSection
+          horseId={horseId}
+          alerts={data.alerts_open || []}
+          role={role}
+          onTransition={() => refetch()}
+        />
+      ) : null}
+
+      {/* History — Phase HorseOps-1D. Staff-only. */}
+      {STAFF_ROLES.has(role) && !isOwner ? (
+        <HistorySection horseId={horseId} />
+      ) : null}
+
+      {/* Owner requests — Phase HorseOps-1E. Manager/admin only. */}
+      {MUTATOR_ROLES.has(role) && !isOwner ? (
+        <OwnerRequestsSection horseId={horseId} />
+      ) : null}
+
+      {drawer ? (
+        <EditDrawerRouter
+          drawer={drawer}
+          horseId={horseId}
+          data={data}
+          onClose={closeDrawer}
+          onSaved={() => { closeDrawer(); refetch(); }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function ManagerPulse() {
+  const [items, setItems] = useState([]);
+  const [err, setErr] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get("/horse-ledger/pulse/manager")
+      .then((r) => {
+        if (!cancelled) {
+          setItems(Array.isArray(r.data?.items) ? r.data.items : []);
+          setErr(null);
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) setErr(e?.response?.data?.detail || "Could not load care pulse.");
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  if (err) {
+    return (
+      <div
+        data-testid="horse-ledger-manager-pulse-error"
+        className="rounded-lg border border-equine-silver/15 bg-equine-silver/5 px-4 py-3 text-[12.5px] text-equine-platinum/65"
+      >
+        {err}
+      </div>
+    );
+  }
+  if (!items.length) return null;
+
+  return (
+    <section
+      data-testid="horse-ledger-manager-pulse"
+      className="rounded-lg border border-equine-silver/10 bg-equine-black/35 p-4"
+    >
+      <div className="flex items-center justify-between gap-3 mb-3">
+        <div>
+          <div className="label-eyebrow">Manager pulse</div>
+          <div className="text-[12px] text-equine-platinum/50 mt-1">
+            Active care items by horse, sorted by severity and recency.
+          </div>
+        </div>
+      </div>
+      <div className="grid gap-2 md:grid-cols-2">
+        {items.slice(0, 4).map((item) => (
+          <div
+            key={item.horse_id}
+            data-testid={`horse-ledger-manager-pulse-${item.horse_id}`}
+            className="rounded border border-equine-silver/10 bg-equine-black/45 px-3 py-2"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="text-[13px] text-equine-silver">{item.horse_name}</div>
+              <div className="text-[10.5px] tracking-[0.16em] uppercase text-equine-platinum/55">
+                {item.top_severity}
+              </div>
+            </div>
+            <div className="text-[12px] text-equine-platinum/55 mt-1">
+              {item.open_count} active · {item.urgent_count} urgent · {item.attention_count} attention
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------
+// Drawer router — renders the right editor for the active drawer kind.
+// All drawers POST/PATCH to backend; on success they refetch the tab.
+// ---------------------------------------------------------------------
+function EditDrawerRouter({ drawer, horseId, data, onClose, onSaved }) {
+  if (drawer.kind === "feeding")
+    return <CareProfileSectionDrawer section="feeding" title="Feeding" eyebrow="Edit · Care Ledger"
+              horseId={horseId} initial={data.feeding?.structured} onClose={onClose} onSaved={onSaved}
+              fields={[
+                { name: "grain_feed_type", kind: "text", label: "Grain / feed type" },
+                { name: "amount_value", kind: "number", label: "Amount" },
+                { name: "amount_unit", kind: "select", label: "Amount unit", options: ["lb", "kg", "scoop", "flake"] },
+                { name: "schedule", kind: "schedule", label: "Schedule" },
+                { name: "prep_instructions", kind: "textarea", label: "Prep instructions" },
+                { name: "horse_preferences", kind: "textarea", label: "Horse preferences" },
+                { name: "sensitivities", kind: "textarea", label: "Sensitivities" },
+                { name: "staff_only_warnings", kind: "textarea", label: "Staff-only warnings" },
+              ]}
+            />;
+
+  if (drawer.kind === "hay_access")
+    return <CareProfileSectionDrawer section="hay_access" title="Hay & Hay Nets" eyebrow="Edit · Care Ledger"
+              horseId={horseId} initial={data.hay_access?.structured} onClose={onClose} onSaved={onSaved}
+              fields={[
+                { name: "access_type", kind: "select", label: "Access type", options: ["free_choice", "scheduled", "limited"] },
+                { name: "hay_type", kind: "text", label: "Hay type" },
+                { name: "quantity_per_feeding", kind: "text", label: "Per feeding" },
+                { name: "quantity_value", kind: "number", label: "Quantity value" },
+                { name: "quantity_unit", kind: "select", label: "Quantity unit", options: ["lb", "kg", "flake"] },
+                { name: "source_location", kind: "text", label: "Source location" },
+                { name: "allergy_restriction_notes", kind: "textarea", label: "Allergy / restriction notes" },
+                { name: "slow_feeder_used", kind: "toggle", label: "Slow feeder used" },
+                { name: "exception_notes", kind: "textarea", label: "Exception notes" },
+              ]}
+            />;
+
+  if (drawer.kind === "stall_bedding")
+    return <CareProfileSectionDrawer section="stall_bedding" title="Stall & Bedding" eyebrow="Edit · Care Ledger"
+              horseId={horseId} initial={data.stall_bedding?.structured} onClose={onClose} onSaved={onSaved}
+              fields={[
+                { name: "stall_number", kind: "text", label: "Stall number" },
+                { name: "barn_aisle_section", kind: "text", label: "Aisle / section" },
+                { name: "stall_type", kind: "select", label: "Stall type", options: ["box", "tie", "mare_motel"] },
+                { name: "bedding_type", kind: "select", label: "Bedding type", options: ["shavings", "straw", "pellets", "rubber_mat", "other"] },
+                { name: "bedding_depth_preference", kind: "text", label: "Bedding depth" },
+                { name: "banked_bedding_required", kind: "toggle", label: "Banked bedding required" },
+                { name: "dust_sensitivity", kind: "toggle", label: "Dust sensitivity" },
+                { name: "stall_safety_notes", kind: "textarea", label: "Stall safety notes" },
+                { name: "automatic_waterer_present", kind: "toggle", label: "Automatic waterer present" },
+              ]}
+            />;
+
+  if (drawer.kind === "turnout")
+    return <CareProfileSectionDrawer section="turnout" title="Turnout" eyebrow="Edit · Care Ledger"
+              horseId={horseId} initial={data.turnout?.structured} onClose={onClose} onSaved={onSaved}
+              fields={[
+                { name: "schedule", kind: "schedule", label: "Schedule" },
+                { name: "pasture_paddock_assignment", kind: "text", label: "Paddock / pasture" },
+                { name: "turnout_group", kind: "text", label: "Turnout group" },
+                { name: "buddies", kind: "text", label: "Buddies (comma-sep)" },
+                { name: "avoid", kind: "text", label: "Avoid (comma-sep)" },
+                { name: "grass_restrictions", kind: "textarea", label: "Grass restrictions" },
+                { name: "weather_rules", kind: "textarea", label: "Weather rules" },
+                { name: "required_apparel", kind: "text", label: "Required apparel" },
+                { name: "injury_risk_notes", kind: "textarea", label: "Injury risk notes" },
+                { name: "catching_notes", kind: "textarea", label: "Catching notes" },
+              ]}
+            />;
+
+  if (drawer.kind === "handling_behavior")
+    return <CareProfileSectionDrawer section="handling_behavior" title="Behavior & Handling" eyebrow="Edit · Care Ledger"
+              horseId={horseId} initial={data.handling_behavior?.structured} onClose={onClose} onSaved={onSaved}
+              fields={[
+                { name: "catching_notes", kind: "textarea", label: "Catching notes" },
+                { name: "grooming_sensitivities", kind: "textarea", label: "Grooming sensitivities" },
+                { name: "tacking_preferences", kind: "textarea", label: "Tacking preferences" },
+                { name: "trailer_loading_notes", kind: "textarea", label: "Trailer loading notes" },
+                { name: "clipping_notes", kind: "textarea", label: "Clipping notes" },
+                { name: "injection_behavior", kind: "text", label: "Injection behavior" },
+                { name: "farrier_behavior", kind: "text", label: "Farrier behavior" },
+                { name: "vet_behavior", kind: "text", label: "Vet behavior" },
+                { name: "known_risks", kind: "textarea", label: "Known risks" },
+                { name: "required_staff_experience_level", kind: "select", label: "Required staff experience", options: ["novice", "intermediate", "experienced", "advanced"] },
+              ]}
+            />;
+
+  if (drawer.kind === "riding_training")
+    return <CareProfileSectionDrawer section="riding_training" title="Riding & Training" eyebrow="Edit · Care Ledger"
+              horseId={horseId} initial={data.riding_training?.structured} onClose={onClose} onSaved={onSaved}
+              fields={[
+                { name: "discipline", kind: "text", label: "Discipline" },
+                { name: "current_level", kind: "text", label: "Current level" },
+                { name: "goals_short_term", kind: "textarea", label: "Short-term goals" },
+                { name: "goals_long_term", kind: "textarea", label: "Long-term goals" },
+                { name: "weekly_work_plan", kind: "textarea", label: "Weekly work plan" },
+                { name: "trainer_notes", kind: "textarea", label: "Trainer notes" },
+                { name: "exercise_restrictions", kind: "textarea", label: "Exercise restrictions" },
+                { name: "competition_goals", kind: "textarea", label: "Competition goals" },
+              ]}
+            />;
+
+  if (drawer.kind === "equipment_new" || drawer.kind === "equipment_edit")
+    return <EquipmentDrawer horseId={horseId} mode={drawer.kind === "equipment_edit" ? "edit" : "new"}
+              equipment={drawer.equipment} onClose={onClose} onSaved={onSaved} />;
+
+  if (drawer.kind === "provider_new")
+    return <ProviderDrawer horseId={horseId} onClose={onClose} onSaved={onSaved} />;
+
+  if (drawer.kind === "assignment_new" || drawer.kind === "assignment_edit")
+    return <AssignmentDrawer horseId={horseId} mode={drawer.kind === "assignment_edit" ? "edit" : "new"}
+              assignment={drawer.assignment} onClose={onClose} onSaved={onSaved} />;
+
+  if (drawer.kind === "daily_check_new")
+    return <DailyCheckDrawer horseId={horseId} mode="new"
+              initialType={drawer.check_type} onClose={onClose} onSaved={onSaved} />;
+
+  if (drawer.kind === "daily_check_amend")
+    return <DailyCheckDrawer horseId={horseId} mode="amend"
+              check={drawer.check} onClose={onClose} onSaved={onSaved} />;
+
+  if (drawer.kind === "visibility_policy")
+    return <VisibilityPolicyDrawer horseId={horseId} onClose={onClose} onSaved={onSaved} />;
+
+  if (drawer.kind === "visibility_template")
+    return <VisibilityTemplateDrawer onClose={onClose} />;
+
+  return null;
+}
+
+// ---------------------------------------------------------------------
+// Care-profile section drawer (feeding, hay_access, stall_bedding, etc.)
+// Renders a field list from a config and PATCHes /care-profile.
+// ---------------------------------------------------------------------
+function CareProfileSectionDrawer({ section, title, eyebrow, horseId, initial, fields, onClose, onSaved }) {
+  const [form, setForm] = useState(() => {
+    const init = {};
+    for (const f of fields) {
+      if (initial && initial[f.name] !== undefined && initial[f.name] !== null) {
+        init[f.name] = initial[f.name];
+      } else {
+        init[f.name] = f.kind === "toggle" ? false : "";
+      }
+    }
+    return init;
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+
+  const setField = (name, value) => setForm((prev) => ({ ...prev, [name]: value }));
+  const setSchedulePreset = (rows) => setForm((prev) => ({ ...prev, schedule: rows }));
+
+  const save = async () => {
+    setError(null);
+    // Only send non-empty fields, so we don't clobber existing data with blanks.
+    const payload = {};
+    for (const f of fields) {
+      const v = form[f.name];
+      if (f.kind === "toggle") {
+        // Always include toggle if it differs from initial false/undefined
+        if (initial && typeof initial[f.name] === "boolean") {
+          if (v !== initial[f.name]) payload[f.name] = v;
+        } else if (v === true) {
+          payload[f.name] = v;
+        }
+      } else if (v !== "" && v !== null && v !== undefined) {
+        payload[f.name] = v;
+      }
+    }
+    if (Object.keys(payload).length === 0) {
+      setError("Make a change first, then save.");
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.patch(`/horse-ledger/${horseId}/care-profile`, { [section]: payload });
+      onSaved();
+    } catch (e) {
+      setError(e?.response?.data?.detail || "Could not save.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Drawer open={true} title={title} eyebrow={eyebrow} onClose={onClose}
+            onSave={save} saving={saving} error={error}>
+      {fields.map((f) => {
+        const testid = `horse-ledger-${section}-field-${f.name}`;
+        if (f.kind === "textarea") return <TextArea key={f.name} label={f.label} name={f.name} value={form[f.name]} onChange={setField} testid={testid} />;
+        if (f.kind === "select")   return <Select   key={f.name} label={f.label} name={f.name} value={form[f.name]} onChange={setField} options={f.options} testid={testid} />;
+        if (f.kind === "toggle")   return <Toggle   key={f.name} label={f.label} name={f.name} value={!!form[f.name]} onChange={setField} testid={testid} />;
+        if (f.kind === "schedule") return <SchedulePresetPicker key={f.name} section={section} value={form[f.name]} onPreset={setSchedulePreset} testid={testid} />;
+        return <Field key={f.name} label={f.label} name={f.name} value={form[f.name]} onChange={setField} type={f.kind} testid={testid} />;
+      })}
+    </Drawer>
+  );
+}
+
+// ---------------------------------------------------------------------
+// Equipment drawer (POST new / PATCH retire)
+// ---------------------------------------------------------------------
+function EquipmentDrawer({ horseId, mode, equipment, onClose, onSaved }) {
+  const [form, setForm] = useState(() => ({
+    category: equipment?.category || "saddle",
+    label:    equipment?.label    || "",
+    brand:    equipment?.brand    || "",
+    size:     equipment?.size     || "",
+    fit_notes: equipment?.fit_notes || "",
+    status:   equipment?.status   || "active",
+  }));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+  const setField = (name, value) => setForm((p) => ({ ...p, [name]: value }));
+
+  const save = async () => {
+    setError(null);
+    setSaving(true);
+    try {
+      if (mode === "edit") {
+        const payload = {};
+        ["label", "brand", "size", "fit_notes", "status"].forEach((k) => {
+          if (form[k] !== (equipment?.[k] ?? "")) payload[k] = form[k];
+        });
+        if (Object.keys(payload).length === 0) {
+          setError("Make a change first, then save.");
+          setSaving(false);
+          return;
+        }
+        await api.patch(`/horse-ledger/${horseId}/equipment/${equipment.id}`, payload);
+      } else {
+        if (!form.category) { setError("category is required."); setSaving(false); return; }
+        const payload = { category: form.category };
+        ["label", "brand", "size", "fit_notes"].forEach((k) => {
+          if (form[k]) payload[k] = form[k];
+        });
+        await api.post(`/horse-ledger/${horseId}/equipment`, payload);
+      }
+      onSaved();
+    } catch (e) {
+      setError(e?.response?.data?.detail || "Could not save.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Drawer open={true}
+            title={mode === "edit" ? "Edit equipment" : "Add equipment"}
+            eyebrow="Equipment · Care Ledger"
+            onClose={onClose} onSave={save} saving={saving} error={error}>
+      <Select label="Category" name="category" value={form.category} onChange={setField}
+              options={["saddle", "bridle", "blanket", "boots", "halter", "bit", "girth", "other"]}
+              testid="horse-ledger-equipment-field-category" />
+      <Field  label="Label"    name="label"    value={form.label}    onChange={setField} testid="horse-ledger-equipment-field-label" />
+      <Field  label="Brand"    name="brand"    value={form.brand}    onChange={setField} testid="horse-ledger-equipment-field-brand" />
+      <Field  label="Size"     name="size"     value={form.size}     onChange={setField} testid="horse-ledger-equipment-field-size" />
+      <TextArea label="Fit notes" name="fit_notes" value={form.fit_notes} onChange={setField} testid="horse-ledger-equipment-field-fit_notes" />
+      {mode === "edit" ? (
+        <Select label="Status" name="status" value={form.status} onChange={setField}
+                options={["active", "retired"]}
+                testid="horse-ledger-equipment-field-status" />
+      ) : null}
+    </Drawer>
+  );
+}
+
+// ---------------------------------------------------------------------
+// Service provider drawer (POST new). Assignment drawer below.
+// ---------------------------------------------------------------------
+function ProviderDrawer({ horseId, onClose, onSaved }) {
+  const [form, setForm] = useState({ category: "vet", name: "", company: "", phone: "", email: "" });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+  const setField = (n, v) => setForm((p) => ({ ...p, [n]: v }));
+  const save = async () => {
+    setError(null); setSaving(true);
+    try {
+      if (!form.category || !form.name) {
+        setError("Category and name are required.");
+        setSaving(false); return;
+      }
+      const payload = { category: form.category, name: form.name };
+      ["company", "phone", "email"].forEach((k) => { if (form[k]) payload[k] = form[k]; });
+      await api.post(`/horse-ledger/${horseId}/service-providers`, payload);
+      onSaved();
+    } catch (e) {
+      setError(e?.response?.data?.detail || "Could not save.");
+    } finally { setSaving(false); }
+  };
+  return (
+    <Drawer open={true} title="Add service provider" eyebrow="Providers · Care Ledger"
+            onClose={onClose} onSave={save} saving={saving} error={error}>
+      <Select label="Category" name="category" value={form.category} onChange={setField}
+              options={PROVIDER_CATEGORIES} testid="horse-ledger-provider-field-category" />
+      <Field  label="Name"     name="name"     value={form.name}     onChange={setField} testid="horse-ledger-provider-field-name" />
+      <Field  label="Company"  name="company"  value={form.company}  onChange={setField} testid="horse-ledger-provider-field-company" />
+      <Field  label="Phone"    name="phone"    value={form.phone}    onChange={setField} testid="horse-ledger-provider-field-phone" />
+      <Field  label="Email"    name="email"    value={form.email}    onChange={setField} type="email" testid="horse-ledger-provider-field-email" />
+    </Drawer>
+  );
+}
+
+function AssignmentDrawer({ horseId, mode, assignment, onClose, onSaved }) {
+  const [providers, setProviders] = useState([]);
+  const [form, setForm] = useState(() => ({
+    provider_id:   assignment?.provider_id || "",
+    category:      assignment?.category    || "vet",
+    interval_days: assignment?.interval_days ?? "",
+    is_primary_for_horse: !!assignment?.is_primary_for_horse,
+    notes:         assignment?.notes || "",
+    status:        assignment?.status || "active",
+  }));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+  const setField = (n, v) => setForm((p) => ({ ...p, [n]: v }));
+
+  // Load barn providers so the manager can pick one. We just refetch
+  // the ledger and use its full provider catalog approximation, falling
+  // back to "type the id" if the endpoint isn't there.
+  useEffect(() => {
+    let cancelled = false;
+    api.get(`/horse-ledger/${horseId}`).then((r) => {
+      if (cancelled) return;
+      const sp = Array.isArray(r.data?.service_providers) ? r.data.service_providers : [];
+      setProviders(sp.filter((p) => p.id));
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [horseId]);
+
+  const save = async () => {
+    setError(null); setSaving(true);
+    try {
+      if (mode === "edit") {
+        const payload = {};
+        ["category", "interval_days", "is_primary_for_horse", "notes", "status"].forEach((k) => {
+          if (form[k] !== (assignment?.[k] ?? (k === "is_primary_for_horse" ? false : ""))) payload[k] = form[k];
+        });
+        if (Object.keys(payload).length === 0) {
+          setError("Make a change first, then save."); setSaving(false); return;
+        }
+        await api.patch(`/horse-ledger/${horseId}/provider-assignments/${assignment.id}`, payload);
+      } else {
+        if (!form.provider_id) { setError("provider_id is required."); setSaving(false); return; }
+        const payload = { provider_id: form.provider_id };
+        if (form.category) payload.category = form.category;
+        if (form.interval_days !== "" && form.interval_days !== null) payload.interval_days = Number(form.interval_days);
+        if (form.is_primary_for_horse) payload.is_primary_for_horse = true;
+        if (form.notes) payload.notes = form.notes;
+        await api.post(`/horse-ledger/${horseId}/provider-assignments`, payload);
+      }
+      onSaved();
+    } catch (e) {
+      setError(e?.response?.data?.detail || "Could not save.");
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <Drawer open={true}
+            title={mode === "edit" ? "Edit provider assignment" : "Assign provider"}
+            eyebrow="Providers · Care Ledger"
+            onClose={onClose} onSave={save} saving={saving} error={error}>
+      {mode === "new" ? (
+        providers.length > 0 ? (
+          <Select label="Provider" name="provider_id" value={form.provider_id} onChange={setField}
+                  options={providers.map((p) => p.id)}
+                  testid="horse-ledger-assignment-field-provider_id" />
+        ) : (
+          <Field label="Provider id" name="provider_id" value={form.provider_id} onChange={setField}
+                 placeholder="sp_..." testid="horse-ledger-assignment-field-provider_id" />
+        )
+      ) : null}
+      <Select label="Category" name="category" value={form.category} onChange={setField}
+              options={PROVIDER_CATEGORIES} testid="horse-ledger-assignment-field-category" />
+      <Field label="Interval (days)" name="interval_days" value={form.interval_days} onChange={setField}
+             type="number" testid="horse-ledger-assignment-field-interval_days" />
+      <Toggle label="Primary for this horse" name="is_primary_for_horse"
+              value={form.is_primary_for_horse} onChange={setField}
+              testid="horse-ledger-assignment-field-is_primary_for_horse" />
+      <TextArea label="Notes" name="notes" value={form.notes} onChange={setField}
+                testid="horse-ledger-assignment-field-notes" />
+      {mode === "edit" ? (
+        <Select label="Status" name="status" value={form.status} onChange={setField}
+                options={["active", "archived"]}
+                testid="horse-ledger-assignment-field-status" />
+      ) : null}
+    </Drawer>
+  );
+}
+
+// ---------------------------------------------------------------------
+// Owner-visibility policy drawer. Toggle which safe keys per section
+// owners are allowed to see. Forbidden keys are excluded from the UI;
+// the backend will reject them anyway.
+// ---------------------------------------------------------------------
+function VisibilityPolicyDrawer({ horseId, onClose, onSaved }) {
+  const [allow, setAllow] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+
+  const toggleKey = (section, key) => setAllow((prev) => {
+    const cur = new Set(prev[section] || []);
+    if (cur.has(key)) cur.delete(key); else cur.add(key);
+    return { ...prev, [section]: Array.from(cur) };
+  });
+
+  const save = async () => {
+    setError(null); setSaving(true);
+    try {
+      const sections = {};
+      for (const [section, keys] of Object.entries(allow)) {
+        if (keys && keys.length > 0) sections[section] = { allowlist: keys };
+      }
+      if (Object.keys(sections).length === 0) {
+        setError("Pick at least one key to share with the owner."); setSaving(false); return;
+      }
+      await api.put(`/horse-ledger/${horseId}/owner-visibility-policy`, { sections });
+      onSaved();
+    } catch (e) {
+      setError(e?.response?.data?.detail || "Could not save.");
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <Drawer open={true} title="Owner visibility policy"
+            eyebrow="Privacy · Care Ledger"
+            onClose={onClose} onSave={save} saving={saving} error={error}>
+      <p className="text-[12px] text-equine-platinum/60 leading-relaxed">
+        Pick the operational details this horse&apos;s owner is allowed to see.
+        Staff-only sections (Stall &amp; Bedding, Behavior &amp; Handling,
+        Service Providers, etc.) stay hidden regardless of this policy —
+        privacy is enforced on the server.
+      </p>
+      {Object.entries(POLICY_KEYS).map(([section, keys]) => (
+        <div key={section} className="border border-equine-silver/10 rounded p-3"
+             data-testid={`horse-ledger-policy-section-${section}`}>
+          <div className="label-eyebrow text-[10.5px] mb-2">{SECTION_LABELS[section] || section}</div>
+          <div className="space-y-1">
+            {keys.map((k) => (
+              <label key={k} className="flex items-center justify-between gap-3 text-[13px] py-1 cursor-pointer">
+                <span className="text-equine-silver/85">{k}</span>
+                <input
+                  type="checkbox"
+                  checked={(allow[section] || []).includes(k)}
+                  onChange={() => toggleKey(section, k)}
+                  data-testid={`horse-ledger-policy-${section}-${k}`}
+                  className="accent-equine-silver"
+                />
+              </label>
+            ))}
+          </div>
+        </div>
+      ))}
+    </Drawer>
+  );
+}
+
+function VisibilityTemplateDrawer({ onClose }) {
+  const [allow, setAllow] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [error, setError] = useState(null);
+  const [message, setMessage] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get("/horse-ledger/templates/owner-visibility")
+      .then((r) => {
+        if (cancelled) return;
+        const sections = r.data?.sections || {};
+        const next = {};
+        Object.entries(sections).forEach(([section, spec]) => {
+          next[section] = Array.isArray(spec?.allowlist) ? spec.allowlist : [];
+        });
+        setAllow(next);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  const toggleKey = (section, key) => setAllow((prev) => {
+    const cur = new Set(prev[section] || []);
+    if (cur.has(key)) cur.delete(key); else cur.add(key);
+    return { ...prev, [section]: Array.from(cur) };
+  });
+
+  const buildSections = () => {
+    const sections = {};
+    for (const [section, keys] of Object.entries(allow)) {
+      if (keys && keys.length > 0) sections[section] = { allowlist: keys };
+    }
+    return sections;
+  };
+
+  const saveTemplate = async () => {
+    setError(null); setMessage(null); setSaving(true);
+    try {
+      const sections = buildSections();
+      if (Object.keys(sections).length === 0) {
+        setError("Pick at least one key for the barn template.");
+        setSaving(false); return;
+      }
+      await api.put("/horse-ledger/templates/owner-visibility", { sections });
+      setMessage("Barn template saved.");
+    } catch (e) {
+      setError(e?.response?.data?.detail || "Could not save template.");
+    } finally { setSaving(false); }
+  };
+
+  const applyTemplate = async () => {
+    setError(null); setMessage(null); setApplying(true);
+    try {
+      const r = await api.post("/horse-ledger/templates/owner-visibility/apply", {});
+      setMessage(`Applied to ${r.data?.applied_count ?? 0} horses.`);
+    } catch (e) {
+      setError(e?.response?.data?.detail || "Could not apply template.");
+    } finally { setApplying(false); }
+  };
+
+  return (
+    <Drawer open={true} title="Barn visibility template"
+            eyebrow="Privacy · Care Ledger"
+            onClose={onClose} onSave={saveTemplate}
+            saving={saving} error={error}
+            saveLabel={saving ? "Saving…" : "Save template"}>
+      <p className="text-[12px] text-equine-platinum/60 leading-relaxed">
+        Set the default owner-visible fields for this barn, then apply it
+        across the horse roster. The server still rejects staff-only keys
+        and writes one per-horse policy row so owner reads stay unchanged.
+      </p>
+      {message ? (
+        <div
+          data-testid="horse-ledger-template-message"
+          className="text-[12.5px] text-equine-silver border border-equine-silver/20 bg-equine-silver/5 px-3 py-2 rounded"
+        >
+          {message}
+        </div>
+      ) : null}
+      {Object.entries(POLICY_KEYS).map(([section, keys]) => (
+        <div key={section} className="border border-equine-silver/10 rounded p-3"
+             data-testid={`horse-ledger-template-section-${section}`}>
+          <div className="label-eyebrow text-[10.5px] mb-2">{SECTION_LABELS[section] || section}</div>
+          <div className="space-y-1">
+            {keys.map((k) => (
+              <label key={k} className="flex items-center justify-between gap-3 text-[13px] py-1 cursor-pointer">
+                <span className="text-equine-silver/85">{k}</span>
+                <input
+                  type="checkbox"
+                  checked={(allow[section] || []).includes(k)}
+                  onChange={() => toggleKey(section, k)}
+                  data-testid={`horse-ledger-template-${section}-${k}`}
+                  className="accent-equine-silver"
+                />
+              </label>
+            ))}
+          </div>
+        </div>
+      ))}
+      <button
+        type="button"
+        onClick={applyTemplate}
+        disabled={applying || saving}
+        data-testid="horse-ledger-template-apply-all"
+        className="w-full text-[11px] tracking-[0.18em] uppercase text-equine-silver border border-equine-silver/25 bg-equine-silver/10 hover:bg-equine-silver/15 px-3 py-2 rounded disabled:opacity-40"
+      >
+        {applying ? "Applying…" : "Apply saved template to all horses"}
+      </button>
+    </Drawer>
+  );
+}
+
+
+
+// =====================================================================
+// Phase HorseOps-1C — Daily Checks section + drawer.
+// Staff-only. Owner UI never receives this surface; the backend also
+// returns `daily_checks_recent: []` for owners.
+// =====================================================================
+
+const QUICK_ACTIONS = [
+  { type: "feed",    label: "Feed given" },
+  { type: "hay",     label: "Hay checked" },
+  { type: "hay_net", label: "Hay net refilled" },
+  { type: "water",   label: "Water checked" },
+  { type: "bedding", label: "Bedding checked" },
+];
+
+const StatusBadge = ({ status }) => {
+  // Approved EquineSync palette only, with muted non-red status treatment.
+  const tone = ({
+    ok:              "border-equine-lilac/40 text-equine-lilac",
+    needs_attention: "border-equine-silver/40 text-equine-silver",
+    missed:          "border-equine-platinum/35 text-equine-platinum/80",
+    not_applicable:  "border-equine-silver/15 text-equine-platinum/55",
+  })[status] || "border-equine-silver/15 text-equine-platinum/55";
+  return (
+    <span
+      className={`text-[10px] tracking-[0.16em] uppercase px-2 py-0.5 rounded border ${tone}`}
+      data-testid={`daily-check-status-${status}`}
+    >
+      {STATUS_LABELS[status] || status}
+    </span>
+  );
+};
+
+const fmtWhen = (iso) => {
+  if (!iso) return "—";
+  try {
+    const d = new Date(iso);
+    return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  } catch { return iso; }
+};
+
+function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExperience, callerExperience, onAddCheck, onAmend }) {
+  const canAmend = (c) => MUTATOR_ROLES.has(role) || c?.checked_by_user_id === currentUserId;
+  const EXP_RANK = { novice: 0, intermediate: 1, experienced: 2, advanced: 3 };
+  const bypassesGate = MUTATOR_ROLES.has(role);
+  const callerRank = EXP_RANK[callerExperience || "novice"] ?? 0;
+  const requiredRank = requiredExperience ? (EXP_RANK[requiredExperience] ?? null) : null;
+  const isBlocked = !bypassesGate && requiredRank !== null && callerRank < requiredRank;
+  return (
+    <section
+      data-testid="horse-ledger-section-daily_checks"
+      className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+    >
+      <div className="flex items-center justify-between mb-3">
+        <div className="label-eyebrow">Daily checks</div>
+        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45">
+          Staff only
+        </span>
+      </div>
+
+      {/* Experience-gate banner — calm disabled state when blocked. */}
+      {isBlocked ? (
+        <div
+          data-testid="daily-check-experience-block"
+          className="mb-3 text-[12px] text-equine-platinum/70 border border-equine-silver/20 bg-equine-silver/5 px-3 py-2 rounded"
+        >
+          This horse requires{" "}
+          <span className="uppercase tracking-[0.16em] text-equine-silver/90">
+            {requiredExperience}
+          </span>{" "}
+          experience for operational checks. General notes are still available.
+        </div>
+      ) : null}
+
+      {/* Quick-action chips */}
+      <div className="flex flex-wrap gap-2 mb-4">
+        {QUICK_ACTIONS.map((a) => {
+          const disabled = isBlocked && a.type !== "general";
+          return (
+            <button
+              key={a.type}
+              type="button"
+              disabled={disabled}
+              onClick={disabled ? undefined : () => onAddCheck(a.type)}
+              data-testid={`daily-check-quick-${a.type}`}
+              className={`min-h-11 text-[11px] tracking-[0.18em] uppercase border px-3 py-2.5 rounded transition-colors ${
+                disabled
+                  ? "border-equine-silver/10 bg-equine-silver/0 text-equine-platinum/35 cursor-not-allowed"
+                  : "border-equine-silver/25 bg-equine-silver/5 text-equine-silver/90 hover:bg-equine-silver/10"
+              }`}
+            >
+              {a.label}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => onAddCheck("general")}
+          data-testid="daily-check-quick-general"
+          className="min-h-11 text-[11px] tracking-[0.18em] uppercase text-equine-platinum/65 hover:text-equine-silver border border-equine-silver/15 px-3 py-2.5 rounded transition-colors"
+        >
+          + Note
+        </button>
+      </div>
+
+      {/* Recent list */}
+      {checks.length === 0 ? (
+        <div className="text-[12.5px] text-equine-platinum/55 italic"
+             data-testid="daily-check-empty">
+          No checks recorded yet today. Tap a chip above to record one.
+        </div>
+      ) : (
+        <ul className="space-y-1.5">
+          {checks.map((c) => (
+            <li key={c.id}
+                data-testid={`daily-check-row-${c.id}`}
+                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[13px] py-2.5 border-b border-equine-silver/5 last:border-b-0">
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
+                <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/60 min-w-[68px]">
+                  {CHECK_TYPE_LABELS[c.check_type] || c.check_type}
+                </span>
+                <StatusBadge status={c.status} />
+                <span className="text-equine-silver/75 text-[12.5px]">
+                  {fmtWhen(c.checked_at)}
+                </span>
+                {c.notes ? (
+                  <span className="basis-full sm:basis-auto text-equine-platinum/55 text-[12px] break-words"
+                        data-testid={`daily-check-notes-${c.id}`}>
+                    · {c.notes}
+                  </span>
+                ) : null}
+              </div>
+              {canAmend(c) ? (
+                <button
+                  type="button"
+                  onClick={() => onAmend(c)}
+                  data-testid={`daily-check-amend-${c.id}`}
+                  className="self-start sm:self-auto min-h-11 px-3 text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55 hover:text-equine-silver border border-equine-silver/10 rounded"
+                >
+                  Amend
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------
+// Drawer: create / amend a daily check.
+// On amend, only `status` / `notes` / `payload` go through.
+// ---------------------------------------------------------------------
+function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved }) {
+  const { user } = useAuth();
+  const isAmend = mode === "amend";
+  const seedType = isAmend ? check?.check_type : (initialType || "general");
+  const seedStatus = isAmend ? (check?.status || "ok") : "ok";
+  const seedNotes = isAmend ? (check?.notes || "") : "";
+  const draftKey = buildHorseOpsDraftKey({
+    userId: user?.id || user?.email,
+    horseId,
+    form: isAmend ? `daily-check-amend-${check?.id || "unknown"}` : `daily-check-new-${seedType}`,
+  });
+
+  const [checkType] = useState(seedType);
+  const [status,  setStatus]  = useState(seedStatus);
+  const [notes,   setNotes]   = useState(seedNotes);
+  const [payload, setPayload] = useState(() => {
+    const seed = isAmend ? (check?.payload || {}) : {};
+    return {
+      hay_net:    seed.hay_net    || {},
+      hay_access: seed.hay_access || {},
+      water:      seed.water      || {},
+      feed:       seed.feed       || {},
+      bedding:    seed.bedding    || {},
+      general:    seed.general    || {},
+    };
+  });
+  const [saving, setSaving] = useState(false);
+  const [error,  setError]  = useState(null);
+  const [draftRestored, setDraftRestored] = useState(false);
+  const [draftReady, setDraftReady] = useState(false);
+
+  useEffect(() => {
+    const draft = loadHorseOpsDraft(draftKey);
+    if (!draft) { setDraftReady(true); return; }
+    if (draft.status) setStatus(draft.status);
+    if (typeof draft.notes === "string") setNotes(draft.notes);
+    if (draft.payload && typeof draft.payload === "object") {
+      setPayload((p) => ({
+        hay_net:    draft.payload.hay_net    || p.hay_net,
+        hay_access: draft.payload.hay_access || p.hay_access,
+        water:      draft.payload.water      || p.water,
+        feed:       draft.payload.feed       || p.feed,
+        bedding:    draft.payload.bedding    || p.bedding,
+        general:    draft.payload.general    || p.general,
+      }));
+    }
+    setDraftRestored(true);
+    setDraftReady(true);
+  }, [draftKey]);
+
+  const setPL = (section, key, value) =>
+    setPayload((p) => ({ ...p, [section]: { ...p[section], [key]: value } }));
+
+  const renderPayloadFields = () => {
+    if (checkType === "hay_net") return (
+      <>
+        <Field label="Nets checked" name="nets_checked" type="number"
+               value={payload.hay_net.nets_checked} onChange={(_, v) => setPL("hay_net", "nets_checked", v)}
+               testid="daily-check-payload-hay_net-nets_checked" />
+        <Field label="Nets refilled" name="nets_refilled" type="number"
+               value={payload.hay_net.nets_refilled} onChange={(_, v) => setPL("hay_net", "nets_refilled", v)}
+               testid="daily-check-payload-hay_net-nets_refilled" />
+        <Field label="Hay net id (optional)" name="hay_net_id"
+               value={payload.hay_net.hay_net_id} onChange={(_, v) => setPL("hay_net", "hay_net_id", v)}
+               testid="daily-check-payload-hay_net-hay_net_id" />
+      </>
+    );
+    if (checkType === "hay") return (
+      <>
+        <Toggle label="Free-choice available" name="free_choice_available"
+                value={!!payload.hay_access.free_choice_available}
+                onChange={(_, v) => setPL("hay_access", "free_choice_available", v)}
+                testid="daily-check-payload-hay_access-free_choice_available" />
+        <TextArea label="Exception (if any)" name="exception"
+                  value={payload.hay_access.exception}
+                  onChange={(_, v) => setPL("hay_access", "exception", v)}
+                  testid="daily-check-payload-hay_access-exception" />
+      </>
+    );
+    if (checkType === "water") return (
+      <>
+        <Toggle label="Bucket OK" name="bucket_ok"
+                value={!!payload.water.bucket_ok}
+                onChange={(_, v) => setPL("water", "bucket_ok", v)}
+                testid="daily-check-payload-water-bucket_ok" />
+        <Toggle label="Automatic waterer OK" name="automatic_waterer_ok"
+                value={!!payload.water.automatic_waterer_ok}
+                onChange={(_, v) => setPL("water", "automatic_waterer_ok", v)}
+                testid="daily-check-payload-water-automatic_waterer_ok" />
+        <Toggle label="Refilled" name="refilled"
+                value={!!payload.water.refilled}
+                onChange={(_, v) => setPL("water", "refilled", v)}
+                testid="daily-check-payload-water-refilled" />
+      </>
+    );
+    if (checkType === "feed") return (
+      <>
+        <Toggle label="Feed given" name="given"
+                value={!!payload.feed.given}
+                onChange={(_, v) => setPL("feed", "given", v)}
+                testid="daily-check-payload-feed-given" />
+        <Field label="Missed reason" name="missed_reason"
+               value={payload.feed.missed_reason}
+               onChange={(_, v) => setPL("feed", "missed_reason", v)}
+               testid="daily-check-payload-feed-missed_reason" />
+        <Field label="Amount" name="amount_value" type="number"
+               value={payload.feed.amount_value}
+               onChange={(_, v) => setPL("feed", "amount_value", v)}
+               testid="daily-check-payload-feed-amount_value" />
+        <Select label="Amount unit" name="amount_unit"
+                value={payload.feed.amount_unit}
+                onChange={(_, v) => setPL("feed", "amount_unit", v)}
+                options={["lb", "kg", "scoop", "flake"]}
+                testid="daily-check-payload-feed-amount_unit" />
+      </>
+    );
+    if (checkType === "bedding") return (
+      <>
+        <Select label="Condition" name="condition"
+                value={payload.bedding.condition}
+                onChange={(_, v) => setPL("bedding", "condition", v)}
+                options={["clean", "damp", "soiled"]}
+                testid="daily-check-payload-bedding-condition" />
+        <Toggle label="Top-off needed" name="top_off_needed"
+                value={!!payload.bedding.top_off_needed}
+                onChange={(_, v) => setPL("bedding", "top_off_needed", v)}
+                testid="daily-check-payload-bedding-top_off_needed" />
+        <Toggle label="Full strip needed" name="full_strip_needed"
+                value={!!payload.bedding.full_strip_needed}
+                onChange={(_, v) => setPL("bedding", "full_strip_needed", v)}
+                testid="daily-check-payload-bedding-full_strip_needed" />
+      </>
+    );
+    return (
+      <TextArea label="Observation" name="observation"
+                value={payload.general.observation}
+                onChange={(_, v) => setPL("general", "observation", v)}
+                testid="daily-check-payload-general-observation" />
+    );
+  };
+
+  const cleanedPayload = useCallback(() => {
+    const out = {};
+    const candidate = {
+      hay_net:    checkType === "hay_net" ? payload.hay_net    : null,
+      hay_access: checkType === "hay"     ? payload.hay_access : null,
+      water:      checkType === "water"   ? payload.water      : null,
+      feed:       checkType === "feed"    ? payload.feed       : null,
+      bedding:    checkType === "bedding" ? payload.bedding    : null,
+      general:    checkType === "general" ? payload.general    : null,
+    };
+    for (const [section, sub] of Object.entries(candidate)) {
+      if (!sub) continue;
+      const filtered = {};
+      for (const [k, v] of Object.entries(sub)) {
+        if (v === "" || v === null || v === undefined) continue;
+        filtered[k] = v;
+      }
+      if (Object.keys(filtered).length > 0) out[section] = filtered;
+    }
+    return out;
+  }, [checkType, payload]);
+
+  useEffect(() => {
+    if (!draftReady) return;
+    const pl = cleanedPayload();
+    const hasDraftValue =
+      status !== seedStatus ||
+      notes !== seedNotes ||
+      Object.keys(pl).length > 0;
+    if (hasDraftValue) {
+      saveHorseOpsDraft(draftKey, { status, notes, payload });
+    } else {
+      clearHorseOpsDraft(draftKey);
+    }
+  }, [cleanedPayload, draftKey, draftReady, status, notes, payload, seedStatus, seedNotes]);
+
+  const save = async () => {
+    setError(null); setSaving(true);
+    try {
+      const body = { status };
+      if (notes) body.notes = notes;
+      const pl = cleanedPayload();
+      if (Object.keys(pl).length > 0) body.payload = pl;
+      if (isAmend) {
+        await api.patch(`/horse-ledger/${horseId}/daily-checks/${check.id}`, body);
+      } else {
+        body.check_type = checkType;
+        await api.post(`/horse-ledger/${horseId}/daily-checks`, body);
+      }
+      clearHorseOpsDraft(draftKey);
+      onSaved();
+    } catch (e) {
+      setError(e?.response?.data?.detail || "Could not save daily check.");
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <Drawer
+      open={true}
+      eyebrow={isAmend ? "Amend · Daily check" : "New · Daily check"}
+      title={CHECK_TYPE_LABELS[checkType] || "Daily check"}
+      onClose={onClose} onSave={save} saving={saving} error={error}
+      saveLabel={isAmend ? "Save amendment" : "Record check"}
+    >
+      {draftRestored ? (
+        <div
+          data-testid="daily-check-draft-restored"
+          className="text-[12.5px] text-equine-platinum/70 border border-equine-silver/20 bg-equine-silver/5 px-3 py-2 rounded"
+        >
+          Draft restored on this device.
+        </div>
+      ) : null}
+      <Select label="Status" name="status" value={status} onChange={(_, v) => setStatus(v)}
+              options={["ok", "needs_attention", "missed", "not_applicable"]}
+              testid="daily-check-drawer-status" />
+      {renderPayloadFields()}
+      <TextArea label="Notes (staff-only — never shown to owners)"
+                name="notes" value={notes} onChange={(_, v) => setNotes(v)}
+                testid="daily-check-drawer-notes" rows={3} />
+    </Drawer>
+  );
+}
+
+
+// =====================================================================
+// Phase HorseOps-1D — Alerts + History sections.
+// Staff-only. Owner UI never sees these surfaces; the backend also
+// returns `alerts_open: []` and 403s on the history endpoint for owners.
+// =====================================================================
+
+const ALERT_TYPE_LABELS = {
+  feed:    "Feed",
+  hay:     "Hay",
+  hay_net: "Hay net",
+  water:   "Water",
+  bedding: "Bedding",
+  general: "General",
+};
+
+const SEVERITY_LABELS = {
+  info:      "Info",
+  attention: "Attention",
+  urgent:    "Urgent",
+};
+
+const ALERT_STATUS_LABELS = {
+  open:         "Open",
+  acknowledged: "Acked",
+  closed:       "Closed",
+};
+
+const SeverityBadge = ({ severity }) => {
+  // Approved EquineSync palette only. No red/orange warning wash here.
+  const tone = ({
+    info:      "border-equine-lilac/40 text-equine-lilac",
+    attention: "border-equine-silverBlue/45 text-equine-silverBlue",
+    urgent:    "border-equine-silver/55 text-equine-silver",
+  })[severity] || "border-equine-silver/15 text-equine-platinum/55";
+  return (
+    <span
+      className={`text-[10px] tracking-[0.18em] uppercase px-2 py-0.5 rounded border ${tone}`}
+      data-testid={`alert-severity-${severity}`}
+    >
+      {SEVERITY_LABELS[severity] || severity}
+    </span>
+  );
+};
+
+const AlertStatusPill = ({ status }) => (
+  <span
+    className="text-[10px] tracking-[0.16em] uppercase px-1.5 py-0.5 rounded bg-equine-silver/10 text-equine-platinum/75"
+    data-testid={`alert-status-${status}`}
+  >
+    {ALERT_STATUS_LABELS[status] || status}
+  </span>
+);
+
+function AlertsSection({ horseId, alerts, role, onTransition }) {
+  const [drawer, setDrawer] = useState(null); // { alert, mode }
+
+  // Severity counters.
+  const counts = alerts.reduce((acc, a) => {
+    acc[a.severity] = (acc[a.severity] || 0) + 1;
+    return acc;
+  }, {});
+
+  const transition = async (alert_id, body) => {
+    try {
+      await api.patch(`/horse-ledger/${horseId}/alerts/${alert_id}`, body);
+      onTransition();
+    } catch (e) {
+      console.error("alert transition failed", e); // eslint-disable-line no-console
+    }
+  };
+
+  return (
+    <section
+      data-testid="horse-ledger-section-alerts"
+      className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+    >
+      <div className="flex items-center justify-between mb-3">
+        <div className="label-eyebrow">Alerts</div>
+        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45">
+          Staff only
+        </span>
+      </div>
+
+      {/* Severity counter chips */}
+      <div className="flex flex-wrap gap-2 mb-4">
+        {["urgent", "attention", "info"].map((sev) => (
+          <span
+            key={sev}
+            data-testid={`alerts-severity-counter-${sev}`}
+            className="text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 bg-equine-silver/5 text-equine-silver/85 px-3 py-1.5 rounded"
+          >
+            {counts[sev] || 0} {SEVERITY_LABELS[sev]}
+          </span>
+        ))}
+      </div>
+
+      {alerts.length === 0 ? (
+        <div
+          data-testid="alerts-empty"
+          className="text-[12.5px] text-equine-platinum/55 italic"
+        >
+          No active alerts.
+        </div>
+      ) : (
+        <ul className="space-y-1.5">
+          {alerts.map((a) => (
+            <li
+              key={a.id}
+              data-testid={`alert-row-${a.id}`}
+              className="flex items-center justify-between gap-3 text-[13px] py-1.5 border-b border-equine-silver/5 last:border-b-0"
+            >
+              <div className="flex items-center gap-3 min-w-0 flex-wrap">
+                <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/60 min-w-[64px]">
+                  {ALERT_TYPE_LABELS[a.alert_type] || a.alert_type}
+                </span>
+                <SeverityBadge severity={a.severity} />
+                <AlertStatusPill status={a.status} />
+                {a.occurrence_count > 1 ? (
+                  <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55"
+                        data-testid={`alert-count-${a.id}`}>
+                    ×{a.occurrence_count}
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {a.status === "open" ? (
+                  <button
+                    type="button"
+                    onClick={() => transition(a.id, { status: "acknowledged" })}
+                    data-testid={`alert-ack-${a.id}`}
+                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/65 hover:text-equine-silver"
+                  >
+                    Ack
+                  </button>
+                ) : null}
+                {a.status !== "closed" ? (
+                  <button
+                    type="button"
+                    onClick={() => setDrawer({ alert: a, mode: "close" })}
+                    data-testid={`alert-close-${a.id}`}
+                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/65 hover:text-equine-silver"
+                  >
+                    Close
+                  </button>
+                ) : MUTATOR_ROLES.has(role) ? (
+                  <button
+                    type="button"
+                    onClick={() => transition(a.id, { status: "open" })}
+                    data-testid={`alert-reopen-${a.id}`}
+                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/65 hover:text-equine-silver"
+                  >
+                    Reopen
+                  </button>
+                ) : null}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {drawer ? (
+        <AlertCloseDrawer
+          horseId={horseId}
+          alert={drawer.alert}
+          onClose={() => setDrawer(null)}
+          onSaved={() => { setDrawer(null); onTransition(); }}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+function AlertCloseDrawer({ horseId, alert, onClose, onSaved }) {
+  const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+  const save = async () => {
+    setError(null); setSaving(true);
+    try {
+      const body = { status: "closed" };
+      if (note) body.resolution_note = note;
+      await api.patch(`/horse-ledger/${horseId}/alerts/${alert.id}`, body);
+      onSaved();
+    } catch (e) {
+      setError(e?.response?.data?.detail || "Could not close alert.");
+    } finally { setSaving(false); }
+  };
+  return (
+    <Drawer
+      open={true}
+      eyebrow="Resolve · Alert"
+      title={`Close ${ALERT_TYPE_LABELS[alert.alert_type] || alert.alert_type}`}
+      onClose={onClose}
+      onSave={save}
+      saving={saving}
+      error={error}
+      saveLabel="Close alert"
+    >
+      <TextArea
+        label="Resolution note (staff-only — never shown to owners)"
+        name="resolution_note"
+        value={note}
+        onChange={(_, v) => setNote(v)}
+        testid="alert-close-resolution_note"
+        rows={4}
+      />
+    </Drawer>
+  );
+}
+
+function HistorySection({ horseId }) {
+  const [items, setItems] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    api.get(`/horse-ledger/${horseId}/history`, { params: { limit: 50 } })
+      .then((r) => { if (!cancelled) setItems(r.data.items || []); })
+      .catch((e) => { if (!cancelled) setError(e?.response?.data?.detail || "Could not load history."); });
+    return () => { cancelled = true; };
+  }, [horseId]);
+
+  return (
+    <section
+      data-testid="horse-ledger-section-history"
+      className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+    >
+      <div className="flex items-center justify-between mb-3">
+        <div className="label-eyebrow">History</div>
+        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45">
+          Staff only
+        </span>
+      </div>
+      {error ? (
+        <div className="text-[12.5px] text-equine-platinum/85" data-testid="history-error">{error}</div>
+      ) : items === null ? (
+        <div className="text-[12.5px] text-equine-platinum/55 italic" data-testid="history-loading">Loading…</div>
+      ) : items.length === 0 ? (
+        <div className="text-[12.5px] text-equine-platinum/55 italic" data-testid="history-empty">No history yet.</div>
+      ) : (
+        <ul className="space-y-1">
+          {items.map((it, idx) => (
+            <li
+              key={`${it.entry_type}-${it.id || idx}-${it.ts}`}
+              data-testid={`history-entry-${it.entry_type}-${it.id || idx}`}
+              className="flex items-center gap-3 text-[12.5px] py-1 border-b border-equine-silver/5 last:border-b-0"
+            >
+              <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55 min-w-[80px]">
+                {it.entry_type === "daily_check" ? "Check"
+                  : it.entry_type === "alert"       ? "Alert"
+                  : "Audit"}
+              </span>
+              <span className="text-equine-silver/80 truncate">
+                {it.entry_type === "daily_check"
+                  ? `${CHECK_TYPE_LABELS[it.check_type] || it.check_type} · ${it.status}`
+                  : it.entry_type === "alert"
+                  ? `${ALERT_TYPE_LABELS[it.alert_type] || it.alert_type} · ${SEVERITY_LABELS[it.severity] || it.severity} · ${it.status}`
+                  : `${it.section}.${it.action}`}
+              </span>
+              <span className="ml-auto text-[11.5px] text-equine-platinum/55 shrink-0">
+                {it.ts ? new Date(it.ts).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "—"}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+
+
+// =====================================================================
+// Phase HorseOps-1E — manager/admin owner-requests panel.
+// =====================================================================
+function OwnerRequestsSection({ horseId }) {
+  const [items, setItems] = useState(null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy]   = useState(null);
+
+  const refetch = useCallback(() => {
+    return api.get(`/horse-ledger/${horseId}/owner-service-requests`)
+      .then((r) => { setItems(r.data.items || []); setError(null); })
+      .catch((e) => setError(e?.response?.data?.detail || "Could not load."));
+  }, [horseId]);
+  useEffect(() => { refetch(); }, [refetch]);
+
+  const setStatus = async (rid, status) => {
+    setBusy(rid);
+    try {
+      await api.patch(`/horse-ledger/${horseId}/owner-service-requests/${rid}`, { status });
+      await refetch();
+    } finally { setBusy(null); }
+  };
+
+  return (
+    <section
+      data-testid="horse-ledger-section-owner_requests"
+      className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+    >
+      <div className="flex items-center justify-between mb-3">
+        <div className="label-eyebrow">Owner requests</div>
+        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45">
+          Manager + admin
+        </span>
+      </div>
+      {error ? (
+        <div className="text-[12.5px] text-equine-platinum/85" data-testid="owner-requests-error">{error}</div>
+      ) : items === null ? (
+        <div className="text-[12.5px] text-equine-platinum/55 italic" data-testid="owner-requests-loading">Loading…</div>
+      ) : items.length === 0 ? (
+        <div className="text-[12.5px] text-equine-platinum/55 italic" data-testid="owner-requests-empty">No owner requests yet.</div>
+      ) : (
+        <ul className="space-y-2">
+          {items.map((r) => (
+            <li
+              key={r.id}
+              data-testid={`staff-owner-request-row-${r.id}`}
+              className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[13px] py-1.5 border-b border-equine-silver/5 last:border-b-0"
+            >
+              <div className="min-w-0">
+                <div className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55">
+                  {r.request_type} · {r.preferred_contact}
+                </div>
+                <div className="text-equine-silver/85 truncate">{r.message}</div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <select
+                  value={r.status}
+                  disabled={busy === r.id}
+                  onChange={(e) => setStatus(r.id, e.target.value)}
+                  data-testid={`staff-owner-request-status-mutator-${r.id}`}
+                  className="bg-equine-black/60 border border-equine-silver/15 rounded px-2 py-1 text-[12px] text-equine-silver"
+                >
+                  <option value="new">New</option>
+                  <option value="in_progress">In progress</option>
+                  <option value="resolved">Resolved</option>
+                </select>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}

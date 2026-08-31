@@ -1,0 +1,116 @@
+{
+  "theme_archetype": {
+    "theme": "Dark",
+    "archetype": "5 (Luxury)",
+    "description": "Cinematic, moody, and expensive. Uses deep graphite and navy tones layered with elegant typography and high contrast frost white text. Generous whitespace, calm, confident, asymmetrical."
+  },
+  "tailwind_config": {
+    "theme_extensions": {
+      "colors": {
+        "equine": {
+          "graphite": "#232734",
+          "navy": "#2E3550",
+          "platinum": "#F7F8FA",
+          "lilac": "#B8AECF"
+        }
+      },
+      "fontFamily": {
+        "display": ["Cormorant Garamond", "serif"],
+        "body": ["Inter", "sans-serif"]
+      }
+    }
+  },
+  "typography": {
+    "fonts": {
+      "display": "Cormorant Garamond, serif",
+      "body": "Inter, sans-serif"
+    },
+    "hierarchy": {
+      "h1": "text-5xl md:text-6xl font-display font-light tracking-tight text-equine-platinum",
+      "h2": "text-3xl md:text-4xl font-display font-light tracking-tight text-equine-platinum",
+      "h3": "text-xl md:text-2xl font-display font-medium text-equine-platinum",
+      "body": "text-base font-body text-equine-platinum/80 leading-relaxed",
+      "label": "text-xs font-body uppercase tracking-[0.2em] text-equine-lilac"
+    }
+  },
+  "layouts_and_spacing": {
+    "global_spacing": "Generous spacing. Use py-24 to py-32 for major sections.",
+    "role_cards_grid": "Asymmetrical Bento Grid (grid-cols-1 md:grid-cols-6). Example: Card 1 (col-span-4), Card 2 (col-span-2). Use gap-8.",
+    "container": "max-w-7xl mx-auto px-6 md:px-12",
+    "card_padding": "p-8 md:p-10"
+  },
+  "components_specs": {
+    "hero": {
+      "layout": "Single hero, elegant and confident. Clear headline + subhead.",
+      "classes": "min-h-[80vh] flex flex-col justify-center relative overflow-hidden",
+      "overlay": "bg-equine-graphite/60 or gradient overlay to ensure text contrast over background image.",
+      "ctas": "Primary CTA 'Join Equine Sync' (bg-equine-platinum text-equine-graphite font-medium px-8 py-4). Secondary 'Sign in' (text-equine-lilac hover:text-equine-platinum transition-colors)."
+    },
+    "trust_strip": {
+      "layout": "Horizontal banner underneath hero.",
+      "classes": "flex flex-wrap justify-between md:justify-center gap-8 md:gap-16 py-8 border-y border-white/5 bg-equine-navy/30",
+      "text_style": "font-body text-sm tracking-wide text-equine-lilac/80"
+    },
+    "role_cards": {
+      "style": "bg-equine-navy/50 border border-white/5 backdrop-blur-md hover:-translate-y-1 transition-all duration-300 group cursor-pointer",
+      "text_style": "font-display text-2xl text-equine-platinum group-hover:text-white",
+      "roles": [
+        "Horse Owner",
+        "Rider",
+        "Trainer",
+        "Barn/Facility",
+        "Service Provider"
+      ]
+    },
+    "pricing_band": {
+      "layout": "4-column grid (grid-cols-1 md:grid-cols-2 lg:grid-cols-4) gap-6",
+      "card_style": "bg-equine-navy/40 border border-white/5 p-8 flex flex-col relative overflow-hidden",
+      "most_popular": "For $49 tier. Add a subtle 1px border-equine-lilac/50 and a soft glow. Add a 'Most Popular' overline badge (bg-equine-lilac/10 text-equine-lilac px-3 py-1 text-xs tracking-wider font-body absolute top-6 right-6)."
+    },
+    "signup_wizard": {
+      "layout": "Centered narrow container (max-w-2xl) inside a py-20 section.",
+      "step_indicator": "3-step visual progress. Use text-equine-lilac for active step, text-white/20 for upcoming.",
+      "step_1": "Account basics: Name, Email, Phone, Password, Location, Role pick. Role pick should use custom Shadcn select or styled radio cards.",
+      "step_2": "Role-specific fields. Include a distinct 'Skip & complete later' pill/button (variant='ghost' text-equine-lilac hover:bg-equine-navy/50).",
+      "step_3": "Membership tier selection (compact cards) + Stripe checkout visual placeholder.",
+      "classes": "bg-equine-navy/80 border border-white/10 p-10 shadow-2xl backdrop-blur-xl"
+    },
+    "pending_review_banner": {
+      "layout": "Fixed top or inline prominent banner.",
+      "classes": "bg-equine-navy border-l-4 border-equine-lilac p-4 flex items-center gap-4 mb-8",
+      "text": "text-equine-platinum text-sm font-body tracking-wide"
+    }
+  },
+  "interactions_and_motion": {
+    "hover_states": "Cards lift slightly (-translate-y-1). Subtle border brightness increase.",
+    "entrance": "Staggered fade-up for role cards and pricing using Framer Motion.",
+    "transitions": "transition-all duration-500 ease-[cubic-bezier(0.23,1,0.32,1)]"
+  },
+  "media": {
+    "hero_background": {
+      "url": "https://images.unsplash.com/photo-1550785330-003a9afa3bd9?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NTN8MHwxfHNlYXJjaHwyfHxsdXh1cnklMjBlcXVlc3RyaWFuJTIwaG9yc2UlMjByaWRlcnxlbnwwfHx8fDE3ODEzNDE1NDl8MA&ixlib=rb-4.1.0&q=85",
+      "description": "Grayscale elegant horse rider, use as a subtle dark background with overlay."
+    },
+    "role_rider": {
+      "url": "https://images.unsplash.com/photo-1600715151005-e6d44b9ef840?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NTN8MHwxfHNlYXJjaHwzfHxsdXh1cnklMjBlcXVlc3RyaWFuJTIwaG9yc2UlMjByaWRlcnxlbnwwfHx8fDE3ODEzNDE1NDl8MA&ixlib=rb-4.1.0&q=85"
+    },
+    "role_trainer": {
+      "url": "https://images.unsplash.com/photo-1594768816441-1dd241ffaa67?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxOTB8MHwxfHNlYXJjaHwxfHxlcXVlc3RyaWFuJTIwdHJhaW5lcnxlbnwwfHx8fDE3ODEzNDE1NDl8MA&ixlib=rb-4.1.0&q=85"
+    },
+    "role_barn": {
+      "url": "https://images.unsplash.com/photo-1576692192914-9abed71b3ef9?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxODF8MHwxfHNlYXJjaHwxfHxtb2Rlcm4lMjBob3JzZSUyMGJhcm58ZW58MHx8fHwxNzgxMzQxNTQ5fDA&ixlib=rb-4.1.0&q=85"
+    },
+    "role_service_provider": {
+      "url": "https://images.unsplash.com/photo-1649127616601-6f0a3ea26eae?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2Njl8MHwxfHNlYXJjaHwxfHxlcXVlc3RyaWFuJTIwZmFycmllcnxlbnwwfHx8fDE3ODEzNDE1NjF8MA&ixlib=rb-4.1.0&q=85"
+    }
+  },
+  "instructions_to_main_agent": [
+    "Build using React (.js files, NOT .tsx) and Tailwind CSS.",
+    "Update tailwind.config.js with the provided colors (equine-graphite, etc.) and fonts (Cormorant Garamond, Inter).",
+    "Use 'lucide-react' for icons (e.g., checkmarks in pricing).",
+    "Use framer-motion for smooth entrance animations.",
+    "Ensure all interactive elements and forms have `data-testid` attributes.",
+    "Do NOT use HTML <select> or <input type='date'>. Use Shadcn components and strip away generic Vercel-like styles to match the luxury dark theme.",
+    "Implement the landing page at `/` and the signup wizard at `/signup`."
+  ]
+}

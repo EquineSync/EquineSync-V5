@@ -1,0 +1,771 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { useNavigate, useSearchParams, Link } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
+import { api, tokens } from "../lib/api";
+import { Logo } from "../components/Logo";
+import { Check, ArrowRight, ArrowLeft } from "lucide-react";
+import {
+  PLAN_ORDER, sortPlans, formatCents, annualSavingsPct, isPlanCheckoutable,
+} from "../lib/subscriptionBilling";
+import { ENROLLMENT_CONTEXT_BY_ID, ENROLLMENT_PATH_BY_ROLE } from "../lib/enrollmentPaths";
+
+// Phase 15.C — these recommendations map the marketplace role pick (Step 0)
+// to a default tier from the pricing addendum. Invited owner-portal access is
+// still free, but self-signup horse owners should see the Individual Owner plan.
+const ROLE_TO_PLAN = {
+  horse_owner: "individual_owner",
+  rider: "free",
+  trainer: "trainer_no_lesson",
+  service_provider: "service_provider_free",
+  barn_owner: "starter_barn",
+};
+const LOCAL_FREE_TIERS = new Set(["free", "service_provider_free"]);
+const PLAN_TIER_TO_ROLE = {
+  free: "horse_owner",
+  individual_owner: "horse_owner",
+  private_owner_plus: "horse_owner",
+  service_provider_free: "service_provider",
+  service_provider_premium: "service_provider",
+  starter_barn: "barn_owner",
+  advanced_barn: "barn_owner",
+  elite_barn: "barn_owner",
+  trainer_no_lesson: "trainer",
+  trainer_lesson_15: "trainer",
+  trainer_lesson_50: "trainer",
+};
+
+const ROLE_OPTIONS = [
+  { id: "horse_owner", label: "Horse Owner", blurb: "Track your horse's care, billing, progress.", recommendedTier: "individual_owner" },
+  { id: "rider", label: "Rider", blurb: "Log sessions, follow your training plan.", recommendedTier: "free" },
+  { id: "trainer", label: "Trainer", blurb: "Start with profile review, trainer intake, and approved assigned-work visibility.", recommendedTier: "trainer_no_lesson", pending: true },
+  { id: "barn_owner", label: "Barn Owner / Manager", blurb: "Run a full operation under one roof.", recommendedTier: "starter_barn", pending: true },
+  { id: "service_provider", label: "Service Provider", blurb: "Connect with barns that need your craft.", recommendedTier: "service_provider_free", pending: true },
+];
+
+const buildPlanFeatureRows = (plan) => {
+  const limits = plan?.feature_limits || {};
+  if (plan?.tier_code === "free") return ["1 invited owner profile"];
+  if (plan?.tier_code === "service_provider_free" || plan?.tier_code === "service_provider_premium") {
+    return ["1 provider profile"];
+  }
+  const rows = [];
+  if (limits.horses != null && limits.horses > 0) {
+    rows.push(`Up to ${limits.horses} horse${limits.horses === 1 ? "" : "s"}`);
+  }
+  if (limits.users != null && limits.users > 0) {
+    rows.push(`Up to ${limits.users} user${limits.users === 1 ? "" : "s"}`);
+  }
+  return rows;
+};
+
+const ROLE_PROFILE_FIELDS = {
+  horse_owner: [
+    { name: "horse_name", label: "Your horse's name", placeholder: "Optional" },
+    { name: "horse_breed", label: "Breed", placeholder: "Optional" },
+    { name: "discipline", label: "Discipline", placeholder: "Dressage, jumping, trail…" },
+  ],
+  rider: [
+    { name: "discipline", label: "Discipline", placeholder: "Dressage, jumping, trail…" },
+    { name: "skill_level", label: "Skill level", placeholder: "Beginner / Intermediate / Advanced" },
+    { name: "goals", label: "What are you working towards?", placeholder: "Optional", textarea: true },
+  ],
+  trainer: [
+    { name: "specialties", label: "Specialties", placeholder: "e.g. Hunter/Jumper, Eventing" },
+    { name: "years_experience", label: "Years of experience", placeholder: "Optional" },
+    { name: "certifications", label: "Certifications", placeholder: "Optional", textarea: true },
+  ],
+  barn_owner: [
+    { name: "barn_name", label: "Barn / facility name", placeholder: "" },
+    { name: "stall_capacity", label: "Stall capacity", placeholder: "Approx. number of stalls" },
+    { name: "boarding_options", label: "Boarding options", placeholder: "Full / Pasture / Self-care…", textarea: true },
+  ],
+  service_provider: [
+    { name: "service_type", label: "Service type", placeholder: "Veterinarian, farrier, body worker…" },
+    { name: "service_radius_miles", label: "Service radius (miles)", placeholder: "Optional" },
+    { name: "bio", label: "Short bio", placeholder: "Optional", textarea: true },
+  ],
+};
+
+const LIMITED_TRIAL_PROFILE_FIELDS = [
+  { name: "horse_name", label: "Horse's name", placeholder: "Optional" },
+  { name: "facility_or_provider_name", label: "Boarding facility, trainer, or provider", placeholder: "Name" },
+  { name: "facility_or_provider_contact", label: "Facility, trainer, or provider contact", placeholder: "Email or phone" },
+  { name: "relationship_to_horse", label: "Your relationship to the horse", placeholder: "Rider, parent/guardian, staff, leasee…", textarea: true },
+];
+
+const STEPS = ["Account", "Profile", "Membership"];
+
+export default function Signup() {
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const { setSession, refreshMe } = useAuth();
+
+  const initialRole = params.get("role");
+  const initialEnrollment = params.get("enrollment");
+  const requestedTier = params.get("tier");
+  const selectedEnrollment = ENROLLMENT_CONTEXT_BY_ID[initialEnrollment] || ENROLLMENT_PATH_BY_ROLE[initialRole];
+  const initialIsRole = ROLE_OPTIONS.some((r) => r.id === initialRole);
+  const initialEnrollmentRole = selectedEnrollment?.role;
+  const initialEnrollmentIsRole = ROLE_OPTIONS.some((r) => r.id === initialEnrollmentRole);
+  const resolvedInitialRole = initialIsRole ? initialRole : initialEnrollmentIsRole ? initialEnrollmentRole : "";
+  const requestedTierRole = PLAN_TIER_TO_ROLE[requestedTier];
+  const initialTierFromQuery = requestedTier &&
+    PLAN_ORDER.includes(requestedTier) &&
+    (!requestedTierRole || requestedTierRole === resolvedInitialRole)
+    ? requestedTier
+    : "";
+  const initialTier = selectedEnrollment?.limitedAccess
+    ? "free"
+    : initialTierFromQuery
+    ? initialTierFromQuery
+    : initialIsRole
+    ? ROLE_TO_PLAN[initialRole] || "free"
+    : initialEnrollmentIsRole
+    ? ROLE_TO_PLAN[initialEnrollmentRole] || "free"
+    : "";
+
+  const [stepIdx, setStepIdx] = useState(0);
+  const [form, setForm] = useState({
+    full_name: "",
+    email: "",
+    phone: "",
+    password: "",
+    location: "",
+    role: resolvedInitialRole,
+  });
+  const [profile, setProfile] = useState({});
+  const [tier, setTier] = useState(initialTier);
+  const [signupCycle, setSignupCycle] = useState("monthly");
+  // Plan catalog from /api/billing/plans — populated after the account is
+  // created (the endpoint requires auth). Falls back to an empty array, which
+  // hides the catalog UI and lets the user proceed on Free.
+  const [plans, setPlans] = useState([]);
+  const [err, setErr] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const role = ROLE_OPTIONS.find((r) => r.id === form.role);
+  const enrollmentContext = selectedEnrollment && selectedEnrollment.role === form.role ? selectedEnrollment : null;
+  const profileFields = enrollmentContext?.limitedAccess
+    ? LIMITED_TRIAL_PROFILE_FIELDS
+    : (ROLE_PROFILE_FIELDS[form.role] || []);
+  const selectedPlanForTier = plans.find((p) => p.tier_code === tier);
+
+  useEffect(() => {
+    if (!selectedEnrollment) navigate("/enroll", { replace: true });
+  }, [selectedEnrollment, navigate]);
+
+  // Lazy-load the plan catalog when Step 3 becomes reachable (after the
+  // account is created and the session is set in submitAccount).
+  useEffect(() => {
+    if (stepIdx < 1) return;
+    if (plans.length) return;
+    api.get("/billing/plans").then((r) => setPlans(sortPlans(r.data))).catch(() => setPlans([]));
+  }, [stepIdx, plans.length]);
+
+  const updateForm = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const updateProfile = (k, v) => setProfile((p) => ({ ...p, [k]: v }));
+
+  const canProceedStep0 = useMemo(() => {
+    return (
+      form.full_name.trim().length >= 2 &&
+      /\S+@\S+\.\S+/.test(form.email) &&
+      form.password.length >= 8 &&
+      !!form.role
+    );
+  }, [form]);
+
+  const submitAccount = async () => {
+    setErr("");
+    setSubmitting(true);
+    try {
+      const payload = {
+        email: form.email.trim().toLowerCase(),
+        password: form.password,
+        full_name: form.full_name.trim(),
+        role: form.role,
+        phone: form.phone || null,
+        location: form.location || null,
+        // Persist the intended plan at account creation so email verification
+        // can return paid self-signups to Membership instead of dropping them
+        // into a completed-service state before Stripe Checkout.
+        tier: tier || "free",
+        profile,
+        enrollment_path: enrollmentContext?.id || null,
+      };
+      const { data } = await api.post("/auth/signup", payload);
+      if (data.pending_verification) {
+        // Email-verification enforcement is ON — no session yet.
+        navigate(`/login?verify_email=${encodeURIComponent(payload.email)}`);
+        return data;
+      }
+      tokens.set({ token: data.token, refresh_token: data.refresh_token });
+      setSession(data.user);
+      return data;
+    } catch (e) {
+      const msg = e?.response?.data?.detail || "Could not create your account.";
+      setErr(typeof msg === "string" ? msg : "Could not create your account.");
+      throw e;
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const launchCheckout = async () => {
+    setErr("");
+    // Custom-contract tiers route to sales (no Stripe checkout).
+    const selected = plans.find((p) => p.tier_code === tier);
+    if (selected?.contact_sales) {
+      window.location.assign("mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry");
+      return;
+    }
+    // Phase 15.G — all catalog tiers now flow
+    // through the unified /api/subscriptions/checkout endpoint. Free
+    // short-circuits server-side ({url: null}) so we route to /dashboard
+    // directly. Paid tiers receive a Stripe Checkout URL and we navigate.
+    setSubmitting(true);
+    try {
+      if (LOCAL_FREE_TIERS.has(tier)) {
+        await api.post("/subscriptions/checkout", {
+          plan_tier_code: tier,
+          billing_cycle: "monthly",
+          origin_url: window.location.origin,
+        });
+        await refreshMe();
+        navigate("/dashboard");
+        return;
+      }
+      const selectedPlan = plans.find((p) => p.tier_code === tier);
+      // Phase 15.C — pick the safest cycle: prefer the user's selection, but
+      // fall back to whichever cycle is actually checkoutable. The Step 3 UI
+      // already disables the CTA when neither cycle is checkoutable, so by
+      // the time we get here at least one is guaranteed.
+      let cycleToUse = signupCycle;
+      if (!isPlanCheckoutable(selectedPlan, cycleToUse)) {
+        cycleToUse = signupCycle === "monthly" ? "annual" : "monthly";
+      }
+      const { data } = await api.post("/subscriptions/checkout", {
+        plan_tier_code: tier,
+        billing_cycle: cycleToUse,
+        origin_url: window.location.origin,
+      });
+      if (data.url) {
+        window.location.href = data.url;
+        return;
+      }
+      navigate("/dashboard");
+    } catch (e) {
+      setErr(e?.response?.data?.detail || "Could not start checkout.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const finalizeFreeRefreshed = async () => {
+    setSubmitting(true);
+    try {
+      // Phase 15.G — finalize on the unified endpoint instead of the
+      // sunset /membership/checkout (now returns 410).
+      await api.post("/subscriptions/checkout", {
+        plan_tier_code: "free",
+        billing_cycle: "monthly",
+        origin_url: window.location.origin,
+      });
+      await refreshMe();
+      navigate("/dashboard");
+    } catch (e) {
+      setErr("Could not finalize free plan.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // ----- Step actions -----
+  const nextStep = async () => {
+    setErr("");
+    if (stepIdx === 0) {
+      if (!canProceedStep0) {
+        setErr("Please complete name, email, an 8+ character password, and choose a role.");
+        return;
+      }
+      // Create account on transition from Step 0 → Step 1 so the next steps
+      // can call authenticated endpoints (checkout requires auth).
+      try {
+        await submitAccount();
+      } catch {
+        return;
+      }
+      setStepIdx(1);
+    } else if (stepIdx === 1) {
+      setStepIdx(2);
+    }
+  };
+
+  const skipProfile = () => {
+    setProfile({});
+    setStepIdx(2);
+  };
+
+  const back = () => setStepIdx((i) => Math.max(0, i - 1));
+
+  return (
+    <div className="min-h-screen w-full bg-equine-navyDeep text-white font-sans" data-testid="signup-page">
+      <header className="px-6 md:px-12 py-6 max-w-5xl mx-auto flex items-center justify-between">
+        <Logo onNavy />
+        <Link to="/" className="text-[12px] tracking-wide text-white/60 hover:text-white" data-testid="signup-back-landing">
+          ← Back to home
+        </Link>
+      </header>
+
+      <div className="max-w-2xl mx-auto px-6 pb-20">
+        {/* Step indicator */}
+        <div className="flex items-center justify-between mb-10" data-testid="signup-step-indicator">
+          {STEPS.map((label, i) => (
+            <React.Fragment key={label}>
+              <div className="flex items-center gap-3">
+                <div
+                  className={`w-7 h-7 rounded-full flex items-center justify-center text-[12px] font-medium border ${
+                    i < stepIdx
+                      ? "bg-brand-lilac text-brand-graphite border-brand-lilac"
+                      : i === stepIdx
+                      ? "border-brand-lilac text-brand-lilac"
+                      : "border-white/15 text-white/30"
+                  }`}
+                >
+                  {i < stepIdx ? <Check className="w-3.5 h-3.5" /> : i + 1}
+                </div>
+                <div className={`text-[12px] tracking-[0.2em] uppercase ${i === stepIdx ? "text-white" : "text-white/40"}`}>
+                  {label}
+                </div>
+              </div>
+              {i < STEPS.length - 1 && <div className="flex-1 h-px bg-white/10 mx-3" />}
+            </React.Fragment>
+          ))}
+        </div>
+
+        <div className="bg-equine-navy/60 border border-white/10 rounded-2xl p-8 md:p-10 backdrop-blur-xl shadow-2xl">
+          {/* Step 1 — account basics */}
+          {stepIdx === 0 && (
+            <div data-testid="signup-step-account">
+              <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium mb-3">Step 1 of 3</div>
+              <h2 className="font-display text-3xl md:text-4xl font-light text-white mb-2">Create your account</h2>
+              <p className="text-white/60 text-[14px] mb-8">A few basics — you can finish your profile later.</p>
+              {enrollmentContext && (
+                <div
+                  className="mb-6 rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 p-4"
+                  data-testid="signup-enrollment-context"
+                >
+                  <div className="text-[10.5px] tracking-[0.24em] uppercase text-brand-lilac mb-1">
+                    Enrollment path
+                  </div>
+                  <div className="flex items-start justify-between gap-4">
+                    <div>
+                      <div className="font-display text-xl text-white">{enrollmentContext.label}</div>
+                      <div className="mt-1 text-[12.5px] text-white/60 leading-relaxed">
+                        {enrollmentContext.summary}
+                      </div>
+                      {enrollmentContext.limitedAccess && (
+                        <div
+                          className="mt-2 text-[11px] tracking-[0.18em] uppercase text-brand-lilac"
+                          data-testid="signup-limited-trial-note"
+                        >
+                          Limited seven-day individual-owner trial
+                        </div>
+                      )}
+                    </div>
+                    <Link
+                      to="/enroll"
+                      className="text-[12px] text-brand-lilac hover:text-white whitespace-nowrap"
+                      data-testid="signup-change-enrollment"
+                    >
+                      Change
+                    </Link>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <Field label="Full name" required>
+                  <input
+                    value={form.full_name}
+                    onChange={(e) => updateForm("full_name", e.target.value)}
+                    className={inputCls}
+                    data-testid="signup-full-name"
+                    placeholder="Jane Doe"
+                  />
+                </Field>
+                <Field label="Email" required>
+                  <input
+                    type="email"
+                    value={form.email}
+                    onChange={(e) => updateForm("email", e.target.value)}
+                    className={inputCls}
+                    data-testid="signup-email"
+                    placeholder="you@your-barn.com"
+                  />
+                </Field>
+                <Field label="Phone">
+                  <input
+                    value={form.phone}
+                    onChange={(e) => updateForm("phone", e.target.value)}
+                    className={inputCls}
+                    data-testid="signup-phone"
+                    placeholder="Optional"
+                  />
+                </Field>
+                <Field label="Location">
+                  <input
+                    value={form.location}
+                    onChange={(e) => updateForm("location", e.target.value)}
+                    className={inputCls}
+                    data-testid="signup-location"
+                    placeholder="City, State"
+                  />
+                </Field>
+                <Field label="Password" required full>
+                  <input
+                    type="password"
+                    value={form.password}
+                    onChange={(e) => updateForm("password", e.target.value)}
+                    className={inputCls}
+                    data-testid="signup-password"
+                    placeholder="At least 8 characters"
+                  />
+                </Field>
+              </div>
+
+              <div className="mt-8">
+                <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium mb-3">Selected path</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3" data-testid="signup-role-grid">
+                  {role && (
+                    <div
+                      className="text-left p-4 rounded-xl border border-brand-lilac bg-brand-lilac/10"
+                      data-testid={`signup-role-${role.id}`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="font-display text-lg text-white">{role.label}</div>
+                        {role.pending && (
+                          <span className="text-[9px] tracking-[0.2em] uppercase text-brand-lilac bg-brand-lilac/10 border border-brand-lilac/30 px-1.5 py-0.5 rounded-full whitespace-nowrap">
+                            Review
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[12px] text-white/55 mt-1 leading-relaxed">{role.blurb}</div>
+                      <Link
+                        to="/enroll"
+                        className="mt-3 inline-flex text-[12px] text-brand-lilac hover:text-white"
+                        data-testid="signup-change-role-path"
+                      >
+                        Change enrollment path
+                      </Link>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {err && <div className="mt-5 text-equine-clay text-[13px]" data-testid="signup-error">{err}</div>}
+
+              <div className="mt-8 flex items-center justify-between">
+                <Link to="/login" className="text-[13px] text-white/60 hover:text-white" data-testid="signup-have-account">
+                  Already a member? Sign in
+                </Link>
+                <button
+                  onClick={nextStep}
+                  disabled={!canProceedStep0 || submitting}
+                  className="bg-white text-brand-graphite hover:bg-brand-lilac disabled:opacity-40 disabled:cursor-not-allowed transition-all px-6 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
+                  data-testid="signup-step-next"
+                >
+                  {submitting ? "Creating…" : "Continue"} <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Step 2 — profile */}
+          {stepIdx === 1 && (
+            <div data-testid="signup-step-profile">
+              <div className="flex items-center justify-between mb-3">
+                <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium">Step 2 of 3</div>
+                <button
+                  onClick={skipProfile}
+                  className="text-[12px] tracking-wide text-brand-lilac hover:text-white transition-colors px-3 py-1 rounded-full border border-brand-lilac/30 hover:bg-brand-lilac/10"
+                  data-testid="signup-skip-profile"
+                >
+                  Skip & complete later
+                </button>
+              </div>
+              <h2 className="font-display text-3xl md:text-4xl font-light text-white mb-2">
+                Tell us about your {role?.label?.toLowerCase()}
+              </h2>
+              <p className="text-white/60 text-[14px] mb-8">
+                Optional — fill out anything you want now, the rest can wait.
+              </p>
+
+              <div className="space-y-4">
+                {profileFields.map((f) => (
+                  <Field key={f.name} label={f.label} full>
+                    {f.textarea ? (
+                      <textarea
+                        rows={3}
+                        value={profile[f.name] || ""}
+                        onChange={(e) => updateProfile(f.name, e.target.value)}
+                        className={inputCls}
+                        data-testid={`signup-profile-${f.name}`}
+                        placeholder={f.placeholder}
+                      />
+                    ) : (
+                      <input
+                        value={profile[f.name] || ""}
+                        onChange={(e) => updateProfile(f.name, e.target.value)}
+                        className={inputCls}
+                        data-testid={`signup-profile-${f.name}`}
+                        placeholder={f.placeholder}
+                      />
+                    )}
+                  </Field>
+                ))}
+              </div>
+
+              <div className="mt-8 flex items-center justify-between">
+                <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">
+                  <ArrowLeft className="w-4 h-4" /> Back
+                </button>
+                <button
+                  onClick={nextStep}
+                  disabled={submitting}
+                  className="bg-white text-brand-graphite hover:bg-brand-lilac transition-all px-6 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
+                  data-testid="signup-step-next"
+                >
+                  Continue <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Step 3 — limited trial confirmation */}
+          {stepIdx === 2 && enrollmentContext?.limitedAccess && (
+            <div data-testid="signup-step-limited-trial">
+              <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium mb-3">Step 3 of 3</div>
+              <h2 className="font-display text-3xl md:text-4xl font-light text-white mb-2">
+                Start with limited individual-owner access
+              </h2>
+              <p className="text-white/60 text-[14px] mb-8 leading-relaxed">
+                We&apos;ll use your facility, trainer, or provider contact details to verify the right
+                workspace connection. Invite-based rider, guardian, and staff access remains separate.
+              </p>
+
+              <div className="rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 p-4">
+                <div className="text-[10.5px] tracking-[0.24em] uppercase text-brand-lilac mb-2">
+                  Limited trial posture
+                </div>
+                <div className="text-[13px] text-white/65 leading-relaxed">
+                  This starts as a modified individual-owner account, not a barn owner, manager,
+                  trainer, or service-provider workspace.
+                </div>
+              </div>
+
+              {err && <div className="mt-5 text-equine-clay text-[13px]" data-testid="signup-error">{err}</div>}
+
+              <div className="mt-8 flex items-center justify-between flex-wrap gap-4">
+                <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">
+                  <ArrowLeft className="w-4 h-4" /> Back
+                </button>
+                <button
+                  onClick={finalizeFreeRefreshed}
+                  disabled={submitting}
+                  className="bg-white text-brand-graphite hover:bg-brand-lilac transition-all px-7 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
+                  data-testid="signup-finish-limited-trial"
+                >
+                  {submitting ? "Finishing…" : "Continue with limited access"} <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Step 3 — membership + Stripe (Phase 15.C) */}
+          {stepIdx === 2 && !enrollmentContext?.limitedAccess && (
+            <div data-testid="signup-step-membership">
+              <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium mb-3">Step 3 of 3</div>
+              <div className="flex items-end justify-between flex-wrap gap-4 mb-3">
+                <h2 className="font-display text-3xl md:text-4xl font-light text-white">Choose your plan</h2>
+                {/* Monthly / Annual toggle — only meaningful for paid tiers */}
+                <div
+                  className="inline-flex bg-white/5 border border-white/10 rounded-full p-0.5"
+                  data-testid="signup-cycle-toggle"
+                  role="tablist"
+                  aria-label="Billing cycle"
+                >
+                  {["monthly", "annual"].map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setSignupCycle(c)}
+                      data-testid={`signup-cycle-${c}`}
+                      className={`px-4 py-1.5 text-[11.5px] tracking-wide uppercase rounded-full transition-colors ${
+                        signupCycle === c
+                          ? "bg-brand-lilac text-brand-graphite"
+                          : "text-white/65 hover:text-white"
+                      }`}
+                    >
+                      {c}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <p className="text-white/60 text-[14px] mb-8">
+                Paid plans include a <span className="text-brand-lilac font-medium">14-day free trial</span>.
+                Cancel from your account anytime — invited owner portal access stays free.
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" data-testid="signup-plan-grid">
+                {plans.length === 0 && (
+                  <div className="col-span-full text-white/40 text-[13px]" data-testid="signup-plan-empty">
+                    Loading plans…
+                  </div>
+                )}
+                {plans.map((p) => {
+                  const selected = tier === p.tier_code;
+                  const isFree = LOCAL_FREE_TIERS.has(p.tier_code) || p.monthly_price_cents === 0;
+                  const isContactSales = !!p.contact_sales;
+                  const featureRows = buildPlanFeatureRows(p);
+                  const priceCents =
+                    signupCycle === "annual" && p.annual_price_cents != null
+                      ? p.annual_price_cents
+                      : p.monthly_price_cents;
+                  const savings = annualSavingsPct(p);
+                  return (
+                    <button
+                      key={p.tier_code}
+                      type="button"
+                      onClick={() => setTier(p.tier_code)}
+                      className={`text-left p-5 rounded-xl border transition-all flex flex-col ${
+                        selected
+                          ? "border-brand-lilac bg-brand-lilac/10"
+                          : "border-white/10 bg-white/5 hover:border-white/30"
+                      }`}
+                      data-testid={`signup-tier-${p.tier_code}`}
+                    >
+                      <div className="flex items-baseline justify-between gap-2">
+                        <div className="font-display text-xl text-white capitalize">{p.name || p.tier_code}</div>
+                      </div>
+                      <div className="mt-2 text-white font-display text-2xl">
+                        {isContactSales ? (
+                          "Let's talk"
+                        ) : isFree ? (
+                          <>$0<span className="text-[12px] text-white/40 font-sans"> /mo</span></>
+                        ) : (
+                          <>
+                            {formatCents(priceCents)}
+                            <span className="text-[12px] text-white/40 font-sans">
+                              {signupCycle === "annual" ? " /yr" : " /mo"}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      {signupCycle === "annual" && savings != null && !isContactSales && !isFree && (
+                        <div className="mt-1 text-[10.5px] tracking-[0.2em] uppercase text-brand-lilac" data-testid={`signup-savings-${p.tier_code}`}>
+                          Save {savings}%
+                        </div>
+                      )}
+                      <div className="text-[12.5px] text-white/55 mt-2 leading-relaxed flex-1">{p.description}</div>
+                      {featureRows.length > 0 && (
+                        <div className="mt-3 text-[11.5px] text-white/55 space-y-1">
+                          {featureRows.map((row) => (
+                            <div key={row} className="flex items-center gap-1.5"><Check className="w-3 h-3 text-brand-lilac" /> {row}</div>
+                          ))}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {err && <div className="mt-5 text-equine-clay text-[13px]" data-testid="signup-error">{err}</div>}
+
+              <div className="mt-8 flex items-center justify-between flex-wrap gap-4">
+                <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">
+                  <ArrowLeft className="w-4 h-4" /> Back
+                </button>
+                {LOCAL_FREE_TIERS.has(tier) ? (
+                  <button
+                    onClick={launchCheckout}
+                    disabled={submitting}
+                    className="bg-white text-brand-graphite hover:bg-brand-lilac transition-all px-7 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
+                    data-testid="signup-finish-free"
+                  >
+                    {submitting ? "Finishing…" : tier === "service_provider_free" ? "Start Service Provider Free" : "Start with Free"} <ArrowRight className="w-4 h-4" />
+                  </button>
+                ) : selectedPlanForTier?.contact_sales ? (
+                  <a
+                    href="mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry"
+                    className="bg-brand-lilac text-brand-graphite hover:bg-white transition-all px-7 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
+                    data-testid="signup-contact-sales"
+                  >
+                    Contact sales <ArrowRight className="w-4 h-4" />
+                  </a>
+                ) : (() => {
+                  // Phase 15.C — gate the paid CTA on Stripe price-ID readiness
+                  // (has_monthly / has_annual from /api/billing/plans). When
+                  // neither cycle has a price ID, the backend would 500 on
+                  // /api/subscriptions/checkout; surface a "Billing setup
+                  // pending" message instead. When only one cycle is available
+                  // we silently force that cycle.
+                  const selectedPlan = plans.find((p) => p.tier_code === tier);
+                  const cycleOk = isPlanCheckoutable(selectedPlan, signupCycle);
+                  const noCycles = selectedPlan && !selectedPlan.contact_sales && !selectedPlan.has_monthly && !selectedPlan.has_annual;
+                  const otherCycle = signupCycle === "monthly" ? "annual" : "monthly";
+                  const otherOk = isPlanCheckoutable(selectedPlan, otherCycle);
+                  return (
+                    <div className="flex flex-col items-end gap-2">
+                      <button
+                        onClick={launchCheckout}
+                        disabled={submitting || !tier || noCycles || (!cycleOk && !otherOk)}
+                        className="bg-brand-lilac text-brand-graphite hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed transition-all px-7 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
+                        data-testid="signup-start-trial"
+                      >
+                        {submitting ? "Starting…" : noCycles ? "Billing setup pending" : "Start 14-day free trial"}
+                        {!noCycles && <ArrowRight className="w-4 h-4" />}
+                      </button>
+                      {noCycles && (
+                        <div
+                          data-testid="signup-billing-setup-pending"
+                          className="text-equine-clay text-[12px] text-right max-w-[280px]"
+                        >
+                          Stripe pricing for {selectedPlan?.name || tier} is being configured.
+                          Pick a different plan or contact support to subscribe.
+                        </div>
+                      )}
+                      {!noCycles && !cycleOk && otherOk && (
+                        <div
+                          data-testid="signup-cycle-fallback-hint"
+                          className="text-white/60 text-[12px] text-right max-w-[280px]"
+                        >
+                          {signupCycle === "monthly" ? "Monthly" : "Annual"} pricing for {selectedPlan?.name || tier} isn&apos;t available yet —
+                          we&apos;ll start you on {otherCycle} instead.
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const inputCls =
+  "w-full bg-brand-graphite/50 border border-white/10 text-white placeholder:text-white/30 px-4 py-3 rounded-lg text-[14px] focus:outline-none focus:border-brand-lilac/60 transition-colors";
+
+function Field({ label, required, full, children }) {
+  return (
+    <label className={`block ${full ? "md:col-span-2" : ""}`}>
+      <span className="block text-[11px] tracking-[0.2em] uppercase text-white/60 mb-2">
+        {label}
+        {required && <span className="text-brand-lilac ml-1">*</span>}
+      </span>
+      {children}
+    </label>
+  );
+}
