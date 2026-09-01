@@ -33,7 +33,7 @@ Imported into V5:
 - root runtime/deploy/config files
 - current product image/design assets used by the app
 
-Intentionally not imported into V5:
+Initially not imported into V5:
 
 - historical `docs`
 - historical `governance`
@@ -42,6 +42,9 @@ Intentionally not imported into V5:
 - previous task `work`
 - root phase/build-next documentary packets
 
+Later V5 operating-reference PRs may import a small curated subset of current
+runbooks, reference docs, and active governance rules. Bulk historical evidence
+and governance archives remain in V4.
+
 This record does not grant production deployment, provider-live activity, final
 launch authorization, or closure of retained-open governance findings.
-
