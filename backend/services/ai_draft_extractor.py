@@ -57,6 +57,44 @@ AI_BLOCKED_ACTIONS = [
     "official_record_save",
     "ai_autonomous_mutation",
 ]
+
+
+def openai_api_key_mode(api_key: str | None) -> str:
+    """Return only configuration shape, never key material."""
+
+    key = (api_key or "").strip()
+    if not key:
+        return "missing"
+    if key.startswith("sk-proj-"):
+        return "project_secret_configured"
+    return "secret_configured"
+
+
+def ai_live_extraction_verification_snapshot(
+    env: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Build a redacted readiness snapshot for the opt-in OpenAI live proof."""
+
+    source = os.environ if env is None else env
+    api_key = source.get("OPENAI_API_KEY", "")
+    proof_enabled = source.get("RUN_AI_LIVE_EXTRACTION_PROOF") == "1"
+    api_key_configured = bool((api_key or "").strip())
+
+    return {
+        "provider": "openai",
+        "activation_target": "live_extraction_verification",
+        "api_key_mode": openai_api_key_mode(api_key),
+        "model": source.get("OPENAI_EXTRACTION_MODEL", DEFAULT_MODEL),
+        "proof_enabled": proof_enabled,
+        "api_key_configured": api_key_configured,
+        "ready_to_run_live_proof": proof_enabled and api_key_configured,
+        "draft_only": True,
+        "review_required": True,
+        "official_record_save_enabled": False,
+        "autonomous_mutation_enabled": False,
+    }
+
+
 HEALTH_REVIEW_BLOCKED_ACTIONS = [
     "diagnosis",
     "treatment_recommendation",

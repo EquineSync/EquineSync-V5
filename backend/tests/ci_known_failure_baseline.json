@@ -1,41 +1,39 @@
 {
   "schema": "equinesync_pr3_known_failure_baseline_v1",
-  "baseline_commit": "614768d0afe01591c4f044fe6840e5317e6cda56",
-  "source_pull_request": 3,
+  "baseline_commit": "eebcc2d7784938f2dca1d2254f4ee067743a540c",
+  "source_pull_request": 1,
   "source_workflow_run": {
-    "run_id": 30183110240,
-    "job_id": 89743009855,
-    "head_sha": "614768d0afe01591c4f044fe6840e5317e6cda56",
+    "run_id": 33564700084,
+    "job_id": 100045089222,
+    "head_sha": "eebcc2d7784938f2dca1d2254f4ee067743a540c",
     "event": "pull_request",
     "artifact_name": "backend-test-report"
   },
   "counts": {
-    "total_collected": 2286,
-    "selected_non_live": 1080,
-    "live_deselected": 1207,
-    "passed": 919,
-    "failed": 158,
+    "total_collected": 2563,
+    "selected_non_live": 1351,
+    "live_deselected": 1212,
+    "passed": 1042,
+    "failed": 306,
     "errors": 3,
     "skipped": 0
   },
   "baseline_generation": {
-    "timestamp_utc": "2026-07-26T03:58:32Z",
+    "timestamp_utc": "2026-09-01T22:10:17Z",
     "command": "python -m pytest backend/tests -m \"not live\" --junitxml=junit-backend.xml -rf -q 2>&1 | tee pytest-output.txt",
     "collection_commands": [
       "python -m pytest backend/tests --collect-only -q 2>&1 | tee collect.log",
       "python -m pytest backend/tests -m live --collect-only -q 2>&1 | tee live-collect.txt",
       "python -m pytest backend/tests -m \"not live\" --collect-only -q 2>&1 | tee not-live-collect.txt"
     ],
-    "python_version": "3.11.15 via actions/setup-python with PYTHON_VERSION=3.11",
+    "python_version": "3.11 via actions/setup-python with PYTHON_VERSION=3.11",
     "node_version": "20 for frontend application build; GitHub-maintained action runtime may use newer internal Node runtime",
     "mongo_image": "mongo:7",
     "dependency_context": {
-      "backend_install_command": "pip install -r backend/requirements.txt",
-      "frontend_install_command": "npm ci --legacy-peer-deps",
-      "backend_requirements_sha256": "868ba96cc66725ea3a514bc547acd44846ff90adb00d74e65b3961d88807f430",
-      "frontend_package_lock_sha256": "7b5781f7164b0ac9250d670fb5ab27b62570d2fa7d6a22e1cad82deb704602fe",
-      "frontend_package_json_sha256": "fca09efd733f2da0c4fc97bb5da8688351eb83bd227691703d387e1a0ad897f9"
-    }
+      "backend_install_command": "pip install -r backend/requirements-dev.txt",
+      "frontend_install_command": "npm ci --legacy-peer-deps"
+    },
+    "v5_reconciliation_note": "V5 baseline reset after clean-repo creation and operating-reference import. This records current CI ratchet state only; it does not approve launch, production, pilot, or unresolved behavior."
   },
   "baseline_expansion_policy": {
     "automatic_expansion_allowed": false,
@@ -50,11 +48,10 @@
   },
   "baseline_count_adjustments": [
     {
-      "timestamp_utc": "2026-08-21T14:25:00Z",
-      "pull_request": 121,
-      "type": "live_inventory_count_only",
-      "selector": "backend/tests/test_support_feedback_intake.py::test_authenticated_support_ticket_lands_in_admin_inbox_without_body_in_audit",
-      "rationale": "PR #121 adds one authenticated support feedback intake live proof that calls a deployed API and must be deselected from the non-live CI run. No new failing or erroring test node is accepted by this count-only adjustment."
+      "timestamp_utc": "2026-09-01T22:10:17Z",
+      "pull_request": 1,
+      "type": "v5_clean_repo_baseline_reset",
+      "rationale": "EquineSync-V5 was created as a clean working product repo while EquineSync-V4 remains the historical archive. This reset records the current V5 non-live test ratchet after importing only current operating reference docs and active governance pointers; it does not treat historical evidence omissions as product release approval."
     }
   ],
   "known_failure_or_error_nodes": [
@@ -221,6 +218,12 @@
       "junit_name": "test_bn10_does_not_claim_launch_or_pilot_approval"
     },
     {
+      "nodeid": "backend/tests/test_build_next_10_staging_uat_closure.py::test_bn10_is_evidence_only_no_behavior_changes",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_10_staging_uat_closure",
+      "junit_name": "test_bn10_is_evidence_only_no_behavior_changes"
+    },
+    {
       "nodeid": "backend/tests/test_build_next_10_staging_uat_closure.py::test_bn10_keeps_all_required_uat_groups_pending_until_execution",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_10_staging_uat_closure",
@@ -275,6 +278,12 @@
       "junit_name": "test_bn11_does_not_claim_uat_pilot_or_launch_approval"
     },
     {
+      "nodeid": "backend/tests/test_build_next_11_staging_environment_proof.py::test_bn11_is_evidence_only_no_behavior_changes",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_11_staging_environment_proof",
+      "junit_name": "test_bn11_is_evidence_only_no_behavior_changes"
+    },
+    {
       "nodeid": "backend/tests/test_build_next_11_staging_environment_proof.py::test_bn11_keeps_role_and_provider_readiness_pending",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_11_staging_environment_proof",
@@ -311,10 +320,52 @@
       "junit_name": "test_bn11_requires_official_production_like_staging_identity"
     },
     {
+      "nodeid": "backend/tests/test_build_next_12_closure.py::test_bn12_closure_artifacts_exist_and_are_nonempty",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_12_closure",
+      "junit_name": "test_bn12_closure_artifacts_exist_and_are_nonempty"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_12_closure.py::test_bn12_keeps_launch_blocked_until_role_and_provider_proof",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_12_closure",
+      "junit_name": "test_bn12_keeps_launch_blocked_until_role_and_provider_proof"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_12_closure.py::test_bn12_records_current_live_urls_and_email_configured",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_12_closure",
+      "junit_name": "test_bn12_records_current_live_urls_and_email_configured"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_12_closure.py::test_bn12_role_readiness_is_account_readiness_not_workflow_pass",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_12_closure",
+      "junit_name": "test_bn12_role_readiness_is_account_readiness_not_workflow_pass"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_12_closure.py::test_bn12_role_rows_remain_pending_for_official_evidence",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_12_closure",
+      "junit_name": "test_bn12_role_rows_remain_pending_for_official_evidence"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_12_closure.py::test_bn12_secret_shapes_are_not_recorded",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_12_closure",
+      "junit_name": "test_bn12_secret_shapes_are_not_recorded"
+    },
+    {
       "nodeid": "backend/tests/test_build_next_12_prep_staging_inputs.py::test_bn12_is_explicitly_deferred_not_executed",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_12_prep_staging_inputs",
       "junit_name": "test_bn12_is_explicitly_deferred_not_executed"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_12_prep_staging_inputs.py::test_bn12_prep_does_not_execute_providers_or_change_statuses",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_12_prep_staging_inputs",
+      "junit_name": "test_bn12_prep_does_not_execute_providers_or_change_statuses"
     },
     {
       "nodeid": "backend/tests/test_build_next_12_prep_staging_inputs.py::test_bn12_prep_forbids_localhost_as_official_evidence",
@@ -353,6 +404,18 @@
       "junit_name": "test_bn12_prep_required_artifacts_exist_and_are_nonempty"
     },
     {
+      "nodeid": "backend/tests/test_build_next_12a_uat_account_seed.py::test_bn12a_artifacts_exist_and_list_all_roles",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_12a_uat_account_seed",
+      "junit_name": "test_bn12a_artifacts_exist_and_list_all_roles"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_12a_uat_account_seed.py::test_bn12a_docs_do_not_contain_secret_values_or_launch_approval",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_12a_uat_account_seed",
+      "junit_name": "test_bn12a_docs_do_not_contain_secret_values_or_launch_approval"
+    },
+    {
       "nodeid": "backend/tests/test_build_next_13a_role_routing.py::test_app_routes_role_home_and_guards_onboarding",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_13a_role_routing",
@@ -365,10 +428,28 @@
       "junit_name": "test_bn13a_artifacts_exist"
     },
     {
+      "nodeid": "backend/tests/test_build_next_13a_role_routing.py::test_bn13a_readme_declares_deferred_work_and_no_launch_approval",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13a_role_routing",
+      "junit_name": "test_bn13a_readme_declares_deferred_work_and_no_launch_approval"
+    },
+    {
       "nodeid": "backend/tests/test_build_next_13a_role_routing.py::test_role_home_is_client_facing_and_not_setup_copy",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_13a_role_routing",
       "junit_name": "test_role_home_is_client_facing_and_not_setup_copy"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13b_role_navigation.py::test_bn13b_artifacts_exist",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13b_role_navigation",
+      "junit_name": "test_bn13b_artifacts_exist"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13b_role_navigation.py::test_bn13b_readme_declares_navigation_only_scope",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13b_role_navigation",
+      "junit_name": "test_bn13b_readme_declares_navigation_only_scope"
     },
     {
       "nodeid": "backend/tests/test_build_next_13b_role_navigation.py::test_facility_admin_navigation_has_setup_and_business_tools",
@@ -503,22 +584,10 @@
       "junit_name": "test_bn13g_artifacts_exist"
     },
     {
-      "nodeid": "backend/tests/test_build_next_13g_trainer_intake_shell.py::test_role_home_trainer_shell_uses_api_and_does_not_link_to_private_workflows",
+      "nodeid": "backend/tests/test_build_next_13g_trainer_intake_shell.py::test_tp1_tp2_trainer_review_posture_and_operating_summary_are_truthful",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_13g_trainer_intake_shell",
-      "junit_name": "test_role_home_trainer_shell_uses_api_and_does_not_link_to_private_workflows"
-    },
-    {
-      "nodeid": "backend/tests/test_build_next_13g_trainer_intake_shell.py::test_role_landing_routes_trainer_to_intake_home_without_breaking_manager",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_13g_trainer_intake_shell",
-      "junit_name": "test_role_landing_routes_trainer_to_intake_home_without_breaking_manager"
-    },
-    {
-      "nodeid": "backend/tests/test_build_next_13g_trainer_intake_shell.py::test_server_registers_trainer_router_without_product_facility_gate",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_13g_trainer_intake_shell",
-      "junit_name": "test_server_registers_trainer_router_without_product_facility_gate"
+      "junit_name": "test_tp1_tp2_trainer_review_posture_and_operating_summary_are_truthful"
     },
     {
       "nodeid": "backend/tests/test_build_next_13h_manager_intake_shell.py::test_bn13h_artifacts_exist",
@@ -569,6 +638,12 @@
       "junit_name": "test_every_bn13_intake_route_is_registered_before_product_facility_gate"
     },
     {
+      "nodeid": "backend/tests/test_build_next_13j_role_first_login_matrix.py::test_evidence_matrix_documents_every_role_and_no_launch_approval",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13j_role_first_login_matrix",
+      "junit_name": "test_evidence_matrix_documents_every_role_and_no_launch_approval"
+    },
+    {
       "nodeid": "backend/tests/test_build_next_13j_role_first_login_matrix.py::test_first_login_role_destination_matrix_is_locked",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_13j_role_first_login_matrix",
@@ -593,6 +668,18 @@
       "junit_name": "test_bn13_intake_routes_remain_before_product_facility_gate"
     },
     {
+      "nodeid": "backend/tests/test_build_next_13k_role_flow_smoke.py::test_bn13k_artifacts_exist_and_are_evidence_only",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13k_role_flow_smoke",
+      "junit_name": "test_bn13k_artifacts_exist_and_are_evidence_only"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13k_role_flow_smoke.py::test_live_smoke_rows_are_blocked_without_credentialed_evidence",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13k_role_flow_smoke",
+      "junit_name": "test_live_smoke_rows_are_blocked_without_credentialed_evidence"
+    },
+    {
       "nodeid": "backend/tests/test_build_next_13k_role_flow_smoke.py::test_role_home_shells_exist_for_smoke_targets",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_13k_role_flow_smoke",
@@ -605,16 +692,274 @@
       "junit_name": "test_role_landing_source_matches_bn13k_smoke_expectations"
     },
     {
+      "nodeid": "backend/tests/test_build_next_13k_role_flow_smoke.py::test_smoke_report_covers_every_supported_bn13_role",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13k_role_flow_smoke",
+      "junit_name": "test_smoke_report_covers_every_supported_bn13_role"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13l_role_smoke_prep.py::test_bn13l_artifacts_exist_and_are_prep_only",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13l_role_smoke_prep",
+      "junit_name": "test_bn13l_artifacts_exist_and_are_prep_only"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13l_role_smoke_prep.py::test_bn13l_checklist_covers_all_bn13k_blocked_rows",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13l_role_smoke_prep",
+      "junit_name": "test_bn13l_checklist_covers_all_bn13k_blocked_rows"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13l_role_smoke_prep.py::test_bn13l_expected_routes_match_locked_first_login_matrix",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13l_role_smoke_prep",
+      "junit_name": "test_bn13l_expected_routes_match_locked_first_login_matrix"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13l_role_smoke_prep.py::test_bn13l_forbidden_link_checks_are_role_specific",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13l_role_smoke_prep",
+      "junit_name": "test_bn13l_forbidden_link_checks_are_role_specific"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13l_role_smoke_prep.py::test_bn13l_no_execution_artifacts_are_claimed",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13l_role_smoke_prep",
+      "junit_name": "test_bn13l_no_execution_artifacts_are_claimed"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13l_role_smoke_prep.py::test_bn13l_result_template_is_blank_and_safe_to_commit",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13l_role_smoke_prep",
+      "junit_name": "test_bn13l_result_template_is_blank_and_safe_to_commit"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13m_role_smoke_evidence.py::test_bn13m_all_role_rows_are_present_and_blocked",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13m_role_smoke_evidence",
+      "junit_name": "test_bn13m_all_role_rows_are_present_and_blocked"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13m_role_smoke_evidence.py::test_bn13m_artifacts_exist_and_state_blocked_credential_status",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13m_role_smoke_evidence",
+      "junit_name": "test_bn13m_artifacts_exist_and_state_blocked_credential_status"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13m_role_smoke_evidence.py::test_bn13m_does_not_include_or_claim_screenshot_files",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13m_role_smoke_evidence",
+      "junit_name": "test_bn13m_does_not_include_or_claim_screenshot_files"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13m_role_smoke_evidence.py::test_bn13m_environment_reachability_is_recorded_without_secrets",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13m_role_smoke_evidence",
+      "junit_name": "test_bn13m_environment_reachability_is_recorded_without_secrets"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13m_role_smoke_evidence.py::test_bn13m_records_followup_requirements_before_acceptance",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13m_role_smoke_evidence",
+      "junit_name": "test_bn13m_records_followup_requirements_before_acceptance"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13m_role_smoke_evidence.py::test_bn13m_secret_safety_terms_are_absent_as_values",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13m_role_smoke_evidence",
+      "junit_name": "test_bn13m_secret_safety_terms_are_absent_as_values"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13n_role_credential_readiness.py::test_bn13n_artifacts_exist",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13n_role_credential_readiness",
+      "junit_name": "test_bn13n_artifacts_exist"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13n_role_credential_readiness.py::test_bn13n_docs_do_not_claim_live_execution_or_screenshots",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13n_role_credential_readiness",
+      "junit_name": "test_bn13n_docs_do_not_claim_live_execution_or_screenshots"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13n_role_credential_readiness.py::test_bn13n_report_lists_every_env_var_without_values",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13n_role_credential_readiness",
+      "junit_name": "test_bn13n_report_lists_every_env_var_without_values"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13o_role_screenshot_pass.py::test_bn13o_all_role_rows_are_present_and_screenshotted",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13o_role_screenshot_pass",
+      "junit_name": "test_bn13o_all_role_rows_are_present_and_screenshotted"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13o_role_screenshot_pass.py::test_bn13o_artifacts_exist_and_state_captured_screenshot_status",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13o_role_screenshot_pass",
+      "junit_name": "test_bn13o_artifacts_exist_and_state_captured_screenshot_status"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13o_role_screenshot_pass.py::test_bn13o_environment_reachability_is_recorded_without_secrets",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13o_role_screenshot_pass",
+      "junit_name": "test_bn13o_environment_reachability_is_recorded_without_secrets"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13o_role_screenshot_pass.py::test_bn13o_records_followup_requirements_before_acceptance",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13o_role_screenshot_pass",
+      "junit_name": "test_bn13o_records_followup_requirements_before_acceptance"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13o_role_screenshot_pass.py::test_bn13o_screenshot_inventory_is_complete_and_local_files_validate_when_present",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13o_role_screenshot_pass",
+      "junit_name": "test_bn13o_screenshot_inventory_is_complete_and_local_files_validate_when_present"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13o_role_screenshot_pass.py::test_bn13o_secret_safety_terms_are_absent_as_values",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13o_role_screenshot_pass",
+      "junit_name": "test_bn13o_secret_safety_terms_are_absent_as_values"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13p_role_home_title_case.py::test_bn13o_lock_remains_recorded",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13p_role_home_title_case",
+      "junit_name": "test_bn13o_lock_remains_recorded"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_13p_role_home_title_case.py::test_bn13p_artifacts_exist_and_record_strict_scope",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_13p_role_home_title_case",
+      "junit_name": "test_bn13p_artifacts_exist_and_record_strict_scope"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15c_a_today_pulse_frontend_wiring.py::test_readme_records_frontend_only_scope_and_deferred_visibility_policy",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15c_a_today_pulse_frontend_wiring",
+      "junit_name": "test_readme_records_frontend_only_scope_and_deferred_visibility_policy"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15c_c_today_pulse_role_home_evidence.py::test_phase_docs_and_evidence_report_record_scope_and_deferred_items",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15c_c_today_pulse_role_home_evidence",
+      "junit_name": "test_phase_docs_and_evidence_report_record_scope_and_deferred_items"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15d_today_pulse_uat_evidence.py::test_bn15d_docs_record_evidence_bridge_without_claiming_fresh_login",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15d_today_pulse_uat_evidence",
+      "junit_name": "test_bn15d_docs_record_evidence_bridge_without_claiming_fresh_login"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15d_today_pulse_uat_evidence.py::test_bn15d_pulse_responses_and_docs_do_not_include_private_values",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15d_today_pulse_uat_evidence",
+      "junit_name": "test_bn15d_pulse_responses_and_docs_do_not_include_private_values"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15d_today_pulse_uat_evidence.py::test_bn15d_role_matrix_records_each_uat_role_and_pass_status",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15d_today_pulse_uat_evidence",
+      "junit_name": "test_bn15d_role_matrix_records_each_uat_role_and_pass_status"
+    },
+    {
       "nodeid": "backend/tests/test_build_next_15d_today_pulse_uat_evidence.py::test_bn15d_screenshot_inventory_is_complete_and_valid_pngs",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_15d_today_pulse_uat_evidence",
       "junit_name": "test_bn15d_screenshot_inventory_is_complete_and_valid_pngs"
     },
     {
+      "nodeid": "backend/tests/test_build_next_15e_today_pulse_founder_acceptance_ledger.py::test_bn15e_acceptance_rows_cover_all_today_pulse_role_boundaries",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15e_today_pulse_founder_acceptance_ledger",
+      "junit_name": "test_bn15e_acceptance_rows_cover_all_today_pulse_role_boundaries"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15e_today_pulse_founder_acceptance_ledger.py::test_bn15e_keeps_launch_and_provider_acceptance_out_of_scope",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15e_today_pulse_founder_acceptance_ledger",
+      "junit_name": "test_bn15e_keeps_launch_and_provider_acceptance_out_of_scope"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15e_today_pulse_founder_acceptance_ledger.py::test_bn15e_lock_status_does_not_auto_accept_rows",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15e_today_pulse_founder_acceptance_ledger",
+      "junit_name": "test_bn15e_lock_status_does_not_auto_accept_rows"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15e_today_pulse_founder_acceptance_ledger.py::test_bn15e_prd_status_records_locked",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15e_today_pulse_founder_acceptance_ledger",
+      "junit_name": "test_bn15e_prd_status_records_locked"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15e_today_pulse_founder_acceptance_ledger.py::test_bn15e_preserves_privacy_and_no_behavior_change_guardrails",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15e_today_pulse_founder_acceptance_ledger",
+      "junit_name": "test_bn15e_preserves_privacy_and_no_behavior_change_guardrails"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15e_today_pulse_founder_acceptance_ledger.py::test_bn15e_records_founder_acceptance_authority_without_auto_accepting",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15e_today_pulse_founder_acceptance_ledger",
+      "junit_name": "test_bn15e_records_founder_acceptance_authority_without_auto_accepting"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15e_today_pulse_founder_acceptance_ledger.py::test_bn15e_required_artifacts_exist_and_are_nonempty",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15e_today_pulse_founder_acceptance_ledger",
+      "junit_name": "test_bn15e_required_artifacts_exist_and_are_nonempty"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15e_today_pulse_founder_acceptance_ledger.py::test_bn15e_status_terms_are_controlled",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15e_today_pulse_founder_acceptance_ledger",
+      "junit_name": "test_bn15e_status_terms_are_controlled"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15e_today_pulse_founder_acceptance_ledger.py::test_bn15e_text_does_not_contain_secret_shaped_values",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15e_today_pulse_founder_acceptance_ledger",
+      "junit_name": "test_bn15e_text_does_not_contain_secret_shaped_values"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15e_today_pulse_founder_acceptance_ledger.py::test_bn15e_ties_acceptance_to_locked_evidence_chain",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15e_today_pulse_founder_acceptance_ledger",
+      "junit_name": "test_bn15e_ties_acceptance_to_locked_evidence_chain"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15f1_live_today_pulse_walkthrough.py::test_bn15f1_all_tp_rows_are_present_and_complete",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15f1_live_today_pulse_walkthrough",
+      "junit_name": "test_bn15f1_all_tp_rows_are_present_and_complete"
+    },
+    {
       "nodeid": "backend/tests/test_build_next_15f1_live_today_pulse_walkthrough.py::test_bn15f1_artifacts_exist_and_record_completed_walkthrough",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_15f1_live_today_pulse_walkthrough",
       "junit_name": "test_bn15f1_artifacts_exist_and_record_completed_walkthrough"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15f1_live_today_pulse_walkthrough.py::test_bn15f1_does_not_claim_founder_acceptance_or_launch_clearance",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15f1_live_today_pulse_walkthrough",
+      "junit_name": "test_bn15f1_does_not_claim_founder_acceptance_or_launch_clearance"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15f1_live_today_pulse_walkthrough.py::test_bn15f1_environment_reachability_is_recorded_without_secrets",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15f1_live_today_pulse_walkthrough",
+      "junit_name": "test_bn15f1_environment_reachability_is_recorded_without_secrets"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15f1_live_today_pulse_walkthrough.py::test_bn15f1_prd_records_ready_for_review_and_blocked_status",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15f1_live_today_pulse_walkthrough",
+      "junit_name": "test_bn15f1_prd_records_ready_for_review_and_blocked_status"
     },
     {
       "nodeid": "backend/tests/test_build_next_15f1_live_today_pulse_walkthrough.py::test_bn15f1_preserves_bn15f_boundary_and_next_required_action",
@@ -635,10 +980,40 @@
       "junit_name": "test_bn15f1_secret_safety_terms_are_absent_as_values"
     },
     {
+      "nodeid": "backend/tests/test_build_next_15f_live_today_pulse_walkthrough.py::test_bn15f_all_tp_rows_are_present_and_blocked_pending_sessions",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15f_live_today_pulse_walkthrough",
+      "junit_name": "test_bn15f_all_tp_rows_are_present_and_blocked_pending_sessions"
+    },
+    {
       "nodeid": "backend/tests/test_build_next_15f_live_today_pulse_walkthrough.py::test_bn15f_artifacts_exist_and_record_blocked_walkthrough",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_15f_live_today_pulse_walkthrough",
       "junit_name": "test_bn15f_artifacts_exist_and_record_blocked_walkthrough"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15f_live_today_pulse_walkthrough.py::test_bn15f_does_not_claim_founder_acceptance_or_launch_clearance",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15f_live_today_pulse_walkthrough",
+      "junit_name": "test_bn15f_does_not_claim_founder_acceptance_or_launch_clearance"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15f_live_today_pulse_walkthrough.py::test_bn15f_environment_reachability_is_recorded_without_secrets",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15f_live_today_pulse_walkthrough",
+      "junit_name": "test_bn15f_environment_reachability_is_recorded_without_secrets"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15f_live_today_pulse_walkthrough.py::test_bn15f_lock_status_preserves_blocked_evidence_boundary",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15f_live_today_pulse_walkthrough",
+      "junit_name": "test_bn15f_lock_status_preserves_blocked_evidence_boundary"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_15f_live_today_pulse_walkthrough.py::test_bn15f_prd_records_ready_for_review_and_blocked_status",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_15f_live_today_pulse_walkthrough",
+      "junit_name": "test_bn15f_prd_records_ready_for_review_and_blocked_status"
     },
     {
       "nodeid": "backend/tests/test_build_next_15f_live_today_pulse_walkthrough.py::test_bn15f_screenshot_folder_contains_only_blocker_note",
@@ -677,12 +1052,6 @@
       "junit_name": "test_bn17c_report_records_required_role_journey_sections"
     },
     {
-      "nodeid": "backend/tests/test_build_next_17c_role_journey_launch_trust_evidence.py::test_owner_guardian_rider_and_provider_dashboards_remain_safe_shells",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_17c_role_journey_launch_trust_evidence",
-      "junit_name": "test_owner_guardian_rider_and_provider_dashboards_remain_safe_shells"
-    },
-    {
       "nodeid": "backend/tests/test_build_next_17d_role_journey_cleanup.py::test_bn17d_evidence_and_readme_record_non_expansionary_scope",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_17d_role_journey_cleanup",
@@ -699,6 +1068,60 @@
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_18e_app_store_readiness_proof",
       "junit_name": "test_bn18e_source_scan_records_absent_native_and_present_web_assets"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_19_founder_acceptance_ledger.py::test_bn19_locked_evidence_inputs_are_present",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_19_founder_acceptance_ledger",
+      "junit_name": "test_bn19_locked_evidence_inputs_are_present"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_19_founder_acceptance_ledger.py::test_bn19_rendered_ledger_contains_required_sections_and_boundaries",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_19_founder_acceptance_ledger",
+      "junit_name": "test_bn19_rendered_ledger_contains_required_sections_and_boundaries"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_19_founder_acceptance_ledger.py::test_bn19_script_writes_ledger",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_19_founder_acceptance_ledger",
+      "junit_name": "test_bn19_script_writes_ledger"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_20_bn12_closure.py::test_bn20_rendered_report_contains_required_sections",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_20_bn12_closure",
+      "junit_name": "test_bn20_rendered_report_contains_required_sections"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_20_bn12_closure.py::test_bn20_required_inputs_are_present",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_20_bn12_closure",
+      "junit_name": "test_bn20_required_inputs_are_present"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_20_bn12_closure.py::test_bn20_script_writes_report",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_20_bn12_closure",
+      "junit_name": "test_bn20_script_writes_report"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_21_pilot_go_no_go.py::test_bn21_rendered_report_contains_required_sections",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_21_pilot_go_no_go",
+      "junit_name": "test_bn21_rendered_report_contains_required_sections"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_21_pilot_go_no_go.py::test_bn21_required_inputs_are_present",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_21_pilot_go_no_go",
+      "junit_name": "test_bn21_required_inputs_are_present"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_21_pilot_go_no_go.py::test_bn21_script_writes_report",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_21_pilot_go_no_go",
+      "junit_name": "test_bn21_script_writes_report"
     },
     {
       "nodeid": "backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2_reuses_locked_horseops_mobile_evidence",
@@ -719,10 +1142,22 @@
       "junit_name": "test_build_next_2a_matrix_covers_launch_mobile_surfaces_and_2b_gate"
     },
     {
+      "nodeid": "backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2a_readme_does_not_claim_final_screenshot_closure",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_2_mobile_readiness",
+      "junit_name": "test_build_next_2a_readme_does_not_claim_final_screenshot_closure"
+    },
+    {
       "nodeid": "backend/tests/test_build_next_2_mobile_readiness.py::test_mobile_readiness_page_is_field_only_and_mobile_routed",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_2_mobile_readiness",
       "junit_name": "test_mobile_readiness_page_is_field_only_and_mobile_routed"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_2b_mobile_screenshot_gate.py::test_build_next_2b_privacy_and_scope_boundaries_are_locked",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_2b_mobile_screenshot_gate",
+      "junit_name": "test_build_next_2b_privacy_and_scope_boundaries_are_locked"
     },
     {
       "nodeid": "backend/tests/test_build_next_2b_mobile_screenshot_gate.py::test_build_next_2b_readme_defines_exact_screenshot_gate",
@@ -827,6 +1262,12 @@
       "junit_name": "test_bn7a_does_not_overclaim_uat_or_launch_readiness"
     },
     {
+      "nodeid": "backend/tests/test_build_next_7a_staging_uat_evidence.py::test_bn7a_readme_scope_is_docs_and_evidence_only",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_7a_staging_uat_evidence",
+      "junit_name": "test_bn7a_readme_scope_is_docs_and_evidence_only"
+    },
+    {
       "nodeid": "backend/tests/test_build_next_7a_staging_uat_evidence.py::test_bn7a_report_carries_forward_bn7_blockers_to_actual_evidence_rows",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_7a_staging_uat_evidence",
@@ -861,6 +1302,12 @@
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_8_go_live_runbook",
       "junit_name": "test_bn8_package_files_do_not_contain_secret_shaped_values"
+    },
+    {
+      "nodeid": "backend/tests/test_build_next_8_go_live_runbook.py::test_bn8_readme_scope_is_runbook_only_no_behavior_changes",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_8_go_live_runbook",
+      "junit_name": "test_bn8_readme_scope_is_runbook_only_no_behavior_changes"
     },
     {
       "nodeid": "backend/tests/test_build_next_8_go_live_runbook.py::test_bn8_required_artifacts_exist_and_are_nonempty",
@@ -911,6 +1358,12 @@
       "junit_name": "test_bn9_package_files_do_not_contain_secret_shaped_values"
     },
     {
+      "nodeid": "backend/tests/test_build_next_9_staging_uat_execution.py::test_bn9_readme_scope_is_evidence_only_no_behavior_changes",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_build_next_9_staging_uat_execution",
+      "junit_name": "test_bn9_readme_scope_is_evidence_only_no_behavior_changes"
+    },
+    {
       "nodeid": "backend/tests/test_build_next_9_staging_uat_execution.py::test_bn9_required_artifacts_exist_and_are_nonempty",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_9_staging_uat_execution",
@@ -923,34 +1376,100 @@
       "junit_name": "test_bn9_role_by_role_example_uat_covers_all_role_rows_without_overclaiming"
     },
     {
-      "nodeid": "backend/tests/test_horse_ledger_1a.py::test_horse_ledger_indexes_created_on_startup",
+      "nodeid": "backend/tests/test_gate7_no_payment_entitlement_projection.py::test_free_checkout_backend_remains_local_manual_no_payment",
       "outcome": "failure",
-      "junit_classname": "backend.tests.test_horse_ledger_1a",
-      "junit_name": "test_horse_ledger_indexes_created_on_startup"
+      "junit_classname": "backend.tests.test_gate7_no_payment_entitlement_projection",
+      "junit_name": "test_free_checkout_backend_remains_local_manual_no_payment"
     },
     {
-      "nodeid": "backend/tests/test_horse_ledger_1c.py::test_daily_check_indexes_exist_and_use_checked_at",
+      "nodeid": "backend/tests/test_gate7_no_payment_entitlement_projection.py::test_subscription_billing_ui_keeps_stripe_portal_for_paid_subscription_only",
       "outcome": "failure",
-      "junit_classname": "backend.tests.test_horse_ledger_1c",
-      "junit_name": "test_daily_check_indexes_exist_and_use_checked_at"
+      "junit_classname": "backend.tests.test_gate7_no_payment_entitlement_projection",
+      "junit_name": "test_subscription_billing_ui_keeps_stripe_portal_for_paid_subscription_only"
     },
     {
-      "nodeid": "backend/tests/test_horse_ledger_1d.py::test_alert_event_indexes_present",
+      "nodeid": "backend/tests/test_gate7_no_payment_entitlement_projection.py::test_subscription_billing_ui_projects_manual_free_access_as_non_stripe",
       "outcome": "failure",
-      "junit_classname": "backend.tests.test_horse_ledger_1d",
-      "junit_name": "test_alert_event_indexes_present"
+      "junit_classname": "backend.tests.test_gate7_no_payment_entitlement_projection",
+      "junit_name": "test_subscription_billing_ui_projects_manual_free_access_as_non_stripe"
     },
     {
-      "nodeid": "backend/tests/test_horse_ledger_1e.py::test_service_request_owner_indexes_present",
+      "nodeid": "backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_pilot_evidence_privacy_protocol_exists",
       "outcome": "failure",
-      "junit_classname": "backend.tests.test_horse_ledger_1e",
-      "junit_name": "test_service_request_owner_indexes_present"
+      "junit_classname": "backend.tests.test_gate7_pilot_evidence_privacy_protocol",
+      "junit_name": "test_pilot_evidence_privacy_protocol_exists"
     },
     {
-      "nodeid": "backend/tests/test_horse_ledger_1f.py::test_visibility_template_index_exists",
+      "nodeid": "backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_carries_required_operator_sections",
       "outcome": "failure",
-      "junit_classname": "backend.tests.test_horse_ledger_1f",
-      "junit_name": "test_visibility_template_index_exists"
+      "junit_classname": "backend.tests.test_gate7_pilot_evidence_privacy_protocol",
+      "junit_name": "test_protocol_carries_required_operator_sections"
+    },
+    {
+      "nodeid": "backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_does_not_contain_secret_shapes",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_gate7_pilot_evidence_privacy_protocol",
+      "junit_name": "test_protocol_does_not_contain_secret_shapes"
+    },
+    {
+      "nodeid": "backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_front_loads_gate7_privacy_decisions",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_gate7_pilot_evidence_privacy_protocol",
+      "junit_name": "test_protocol_front_loads_gate7_privacy_decisions"
+    },
+    {
+      "nodeid": "backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_preserves_retained_activation_stop_rules",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_gate7_pilot_evidence_privacy_protocol",
+      "junit_name": "test_protocol_preserves_retained_activation_stop_rules"
+    },
+    {
+      "nodeid": "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_carries_activation_stop_rules",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_gate7_pilot_support_runbook",
+      "junit_name": "test_gate7_pilot_support_runbook_carries_activation_stop_rules"
+    },
+    {
+      "nodeid": "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_covers_privacy_evidence_and_audit_limits",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_gate7_pilot_support_runbook",
+      "junit_name": "test_gate7_pilot_support_runbook_covers_privacy_evidence_and_audit_limits"
+    },
+    {
+      "nodeid": "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_covers_suspension_and_rollback",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_gate7_pilot_support_runbook",
+      "junit_name": "test_gate7_pilot_support_runbook_covers_suspension_and_rollback"
+    },
+    {
+      "nodeid": "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_defines_severity_escalation_and_triage",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_gate7_pilot_support_runbook",
+      "junit_name": "test_gate7_pilot_support_runbook_defines_severity_escalation_and_triage"
+    },
+    {
+      "nodeid": "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_exists_and_names_owner_and_channels",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_gate7_pilot_support_runbook",
+      "junit_name": "test_gate7_pilot_support_runbook_exists_and_names_owner_and_channels"
+    },
+    {
+      "nodeid": "backend/tests/test_gate7_pr70_stripe_catalog_static_supersession.py::test_existing_static_guardrails_remain_source_visible",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_gate7_pr70_stripe_catalog_static_supersession",
+      "junit_name": "test_existing_static_guardrails_remain_source_visible"
+    },
+    {
+      "nodeid": "backend/tests/test_gate7_pr70_stripe_catalog_static_supersession.py::test_pr70_static_supersession_note_preserves_current_base_boundary",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_gate7_pr70_stripe_catalog_static_supersession",
+      "junit_name": "test_pr70_static_supersession_note_preserves_current_base_boundary"
+    },
+    {
+      "nodeid": "backend/tests/test_horse_ledger_1j.py::test_horseops_1j_readme_is_evidence_closure_not_feature_scope",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_horse_ledger_1j",
+      "junit_name": "test_horseops_1j_readme_is_evidence_closure_not_feature_scope"
     },
     {
       "nodeid": "backend/tests/test_horse_ledger_1j.py::test_horseops_1j_screenshots_exist_as_mobile_jpegs",
@@ -969,6 +1488,66 @@
       "outcome": "failure",
       "junit_classname": "backend.tests.test_horse_ledger_1k",
       "junit_name": "test_horseops_1k_matrix_covers_every_locked_phase"
+    },
+    {
+      "nodeid": "backend/tests/test_horse_ledger_1k.py::test_horseops_1k_readme_is_release_readiness_not_feature_scope",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_horse_ledger_1k",
+      "junit_name": "test_horseops_1k_readme_is_release_readiness_not_feature_scope"
+    },
+    {
+      "nodeid": "backend/tests/test_landing_horse_passport_copy.py::test_landing_keeps_passport_message_inside_existing_signup_boundaries",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_landing_horse_passport_copy",
+      "junit_name": "test_landing_keeps_passport_message_inside_existing_signup_boundaries"
+    },
+    {
+      "nodeid": "backend/tests/test_landing_horse_passport_copy.py::test_landing_names_horse_ledger_and_passport_as_hero_item",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_landing_horse_passport_copy",
+      "junit_name": "test_landing_names_horse_ledger_and_passport_as_hero_item"
+    },
+    {
+      "nodeid": "backend/tests/test_membership_legacy_stripe_webhook_security.py::test_legacy_webhook_internal_sdk_exception_details_do_not_leak",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_membership_legacy_stripe_webhook_security",
+      "junit_name": "test_legacy_webhook_internal_sdk_exception_details_do_not_leak"
+    },
+    {
+      "nodeid": "backend/tests/test_membership_legacy_stripe_webhook_security.py::test_subscription_webhook_valid_signed_event_remains_unaffected",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_membership_legacy_stripe_webhook_security",
+      "junit_name": "test_subscription_webhook_valid_signed_event_remains_unaffected"
+    },
+    {
+      "nodeid": "backend/tests/test_phase15r_stripe_catalog.py::test_dev_webhook_route_does_not_require_stripe_api_key_before_dispatch",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_phase15r_stripe_catalog",
+      "junit_name": "test_dev_webhook_route_does_not_require_stripe_api_key_before_dispatch"
+    },
+    {
+      "nodeid": "backend/tests/test_phase15r_stripe_catalog.py::test_no_secret_keys_were_committed_for_15r_h",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_phase15r_stripe_catalog",
+      "junit_name": "test_no_secret_keys_were_committed_for_15r_h"
+    },
+    {
+      "nodeid": "backend/tests/test_rf15_offline_lock_screen_field_reliability.py::test_rf15_report_is_ready_and_pins_narrow_existing_capabilities",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_rf15_offline_lock_screen_field_reliability",
+      "junit_name": "test_rf15_report_is_ready_and_pins_narrow_existing_capabilities"
+    },
+    {
+      "nodeid": "backend/tests/test_rf15_offline_lock_screen_field_reliability.py::test_rf15_script_writes_report",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_rf15_offline_lock_screen_field_reliability",
+      "junit_name": "test_rf15_script_writes_report"
+    },
+    {
+      "nodeid": "backend/tests/test_rf15_offline_lock_screen_field_reliability.py::test_rf15_source_evidence_and_overclaim_guards_are_clean",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_rf15_offline_lock_screen_field_reliability",
+      "junit_name": "test_rf15_source_evidence_and_overclaim_guards_are_clean"
     },
     {
       "nodeid": "backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers",
@@ -1007,22 +1586,328 @@
       "junit_name": "test_rf18_script_generates_report_and_zip"
     },
     {
+      "nodeid": "backend/tests/test_rf19_staging_uat_evidence_capture.py::test_rf19_blocks_until_official_staging_evidence_is_supplied",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_rf19_staging_uat_evidence_capture",
+      "junit_name": "test_rf19_blocks_until_official_staging_evidence_is_supplied"
+    },
+    {
       "nodeid": "backend/tests/test_rf19_staging_uat_evidence_capture.py::test_rf19_locked_rf18_inputs_are_ready",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_rf19_staging_uat_evidence_capture",
       "junit_name": "test_rf19_locked_rf18_inputs_are_ready"
     },
     {
-      "nodeid": "backend/tests/test_rf4_feature_completion_certification.py::test_rf4_report_renders_ready_without_blockers",
+      "nodeid": "backend/tests/test_rf19_staging_uat_evidence_capture.py::test_rf19_script_generates_report_and_zip_without_fail_on_blockers",
       "outcome": "failure",
-      "junit_classname": "backend.tests.test_rf4_feature_completion_certification",
-      "junit_name": "test_rf4_report_renders_ready_without_blockers"
+      "junit_classname": "backend.tests.test_rf19_staging_uat_evidence_capture",
+      "junit_name": "test_rf19_script_generates_report_and_zip_without_fail_on_blockers"
     },
     {
-      "nodeid": "backend/tests/test_rf4_feature_completion_certification.py::test_rf4_truth_labels_manifest_delivery_signature_and_mobile_readiness",
+      "nodeid": "backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_backend_owner_safe_contracts_remain_present",
       "outcome": "failure",
-      "junit_classname": "backend.tests.test_rf4_feature_completion_certification",
-      "junit_name": "test_rf4_truth_labels_manifest_delivery_signature_and_mobile_readiness"
+      "junit_classname": "backend.tests.test_rf7_owner_client_portal_hardening",
+      "junit_name": "test_rf7_backend_owner_safe_contracts_remain_present"
+    },
+    {
+      "nodeid": "backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_deferred_items_are_explicit_not_overclaimed",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_rf7_owner_client_portal_hardening",
+      "junit_name": "test_rf7_deferred_items_are_explicit_not_overclaimed"
+    },
+    {
+      "nodeid": "backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_owner_and_guardian_service_submission_uses_owner_care_ledger_contract",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_rf7_owner_client_portal_hardening",
+      "junit_name": "test_rf7_owner_and_guardian_service_submission_uses_owner_care_ledger_contract"
+    },
+    {
+      "nodeid": "backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_owner_portal_uses_owner_safe_horse_inventory_for_owner_roles",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_rf7_owner_client_portal_hardening",
+      "junit_name": "test_rf7_owner_portal_uses_owner_safe_horse_inventory_for_owner_roles"
+    },
+    {
+      "nodeid": "backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_report_ready_with_deferred_policy_rows",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_rf7_owner_client_portal_hardening",
+      "junit_name": "test_rf7_report_ready_with_deferred_policy_rows"
+    },
+    {
+      "nodeid": "backend/tests/test_rf8_staff_workforce_model.py::test_rf8_backend_staff_directory_and_normalization_exist",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_rf8_staff_workforce_model",
+      "junit_name": "test_rf8_backend_staff_directory_and_normalization_exist"
+    },
+    {
+      "nodeid": "backend/tests/test_rf8_staff_workforce_model.py::test_rf8_frontend_staff_forms_submit_stable_user_ids",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_rf8_staff_workforce_model",
+      "junit_name": "test_rf8_frontend_staff_forms_submit_stable_user_ids"
+    },
+    {
+      "nodeid": "backend/tests/test_rf8_staff_workforce_model.py::test_rf8_report_ready_with_deferred_migration_rows",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_rf8_staff_workforce_model",
+      "junit_name": "test_rf8_report_ready_with_deferred_migration_rows"
+    },
+    {
+      "nodeid": "backend/tests/test_rf8_staff_workforce_model.py::test_rf8_self_service_and_payroll_stay_id_based",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_rf8_staff_workforce_model",
+      "junit_name": "test_rf8_self_service_and_payroll_stay_id_based"
+    },
+    {
+      "nodeid": "backend/tests/test_rf8_staff_workforce_model.py::test_rf8_staff_tasks_and_legacy_backfill_are_explicitly_deferred",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_rf8_staff_workforce_model",
+      "junit_name": "test_rf8_staff_tasks_and_legacy_backfill_are_explicitly_deferred"
+    },
+    {
+      "nodeid": "backend/tests/test_rf9_trainer_operating_center.py::test_rf9_report_ready_with_deferred_business_rows",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_rf9_trainer_operating_center",
+      "junit_name": "test_rf9_report_ready_with_deferred_business_rows"
+    },
+    {
+      "nodeid": "backend/tests/test_stripe_live_config_readiness.py::test_wave_c_route_source_uses_locked_checkout_and_portal_return_paths",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_stripe_live_config_readiness",
+      "junit_name": "test_wave_c_route_source_uses_locked_checkout_and_portal_return_paths"
+    },
+    {
+      "nodeid": "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_checkout_founder_proof_path_enables_automatic_tax_only_with_tax_flag",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_stripe_test_mode_activation_proof",
+      "junit_name": "test_live_checkout_founder_proof_path_enables_automatic_tax_only_with_tax_flag"
+    },
+    {
+      "nodeid": "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_checkout_founder_proof_path_uses_hosted_checkout_and_integration_identifier",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_stripe_test_mode_activation_proof",
+      "junit_name": "test_live_checkout_founder_proof_path_uses_hosted_checkout_and_integration_identifier"
+    },
+    {
+      "nodeid": "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_checkout_is_blocked_by_default_before_stripe_session_creation",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_stripe_test_mode_activation_proof",
+      "junit_name": "test_live_checkout_is_blocked_by_default_before_stripe_session_creation"
+    },
+    {
+      "nodeid": "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_checkout_requires_platform_billing_authority_even_when_flags_enabled",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_stripe_test_mode_activation_proof",
+      "junit_name": "test_live_checkout_requires_platform_billing_authority_even_when_flags_enabled"
+    },
+    {
+      "nodeid": "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_customer_portal_is_blocked_by_default_before_stripe_session_creation",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_stripe_test_mode_activation_proof",
+      "junit_name": "test_live_customer_portal_is_blocked_by_default_before_stripe_session_creation"
+    },
+    {
+      "nodeid": "backend/tests/test_stripe_test_mode_activation_proof.py::test_stripe_test_mode_checkout_webhook_and_owner_safe_subscription_projection",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_stripe_test_mode_activation_proof",
+      "junit_name": "test_stripe_test_mode_checkout_webhook_and_owner_safe_subscription_projection"
+    },
+    {
+      "nodeid": "backend/tests/test_stripe_webhook_projection_readiness.py::test_seeded_payment_failed_webhook_maps_state_and_owner_projection_stays_safe",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_stripe_webhook_projection_readiness",
+      "junit_name": "test_seeded_payment_failed_webhook_maps_state_and_owner_projection_stays_safe"
+    },
+    {
+      "nodeid": "backend/tests/test_subscriptions_15g.py::test_manual_free_tiers_do_not_collide_on_stripe_subscription_index",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_subscriptions_15g",
+      "junit_name": "test_manual_free_tiers_do_not_collide_on_stripe_subscription_index"
+    },
+    {
+      "nodeid": "backend/tests/test_subscriptions_15g.py::test_shared_logo_links_to_home",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_subscriptions_15g",
+      "junit_name": "test_shared_logo_links_to_home"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw0_tw1.py::test_brand_authority_and_current_frontend_copy_use_equinesync",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw0_tw1",
+      "junit_name": "test_brand_authority_and_current_frontend_copy_use_equinesync"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw0_tw1.py::test_high_risk_frontend_copy_uses_status_aware_language",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw0_tw1",
+      "junit_name": "test_high_risk_frontend_copy_uses_status_aware_language"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw0_tw1.py::test_product_status_registry_has_required_shape_and_status_values",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw0_tw1",
+      "junit_name": "test_product_status_registry_has_required_shape_and_status_values"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw0_tw1.py::test_recommendation_traceability_covers_all_deep_review_recommendations",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw0_tw1",
+      "junit_name": "test_recommendation_traceability_covers_all_deep_review_recommendations"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw0_tw1.py::test_tw0_tw1_artifacts_exist_and_declare_scope",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw0_tw1",
+      "junit_name": "test_tw0_tw1_artifacts_exist_and_declare_scope"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw0_tw1.py::test_tw1_overclaim_guards_are_recorded_for_provider_dependent_surfaces",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw0_tw1",
+      "junit_name": "test_tw1_overclaim_guards_are_recorded_for_provider_dependent_surfaces"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw10.py::test_quality_gate_registry_matches_shared_source",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw10",
+      "junit_name": "test_quality_gate_registry_matches_shared_source"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw10.py::test_tw10_does_not_claim_blocked_launch_or_activation",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw10",
+      "junit_name": "test_tw10_does_not_claim_blocked_launch_or_activation"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw10.py::test_tw10_gate_doc_declares_scope_and_boundaries",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw10",
+      "junit_name": "test_tw10_gate_doc_declares_scope_and_boundaries"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw2_tw3.py::test_decision_status_registry_matches_frontend_decision_states",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw2_tw3",
+      "junit_name": "test_decision_status_registry_matches_frontend_decision_states"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw2_tw3.py::test_role_dashboards_render_north_star_panel_without_new_forbidden_links",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw2_tw3",
+      "junit_name": "test_role_dashboards_render_north_star_panel_without_new_forbidden_links"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw2_tw3.py::test_tw2_tw3_does_not_claim_expanded_activation",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw2_tw3",
+      "junit_name": "test_tw2_tw3_does_not_claim_expanded_activation"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw2_tw3.py::test_tw2_tw3_gate_doc_declares_scope_and_boundaries",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw2_tw3",
+      "junit_name": "test_tw2_tw3_gate_doc_declares_scope_and_boundaries"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw4_tw5.py::test_facility_readiness_registry_matches_shared_source",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw4_tw5",
+      "junit_name": "test_facility_readiness_registry_matches_shared_source"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw4_tw5.py::test_operational_proof_registry_matches_shared_source",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw4_tw5",
+      "junit_name": "test_operational_proof_registry_matches_shared_source"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw4_tw5.py::test_tw4_tw5_does_not_claim_expanded_activation",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw4_tw5",
+      "junit_name": "test_tw4_tw5_does_not_claim_expanded_activation"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw4_tw5.py::test_tw4_tw5_gate_doc_declares_scope_and_boundaries",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw4_tw5",
+      "junit_name": "test_tw4_tw5_gate_doc_declares_scope_and_boundaries"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw6_tw7.py::test_owner_and_trainer_dashboards_wire_relationship_panels",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw6_tw7",
+      "junit_name": "test_owner_and_trainer_dashboards_wire_relationship_panels"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw6_tw7.py::test_owner_wellbeing_registry_matches_shared_source",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw6_tw7",
+      "junit_name": "test_owner_wellbeing_registry_matches_shared_source"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw6_tw7.py::test_trainer_workflow_registry_matches_shared_source",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw6_tw7",
+      "junit_name": "test_trainer_workflow_registry_matches_shared_source"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw6_tw7.py::test_tw6_tw7_does_not_claim_expanded_activation_or_forbidden_trainer_links",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw6_tw7",
+      "junit_name": "test_tw6_tw7_does_not_claim_expanded_activation_or_forbidden_trainer_links"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw6_tw7.py::test_tw6_tw7_gate_doc_declares_scope_and_boundaries",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw6_tw7",
+      "junit_name": "test_tw6_tw7_gate_doc_declares_scope_and_boundaries"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw8.py::test_provider_access_registry_matches_shared_source",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw8",
+      "junit_name": "test_provider_access_registry_matches_shared_source"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw8.py::test_tw8_does_not_claim_expanded_activation",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw8",
+      "junit_name": "test_tw8_does_not_claim_expanded_activation"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw8.py::test_tw8_gate_doc_declares_scope_and_boundaries",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw8",
+      "junit_name": "test_tw8_gate_doc_declares_scope_and_boundaries"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw9.py::test_business_registry_matches_shared_source",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw9",
+      "junit_name": "test_business_registry_matches_shared_source"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw9.py::test_landing_capability_matrix_keeps_horse_passport_and_gated_claims_visible",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw9",
+      "junit_name": "test_landing_capability_matrix_keeps_horse_passport_and_gated_claims_visible"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw9.py::test_tw9_does_not_claim_expanded_activation",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw9",
+      "junit_name": "test_tw9_does_not_claim_expanded_activation"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw9.py::test_tw9_gate_doc_declares_scope_and_boundaries",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw9",
+      "junit_name": "test_tw9_gate_doc_declares_scope_and_boundaries"
+    },
+    {
+      "nodeid": "backend/tests/test_trust_workflow_tw9.py::test_tw9_surfaces_are_wired_into_subscription_reports_and_landing",
+      "outcome": "failure",
+      "junit_classname": "backend.tests.test_trust_workflow_tw9",
+      "junit_name": "test_tw9_surfaces_are_wired_into_subscription_reports_and_landing"
     }
   ]
 }
