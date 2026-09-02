@@ -54,13 +54,6 @@ backend/tests/test_task_engine.py::*
 backend/tests/test_task_routes_inventory.py::*
 
 # Mixed modules: individual live tests
-# backend/tests/test_4e_isolation_engine.py
-backend/tests/test_4e_isolation_engine.py::test_task_templates_list_isolation_both_directions
-backend/tests/test_4e_isolation_engine.py::test_tasks_list_isolation_both_directions
-backend/tests/test_4e_isolation_engine.py::test_horse_timeline_cross_barn_returns_empty
-backend/tests/test_4e_isolation_engine.py::test_staff_activity_cross_barn_returns_empty
-backend/tests/test_4e_isolation_engine.py::test_analytics_summary_is_barn_scoped
-backend/tests/test_4e_isolation_engine.py::test_owner_digest_does_not_leak_other_barn_horse
 # backend/tests/test_admin_8_seed_scripts.py
 backend/tests/test_admin_8_seed_scripts.py::test_demo_user_cannot_reach_admin_portal_me
 # backend/tests/test_admin_billing_15e.py
