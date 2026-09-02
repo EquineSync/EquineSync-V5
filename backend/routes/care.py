@@ -11,6 +11,7 @@ Note: horse-profile CRUD was extracted to `routes/horses.py` in Phase 3C.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import re
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -80,6 +81,16 @@ class MedLogIn(BaseModel):
     client_log_id: Optional[str] = None
 
 
+class MedLogPatchIn(BaseModel):
+    scheduled_time: Optional[str] = None
+    status: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class MedLogVoidIn(BaseModel):
+    reason: Optional[str] = None
+
+
 class VetRecordIn(BaseModel):
     horse_id: str
     type: str
@@ -124,6 +135,14 @@ class FeedTaskIn(BaseModel):
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
     router = APIRouter(tags=["care"])
 
+    _DOSAGE_RE = re.compile(
+        r"^\s*\d+(?:\.\d+)?\s*(?:mg|g|mcg|ml|cc|l|tablet|tablets|tab|tabs|"
+        r"capsule|capsules|cap|caps|scoop|scoops|drop|drops|unit|units|oz)\s*$",
+        re.IGNORECASE,
+    )
+    _MED_LOG_STATUSES = {"scheduled", "given", "completed", "missed", "skipped", "voided"}
+    _MED_LOG_TERMINAL_STATUSES = {"given", "completed", "missed", "skipped", "voided"}
+
     # ---------------- Phase 6A: care input integrity helpers ----------------
     # Validate that a referenced id belongs to the caller's barn BEFORE writing
     # a care record. Cross-barn and absent ids return the same generic 404 so
@@ -152,6 +171,54 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if is_provider_user(user):
             raise HTTPException(403, "Service providers must use provider visit notes for RF10 care entries")
 
+    def _validate_medication_dosage(dosage: str) -> str:
+        value = (dosage or "").strip()
+        if not _DOSAGE_RE.match(value):
+            raise HTTPException(422, "Medication dosage must be numeric with a supported unit")
+        return value
+
+    def _validate_med_log_status(status: str) -> str:
+        value = (status or "").strip().lower()
+        if value not in _MED_LOG_STATUSES:
+            raise HTTPException(422, "Medication log status invalid")
+        return value
+
+    def _validate_med_log_transition(current: str, requested: str) -> None:
+        cur = _validate_med_log_status(current)
+        nxt = _validate_med_log_status(requested)
+        if cur == nxt:
+            return
+        if cur == "voided":
+            raise HTTPException(422, "Voided medication logs cannot change status")
+        if cur in _MED_LOG_TERMINAL_STATUSES and nxt != "voided":
+            raise HTTPException(422, "Terminal medication logs cannot return to active status")
+
+    def _require_med_log_amender(user, existing_log: Dict) -> None:
+        role = (user.get("role") or "").strip().lower()
+        if role in {"admin", "barn_manager"}:
+            return
+        if existing_log.get("completed_by") == user.get("id"):
+            return
+        raise HTTPException(403, "Only the author or a manager may amend.")
+
+    def _med_log_field_paths(body: Dict) -> List[str]:
+        return [f"medication_logs.{key}" for key in sorted(body.keys())]
+
+    async def _emit_med_log_audit(med: Dict, user, *, action: str, field_paths: List[str]) -> None:
+        await db.horse_ledger_audit.insert_one({
+            "id": f"hla_{new_id()}",
+            "horse_id": med.get("horse_id"),
+            "barn_id": med.get("barn_id"),
+            "ts": _iso(_now_utc()),
+            "actor_user_id": user.get("id"),
+            "actor_role": user.get("role"),
+            "section": "medication_logs",
+            "action": action,
+            "field_paths": sorted(field_paths),
+            "sensitivity": "staff_only",
+            "owner_visible_eligible": False,
+        })
+
     async def _require_medication(user, medication_id: str) -> Dict:
         if is_provider_user(user):
             grants = await provider_grants(db, user)
@@ -162,7 +229,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if not med:
                 raise HTTPException(404, "Medication not found")
             return med
-        med = await db.medications.find_one(barn_filter(user, {"id": medication_id}), {"_id": 0, "id": 1, "barn_id": 1})
+        med = await db.medications.find_one(barn_filter(user, {"id": medication_id}), {"_id": 0, "id": 1, "horse_id": 1, "barn_id": 1})
         if not med:
             raise HTTPException(404, "Medication not found")
         return med
@@ -236,6 +303,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         _reject_provider_care_write(user)
         horse = await _require_horse(user, body.horse_id)
         doc = body.model_dump()
+        doc["dosage"] = _validate_medication_dosage(doc.get("dosage"))
         doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         doc["barn_id"] = horse.get("barn_id") if is_provider_user(user) else stamp_barn(user, doc)["barn_id"]
         await db.medications.insert_one(doc)
@@ -264,6 +332,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         _reject_provider_care_write(user)
         await _require_medication(user, body.medication_id)
         doc = body.model_dump()
+        doc["status"] = _validate_med_log_status(doc.get("status"))
         doc.update({"id": new_id(), "completed_by": user["id"], "completed_at": _iso(_now_utc())})
         if not is_provider_user(user):
             stamp_barn(user, doc)
@@ -278,6 +347,63 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc.pop("client_log_id", None)
         await db.medication_logs.insert_one(doc)
         return clean(doc)
+
+    @router.patch("/medication-logs/{log_id}")
+    async def patch_med_log(log_id: str, body: MedLogPatchIn, user=Depends(get_current_user)):
+        _reject_provider_care_write(user)
+        existing = await db.medication_logs.find_one(barn_filter(user, {"id": log_id}), {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Medication log not found")
+        med = await _require_medication(user, existing.get("medication_id"))
+        _require_med_log_amender(user, existing)
+        incoming = body.model_dump(exclude_unset=True)
+        updates = {}
+        if "status" in incoming:
+            status = _validate_med_log_status(incoming["status"])
+            _validate_med_log_transition(existing.get("status"), status)
+            updates["status"] = status
+        for key in ("scheduled_time", "notes"):
+            if key in incoming:
+                updates[key] = incoming[key]
+        if not updates:
+            raise HTTPException(422, "No editable fields supplied")
+        updates["amended_at"] = _iso(_now_utc())
+        updates["amended_by_user_id"] = user.get("id")
+        await db.medication_logs.update_one(barn_filter(user, {"id": log_id}), {"$set": updates})
+        await _emit_med_log_audit(
+            med,
+            user,
+            action="updated",
+            field_paths=_med_log_field_paths(updates),
+        )
+        return await db.medication_logs.find_one(barn_filter(user, {"id": log_id}), {"_id": 0})
+
+    @router.post("/medication-logs/{log_id}/void")
+    async def void_med_log(log_id: str, body: MedLogVoidIn, user=Depends(get_current_user)):
+        _reject_provider_care_write(user)
+        existing = await db.medication_logs.find_one(barn_filter(user, {"id": log_id}), {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Medication log not found")
+        med = await _require_medication(user, existing.get("medication_id"))
+        _require_med_log_amender(user, existing)
+        if existing.get("status") == "voided":
+            return existing
+        updates = {
+            "status": "voided",
+            "voided_at": _iso(_now_utc()),
+            "voided_by_user_id": user.get("id"),
+            "void_reason": (body.reason or "").strip() or None,
+            "amended_at": _iso(_now_utc()),
+            "amended_by_user_id": user.get("id"),
+        }
+        await db.medication_logs.update_one(barn_filter(user, {"id": log_id}), {"$set": updates})
+        await _emit_med_log_audit(
+            med,
+            user,
+            action="voided",
+            field_paths=_med_log_field_paths({"status": "voided", "void_reason": None}),
+        )
+        return await db.medication_logs.find_one(barn_filter(user, {"id": log_id}), {"_id": 0})
 
     # ---------------- Feed Tasks (legacy collection — kept for back-compat) ----------------
 
