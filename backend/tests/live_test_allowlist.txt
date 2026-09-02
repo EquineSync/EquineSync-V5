@@ -9,7 +9,6 @@
 # candidates appear outside this allowlist.
 
 # Live-only modules
-backend/tests/test_4e_isolation_core.py::*
 backend/tests/test_admin_portal_admin3.py::*
 backend/tests/test_admin_portal_admin4b.py::*
 backend/tests/test_admin_routes.py::*
