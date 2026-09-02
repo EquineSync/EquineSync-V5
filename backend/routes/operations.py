@@ -40,7 +40,7 @@ from core.minor_safety import (
     normalize_minor_status,
     student_workflow_scope,
 )
-from core.permissions import require
+from core.permissions import require, require_capability
 from core.tenancy import barn_filter, stamp_barn
 from core import audit
 from routes.backlog import _classify_arena_conflicts
@@ -786,7 +786,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await db.service_requests.insert_one(doc)
         return clean(doc)
 
-    @router.post("/service-requests/{sr_id}/approve")
+    @router.post(
+        "/service-requests/{sr_id}/approve",
+        dependencies=[Depends(require_capability("service_request:approve", get_current_user))],
+    )
     async def approve_sr(sr_id: str, request: Request, user=Depends(get_current_user)):
         require(user, "service_request:approve")
         scope = barn_filter(user, {"id": sr_id})
@@ -868,7 +871,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         )
         return await db.service_requests.find_one(scope, {"_id": 0})
 
-    @router.post("/service-requests/{sr_id}/decline")
+    @router.post(
+        "/service-requests/{sr_id}/decline",
+        dependencies=[Depends(require_capability("service_request:decline", get_current_user))],
+    )
     async def decline_sr(sr_id: str, request: Request, body: Optional[DeclineSRBody] = None,
                           user=Depends(get_current_user)):
         require(user, "service_request:decline")

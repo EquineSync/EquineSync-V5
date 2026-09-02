@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from core.permissions import ADMIN_ROLES, STAFF_ROLES, can, require_permission
+from core.permissions import ADMIN_ROLES, STAFF_ROLES, can, require_capability, require_permission
 from storage import build_key, get_provider, validate_upload
 
 
@@ -1471,7 +1471,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             rows.append({k: v for k, v in mod.items() if k != "collection"} | {"record_count": count})
         return rows
 
-    @router.get("/staff-portal/staff-directory")
+    @router.get(
+        "/staff-portal/staff-directory",
+        dependencies=[Depends(require_capability("staff:read", get_current_user))],
+    )
     async def staff_portal_staff_directory(user=Depends(get_current_user)):
         require_permission(user, "staff:read")
         rows = await db.users.find(
@@ -1736,7 +1739,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         records = await db.arena_schedule_blocks.find(q, {"_id": 0}).sort([("data.date", 1), ("data.start_time", 1)]).to_list(500)
         return _arena_schedule_payload(share=share, records=records, owner_view=owner_view)
 
-    @router.get("/integrations/placeholders")
+    @router.get(
+        "/integrations/placeholders",
+        dependencies=[Depends(require_capability("integration:read", get_current_user))],
+    )
     async def integration_placeholders(user=Depends(get_current_user)):
         require_permission(user, "integration:read")
         return [
@@ -1749,7 +1755,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             {"provider": "document_scanning", "status": "storage_required", "ready_for": ["receipt_upload", "health_docs"]},
         ]
 
-    @router.post("/integrations/{provider}/prepare")
+    @router.post(
+        "/integrations/{provider}/prepare",
+        dependencies=[Depends(require_capability("integration:write", get_current_user))],
+    )
     async def prepare_integration(provider: str, user=Depends(get_current_user)):
         require_permission(user, "integration:write")
         await write_audit(
@@ -1765,7 +1774,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "message": "Credentials and webhook configuration are required before live sync is enabled.",
         }
 
-    @router.post("/integrations/google-calendar/export")
+    @router.post(
+        "/integrations/google-calendar/export",
+        dependencies=[Depends(require_capability("integration:read", get_current_user))],
+    )
     async def export_google_calendar(body: CalendarExportIn, user=Depends(get_current_user)):
         require_permission(user, "integration:read")
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
@@ -1859,7 +1871,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         )
         return manifest
 
-    @router.post("/integrations/quickbooks/export")
+    @router.post(
+        "/integrations/quickbooks/export",
+        dependencies=[Depends(require_capability("financial:read", get_current_user))],
+    )
     async def export_quickbooks(body: QuickBooksExportIn, user=Depends(get_current_user)):
         require_permission(user, "financial:read")
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
@@ -1937,7 +1952,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         )
         return manifest
 
-    @router.post("/integrations/push-notifications/preview")
+    @router.post(
+        "/integrations/push-notifications/preview",
+        dependencies=[Depends(require_capability("communication:read", get_current_user))],
+    )
     async def preview_push_notifications(body: PushPreviewIn, user=Depends(get_current_user)):
         require_permission(user, "communication:read")
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
@@ -2026,7 +2044,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         )
         return manifest
 
-    @router.get("/integrations/qr-horse-id/{record_id}/stall-card")
+    @router.get(
+        "/integrations/qr-horse-id/{record_id}/stall-card",
+        dependencies=[Depends(require_capability("integration:read", get_current_user))],
+    )
     async def qr_horse_stall_card(record_id: str, user=Depends(get_current_user)):
         require_permission(user, "integration:read")
         record = await db.qr_horse_ids.find_one(
@@ -2065,7 +2086,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         )
         return manifest
 
-    @router.post("/integrations/document-scans/prepare-upload")
+    @router.post(
+        "/integrations/document-scans/prepare-upload",
+        dependencies=[Depends(require_capability("integration:write", get_current_user))],
+    )
     async def prepare_document_scan_upload(body: DocumentScanUploadIn, user=Depends(get_current_user)):
         require_permission(user, "integration:write")
         validate_upload("document", body.mime_type, body.byte_size)
@@ -2114,7 +2138,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         )
         return manifest
 
-    @router.post("/automation/generate-drafts")
+    @router.post(
+        "/automation/generate-drafts",
+        dependencies=[Depends(require_capability("automation:write", get_current_user))],
+    )
     async def generate_automation_drafts(user=Depends(get_current_user)):
         require_permission(user, "automation:write")
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
@@ -2639,7 +2666,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         )
         return updated
 
-    @router.post("/staff-portal/payroll-export")
+    @router.post(
+        "/staff-portal/payroll-export",
+        dependencies=[Depends(require_capability("staff:read", get_current_user))],
+    )
     async def staff_payroll_export(body: PayrollExportIn, user=Depends(get_current_user)):
         require_permission(user, "staff:read")
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
@@ -2711,7 +2741,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         ).sort("created_at", -1).to_list(250)
         return rows
 
-    @router.get("/reports/backlog-dashboard")
+    @router.get(
+        "/reports/backlog-dashboard",
+        dependencies=[Depends(require_capability("reporting:read", get_current_user))],
+    )
     async def backlog_dashboard(user=Depends(get_current_user)):
         require_permission(user, "reporting:read")
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
@@ -2729,7 +2762,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "exports": {"excel": "export_ready", "pdf": "export_ready"},
         }
 
-    @router.post("/reports/custom-builder")
+    @router.post(
+        "/reports/custom-builder",
+        dependencies=[Depends(require_capability("reporting:write", get_current_user))],
+    )
     async def custom_report(body: CustomReportIn, user=Depends(get_current_user)):
         require_permission(user, "reporting:write")
         selected = [_module_for(k) for k in body.module_keys]
@@ -2743,7 +2779,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "export_formats": ["xlsx", "pdf"],
         }
 
-    @router.post("/reports/export")
+    @router.post(
+        "/reports/export",
+        dependencies=[Depends(require_capability("reporting:read", get_current_user))],
+    )
     async def export_report(body: ReportExportIn, user=Depends(get_current_user)):
         require_permission(user, "reporting:read")
         export_format = (body.format or "xlsx").lower()

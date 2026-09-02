@@ -28,7 +28,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import audit
-from core.permissions import has_capability, require
+from core.permissions import has_capability, require, require_capability
 from core.tenancy import barn_filter, stamp_barn
 
 OwnerUpdateKind = Literal["routine", "training", "wellness", "incident", "billing", "recap"]
@@ -99,7 +99,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     # ---------------- Create (staff) ----------------
 
-    @router.post("/owner-updates")
+    @router.post(
+        "/owner-updates",
+        dependencies=[Depends(require_capability("owner_update:create", get_current_user))],
+    )
     async def create_update(body: OwnerUpdateIn, user=Depends(get_current_user)):
         require(user, "owner_update:create")
         await _require_horse(user, body.horse_id)
@@ -183,7 +186,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     # ---------------- Edit (draft only) ----------------
 
-    @router.patch("/owner-updates/{update_id}")
+    @router.patch(
+        "/owner-updates/{update_id}",
+        dependencies=[Depends(require_capability("owner_update:create", get_current_user))],
+    )
     async def edit_update(update_id: str, body: OwnerUpdatePatch, user=Depends(get_current_user)):
         require(user, "owner_update:create")
         scope = barn_filter(user, {"id": update_id})
@@ -200,7 +206,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     # ---------------- Publish (draft -> published) ----------------
 
-    @router.post("/owner-updates/{update_id}/publish")
+    @router.post(
+        "/owner-updates/{update_id}/publish",
+        dependencies=[Depends(require_capability("owner_update:publish", get_current_user))],
+    )
     async def publish_update(update_id: str, request: Request, user=Depends(get_current_user)):
         require(user, "owner_update:publish")
         scope = barn_filter(user, {"id": update_id})
@@ -227,7 +236,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     # ---------------- Phase 7B: review workflow ----------------
 
-    @router.post("/owner-updates/{update_id}/submit")
+    @router.post(
+        "/owner-updates/{update_id}/submit",
+        dependencies=[Depends(require_capability("owner_update:create", get_current_user))],
+    )
     async def submit_update(update_id: str, request: Request, user=Depends(get_current_user)):
         """draft -> pending_review. Any draft may be submitted; sensitive drafts
         MUST use this path (they cannot be published directly)."""
@@ -249,7 +261,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         )
         return await db.owner_updates.find_one(scope, {"_id": 0})
 
-    @router.post("/owner-updates/{update_id}/approve")
+    @router.post(
+        "/owner-updates/{update_id}/approve",
+        dependencies=[Depends(require_capability("owner_update:review", get_current_user))],
+    )
     async def approve_update(update_id: str, request: Request, user=Depends(get_current_user)):
         """pending_review -> published. Four-eyes: the author of a *sensitive*
         update cannot approve their own submission."""
@@ -274,7 +289,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         )
         return await db.owner_updates.find_one(scope, {"_id": 0})
 
-    @router.post("/owner-updates/{update_id}/request-changes")
+    @router.post(
+        "/owner-updates/{update_id}/request-changes",
+        dependencies=[Depends(require_capability("owner_update:review", get_current_user))],
+    )
     async def request_changes(update_id: str, body: ReviewChangesIn, request: Request,
                               user=Depends(get_current_user)):
         """pending_review -> draft, with an optional reviewer note (stored,
@@ -300,7 +318,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     # ---------------- Archive (published -> archived; soft, never deleted) ----------------
 
-    @router.post("/owner-updates/{update_id}/archive")
+    @router.post(
+        "/owner-updates/{update_id}/archive",
+        dependencies=[Depends(require_capability("owner_update:archive", get_current_user))],
+    )
     async def archive_update(update_id: str, request: Request, user=Depends(get_current_user)):
         require(user, "owner_update:archive")
         scope = barn_filter(user, {"id": update_id})
