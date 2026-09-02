@@ -31,7 +31,6 @@ RIDER_PROFILE_FIELDS = {
     "availability_notes",
     "emergency_contact_name",
     "emergency_contact_phone",
-    "consent_acknowledged",
 }
 RIDER_PROFILE_RESPONSE_FIELDS = {
     "id",
@@ -45,7 +44,6 @@ RIDER_PROFILE_RESPONSE_FIELDS = {
     "availability_notes",
     "emergency_contact_name",
     "emergency_contact_phone",
-    "consent_acknowledged",
     "created_at",
     "updated_at",
 }
@@ -98,7 +96,6 @@ def _default_profile(user: Dict[str, Any]) -> Dict[str, Any]:
         "availability_notes": None,
         "emergency_contact_name": None,
         "emergency_contact_phone": None,
-        "consent_acknowledged": False,
         "created_at": now,
         "updated_at": now,
     }
@@ -109,7 +106,6 @@ def _project(profile: Dict[str, Any]) -> Dict[str, Any]:
     for field in RIDER_PROFILE_FIELDS:
         out.setdefault(field, [] if field == "disciplines" else None)
     out["disciplines"] = out.get("disciplines") or []
-    out["consent_acknowledged"] = bool(out.get("consent_acknowledged"))
     out["completion"] = _completion(out)
     return out
 
@@ -122,7 +118,6 @@ class RiderProfilePatch(BaseModel):
     availability_notes: Optional[str] = Field(default=None, max_length=1000)
     emergency_contact_name: Optional[str] = Field(default=None, max_length=120)
     emergency_contact_phone: Optional[str] = Field(default=None, max_length=60)
-    consent_acknowledged: Optional[bool] = None
 
     @field_validator(
         "preferred_name",
