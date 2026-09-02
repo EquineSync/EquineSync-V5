@@ -30,7 +30,7 @@ export default function QualityGatePanel({ testid = "tw10-quality-gate-panel" })
             <div key={item.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 min-h-[166px]" data-testid={`tw10-check-${item.id}`}>
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div className="flex items-center gap-2 min-w-0">
-                  <Icon className="w-3.5 h-3.5 text-equine-brass flex-shrink-0" strokeWidth={1.7} />
+                  <Icon className="w-3.5 h-3.5 text-equine-icy flex-shrink-0" strokeWidth={1.7} />
                   <div className="text-equine-ink text-[14px] truncate">{item.label}</div>
                 </div>
                 <StatusPill tone={TONE[item.status] || "neutral"}>{QA_STATUS[item.status]}</StatusPill>

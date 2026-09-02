@@ -69,7 +69,7 @@ def test_approved_polish_tokens_are_defined_and_mapped():
     for token in ["ice:", "lilac:", "lavender:"]:
         assert token in tailwind
 
-    assert 'ice: "text-equine-brass"' in primitives
+    assert 'ice: "text-equine-icy"' in primitives
     assert 'lilac: "text-equine-lilac"' in primitives
 
 

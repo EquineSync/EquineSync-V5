@@ -22,7 +22,7 @@ export default function OperationalProofPanel({ proofKey = "facility", title = "
           return (
             <div key={label} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 min-h-[120px]">
               <div className="flex items-center gap-2 mb-2">
-                <Icon className="w-3.5 h-3.5 text-equine-brass" strokeWidth={1.7} />
+                <Icon className="w-3.5 h-3.5 text-equine-icy" strokeWidth={1.7} />
                 <div className="text-[10.5px] uppercase tracking-[0.2em] text-equine-inkMuted font-semibold">{label}</div>
               </div>
               <p className="text-[13px] leading-relaxed text-equine-inkMuted">{body}</p>

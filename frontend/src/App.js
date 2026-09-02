@@ -26,6 +26,7 @@ import Feed from "./pages/Feed";
 import Billing from "./pages/Billing";
 import Messaging from "./pages/Messaging";
 import OwnerPortal from "./pages/OwnerPortal";
+import OwnerDocuments from "./pages/OwnerDocuments";
 import Incidents from "./pages/Incidents";
 import Inventory from "./pages/Inventory";
 import Settings from "./pages/Settings";
@@ -33,6 +34,7 @@ import Onboarding from "./pages/Onboarding";
 import AcceptInvite from "./pages/AcceptInvite";
 import ResetPassword from "./pages/ResetPassword";
 import VerifyEmail from "./pages/VerifyEmail";
+import DocusignCallback from "./pages/DocusignCallback";
 import MonitoringProof from "./pages/MonitoringProof";
 import Reports from "./pages/Reports";
 import ReviewQueue from "./pages/ReviewQueue";
@@ -231,6 +233,7 @@ function App() {
             <Route path="/accept-invite" element={<AcceptInvite />} />
             <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/verify-email" element={<VerifyEmail />} />
+            <Route path="/docusign/callback" element={<DocusignCallback />} />
             <Route path="/monitoring-proof" element={<MonitoringProof />} />
             <Route
               path="/owner/horses/:horseId"
@@ -364,6 +367,7 @@ function App() {
               <Route path="/audit-log" element={permit(<AuditLog />, ROLE_GROUPS.admin)} />
               <Route path="/reports" element={permit(<Reports />, ROLE_GROUPS.admin)} />
               <Route path="/owner-portal" element={permit(<OwnerPortal />, ROLE_GROUPS.ownerPortal)} />
+              <Route path="/owner-documents" element={permit(<OwnerDocuments />, ["horse_owner", "parent", "rider"])} />
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/support" element={<Support />} />
             </Route>

@@ -23,9 +23,9 @@ import re
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
-from pydantic import BaseModel, Field, field_validator
 import httpx
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 logger = logging.getLogger(__name__)
 
@@ -83,11 +83,11 @@ DEFAULT_EMAIL_RULES = {
 # ---------- Pydantic models ----------
 
 class NotificationPrefsIn(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     inbox_enabled: bool = True
     email_enabled: bool = True
     push_enabled: bool = False
-    sms_enabled: bool = False
-    sms_phone_number: Optional[str] = None
     digest_enabled: bool = True  # owner-only; ignored for non-owner accounts
     # event_type -> categories list ([] = none, ["*"] = all)
     inbox_rules: Optional[dict] = None
@@ -253,6 +253,15 @@ def _expected_twilio_signature(url: str, params: dict[str, str], auth_token: str
         hashlib.sha1,
     ).digest()
     return base64.b64encode(digest).decode("utf-8")
+
+
+async def _twilio_form_params(request: Request) -> dict[str, str]:
+    form = await request.form()
+    params: dict[str, str] = {}
+    for key, value in form.multi_items():
+        if isinstance(value, str):
+            params[key] = value
+    return params
 
 
 def _validate_twilio_signature(request: Request, params: dict[str, str]) -> None:
@@ -542,7 +551,7 @@ async def ensure_indexes(db):
         [("user_id", 1), ("token_hash", 1)],
         unique=True,
     )
-    await db[PUSH_TOKEN_COLLECTION].create_index([("user_id", 1), ("enabled", 1)])
+    await db[PUSH_TOKEN_COLLECTION].create_index([("user_id", 1), ("enabled", 1), ("updated_at", -1)])
     await db[PUSH_SEND_COLLECTION].create_index([("user_id", 1), ("created_at", -1)])
     await db.sms_consent_records.create_index([("user_id", 1), ("created_at", -1)])
     await db.sms_consent_records.create_index([("phone_hash", 1), ("created_at", -1)])
@@ -552,102 +561,8 @@ async def ensure_indexes(db):
 
 # ---------- router ----------
 
-def build_router(db, get_current_user) -> APIRouter:
+def build_sms_webhook_router(db) -> APIRouter:
     router = APIRouter()
-
-    @router.get("/notifications")
-    async def list_notifications(user=Depends(get_current_user),
-                                  unread_only: bool = False, limit: int = 50):
-        q = {"user_id": user["id"]}
-        if unread_only:
-            q["read_at"] = None
-        items = await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(min(limit, 200)).to_list(min(limit, 200))
-        unread = await db.notifications.count_documents({"user_id": user["id"], "read_at": None})
-        return {"items": items, "unread": unread}
-
-    @router.post("/notifications/{notif_id}/read")
-    async def mark_read(notif_id: str, user=Depends(get_current_user)):
-        r = await db.notifications.update_one(
-            {"id": notif_id, "user_id": user["id"]},
-            {"$set": {"read_at": _iso(_now())}},
-        )
-        if r.matched_count == 0:
-            raise HTTPException(404, "Notification not found")
-        return {"ok": True}
-
-    @router.post("/notifications/read-all")
-    async def mark_all_read(user=Depends(get_current_user)):
-        await db.notifications.update_many(
-            {"user_id": user["id"], "read_at": None},
-            {"$set": {"read_at": _iso(_now())}},
-        )
-        return {"ok": True}
-
-    @router.get("/notifications/preferences")
-    async def get_prefs(user=Depends(get_current_user)):
-        return await _get_user_prefs(db, user["id"])
-
-    @router.put("/notifications/preferences")
-    async def put_prefs(body: NotificationPrefsIn, user=Depends(get_current_user)):
-        doc = body.model_dump(exclude_unset=True)
-        doc["user_id"] = user["id"]
-        doc["updated_at"] = _iso(_now())
-        # Fill any missing fields with defaults so the doc is complete.
-        existing = await _get_user_prefs(db, user["id"])
-        for key in ("inbox_enabled", "email_enabled", "push_enabled",
-                     "digest_enabled", "inbox_rules", "email_rules",
-                     "sms_enabled", "sms_phone_number", "sms_phone_hash",
-                     "sms_consent_status", "sms_consent_source",
-                     "sms_consent_language"):
-            doc.setdefault(key, existing.get(key))
-        await db.notification_preferences.update_one(
-            {"user_id": user["id"]}, {"$set": doc}, upsert=True,
-        )
-        return doc
-
-
-
-    @router.put("/notifications/sms-consent")
-    async def put_sms_consent(body: SmsConsentIn, user=Depends(get_current_user)):
-        phone_e164 = _normalize_phone(body.phone_number) if body.sms_enabled else None
-        if body.sms_enabled and not phone_e164:
-            raise HTTPException(400, "Phone number is required for SMS opt-in")
-        now = _iso(_now())
-        status = "opted_in" if body.sms_enabled else "opted_out"
-        source = (body.source or "contact_preferences")[:80]
-        phone_hash = _hash_value(phone_e164)
-        pref_update = {
-            "user_id": user["id"],
-            "sms_enabled": body.sms_enabled,
-            "sms_phone_number": phone_e164,
-            "sms_phone_hash": phone_hash,
-            "sms_consent_status": status,
-            "sms_consent_source": source,
-            "sms_consent_language": SMS_CONSENT_LANGUAGE,
-            "sms_consent_updated_at": now,
-            "updated_at": now,
-        }
-        await db.notification_preferences.update_one(
-            {"user_id": user["id"]}, {"$set": pref_update}, upsert=True,
-        )
-        await db.sms_consent_records.insert_one({
-            "id": _new_id(),
-            "user_id": user["id"],
-            "role": user.get("role"),
-            "barn_id": user.get("barn_id"),
-            "phone_hash": phone_hash,
-            "status": status,
-            "source": source,
-            "consent_language": SMS_CONSENT_LANGUAGE,
-            "created_at": now,
-        })
-        return {
-            "ok": True,
-            "sms_enabled": body.sms_enabled,
-            "sms_consent_status": status,
-            "sms_phone_hash": phone_hash,
-            "sms_consent_language": SMS_CONSENT_LANGUAGE,
-        }
 
     @router.post("/notifications/sms/inbound")
     async def sms_inbound(
@@ -656,10 +571,7 @@ def build_router(db, get_current_user) -> APIRouter:
         Body: str = Form(""),  # noqa: N803 - Twilio form key
         MessageSid: str = Form(""),  # noqa: N803 - Twilio form key
     ):
-        _validate_twilio_signature(
-            request,
-            {"From": From, "Body": Body, "MessageSid": MessageSid},
-        )
+        _validate_twilio_signature(request, await _twilio_form_params(request))
         phone_e164 = _normalize_phone(From)
         body = (Body or "").strip().upper()
         now = _iso(_now())
@@ -725,15 +637,7 @@ def build_router(db, get_current_user) -> APIRouter:
         To: str = Form(""),  # noqa: N803 - Twilio form key
         ErrorCode: str = Form(""),  # noqa: N803 - Twilio form key
     ):
-        _validate_twilio_signature(
-            request,
-            {
-                "MessageSid": MessageSid,
-                "MessageStatus": MessageStatus,
-                "To": To,
-                "ErrorCode": ErrorCode,
-            },
-        )
+        _validate_twilio_signature(request, await _twilio_form_params(request))
         phone_e164 = _normalize_phone(To) if To else None
         await db.sms_delivery_events.insert_one({
             "id": _new_id(),
@@ -745,6 +649,116 @@ def build_router(db, get_current_user) -> APIRouter:
             "created_at": _iso(_now()),
         })
         return {"ok": True}
+
+    return router
+
+
+def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> APIRouter:
+    router = APIRouter()
+
+    @router.get("/notifications")
+    async def list_notifications(user=Depends(get_current_user),
+                                  unread_only: bool = False, limit: int = 50):
+        q = {"user_id": user["id"]}
+        if unread_only:
+            q["read_at"] = None
+        items = await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(min(limit, 200)).to_list(min(limit, 200))
+        unread = await db.notifications.count_documents({"user_id": user["id"], "read_at": None})
+        return {"items": items, "unread": unread}
+
+    @router.post("/notifications/{notif_id}/read")
+    async def mark_read(notif_id: str, user=Depends(get_current_user)):
+        r = await db.notifications.update_one(
+            {"id": notif_id, "user_id": user["id"]},
+            {"$set": {"read_at": _iso(_now())}},
+        )
+        if r.matched_count == 0:
+            raise HTTPException(404, "Notification not found")
+        return {"ok": True}
+
+    @router.post("/notifications/read-all")
+    async def mark_all_read(user=Depends(get_current_user)):
+        await db.notifications.update_many(
+            {"user_id": user["id"], "read_at": None},
+            {"$set": {"read_at": _iso(_now())}},
+        )
+        return {"ok": True}
+
+    @router.get("/notifications/preferences")
+    async def get_prefs(user=Depends(get_current_user)):
+        return await _get_user_prefs(db, user["id"])
+
+    @router.put("/notifications/preferences")
+    async def put_prefs(body: NotificationPrefsIn, user=Depends(get_current_user)):
+        incoming = getattr(body, "model_extra", None) or {}
+        if any(str(key).startswith("sms_") for key in incoming):
+            raise HTTPException(400, "Use /notifications/sms-consent to change SMS preferences")
+        doc = {
+            key: value
+            for key, value in body.model_dump(exclude_unset=True).items()
+            if key not in incoming
+        }
+        doc["user_id"] = user["id"]
+        doc["updated_at"] = _iso(_now())
+        # Fill any missing fields with defaults so the doc is complete.
+        existing = await _get_user_prefs(db, user["id"])
+        for key in ("inbox_enabled", "email_enabled", "push_enabled",
+                     "digest_enabled", "inbox_rules", "email_rules",
+                     "sms_enabled", "sms_phone_number", "sms_phone_hash",
+                     "sms_consent_status", "sms_consent_source",
+                     "sms_consent_language"):
+            doc.setdefault(key, existing.get(key))
+        await db.notification_preferences.update_one(
+            {"user_id": user["id"]}, {"$set": doc}, upsert=True,
+        )
+        return doc
+
+
+
+    @router.put("/notifications/sms-consent")
+    async def put_sms_consent(body: SmsConsentIn, user=Depends(get_current_user)):
+        phone_e164 = _normalize_phone(body.phone_number) if body.sms_enabled else None
+        if body.sms_enabled and not phone_e164:
+            raise HTTPException(400, "Phone number is required for SMS opt-in")
+        now = _iso(_now())
+        status = "opted_in" if body.sms_enabled else "opted_out"
+        source = (body.source or "contact_preferences")[:80]
+        phone_hash = _hash_value(phone_e164)
+        pref_update = {
+            "user_id": user["id"],
+            "sms_enabled": body.sms_enabled,
+            "sms_phone_number": phone_e164,
+            "sms_phone_hash": phone_hash,
+            "sms_consent_status": status,
+            "sms_consent_source": source,
+            "sms_consent_language": SMS_CONSENT_LANGUAGE,
+            "sms_consent_updated_at": now,
+            "updated_at": now,
+        }
+        await db.notification_preferences.update_one(
+            {"user_id": user["id"]}, {"$set": pref_update}, upsert=True,
+        )
+        await db.sms_consent_records.insert_one({
+            "id": _new_id(),
+            "user_id": user["id"],
+            "role": user.get("role"),
+            "barn_id": user.get("barn_id"),
+            "phone_hash": phone_hash,
+            "status": status,
+            "source": source,
+            "consent_language": SMS_CONSENT_LANGUAGE,
+            "created_at": now,
+        })
+        return {
+            "ok": True,
+            "sms_enabled": body.sms_enabled,
+            "sms_consent_status": status,
+            "sms_phone_hash": phone_hash,
+            "sms_consent_language": SMS_CONSENT_LANGUAGE,
+        }
+
+    if include_sms_webhooks:
+        router.include_router(build_sms_webhook_router(db))
 
     @router.post("/notifications/sms/proof-send")
     async def sms_proof_send(body: SmsProofSendIn, user=Depends(get_current_user)):

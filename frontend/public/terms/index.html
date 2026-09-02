@@ -6,119 +6,162 @@
     <title>EquineSync Terms Of Service</title>
     <meta
       name="description"
-      content="EquineSync Terms of Service, including SMS messaging terms."
+      content="EquineSync terms of service, including SMS urgent alert terms."
     />
     <style>
+      :root {
+        color-scheme: light;
+        --ink: #172033;
+        --muted: #59657a;
+        --line: #d9e0eb;
+        --brand: #2f6f5f;
+        --wash: #f5f7fb;
+        --panel: #ffffff;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
       body {
         margin: 0;
-        background: #fbfaf7;
-        color: #232734;
         font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        color: var(--ink);
+        background: var(--wash);
         line-height: 1.6;
       }
+
       main {
-        max-width: 860px;
+        width: min(920px, calc(100% - 32px));
         margin: 0 auto;
-        padding: 48px 24px 72px;
+        padding: 48px 0 64px;
       }
-      h1, h2 {
-        line-height: 1.2;
+
+      .masthead,
+      section {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 28px;
+        margin-bottom: 18px;
       }
-      h1 {
-        font-size: 2.25rem;
-        margin-bottom: 0.25rem;
+
+      .brand {
+        color: var(--brand);
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        font-size: 13px;
       }
+
+      h1,
       h2 {
-        font-size: 1.2rem;
-        margin-top: 2rem;
+        line-height: 1.2;
+        margin: 0 0 12px;
       }
+
+      h1 {
+        font-size: clamp(32px, 6vw, 52px);
+      }
+
+      h2 {
+        font-size: 24px;
+      }
+
+      p,
+      li {
+        color: var(--muted);
+      }
+
       a {
-        color: #4f46e5;
+        color: var(--brand);
+        font-weight: 700;
       }
+
       .updated {
-        color: #5f6673;
+        color: var(--muted);
+        font-size: 14px;
         margin-top: 0;
       }
-      .brand {
-        font-weight: 700;
+
+      footer {
+        color: var(--muted);
+        font-size: 14px;
+        padding: 10px 2px;
       }
     </style>
   </head>
   <body>
     <main>
-      <h1>EquineSync Terms Of Service</h1>
-      <p class="updated">Last updated: August 23, 2026</p>
+      <div class="masthead">
+        <p class="brand">EquineSync</p>
+        <h1>Terms Of Service</h1>
+        <p class="updated">Last updated: August 27, 2026</p>
+        <p>
+          These terms govern use of EquineSync, including account access,
+          barn and horse workflows, documents, payments, support, and optional
+          urgent SMS alerts.
+        </p>
+      </div>
 
-      <p>
-        These Terms of Service govern access to and use of <span class="brand">EquineSync</span>,
-        including EquineSync websites, applications, communications, and related services.
-        By using EquineSync, you agree to use the service only for lawful, authorized, and
-        appropriate equine-care, barn-management, account, and support purposes.
-      </p>
+      <section>
+        <h2>Use Of EquineSync</h2>
+        <p>
+          EquineSync users are responsible for providing accurate information,
+          using the service lawfully, protecting login credentials, and keeping
+          horse, barn, billing, and contact information current.
+        </p>
+      </section>
 
-      <h2>Use Of EquineSync</h2>
-      <p>
-        EquineSync is intended to support horse-care coordination, barn operations, scheduling,
-        account management, document workflows, and related service communications. Users are
-        responsible for the accuracy of information they enter and for using EquineSync in a way
-        that respects privacy, safety, and applicable laws.
-      </p>
+      <section>
+        <h2>Roles And Access</h2>
+        <p>
+          EquineSync uses role and facility membership rules to limit access to
+          appropriate horse, facility, service-provider, staff, lesson, and
+          account information. Access may differ for unattached individual horse
+          owners, facility-connected owners, trainers, barn staff, service
+          providers, guardians, and platform administrators.
+        </p>
+      </section>
 
-      <h2>Not An Emergency Service</h2>
-      <p>
-        EquineSync is not an emergency service and should not be used as a substitute for direct
-        contact with a barn, trainer, veterinarian, emergency responder, guardian, or other
-        appropriate human contact when immediate action is required.
-      </p>
+      <section>
+        <h2>Payments And Subscriptions</h2>
+        <p>
+          Paid EquineSync subscriptions, if applicable, are processed through
+          approved payment providers. Billing status does not create or prove
+          horse ownership, care authority, guardianship, or facility authority.
+        </p>
+      </section>
 
-      <h2>EquineSync SMS Messaging Terms</h2>
-      <p>
-        The EquineSync SMS program provides customer care and urgent operational text messages
-        related to EquineSync account access, barn coordination, schedule or task reminders,
-        invite or account setup reminders, support follow-up, and guardian or parent notices
-        when applicable.
-      </p>
-      <p>
-        SMS consent is optional and is not required to create an account or use EquineSync.
-        Message frequency varies based on account activity and urgent operational needs. Message
-        and data rates may apply.
-      </p>
-      <p>
-        <strong>Reply HELP for help. Reply STOP to opt out.</strong>
-        After you reply STOP, you may receive one confirmation message and then no further SMS
-        messages from that SMS program unless you opt in again.
-      </p>
-      <p>
-        Carriers are not liable for delayed or undelivered messages. SMS message delivery depends
-        on your mobile carrier and network availability.
-      </p>
-      <p>
-        EquineSync SMS messages do not include sensitive horse medical details, payment details,
-        legal document contents, minor-sensitive details, or private account information in the
-        SMS body. SMS messages direct users to sign in to EquineSync when details need to be
-        reviewed securely.
-      </p>
+      <section>
+        <h2>SMS Terms</h2>
+        <p>
+          Program name: EquineSync Urgent Alerts. Users may opt in to receive
+          urgent account, barn operations, scheduling, and safety-related SMS
+          or MMS messages from EquineSync. Message frequency varies, with up to
+          4 messages per month during pilot unless urgent operational activity
+          requires otherwise. Message and data rates may apply.
+        </p>
+        <p>
+          Reply HELP for help. Reply STOP to cancel. Consent to receive SMS
+          messages is not required to purchase or use EquineSync. Wireless
+          carriers are not liable for delayed or undelivered messages.
+        </p>
+      </section>
 
-      <h2>Privacy Policy</h2>
-      <p>
-        The EquineSync Privacy Policy is available at
-        <a href="https://app.equine-sync.com/privacy">https://app.equine-sync.com/privacy</a>.
-        It explains how EquineSync handles information, including SMS consent and mobile phone
-        numbers.
-      </p>
+      <section>
+        <h2>Contact</h2>
+        <p>
+          Website: <a href="https://equine-sync.com">https://equine-sync.com</a><br />
+          Support: <a href="mailto:support@equine-sync.com">support@equine-sync.com</a><br />
+          Privacy: <a href="/privacy">https://equine-sync.com/privacy</a>
+        </p>
+      </section>
 
-      <h2>Changes</h2>
-      <p>
-        EquineSync may update these Terms as services evolve. Updated terms will be posted on
-        this page with a revised date.
-      </p>
-
-      <h2>Contact</h2>
-      <p>
-        For help with EquineSync services or SMS messaging, visit
-        <a href="https://app.equine-sync.com/">https://app.equine-sync.com/</a> or reply HELP to
-        an EquineSync SMS message.
-      </p>
+      <footer>
+        EquineSync is the product name. The public website and email domain use
+        equine-sync.com.
+      </footer>
     </main>
   </body>
 </html>
