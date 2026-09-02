@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "equinesync-v4",
+  "name": "equinesync-v5",
   "compatibility_date": "2026-08-30",
   "assets": {
     "directory": "./frontend/build",

@@ -140,6 +140,22 @@ const scheduleReviewBoundaryFor = (job) => {
     automated_send_allowed: false,
   };
 };
+const isVoiceSource = (sourceType) => sourceType === "voice_transcript";
+const voiceReviewBoundaryFor = (job) => {
+  const boundary = draftResultFor(job).voice_review_boundary;
+  return {
+    ...(boundary && typeof boundary === "object" && !Array.isArray(boundary) ? boundary : {}),
+    candidate_status: boundary?.candidate_status || "review_required",
+    hands_free_capture_supported: true,
+    official_work_ticket_save_allowed_after_review: true,
+    official_training_note_save_allowed: false,
+    participant_notification_allowed: false,
+    official_calendar_change_allowed: false,
+    official_payment_status_change_allowed: false,
+    medical_or_safety_decision_allowed: false,
+    automated_send_allowed: false,
+  };
+};
 
 const healthScoreCandidateFor = (job) => {
   const candidate = draftResultFor(job).draft_health_score_candidate;
@@ -256,11 +272,13 @@ const sourceLanePreviewFor = (job) => {
       title: "Voice Capture Draft",
       items: [
         ["Capture context", result.voice_capture_context],
+        ["Action summary", result.voice_action_summary],
         ["Work-ticket candidates", result.draft_work_ticket_candidates],
         ["Inventory candidates", result.draft_inventory_candidates],
         ["Invoice candidates", result.draft_invoice_candidates],
         ["Schedule candidates", result.draft_schedule_candidates],
         ["Training notes", result.draft_training_notes],
+        ["Voice boundary", result.voice_review_boundary],
       ],
     };
   }
@@ -572,9 +590,9 @@ export default function AiAutomation() {
         }
       />
 
-      <Card hover={false} className="mb-6 border-equine-brass/30 bg-equine-brass/5">
+      <Card hover={false} className="mb-6 border-equine-icy/30 bg-equine-icy/5">
         <div className="flex items-start gap-3">
-          <ShieldCheck className="w-5 h-5 text-equine-champagne mt-0.5 flex-shrink-0" />
+          <ShieldCheck className="w-5 h-5 text-equine-lilac mt-0.5 flex-shrink-0" />
           <div>
             <div className="text-equine-ivory font-display text-2xl mb-1">Draft-only guardrail</div>
             <div className="text-[13px] text-equine-inkMuted leading-relaxed">
@@ -625,7 +643,7 @@ export default function AiAutomation() {
       <div className="grid grid-cols-1 xl:grid-cols-[1.1fr_0.9fr] gap-5 mb-6">
         <Card hover={false}>
           <div className="flex items-start gap-3">
-            <FileSearch className="w-5 h-5 text-equine-brassLight mt-0.5 flex-shrink-0" />
+            <FileSearch className="w-5 h-5 text-equine-icyLight mt-0.5 flex-shrink-0" />
             <div className="min-w-0">
               <div className="label-eyebrow-muted mb-3">Pilot Review Lanes</div>
               <div className="flex flex-wrap gap-2">
@@ -753,7 +771,7 @@ export default function AiAutomation() {
         </Card>
       ) : jobs.length === 0 ? (
         <Empty>
-          <Sparkles strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-champagne" />
+          <Sparkles strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No AI draft extractions yet</div>
           <div className="text-[13px] text-equine-platinum/60">Create the first draft from a file or source text. Drafts stay review-required and do not save official records.</div>
         </Empty>
@@ -819,11 +837,11 @@ export default function AiAutomation() {
               )}
               {isInvoiceSource(job.source_type) && (
                 <div
-                  className="mb-4 rounded-lg border border-equine-brass/30 bg-equine-brass/5 p-3"
+                  className="mb-4 rounded-lg border border-equine-icy/30 bg-equine-icy/5 p-3"
                   data-testid={`ai-invoice-payment-boundary-${job.id}`}
                 >
                   <div className="flex items-start gap-3">
-                    <ShieldCheck className="w-5 h-5 text-equine-champagne mt-0.5 flex-shrink-0" />
+                    <ShieldCheck className="w-5 h-5 text-equine-lilac mt-0.5 flex-shrink-0" />
                     <div className="min-w-0 flex-1">
                       <div className="label-eyebrow-muted mb-1">Invoice Payment Review Boundary</div>
                       <div className="text-[13px] text-equine-inkMuted leading-relaxed">
@@ -858,11 +876,11 @@ export default function AiAutomation() {
               )}
               {isScheduleSource(job.source_type) && (
                 <div
-                  className="mb-4 rounded-lg border border-equine-brass/30 bg-equine-brass/5 p-3"
+                  className="mb-4 rounded-lg border border-equine-icy/30 bg-equine-icy/5 p-3"
                   data-testid={`ai-schedule-calendar-boundary-${job.id}`}
                 >
                   <div className="flex items-start gap-3">
-                    <ShieldCheck className="w-5 h-5 text-equine-champagne mt-0.5 flex-shrink-0" />
+                    <ShieldCheck className="w-5 h-5 text-equine-lilac mt-0.5 flex-shrink-0" />
                     <div className="min-w-0 flex-1">
                       <div className="label-eyebrow-muted mb-1">Schedule Review Boundary</div>
                       <div className="text-[13px] text-equine-inkMuted leading-relaxed" data-testid={`ai-schedule-no-calendar-mutation-copy-${job.id}`}>
@@ -890,6 +908,40 @@ export default function AiAutomation() {
                   </div>
                 </div>
               )}
+              {isVoiceSource(job.source_type) && (
+                <div
+                  className="mb-4 rounded-lg border border-equine-icy/30 bg-equine-icy/5 p-3"
+                  data-testid={`ai-voice-review-boundary-${job.id}`}
+                >
+                  <div className="flex items-start gap-3">
+                    <ShieldCheck className="w-5 h-5 text-equine-lilac mt-0.5 flex-shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="label-eyebrow-muted mb-1">Voice Review Boundary</div>
+                      <div className="text-[13px] text-equine-inkMuted leading-relaxed" data-testid={`ai-voice-hands-free-copy-${job.id}`}>
+                        Voice-note AI can turn hands-free barn notes into draft work tickets, task notes, inventory notes, training notes, invoice notes, and schedule ideas for human review.
+                      </div>
+                      <div className="text-[12.5px] text-equine-inkMuted leading-relaxed mt-2" data-testid={`ai-voice-no-send-mutation-copy-${job.id}`}>
+                        Voice drafts cannot send participant messages, change calendars, mark payment status, finalize invoices, or make medical or safety decisions.
+                      </div>
+                      <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <StatusPill tone="success" data-testid={`ai-voice-work-ticket-review-save-allowed-${job.id}`}>Work Ticket After Review</StatusPill>
+                        <StatusPill tone="warning" data-testid={`ai-voice-training-note-draft-only-${job.id}`}>Training Note Draft Only</StatusPill>
+                        <StatusPill tone="critical" data-testid={`ai-voice-no-participant-send-${job.id}`}>No Participant Send</StatusPill>
+                        <StatusPill tone="critical" data-testid={`ai-voice-no-payment-calendar-medical-${job.id}`}>No Payment, Calendar, Or Medical Action</StatusPill>
+                      </div>
+                      <div className="mt-3 rounded-lg border border-equine-cloud bg-white/75 px-3 py-2" data-testid={`ai-voice-review-candidate-${job.id}`}>
+                        <div className="label-eyebrow-muted mb-1">Draft Voice Review Candidate</div>
+                        <div className="text-[12.5px] text-equine-ink">
+                          {candidateFieldValue(voiceReviewBoundaryFor(job), "candidate_status", "Review required")}
+                        </div>
+                        <div className="text-[12px] text-equine-inkMuted mt-1">
+                          Work ticket save after review: {candidateFieldValue(voiceReviewBoundaryFor(job), "official_work_ticket_save_allowed_after_review", "Yes")} · Training note official save: {candidateFieldValue(voiceReviewBoundaryFor(job), "official_training_note_save_allowed", "No")}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
               {sourceLanePreviewFor(job) && (
                 <div
                   className="mb-4 rounded-lg border border-equine-cloud bg-white/75 p-3"
@@ -909,7 +961,7 @@ export default function AiAutomation() {
                 </div>
               )}
               {arrayValue(draftResultFor(job).review_questions).length > 0 && (
-                <div className="mb-4 rounded-lg border border-equine-brass/25 bg-equine-brass/5 p-3">
+                <div className="mb-4 rounded-lg border border-equine-icy/25 bg-equine-icy/5 p-3">
                   <div className="label-eyebrow-muted mb-2">Questions Before Saving Elsewhere</div>
                   <ul className="space-y-1.5 text-[13px] text-equine-inkMuted leading-relaxed">
                     {arrayValue(draftResultFor(job).review_questions).map((question) => <li key={question}>{question}</li>)}
@@ -918,11 +970,11 @@ export default function AiAutomation() {
               )}
               {(inventoryCandidatesFor(job).length > 0 || workCandidatesFor(job).length > 0) && job.review_status === "pending_review" && job.status === "draft_ready" ? (
                 <div
-                  className="mb-4 rounded-lg border border-equine-brass/35 bg-equine-brass/5 p-3"
+                  className="mb-4 rounded-lg border border-equine-icy/35 bg-equine-icy/5 p-3"
                   data-testid={`ai-draft-official-save-panel-${job.id}`}
                 >
                   <div className="flex items-start gap-3">
-                    <ShieldCheck className="w-5 h-5 text-equine-champagne mt-0.5 flex-shrink-0" />
+                    <ShieldCheck className="w-5 h-5 text-equine-lilac mt-0.5 flex-shrink-0" />
                     <div className="min-w-0 flex-1">
                       <div className="label-eyebrow-muted mb-1">Official Save Requires Human Confirmation</div>
                       <div className="text-[13px] text-equine-inkMuted leading-relaxed mb-3">

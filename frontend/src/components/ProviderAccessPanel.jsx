@@ -44,7 +44,7 @@ export default function ProviderAccessPanel({ testid = "provider-access-panel" }
             <div key={item.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 min-h-[178px]" data-testid={`provider-access-${item.id}`}>
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div className="flex items-center gap-2 min-w-0">
-                  <Icon className="w-3.5 h-3.5 text-equine-brass flex-shrink-0" strokeWidth={1.7} />
+                  <Icon className="w-3.5 h-3.5 text-equine-icy flex-shrink-0" strokeWidth={1.7} />
                   <div className="text-equine-ink text-[14px] truncate">{item.label}</div>
                 </div>
                 <StatusPill tone={TONE[item.status] || "neutral"}>{PROVIDER_ACCESS_STATUS[item.status]}</StatusPill>
