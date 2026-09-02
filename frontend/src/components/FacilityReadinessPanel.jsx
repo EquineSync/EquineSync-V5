@@ -46,7 +46,7 @@ export default function FacilityReadinessPanel({ progress, steps = [], testid = 
             <div key={area.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 min-h-[132px]" data-testid={`readiness-${area.id}`}>
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div className="flex items-center gap-2 min-w-0">
-                  <Icon className="w-3.5 h-3.5 text-equine-brass flex-shrink-0" strokeWidth={1.7} />
+                  <Icon className="w-3.5 h-3.5 text-equine-icy flex-shrink-0" strokeWidth={1.7} />
                   <div className="text-equine-ink text-[14px] truncate">{area.label}</div>
                 </div>
                 <StatusPill tone={TONE[status] || "neutral"}>{labelFor(status)}</StatusPill>

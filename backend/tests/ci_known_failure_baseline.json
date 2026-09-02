@@ -10,10 +10,10 @@
     "artifact_name": "backend-test-report"
   },
   "counts": {
-    "total_collected": 2563,
-    "selected_non_live": 1351,
-    "live_deselected": 1212,
-    "passed": 1042,
+    "total_collected": 2571,
+    "selected_non_live": 1358,
+    "live_deselected": 1213,
+    "passed": 1049,
     "failed": 306,
     "errors": 3,
     "skipped": 0
@@ -52,6 +52,13 @@
       "pull_request": 1,
       "type": "v5_clean_repo_baseline_reset",
       "rationale": "EquineSync-V5 was created as a clean working product repo while EquineSync-V4 remains the historical archive. This reset records the current V5 non-live test ratchet after importing only current operating reference docs and active governance pointers; it does not treat historical evidence omissions as product release approval."
+    },
+    {
+      "timestamp_utc": "2026-09-02T00:46:29Z",
+      "pull_request": 4,
+      "type": "v4_open_pr_port_inventory_expansion",
+      "rationale": "Porting the remaining open EquineSync-V4 product/compliance PRs into V5 adds source-level guard tests and one live-marked inventory item. No new known failure or error nodes are accepted; V4 remains the historical archive and this count ratchet update does not imply launch, production, pilot, or unresolved behavior approval.",
+      "new_known_failure_or_error_nodes": []
     }
   ],
   "known_failure_or_error_nodes": [

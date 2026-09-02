@@ -53,7 +53,7 @@ export const Logo = ({
     return (
       <Wrapper
         {...wrapperProps}
-        className="group/logo inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-saddle/70 focus-visible:ring-offset-2 focus-visible:ring-offset-transparent"
+        className="group/logo inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-lavenderSoft/70 focus-visible:ring-offset-2 focus-visible:ring-offset-transparent"
         data-testid={linkTo ? "logo-home-link" : "logo"}
       >
         {iconEl}
@@ -64,7 +64,7 @@ export const Logo = ({
   return (
     <Wrapper
       {...wrapperProps}
-      className="group/logo flex items-center gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-saddle/70 focus-visible:ring-offset-2 focus-visible:ring-offset-transparent"
+      className="group/logo flex items-center gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-lavenderSoft/70 focus-visible:ring-offset-2 focus-visible:ring-offset-transparent"
       data-testid={linkTo ? "logo-home-link" : "logo"}
     >
       {iconEl}
