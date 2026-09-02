@@ -40,6 +40,11 @@ Keep these layers separate in issues, PRs, runbooks, and release notes:
 
 If one layer is complete and another is not, say so directly.
 
+`ACCOUNT_CONTEXT_PILOT_ONLY.md` records the current V5 decision that
+`account_context` and `account_memberships` remain pilot-only until a later
+Founder-reviewed promotion satisfies the required auth, tenancy, billing,
+invite, owner-projection, provider-access, migration, and route-guard proof.
+
 ## Privacy, Data, And Minor Safety
 
 - Do not expose credentials, tokens, owner documents, legal content, horse
@@ -78,4 +83,3 @@ Before a V5 launch or pilot claim, verify:
 
 No planning packet, source-visible proof, local validation, or PR merge alone
 authorizes production launch.
-
