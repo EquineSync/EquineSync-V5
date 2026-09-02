@@ -18,11 +18,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+import stripe
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from core.tenancy import barn_filter, stamp_barn
 from core import audit
+from core.stripe_client import stripe_client
 from core.minor_safety import (
     DECISION_ALLOW,
     MINOR_STATUS_ADULT,
@@ -80,12 +82,30 @@ class InvoiceIn(BaseModel):
     tax_rate: float = 0.0   # percentage applied to (subtotal - discount)
 
 
+class InvoiceRefundIn(BaseModel):
+    amount: Optional[float] = None
+    reason: Optional[str] = None
+
+
 _VALID_STATUS = {"open", "paid", "overdue"}
 _FINANCIAL_ROLES = {"admin", "barn_manager"}
+_STRIPE_REFUND_REASONS = {"duplicate", "fraudulent", "requested_by_customer"}
 
 
 def _money(x) -> float:
     return round(float(x) + 0.0, 2)
+
+
+def _cents(amount: float) -> int:
+    return int(round(_money(amount) * 100))
+
+
+def _stripe_value(obj: Any, key: str, default: Any = None) -> Any:
+    if hasattr(obj, "to_dict_recursive"):
+        obj = obj.to_dict_recursive()
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
 
 
 def _line_amount(li: LineItem) -> float:
@@ -367,6 +387,110 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             action="invoice.paid", user=user, request=request,
             resource_type="invoice", resource_id=invoice_id,
             metadata={"amount": existing.get("total")},
+        )
+        return await db.invoices.find_one(scope, {"_id": 0})
+
+    @router.post("/invoices/{invoice_id}/refund")
+    async def refund_invoice(
+        invoice_id: str,
+        body: InvoiceRefundIn,
+        request: Request,
+        user=Depends(get_current_user),
+    ):
+        scope = barn_filter(user, {"id": invoice_id})
+        existing = await db.invoices.find_one(scope, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Invoice not found")
+        if user.get("role") not in _FINANCIAL_ROLES:
+            raise HTTPException(403, "Financial role required")
+        if existing.get("status") not in {"paid", "partially_refunded"}:
+            raise HTTPException(409, "Only paid invoices can be refunded")
+
+        payment_intent_id = (
+            existing.get("stripe_payment_intent_id") or existing.get("payment_intent_id")
+        )
+        charge_id = existing.get("stripe_charge_id") or existing.get("charge_id")
+        if not payment_intent_id and not charge_id:
+            raise HTTPException(409, "Invoice is not linked to a refundable Stripe payment")
+
+        invoice_total = _money(existing.get("total") or 0)
+        already_refunded = _money(existing.get("refunded_amount") or 0)
+        remaining = _money(invoice_total - already_refunded)
+        if remaining <= 0:
+            raise HTTPException(409, "Invoice has already been fully refunded")
+        refund_amount = remaining if body.amount is None else _money(body.amount)
+        if refund_amount <= 0:
+            raise HTTPException(422, "Refund amount must be greater than zero")
+        if refund_amount > remaining:
+            raise HTTPException(422, "Refund amount exceeds remaining refundable balance")
+        reason = (body.reason or "").strip() or None
+        if reason and reason not in _STRIPE_REFUND_REASONS:
+            raise HTTPException(
+                422,
+                "Refund reason must be duplicate, fraudulent, or requested_by_customer",
+            )
+
+        await _enforce_payment_guard(
+            user=user, request=request, invoice_doc=existing, action="invoice.refund"
+        )
+        params: Dict[str, Any] = {
+            "amount": _cents(refund_amount),
+            "metadata": {"equinesync_invoice_id": invoice_id},
+        }
+        if payment_intent_id:
+            params["payment_intent"] = payment_intent_id
+        else:
+            params["charge"] = charge_id
+        if reason:
+            params["reason"] = reason
+        try:
+            refund = stripe_client().v1.refunds.create(params=params)
+        except stripe.StripeError as exc:
+            raise HTTPException(502, "Stripe refund failed") from exc
+
+        refund_id = _stripe_value(refund, "id")
+        refund_status = _stripe_value(refund, "status")
+        currency = _stripe_value(refund, "currency", "usd")
+        new_refunded_amount = _money(already_refunded + refund_amount)
+        local_refund_status = (
+            "refunded" if new_refunded_amount >= invoice_total else "partially_refunded"
+        )
+        refund_doc = {
+            "id": refund_id,
+            "amount": refund_amount,
+            "currency": currency,
+            "status": refund_status,
+            "reason": reason,
+            "stripe_payment_intent_id": payment_intent_id,
+            "stripe_charge_id": charge_id,
+            "created_at": _iso(_now_utc()),
+            "created_by_user_id": user.get("id"),
+        }
+        await db.invoices.update_one(
+            scope,
+            {
+                "$set": {
+                    "status": local_refund_status,
+                    "refunded_amount": new_refunded_amount,
+                    "refund_status": local_refund_status,
+                    "refunded_at": refund_doc["created_at"],
+                    "guardian_guard_scope_reference": existing.get("guardian_guard_scope_reference"),
+                    "guardian_guard_state_token": existing.get("guardian_guard_state_token"),
+                },
+                "$push": {"refunds": refund_doc},
+            },
+        )
+        await audit.record(
+            action="invoice.refunded", user=user, request=request,
+            resource_type="invoice", resource_id=invoice_id,
+            metadata={
+                "amount": refund_amount,
+                "currency": currency,
+                "refund_status": local_refund_status,
+                "stripe_refund_id": refund_id,
+                "payment_reference_type": "payment_intent" if payment_intent_id else "charge",
+                "reason": reason,
+            },
         )
         return await db.invoices.find_one(scope, {"_id": 0})
 
