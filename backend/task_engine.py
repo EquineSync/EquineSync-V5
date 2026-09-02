@@ -77,6 +77,21 @@ def new_id() -> str:
     return str(uuid.uuid4())
 
 
+TERMINAL_TASK_STATUSES = {"completed", "skipped", "cancelled"}
+
+
+def _task_conflict_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": row.get("id"),
+        "title": row.get("title"),
+        "category": row.get("category"),
+        "status": row.get("status"),
+        "scheduled_at": row.get("scheduled_at"),
+        "window_start": row.get("window_start"),
+        "window_end": row.get("window_end"),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Pydantic models
 # ---------------------------------------------------------------------------
@@ -136,6 +151,7 @@ class AdHocTaskIn(BaseModel):
     window_minutes_before: int = 30
     window_minutes_after: int = 120
     notes: Optional[str] = None
+    allow_schedule_conflict: bool = False
 
 
 class TaskPatch(BaseModel):
@@ -146,6 +162,7 @@ class TaskPatch(BaseModel):
     priority: Optional[Literal["critical", "standard", "informational"]] = None
     notes: Optional[str] = None
     payload: Optional[Dict[str, Any]] = None
+    allow_schedule_conflict: bool = False
 
 
 class CompleteBody(BaseModel):
@@ -739,6 +756,46 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     router = APIRouter()
     enforce_active_facility = require_active_facility or get_current_user
 
+    async def _classify_task_schedule_conflict(
+        *,
+        barn_id: str,
+        window_start: str,
+        window_end: str,
+        allow_override: bool,
+        exclude_task_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        query: Dict[str, Any] = {
+            "tenant_id": DEFAULT_TENANT_ID,
+            "barn_id": barn_id,
+            "status": {"$nin": list(TERMINAL_TASK_STATUSES)},
+            "$or": [
+                {"window_start": {"$lt": window_end}, "window_end": {"$gt": window_start}},
+                {"window_start": {"$exists": False}, "scheduled_at": {"$gte": window_start, "$lt": window_end}},
+                {"window_end": {"$exists": False}, "scheduled_at": {"$gte": window_start, "$lt": window_end}},
+            ],
+        }
+        if exclude_task_id:
+            query["id"] = {"$ne": exclude_task_id}
+        overlaps = [
+            _task_conflict_row(row)
+            for row in await db.tasks.find(query, {"_id": 0}).sort("scheduled_at", 1).to_list(25)
+        ]
+        if not overlaps:
+            return {"state": "clear", "overlaps": [], "requires_review": False}
+        if allow_override:
+            return {
+                "state": "override_accepted",
+                "overlaps": overlaps,
+                "requires_review": False,
+                "reason": "explicit_schedule_conflict_override",
+            }
+        return {
+            "state": "review_required",
+            "overlaps": overlaps,
+            "requires_review": True,
+            "reason": "task_schedule_overlap",
+        }
+
     # -- templates ------------------------------------------------------
     @router.get("/task-templates")
     async def list_templates(user=Depends(get_current_user),
@@ -921,11 +978,22 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     @router.post("/tasks")
     async def create_task(body: AdHocTaskIn, user=Depends(get_current_user),
                           _active=Depends(enforce_active_facility)):
+        barn_id = resolve_barn_id(user)
         sched = parse_iso(body.scheduled_at)
+        window_start = sched - timedelta(minutes=body.window_minutes_before)
+        window_end = sched + timedelta(minutes=body.window_minutes_after)
+        conflict = await _classify_task_schedule_conflict(
+            barn_id=barn_id,
+            window_start=iso(window_start),
+            window_end=iso(window_end),
+            allow_override=body.allow_schedule_conflict,
+        )
+        if conflict["requires_review"]:
+            raise HTTPException(409, {"code": "schedule_conflict_review_required", **conflict})
         doc = {
             "id": new_id(),
             "tenant_id": DEFAULT_TENANT_ID,
-            "barn_id": resolve_barn_id(user),
+            "barn_id": barn_id,
             "template_id": None,
             "category": body.category,
             "title": body.title,
@@ -934,8 +1002,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             "assignee_user_id": body.assignee_user_id,
             "assignee_role": body.assignee_role,
             "scheduled_at": iso(sched),
-            "window_start": iso(sched - timedelta(minutes=body.window_minutes_before)),
-            "window_end": iso(sched + timedelta(minutes=body.window_minutes_after)),
+            "window_start": iso(window_start),
+            "window_end": iso(window_end),
             "priority": body.priority,
             "status": "scheduled",
             "payload": body.payload,
@@ -944,6 +1012,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             "created_at": iso(now_utc()),
             "updated_at": iso(now_utc()),
         }
+        if conflict["state"] != "clear":
+            doc["schedule_conflict_state"] = conflict["state"]
+            doc["schedule_conflict_details"] = conflict
         await db.tasks.insert_one(doc)
         await engine.emit_event(
             tenant_id=DEFAULT_TENANT_ID,
@@ -964,18 +1035,37 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         if existing.get("status") in ("completed", "cancelled"):
             raise HTTPException(400, "Cannot edit a completed or cancelled task; void first")
         updates: Dict[str, Any] = {"updated_at": iso(now_utc())}
+        unset: Dict[str, Any] = {}
         data = body.model_dump(exclude_unset=True)
         if "scheduled_at" in data and data["scheduled_at"]:
             sched = parse_iso(data["scheduled_at"])
+            window_start = sched - timedelta(minutes=int(existing.get("window_minutes_before", 30) or 30))
+            window_end = sched + timedelta(minutes=int(existing.get("window_minutes_after", 120) or 120))
+            conflict = await _classify_task_schedule_conflict(
+                barn_id=scope["barn_id"],
+                window_start=iso(window_start),
+                window_end=iso(window_end),
+                allow_override=body.allow_schedule_conflict,
+                exclude_task_id=task_id,
+            )
+            if conflict["requires_review"]:
+                raise HTTPException(409, {"code": "schedule_conflict_review_required", **conflict})
             updates["scheduled_at"] = iso(sched)
-            wb = int(existing.get("window_minutes_before", 30) or 30)
-            wa = int(existing.get("window_minutes_after", 120) or 120)
-            updates["window_start"] = iso(sched - timedelta(minutes=wb))
-            updates["window_end"] = iso(sched + timedelta(minutes=wa))
+            updates["window_start"] = iso(window_start)
+            updates["window_end"] = iso(window_end)
+            if conflict["state"] != "clear":
+                updates["schedule_conflict_state"] = conflict["state"]
+                updates["schedule_conflict_details"] = conflict
+            else:
+                unset["schedule_conflict_state"] = ""
+                unset["schedule_conflict_details"] = ""
         for f in ("title", "assignee_user_id", "assignee_role", "priority", "notes", "payload"):
             if f in data and data[f] is not None:
                 updates[f] = data[f]
-        await db.tasks.update_one(scope, {"$set": updates})
+        op: Dict[str, Any] = {"$set": updates}
+        if unset:
+            op["$unset"] = unset
+        await db.tasks.update_one(scope, op)
         updated = await db.tasks.find_one(scope, {"_id": 0})
         return {"task": updated}
 
