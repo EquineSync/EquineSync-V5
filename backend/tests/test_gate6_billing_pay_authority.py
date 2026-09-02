@@ -171,6 +171,42 @@ def test_gate6_admin_and_manager_retain_bookkeeping_mark_paid(client, isolated_a
     assert isolated_app_database.invoices.find_one({"id": "invoice-manager"})["paid_at"]
 
 
+def test_invoice_create_writes_minimal_audit_record(client, isolated_app_database):
+    _seed_billing_authority_fixture(isolated_app_database)
+
+    response = client.post(
+        "/api/invoices",
+        headers=_auth_headers("billing_admin", "admin"),
+        json={
+            "owner_id": "owner_one",
+            "items": [
+                {"description": "Board", "quantity": 2, "unit_amount": 600},
+                {"description": "Farrier", "amount": 150},
+            ],
+            "discount": 50,
+            "tax_rate": 10,
+            "total": 99999,
+            "due_date": "2026-09-30",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    invoice = response.json()
+    row = isolated_app_database.audit_log.find_one(
+        {"action": "invoice.created", "resource_id": invoice["id"]},
+        {"_id": 0},
+    )
+    assert row is not None
+    assert row["resource_type"] == "invoice"
+    assert row["barn_id"] == BARN_ID
+    assert row["actor_user_id"] == "billing_admin"
+    assert row["metadata"] == {
+        "amount": 1430.0,
+        "status": "open",
+        "line_item_count": 2,
+    }
+
+
 def test_gate6_owner_invoice_reads_remain_owner_scoped(client, isolated_app_database):
     _seed_billing_authority_fixture(isolated_app_database)
 
