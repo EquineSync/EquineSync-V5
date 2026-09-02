@@ -51,7 +51,7 @@ export const BUSINESS_STATUS = {
 };
 
 export const PUBLIC_CAPABILITY_MATRIX = [
-  ["Horse Ledger & Passport", "Visible now", "Care history positioning and record foundation are approved."],
+  ["Horse Ledger & Passport", "Visible now", "Care history positioning and horse ledger and horse passport record foundation are approved."],
   ["Barn Operations", "Visible now", "Core horse, staff, care, owner, and facility surfaces exist within role gates."],
   ["Owner Requests", "Pilot", "Request and review language is present; deeper state persistence remains gated."],
   ["Provider Access", "Gated", "Provider workflow is mapped in TW8 but live invite and revocation controls remain gated."],

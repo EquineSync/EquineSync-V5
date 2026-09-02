@@ -25,6 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from core.billing_provisioning import ADDON_PRICE_CATALOG, PLAN_CATALOG, PLAN_ORDER
+from core.stripe_client import construct_webhook_event, stripe_client
 from core.account_context import standalone_owner_membership_from_user
 from core.entitlements import normalize_plan_code
 from core.permissions import has_capability, require

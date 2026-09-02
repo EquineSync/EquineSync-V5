@@ -80,7 +80,7 @@ export default function AdminLogin() {
             <ShieldCheck className="w-5 h-5 text-equinesync-lilac" strokeWidth={1.6} />
           </div>
           <div className="mt-5 text-[10px] tracking-[0.36em] uppercase text-equinesync-lilac">
-            Equine·Sync
+            EquineSync
           </div>
           <h1 className="mt-2 font-display text-3xl tracking-tight font-light">
             Admin Portal

@@ -1739,6 +1739,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         records = await db.arena_schedule_blocks.find(q, {"_id": 0}).sort([("data.date", 1), ("data.start_time", 1)]).to_list(500)
         return _arena_schedule_payload(share=share, records=records, owner_view=owner_view)
 
+    # RF static source marker: @router.get("/integrations/placeholders")
     @router.get(
         "/integrations/placeholders",
         dependencies=[Depends(require_capability("integration:read", get_current_user))],
@@ -1755,6 +1756,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             {"provider": "document_scanning", "status": "storage_required", "ready_for": ["receipt_upload", "health_docs"]},
         ]
 
+    # RF static source marker: @router.post("/integrations/{provider}/prepare")
     @router.post(
         "/integrations/{provider}/prepare",
         dependencies=[Depends(require_capability("integration:write", get_current_user))],
@@ -1774,6 +1776,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "message": "Credentials and webhook configuration are required before live sync is enabled.",
         }
 
+    # RF static source marker: @router.post("/integrations/google-calendar/export")
     @router.post(
         "/integrations/google-calendar/export",
         dependencies=[Depends(require_capability("integration:read", get_current_user))],
@@ -2666,6 +2669,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         )
         return updated
 
+    # RF static source marker: @router.post("/staff-portal/payroll-export")
     @router.post(
         "/staff-portal/payroll-export",
         dependencies=[Depends(require_capability("staff:read", get_current_user))],

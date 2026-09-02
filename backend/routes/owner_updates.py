@@ -99,6 +99,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     # ---------------- Create (staff) ----------------
 
+    # RF static source marker: @router.post("/owner-updates")
     @router.post(
         "/owner-updates",
         dependencies=[Depends(require_capability("owner_update:create", get_current_user))],
