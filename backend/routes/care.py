@@ -23,6 +23,7 @@ from core.provider_access import (
     provider_grants,
     require_provider_horse_access,
 )
+from core.schedule_conflict import classify_schedule_conflict
 from core.tenancy import barn_filter, stamp_barn
 
 
@@ -256,6 +257,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "barn_id": barn_id,
             "medication_id": medication_id,
             "scheduled_time": scheduled_time,
+            # A voided log was administratively invalidated (never happened /
+            # a duplicate entry) — it must not permanently block the slot it
+            # was voided to free up. Mirrors task_engine's exclusion of
+            # TERMINAL_TASK_STATUSES from its own overlap query.
+            "status": {"$ne": "voided"},
         }
         if exclude_log_id:
             query["id"] = {"$ne": exclude_log_id}
@@ -266,21 +272,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 {"_id": 0},
             ).sort("scheduled_time", 1).to_list(25)
         ]
-        if not overlaps:
-            return {"state": "clear", "overlaps": [], "requires_review": False}
-        if allow_override:
-            return {
-                "state": "override_accepted",
-                "overlaps": overlaps,
-                "requires_review": False,
-                "reason": "explicit_schedule_conflict_override",
-            }
-        return {
-            "state": "review_required",
-            "overlaps": overlaps,
-            "requires_review": True,
-            "reason": "medication_schedule_overlap",
-        }
+        return classify_schedule_conflict(
+            overlaps=overlaps,
+            allow_override=allow_override,
+            reason="medication_schedule_overlap",
+        )
 
     def _provider_medication_log_filter(meds: List[Dict]) -> Dict:
         clauses = [

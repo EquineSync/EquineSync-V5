@@ -19,6 +19,7 @@ import logging
 from dateutil.rrule import rrulestr
 
 from core.account_route_context import resolve_read_facility_barn_id
+from core.schedule_conflict import classify_schedule_conflict
 from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
 
 logger = logging.getLogger(__name__)
@@ -763,6 +764,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         window_end: str,
         allow_override: bool,
         exclude_task_id: Optional[str] = None,
+        assignee_user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         query: Dict[str, Any] = {
             "tenant_id": DEFAULT_TENANT_ID,
@@ -776,25 +778,23 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         }
         if exclude_task_id:
             query["id"] = {"$ne": exclude_task_id}
+        if assignee_user_id:
+            # A "schedule conflict" means the same person is double-booked, not
+            # that two unrelated tasks merely fall in the same barn-wide time
+            # window. Scoping to the shared assignee keeps unrelated staff's
+            # overlapping tasks from spuriously requiring review. Tasks with no
+            # assignee_user_id (role-only assignment) keep the prior barn-wide
+            # check since there's no specific person to scope the conflict to.
+            query["assignee_user_id"] = assignee_user_id
         overlaps = [
             _task_conflict_row(row)
             for row in await db.tasks.find(query, {"_id": 0}).sort("scheduled_at", 1).to_list(25)
         ]
-        if not overlaps:
-            return {"state": "clear", "overlaps": [], "requires_review": False}
-        if allow_override:
-            return {
-                "state": "override_accepted",
-                "overlaps": overlaps,
-                "requires_review": False,
-                "reason": "explicit_schedule_conflict_override",
-            }
-        return {
-            "state": "review_required",
-            "overlaps": overlaps,
-            "requires_review": True,
-            "reason": "task_schedule_overlap",
-        }
+        return classify_schedule_conflict(
+            overlaps=overlaps,
+            allow_override=allow_override,
+            reason="task_schedule_overlap",
+        )
 
     # -- templates ------------------------------------------------------
     @router.get("/task-templates")
@@ -987,6 +987,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             window_start=iso(window_start),
             window_end=iso(window_end),
             allow_override=body.allow_schedule_conflict,
+            assignee_user_id=body.assignee_user_id,
         )
         if conflict["requires_review"]:
             raise HTTPException(409, {"code": "schedule_conflict_review_required", **conflict})
@@ -1004,6 +1005,12 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             "scheduled_at": iso(sched),
             "window_start": iso(window_start),
             "window_end": iso(window_end),
+            # Persisted (not just used to compute window_start/end above) so a
+            # later scheduled_at-only patch recomputes the window from the
+            # task's own configured margins instead of silently falling back
+            # to the 30/120 defaults via existing.get(..., default).
+            "window_minutes_before": body.window_minutes_before,
+            "window_minutes_after": body.window_minutes_after,
             "priority": body.priority,
             "status": "scheduled",
             "payload": body.payload,
@@ -1047,6 +1054,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                 window_end=iso(window_end),
                 allow_override=body.allow_schedule_conflict,
                 exclude_task_id=task_id,
+                assignee_user_id=data.get("assignee_user_id", existing.get("assignee_user_id")),
             )
             if conflict["requires_review"]:
                 raise HTTPException(409, {"code": "schedule_conflict_review_required", **conflict})
