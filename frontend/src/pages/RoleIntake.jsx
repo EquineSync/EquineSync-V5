@@ -253,7 +253,6 @@ const emptyRiderProfile = {
   availability_notes: "",
   emergency_contact_name: "",
   emergency_contact_phone: "",
-  consent_acknowledged: false,
 };
 
 const emptyGuardianProfile = {
@@ -1935,7 +1934,6 @@ function RiderHome({ user }) {
         availability_notes: profile.availability_notes || null,
         emergency_contact_name: profile.emergency_contact_name || null,
         emergency_contact_phone: profile.emergency_contact_phone || null,
-        consent_acknowledged: Boolean(profile.consent_acknowledged),
       };
       const { data } = await api.patch("/rider/profile", payload);
       setProfile({ ...emptyRiderProfile, ...data });
@@ -2072,19 +2070,6 @@ function RiderHome({ user }) {
                   />
                 </label>
               </div>
-
-              <label className="flex items-start gap-3 rounded-xl bg-white/[0.03] border border-white/10 p-4">
-                <input
-                  type="checkbox"
-                  checked={Boolean(profile.consent_acknowledged)}
-                  onChange={(e) => setField("consent_acknowledged", e.target.checked)}
-                  data-testid="rider-profile-consent"
-                  className="mt-1"
-                />
-                <span className="text-[13px] text-equine-platinum/75 leading-relaxed">
-                  I understand EquineSync will use this profile to help my barn or trainer prepare a safer riding experience. Formal documents and signatures are handled separately.
-                </span>
-              </label>
 
               <button
                 type="button"
