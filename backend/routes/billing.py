@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict
 
 from core.tenancy import barn_filter, stamp_barn
 from core import audit
-from core.stripe_client import stripe_client
+from core.stripe_client import stripe_client, stripe_value as _stripe_value
 from core.minor_safety import (
     DECISION_ALLOW,
     MINOR_STATUS_ADULT,
@@ -98,14 +98,6 @@ def _money(x) -> float:
 
 def _cents(amount: float) -> int:
     return int(round(_money(amount) * 100))
-
-
-def _stripe_value(obj: Any, key: str, default: Any = None) -> Any:
-    if hasattr(obj, "to_dict_recursive"):
-        obj = obj.to_dict_recursive()
-    if isinstance(obj, dict):
-        return obj.get(key, default)
-    return getattr(obj, key, default)
 
 
 def _line_amount(li: LineItem) -> float:
@@ -290,7 +282,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 workflow=WORKFLOW_PAYMENT,
             )
         expected_state_token = invoice_doc.get("guardian_guard_state_token")
-        if action == "invoice.pay" and not expected_state_token and not all(
+        # invoice.pay and invoice.refund both move money against the invoice's
+        # guardian/consent state, so both must force a fresh re-evaluation
+        # when no state token was ever recorded — otherwise a missing token
+        # silently skips the staleness check the gate would normally apply.
+        if action in ("invoice.pay", "invoice.refund") and not expected_state_token and not all(
             minor_status_for_student(student) == MINOR_STATUS_ADULT for student in students
         ):
             expected_state_token = "__missing_guardian_guard_state_token__"
@@ -443,18 +439,27 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             params["charge"] = charge_id
         if reason:
             params["reason"] = reason
+        # The idempotency key is derived from the invoice's pre-refund balance
+        # plus the requested amount rather than a random value: a client retry
+        # after a timeout, or after the DB write below fails post-Stripe-success,
+        # replays the same already_refunded/refund_amount pair and gets back the
+        # original refund instead of Stripe issuing a second, real refund. A
+        # retry that lands after the DB write did succeed sees an updated
+        # already_refunded and naturally mints a new key for what is genuinely
+        # a new refund.
+        idempotency_key = (
+            f"invoice-refund:{invoice_id}:{_cents(already_refunded)}:{_cents(refund_amount)}"
+        )
         try:
-            refund = stripe_client().v1.refunds.create(params=params)
+            refund = stripe_client().v1.refunds.create(
+                params=params, options={"idempotency_key": idempotency_key}
+            )
         except stripe.StripeError as exc:
             raise HTTPException(502, "Stripe refund failed") from exc
 
         refund_id = _stripe_value(refund, "id")
         refund_status = _stripe_value(refund, "status")
         currency = _stripe_value(refund, "currency", "usd")
-        new_refunded_amount = _money(already_refunded + refund_amount)
-        local_refund_status = (
-            "refunded" if new_refunded_amount >= invoice_total else "partially_refunded"
-        )
         refund_doc = {
             "id": refund_id,
             "amount": refund_amount,
@@ -466,19 +471,35 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "created_at": _iso(_now_utc()),
             "created_by_user_id": user.get("id"),
         }
-        await db.invoices.update_one(
+        # Accumulate with $inc instead of a read-then-$set of a locally
+        # computed sum: two concurrent refunds on the same invoice both read
+        # the same already_refunded, so a $set here would let one refund's
+        # write silently overwrite the other's contribution. $inc is atomic
+        # per request, so the running total always reflects every refund
+        # actually applied, regardless of request ordering.
+        updated = await db.invoices.find_one_and_update(
             scope,
             {
+                "$inc": {"refunded_amount": refund_amount},
                 "$set": {
-                    "status": local_refund_status,
-                    "refunded_amount": new_refunded_amount,
-                    "refund_status": local_refund_status,
-                    "refunded_at": refund_doc["created_at"],
                     "guardian_guard_scope_reference": existing.get("guardian_guard_scope_reference"),
                     "guardian_guard_state_token": existing.get("guardian_guard_state_token"),
                 },
                 "$push": {"refunds": refund_doc},
             },
+            return_document=True,
+        )
+        new_refunded_amount = _money((updated or {}).get("refunded_amount") or 0)
+        local_refund_status = (
+            "refunded" if new_refunded_amount >= invoice_total else "partially_refunded"
+        )
+        await db.invoices.update_one(
+            scope,
+            {"$set": {
+                "status": local_refund_status,
+                "refund_status": local_refund_status,
+                "refunded_at": refund_doc["created_at"],
+            }},
         )
         await audit.record(
             action="invoice.refunded", user=user, request=request,

@@ -23,6 +23,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 import stripe
 
+from core.stripe_client import stripe_value as _stripe_value
+
 logger = logging.getLogger(__name__)
 
 
@@ -69,12 +71,6 @@ def _now_iso() -> str:
 class CheckoutRequestBody(BaseModel):
     tier: str
     origin_url: str  # frontend window.location.origin for success/cancel URLs
-
-
-def _stripe_value(obj: Any, key: str, default: Any = None) -> Any:
-    if isinstance(obj, dict):
-        return obj.get(key, default)
-    return getattr(obj, key, default)
 
 
 def _normalize_legacy_event_type(value: Any) -> str:

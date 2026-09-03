@@ -6,7 +6,7 @@ process-global ``stripe.api_key`` value.
 from __future__ import annotations
 
 import os
-from typing import Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 import stripe
 
@@ -24,6 +24,20 @@ def stripe_client(api_key: Optional[str] = None) -> stripe.StripeClient:
     if not key:
         raise ValueError("STRIPE_API_KEY is required")
     return stripe.StripeClient(key)
+
+
+def stripe_value(obj: Any, key: str, default: Any = None) -> Any:
+    """Read ``key`` off a Stripe response object regardless of shape.
+
+    Newer stripe-python objects expose ``to_dict_recursive``; older/mocked
+    ones behave like plain dicts or attribute-bearing objects. Shared by every
+    route that has to unwrap a Stripe API response.
+    """
+    if hasattr(obj, "to_dict_recursive"):
+        obj = obj.to_dict_recursive()
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
 
 
 def construct_webhook_event(
