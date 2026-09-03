@@ -13,9 +13,9 @@
     "total_collected": 2571,
     "selected_non_live": 1358,
     "live_deselected": 1213,
-    "passed": 1049,
+    "passed": 1052,
     "failed": 306,
-    "errors": 3,
+    "errors": 0,
     "skipped": 0
   },
   "baseline_generation": {
@@ -59,27 +59,20 @@
       "type": "v4_open_pr_port_inventory_expansion",
       "rationale": "Porting the remaining open EquineSync-V4 product/compliance PRs into V5 adds source-level guard tests and one live-marked inventory item. No new known failure or error nodes are accepted; V4 remains the historical archive and this count ratchet update does not imply launch, production, pilot, or unresolved behavior approval.",
       "new_known_failure_or_error_nodes": []
+    },
+    {
+      "timestamp_utc": "2026-09-03T00:00:00Z",
+      "pull_request": null,
+      "type": "cross_barn_task_engine_isolation_baseline_reduction",
+      "rationale": "The three test_4e_isolation_engine.py cross-barn task-engine isolation nodes below were erroring against this baseline (generated 2026-09-01T22:10:17Z, commit eebcc2d7). PR #8 (codex/p0-task-engine-isolation) and PR #10 (codex/p0-task-engine-live-rest-ci, commit ea3cd8a3a99bd2a57deb09c655d23e1b62628389) brought the remaining task-engine isolation checks into CI; the known-failure gate on that commit's own CI run (workflow run 33597700728, job 100144402569, https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/33597700728/job/100144402569) reported these exact three nodes under RESOLVED SINCE BASELINE (count 3) with NEW FAILURES/NEW ERRORS both at 0. No source or test change was made in this adjustment; it only removes nodes the reviewed CI evidence already shows passing, per the resolved_failure_policy above, so the gate can catch a real future regression in cross-barn task isolation instead of silently tolerating it as already known.",
+      "resolved_known_failure_or_error_nodes": [
+        "backend/tests/test_4e_isolation_engine.py::test_task_complete_skip_void_cross_barn_isolation_both_directions",
+        "backend/tests/test_4e_isolation_engine.py::test_task_patch_reassign_cross_barn_404",
+        "backend/tests/test_4e_isolation_engine.py::test_task_template_patch_delete_cross_barn_404_no_mutation"
+      ]
     }
   ],
   "known_failure_or_error_nodes": [
-    {
-      "nodeid": "backend/tests/test_4e_isolation_engine.py::test_task_complete_skip_void_cross_barn_isolation_both_directions",
-      "outcome": "error",
-      "junit_classname": "backend.tests.test_4e_isolation_engine",
-      "junit_name": "test_task_complete_skip_void_cross_barn_isolation_both_directions"
-    },
-    {
-      "nodeid": "backend/tests/test_4e_isolation_engine.py::test_task_patch_reassign_cross_barn_404",
-      "outcome": "error",
-      "junit_classname": "backend.tests.test_4e_isolation_engine",
-      "junit_name": "test_task_patch_reassign_cross_barn_404"
-    },
-    {
-      "nodeid": "backend/tests/test_4e_isolation_engine.py::test_task_template_patch_delete_cross_barn_404_no_mutation",
-      "outcome": "error",
-      "junit_classname": "backend.tests.test_4e_isolation_engine",
-      "junit_name": "test_task_template_patch_delete_cross_barn_404_no_mutation"
-    },
     {
       "nodeid": "backend/tests/test_admin_portal_admin1.py::test_admin_portal_exposes_no_mutations",
       "outcome": "failure",
