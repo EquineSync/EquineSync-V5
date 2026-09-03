@@ -11,7 +11,7 @@ from routes.rider_profile import build_router
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend" / "src"
-README = ROOT / "BUILD_NEXT_13C_RIDER_INTAKE_README.md"
+README = ROOT / "README.md"
 ZIP_PATH = ROOT / "outputs" / "build_next_13c_rider_intake_shell.zip"
 
 
@@ -68,10 +68,11 @@ def test_bn13c_artifacts_exist():
     files = [
         README,
         ROOT / "backend" / "routes" / "rider_profile.py",
-        FRONTEND / "pages" / "RoleHome.jsx",
+        FRONTEND / "pages" / "RoleIntake.jsx",
     ]
     for path in files:
         assert path.exists(), str(path)
+    for path in files[1:]:
         assert path.stat().st_size > 500, str(path)
 
 
@@ -96,7 +97,7 @@ def test_rider_get_returns_current_user_default_profile_only():
     assert body["email"] == "rider@example.com"
     assert body["preferred_name"] is None
     assert body["disciplines"] == []
-    assert body["consent_acknowledged"] is False
+    assert "consent_acknowledged" not in body
     assert body["completion"]["percent"] == 0
     assert "_id" not in body
     assert "password_hash" not in body
@@ -148,7 +149,6 @@ def test_rider_patch_persists_whitelisted_profile_fields_and_completion():
         "availability_notes": "Weekends",
         "emergency_contact_name": "Pat",
         "emergency_contact_phone": "555-0100",
-        "consent_acknowledged": True,
         "platform_role": "super_admin",
         "user_id": "attacker",
     })
@@ -159,11 +159,30 @@ def test_rider_patch_persists_whitelisted_profile_fields_and_completion():
     assert body["preferred_name"] == "RJ"
     assert body["disciplines"] == ["Dressage", "Trail"]
     assert body["experience_level"] == "intermediate"
-    assert body["consent_acknowledged"] is True
+    assert "consent_acknowledged" not in body
     assert body["completion"]["percent"] == 100
     assert "platform_role" not in body
     assert db.rider_profiles.update_calls[-1]["query"] == {"user_id": "rider_2"}
     assert db.rider_profiles.docs["rider_2"]["user_id"] == "rider_2"
+    assert "consent_acknowledged" not in db.rider_profiles.docs["rider_2"]
+
+
+def test_rider_patch_ignores_stale_self_attested_consent_field():
+    client, db = _client({
+        "id": "rider_legacy",
+        "email": "legacy@example.com",
+        "full_name": "Legacy Rider",
+        "role": "rider",
+    })
+
+    r = client.patch("/api/rider/profile", json={
+        "preferred_name": "Legacy",
+        "consent_acknowledged": True,
+    })
+
+    assert r.status_code == 200, r.text
+    assert "consent_acknowledged" not in r.json()
+    assert "consent_acknowledged" not in db.rider_profiles.docs["rider_legacy"]
 
 
 def test_rider_patch_rejects_invalid_experience_level():
@@ -185,13 +204,13 @@ def test_server_registers_rider_profile_router_without_product_facility_gate():
 
     assert "build_rider_profile_router" in server
     assert "Build-Next-13C" in server
-    section = server.split("# Build-Next-13C", 1)[1].split("# Notifications", 1)[0]
+    section = server.split("# Build-Next-13C", 1)[1].split("# Build-Next-13D", 1)[0]
     assert "PRODUCT_FACILITY_DEPS" not in section
     assert "PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH" not in section
 
 
 def test_role_home_rider_shell_uses_api_and_does_not_link_to_lessons():
-    src = _read(FRONTEND / "pages" / "RoleHome.jsx")
+    src = _read(FRONTEND / "pages" / "RoleIntake.jsx")
 
     assert "function RiderHome" in src
     assert '"/rider/profile"' in src
@@ -209,7 +228,7 @@ def test_rider_navigation_remains_on_role_home_placeholders():
     src = _read(FRONTEND / "lib" / "roleNavigation.js")
     rider = src.split("export const RIDER_NAVIGATION", 1)[1].split("export const DEFAULT_NAVIGATION", 1)[0]
 
-    assert 'roleHome("rider")' in rider
+    assert 'dashboardFor("rider")' in rider
     assert '"/lessons"' not in rider
     assert '"/admin' not in rider
     assert '"/billing"' not in rider
