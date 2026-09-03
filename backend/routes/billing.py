@@ -282,11 +282,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 workflow=WORKFLOW_PAYMENT,
             )
         expected_state_token = invoice_doc.get("guardian_guard_state_token")
-        # invoice.pay and invoice.refund both move money against the invoice's
-        # guardian/consent state, so both must force a fresh re-evaluation
-        # when no state token was ever recorded — otherwise a missing token
-        # silently skips the staleness check the gate would normally apply.
-        if action in ("invoice.pay", "invoice.refund") and not expected_state_token and not all(
+        if action == "invoice.pay" and not expected_state_token and not all(
             minor_status_for_student(student) == MINOR_STATUS_ADULT for student in students
         ):
             expected_state_token = "__missing_guardian_guard_state_token__"

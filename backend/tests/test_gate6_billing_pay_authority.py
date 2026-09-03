@@ -117,7 +117,7 @@ class _FakeRefunds:
     def __init__(self, calls):
         self.calls = calls
 
-    def create(self, *, params):
+    def create(self, *, params, options=None):
         self.calls.append(params)
         return {"id": "re_test_refund", "status": "succeeded", "currency": "usd"}
 
