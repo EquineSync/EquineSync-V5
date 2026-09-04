@@ -15,7 +15,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from core.permissions import require
+from core.permissions import require, require_capability
 
 
 def _now_iso() -> str:
@@ -27,7 +27,11 @@ class RejectBody(BaseModel):
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
-    router = APIRouter(prefix="/admin", tags=["admin-review"])
+    router = APIRouter(
+        prefix="/admin",
+        tags=["admin-review"],
+        dependencies=[Depends(require_capability("barn:manage", get_current_user))],
+    )
 
     @router.get("/review-queue")
     async def list_pending(user=Depends(get_current_user)):
