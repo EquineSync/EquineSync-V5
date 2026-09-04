@@ -11,9 +11,9 @@ Do NOT add restrictions here that would change current behavior.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, Set
+from typing import Any, Callable, Dict, Iterable, Set
 
-from fastapi import HTTPException
+from fastapi import Depends, HTTPException
 
 # Setup/management capability — matches today's require_setup_role gate exactly
 # (Stable Owner / Admin / Barn Manager edit barn-level setup).
@@ -176,6 +176,21 @@ def require(user: Dict[str, Any], capability: str) -> None:
         except Exception:  # pragma: no cover - audit must never break require()
             pass
         raise HTTPException(status_code=403, detail=message)
+
+
+def require_capability(
+    capability: str,
+    get_current_user: Callable[..., Any],
+) -> Callable[..., Any]:
+    """Return a FastAPI dependency for a fixed capability gate."""
+
+    async def _require_capability(user: Dict[str, Any] = Depends(get_current_user)):
+        require(user, capability)
+        return user
+
+    _require_capability.__name__ = f"require_capability_{capability.replace(':', '_')}"
+    _require_capability.equinesync_capability = capability
+    return _require_capability
 
 
 def require_setup_role(user: Dict[str, Any]) -> None:

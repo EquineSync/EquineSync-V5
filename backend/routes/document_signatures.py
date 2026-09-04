@@ -65,7 +65,7 @@ from core.minor_safety import (
     normalize_minor_status,
     requires_guardian,
 )
-from core.permissions import require_permission
+from core.permissions import require_capability, require_permission
 from core.tenancy import barn_filter, resolve_barn_id
 
 
@@ -312,12 +312,18 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
         )
         raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(gate))
 
-    @router.get("/document-signatures/providers")
+    @router.get(
+        "/document-signatures/providers",
+        dependencies=[Depends(require_capability("integration:read", get_current_user))],
+    )
     async def document_signature_providers(user=Depends(get_current_user)):
         require_permission(user, "integration:read")
         return document_signature_strategy_snapshot()
 
-    @router.get("/document-signatures/document-types")
+    @router.get(
+        "/document-signatures/document-types",
+        dependencies=[Depends(require_capability(DOCUMENT_READ_CAPABILITY, get_current_user))],
+    )
     async def document_signature_document_types(user=Depends(get_current_user)):
         require_permission(user, DOCUMENT_READ_CAPABILITY)
         return {

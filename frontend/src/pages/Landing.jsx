@@ -2,15 +2,16 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Logo } from "../components/Logo";
-import { Check, ArrowRight, ShieldCheck, Sparkles, Users, Calendar } from "lucide-react";
+import { Check, ArrowRight, ShieldCheck, Sparkles, Users, Calendar, FileText } from "lucide-react";
 import { annualSavingsPct, formatCents, sortPlans } from "../lib/subscriptionBilling";
 import { api } from "../lib/api";
+import { PUBLIC_CAPABILITY_MATRIX } from "../lib/businessWorkflow";
 
 const ROLE_CARDS = [
   {
     id: "horse_owner",
     label: "Individual Horse Owner",
-    blurb: "Track your horse's care, billing and progress outside an EquineSync barn workspace.",
+    blurb: "Build a horse ledger and passport with care records, appointments, documents, reminders, and shared updates.",
     image:
       "https://images.unsplash.com/photo-1600715151005-e6d44b9ef840?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NTN8MHwxfHNlYXJjaHwzfHxsdXh1cnklMjBlcXVlc3RyaWFuJTIwaG9yc2UlMjByaWRlcnxlbnwwfHx8fDE3ODEzNDE1NDl8MA&ixlib=rb-4.1.0&q=85",
     span: "md:col-span-3",
@@ -18,7 +19,7 @@ const ROLE_CARDS = [
   {
     id: "barn_owner",
     label: "Barn Owner / Manager",
-    blurb: "Start a barn workspace for stalls, staff, owners, billing, and facility operations.",
+    blurb: "Run a facility workspace for horses, stalls, staff tasks, owner updates, billing, and records.",
     image:
       "https://images.unsplash.com/photo-1576692192914-9abed71b3ef9?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxODF8MHwxfHNlYXJjaHwxfHxtb2Rlcm4lMjBob3JzZSUyMGJhcm58ZW58MHx8fHwxNzgxMzQxNTQ5fDA&ixlib=rb-4.1.0&q=85",
     span: "md:col-span-3",
@@ -26,7 +27,7 @@ const ROLE_CARDS = [
   {
     id: "service_provider",
     label: "Service Provider",
-    blurb: "Vets, farriers, body workers — connect with barns that need your expertise.",
+    blurb: "Create a reviewed profile for vet, farrier, bodywork, and care services with scoped client access.",
     image:
       "https://images.unsplash.com/photo-1649127616601-6f0a3ea26eae?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2Njl8MHwxfHNlYXJjaHwxfHxlcXVlc3RyaWFuJTIwZmFycmllcnxlbnwwfHx8fDE3ODEzNDE1NjF8MA&ixlib=rb-4.1.0&q=85",
     span: "md:col-span-2",
@@ -34,7 +35,7 @@ const ROLE_CARDS = [
   {
     id: "trainer",
     label: "Trainer",
-    blurb: "Manage clients, sessions, and progress notes — verified by the Equine Sync team.",
+    blurb: "Start with reviewed trainer intake, assigned-horse visibility, training notes, plans, and lesson workflows.",
     image:
       "https://images.unsplash.com/photo-1594768816441-1dd241ffaa67?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxOTB8MHwxfHNlYXJjaHwxfHxlcXVlc3RyaWFuJTIwdHJhaW5lcnxlbnwwfHx8fDE3ODEzNDE1NDl8MA&ixlib=rb-4.1.0&q=85",
     span: "md:col-span-2",
@@ -42,10 +43,38 @@ const ROLE_CARDS = [
 ];
 
 const TRUST = [
-  { Icon: ShieldCheck, label: "Verified equestrian network" },
-  { Icon: Calendar, label: "Skip & complete your profile later" },
-  { Icon: Users, label: "4 public paths, invite-only barn roles" },
-  { Icon: Sparkles, label: "Cancel anytime" },
+  { Icon: FileText, label: "Horse ledger and passport for lifelong care history" },
+  { Icon: ShieldCheck, label: "Care, records, and permissions in one workspace" },
+  { Icon: Calendar, label: "Scheduling, tasks, lessons, and provider visits" },
+  { Icon: Users, label: "Owner, barn, trainer, and service-provider paths" },
+];
+
+const PRODUCT_AREAS = [
+  {
+    Icon: FileText,
+    title: "Horse Ledger & Passport",
+    body: "Preserve the horse's care history so future owners are not forced to rebuild health, training, provider, and document context from a blank page.",
+  },
+  {
+    Icon: Users,
+    title: "Barn Operations",
+    body: "Coordinate horses, stalls, staff work, care routines, owner requests, billing, documents, and facility-level records.",
+  },
+  {
+    Icon: Calendar,
+    title: "Training & Scheduling",
+    body: "Support trainer intake, assigned-horse context, lesson calendars, training notes, plans, and rider or guardian communication.",
+  },
+  {
+    Icon: ShieldCheck,
+    title: "Owner Horse Management",
+    body: "Give individual owners a place for health details, appointments, care history, documents, reminders, and shared updates.",
+  },
+  {
+    Icon: Sparkles,
+    title: "Provider Coordination",
+    body: "Help vets, farriers, bodyworkers, and care partners maintain reviewed profiles and connect through scoped access.",
+  },
 ];
 
 // Phase 15.G round-2 (Codex blocker #3): Landing's pricing band is now
@@ -289,15 +318,18 @@ export default function Landing() {
         <div className="relative max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-28">
           <div className="max-w-3xl">
             <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-6">
-              The equestrian operating network
+              Stable operating software
             </div>
             <h1 className="font-display text-5xl md:text-7xl font-light leading-[1.04] text-white">
-              Every horse.<br />Every task.<br />
-              <span className="text-equine-lavenderSoft">In sync.</span>
+              The operating home and lifetime record for modern horse care.
             </h1>
             <p className="mt-8 text-lg md:text-xl text-white/75 leading-relaxed max-w-2xl">
-              EquineSync connects owners, barns, trainers, and service providers in one quietly
-              powerful platform. Rider, guardian, and staff accounts remain invitation-based.
+              EquineSync is built around a horse ledger and horse passport: a care history
+              designed to stay with the horse, so the next owner is not starting from a blank
+              page. Barn operations, owner horse management, trainer programs, service-provider
+              coordination, billing, documents, care records, and scheduling come together in
+              one calm platform. Public signup supports owners, barn operators, trainers, and
+              service providers. Rider, guardian, and staff accounts remain invitation-based.
             </p>
             <div className="mt-10 flex flex-wrap items-center gap-4">
               <button
@@ -329,6 +361,68 @@ export default function Landing() {
               <span>{t.label}</span>
             </div>
           ))}
+        </div>
+      </section>
+
+      {/* Product suite */}
+      <section className="border-b border-white/10 bg-equine-paper text-equine-ink">
+        <div className="max-w-7xl mx-auto px-6 md:px-12 py-20">
+          <div className="max-w-3xl mb-12">
+            <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderDeep font-semibold mb-4">
+              What EquineSync Offers
+            </div>
+            <h2 className="font-display text-4xl md:text-5xl font-light text-equine-ink">
+              One platform for the work around every horse.
+            </h2>
+            <p className="mt-5 text-[15px] md:text-base leading-relaxed text-equine-inkMuted max-w-2xl">
+              The product is built around five connected needs: preserving the horse's
+              lifetime record, running the barn, managing individual horses, coordinating
+              training, and bringing trusted providers into the right parts of the workflow.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-5">
+            {PRODUCT_AREAS.map((area) => (
+              <div
+                key={area.title}
+                className="rounded-2xl border border-equine-cloud bg-white p-6 shadow-[0_18px_55px_-42px_rgba(35,39,52,0.65)]"
+              >
+                <area.Icon className="w-5 h-5 text-equine-lavenderDeep mb-5" strokeWidth={1.6} />
+                <h3 className="font-display text-2xl text-equine-ink">{area.title}</h3>
+                <p className="mt-3 text-[13.5px] leading-relaxed text-equine-inkMuted">{area.body}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Public capability matrix */}
+      <section className="border-b border-white/10 bg-equine-navyDeep text-white">
+        <div className="max-w-7xl mx-auto px-6 md:px-12 py-20">
+          <div className="max-w-3xl mb-10">
+            <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4">
+              Capability posture
+            </div>
+            <h2 className="font-display text-4xl md:text-5xl font-light text-white">
+              Clear about what is ready, gated, and provider-required.
+            </h2>
+            <p className="mt-5 text-[15px] md:text-base leading-relaxed text-white/65 max-w-2xl">
+              EquineSync can sell the horse ledger and operating system vision while staying honest about which workflows need provider proof, deeper lifecycle controls, or later approval.
+            </p>
+          </div>
+
+          <div className="overflow-hidden rounded-2xl border border-white/10 bg-white/[0.04]" data-testid="landing-capability-matrix">
+            {PUBLIC_CAPABILITY_MATRIX.map(([name, status, note]) => (
+              <div key={name} className="grid grid-cols-1 md:grid-cols-12 gap-3 border-b border-white/10 last:border-b-0 p-5">
+                <div className="md:col-span-3 font-display text-xl text-white">{name}</div>
+                <div className="md:col-span-2">
+                  <span className="inline-flex rounded-full border border-equine-lavenderSoft/30 bg-equine-lavenderSoft/10 px-3 py-1 text-[11px] uppercase tracking-[0.18em] text-equine-lavenderSoft">
+                    {status}
+                  </span>
+                </div>
+                <div className="md:col-span-7 text-[13.5px] leading-relaxed text-white/65">{note}</div>
+              </div>
+            ))}
+          </div>
         </div>
       </section>
 
@@ -542,7 +636,7 @@ export default function Landing() {
       {/* Footer */}
       <footer className="border-t border-white/10 py-10 px-6 md:px-12">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4 text-[12px] tracking-wide text-white/40">
-          <div>© Equine Sync · Built by horse owners and equestrians for the people and facilities who care for horses</div>
+          <div>© EquineSync · Built by horse owners and equestrians for the people and facilities who care for horses</div>
           <div className="flex gap-6">
             <Link to="/login" className="hover:text-white transition-colors" data-testid="footer-signin">Sign in</Link>
             <button onClick={() => goToEnrollment()} className="hover:text-white transition-colors" data-testid="footer-join">Join</button>
