@@ -86,6 +86,7 @@ from routes.analytics import build_router as build_analytics_router
 from routes.digests import build_router as build_digests_router
 from routes.barns import build_router as build_barns_router
 from routes.audit import build_router as build_audit_router
+from routes.account import build_router as build_account_router
 from routes.owner_updates import build_router as build_owner_updates_router
 from routes.owner import build_router as build_owner_router
 from routes.backlog import build_router as build_backlog_router
@@ -468,6 +469,12 @@ api_router.include_router(build_barns_router(
 # Audit log read API — Phase 5D (routes/audit.py)
 api_router.include_router(build_audit_router(db=db, get_current_user=get_current_user),
                           dependencies=PRODUCT_FACILITY_DEPS)
+
+# Self-service data export + account deletion (routes/account.py) — closes the
+# PIA-identified gap, FD-OPS-038. Deliberately NOT gated behind
+# PRODUCT_FACILITY_DEPS: a user must be able to export or delete their own
+# data even if their barn's facility has been disabled.
+api_router.include_router(build_account_router(db=db, get_current_user=get_current_user))
 
 # Owner Updates — Phase 7A Owner Trust Layer (routes/owner_updates.py)
 api_router.include_router(build_owner_updates_router(

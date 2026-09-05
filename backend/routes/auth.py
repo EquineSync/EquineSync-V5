@@ -51,6 +51,7 @@ from core.auth_tokens import (
 from core.login_attempts import check_lockout, record_failure, clear_attempts
 from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id, facility_status_for
 from core import audit
+from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 
 logger = logging.getLogger(__name__)
 
@@ -250,6 +251,11 @@ class MarketplaceSignupBody(BaseModel):
     location: Optional[str] = None
     tier: Optional[str] = None  # legacy marketplace tier or modern plan code
     profile: Optional[dict] = None  # role-specific skippable fields
+    # Founder decision, 6 Sep 2026: a rider signing up directly must declare a
+    # birthdate so the age gate below can actually run. Other marketplace
+    # roles (owner/trainer/barn_owner/service_provider) are adult-only roles
+    # by definition and don't need this.
+    birthdate: Optional[str] = None
 
 
 # ---------------- transactional email helpers ----------------
@@ -398,6 +404,25 @@ def build_router(db) -> APIRouter:
         existing = await db.users.find_one({"email": body.email.lower()})
         if existing:
             raise HTTPException(400, "Email already registered")
+        # Founder decision, 6 Sep 2026: a rider is the one marketplace role a
+        # minor could plausibly be signing up as. Require a birthdate and run
+        # the age gate before this path can ever create a login for one.
+        minor_status = None
+        if role == "rider":
+            if not body.birthdate:
+                raise HTTPException(422, "birthdate is required to sign up as a rider")
+            minor_status = minor_status_from_birthdate(body.birthdate)
+            gate = account_creation_decision(minor_status)
+            if gate["decision"] != "allow":
+                await audit.record(
+                    action="auth.signup_blocked",
+                    actor_email=body.email.lower(),
+                    request=request,
+                    resource_type="user",
+                    outcome="denied",
+                    metadata={"reason_code": gate["reason_code"], "role": role},
+                )
+                raise HTTPException(403, {"code": gate["reason_code"], "message": gate["message"]})
         role_status = "pending_review" if role in MARKETPLACE_PENDING_REVIEW_ROLES else "active"
         chosen_tier = body.tier or "free"
         is_modern_stripe_plan = chosen_tier in MODERN_STRIPE_PLAN_TIERS
@@ -427,6 +452,8 @@ def build_router(db) -> APIRouter:
             "phone": body.phone,
             "location": body.location,
             "profile": body.profile or {},
+            "birthdate": body.birthdate if role == "rider" else None,
+            "minor_status": minor_status if role == "rider" else None,
             "membership_tier": chosen_tier,
             "subscription_plan_code": chosen_tier,
             "subscription_customer_type": (
