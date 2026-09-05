@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from pymongo.errors import DuplicateKeyError
 
 from core.tenancy import barn_filter, stamp_barn
-from core.permissions import require
+from core.permissions import require, require_capability
 from core import audit
 from core.minor_safety import (
     DECISION_ALLOW,
@@ -206,7 +206,12 @@ def _template_total(items, discount, tax_rate):
 
 
 def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
-    router = APIRouter(tags=["billing"])
+    router = APIRouter(
+        tags=["billing"],
+        dependencies=[
+            Depends(require_capability("recurring_charge:manage", get_current_user))
+        ],
+    )
 
     def _minor_status_from_age(age) -> str:
         try:
