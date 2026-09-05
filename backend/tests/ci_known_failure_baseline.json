@@ -13,8 +13,8 @@
     "total_collected": 2571,
     "selected_non_live": 1358,
     "live_deselected": 1213,
-    "passed": 1052,
-    "failed": 306,
+    "passed": 1060,
+    "failed": 298,
     "errors": 0,
     "skipped": 0
   },
@@ -69,6 +69,22 @@
         "backend/tests/test_4e_isolation_engine.py::test_task_complete_skip_void_cross_barn_isolation_both_directions",
         "backend/tests/test_4e_isolation_engine.py::test_task_patch_reassign_cross_barn_404",
         "backend/tests/test_4e_isolation_engine.py::test_task_template_patch_delete_cross_barn_404_no_mutation"
+      ]
+    },
+    {
+      "timestamp_utc": "2026-09-05T00:00:00Z",
+      "pull_request": null,
+      "type": "stripe_checkout_webhook_proof_baseline_reduction",
+      "rationale": "These 8 nodes described the target behavior for G1's Stripe live-checkout/webhook-proof exit criterion (Flight Plan) but the implementation in routes/subscriptions.py did not yet match: no founder-readiness gating on live Checkout/Customer Portal sessions, no platform-billing-authority check, no integration_identifier, checkout/portal/webhook still using the global stripe module instead of core/stripe_client.py's scoped client + construct_webhook_event. Implemented the gating, the scoped client usage, and the integration_identifier so the checkout session, webhook signature verification, and owner-safe subscription projection all match these tests' specification. One additional real bug surfaced and fixed along the way: the owner-facing /subscriptions/me projection redacted stripe_subscription_id but not the subscription document's own id field, which is set to that same raw Stripe subscription id -- a real data leak the new end-to-end test caught. Verified locally: all 8 nodes pass (python -m pytest tests/test_stripe_test_mode_activation_proof.py tests/test_phase15r_stripe_catalog.py tests/test_gate7_no_payment_entitlement_projection.py -q -- 20 passed, only the 3 unrelated/pre-existing failures remain: a missing docs file and two frontend-only JSX checks, neither touched by this change).",
+      "resolved_known_failure_or_error_nodes": [
+        "backend/tests/test_gate7_no_payment_entitlement_projection.py::test_free_checkout_backend_remains_local_manual_no_payment",
+        "backend/tests/test_phase15r_stripe_catalog.py::test_dev_webhook_route_does_not_require_stripe_api_key_before_dispatch",
+        "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_checkout_founder_proof_path_enables_automatic_tax_only_with_tax_flag",
+        "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_checkout_founder_proof_path_uses_hosted_checkout_and_integration_identifier",
+        "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_checkout_is_blocked_by_default_before_stripe_session_creation",
+        "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_checkout_requires_platform_billing_authority_even_when_flags_enabled",
+        "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_customer_portal_is_blocked_by_default_before_stripe_session_creation",
+        "backend/tests/test_stripe_test_mode_activation_proof.py::test_stripe_test_mode_checkout_webhook_and_owner_safe_subscription_projection"
       ]
     }
   ],
@@ -1376,12 +1392,6 @@
       "junit_name": "test_bn9_role_by_role_example_uat_covers_all_role_rows_without_overclaiming"
     },
     {
-      "nodeid": "backend/tests/test_gate7_no_payment_entitlement_projection.py::test_free_checkout_backend_remains_local_manual_no_payment",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_gate7_no_payment_entitlement_projection",
-      "junit_name": "test_free_checkout_backend_remains_local_manual_no_payment"
-    },
-    {
       "nodeid": "backend/tests/test_gate7_no_payment_entitlement_projection.py::test_subscription_billing_ui_keeps_stripe_portal_for_paid_subscription_only",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_gate7_no_payment_entitlement_projection",
@@ -1518,12 +1528,6 @@
       "outcome": "failure",
       "junit_classname": "backend.tests.test_membership_legacy_stripe_webhook_security",
       "junit_name": "test_subscription_webhook_valid_signed_event_remains_unaffected"
-    },
-    {
-      "nodeid": "backend/tests/test_phase15r_stripe_catalog.py::test_dev_webhook_route_does_not_require_stripe_api_key_before_dispatch",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_phase15r_stripe_catalog",
-      "junit_name": "test_dev_webhook_route_does_not_require_stripe_api_key_before_dispatch"
     },
     {
       "nodeid": "backend/tests/test_phase15r_stripe_catalog.py::test_no_secret_keys_were_committed_for_15r_h",
@@ -1674,42 +1678,6 @@
       "outcome": "failure",
       "junit_classname": "backend.tests.test_stripe_live_config_readiness",
       "junit_name": "test_wave_c_route_source_uses_locked_checkout_and_portal_return_paths"
-    },
-    {
-      "nodeid": "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_checkout_founder_proof_path_enables_automatic_tax_only_with_tax_flag",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_stripe_test_mode_activation_proof",
-      "junit_name": "test_live_checkout_founder_proof_path_enables_automatic_tax_only_with_tax_flag"
-    },
-    {
-      "nodeid": "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_checkout_founder_proof_path_uses_hosted_checkout_and_integration_identifier",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_stripe_test_mode_activation_proof",
-      "junit_name": "test_live_checkout_founder_proof_path_uses_hosted_checkout_and_integration_identifier"
-    },
-    {
-      "nodeid": "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_checkout_is_blocked_by_default_before_stripe_session_creation",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_stripe_test_mode_activation_proof",
-      "junit_name": "test_live_checkout_is_blocked_by_default_before_stripe_session_creation"
-    },
-    {
-      "nodeid": "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_checkout_requires_platform_billing_authority_even_when_flags_enabled",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_stripe_test_mode_activation_proof",
-      "junit_name": "test_live_checkout_requires_platform_billing_authority_even_when_flags_enabled"
-    },
-    {
-      "nodeid": "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_customer_portal_is_blocked_by_default_before_stripe_session_creation",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_stripe_test_mode_activation_proof",
-      "junit_name": "test_live_customer_portal_is_blocked_by_default_before_stripe_session_creation"
-    },
-    {
-      "nodeid": "backend/tests/test_stripe_test_mode_activation_proof.py::test_stripe_test_mode_checkout_webhook_and_owner_safe_subscription_projection",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_stripe_test_mode_activation_proof",
-      "junit_name": "test_stripe_test_mode_checkout_webhook_and_owner_safe_subscription_projection"
     },
     {
       "nodeid": "backend/tests/test_stripe_webhook_projection_readiness.py::test_seeded_payment_failed_webhook_maps_state_and_owner_projection_stays_safe",
