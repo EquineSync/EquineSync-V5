@@ -135,6 +135,11 @@ class LessonSubstitutionIn(BaseModel):
     reason: str
 
 
+class LessonCompleteIn(BaseModel):
+    completed_at: Optional[str] = None
+    notes: Optional[str] = None
+
+
 class TrainingCancelIn(BaseModel):
     reason: str
     cancelled_at: Optional[str] = None
@@ -540,6 +545,78 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "substitute_horse_id": body.substitute_horse_id,
                 "substitute_rider_id": body.substitute_rider_id,
             },
+        )
+        return clean(await db.lessons.find_one(scope, {"_id": 0}))
+
+    @router.post("/lessons/{lesson_id}/complete")
+    async def complete_lesson(lesson_id: str, body: LessonCompleteIn, user=Depends(get_current_user)):
+        """Mark a lesson delivered and, if the rider has an active trainer
+        package purchase with this same trainer, decrement one lesson credit
+        from it (FIFO across that rider+trainer's active purchases). A
+        cancelled or substituted-away lesson never reaches this endpoint in
+        the normal flow, so credits are only ever spent on lessons that
+        actually happened -- matching cancel/substitute's own scope note
+        that neither of those consumes anything.
+
+        Trainer billing packages (routes/trainer_billing_packages.py) own
+        the package/purchase collections; this is the one place operations.py
+        reaches into them, mirroring how it already reaches into
+        db.lesson_training_events for its own audit trail.
+        """
+        scope = barn_filter(user, {"id": lesson_id})
+        existing = await db.lessons.find_one(scope, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Lesson not found")
+        if existing.get("cancelled") or existing.get("status") == "cancelled":
+            raise HTTPException(409, "Cancelled lessons cannot be marked complete")
+        if existing.get("completed"):
+            raise HTTPException(409, "Lesson is already marked complete")
+        now = _iso(_now_utc())
+        completed_at = body.completed_at or now
+        updates = {
+            "completed": True,
+            "completed_at": completed_at,
+            "completed_by_user_id": user["id"],
+            "updated_at": now,
+        }
+        if body.notes:
+            updates["completion_notes"] = body.notes[:2000]
+        await db.lessons.update_one(scope, {"$set": updates})
+
+        decrement_metadata: Dict[str, Any] = {}
+        trainer_id = existing.get("trainer_id") or existing.get("trainer_user_id")
+        rider_id = existing.get("rider_id")
+        if trainer_id and rider_id:
+            purchase = await db.trainer_package_purchases.find_one(
+                barn_filter(user, {
+                    "rider_id": rider_id,
+                    "trainer_user_id": trainer_id,
+                    "status": "active",
+                    "lesson_credits_remaining": {"$gt": 0},
+                }),
+                {"_id": 0},
+                sort=[("activated_at", 1)],
+            )
+            if purchase:
+                remaining = int(purchase.get("lesson_credits_remaining") or 0) - 1
+                purchase_updates: Dict[str, Any] = {
+                    "lesson_credits_remaining": remaining,
+                    "updated_at": now,
+                }
+                if remaining <= 0:
+                    purchase_updates["status"] = "depleted"
+                    purchase_updates["depleted_at"] = now
+                await db.trainer_package_purchases.update_one(
+                    {"id": purchase["id"]}, {"$set": purchase_updates},
+                )
+                decrement_metadata = {
+                    "trainer_package_purchase_id": purchase["id"],
+                    "lesson_credits_remaining": remaining,
+                }
+
+        await _record_lesson_training_event(
+            "lessons", lesson_id, "lesson.completed", user,
+            {"completed_at": completed_at, **decrement_metadata},
         )
         return clean(await db.lessons.find_one(scope, {"_id": 0}))
 

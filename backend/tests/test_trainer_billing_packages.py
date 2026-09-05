@@ -1,0 +1,554 @@
+"""G1 trainer billing packages — package purchase, credit balance, and
+per-lesson decrement (core/trainer_billing_packages.py,
+routes/trainer_billing_packages.py, and the new
+POST /lessons/{id}/complete in routes/operations.py).
+
+Money model mirrors routes/service_provider_payments.py's provider payments
+(same founder decision: real Stripe Connect, not bookkeeping tracking).
+
+No live Mongo, no live Stripe, no network — a fake DB + a fake Stripe
+client, mirroring the pattern established by
+test_stripe_test_mode_activation_proof.py and test_provider_payments.py.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
+os.environ.setdefault("DB_NAME", "equinesync_test")
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from core import trainer_billing_packages as tbp  # noqa: E402
+from routes.trainer_billing_packages import build_router as build_tbp_router  # noqa: E402
+from routes.operations import build_router as build_operations_router  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Fake DB primitives (mirrors tests/test_provider_payments.py)
+# ---------------------------------------------------------------------------
+
+def _value(doc: Dict[str, Any], key: str) -> Any:
+    actual: Any = doc
+    for part in key.split("."):
+        if not isinstance(actual, dict):
+            return None
+        actual = actual.get(part)
+    return actual
+
+
+def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
+    for key, expected in (query or {}).items():
+        if key == "$or":
+            if not any(_matches(doc, clause) for clause in expected):
+                return False
+            continue
+        actual = _value(doc, key)
+        if isinstance(expected, dict) and "$in" in expected:
+            if actual not in expected["$in"]:
+                return False
+        elif isinstance(expected, dict) and "$gt" in expected:
+            if not (actual is not None and actual > expected["$gt"]):
+                return False
+        elif actual != expected:
+            return False
+    return True
+
+
+def _project(doc: Dict[str, Any], projection: Dict[str, Any] | None) -> Dict[str, Any]:
+    if not projection or projection == {"_id": 0}:
+        return {k: v for k, v in doc.items() if k != "_id"}
+    included = {k for k, v in projection.items() if v and k != "_id"}
+    return {k: doc.get(k) for k in included if k in doc}
+
+
+class _Cursor:
+    def __init__(self, rows: List[Dict[str, Any]], projection=None):
+        self.rows = rows
+        self.projection = projection
+
+    def sort(self, field, direction=1):
+        if isinstance(field, list):
+            field, direction = field[0]
+        self.rows.sort(key=lambda row: str(_value(row, field) or ""), reverse=direction < 0)
+        return self
+
+    async def to_list(self, length=None, limit=None):
+        max_rows = length if length is not None else limit
+        selected = self.rows if max_rows is None else self.rows[:max_rows]
+        return [_project(row, self.projection) for row in selected]
+
+
+class _Collection:
+    def __init__(self, rows=None):
+        self.rows = list(rows or [])
+
+    async def find_one(self, query, projection=None, sort=None):
+        candidates = [row for row in self.rows if _matches(row, query or {})]
+        if not candidates:
+            return None
+        if sort:
+            field, direction = sort[0]
+            candidates.sort(key=lambda row: str(_value(row, field) or ""), reverse=direction < 0)
+        return _project(candidates[0], projection)
+
+    def find(self, query=None, projection=None):
+        return _Cursor([row for row in self.rows if _matches(row, query or {})], projection)
+
+    async def insert_one(self, doc):
+        self.rows.append(dict(doc))
+
+    async def update_one(self, query, update, upsert=False):
+        for row in self.rows:
+            if _matches(row, query or {}):
+                for key, value in (update or {}).get("$set", {}).items():
+                    row[key] = value
+                return type("UpdateResult", (), {"matched_count": 1})()
+        if upsert:
+            doc = dict(query or {})
+            doc.update((update or {}).get("$set", {}))
+            self.rows.append(doc)
+        return type("UpdateResult", (), {"matched_count": 0})()
+
+
+class _FakeDB:
+    def __init__(self):
+        self._collections: Dict[str, _Collection] = {}
+
+    def _get(self, name: str) -> _Collection:
+        if name not in self._collections:
+            self._collections[name] = _Collection([])
+        return self._collections[name]
+
+    def __getattr__(self, name: str) -> _Collection:
+        return self._get(name)
+
+    def __getitem__(self, name: str) -> _Collection:
+        return self._get(name)
+
+
+class _FakeStripeObj(dict):
+    def to_dict(self):
+        return dict(self)
+
+
+class _FakeStripeClient:
+    def __init__(self, calls):
+        self.calls = calls
+        self.v1 = self
+        self.accounts = type("Accounts", (), {"create": self._account_create})()
+        self.account_links = type("AccountLinks", (), {"create": self._link_create})()
+        self.checkout = type("Checkout", (), {"sessions": type("Sessions", (), {"create": self._checkout_create})()})()
+
+    def _account_create(self, params):
+        self.calls.append({"kind": "account", "params": params})
+        return _FakeStripeObj({"id": "acct_trainer_1", "charges_enabled": False, "payouts_enabled": False})
+
+    def _link_create(self, params):
+        self.calls.append({"kind": "account_link", "params": params})
+        return _FakeStripeObj({"url": "https://connect.stripe.com/setup/trainer_test"})
+
+    def _checkout_create(self, params):
+        self.calls.append({"kind": "checkout_session", "params": params})
+        return _FakeStripeObj({"id": "cs_test_trainer_1", "url": "https://checkout.stripe.com/c/test_trainer"})
+
+
+def _client(user: Dict[str, Any], db: _FakeDB | None = None):
+    fake_db = db or _FakeDB()
+
+    async def get_current_user():
+        return dict(user)
+
+    app = FastAPI()
+    app.include_router(build_tbp_router(db=fake_db, get_current_user=get_current_user), prefix="/api")
+    return TestClient(app), fake_db
+
+
+def _trainer(**overrides):
+    row = {"id": "trainer-1", "role": "trainer", "barn_id": "barn-1", "email": "trainer@example.com", "full_name": "Coach T"}
+    row.update(overrides)
+    return row
+
+
+def _owner(**overrides):
+    row = {"id": "owner-1", "role": "horse_owner", "barn_id": "barn-1"}
+    row.update(overrides)
+    return row
+
+
+def _package_row(**overrides):
+    row = {
+        "id": "tpkg-1", "barn_id": "barn-1", "trainer_user_id": "trainer-1",
+        "trainer_name": "Coach T", "name": "10-Lesson Package", "price": 500.0,
+        "lesson_credits": 10, "active": True,
+    }
+    row.update(overrides)
+    return row
+
+
+# ---------------------------------------------------------------------------
+# Pure helpers
+# ---------------------------------------------------------------------------
+
+def test_platform_fee_defaults_to_zero(monkeypatch):
+    monkeypatch.delenv("TRAINER_PACKAGE_PLATFORM_FEE_BPS", raising=False)
+    assert tbp.platform_fee_cents(50000) == 0
+
+
+def test_platform_fee_reads_bps_env(monkeypatch):
+    monkeypatch.setenv("TRAINER_PACKAGE_PLATFORM_FEE_BPS", "1000")  # 10%
+    assert tbp.platform_fee_cents(50000) == 5000
+
+
+def test_total_cents():
+    assert tbp.total_cents(499.99) == 49999
+
+
+# ---------------------------------------------------------------------------
+# Connect onboarding
+# ---------------------------------------------------------------------------
+
+def test_onboarding_requires_trainer_role():
+    client, _ = _client({"id": "u", "role": "horse_owner"})
+    r = client.post("/api/trainer/connect/onboarding-link")
+    assert r.status_code == 403
+
+
+def test_onboarding_creates_account_and_link(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.users.rows.append(_trainer())
+    client, _ = _client(_trainer(), db)
+
+    r = client.post("/api/trainer/connect/onboarding-link")
+
+    assert r.status_code == 200, r.text
+    assert r.json()["url"] == "https://connect.stripe.com/setup/trainer_test"
+    assert [c["kind"] for c in calls] == ["account", "account_link"]
+    assert db.users.rows[0]["stripe_connect_account_id"] == "acct_trainer_1"
+
+
+def test_live_onboarding_requires_founder_readiness(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "rk_live_trainer_proof")
+    monkeypatch.delenv("STRIPE_LIVE_TRAINER_PACKAGES_ENABLED", raising=False)
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.users.rows.append(_trainer())
+    client, _ = _client(_trainer(), db)
+
+    r = client.post("/api/trainer/connect/onboarding-link")
+    assert r.status_code == 503, r.text
+    assert calls == []
+
+
+def test_connect_status_not_started_by_default():
+    client, _ = _client(_trainer())
+    r = client.get("/api/trainer/connect/status")
+    assert r.status_code == 200
+    assert r.json() == {"status": tbp.CONNECT_STATUS_NOT_STARTED if hasattr(tbp, "CONNECT_STATUS_NOT_STARTED") else "not_started",
+                        "stripe_connect_account_id": None}
+
+
+# ---------------------------------------------------------------------------
+# Package offerings
+# ---------------------------------------------------------------------------
+
+def test_create_package_requires_trainer_role():
+    client, _ = _client(_owner())
+    r = client.post("/api/trainer/packages", json={"name": "Pkg", "price": 100, "lesson_credits": 5})
+    assert r.status_code == 403
+
+
+def test_create_and_list_package():
+    client, db = _client(_trainer())
+    r = client.post("/api/trainer/packages", json={
+        "name": "10-Lesson Package", "price": 500, "lesson_credits": 10,
+    })
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["trainer_user_id"] == "trainer-1"
+    assert body["active"] is True
+
+    listed = client.get("/api/trainer/packages")
+    assert listed.status_code == 200
+    assert len(listed.json()) == 1
+
+
+def test_owner_can_browse_active_packages_only():
+    db = _FakeDB()
+    db.trainer_packages.rows.append(_package_row(id="active-1", active=True))
+    db.trainer_packages.rows.append(_package_row(id="inactive-1", active=False))
+    client, _ = _client(_owner(), db)
+
+    r = client.get("/api/trainer-packages")
+    assert r.status_code == 200
+    ids = [row["id"] for row in r.json()]
+    assert ids == ["active-1"]
+
+
+# ---------------------------------------------------------------------------
+# Purchase / checkout
+# ---------------------------------------------------------------------------
+
+def test_purchase_requires_trainer_onboarded():
+    db = _FakeDB()
+    db.trainer_packages.rows.append(_package_row())
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider"})
+    db.users.rows.append(_trainer())  # no connect account
+    client, _ = _client(_owner(), db)
+
+    r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"})
+    assert r.status_code == 409
+
+
+def test_purchase_creates_destination_charge_session(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    monkeypatch.setenv("TRAINER_PACKAGE_PLATFORM_FEE_BPS", "1000")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.trainer_packages.rows.append(_package_row())
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider"})
+    db.users.rows.append(_trainer(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
+    client, _ = _client(_owner(), db)
+
+    r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["url"] == "https://checkout.stripe.com/c/test_trainer"
+    assert calls[0]["kind"] == "checkout_session"
+    params = calls[0]["params"]
+    assert params["payment_intent_data"]["application_fee_amount"] == 5000  # 10% of $500
+    assert params["payment_intent_data"]["transfer_data"]["destination"] == "acct_1"
+    purchase = db.trainer_package_purchases.rows[0]
+    assert purchase["status"] == "pending"
+    assert purchase["rider_id"] == "rider-1"
+    assert purchase["lesson_credits_total"] == 10
+
+
+def test_purchase_404_for_unknown_rider():
+    db = _FakeDB()
+    db.trainer_packages.rows.append(_package_row())
+    db.users.rows.append(_trainer(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
+    client, _ = _client(_owner(), db)
+
+    r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "no-such-rider"})
+    assert r.status_code == 404
+
+
+def test_owner_sees_only_their_own_purchases():
+    db = _FakeDB()
+    for oid in ("owner-1", "owner-2"):
+        db.trainer_package_purchases.rows.append({
+            "id": f"tpp-{oid}", "barn_id": "barn-1", "purchased_by_user_id": oid,
+            "rider_id": "rider-1", "trainer_user_id": "trainer-1", "status": "active",
+        })
+    client, _ = _client(_owner(id="owner-1"), db)
+
+    r = client.get("/api/trainer-package-purchases")
+    assert [row["id"] for row in r.json()] == ["tpp-owner-1"]
+
+
+# ---------------------------------------------------------------------------
+# Webhook
+# ---------------------------------------------------------------------------
+
+def _webhook_client(db: _FakeDB):
+    async def get_current_user():
+        return {}
+
+    app = FastAPI()
+    app.include_router(build_tbp_router(db=db, get_current_user=get_current_user), prefix="/api")
+    return TestClient(app)
+
+
+def test_webhook_checkout_completed_activates_purchase(monkeypatch):
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append({
+        "id": "tpp-1", "status": "pending", "lesson_credits_total": 10, "lesson_credits_remaining": 0,
+    })
+    client = _webhook_client(db)
+
+    r = client.post("/api/webhook/stripe-trainer-packages", json={
+        "id": "evt_1", "type": "checkout.session.completed",
+        "data": {"object": {"metadata": {"trainer_package_purchase_id": "tpp-1"}, "payment_intent": "pi_1"}},
+    })
+    assert r.status_code == 200, r.text
+    row = db.trainer_package_purchases.rows[0]
+    assert row["status"] == "active"
+    assert row["lesson_credits_remaining"] == 10
+    assert row["stripe_payment_intent_id"] == "pi_1"
+
+
+def test_webhook_account_updated_syncs_status(monkeypatch):
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.users.rows.append(_trainer(stripe_connect_account_id="acct_1", stripe_connect_status="pending"))
+    client = _webhook_client(db)
+
+    r = client.post("/api/webhook/stripe-trainer-packages", json={
+        "id": "evt_2", "type": "account.updated",
+        "data": {"object": {"id": "acct_1", "charges_enabled": True, "payouts_enabled": True}},
+    })
+    assert r.status_code == 200, r.text
+    assert db.users.rows[0]["stripe_connect_status"] == "active"
+
+
+def test_webhook_is_idempotent(monkeypatch):
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append({"id": "tpp-1", "status": "pending", "lesson_credits_total": 5})
+    client = _webhook_client(db)
+    body = {
+        "id": "evt_dup", "type": "checkout.session.completed",
+        "data": {"object": {"metadata": {"trainer_package_purchase_id": "tpp-1"}, "payment_intent": "pi_1"}},
+    }
+    assert client.post("/api/webhook/stripe-trainer-packages", json=body).json() == {"ok": True}
+    assert client.post("/api/webhook/stripe-trainer-packages", json=body).json() == {"ok": True, "duplicate": True}
+
+
+# ---------------------------------------------------------------------------
+# Per-lesson decrement — routes/operations.py's new POST /lessons/{id}/complete
+# ---------------------------------------------------------------------------
+
+async def _noop_list_collection(name, query=None, sort_field=None, limit=500):
+    raise AssertionError("list_collection should not be called by these tests")
+
+
+def _clean(doc):
+    if doc:
+        doc.pop("_id", None)
+    return doc
+
+
+def _new_id():
+    import uuid
+    return str(uuid.uuid4())
+
+
+def _ops_client(user: Dict[str, Any], db: _FakeDB):
+    async def get_current_user():
+        return dict(user)
+
+    app = FastAPI()
+    app.include_router(build_operations_router(
+        db=db, get_current_user=get_current_user,
+        list_collection=_noop_list_collection, clean=_clean, new_id=_new_id,
+    ), prefix="/api")
+    return TestClient(app)
+
+
+def _lesson_row(**overrides):
+    row = {
+        "id": "lesson-1", "barn_id": "barn-1", "rider_id": "rider-1",
+        "trainer_id": "trainer-1", "start_time": "2026-01-01T10:00:00Z",
+        "completed": False,
+    }
+    row.update(overrides)
+    return row
+
+
+def test_complete_lesson_requires_existing_lesson():
+    db = _FakeDB()
+    client = _ops_client(_trainer(), db)
+    r = client.post("/api/lessons/no-such-lesson/complete", json={})
+    assert r.status_code == 404
+
+
+def test_complete_lesson_rejects_cancelled():
+    db = _FakeDB()
+    db.lessons.rows.append(_lesson_row(cancelled=True, status="cancelled"))
+    client = _ops_client(_trainer(), db)
+    r = client.post("/api/lessons/lesson-1/complete", json={})
+    assert r.status_code == 409
+
+
+def test_complete_lesson_rejects_already_completed():
+    db = _FakeDB()
+    db.lessons.rows.append(_lesson_row(completed=True))
+    client = _ops_client(_trainer(), db)
+    r = client.post("/api/lessons/lesson-1/complete", json={})
+    assert r.status_code == 409
+
+
+def test_complete_lesson_without_package_still_completes():
+    db = _FakeDB()
+    db.lessons.rows.append(_lesson_row())
+    client = _ops_client(_trainer(), db)
+
+    r = client.post("/api/lessons/lesson-1/complete", json={"notes": "Great progress"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["completed"] is True
+    assert body["completion_notes"] == "Great progress"
+
+
+def test_complete_lesson_decrements_active_package_purchase():
+    db = _FakeDB()
+    db.lessons.rows.append(_lesson_row())
+    db.trainer_package_purchases.rows.append({
+        "id": "tpp-1", "barn_id": "barn-1", "rider_id": "rider-1", "trainer_user_id": "trainer-1",
+        "status": "active", "lesson_credits_total": 10, "lesson_credits_remaining": 3,
+        "activated_at": "2026-01-01T00:00:00Z",
+    })
+    client = _ops_client(_trainer(), db)
+
+    r = client.post("/api/lessons/lesson-1/complete", json={})
+    assert r.status_code == 200, r.text
+
+    purchase = db.trainer_package_purchases.rows[0]
+    assert purchase["lesson_credits_remaining"] == 2
+    assert purchase["status"] == "active"
+
+
+def test_complete_lesson_depletes_package_at_zero():
+    db = _FakeDB()
+    db.lessons.rows.append(_lesson_row())
+    db.trainer_package_purchases.rows.append({
+        "id": "tpp-1", "barn_id": "barn-1", "rider_id": "rider-1", "trainer_user_id": "trainer-1",
+        "status": "active", "lesson_credits_total": 10, "lesson_credits_remaining": 1,
+        "activated_at": "2026-01-01T00:00:00Z",
+    })
+    client = _ops_client(_trainer(), db)
+
+    r = client.post("/api/lessons/lesson-1/complete", json={})
+    assert r.status_code == 200, r.text
+
+    purchase = db.trainer_package_purchases.rows[0]
+    assert purchase["lesson_credits_remaining"] == 0
+    assert purchase["status"] == "depleted"
+
+
+def test_complete_lesson_ignores_depleted_or_other_trainer_purchases():
+    db = _FakeDB()
+    db.lessons.rows.append(_lesson_row())
+    db.trainer_package_purchases.rows.append({
+        "id": "tpp-depleted", "barn_id": "barn-1", "rider_id": "rider-1", "trainer_user_id": "trainer-1",
+        "status": "depleted", "lesson_credits_total": 10, "lesson_credits_remaining": 0,
+    })
+    db.trainer_package_purchases.rows.append({
+        "id": "tpp-other-trainer", "barn_id": "barn-1", "rider_id": "rider-1", "trainer_user_id": "trainer-2",
+        "status": "active", "lesson_credits_total": 10, "lesson_credits_remaining": 5,
+    })
+    client = _ops_client(_trainer(), db)
+
+    r = client.post("/api/lessons/lesson-1/complete", json={})
+    assert r.status_code == 200, r.text
+    # Neither purchase should have moved.
+    by_id = {row["id"]: row for row in db.trainer_package_purchases.rows}
+    assert by_id["tpp-depleted"]["lesson_credits_remaining"] == 0
+    assert by_id["tpp-other-trainer"]["lesson_credits_remaining"] == 5
