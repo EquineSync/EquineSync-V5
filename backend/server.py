@@ -103,6 +103,7 @@ from routes.barn_owner_intake import build_router as build_barn_owner_intake_rou
 from routes.trainer_intake import build_router as build_trainer_intake_router
 from routes.trainer_operating_center import build_router as build_trainer_operating_center_router
 from routes.service_provider_center import build_router as build_service_provider_center_router
+from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.manager_intake import build_router as build_manager_intake_router
 from routes.staff_intake import build_router as build_staff_intake_router
 from routes.support import build_router as build_support_router
@@ -393,6 +394,16 @@ api_router.include_router(build_admin_review_router(
 # variant: anonymous pass-through; authenticated tenant call from a
 # disabled facility → 403 "Facility unavailable" (Codex round-1 fix).
 api_router.include_router(build_subscriptions_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
+
+# G1 — provider payments: Stripe Connect onboarding, provider-created
+# invoices, and owner-facing checkout (routes/service_provider_payments.py).
+# Mixed-auth router (anonymous `/webhook/stripe-provider-payments` +
+# authenticated provider/owner routes) — same optional-auth variant and
+# same reasoning as the Stripe Subscriptions router just above.
+api_router.include_router(build_service_provider_payments_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)

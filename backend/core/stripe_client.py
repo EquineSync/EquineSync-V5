@@ -92,6 +92,10 @@ def stripe_live_session_enabled(
     # Dunning-engine reinstatement fee (G1 staged nonpayment policy).
     if session_kind == "dunning_fee":
         return stripe_env_flag_enabled("STRIPE_LIVE_DUNNING_ENABLED", env=source)
+    # Provider payments (G1) — Stripe Connect onboarding links and the
+    # owner-facing Checkout Session that pays a provider invoice.
+    if session_kind == "provider_payments":
+        return stripe_env_flag_enabled("STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED", env=source)
     return False
 
 
