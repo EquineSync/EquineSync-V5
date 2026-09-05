@@ -25,6 +25,7 @@ from typing import Any, Optional
 import stripe
 from fastapi import HTTPException
 
+from core.dunning import sync_dunning_state
 from core.entitlements import normalize_plan_code, plan_by_code
 from core.stripe_client import stripe_client
 from core.subscription_records import sync_account_subscription_by_id, sync_account_subscription_records
@@ -619,6 +620,7 @@ async def _h_subscription_updated(db, event):
             upsert=True,
         )
         await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
+        await sync_dunning_state(db, subscription_id=stripe_subscription_id, status=obj.get("status"))
         return barn_id, ("subscription_updated_bootstrapped", stripe_subscription_id, plan_tier_code)
 
     # ---------- Existing local row: standard update path ----------
@@ -669,6 +671,7 @@ async def _h_subscription_updated(db, event):
             barn_id=barn_id,
             stripe_subscription_id=stripe_subscription_id,
         )
+    await sync_dunning_state(db, subscription_id=stripe_subscription_id, status=obj.get("status"))
     return barn_id, tuple(summary_parts)
 
 

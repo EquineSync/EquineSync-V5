@@ -1,0 +1,235 @@
+"""core/dunning.py — the nonpayment dunning engine (G1, staged policy).
+
+Implements the founder's exact staged policy for a EquineSync subscription
+that goes delinquent:
+
+    Day 0-30   soft warning only (no access change)
+    Day 31-44  explicit suspension warning (still no access change)
+    Day 45     suspension-and-$50-fee notice (the reinstatement fee is
+               assessed once, as a pending Stripe invoice item; access is
+               still not restricted yet)
+    Day 60     access restricted and routed to the payment portal
+    (any time) full payment of balance + fee restores full access
+
+Horse-owner profiles attached to a restricted account keep their own
+horse-data access throughout every stage, including "restricted" — this is
+a hard requirement, not a nice-to-have, so the access-block predicate below
+is a role-based bypass, not a route-based one: a `horse_owner` never trips
+the gate no matter which endpoint they call.
+
+The "day" clock starts the moment a subscription's Stripe status first
+becomes ``"past_due"`` (``dunning_started_at``, set once, never rewound) and
+stops the moment it returns to ``"active"``/``"trialing"`` (full reset).
+Stripe's own webhook cadence does not reliably land on days 0/31/45/60, so
+stage advancement is *time*-based, recomputed from ``dunning_started_at``
+every time ``sync_dunning_state`` runs — both from a live webhook (which
+only ever moves the clock forward when Stripe actually reports something)
+and from the admin-triggered tick endpoint (which is what actually walks
+the clock forward day by day; see routes/admin_billing_actions.py's
+``POST /admin/billing/dunning/tick`` — this codebase has no cron/worker
+infrastructure yet, so a manually-triggered pass is the same pattern
+already used for the subscription email dispatcher).
+"""
+from __future__ import annotations
+
+import os
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+
+from core.stripe_client import stripe_client, stripe_key_mode, stripe_live_session_enabled
+
+STAGE_NONE = "none"
+STAGE_WARNING = "warning"
+STAGE_FINAL_NOTICE = "final_notice"
+STAGE_SUSPENDED = "suspended"
+STAGE_RESTRICTED = "restricted"
+
+# Ordered so callers can compare "how far along" without a lookup table.
+_STAGE_ORDER = (STAGE_NONE, STAGE_WARNING, STAGE_FINAL_NOTICE, STAGE_SUSPENDED, STAGE_RESTRICTED)
+
+REINSTATEMENT_FEE_CENTS = 5000
+
+_DELINQUENT_STATUSES = {"past_due"}
+_RECOVERED_STATUSES = {"active", "trialing"}
+
+_LIVE_KEY_MODES = {"restricted_live", "secret_live"}
+
+# Stage transition -> the subscription-email event key to enqueue. Only
+# forward transitions (and the reset-to-none "restored" case) ever fire.
+_STAGE_EMAIL_KEYS = {
+    STAGE_WARNING: "dunning_warning",
+    STAGE_FINAL_NOTICE: "dunning_final_notice",
+    STAGE_SUSPENDED: "dunning_suspended_fee",
+    STAGE_RESTRICTED: "dunning_restricted",
+}
+
+
+def dunning_stage_for_days_past_due(days: Optional[int]) -> str:
+    """Pure day-count -> stage mapping. `None` or a negative count is
+    "not delinquent" (STAGE_NONE) — callers only pass a real day count once
+    a subscription is actually past_due."""
+    if days is None or days < 0:
+        return STAGE_NONE
+    if days < 31:
+        return STAGE_WARNING
+    if days < 45:
+        return STAGE_FINAL_NOTICE
+    if days < 60:
+        return STAGE_SUSPENDED
+    return STAGE_RESTRICTED
+
+
+def stage_index(stage: str) -> int:
+    try:
+        return _STAGE_ORDER.index(stage)
+    except ValueError:
+        return 0
+
+
+def email_key_for_stage(stage: str) -> Optional[str]:
+    return _STAGE_EMAIL_KEYS.get(stage)
+
+
+def is_dunning_access_blocked(dunning_stage: Optional[str], role: Optional[str]) -> bool:
+    """True iff a barn's dunning stage should block this role from the
+    ordinary tenant-data surface. Only the "restricted" (day 60+) stage
+    blocks anything at all; a `horse_owner` is never blocked, at any
+    stage, per the founder's explicit continuity carve-out."""
+    if (dunning_stage or STAGE_NONE) != STAGE_RESTRICTED:
+        return False
+    return (role or "").strip().lower() != "horse_owner"
+
+
+def _require_live_dunning_fee_guard() -> bool:
+    """Mirrors routes/admin_billing_actions.py's founder-readiness guard.
+    Returns True iff STRIPE_API_KEY is a live, readiness-approved key;
+    False for a test/dev/missing key (never gated — provable in test mode
+    first). Raises nothing here — callers decide whether to skip the real
+    Stripe call on a 503-equivalent condition since this runs from a
+    background tick, not a user-facing request."""
+    mode = stripe_key_mode(os.environ.get("STRIPE_API_KEY"))
+    if mode not in _LIVE_KEY_MODES:
+        return False
+    return stripe_live_session_enabled("dunning_fee")
+
+
+async def _assess_reinstatement_fee(db, sub: Dict[str, Any], *, now_iso: str) -> Optional[str]:
+    """Create a pending Stripe invoice item for the $50 reinstatement fee
+    (added to the customer's next invoice — never an immediate off-cycle
+    charge). Returns the Stripe invoice item id, or None if skipped (no
+    Stripe customer, or a live key without founder readiness approval)."""
+    customer_id = sub.get("stripe_customer_id")
+    if not customer_id:
+        return None
+    is_live = _require_live_dunning_fee_guard()
+    live_mode = stripe_key_mode(os.environ.get("STRIPE_API_KEY")) in _LIVE_KEY_MODES
+    if live_mode and not is_live:
+        # Live key, but STRIPE_LIVE_DUNNING_ENABLED isn't flagged on yet —
+        # skip the real charge; the fee still shows locally on the
+        # subscription so support/admin can see it's owed.
+        return None
+    client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+    item = client.v1.invoice_items.create(params={
+        "customer": customer_id,
+        "amount": REINSTATEMENT_FEE_CENTS,
+        "currency": sub.get("currency") or "usd",
+        "description": "EquineSync reinstatement fee",
+    })
+    item_obj = item if isinstance(item, dict) else item.to_dict()
+    return item_obj.get("id")
+
+
+async def sync_dunning_state(
+    db, *, subscription_id: str, status: str, now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Recompute and, if changed, apply the dunning stage for one
+    subscription. Safe to call from a webhook handler (status just
+    changed) or from a time-based tick (status unchanged, only time
+    passed) — either way it's idempotent: calling it twice with nothing
+    new to do is a no-op.
+
+    Returns a small summary dict for logging/tests:
+    ``{"changed": bool, "old_stage": str, "new_stage": str}``.
+    """
+    now = now or datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    status = (status or "").strip().lower()
+
+    sub = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0})
+    if not sub:
+        return {"changed": False, "old_stage": STAGE_NONE, "new_stage": STAGE_NONE}
+    old_stage = sub.get("dunning_stage") or STAGE_NONE
+    barn_id = sub.get("barn_id")
+
+    if status in _RECOVERED_STATUSES:
+        if old_stage == STAGE_NONE:
+            return {"changed": False, "old_stage": old_stage, "new_stage": STAGE_NONE}
+        await db.subscriptions.update_one(
+            {"stripe_subscription_id": subscription_id},
+            {"$set": {
+                "dunning_stage": STAGE_NONE,
+                "dunning_started_at": None,
+                "dunning_last_transition_at": now_iso,
+                "dunning_restored_at": now_iso,
+            }},
+        )
+        if barn_id:
+            await db.barns.update_one({"id": barn_id}, {"$set": {"dunning_restricted": False}})
+        await db.subscriptions.update_one(
+            {"stripe_subscription_id": subscription_id},
+            {"$addToSet": {"pending_emails": "dunning_restored"}},
+        )
+        return {"changed": True, "old_stage": old_stage, "new_stage": STAGE_NONE}
+
+    if status not in _DELINQUENT_STATUSES:
+        # Any other status (canceled, unpaid, incomplete_expired, ...) is
+        # someone else's transition to own (cancellation flows already
+        # handle it) — dunning neither starts nor advances here.
+        return {"changed": False, "old_stage": old_stage, "new_stage": old_stage}
+
+    dunning_started_at = sub.get("dunning_started_at")
+    set_doc: Dict[str, Any] = {}
+    if not dunning_started_at:
+        dunning_started_at = now_iso
+        set_doc["dunning_started_at"] = dunning_started_at
+
+    try:
+        started_dt = datetime.fromisoformat(str(dunning_started_at).replace("Z", "+00:00"))
+    except Exception:
+        started_dt = now
+    days_past_due = max(0, (now - started_dt).days)
+    new_stage = dunning_stage_for_days_past_due(days_past_due)
+
+    if new_stage == old_stage and not set_doc:
+        return {"changed": False, "old_stage": old_stage, "new_stage": new_stage}
+    if stage_index(new_stage) < stage_index(old_stage):
+        # Never rewind a stage from a stray/duplicate webhook — only the
+        # tick and the explicit recovery path above move things backward.
+        new_stage = old_stage
+
+    set_doc["dunning_stage"] = new_stage
+    set_doc["dunning_last_transition_at"] = now_iso
+
+    if new_stage == STAGE_SUSPENDED and old_stage != STAGE_SUSPENDED and not sub.get("dunning_fee_cents"):
+        fee_item_id = await _assess_reinstatement_fee(db, sub, now_iso=now_iso)
+        set_doc["dunning_fee_cents"] = REINSTATEMENT_FEE_CENTS
+        if fee_item_id:
+            set_doc["dunning_fee_invoice_item_id"] = fee_item_id
+
+    await db.subscriptions.update_one({"stripe_subscription_id": subscription_id}, {"$set": set_doc})
+
+    if barn_id:
+        await db.barns.update_one(
+            {"id": barn_id},
+            {"$set": {"dunning_restricted": new_stage == STAGE_RESTRICTED}},
+        )
+
+    if new_stage != old_stage:
+        email_key = email_key_for_stage(new_stage)
+        if email_key:
+            await db.subscriptions.update_one(
+                {"stripe_subscription_id": subscription_id},
+                {"$addToSet": {"pending_emails": email_key}},
+            )
+
+    return {"changed": new_stage != old_stage or bool(set_doc), "old_stage": old_stage, "new_stage": new_stage}
