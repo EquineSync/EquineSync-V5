@@ -23,6 +23,19 @@ Connected Account's own Stripe-dashboard-configured default rather than
 forced from code) — both are real business-policy decisions, not
 engineering ones, and are called out in the PR rather than guessed at.
 
+Second slice: refund/void authority over this surface's own real money
+movement, per the same two-tier shape FD-OPS-024 already established for
+subscription billing (routes/admin_billing_actions.py) and barn invoicing
+(routes/billing.py) — provider tier (the provider who issued an invoice can
+void it unpaid or refund it paid, in routes/service_provider_payments.py)
+and platform tier (the same platform billing roles can override either
+action on any provider invoice for dispute resolution, added to
+routes/admin_billing_actions.py). Both real Stripe calls, both gated behind
+the same STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED flag checkout already uses
+(this is one money-moving surface, not five separate ones the way
+subscriptions' checkout/portal/refund/void/credit are) — a live key still
+requires founder readiness approval; test/dev is never gated.
+
 Pure helpers live here; the route handlers
 (routes/service_provider_payments.py) own request/response shape, DB
 access, and the Stripe client calls themselves.
@@ -34,7 +47,7 @@ from typing import Any, Dict, List, Tuple
 
 from fastapi import HTTPException
 
-PROVIDER_INVOICE_STATUSES = {"draft", "open", "paid", "void"}
+PROVIDER_INVOICE_STATUSES = {"draft", "open", "paid", "void", "refunded"}
 
 CONNECT_STATUS_NOT_STARTED = "not_started"
 CONNECT_STATUS_PENDING = "pending"
@@ -84,6 +97,14 @@ def platform_fee_cents(invoice_total_cents: int) -> int:
         bps = 0
     bps = max(0, bps)
     return (invoice_total_cents * bps) // 10_000
+
+
+def refundable_cents(paid_cents: int, already_refunded_cents: int) -> int:
+    """How much of a paid provider invoice is still refundable. Pure so both
+    the provider-tier and platform-tier refund endpoints
+    (routes/service_provider_payments.py, routes/admin_billing_actions.py)
+    compute the same remaining balance the same way."""
+    return max(0, int(paid_cents) - int(already_refunded_cents))
 
 
 def connect_status_from_account(account_obj: Dict[str, Any]) -> str:

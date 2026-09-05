@@ -35,6 +35,16 @@ platform-tier billing action, gated the same way, that walks every
 delinquent subscription's staged nonpayment clock forward. Its own $50
 reinstatement-fee Stripe call is gated by STRIPE_LIVE_DUNNING_ENABLED,
 same shape as the three flags above.
+
+It also hosts the platform-tier half of provider-payment refund/void
+authority (a second slice on top of routes/service_provider_payments.py's
+G1 Stripe Connect work): the same platform billing roles above may
+override a refund or void on ANY provider invoice, for dispute resolution,
+alongside the provider-tier authority (a provider managing their own
+invoices) that lives in routes/service_provider_payments.py itself. Gated
+by STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED — the one flag that surface's
+checkout already uses — rather than a new flag, since this is the same
+money-moving surface, not a new one.
 """
 from __future__ import annotations
 
@@ -49,7 +59,9 @@ from pydantic import BaseModel, Field
 from core import audit
 from core.dunning import STAGE_NONE, sync_dunning_state
 from core.permissions import has_platform_role
+from core.provider_payments import refundable_cents, total_cents
 from core.stripe_client import stripe_client, stripe_key_mode, stripe_live_session_enabled
+from routes.service_provider_payments import log_provider_billing_action
 
 _LIVE_KEY_MODES = {"restricted_live", "secret_live"}
 
@@ -87,6 +99,23 @@ def _require_live_billing_action_guard(action_kind: str) -> bool:
             503,
             f"Live {action_kind} requires founder readiness approval before it can be enabled.",
         )
+    return True
+
+
+def _require_live_provider_payments_guard() -> bool:
+    """Same shape as _require_live_billing_action_guard above, but for the
+    platform-tier override on provider invoices -- checked against
+    STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED (the flag
+    routes/service_provider_payments.py's checkout already uses) rather
+    than STRIPE_LIVE_REFUND_ENABLED/_VOID_ENABLED, since a provider-invoice
+    refund or void is the same money-moving surface as that checkout, not
+    the platform's own subscription revenue."""
+    mode = stripe_key_mode(os.environ.get("STRIPE_API_KEY"))
+    if mode not in _LIVE_KEY_MODES:
+        return False
+    if not stripe_live_session_enabled("provider_payments"):
+        raise HTTPException(
+            503, "Live provider payments require founder readiness approval before they can be enabled.")
     return True
 
 
@@ -264,6 +293,106 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         return {"ok": True, "stripe_customer_balance_transaction_id": txn_obj.get("id"),
                 "amount_cents": body.amount_cents, "action": entry}
+
+    # =========================================================================
+    # Provider-invoice refund/void — platform-tier override (FD-OPS-024's
+    # shape, applied to routes/service_provider_payments.py's own real money
+    # movement). The provider-tier authority (a provider acting on their own
+    # invoice) lives on that surface itself; this is the platform's override
+    # for dispute resolution, spanning any provider's invoice. Imported here
+    # rather than duplicated so both tiers log to the exact same ledger.
+    # =========================================================================
+    async def _load_provider_invoice(invoice_id: str) -> Dict[str, Any]:
+        invoice = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if not invoice:
+            raise HTTPException(404, "Invoice not found")
+        return invoice
+
+    @router.post("/admin/billing/provider-invoices/{invoice_id}/void")
+    async def admin_void_provider_invoice(invoice_id: str, body: VoidBody,
+                                          request: Request, user=Depends(get_current_user)):
+        _require_platform_billing_authority(user)
+        invoice = await _load_provider_invoice(invoice_id)
+        if invoice.get("status") == "void":
+            return {"ok": True, "noop": True, "status": "void"}
+        if invoice.get("status") in ("paid", "refunded"):
+            raise HTTPException(409, "A paid invoice cannot be voided; issue a refund instead.")
+
+        await db.provider_invoices.update_one(
+            {"id": invoice_id},
+            {"$set": {
+                "status": "void",
+                "voided_at": _now_iso(),
+                "voided_by": user.get("id"),
+                "void_reason": body.reason,
+            }},
+        )
+        entry = await log_provider_billing_action(
+            db, tier="platform", action="void", user=user, request=request,
+            invoice_id=invoice_id,
+            metadata={"reason": body.reason, "performed_by_platform_role": user.get("platform_role")},
+        )
+        return {"ok": True, "status": "void", "action": entry}
+
+    @router.post("/admin/billing/provider-invoices/{invoice_id}/refund")
+    async def admin_refund_provider_invoice(invoice_id: str, body: RefundBody,
+                                            request: Request, user=Depends(get_current_user)):
+        _require_platform_billing_authority(user)
+        invoice = await _load_provider_invoice(invoice_id)
+        if invoice.get("status") not in ("paid", "refunded"):
+            raise HTTPException(409, "Only a paid invoice can be refunded")
+        if not invoice.get("stripe_payment_intent_id"):
+            raise HTTPException(409, "This invoice has no recorded payment to refund.")
+
+        paid_cents = total_cents(invoice.get("total") or 0)
+        already_refunded = int(invoice.get("refunded_amount_cents") or 0)
+        remaining = refundable_cents(paid_cents, already_refunded)
+        amount_cents = body.amount_cents if body.amount_cents is not None else remaining
+        if amount_cents <= 0 or amount_cents > remaining:
+            raise HTTPException(
+                422, f"Refund amount must be between 1 and the remaining refundable balance ({remaining} cents).")
+
+        is_live = _require_live_provider_payments_guard()
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        refund = client.v1.refunds.create(params={
+            "payment_intent": invoice["stripe_payment_intent_id"],
+            "amount": amount_cents,
+            "reverse_transfer": True,
+            "refund_application_fee": True,
+            "reason": "requested_by_customer",
+            "metadata": {
+                "equinesync_reason": body.reason[:500],
+                "equinesync_actor_user_id": str(user.get("id") or ""),
+                "provider_invoice_id": invoice_id,
+            },
+        })
+        refund_obj = refund if isinstance(refund, dict) else refund.to_dict()
+        stripe_refund_id = refund_obj.get("id")
+
+        new_refunded = already_refunded + amount_cents
+        new_status = "refunded" if new_refunded >= paid_cents else "paid"
+        await db.provider_invoices.update_one(
+            {"id": invoice_id},
+            {"$set": {
+                "status": new_status,
+                "refunded_amount_cents": new_refunded,
+                "last_refunded_at": _now_iso(),
+                "last_refund_reason": body.reason,
+            }},
+        )
+        entry = await log_provider_billing_action(
+            db, tier="platform", action="refund", user=user, request=request,
+            invoice_id=invoice_id,
+            metadata={
+                "amount_cents": amount_cents,
+                "reason": body.reason,
+                "stripe_refund_id": stripe_refund_id,
+                "is_live": is_live,
+                "performed_by_platform_role": user.get("platform_role"),
+            },
+        )
+        return {"ok": True, "stripe_refund_id": stripe_refund_id, "amount_cents": amount_cents,
+                "status": new_status, "action": entry}
 
     # =========================================================================
     # Dunning engine — manual tick (G1 staged nonpayment policy, core/dunning.py)
