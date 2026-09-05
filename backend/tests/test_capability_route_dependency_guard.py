@@ -25,6 +25,7 @@ PERMISSION_CALLS = {"can", "require", "require_permission", "has_capability"}
 # structural capability without changing behavior. They either emit custom audit
 # denial rows or choose capabilities from module/request data.
 DYNAMIC_OR_CUSTOM_AUTH_EXCEPTIONS = {
+    ("account.py", "delete_other_account"),
     ("audit.py", "list_audit_logs"),
     ("backlog.py", "list_modules"),
     ("backlog.py", "get_module"),
