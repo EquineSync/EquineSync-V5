@@ -28,6 +28,13 @@ live-money flag is ever flipped, same as checkout.
 Every action is written to `billing_actions` (an append-only ledger,
 independent of Stripe's own event log so it survives even if a webhook is
 ever missed) AND to the core audit trail (core/audit.py).
+
+This file also hosts the dunning-engine's manual tick endpoint
+(``POST /admin/billing/dunning/tick``, see core/dunning.py) — a different
+platform-tier billing action, gated the same way, that walks every
+delinquent subscription's staged nonpayment clock forward. Its own $50
+reinstatement-fee Stripe call is gated by STRIPE_LIVE_DUNNING_ENABLED,
+same shape as the three flags above.
 """
 from __future__ import annotations
 
@@ -40,6 +47,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import audit
+from core.dunning import STAGE_NONE, sync_dunning_state
 from core.permissions import has_platform_role
 from core.stripe_client import stripe_client, stripe_key_mode, stripe_live_session_enabled
 
@@ -256,5 +264,36 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         return {"ok": True, "stripe_customer_balance_transaction_id": txn_obj.get("id"),
                 "amount_cents": body.amount_cents, "action": entry}
+
+    # =========================================================================
+    # Dunning engine — manual tick (G1 staged nonpayment policy, core/dunning.py)
+    # =========================================================================
+    # This codebase has no cron/worker infrastructure yet (the subscription
+    # email dispatcher — routes/subscription_emails.py — is manually
+    # triggered for the same reason), so stage advancement through the
+    # calendar (day 31/45/60) is driven by this endpoint rather than a
+    # background job. A Render cron hitting this on a schedule is the
+    # intended production wiring; that's a deploy-config change, not a code
+    # one, and is out of scope here.
+    @router.post("/admin/billing/dunning/tick")
+    async def dunning_tick(user=Depends(get_current_user)):
+        _require_platform_billing_authority(user)
+        cursor = db.subscriptions.find(
+            {"$or": [{"status": "past_due"}, {"dunning_stage": {"$exists": True, "$ne": STAGE_NONE}}]},
+            {"_id": 0, "stripe_subscription_id": 1, "status": 1},
+        )
+        subs = await cursor.to_list(length=10_000)
+        stats = {"scanned": 0, "advanced": 0}
+        transitions = []
+        for sub in subs:
+            sub_id = sub.get("stripe_subscription_id")
+            if not sub_id:
+                continue
+            stats["scanned"] += 1
+            result = await sync_dunning_state(db, subscription_id=sub_id, status=sub.get("status") or "past_due")
+            if result["changed"]:
+                stats["advanced"] += 1
+                transitions.append({"subscription_id": sub_id, **result})
+        return {"ok": True, "stats": stats, "transitions": transitions}
 
     return router

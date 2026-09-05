@@ -89,6 +89,9 @@ def stripe_live_session_enabled(
         return stripe_env_flag_enabled("STRIPE_LIVE_VOID_ENABLED", env=source)
     if session_kind == "credit":
         return stripe_env_flag_enabled("STRIPE_LIVE_CREDIT_ENABLED", env=source)
+    # Dunning-engine reinstatement fee (G1 staged nonpayment policy).
+    if session_kind == "dunning_fee":
+        return stripe_env_flag_enabled("STRIPE_LIVE_DUNNING_ENABLED", env=source)
     return False
 
 
