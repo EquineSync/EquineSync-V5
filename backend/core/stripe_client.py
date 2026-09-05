@@ -96,6 +96,10 @@ def stripe_live_session_enabled(
     # owner-facing Checkout Session that pays a provider invoice.
     if session_kind == "provider_payments":
         return stripe_env_flag_enabled("STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED", env=source)
+    # Trainer billing packages (G1) — Stripe Connect onboarding links and the
+    # owner-facing Checkout Session that buys a lesson package.
+    if session_kind == "trainer_packages":
+        return stripe_env_flag_enabled("STRIPE_LIVE_TRAINER_PACKAGES_ENABLED", env=source)
     return False
 
 
