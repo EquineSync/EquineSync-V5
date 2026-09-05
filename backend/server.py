@@ -79,6 +79,7 @@ from routes.admin_review import build_router as build_admin_review_router
 from routes.subscriptions import build_router as build_subscriptions_router
 from routes.subscription_emails import build_router as build_subscription_emails_router
 from routes.admin_billing import build_router as build_admin_billing_router
+from routes.admin_billing_actions import build_router as build_admin_billing_actions_router
 from routes.recurring_charges import build_router as build_recurring_charges_router
 from routes.system import build_router as build_system_router
 from routes.admin import build_router as build_admin_router
@@ -404,6 +405,16 @@ api_router.include_router(build_subscription_emails_router(
 
 # Phase 15.E — Platform-admin billing dashboard endpoints.
 api_router.include_router(build_admin_billing_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+
+# Platform-admin refund/void/credit authority (FD-OPS-024, platform tier) —
+# routes/admin_billing_actions.py. Deliberately a separate router/file from
+# routes/admin_billing.py: that one is read-only observability gated by the
+# barn-scoped `admin:access` capability; this one moves real money and is
+# gated by the platform-role system instead (see that module's docstring).
+api_router.include_router(build_admin_billing_actions_router(
     db=db,
     get_current_user=get_current_user,
 ))

@@ -80,6 +80,15 @@ def stripe_live_session_enabled(
         return stripe_env_flag_enabled("STRIPE_LIVE_CHECKOUT_ENABLED", env=source)
     if session_kind == "portal":
         return stripe_env_flag_enabled("STRIPE_LIVE_PORTAL_ENABLED", env=source)
+    # Platform-admin refund/void/credit authority (FD-OPS-024) — each action
+    # gets its own kill switch, same shape as checkout/portal above, so one
+    # can be proven and enabled independently of the others.
+    if session_kind == "refund":
+        return stripe_env_flag_enabled("STRIPE_LIVE_REFUND_ENABLED", env=source)
+    if session_kind == "void":
+        return stripe_env_flag_enabled("STRIPE_LIVE_VOID_ENABLED", env=source)
+    if session_kind == "credit":
+        return stripe_env_flag_enabled("STRIPE_LIVE_CREDIT_ENABLED", env=source)
     return False
 
 
