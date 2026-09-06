@@ -470,6 +470,36 @@ def register_lifecycle(app, *, send_nudges):
 
             asyncio.create_task(_subscription_email_loop())
 
+        # ---------- G1 (second slice) — Dunning engine automatic tick ----------
+        # Walks every past_due/mid-dunning subscription's staged-nonpayment
+        # clock forward (day 31/45/60), same run_dunning_tick pass
+        # POST /admin/billing/dunning/tick calls on demand. Same shape as the
+        # subscription-email loop just above (sleep-loop task, its own
+        # DISABLE_* flag, per-iteration try/except so one bad row never
+        # halts the loop) — the first slice's docstring claim that "this
+        # codebase has no cron/worker infrastructure" was an oversight;
+        # this loop uses the exact infrastructure already sitting right
+        # here for the other dispatchers.
+        if os.environ.get("DISABLE_DUNNING_TICK", "").lower() not in ("1", "true", "yes"):
+            from core.dunning import run_dunning_tick
+
+            async def _dunning_loop():
+                # Stagger similarly to the subscription-email loop so both
+                # don't share boot-time.
+                await asyncio.sleep(180)
+                interval_seconds = int(os.environ.get(
+                    "DUNNING_TICK_INTERVAL_SECONDS", "3600"))  # hourly default
+                while True:
+                    try:
+                        result = await run_dunning_tick(db)
+                        if result["stats"].get("advanced"):
+                            logger.info("Dunning tick: %s", result["stats"])
+                    except Exception:
+                        logger.exception("Dunning tick loop iteration failed")
+                    await asyncio.sleep(max(60, interval_seconds))
+
+            asyncio.create_task(_dunning_loop())
+
         # Phase 10B: structured startup-complete log — booleans/strings only,
         # no secrets/URLs/keys. Mirrors the /api/health/ready posture.
         def _enabled(flag: str) -> bool:
@@ -484,7 +514,8 @@ def register_lifecycle(app, *, send_nudges):
         logger.info(
             "startup complete: env=%s db_ok=%s indexes_ensured=%s "
             "task_materializer=%s notifications=%s owner_digest=%s "
-            "weekly_recap=%s auto_nudges=%s subscription_emails=%s",
+            "weekly_recap=%s auto_nudges=%s subscription_emails=%s "
+            "dunning_tick=%s",
             "production" if os.environ.get("APP_ENV", "").lower() == "production" else "development",
             db_ok,
             snap["indexes_ensured"],
@@ -494,6 +525,7 @@ def register_lifecycle(app, *, send_nudges):
             _enabled("DISABLE_OWNER_WEEKLY_RECAP"),
             _enabled("DISABLE_AUTO_NUDGES"),
             _enabled("DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER"),
+            _enabled("DISABLE_DUNNING_TICK"),
         )
 
     @app.on_event("shutdown")

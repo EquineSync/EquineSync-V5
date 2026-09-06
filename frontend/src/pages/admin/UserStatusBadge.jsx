@@ -28,6 +28,9 @@ const LABEL_TO_TONE = {
   warning: "pending", info: "muted",
   rejected: "rejected",
   suspended: "suspended",
+  // G1 (second slice) — dunning stages (core/dunning.py). "warning"
+  // already maps above; these two are new to this value space.
+  final_notice: "pending", restricted: "suspended",
   canceled: "muted", void: "muted", uncollectible: "muted",
   unpaid: "muted", incomplete_expired: "muted",
   metadata_missing_permanent: "rejected", unknown_event: "muted",

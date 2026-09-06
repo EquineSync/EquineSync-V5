@@ -24,11 +24,25 @@ Stripe's own webhook cadence does not reliably land on days 0/31/45/60, so
 stage advancement is *time*-based, recomputed from ``dunning_started_at``
 every time ``sync_dunning_state`` runs — both from a live webhook (which
 only ever moves the clock forward when Stripe actually reports something)
-and from the admin-triggered tick endpoint (which is what actually walks
-the clock forward day by day; see routes/admin_billing_actions.py's
-``POST /admin/billing/dunning/tick`` — this codebase has no cron/worker
-infrastructure yet, so a manually-triggered pass is the same pattern
-already used for the subscription email dispatcher).
+and from ``run_dunning_tick`` below, which is what actually walks the
+clock forward day by day.
+
+Correction (second slice, after the first shipped): the first slice's
+docstring here claimed "this codebase has no cron/worker infrastructure
+yet." That was wrong — core/lifespan.py already runs several in-process
+``asyncio`` background loops (task materializer, notification/digest
+dispatch, and, closest in shape to this one, the subscription-email
+dispatcher), each an infinite sleep-loop task started at startup and
+disabled via its own ``DISABLE_*`` env var. ``run_dunning_tick`` is the
+pure scan-and-advance pass (moved out of
+routes/admin_billing_actions.py's ``POST /admin/billing/dunning/tick`` so
+both the manual endpoint and the new automatic loop share one
+implementation, the same relationship
+services/subscription_email_dispatcher.py's ``run_subscription_email_pass``
+already has with its own manual endpoint and loop); core/lifespan.py's
+``_dunning_loop`` calls it on a timer, gated by ``DISABLE_DUNNING_TICK``.
+The manual endpoint remains, for the same on-demand/support reason
+``POST /admin/subscriptions/email-pass`` remains next to its own loop.
 """
 from __future__ import annotations
 
@@ -174,7 +188,10 @@ async def sync_dunning_state(
             }},
         )
         if barn_id:
-            await db.barns.update_one({"id": barn_id}, {"$set": {"dunning_restricted": False}})
+            await db.barns.update_one(
+                {"id": barn_id},
+                {"$set": {"dunning_restricted": False, "dunning_stage": STAGE_NONE}},
+            )
         await db.subscriptions.update_one(
             {"stripe_subscription_id": subscription_id},
             {"$addToSet": {"pending_emails": "dunning_restored"}},
@@ -219,9 +236,16 @@ async def sync_dunning_state(
     await db.subscriptions.update_one({"stripe_subscription_id": subscription_id}, {"$set": set_doc})
 
     if barn_id:
+        # Mirrors the stage onto the barn doc itself (not just the
+        # subscription) so /auth/me can attach it to every request without
+        # a second collection join -- same reasoning as core/tenancy.py's
+        # `facility_status_for` reading `barns.status` directly.
         await db.barns.update_one(
             {"id": barn_id},
-            {"$set": {"dunning_restricted": new_stage == STAGE_RESTRICTED}},
+            {"$set": {
+                "dunning_restricted": new_stage == STAGE_RESTRICTED,
+                "dunning_stage": new_stage,
+            }},
         )
 
     if new_stage != old_stage:
@@ -233,3 +257,59 @@ async def sync_dunning_state(
             )
 
     return {"changed": new_stage != old_stage or bool(set_doc), "old_stage": old_stage, "new_stage": new_stage}
+
+
+async def run_dunning_tick(db) -> Dict[str, Any]:
+    """Scan every subscription that's currently past_due or mid-dunning and
+    walk each one's stage forward by calling `sync_dunning_state`. This is
+    the one pass both `POST /admin/billing/dunning/tick`
+    (routes/admin_billing_actions.py, on-demand) and core/lifespan.py's
+    `_dunning_loop` (automatic, timer-driven) call — moved here from the
+    endpoint so neither copy can drift from the other, the same
+    relationship services/subscription_email_dispatcher.py's
+    `run_subscription_email_pass` has with its own endpoint and loop.
+
+    Returns `{"stats": {"scanned": int, "advanced": int}, "transitions": [...]}`.
+    """
+    cursor = db.subscriptions.find(
+        {"$or": [{"status": "past_due"}, {"dunning_stage": {"$exists": True, "$ne": STAGE_NONE}}]},
+        {"_id": 0, "stripe_subscription_id": 1, "status": 1},
+    )
+    subs = await cursor.to_list(length=10_000)
+    stats = {"scanned": 0, "advanced": 0}
+    transitions = []
+    for sub in subs:
+        sub_id = sub.get("stripe_subscription_id")
+        if not sub_id:
+            continue
+        stats["scanned"] += 1
+        result = await sync_dunning_state(db, subscription_id=sub_id, status=sub.get("status") or "past_due")
+        if result["changed"]:
+            stats["advanced"] += 1
+            transitions.append({"subscription_id": sub_id, **result})
+    return {"stats": stats, "transitions": transitions}
+
+
+async def dunning_status_for(db, user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Return `{"stage": <STAGE_*>, "restricted": bool}` for the caller's
+    barn, read straight off the barn doc (stamped by `sync_dunning_state`
+    above) -- no subscription join needed. Used by `/api/auth/me` so the
+    frontend can render a staged dunning banner without exposing Stripe
+    IDs or subscription internals, the same pattern
+    core/tenancy.py's `facility_status_for` already established for
+    facility-disabled banners. A missing barn or barn doc resolves to
+    "none"/not-restricted (legacy-safe)."""
+    if not user:
+        return {"stage": STAGE_NONE, "restricted": False}
+    from core.tenancy import resolve_barn_id  # local import: avoids a core/core circular import
+
+    barn_id = user.get("barn_id") or resolve_barn_id(user)
+    if not barn_id:
+        return {"stage": STAGE_NONE, "restricted": False}
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "dunning_stage": 1, "dunning_restricted": 1})
+    if not barn:
+        return {"stage": STAGE_NONE, "restricted": False}
+    return {
+        "stage": barn.get("dunning_stage") or STAGE_NONE,
+        "restricted": bool(barn.get("dunning_restricted")),
+    }

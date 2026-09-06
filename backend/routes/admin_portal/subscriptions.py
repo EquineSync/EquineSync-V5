@@ -77,6 +77,10 @@ _SUBSCRIPTION_SAFE_FIELDS = {
     "trial_end": 1, "cancel_at_period_end": 1,
     "entitlements_snapshot": 1, "pending_emails": 1,
     "created_at": 1, "updated_at": 1, "last_event_at": 1,
+    # G1 (second slice) — dunning stage fields, additive, for
+    # routes/admin_portal/billing.py's new GET /admin/portal/dunning view.
+    "dunning_stage": 1, "dunning_started_at": 1,
+    "dunning_last_transition_at": 1, "dunning_fee_cents": 1,
 }
 
 _BILLING_EVENT_SAFE_FIELDS = {

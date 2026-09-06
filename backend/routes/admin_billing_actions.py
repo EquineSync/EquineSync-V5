@@ -57,7 +57,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import audit
-from core.dunning import STAGE_NONE, sync_dunning_state
+from core.dunning import run_dunning_tick
 from core.permissions import has_platform_role
 from core.provider_payments import refundable_cents, total_cents
 from core.stripe_client import stripe_client, stripe_key_mode, stripe_live_session_enabled
@@ -397,32 +397,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # =========================================================================
     # Dunning engine — manual tick (G1 staged nonpayment policy, core/dunning.py)
     # =========================================================================
-    # This codebase has no cron/worker infrastructure yet (the subscription
-    # email dispatcher — routes/subscription_emails.py — is manually
-    # triggered for the same reason), so stage advancement through the
-    # calendar (day 31/45/60) is driven by this endpoint rather than a
-    # background job. A Render cron hitting this on a schedule is the
-    # intended production wiring; that's a deploy-config change, not a code
-    # one, and is out of scope here.
+    # Second slice: core/lifespan.py now also runs this automatically, on a
+    # timer, via core.dunning.run_dunning_tick -- the same function this
+    # endpoint calls. This endpoint stays for the on-demand/support case
+    # (force a pass right now rather than waiting for the timer), the same
+    # reason POST /admin/subscriptions/email-pass stays next to its own
+    # automatic loop.
     @router.post("/admin/billing/dunning/tick")
     async def dunning_tick(user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
-        cursor = db.subscriptions.find(
-            {"$or": [{"status": "past_due"}, {"dunning_stage": {"$exists": True, "$ne": STAGE_NONE}}]},
-            {"_id": 0, "stripe_subscription_id": 1, "status": 1},
-        )
-        subs = await cursor.to_list(length=10_000)
-        stats = {"scanned": 0, "advanced": 0}
-        transitions = []
-        for sub in subs:
-            sub_id = sub.get("stripe_subscription_id")
-            if not sub_id:
-                continue
-            stats["scanned"] += 1
-            result = await sync_dunning_state(db, subscription_id=sub_id, status=sub.get("status") or "past_due")
-            if result["changed"]:
-                stats["advanced"] += 1
-                transitions.append({"subscription_id": sub_id, **result})
-        return {"ok": True, "stats": stats, "transitions": transitions}
+        result = await run_dunning_tick(db)
+        return {"ok": True, **result}
 
     return router

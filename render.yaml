@@ -39,6 +39,8 @@ services:
         value: "true"
       - key: DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER
         value: "true"
+      - key: DISABLE_DUNNING_TICK
+        value: "true"
       - key: JWT_SECRET
         generateValue: true
       - key: MONGO_URL

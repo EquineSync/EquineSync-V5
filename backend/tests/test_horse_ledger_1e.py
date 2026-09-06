@@ -654,7 +654,7 @@ def test_admin_portal_lock_unchanged_after_1e(db):
     from tests.test_admin_portal_admin7a import (
         LOCKED_GET_ROUTES, LOCKED_POST_ROUTES, LOCKED_PATCH_ROUTES,
     )
-    assert len(LOCKED_GET_ROUTES) == 28
+    assert len(LOCKED_GET_ROUTES) == 29
     assert len(LOCKED_POST_ROUTES) == 10
     assert len(LOCKED_PATCH_ROUTES) == 1
 
