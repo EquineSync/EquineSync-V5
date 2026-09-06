@@ -45,6 +45,7 @@ from core.provider_payments import (
     compute_provider_invoice_money,
     connect_status_from_account,
     platform_fee_cents,
+    refundable_cents,
     total_cents,
 )
 from core.stripe_client import (
@@ -109,6 +110,16 @@ class ProviderInvoiceIn(BaseModel):
     tax_rate: float = 0.0
 
 
+class ProviderInvoiceVoidBody(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
+class ProviderInvoiceRefundBody(BaseModel):
+    amount_cents: Optional[int] = Field(
+        None, gt=0, description="Partial refund amount; omit for a full refund of the remaining balance.")
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
 def _line_amount(li: LineItemIn) -> float:
     for name, val in (("quantity", li.quantity), ("unit_amount", li.unit_amount), ("amount", li.amount)):
         if val is not None and float(val) < 0:
@@ -128,6 +139,38 @@ def _normalize_line(li: LineItemIn) -> dict:
 
 def _safe_invoice(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in row.items() if k != "_id"}
+
+
+async def log_provider_billing_action(
+    db, *, tier: str, action: str, user: Dict[str, Any], request: Request,
+    invoice_id: str, metadata: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Append-only ledger for this surface's own refund/void authority,
+    parallel to routes/admin_billing_actions.py's `billing_actions` for
+    subscriptions -- kept as its own collection rather than shared, same
+    reasoning as this surface already keeping its own webhook secret and
+    its own billing-events collection. `tier` is "provider" (the invoice's
+    own issuer acting on it) or "platform" (a platform-admin override,
+    logged from routes/admin_billing_actions.py) so one collection answers
+    "who did what to this invoice" across both authorities.
+    """
+    entry = {
+        "id": f"provider_billing_action_{uuid.uuid4().hex[:12]}",
+        "action": action,
+        "tier": tier,
+        "invoice_id": invoice_id,
+        "performed_by": user.get("id"),
+        "created_at": _iso(_now()),
+        **metadata,
+    }
+    await db.provider_billing_actions.insert_one(entry)
+    await audit.record(
+        action=f"provider_invoice.{action}", user=user, request=request,
+        resource_type="provider_invoice", resource_id=invoice_id,
+        metadata={k: v for k, v in metadata.items()
+                  if k in ("amount_cents", "reason", "stripe_refund_id", "is_live")},
+    )
+    return entry
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -250,6 +293,111 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return rows
 
     # =========================================================================
+    # Provider-tier refund/void authority (FD-OPS-024's shape, applied to this
+    # surface's own real money movement). A provider may void their own
+    # unpaid invoice, or refund their own paid one -- see
+    # routes/admin_billing_actions.py for the platform-tier override that
+    # covers any provider invoice for dispute resolution.
+    # =========================================================================
+
+    @router.post("/service-provider/invoices/{invoice_id}/void")
+    async def void_provider_invoice(invoice_id: str, body: ProviderInvoiceVoidBody, request: Request,
+                                    user=Depends(get_current_user)):
+        _require_provider(user)
+        existing = await db.provider_invoices.find_one(
+            {"id": invoice_id, "provider_user_id": user["id"]}, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Invoice not found")
+        if existing.get("status") == "void":
+            return _safe_invoice(existing)  # idempotent no-op
+        if existing.get("status") in ("paid", "refunded"):
+            raise HTTPException(409, "A paid invoice cannot be voided; issue a refund instead.")
+
+        await db.provider_invoices.update_one(
+            {"id": invoice_id},
+            {"$set": {
+                "status": "void",
+                "voided_at": _iso(_now()),
+                "voided_by": user.get("id"),
+                "void_reason": body.reason,
+            }},
+        )
+        await log_provider_billing_action(
+            db, tier="provider", action="void", user=user, request=request,
+            invoice_id=invoice_id, metadata={"reason": body.reason},
+        )
+        return _safe_invoice(await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0}))
+
+    @router.post("/service-provider/invoices/{invoice_id}/refund")
+    async def refund_provider_invoice(invoice_id: str, body: ProviderInvoiceRefundBody, request: Request,
+                                      user=Depends(get_current_user)):
+        _require_provider(user)
+        existing = await db.provider_invoices.find_one(
+            {"id": invoice_id, "provider_user_id": user["id"]}, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Invoice not found")
+        if existing.get("status") not in ("paid", "refunded"):
+            raise HTTPException(409, "Only a paid invoice can be refunded")
+        if not existing.get("stripe_payment_intent_id"):
+            raise HTTPException(409, "This invoice has no recorded payment to refund.")
+
+        paid_cents = total_cents(existing.get("total") or 0)
+        already_refunded = int(existing.get("refunded_amount_cents") or 0)
+        remaining = refundable_cents(paid_cents, already_refunded)
+        amount_cents = body.amount_cents if body.amount_cents is not None else remaining
+        if amount_cents <= 0 or amount_cents > remaining:
+            raise HTTPException(
+                422, f"Refund amount must be between 1 and the remaining refundable balance ({remaining} cents).")
+
+        is_live = _require_live_provider_payments_guard()
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        # reverse_transfer pulls the corresponding amount back out of the
+        # provider's Connected Account balance (it was moved there by the
+        # original destination charge); refund_application_fee returns
+        # EquineSync's own cut proportionally. Without both, a refund here
+        # would leave the provider holding funds for an invoice the owner
+        # was actually refunded on, or leave the platform's fee uncollected
+        # back from the owner -- either way the books wouldn't balance.
+        refund = client.v1.refunds.create(params={
+            "payment_intent": existing["stripe_payment_intent_id"],
+            "amount": amount_cents,
+            "reverse_transfer": True,
+            "refund_application_fee": True,
+            "reason": "requested_by_customer",
+            "metadata": {
+                "equinesync_reason": body.reason[:500],
+                "equinesync_actor_user_id": str(user.get("id") or ""),
+                "provider_invoice_id": invoice_id,
+            },
+        })
+        refund_obj = refund if isinstance(refund, dict) else refund.to_dict()
+        stripe_refund_id = refund_obj.get("id")
+
+        new_refunded = already_refunded + amount_cents
+        new_status = "refunded" if new_refunded >= paid_cents else "paid"
+        await db.provider_invoices.update_one(
+            {"id": invoice_id},
+            {"$set": {
+                "status": new_status,
+                "refunded_amount_cents": new_refunded,
+                "last_refunded_at": _iso(_now()),
+                "last_refund_reason": body.reason,
+            }},
+        )
+        entry = await log_provider_billing_action(
+            db, tier="provider", action="refund", user=user, request=request,
+            invoice_id=invoice_id,
+            metadata={
+                "amount_cents": amount_cents,
+                "reason": body.reason,
+                "stripe_refund_id": stripe_refund_id,
+                "is_live": is_live,
+            },
+        )
+        return {"ok": True, "stripe_refund_id": stripe_refund_id, "amount_cents": amount_cents,
+                "status": new_status, "action": entry}
+
+    # =========================================================================
     # Owner-facing: view and pay a provider invoice.
     # =========================================================================
 
@@ -305,7 +453,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         session_obj = session if isinstance(session, dict) else session.to_dict()
 
         await db.provider_invoices.update_one(
-            scope, {"$set": {"stripe_checkout_session_id": session_obj.get("id")}},
+            scope, {"$set": {
+                "stripe_checkout_session_id": session_obj.get("id"),
+                "platform_fee_cents": fee_cents,
+            }},
         )
         await audit.record(
             action="provider_invoice.checkout_created", user=user, request=request,
