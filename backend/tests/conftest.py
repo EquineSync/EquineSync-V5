@@ -25,14 +25,32 @@ Two things happen here, in this order, and the order matters:
    reviewed selectors in ``live_test_allowlist.txt``. Source inspection remains
    available as an audit signal, but it no longer decides which tests run.
 
-Nothing here skips, deselects, or weakens a test.
+3. **The Mongo reachability gate** (``_require_mongo``, ``_mongo_reachability``,
+   and the ``requires_mongo`` marker below). Every real-MongoDB-touching
+   fixture in this suite -- ``mongo_client`` here, and each test file's own
+   local ``db`` fixture -- depends on ``_require_mongo``, so a missing
+   database in a dev sandbox that never had one produces one honest SKIP per
+   affected test instead of a raw connection-refused error. This is a
+   deliberate, narrow exception to "nothing here skips a test": it exists
+   because a sandbox with no MongoDB at all is a real, common, and
+   fundamentally different situation from CI's, where a `mongo:7` service
+   container is always provisioned. In CI (``GITHUB_ACTIONS``/``CI`` set),
+   the same gate never skips -- it fails the whole run once, loudly, via
+   ``pytest.exit()`` at collection time (see ``pytest_collection_modifyitems``
+   below), before any affected test's setup runs, so a missing database in
+   CI is never mistaken for 527 independent test failures, and a
+   ``pytest_runtest_logreport`` floor independently re-checks this so a
+   requires_mongo skip cannot pass CI even if the primary check above it has
+   a bug.
 """
 from __future__ import annotations
 
 import os
 import pathlib
 import sys
+import time
 import uuid
+from functools import lru_cache
 
 import pytest
 
@@ -122,6 +140,94 @@ apply_test_env_defaults()
 
 LIVE_TEST_ALLOWLIST = TESTS_DIR / LIVE_ALLOWLIST_NAME
 
+# --------------------------------------------------------------------------
+# Mongo reachability gate
+#
+# `requires_mongo` is informational/`-m`-selection only (per this file's own
+# "no marker skips anything by itself" rule for the markers above) -- the
+# actual skip-or-fail decision lives entirely in `_require_mongo` and the
+# collection-time / runtest-logreport hooks below, never in the marker's
+# mere presence.
+# --------------------------------------------------------------------------
+
+MARKER_REQUIRES_MONGO = "requires_mongo"
+
+
+def _in_ci() -> bool:
+    """GITHUB_ACTIONS is the platform-injected default on every GitHub
+    Actions runner -- documented platform behavior, not something
+    .github/workflows/ci.yml itself sets (it doesn't; checked). CI is
+    checked too in case this ever runs under a different CI product that
+    only sets the generic name. Not independently observable from a plain
+    dev sandbox, since this sandbox is not itself a CI runner."""
+    return bool(os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"))
+
+
+@lru_cache(maxsize=1)
+def _mongo_reachability() -> tuple[bool, str]:
+    """Session-cached REAL connection probe: 3 attempts, 4s server-selection
+    timeout each, 1.5s backoff between attempts. A cold-starting `mongo:7`
+    CI service container needs real room to come up -- one fast attempt is
+    not enough evidence to conclude "unreachable" and skip or fail an
+    entire suite on. (CI's own "Wait for MongoDB" step in ci.yml already
+    retries before pytest even starts; these retries are a cold-start
+    backstop, not the sole defense.) Only ever concludes unreachable after
+    every attempt fails, and only ever runs once per process thanks to the
+    cache -- every one of the ~25 real-Mongo-touching fixtures in this
+    suite calls this indirectly via `_require_mongo`.
+    """
+    from pymongo import MongoClient
+    from pymongo.errors import PyMongoError
+
+    from core.mongo import mongo_client_kwargs
+
+    url = os.environ.get("MONGO_URL", "")
+    last_error = ""
+    attempts = 3
+    for attempt in range(attempts):
+        try:
+            c = MongoClient(url, serverSelectionTimeoutMS=4000, **mongo_client_kwargs(url))
+            c.admin.command("ping")
+            c.close()
+            return True, ""
+        except PyMongoError as exc:
+            last_error = str(exc)
+            if attempt < attempts - 1:
+                time.sleep(1.5)
+    return False, last_error
+
+
+@pytest.fixture(scope="session")
+def _require_mongo() -> None:
+    """The one shared gate. `mongo_client` below and each test file's own
+    local `db` fixture depend on this; skip (sandbox) or fail (CI)
+    propagates automatically to everything built on top -- no per-test
+    marker to remember, and a new test inherits this the moment its own
+    fixture requests `_require_mongo`.
+
+    Two outcomes, deliberately different:
+      - Sandbox (no CI env set): SKIP. The common case this gate exists
+        for -- a dev sandbox that has never had Mongo at all.
+      - CI (GITHUB_ACTIONS or CI set): FAIL, never skip -- preserving
+        `mongo_client`'s own original documented reasoning below
+        ("a missing database in CI is a real infrastructure failure and
+        should be visible as one"). In practice `pytest_collection_modifyitems`
+        below already aborts the whole run once, cleanly, before any
+        test's setup reaches this fixture at all in the common case; this
+        branch is what fires if Mongo somehow looked reachable at
+        collection time (a race) rather than the "never reachable at all"
+        case this gate exists for. Either way, CI must never see a skip
+        here, and the `pytest_runtest_logreport` floor below independently
+        re-checks that this promise holds.
+    """
+    ok, detail = _mongo_reachability()
+    if ok:
+        return
+    reason = f"MongoDB not reachable at {os.environ.get('MONGO_URL')} ({detail})"
+    if _in_ci():
+        pytest.fail(f"requires_mongo: {reason}")
+    pytest.skip(f"requires_mongo: {reason}")
+
 
 def pytest_collection_modifyitems(config, items):
     """Tag collected tests without using whole-module live heuristics.
@@ -135,9 +241,64 @@ def pytest_collection_modifyitems(config, items):
         if is_live_nodeid(nodeid, live_selectors):
             item.add_marker(getattr(pytest.mark, MARKER_LIVE))
 
+        if "_require_mongo" in item.fixturenames:
+            item.add_marker(getattr(pytest.mark, MARKER_REQUIRES_MONGO))
+
         source = source_for_item(item)
         for marker in auxiliary_markers_for_item(item, source):
             item.add_marker(getattr(pytest.mark, marker))
+
+    # In CI, fail the whole run once, with one clear message, BEFORE any
+    # affected test's setup runs -- rather than letting every one of N
+    # dependent tests independently hit the same fixture failure and each
+    # get reported as its own separate ERROR (pytest reports a session-scoped
+    # fixture's setup failure once per consuming test, not once total).
+    # `pytest.exit()` is pytest's own first-class "abort now, with this exit
+    # code" API, handled in its core session-wrapping code rather than by
+    # mutating session state from inside a hook.
+    #
+    # NEVER during a bare `--collect-only` invocation: no fixture ever
+    # actually runs during collection, so there is no per-test setup
+    # failure to prevent, and ci.yml's own "Backend suite is collectable"
+    # job deliberately runs collect-only with no MongoDB service at all
+    # ("collection must not require one" -- its own comment). This exact
+    # gap broke that job on this PR's first CI run: confirmed via
+    # config.getoption("collectonly") rather than assumed.
+    if _in_ci() and not config.getoption("collectonly"):
+        requires_mongo_items = [i for i in items if i.get_closest_marker(MARKER_REQUIRES_MONGO)]
+        if requires_mongo_items:
+            ok, detail = _mongo_reachability()
+            if not ok:
+                pytest.exit(
+                    f"requires_mongo: MongoDB not reachable at "
+                    f"{os.environ.get('MONGO_URL')} ({detail}) -- "
+                    f"{len(requires_mongo_items)} collected test(s) require it. "
+                    f"Failing the whole run now (CI detected via GITHUB_ACTIONS/CI) "
+                    f"instead of letting each affected test fail setup individually.",
+                    returncode=1,
+                )
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    """The floor. Deliberately independent of `_require_mongo`'s own CI
+    branch and of the collection-time abort above: the instant ANY
+    requires_mongo test is observed being SKIPPED while `_in_ci()` is true,
+    abort immediately via `pytest.exit()` -- a verified mechanism (see
+    conftest test coverage), not a `session.exitstatus` assignment inside
+    `pytest_sessionfinish`, which is unreliable (already computed by then;
+    may be overwritten or ignored depending on hook ordering across
+    plugins). This exists so a bug in either defense above -- or some
+    future path that reaches a skip a different way -- still can't let a
+    requires_mongo skip pass CI silently.
+    """
+    if report.when == "setup" and report.skipped and MARKER_REQUIRES_MONGO in report.keywords:
+        if _in_ci():
+            pytest.exit(
+                f"requires_mongo floor: {report.nodeid} was SKIPPED while "
+                f"CI is set -- an unreachable database in CI must never "
+                f"pass as a skip. Aborting immediately.",
+                returncode=1,
+            )
 
 
 # --------------------------------------------------------------------------
@@ -175,11 +336,15 @@ def mongo_url(test_environment):
 
 
 @pytest.fixture(scope="session")
-def mongo_client(mongo_url):
-    """A pymongo client, skipped-over cleanly when no MongoDB is reachable.
+def mongo_client(mongo_url, _require_mongo):
+    """A pymongo client.
 
     Uses ``pytest.fail`` rather than ``skip``: a missing database in CI is a
     real infrastructure failure and should be visible as one.
+    (``_require_mongo`` above already handles the "never reachable at all"
+    case correctly for both sandbox and CI; this still fails loud on its
+    own if Mongo answered the initial probe and then died before this ping
+    -- a different, narrower case than the one ``_require_mongo`` covers.)
     """
     from pymongo import MongoClient
 
