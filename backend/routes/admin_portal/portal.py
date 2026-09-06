@@ -12,7 +12,7 @@ This file is the orchestrator only — it owns:
   3. A single `register` call into every surface module, in a stable
      order.
 
-The 39 Admin Portal endpoints (28 GET + 10 POST + 1 PATCH) register under their
+The 40 Admin Portal endpoints (29 GET + 10 POST + 1 PATCH) register under their
 canonical paths — route-map preservation is locked by
 `test_admin_portal_admin7a.py::LOCKED_GET_ROUTES` +
 `LOCKED_POST_ROUTES` + `LOCKED_PATCH_ROUTES`.

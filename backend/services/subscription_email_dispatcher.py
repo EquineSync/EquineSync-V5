@@ -36,6 +36,8 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
+from core.dunning import REINSTATEMENT_FEE_CENTS
+
 logger = logging.getLogger("equinesync.subscription_emails")
 
 # mailer.py contract (see backend/mailer.py::send):
@@ -47,13 +49,20 @@ logger = logging.getLogger("equinesync.subscription_emails")
 #   live failure      → {"status": "error", "error": "<msg>"}
 SUCCESS_MAILER_STATUSES = frozenset({"sent", "dev_logged", "sandbox"})
 
-# Event keys we currently know how to render. 15.B webhook handlers only
-# enqueue these three; anything else is treated as an unknown key and
-# pulled off so it doesn't block the queue forever.
+# Event keys we currently know how to render. 15.B webhook handlers enqueue
+# the first three; core/dunning.py (G1 dunning engine) enqueues the five
+# dunning_* keys as a subscription's staged nonpayment clock advances.
+# Anything else is treated as an unknown key and pulled off the queue so it
+# doesn't block forever.
 KNOWN_EVENT_KEYS: List[str] = [
     "trial_will_end",
     "payment_succeeded",
     "payment_failed",
+    "dunning_warning",
+    "dunning_final_notice",
+    "dunning_suspended_fee",
+    "dunning_restricted",
+    "dunning_restored",
 ]
 
 MAX_ATTEMPTS = 5
@@ -61,15 +70,25 @@ MAX_ATTEMPTS = 5
 # Subject lines — concierge-warm tone, but still recognizable as billing
 # emails (per round-2 user direction).
 SUBJECTS: Dict[str, str] = {
-    "trial_will_end":     "EquineSync — your trial ends soon",
-    "payment_succeeded":  "EquineSync — payment received, you're all set",
-    "payment_failed":     "EquineSync — payment issue, please review",
+    "trial_will_end":        "EquineSync — your trial ends soon",
+    "payment_succeeded":     "EquineSync — payment received, you're all set",
+    "payment_failed":        "EquineSync — payment issue, please review",
+    "dunning_warning":       "EquineSync — a quick note about your payment",
+    "dunning_final_notice":  "EquineSync — your account will be suspended soon",
+    "dunning_suspended_fee": "EquineSync — your account is suspended",
+    "dunning_restricted":    "EquineSync — your account access is now restricted",
+    "dunning_restored":      "EquineSync — you're all set again",
 }
 
 TEMPLATES: Dict[str, str] = {
-    "trial_will_end":     "subscription_trial_will_end",
-    "payment_succeeded":  "subscription_payment_succeeded",
-    "payment_failed":     "subscription_payment_failed",
+    "trial_will_end":        "subscription_trial_will_end",
+    "payment_succeeded":     "subscription_payment_succeeded",
+    "payment_failed":        "subscription_payment_failed",
+    "dunning_warning":       "dunning_warning",
+    "dunning_final_notice":  "dunning_final_notice",
+    "dunning_suspended_fee": "dunning_suspended_fee",
+    "dunning_restricted":    "dunning_restricted",
+    "dunning_restored":      "dunning_restored",
 }
 
 
@@ -369,5 +388,23 @@ async def _build_variables(db, sub: dict, event_key: str,
         ts_field = "paid_at" if event_key == "payment_succeeded" else "payment_failed_at"
         variables["paid_at_friendly"] = _friendly_date((invoice or {}).get(ts_field))
         variables["next_renewal_friendly"] = _friendly_date(sub.get("current_period_end"))
+
+    elif event_key.startswith("dunning_"):
+        # core/dunning.py owns dunning_started_at / dunning_stage; this
+        # dispatcher only reads them to fill in the template copy.
+        started_at = sub.get("dunning_started_at")
+        days_past_due = 0
+        try:
+            if started_at:
+                started_dt = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
+                days_past_due = max(0, (datetime.now(timezone.utc) - started_dt).days)
+        except Exception:
+            pass
+        variables["days_past_due"] = days_past_due
+        variables["reinstatement_fee"] = f"{REINSTATEMENT_FEE_CENTS / 100:.0f}"
+        invoices = await db.subscription_invoices.find(
+            {"subscription_id": sub_id}, {"_id": 0},
+        ).sort([("created_at", -1)]).to_list(length=1)
+        variables["invoice_ref"] = (invoices[0].get("stripe_invoice_id") if invoices else None) or "—"
 
     return variables

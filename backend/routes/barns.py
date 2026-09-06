@@ -15,7 +15,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr
 
-from core.permissions import require
+from core.permissions import require, require_capability
 from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
 from core import audit
 
@@ -34,7 +34,11 @@ def _now_iso() -> str:
 
 def build_router(*, db, get_current_user, hash_pwd, user_safe, new_id,
                  onboarding_steps: List[dict]) -> APIRouter:
-    router = APIRouter(prefix="/barns", tags=["barns"])
+    router = APIRouter(
+        prefix="/barns",
+        tags=["barns"],
+        dependencies=[Depends(require_capability("barn:create", get_current_user))],
+    )
 
     @router.post("")
     async def create_barn(body: BarnCreate, request: Request, user=Depends(get_current_user)):
