@@ -23,7 +23,7 @@ import logging
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -36,12 +36,18 @@ from core.stripe_client import (
     stripe_live_session_enabled,
 )
 from core.tenancy import barn_filter, stamp_barn
-from core.trainer_billing_packages import platform_fee_cents, total_cents
+from core.trainer_billing_packages import total_cents
 
-# Reuse the provider-payments Connect status mapping — it's a pure function
-# over a Stripe Account object, not role-specific, so it applies identically
-# to a trainer's own Connect account.
-from core.provider_payments import connect_status_from_account, CONNECT_STATUS_NOT_STARTED
+# Reuse the provider-payments Connect status mapping, and the shared
+# platform-fee math (D1: the fee policy's "Applies To" explicitly names
+# trainers, so this is the same commissioned business as provider
+# payments, not a separately-configured one) — both are pure functions
+# over a Stripe Account object / an amount, not role-specific.
+from core.provider_payments import (
+    CONNECT_STATUS_NOT_STARTED,
+    connect_status_from_account,
+    platform_fee_cents,
+)
 
 logger = logging.getLogger("equinesync.trainer_billing_packages")
 
@@ -83,6 +89,19 @@ def _require_live_trainer_packages_guard() -> bool:
     return True
 
 
+class ConnectOnboardingIn(BaseModel):
+    """D4 (Provider Onboarding, Connected Accounts, and KYC Policy):
+    the Legal-Payee Principle (§3) means the payout recipient should be
+    whoever is legally entitled to the money, not assumed to always be an
+    individual — a trainer operating as an incorporated business entity is
+    the entity, not the person, for Stripe's KYC purposes (§4). This is
+    only asked at Connect account *creation*; changing it afterward is a
+    material legal-entity change (§25-26) this endpoint deliberately does
+    not handle -- that needs its own reviewed flow, not a silent PATCH.
+    """
+    business_type: Literal["individual", "company"] = "individual"
+
+
 class TrainerPackageIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     description: Optional[str] = None
@@ -108,7 +127,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # =========================================================================
 
     @router.post("/trainer/connect/onboarding-link")
-    async def create_onboarding_link(request: Request, user=Depends(get_current_user)):
+    async def create_onboarding_link(request: Request, body: ConnectOnboardingIn = ConnectOnboardingIn(),
+                                     user=Depends(get_current_user)):
         _require_trainer(user)
         is_live = _require_live_trainer_packages_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
@@ -118,7 +138,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             account = client.v1.accounts.create(params={
                 "type": "express",
                 "email": user.get("email"),
-                "business_type": "individual",
+                "business_type": body.business_type,
                 "metadata": {"equinesync_user_id": str(user.get("id") or "")},
             })
             account_obj = account if isinstance(account, dict) else account.to_dict()
@@ -128,6 +148,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 {"$set": {
                     "stripe_connect_account_id": account_id,
                     "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
+                    "stripe_connect_business_type": body.business_type,
                     "stripe_connect_created_at": _iso(_now()),
                 }},
             )
@@ -228,7 +249,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         trainer = await db.users.find_one(
             {"id": package["trainer_user_id"]},
-            {"_id": 0, "stripe_connect_account_id": 1, "stripe_connect_status": 1},
+            {
+                "_id": 0, "stripe_connect_account_id": 1, "stripe_connect_status": 1,
+                "provider_billing_tier": 1, "provider_billing_fee_bps_override": 1,
+            },
         )
         connect_account_id = (trainer or {}).get("stripe_connect_account_id")
         if not connect_account_id or (trainer or {}).get("stripe_connect_status") != "active":
@@ -237,7 +261,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         is_live = _require_live_trainer_packages_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         amount_cents = total_cents(package["price"])
-        fee_cents = platform_fee_cents(amount_cents)
+        fee_cents = platform_fee_cents(
+            amount_cents,
+            tier=(trainer or {}).get("provider_billing_tier"),
+            override_bps=(trainer or {}).get("provider_billing_fee_bps_override"),
+        )
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
 
         purchase_id = f"tpp_{uuid.uuid4().hex[:24]}"

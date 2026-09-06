@@ -29,6 +29,7 @@ BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
+from core import provider_payments as pp  # noqa: E402
 from core import trainer_billing_packages as tbp  # noqa: E402
 from routes.trainer_billing_packages import build_router as build_tbp_router  # noqa: E402
 from routes.operations import build_router as build_operations_router  # noqa: E402
@@ -200,14 +201,20 @@ def _package_row(**overrides):
 # Pure helpers
 # ---------------------------------------------------------------------------
 
-def test_platform_fee_defaults_to_zero(monkeypatch):
-    monkeypatch.delenv("TRAINER_PACKAGE_PLATFORM_FEE_BPS", raising=False)
-    assert tbp.platform_fee_cents(50000) == 0
+def test_platform_fee_cents_is_no_longer_defined_here():
+    # D1: the fee policy's "Applies To" section names trainers alongside
+    # other providers, so this module no longer keeps its own independent
+    # commission math -- routes/trainer_billing_packages.py calls the
+    # shared core.provider_payments.platform_fee_cents() instead. This
+    # test exists to make that removal explicit rather than accidental.
+    assert not hasattr(tbp, "platform_fee_cents")
 
 
-def test_platform_fee_reads_bps_env(monkeypatch):
-    monkeypatch.setenv("TRAINER_PACKAGE_PLATFORM_FEE_BPS", "1000")  # 10%
-    assert tbp.platform_fee_cents(50000) == 5000
+def test_platform_fee_uses_shared_provider_payments_schedule():
+    # Same $40-cap/1.5%-standard/tier math as provider invoices (D1).
+    assert pp.platform_fee_cents(50000) == 750  # 1.5% of $500.00
+    assert pp.platform_fee_cents(50000, tier="pro") == 500  # 1.0%
+    assert pp.platform_fee_cents(1_000_000) == pp.MAX_FEE_CENTS  # $40 cap
 
 
 def test_total_cents():
@@ -238,6 +245,24 @@ def test_onboarding_creates_account_and_link(monkeypatch):
     assert r.json()["url"] == "https://connect.stripe.com/setup/trainer_test"
     assert [c["kind"] for c in calls] == ["account", "account_link"]
     assert db.users.rows[0]["stripe_connect_account_id"] == "acct_trainer_1"
+    # D4 (Legal-Payee Principle): defaults to "individual" when not specified.
+    assert calls[0]["params"]["business_type"] == "individual"
+    assert db.users.rows[0]["stripe_connect_business_type"] == "individual"
+
+
+def test_onboarding_accepts_company_business_type(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.users.rows.append(_trainer())
+    client, _ = _client(_trainer(), db)
+
+    r = client.post("/api/trainer/connect/onboarding-link", json={"business_type": "company"})
+
+    assert r.status_code == 200, r.text
+    assert calls[0]["params"]["business_type"] == "company"
+    assert db.users.rows[0]["stripe_connect_business_type"] == "company"
 
 
 def test_live_onboarding_requires_founder_readiness(monkeypatch):
@@ -316,7 +341,6 @@ def test_purchase_requires_trainer_onboarded():
 
 def test_purchase_creates_destination_charge_session(monkeypatch):
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
-    monkeypatch.setenv("TRAINER_PACKAGE_PLATFORM_FEE_BPS", "1000")
     calls: List[Dict[str, Any]] = []
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
     db = _FakeDB()
@@ -331,12 +355,32 @@ def test_purchase_creates_destination_charge_session(monkeypatch):
     assert r.json()["url"] == "https://checkout.stripe.com/c/test_trainer"
     assert calls[0]["kind"] == "checkout_session"
     params = calls[0]["params"]
-    assert params["payment_intent_data"]["application_fee_amount"] == 5000  # 10% of $500
+    assert params["payment_intent_data"]["application_fee_amount"] == 750  # D1 standard 1.5% of $500
     assert params["payment_intent_data"]["transfer_data"]["destination"] == "acct_1"
     purchase = db.trainer_package_purchases.rows[0]
     assert purchase["status"] == "pending"
     assert purchase["rider_id"] == "rider-1"
     assert purchase["lesson_credits_total"] == 10
+
+
+def test_purchase_uses_trainers_billing_tier(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.trainer_packages.rows.append(_package_row())
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider"})
+    db.users.rows.append(_trainer(
+        stripe_connect_account_id="acct_1", stripe_connect_status="active",
+        provider_billing_tier="pro",
+    ))
+    client, _ = _client(_owner(), db)
+
+    r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"})
+
+    assert r.status_code == 200, r.text
+    params = calls[0]["params"]
+    assert params["payment_intent_data"]["application_fee_amount"] == 500  # Pro tier 1.0% of $500
 
 
 def test_purchase_404_for_unknown_rider():

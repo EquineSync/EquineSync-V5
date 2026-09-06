@@ -34,16 +34,61 @@ routes/admin_billing_actions.py). Both real Stripe calls, both gated behind
 the same STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED flag checkout already uses
 (this is one money-moving surface, not five separate ones the way
 subscriptions' checkout/portal/refund/void/credit are) — a live key still
-requires founder readiness approval; test/dev is never gated.
+requires founder readiness approval; test/dev is never gated. Refunds
+already pass `reverse_transfer=True, refund_application_fee=True` on the
+Stripe refund call, which is exactly what the fee policy below (§15) means
+by "proportional fee reversal on refund" — no further change was needed
+there when that policy was adopted.
+
+Third slice: the founder-approved EquineSync Provider Payments and
+Platform Fee Policy (D1, adopted from the formal policy document of the
+same name) sets the actual commission math that the second paragraph
+above said was still an open business decision. Summary of what's
+implemented below (see the policy doc for full rationale/definitions):
+  - Standard platform transaction fee: 1.5% of the invoice total (§3),
+    STANDARD_FEE_BPS_DEFAULT below.
+  - Per-invoice fee cap: the fee actually charged is the LESSER of the
+    percentage rate and $40.00 (§4) — MAX_FEE_CENTS below.
+  - Provider pricing tiers (§5): Free/PAYG providers pay 2.0%, Standard
+    (the default) pays 1.5%, Pro pays 1.0%; Enterprise is individually
+    negotiated in the 0.50%-0.75% range (§19) and is passed in as an
+    explicit override rather than being a lookup value, since it varies
+    per contract.
+  - Ordinary ceiling: absent an Enterprise-style negotiated exception, no
+    ordinary provider's *rate* exceeds 2.0% (§6) — ORDINARY_MAX_BPS below.
+    (Enterprise overrides are its own negotiated numbers and are not
+    clamped against this ceiling — see the `override_bps` docstring.)
+  - Payment processing costs (Stripe's own per-transaction fees) are never
+    combined with or hidden inside this platform fee (§7) — those are a
+    separate Stripe-side deduction this function has nothing to do with.
+  - $0 platform fee on invoices marked/paid as settled outside Checkout
+    (§10) and on failed/voided/unsettled transactions (§16) — both are
+    call-site responsibilities (only call this for a succeeded, in-platform
+    payment), not something this pure function can enforce by itself.
+The marketplace customer-acquisition fee (~5%, §11-§12) is NOT
+implemented — it requires a provider-discovery feature that does not exist
+yet in this codebase, so there is nothing to attach it to. Building that is
+its own future slice once discovery exists, not a guess made here.
+
+Fourth: the policy's "Applies To" section (§1) explicitly names trainers
+alongside veterinarians, farriers, bodyworkers, haulers, and other service
+providers. Trainer package purchases (core/trainer_billing_packages.py,
+routes/trainer_billing_packages.py) are therefore the *same* commissioned
+business the fee schedule below governs, not a separate one — that module
+now calls `platform_fee_cents()` here instead of keeping its own
+independently-configured PROVIDER_PLATFORM_FEE_BPS-style env var. See that
+module's own docstring for what remains genuinely trainer-package-specific
+(payout cadence, guardian-consent gating) and is still deliberately
+deferred.
 
 Pure helpers live here; the route handlers
-(routes/service_provider_payments.py) own request/response shape, DB
-access, and the Stripe client calls themselves.
+(routes/service_provider_payments.py, routes/trainer_billing_packages.py)
+own request/response shape, DB access, and the Stripe client calls
+themselves.
 """
 from __future__ import annotations
 
-import os
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -53,6 +98,25 @@ CONNECT_STATUS_NOT_STARTED = "not_started"
 CONNECT_STATUS_PENDING = "pending"
 CONNECT_STATUS_ACTIVE = "active"
 CONNECT_STATUS_RESTRICTED = "restricted"
+
+# --- Provider Payments and Platform Fee Policy (D1, founder-adopted) -----
+# Standard rate: 1.5% (§3, §32-33).
+STANDARD_FEE_BPS_DEFAULT = 150
+# Per-invoice fee is the lesser of the percentage and this cap (§4).
+MAX_FEE_CENTS = 4_000  # $40.00
+# No ordinary (non-negotiated) rate exceeds this, tiers included (§6).
+ORDINARY_MAX_BPS = 200
+# Self-serve pricing tiers (§5). "standard" is the default and is not
+# listed here — it just falls through to STANDARD_FEE_BPS_DEFAULT.
+# "enterprise" is deliberately absent: those rates are individually
+# negotiated per contract (§19) and must be passed as `override_bps`,
+# never looked up from a fixed table.
+TIER_BPS = {
+    "free": 200,   # Free / pay-as-you-go (§5)
+    "payg": 200,   # alias for the same tier, in case that's the stored value
+    "standard": STANDARD_FEE_BPS_DEFAULT,
+    "pro": 100,
+}
 
 
 def _money(x: Any) -> float:
@@ -82,21 +146,45 @@ def total_cents(total_dollars: float) -> int:
     return int(round(float(total_dollars) * 100))
 
 
-def platform_fee_cents(invoice_total_cents: int) -> int:
-    """Basis-points platform commission on a provider invoice, taken via
-    Stripe Checkout's `application_fee_amount` on the destination charge.
+def platform_fee_cents(
+    invoice_total_cents: int,
+    tier: Optional[str] = None,
+    override_bps: Optional[int] = None,
+) -> int:
+    """EquineSync's platform commission on a provider (or trainer-package)
+    payment, taken via Stripe Checkout's `application_fee_amount` on the
+    destination charge, per the founder-adopted Provider Payments and
+    Platform Fee Policy (D1).
 
-    No founder decision has set a commission rate yet — defaults to 0 (the
-    provider keeps the full amount) until FD-OPS logs one.
-    PROVIDER_PLATFORM_FEE_BPS (e.g. "500" = 5.00%) picks it up with no code
-    change once that decision lands.
+    Args:
+        invoice_total_cents: the invoice/purchase total the fee is a
+            percentage of.
+        tier: the provider's self-serve pricing tier (e.g. "free", "payg",
+            "standard", "pro" — see TIER_BPS). Unrecognized or missing
+            values (None, "", "enterprise", or anything else not in
+            TIER_BPS) fall back to STANDARD_FEE_BPS_DEFAULT (1.5%), which
+            is the policy's default rate for a provider who hasn't
+            explicitly opted into a different tier (§5).
+        override_bps: an explicit negotiated rate in basis points,
+            for Enterprise contracts (§19, 50-75 bps) or any other
+            individually-negotiated arrangement. When given, this value is
+            used as-is and is NOT clamped against ORDINARY_MAX_BPS — the
+            2% ordinary ceiling (§6) explicitly exists to bound rates
+            *absent* a negotiated exception; a negotiated override *is*
+            that exception. Callers are responsible for only setting this
+            from an actual recorded negotiated rate, never a guess.
+
+    The fee actually charged is the lesser of the resulting percentage and
+    MAX_FEE_CENTS ($40, §4) — this makes the cap binding for any invoice
+    over roughly $2,667 at the 1.5% standard rate.
     """
-    try:
-        bps = int(os.environ.get("PROVIDER_PLATFORM_FEE_BPS") or "0")
-    except ValueError:
-        bps = 0
-    bps = max(0, bps)
-    return (invoice_total_cents * bps) // 10_000
+    if override_bps is not None:
+        bps = max(0, int(override_bps))
+    else:
+        bps = TIER_BPS.get((tier or "").strip().lower(), STANDARD_FEE_BPS_DEFAULT)
+        bps = min(max(0, bps), ORDINARY_MAX_BPS)
+    pct_fee = (int(invoice_total_cents) * bps) // 10_000
+    return min(pct_fee, MAX_FEE_CENTS)
 
 
 def refundable_cents(paid_cents: int, already_refunded_cents: int) -> int:

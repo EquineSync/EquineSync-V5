@@ -16,21 +16,28 @@ provider payments already established) rather than reusing a barn-level
 account, because a package is sold by one specific trainer to one specific
 rider's family, not by the barn generally.
 
-Deliberately NOT decided here (flagged, not guessed at): a founder-set
-commission rate (defaults to 0% via TRAINER_PACKAGE_PLATFORM_FEE_BPS, kept
-independently configurable from the provider-payments rate since the two
-businesses may warrant different take rates), a payout-cadence override,
-and guardian-consent gating for a minor rider's package purchase — this
-codebase already has that exact pattern for barn invoicing
-(routes/billing.py's `_enforce_payment_guard`), but wiring it in here is
-left for the next slice rather than guessed at under this one.
+Commission rate (D1, founder-adopted): the EquineSync Provider Payments
+and Platform Fee Policy's "Applies To" section explicitly names trainers
+alongside veterinarians, farriers, and other service providers -- a
+trainer selling a package is the same commissioned business the policy
+governs, not a separate one. So this module no longer keeps its own
+independent TRAINER_PACKAGE_PLATFORM_FEE_BPS rate; call sites
+(routes/trainer_billing_packages.py) import and call
+`core.provider_payments.platform_fee_cents()` directly, passing the
+trainer's own tier/override just like a provider invoice would. There is
+no `platform_fee_cents()` in this module anymore -- this is a deliberate
+removal, not an oversight, so a stale duplicate can't drift out of sync
+with the policy's actual math.
+
+Still deliberately NOT decided here (flagged, not guessed at): a
+payout-cadence override, and guardian-consent gating for a minor rider's
+package purchase -- this codebase already has that exact pattern for barn
+invoicing (routes/billing.py's `_enforce_payment_guard`), but wiring it in
+here is left for a future slice rather than guessed at under this one.
 """
 from __future__ import annotations
 
-import os
-from typing import Any, Dict, List, Tuple
-
-from fastapi import HTTPException
+from typing import Any
 
 PACKAGE_PURCHASE_STATUSES = {"pending", "active", "depleted", "void"}
 
@@ -41,19 +48,3 @@ def _money(x: Any) -> float:
 
 def total_cents(price_dollars: float) -> int:
     return int(round(float(price_dollars) * 100))
-
-
-def platform_fee_cents(purchase_total_cents: int) -> int:
-    """Basis-points platform commission on a trainer package purchase, taken
-    via Stripe Checkout's `application_fee_amount` on the destination
-    charge. Defaults to 0 (the trainer keeps the full amount) until FD-OPS
-    sets a rate. Independent of provider payments' own
-    PROVIDER_PLATFORM_FEE_BPS -- these are two different businesses and may
-    warrant different take rates.
-    """
-    try:
-        bps = int(os.environ.get("TRAINER_PACKAGE_PLATFORM_FEE_BPS") or "0")
-    except ValueError:
-        bps = 0
-    bps = max(0, bps)
-    return (purchase_total_cents * bps) // 10_000
