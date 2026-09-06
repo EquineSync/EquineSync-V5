@@ -9,14 +9,37 @@ server-authoritative on money — it computes `subtotal`/`discount`/`tax_rate`/
 total**. `/invoices/{id}/pay` remains bookkeeping-only (a status flip to
 "paid"); list/scoping/audit behavior is unchanged.
 
-Scope note: billing is intentionally **invoice bookkeeping only** — there is NO
-payment processor (no Stripe/charges/subscriptions). A real payments integration
-would be a separate, explicitly-scoped feature.
+Scope note (historical): this tier was **invoice bookkeeping only** — no payment
+processor — until G1. The founder flagged that as its own gap once provider
+payments and trainer packages moved real money through Stripe Connect (see
+core/provider_payments.py's docstring). This module now closes it with the same
+shape those two surfaces already proved:
+
+  * `POST /billing/connect/onboarding-link` — a barn admin/owner/manager onboards
+    the *barn's* Stripe Connect Express account (stored on the barn's `barns`
+    document, the same platform-level barn record the tenancy gate, dunning, and
+    subscriptions already read — not on any one staff user, because the barn is
+    the legal payee, per D4's Legal-Payee Principle).
+  * `POST /invoices/{id}/checkout` — the invoice's owner pays via Stripe Checkout
+    using the standard Connect "destination charge" pattern (the platform's
+    Checkout Session collects; Stripe transfers the barn's share to its Connected
+    Account). Runs `_enforce_payment_guard` — this IS collecting money, exactly
+    what that guard exists for.
+  * `POST /webhook/stripe-barn-invoices` (routes/barn_invoice_payments.py — a
+    separate mixed-auth router so the anonymous webhook isn't behind the facility
+    gate) marks the invoice paid and records `stripe_payment_intent_id`, which is
+    the precondition `/stripe-refund` below always required but nothing wrote.
+
+`/invoices/{id}/pay` stays as the bookkeeping-only mark-as-paid flip for barns
+that collect outside the platform. The FD-OPS-024 void/refund/credit trio stays
+bookkeeping-only too; `/stripe-refund` is the processor-backed reversal.
 """
 from __future__ import annotations
 
+import logging
+import os
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 import stripe
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -24,7 +47,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core.tenancy import barn_filter, stamp_barn
 from core import audit
-from core.stripe_client import stripe_client, stripe_value as _stripe_value
+from core.provider_payments import CONNECT_STATUS_NOT_STARTED
+from core.stripe_client import (
+    stripe_client,
+    stripe_key_mode,
+    stripe_live_session_enabled,
+    stripe_value as _stripe_value,
+)
 from core.minor_safety import (
     DECISION_ALLOW,
     MINOR_STATUS_ADULT,
@@ -107,6 +136,63 @@ _FINANCIAL_ROLES = {"admin", "barn_owner", "barn_manager", "trainer"}
 # the bookkeeping-only /refund endpoint above doesn't touch Stripe so it has
 # no such constraint).
 _STRIPE_REFUND_REASONS = {"duplicate", "fraudulent", "requested_by_customer"}
+
+# Who may onboard the *barn's* Stripe Connect account (G1 barn invoice
+# collection). This is the barn's own payout identity — a legal/financial act
+# on behalf of the facility — so it's the barn-management set (`barn:manage`
+# = admin/barn_manager) plus barn_owner, and deliberately NOT trainer even
+# though trainer is in _FINANCIAL_ROLES: a trainer may issue/void/refund
+# client invoices for their own book, but does not own the barn's bank
+# account (trainers have their own person-level Connect account for
+# packages — routes/trainer_billing_packages.py).
+_BARN_CONNECT_ROLES = {"admin", "barn_owner", "barn_manager"}
+_LIVE_KEY_MODES = {"restricted_live", "secret_live"}
+
+logger = logging.getLogger("equinesync.billing")
+
+
+class ConnectOnboardingIn(BaseModel):
+    """D4 (Legal-Payee Principle): the payout recipient is whoever is legally
+    entitled to the money. A barn is almost always a business entity, but a
+    sole-proprietor stable exists too, so this is asked — not assumed — at
+    account creation, same as the provider/trainer surfaces. Only asked at
+    *creation*; changing it afterward is a material legal-entity change that
+    needs its own reviewed flow, not a silent PATCH."""
+    business_type: Literal["individual", "company"] = "company"
+
+
+def _barn_invoice_platform_fee_cents(amount_cents: int) -> int:
+    """Platform commission on a barn invoice collected through Checkout.
+
+    Deliberately NOT the provider/trainer fee schedule: the founder-adopted
+    Provider Payments and Platform Fee Policy's "Applies To" section names
+    vets, farriers, bodyworkers, haulers, trainers and other *service
+    providers* — a barn collecting board/lesson invoices from its own owners
+    is the platform's paying subscriber, not a commissioned provider, and
+    no founder decision has set a rate for it. So this defaults to 0% and
+    is only changed by an explicit BARN_INVOICE_PLATFORM_FEE_BPS, never by a
+    guess made here. When it is 0 the Checkout Session simply carries no
+    `application_fee_amount` at all.
+    """
+    raw = (os.environ.get("BARN_INVOICE_PLATFORM_FEE_BPS") or "0").strip()
+    try:
+        bps = max(0, int(raw))
+    except ValueError:
+        bps = 0
+    return (int(amount_cents) * bps) // 10_000
+
+
+def _require_live_barn_invoices_guard() -> bool:
+    """Same founder-readiness shape as every other G1 money surface: a
+    test/dev key is never gated (provable end-to-end first); a live key
+    needs STRIPE_LIVE_BARN_INVOICES_ENABLED on top of the mode check."""
+    mode = stripe_key_mode(os.environ.get("STRIPE_API_KEY"))
+    if mode not in _LIVE_KEY_MODES:
+        return False
+    if not stripe_live_session_enabled("barn_invoices"):
+        raise HTTPException(
+            503, "Live barn invoice collection requires founder readiness approval before it can be enabled.")
+    return True
 
 
 def _money(x) -> float:
@@ -299,7 +385,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 workflow=WORKFLOW_PAYMENT,
             )
         expected_state_token = invoice_doc.get("guardian_guard_state_token")
-        if action == "invoice.pay" and not expected_state_token and not all(
+        if action in ("invoice.pay", "invoice.checkout") and not expected_state_token and not all(
             minor_status_for_student(student) == MINOR_STATUS_ADULT for student in students
         ):
             expected_state_token = "__missing_guardian_guard_state_token__"
@@ -407,6 +493,157 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             metadata={"amount": existing.get("total")},
         )
         return await db.invoices.find_one(scope, {"_id": 0})
+
+    # ---------------- Stripe Connect collection (G1, barn tier) ----------------
+    # The barn's own Connected Account + the owner-facing Checkout Session.
+    # Same destination-charge pattern as provider payments / trainer packages;
+    # completion is confirmed by the anonymous webhook in
+    # routes/barn_invoice_payments.py, never by trusting the redirect.
+
+    @router.post("/billing/connect/onboarding-link")
+    async def create_barn_onboarding_link(request: Request,
+                                          body: ConnectOnboardingIn = ConnectOnboardingIn(),
+                                          user=Depends(get_current_user)):
+        if user.get("role") not in _BARN_CONNECT_ROLES:
+            raise HTTPException(403, "Barn owner or manager access required")
+        barn_id = user.get("barn_id") or "primary"
+        is_live = _require_live_barn_invoices_guard()
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+
+        barn = await db.barns.find_one(
+            {"id": barn_id},
+            {"_id": 0, "stripe_connect_account_id": 1, "name": 1},
+        ) or {}
+        account_id = barn.get("stripe_connect_account_id")
+        if not account_id:
+            account = client.v1.accounts.create(params={
+                "type": "express",
+                "email": user.get("email"),
+                "business_type": body.business_type,
+                "metadata": {"equinesync_barn_id": str(barn_id)},
+            })
+            account_obj = account if isinstance(account, dict) else account.to_dict()
+            account_id = account_obj.get("id")
+            # Upsert: the platform-level `barns` row may not exist yet for a
+            # barn that only ever had the onboarding-era `barn` singleton
+            # doc; the tenancy gate already treats a missing row as an
+            # active "ghost barn", so creating it here is additive.
+            await db.barns.update_one(
+                {"id": barn_id},
+                {"$set": {
+                    "stripe_connect_account_id": account_id,
+                    "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
+                    "stripe_connect_business_type": body.business_type,
+                    "stripe_connect_created_at": _iso(_now_utc()),
+                    "stripe_connect_created_by": user.get("id"),
+                }},
+                upsert=True,
+            )
+
+        base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+        link = client.v1.account_links.create(params={
+            "account": account_id,
+            "type": "account_onboarding",
+            "refresh_url": f"{base_url}/billing/connect/refresh",
+            "return_url": f"{base_url}/billing/connect/complete",
+        })
+        link_obj = link if isinstance(link, dict) else link.to_dict()
+
+        await audit.record(
+            action="barn.connect.onboarding_link_created", user=user, request=request,
+            resource_type="stripe_connect_account", resource_id=account_id,
+            metadata={"barn_id": barn_id, "is_live": is_live},
+        )
+        return {"url": link_obj.get("url"), "stripe_connect_account_id": account_id}
+
+    @router.get("/billing/connect/status")
+    async def barn_connect_status(user=Depends(get_current_user)):
+        if user.get("role") not in _BARN_CONNECT_ROLES:
+            raise HTTPException(403, "Barn owner or manager access required")
+        barn = await db.barns.find_one(
+            {"id": user.get("barn_id") or "primary"},
+            {"_id": 0, "stripe_connect_account_id": 1, "stripe_connect_status": 1},
+        ) or {}
+        account_id = barn.get("stripe_connect_account_id")
+        if not account_id:
+            return {"status": CONNECT_STATUS_NOT_STARTED, "stripe_connect_account_id": None}
+        return {
+            "status": barn.get("stripe_connect_status") or CONNECT_STATUS_NOT_STARTED,
+            "stripe_connect_account_id": account_id,
+        }
+
+    @router.post("/invoices/{invoice_id}/checkout")
+    async def checkout_invoice(invoice_id: str, request: Request, user=Depends(get_current_user)):
+        # Owner-only: the invoice's `owner_id` pays with their own card. Scoped
+        # by id + barn + owner so another owner's (or another barn's) invoice
+        # 404s with no existence leak, same as every other invoice action.
+        scope = barn_filter(user, {"id": invoice_id, "owner_id": user["id"]})
+        existing = await db.invoices.find_one(scope, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Invoice not found")
+        if existing.get("status") not in {"open", "overdue"}:
+            raise HTTPException(409, f"Invoice is {existing.get('status')}, not open for payment.")
+        total = _money(existing.get("total") or 0)
+        if total <= 0:
+            raise HTTPException(409, "Invoice total must be greater than zero to collect payment.")
+
+        barn = await db.barns.find_one(
+            {"id": existing.get("barn_id") or user.get("barn_id") or "primary"},
+            {"_id": 0, "stripe_connect_account_id": 1, "stripe_connect_status": 1, "name": 1},
+        ) or {}
+        connect_account_id = barn.get("stripe_connect_account_id")
+        if not connect_account_id or barn.get("stripe_connect_status") != "active":
+            raise HTTPException(409, "This barn has not completed payment onboarding yet.")
+
+        # Money collection from/for a possibly-minor subject — the exact case
+        # the guardian-consent guard exists for. Same call pay_invoice makes.
+        await _enforce_payment_guard(user=user, request=request, invoice_doc=existing, action="invoice.checkout")
+
+        is_live = _require_live_barn_invoices_guard()
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        amount_cents = _cents(total)
+        fee_cents = _barn_invoice_platform_fee_cents(amount_cents)
+        base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+
+        payment_intent_data: Dict[str, Any] = {
+            "transfer_data": {"destination": connect_account_id},
+            "metadata": {"equinesync_invoice_id": invoice_id, "barn_connect_account_id": connect_account_id},
+        }
+        if fee_cents > 0:
+            payment_intent_data["application_fee_amount"] = fee_cents
+        session = client.v1.checkout.sessions.create(params={
+            "mode": "payment",
+            "line_items": [{
+                "price_data": {
+                    "currency": "usd",
+                    "product_data": {"name": f"{barn.get('name') or 'Barn'} — invoice {invoice_id}"},
+                    "unit_amount": amount_cents,
+                },
+                "quantity": 1,
+            }],
+            "payment_intent_data": payment_intent_data,
+            "metadata": {"equinesync_invoice_id": invoice_id, "barn_connect_account_id": connect_account_id},
+            "success_url": f"{base_url}/billing/invoices/{invoice_id}?paid=1",
+            "cancel_url": f"{base_url}/billing/invoices/{invoice_id}",
+        })
+        session_obj = session if isinstance(session, dict) else session.to_dict()
+
+        await db.invoices.update_one(
+            scope,
+            {"$set": {
+                "stripe_checkout_session_id": session_obj.get("id"),
+                "stripe_destination_account_id": connect_account_id,
+                "platform_fee_cents": fee_cents,
+                "guardian_guard_scope_reference": existing.get("guardian_guard_scope_reference"),
+                "guardian_guard_state_token": existing.get("guardian_guard_state_token"),
+            }},
+        )
+        await audit.record(
+            action="invoice.checkout_created", user=user, request=request,
+            resource_type="invoice", resource_id=invoice_id,
+            metadata={"amount_cents": amount_cents, "fee_cents": fee_cents, "is_live": is_live},
+        )
+        return {"url": session_obj.get("url"), "stripe_checkout_session_id": session_obj.get("id")}
 
     # ---------------- Refund / void / credit (FD-OPS-024, barn tier) ----------------
     # Barn Owner, Barn Manager, and trainer accounts may issue refunds, credits,
@@ -587,6 +824,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             params["charge"] = charge_id
         if reason:
             params["reason"] = reason
+        # An invoice collected through the barn's Connect account (see
+        # checkout_invoice above) was a destination charge: the barn's share
+        # already left the platform balance for the barn's Connected Account.
+        # A plain refund would return the owner's money out of the platform's
+        # own balance and leave the barn holding the transfer — so pull the
+        # transfer back (`reverse_transfer`) and return the platform's fee
+        # proportionally (`refund_application_fee`), exactly as the
+        # provider-payment refund does. Left off for any invoice that was not
+        # Connect-collected, where there is no transfer to reverse.
+        if existing.get("stripe_destination_account_id"):
+            params["reverse_transfer"] = True
+            params["refund_application_fee"] = True
         # The idempotency key is derived from the invoice's pre-refund balance
         # plus the requested amount rather than a random value: a client retry
         # after a timeout, or after the DB write below fails post-Stripe-success,
