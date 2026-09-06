@@ -120,7 +120,18 @@ def test_concurrent_materializer_runs_never_produce_duplicate_invoices(client, i
 
     See the module docstring for exactly what this test can and cannot claim.
     """
-    headers = _auth_headers("admin-9b2-dedup")
+    admin_id = "admin-9b2-dedup"
+    isolated_app_database.users.insert_one({
+        "id": admin_id,
+        "email": "admin-9b2-dedup@example.test",
+        "full_name": "9B-2 Dedup Test Admin",
+        "role": "admin",
+        "barn_id": BARN_ID,
+        "email_verified": True,
+        "account_status": "active",
+        "role_status": "active",
+    })
+    headers = _auth_headers(admin_id)
     rc_ids = [f"rc-dedup-{uuid.uuid4().hex[:8]}" for _ in range(8)]
     isolated_app_database.recurring_charges.insert_many(
         [_recurring_charge_doc(rc_id) for rc_id in rc_ids]
