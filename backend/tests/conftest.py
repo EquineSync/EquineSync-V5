@@ -256,7 +256,15 @@ def pytest_collection_modifyitems(config, items):
     # `pytest.exit()` is pytest's own first-class "abort now, with this exit
     # code" API, handled in its core session-wrapping code rather than by
     # mutating session state from inside a hook.
-    if _in_ci():
+    #
+    # NEVER during a bare `--collect-only` invocation: no fixture ever
+    # actually runs during collection, so there is no per-test setup
+    # failure to prevent, and ci.yml's own "Backend suite is collectable"
+    # job deliberately runs collect-only with no MongoDB service at all
+    # ("collection must not require one" -- its own comment). This exact
+    # gap broke that job on this PR's first CI run: confirmed via
+    # config.getoption("collectonly") rather than assumed.
+    if _in_ci() and not config.getoption("collectonly"):
         requires_mongo_items = [i for i in items if i.get_closest_marker(MARKER_REQUIRES_MONGO)]
         if requires_mongo_items:
             ok, detail = _mongo_reachability()
