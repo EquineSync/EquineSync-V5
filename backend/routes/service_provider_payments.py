@@ -10,11 +10,25 @@ the Checkout Session and takes a platform fee via `application_fee_amount`
 handles the actual transfer and payout timing once the charge succeeds, so
 this file never move money to a bank account directly.
 
-Deliberately scoped out of this first slice (see the PR description, not
-guessed at here): a founder-set commission rate (`platform_fee_cents()` in
-core/provider_payments.py defaults to 0% until FD-OPS sets one),
-enforcing a specific payout cadence (left at Stripe's per-account default
-rather than forced from code), and 1099-K / tax-reporting surfaces.
+Founder decisions D1-D4 (adopted from the formal Provider Payments and
+Platform Fee Policy, and the Provider Onboarding, Connected Accounts, and
+KYC Policy): commission rate is now set (`platform_fee_cents()` in
+core/provider_payments.py — 1.5% standard, $40 cap, tier lookup, see that
+module's docstring), Stripe's payout-schedule default is kept as-is (D2 —
+left at each Connected Account's own dashboard-configured cadence rather
+than forced from code), Stripe remains the 1099-K filer (D3 — no
+EquineSync-side tax-reporting surface needed), and Connect account
+creation now asks whether the payee is an individual or a business entity
+(D4's Legal-Payee Principle) instead of hardcoding "individual".
+
+Still deliberately scoped out of this slice (flagged, not guessed at —
+see the KYC policy's richer requirements for what these would need):
+practice-level shared Connected Accounts across multiple practitioners in
+one legal entity, an Authorized Representative concept, the policy's full
+multi-state payout-eligibility model (this codebase still uses the
+original 4-value CONNECT_STATUS_* enum), and elevated-verification/
+step-up-auth workflows for changing payout banking details. Those are a
+real architecture change, not a slice of this one.
 
 Mixed-auth router: the Stripe webhook is anonymous (signature-verified
 instead); everything else requires a logged-in provider or horse owner.
@@ -28,7 +42,7 @@ import logging
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -91,6 +105,20 @@ def _require_live_provider_payments_guard() -> bool:
         raise HTTPException(
             503, "Live provider payments require founder readiness approval before they can be enabled.")
     return True
+
+
+class ConnectOnboardingIn(BaseModel):
+    """D4 (Provider Onboarding, Connected Accounts, and KYC Policy):
+    the Legal-Payee Principle (§3) means the payout recipient should be
+    whoever is legally entitled to the money -- an incorporated practice
+    onboards as the entity, not the individual practitioner who happens to
+    create invoices (§4); a true sole proprietor onboards individually
+    (§5). Only asked at Connect account *creation*; changing it afterward
+    is a material legal-entity change (§25-26) this endpoint deliberately
+    does not handle -- that needs its own reviewed flow, not a silent
+    PATCH.
+    """
+    business_type: Literal["individual", "company"] = "individual"
 
 
 class LineItemIn(BaseModel):
@@ -183,7 +211,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # =========================================================================
 
     @router.post("/service-provider/connect/onboarding-link")
-    async def create_onboarding_link(request: Request, user=Depends(get_current_user)):
+    async def create_onboarding_link(request: Request, body: ConnectOnboardingIn = ConnectOnboardingIn(),
+                                     user=Depends(get_current_user)):
         _require_provider(user)
         is_live = _require_live_provider_payments_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
@@ -193,7 +222,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             account = client.v1.accounts.create(params={
                 "type": "express",
                 "email": user.get("email"),
-                "business_type": "individual",
+                "business_type": body.business_type,
                 "metadata": {"equinesync_user_id": str(user.get("id") or "")},
             })
             account_obj = account if isinstance(account, dict) else account.to_dict()
@@ -203,6 +232,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 {"$set": {
                     "stripe_connect_account_id": account_id,
                     "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
+                    "stripe_connect_business_type": body.business_type,
                     "stripe_connect_created_at": _iso(_now()),
                 }},
             )
@@ -419,8 +449,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(409, f"Invoice is {invoice.get('status')}, not open for payment.")
 
         provider = await db.users.find_one(
-            {"id": invoice.get("provider_user_id")}, {"_id": 0, "stripe_connect_account_id": 1,
-                                                       "stripe_connect_status": 1})
+            {"id": invoice.get("provider_user_id")},
+            {
+                "_id": 0, "stripe_connect_account_id": 1, "stripe_connect_status": 1,
+                "provider_billing_tier": 1, "provider_billing_fee_bps_override": 1,
+            },
+        )
         connect_account_id = (provider or {}).get("stripe_connect_account_id")
         if not connect_account_id or (provider or {}).get("stripe_connect_status") != "active":
             raise HTTPException(409, "This provider has not completed payment onboarding yet.")
@@ -428,7 +462,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         is_live = _require_live_provider_payments_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         amount_cents = total_cents(invoice["total"])
-        fee_cents = platform_fee_cents(amount_cents)
+        fee_cents = platform_fee_cents(
+            amount_cents,
+            tier=(provider or {}).get("provider_billing_tier"),
+            override_bps=(provider or {}).get("provider_billing_fee_bps_override"),
+        )
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
 
         session = client.v1.checkout.sessions.create(params={

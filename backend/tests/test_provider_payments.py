@@ -191,14 +191,53 @@ def _horse_and_grant(db, horse_id="horse-1", owner_id="owner-1", provider_user_i
 # Pure helpers
 # ---------------------------------------------------------------------------
 
-def test_platform_fee_defaults_to_zero(monkeypatch):
-    monkeypatch.delenv("PROVIDER_PLATFORM_FEE_BPS", raising=False)
-    assert pp.platform_fee_cents(10000) == 0
+def test_platform_fee_defaults_to_standard_rate():
+    # D1: no tier given -> the 1.5% standard rate (§3, §5).
+    assert pp.platform_fee_cents(10000) == 150  # 1.5% of $100.00
 
 
-def test_platform_fee_reads_bps_env(monkeypatch):
-    monkeypatch.setenv("PROVIDER_PLATFORM_FEE_BPS", "500")  # 5%
-    assert pp.platform_fee_cents(10000) == 500
+def test_platform_fee_tier_lookup():
+    assert pp.platform_fee_cents(10000, tier="free") == 200   # 2.0%
+    assert pp.platform_fee_cents(10000, tier="payg") == 200   # 2.0%
+    assert pp.platform_fee_cents(10000, tier="standard") == 150  # 1.5%
+    assert pp.platform_fee_cents(10000, tier="pro") == 100    # 1.0%
+    # Unrecognized/blank tier falls back to the standard rate, not zero.
+    assert pp.platform_fee_cents(10000, tier="") == 150
+    assert pp.platform_fee_cents(10000, tier="nonsense") == 150
+    assert pp.platform_fee_cents(10000, tier=None) == 150
+    # Case-insensitive.
+    assert pp.platform_fee_cents(10000, tier="PRO") == 100
+
+
+def test_platform_fee_dollar_cap():
+    # $40 cap (§4): the lesser of the percentage and $40.00.
+    # 1.5% of $10,000.00 would be $150.00 -- capped to $40.00.
+    assert pp.platform_fee_cents(1_000_000) == pp.MAX_FEE_CENTS
+    assert pp.platform_fee_cents(1_000_000, tier="pro") == pp.MAX_FEE_CENTS
+    # Just under the cap threshold at the standard rate stays percentage-based.
+    under_cap_total = 2_000_00  # $2,000.00 -> 1.5% = $30.00, under the cap
+    assert pp.platform_fee_cents(under_cap_total) == 3000
+
+
+def test_platform_fee_ordinary_ceiling_clamps_tier_lookup():
+    # §6: absent a negotiated exception, no ordinary rate exceeds 2.0%,
+    # even if a bad TIER_BPS entry somehow exceeded it.
+    assert pp.ORDINARY_MAX_BPS == 200
+    assert pp.platform_fee_cents(10000, tier="free") <= (10000 * pp.ORDINARY_MAX_BPS) // 10_000
+
+
+def test_platform_fee_override_bps_bypasses_tier_and_ceiling():
+    # §19: Enterprise negotiated rates (e.g. 60 bps = 0.60%) are used as-is,
+    # not looked up from TIER_BPS, and are not clamped against
+    # ORDINARY_MAX_BPS (that ceiling exists to bound *un-negotiated* rates).
+    assert pp.platform_fee_cents(10000, override_bps=60) == 60  # 0.60% of $100
+    # override_bps wins even if a tier is also passed.
+    assert pp.platform_fee_cents(10000, tier="free", override_bps=50) == 50
+    # A cap-exceeding negotiated rate is still capped at $40 (the fee cap
+    # is separate from, and always applied on top of, any rate decision).
+    assert pp.platform_fee_cents(1_000_000, override_bps=60) == pp.MAX_FEE_CENTS
+    # Negative overrides never produce a negative fee.
+    assert pp.platform_fee_cents(10000, override_bps=-5) == 0
 
 
 @pytest.mark.parametrize("account,expected", [
@@ -244,6 +283,26 @@ def test_onboarding_creates_account_and_link_test_key(monkeypatch):
     assert [c["kind"] for c in calls] == ["account", "account_link"]
     assert db.users.rows[0]["stripe_connect_account_id"] == "acct_test_1"
     assert db.users.rows[0]["stripe_connect_status"] == pp.CONNECT_STATUS_NOT_STARTED
+    # D4 (Legal-Payee Principle): defaults to "individual" when not specified.
+    assert calls[0]["params"]["business_type"] == "individual"
+    assert db.users.rows[0]["stripe_connect_business_type"] == "individual"
+
+
+def test_onboarding_accepts_company_business_type(monkeypatch):
+    # D4: an incorporated practice onboards as the entity, not the
+    # individual practitioner (§4 of the KYC policy).
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_provider_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.service_provider_payments.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.users.rows.append(_provider())
+    client, _ = _client(_provider(), db)
+
+    r = client.post("/api/service-provider/connect/onboarding-link", json={"business_type": "company"})
+
+    assert r.status_code == 200, r.text
+    assert calls[0]["params"]["business_type"] == "company"
+    assert db.users.rows[0]["stripe_connect_business_type"] == "company"
 
 
 def test_onboarding_reuses_existing_account(monkeypatch):
@@ -365,7 +424,6 @@ def test_checkout_requires_provider_onboarded():
 
 def test_checkout_creates_destination_charge_session(monkeypatch):
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_provider_proof")
-    monkeypatch.setenv("PROVIDER_PLATFORM_FEE_BPS", "500")
     calls: List[Dict[str, Any]] = []
     monkeypatch.setattr("routes.service_provider_payments.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
     db = _FakeDB()
@@ -382,9 +440,31 @@ def test_checkout_creates_destination_charge_session(monkeypatch):
     assert r.json()["url"] == "https://checkout.stripe.com/c/test_provider"
     assert calls[0]["kind"] == "checkout_session"
     params = calls[0]["params"]
-    assert params["payment_intent_data"]["application_fee_amount"] == 500  # 5% of $100
+    assert params["payment_intent_data"]["application_fee_amount"] == 150  # D1 standard 1.5% of $100
     assert params["payment_intent_data"]["transfer_data"]["destination"] == "acct_1"
     assert db.provider_invoices.rows[0]["stripe_checkout_session_id"] == "cs_test_provider_1"
+
+
+def test_checkout_uses_providers_billing_tier(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_provider_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.service_provider_payments.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.users.rows.append(_provider(
+        stripe_connect_account_id="acct_1", stripe_connect_status="active",
+        provider_billing_tier="pro",
+    ))
+    db.provider_invoices.rows.append({
+        "id": "pinv-1", "barn_id": "barn-1", "owner_id": "owner-1", "provider_user_id": "vet-1",
+        "provider_name": "Dr. Vet", "horse_name": "Bella", "total": 100.0, "status": "open",
+    })
+    client, _ = _client(_owner(), db)
+
+    r = client.post("/api/provider-invoices/pinv-1/checkout")
+
+    assert r.status_code == 200, r.text
+    params = calls[0]["params"]
+    assert params["payment_intent_data"]["application_fee_amount"] == 100  # Pro tier 1.0% of $100
 
 
 def test_checkout_rejects_non_open_invoice():
