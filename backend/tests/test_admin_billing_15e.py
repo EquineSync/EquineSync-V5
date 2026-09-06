@@ -34,7 +34,7 @@ API = os.environ.get("REACT_APP_BACKEND_URL", "http://localhost:8001").rstrip("/
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
-def db():
+def db(_require_mongo):
     client = pymongo.MongoClient(MONGO_URL)
     yield client[DB_NAME]
     client.close()

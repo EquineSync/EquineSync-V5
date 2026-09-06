@@ -37,7 +37,7 @@ DB_NAME = os.environ["DB_NAME"]
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
-def db():
+def db(_require_mongo):
     """Sync handle for test setup/cleanup."""
     import pymongo
     client = pymongo.MongoClient(MONGO_URL)

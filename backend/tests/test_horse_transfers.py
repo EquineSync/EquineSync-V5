@@ -38,7 +38,7 @@ TAG = "_htransfer_test"
 
 
 @pytest.fixture
-def db():
+def db(_require_mongo):
     c = MongoClient(os.environ["MONGO_URL"])
     yield c[os.environ.get("DB_NAME") or "test_database"]
     c.close()
