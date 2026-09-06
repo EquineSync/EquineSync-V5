@@ -500,6 +500,110 @@ def test_dunning_tick_scans_zero_when_nothing_delinquent():
 
 
 # ---------------------------------------------------------------------------
+# run_dunning_tick (second slice) — the pure pass, called directly rather
+# than via the endpoint. Both routes/admin_billing_actions.py's manual
+# endpoint (asserted above, now a thin wrapper) and core/lifespan.py's
+# automatic loop call this exact function.
+# ---------------------------------------------------------------------------
+
+def test_run_dunning_tick_matches_endpoint_shape(monkeypatch):
+    monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+    db = _FakeDB()
+    long_ago = (datetime.now(timezone.utc) - timedelta(days=61)).isoformat()
+    db.subscriptions.rows.append(_sub_row(
+        dunning_stage=dunning.STAGE_SUSPENDED, dunning_started_at=long_ago,
+        dunning_fee_cents=dunning.REINSTATEMENT_FEE_CENTS,
+    ))
+    db.barns.rows.append({"id": "barn-dunning-1", "status": "active"})
+
+    def _run():
+        return asyncio.run(dunning.run_dunning_tick(db))
+
+    result = _run()
+    assert result["stats"] == {"scanned": 1, "advanced": 1}
+    assert result["transitions"][0]["new_stage"] == dunning.STAGE_RESTRICTED
+    # The barn doc mirrors the new stage too (not just the boolean), so
+    # /auth/me's dunning_status_for can read it without a subscription join.
+    assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_RESTRICTED
+    assert db.barns.rows[0]["dunning_restricted"] is True
+
+
+def test_run_dunning_tick_is_idempotent_on_a_second_pass(monkeypatch):
+    monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+    db = _FakeDB()
+    long_ago = (datetime.now(timezone.utc) - timedelta(days=61)).isoformat()
+    db.subscriptions.rows.append(_sub_row(
+        dunning_stage=dunning.STAGE_RESTRICTED, dunning_started_at=long_ago,
+        dunning_fee_cents=dunning.REINSTATEMENT_FEE_CENTS,
+    ))
+    db.barns.rows.append({"id": "barn-dunning-1", "status": "active"})
+
+    asyncio.run(dunning.run_dunning_tick(db))
+    result = asyncio.run(dunning.run_dunning_tick(db))
+    assert result["stats"] == {"scanned": 1, "advanced": 0}
+
+
+# ---------------------------------------------------------------------------
+# dunning_status_for (second slice) — /auth/me's read of the barn's own
+# dunning stage, no subscription join.
+# ---------------------------------------------------------------------------
+
+def test_dunning_status_for_no_user_is_safe():
+    db = _FakeDB()
+    result = asyncio.run(dunning.dunning_status_for(db, None))
+    assert result == {"stage": dunning.STAGE_NONE, "restricted": False}
+
+
+def test_dunning_status_for_missing_barn_defaults_to_none():
+    db = _FakeDB()
+    result = asyncio.run(dunning.dunning_status_for(db, {"id": "u", "barn_id": "no-such-barn"}))
+    assert result == {"stage": dunning.STAGE_NONE, "restricted": False}
+
+
+def test_dunning_status_for_reads_stamped_barn_stage():
+    db = _FakeDB()
+    db.barns.rows.append({
+        "id": "barn-1", "status": "active",
+        "dunning_stage": dunning.STAGE_FINAL_NOTICE, "dunning_restricted": False,
+    })
+    result = asyncio.run(dunning.dunning_status_for(db, {"id": "u", "barn_id": "barn-1"}))
+    assert result == {"stage": dunning.STAGE_FINAL_NOTICE, "restricted": False}
+
+
+def test_dunning_status_for_restricted_barn():
+    db = _FakeDB()
+    db.barns.rows.append({
+        "id": "barn-1", "status": "active",
+        "dunning_stage": dunning.STAGE_RESTRICTED, "dunning_restricted": True,
+    })
+    result = asyncio.run(dunning.dunning_status_for(db, {"id": "u", "barn_id": "barn-1"}))
+    assert result == {"stage": dunning.STAGE_RESTRICTED, "restricted": True}
+
+
+def test_payment_recovery_also_clears_barn_dunning_stage(monkeypatch):
+    """sync_dunning_state's recovery branch resets the barn's stamped stage
+    to STAGE_NONE too, not just the boolean -- covers the other call site
+    dunning_status_for reads from."""
+    monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row(
+        dunning_stage=dunning.STAGE_WARNING,
+        dunning_started_at=(datetime.now(timezone.utc) - timedelta(days=10)).isoformat(),
+    ))
+    db.barns.rows.append({
+        "id": "barn-dunning-1", "status": "active",
+        "dunning_stage": dunning.STAGE_WARNING, "dunning_restricted": False,
+    })
+
+    result = asyncio.run(dunning.sync_dunning_state(
+        db, subscription_id="sub_dunning_1", status="active",
+    ))
+    assert result["changed"] is True
+    assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_NONE
+    assert db.barns.rows[0]["dunning_restricted"] is False
+
+
+# ---------------------------------------------------------------------------
 # Subscription email dispatcher — new dunning_* event keys
 # ---------------------------------------------------------------------------
 

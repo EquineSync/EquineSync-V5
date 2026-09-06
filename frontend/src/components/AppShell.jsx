@@ -303,6 +303,52 @@ function MembershipBanners({ user }) {
     });
   }
 
+  // G1 (second slice) — the dunning-engine banner. `dunning_status` comes
+  // from /auth/me (core/dunning.py's dunning_status_for), same additive
+  // pattern as facility_status above. Resolving nonpayment is a barn
+  // owner/manager/staff concern, not a horse owner's, and a horse_owner's
+  // own access is never actually restricted at any stage (the founder's
+  // continuity carve-out enforced server-side in core/dunning.py) — so
+  // this banner is skipped entirely for that role rather than shown with
+  // language that wouldn't apply to them.
+  const dunningStage = user?.dunning_status?.stage;
+  if (dunningStage && dunningStage !== "none" && user?.role !== "horse_owner") {
+    const DUNNING_COPY = {
+      warning: {
+        title: "Your subscription payment is past due.",
+        body: "Update your payment method to avoid a $50 reinstatement fee and, eventually, restricted access.",
+      },
+      final_notice: {
+        title: "Final notice: payment still past due.",
+        body: "A $50 reinstatement fee will be assessed soon, and access will be restricted if this isn't resolved.",
+      },
+      suspended: {
+        title: "A $50 reinstatement fee has been assessed.",
+        body: "Your account will move to restricted access soon unless the balance and fee are paid.",
+      },
+      restricted: {
+        title: "Access is currently restricted for nonpayment.",
+        body: "Horse owners on this account keep full access to their own horses' records throughout. Everyone else regains full access once the balance is paid.",
+      },
+    };
+    const copy = DUNNING_COPY[dunningStage];
+    if (copy) {
+      banners.push({
+        key: "dunning",
+        testId: "dunning-banner",
+        title: copy.title,
+        body: (
+          <>
+            {copy.body}{" "}
+            <a href="/billing/subscription" className="underline text-white" data-testid="dunning-banner-resolve">
+              Resolve billing
+            </a>
+          </>
+        ),
+      });
+    }
+  }
+
   if (!banners.length) return null;
   return (
     <div className="mx-5 lg:mx-10 mt-4 mb-2 space-y-2">
