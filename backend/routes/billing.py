@@ -370,6 +370,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         stamp_barn(user, doc)
         await _enforce_payment_guard(user=user, request=request, invoice_doc=doc, action="invoice.create")
         await db.invoices.insert_one(doc)
+        await audit.record(
+            action="invoice.created", user=user, request=request,
+            resource_type="invoice", resource_id=invoice_id,
+            metadata={
+                "amount": total,
+                "status": doc.get("status"),
+                "line_item_count": len(items),
+            },
+        )
         return clean(doc)
 
     @router.post("/invoices/{invoice_id}/pay")
