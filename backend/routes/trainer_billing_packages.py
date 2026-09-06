@@ -1,0 +1,391 @@
+"""routes/trainer_billing_packages.py — trainer lesson-package purchase,
+credit balance, and payout (G1, Stripe Connect).
+
+Built on top of the existing Lessons/Training Plans surface
+(routes/operations.py): a trainer defines package offerings here; a client
+buys one for a specific rider; routes/operations.py's new
+`POST /lessons/{id}/complete` decrements the purchase's remaining credits
+by one each time a lesson for that (rider, trainer) pair actually happens.
+Cancelled/substituted lessons never reach that endpoint, so nothing is
+spent on a lesson that didn't happen.
+
+Money model mirrors routes/service_provider_payments.py's provider payments
+exactly (same founder decision, same shape): a Stripe Connect Express
+account per trainer, an owner-facing Checkout Session using the standard
+"destination charge" pattern, and a separate anonymous webhook. See
+core/trainer_billing_packages.py's docstring for what's deliberately
+deferred (commission rate, payout cadence, guardian-consent gating for a
+minor rider's purchase).
+"""
+from __future__ import annotations
+
+import logging
+import os
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from core import audit
+from core.stripe_client import (
+    construct_webhook_event,
+    stripe_client,
+    stripe_key_mode,
+    stripe_live_session_enabled,
+)
+from core.tenancy import barn_filter, stamp_barn
+from core.trainer_billing_packages import total_cents
+
+# Reuse the provider-payments Connect status mapping, and the shared
+# platform-fee math (D1: the fee policy's "Applies To" explicitly names
+# trainers, so this is the same commissioned business as provider
+# payments, not a separately-configured one) — both are pure functions
+# over a Stripe Account object / an amount, not role-specific.
+from core.provider_payments import (
+    CONNECT_STATUS_NOT_STARTED,
+    connect_status_from_account,
+    platform_fee_cents,
+)
+
+logger = logging.getLogger("equinesync.trainer_billing_packages")
+
+_LIVE_KEY_MODES = {"restricted_live", "secret_live"}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(dt: datetime) -> str:
+    return dt.isoformat()
+
+
+def _is_production() -> bool:
+    return (os.environ.get("ENVIRONMENT") or os.environ.get("ENV") or "").strip().lower() in {
+        "production", "prod",
+    }
+
+
+def _money(x: Any) -> float:
+    return round(float(x) + 0.0, 2)
+
+
+def _require_trainer(user: Dict[str, Any]) -> None:
+    if (user.get("role") or "").strip().lower() != "trainer":
+        raise HTTPException(403, "Trainer account required")
+
+
+def _require_live_trainer_packages_guard() -> bool:
+    """Same founder-readiness shape as provider payments: a test/dev key is
+    never gated; a live key needs STRIPE_LIVE_TRAINER_PACKAGES_ENABLED."""
+    mode = stripe_key_mode(os.environ.get("STRIPE_API_KEY"))
+    if mode not in _LIVE_KEY_MODES:
+        return False
+    if not stripe_live_session_enabled("trainer_packages"):
+        raise HTTPException(
+            503, "Live trainer packages require founder readiness approval before they can be enabled.")
+    return True
+
+
+class ConnectOnboardingIn(BaseModel):
+    """D4 (Provider Onboarding, Connected Accounts, and KYC Policy):
+    the Legal-Payee Principle (§3) means the payout recipient should be
+    whoever is legally entitled to the money, not assumed to always be an
+    individual — a trainer operating as an incorporated business entity is
+    the entity, not the person, for Stripe's KYC purposes (§4). This is
+    only asked at Connect account *creation*; changing it afterward is a
+    material legal-entity change (§25-26) this endpoint deliberately does
+    not handle -- that needs its own reviewed flow, not a silent PATCH.
+    """
+    business_type: Literal["individual", "company"] = "individual"
+
+
+class TrainerPackageIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    description: Optional[str] = None
+    price: float = Field(..., gt=0)
+    lesson_credits: int = Field(..., gt=0)
+
+
+class PurchaseIn(BaseModel):
+    rider_id: str
+
+
+def _safe_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in row.items() if k != "_id"}
+
+
+def build_router(*, db, get_current_user) -> APIRouter:
+    router = APIRouter(tags=["trainer-billing-packages"])
+
+    # =========================================================================
+    # Stripe Connect onboarding — same fields/shape as
+    # routes/service_provider_payments.py, kept as a small local duplicate
+    # rather than a cross-module dependency (a trainer is not a "provider").
+    # =========================================================================
+
+    @router.post("/trainer/connect/onboarding-link")
+    async def create_onboarding_link(request: Request, body: ConnectOnboardingIn = ConnectOnboardingIn(),
+                                     user=Depends(get_current_user)):
+        _require_trainer(user)
+        is_live = _require_live_trainer_packages_guard()
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+
+        account_id = user.get("stripe_connect_account_id")
+        if not account_id:
+            account = client.v1.accounts.create(params={
+                "type": "express",
+                "email": user.get("email"),
+                "business_type": body.business_type,
+                "metadata": {"equinesync_user_id": str(user.get("id") or "")},
+            })
+            account_obj = account if isinstance(account, dict) else account.to_dict()
+            account_id = account_obj.get("id")
+            await db.users.update_one(
+                {"id": user["id"]},
+                {"$set": {
+                    "stripe_connect_account_id": account_id,
+                    "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
+                    "stripe_connect_business_type": body.business_type,
+                    "stripe_connect_created_at": _iso(_now()),
+                }},
+            )
+
+        base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+        link = client.v1.account_links.create(params={
+            "account": account_id,
+            "type": "account_onboarding",
+            "refresh_url": f"{base_url}/trainer/connect/refresh",
+            "return_url": f"{base_url}/trainer/connect/complete",
+        })
+        link_obj = link if isinstance(link, dict) else link.to_dict()
+
+        await audit.record(
+            action="trainer.connect.onboarding_link_created", user=user, request=request,
+            resource_type="stripe_connect_account", resource_id=account_id,
+            metadata={"is_live": is_live},
+        )
+        return {"url": link_obj.get("url"), "stripe_connect_account_id": account_id}
+
+    @router.get("/trainer/connect/status")
+    async def connect_status(user=Depends(get_current_user)):
+        _require_trainer(user)
+        account_id = user.get("stripe_connect_account_id")
+        if not account_id:
+            return {"status": CONNECT_STATUS_NOT_STARTED, "stripe_connect_account_id": None}
+        return {
+            "status": user.get("stripe_connect_status") or CONNECT_STATUS_NOT_STARTED,
+            "stripe_connect_account_id": account_id,
+        }
+
+    # =========================================================================
+    # Package offerings (trainer-authored) and purchases (client-bought).
+    # =========================================================================
+
+    @router.post("/trainer/packages")
+    async def create_package(body: TrainerPackageIn, user=Depends(get_current_user)):
+        _require_trainer(user)
+        package_id = f"tpkg_{uuid.uuid4().hex[:24]}"
+        doc = {
+            "id": package_id,
+            "trainer_user_id": user.get("id"),
+            "trainer_name": user.get("full_name") or user.get("email"),
+            "name": body.name,
+            "description": body.description,
+            "price": _money(body.price),
+            "lesson_credits": body.lesson_credits,
+            "active": True,
+            "created_at": _iso(_now()),
+        }
+        stamp_barn(user, doc)
+        await db.trainer_packages.insert_one(doc)
+        return _safe_row(doc)
+
+    @router.get("/trainer/packages")
+    async def list_own_packages(user=Depends(get_current_user)):
+        _require_trainer(user)
+        rows = await db.trainer_packages.find(
+            {"trainer_user_id": user["id"]}, {"_id": 0},
+        ).sort([("created_at", -1)]).to_list(length=200)
+        return rows
+
+    @router.get("/trainer-packages")
+    async def list_available_packages(user=Depends(get_current_user)):
+        """Owner-facing browse: every active package offered in this barn."""
+        rows = await db.trainer_packages.find(
+            barn_filter(user, {"active": True}), {"_id": 0},
+        ).sort([("created_at", -1)]).to_list(length=200)
+        return rows
+
+    @router.get("/trainer/package-purchases")
+    async def list_purchases_for_trainer(user=Depends(get_current_user)):
+        _require_trainer(user)
+        rows = await db.trainer_package_purchases.find(
+            {"trainer_user_id": user["id"]}, {"_id": 0},
+        ).sort([("created_at", -1)]).to_list(length=500)
+        return rows
+
+    @router.get("/trainer-package-purchases")
+    async def list_own_purchases(user=Depends(get_current_user)):
+        """Owner-facing: purchases this account made, with remaining credits."""
+        rows = await db.trainer_package_purchases.find(
+            barn_filter(user, {"purchased_by_user_id": user["id"]}), {"_id": 0},
+        ).sort([("created_at", -1)]).to_list(length=500)
+        return rows
+
+    @router.post("/trainer-packages/{package_id}/purchase")
+    async def purchase_package(package_id: str, body: PurchaseIn, request: Request,
+                               user=Depends(get_current_user)):
+        package = await db.trainer_packages.find_one(
+            barn_filter(user, {"id": package_id, "active": True}), {"_id": 0},
+        )
+        if not package:
+            raise HTTPException(404, "Package not found")
+        rider = await db.riders.find_one(barn_filter(user, {"id": body.rider_id}), {"_id": 0})
+        if not rider:
+            raise HTTPException(404, "Rider not found")
+
+        trainer = await db.users.find_one(
+            {"id": package["trainer_user_id"]},
+            {
+                "_id": 0, "stripe_connect_account_id": 1, "stripe_connect_status": 1,
+                "provider_billing_tier": 1, "provider_billing_fee_bps_override": 1,
+            },
+        )
+        connect_account_id = (trainer or {}).get("stripe_connect_account_id")
+        if not connect_account_id or (trainer or {}).get("stripe_connect_status") != "active":
+            raise HTTPException(409, "This trainer has not completed payment onboarding yet.")
+
+        is_live = _require_live_trainer_packages_guard()
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        amount_cents = total_cents(package["price"])
+        fee_cents = platform_fee_cents(
+            amount_cents,
+            tier=(trainer or {}).get("provider_billing_tier"),
+            override_bps=(trainer or {}).get("provider_billing_fee_bps_override"),
+        )
+        base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+
+        purchase_id = f"tpp_{uuid.uuid4().hex[:24]}"
+        purchase_doc = {
+            "id": purchase_id,
+            "package_id": package_id,
+            "package_name": package["name"],
+            "trainer_user_id": package["trainer_user_id"],
+            "rider_id": body.rider_id,
+            "purchased_by_user_id": user.get("id"),
+            "price": package["price"],
+            "lesson_credits_total": package["lesson_credits"],
+            "lesson_credits_remaining": 0,
+            "status": "pending",
+            "created_at": _iso(_now()),
+        }
+        stamp_barn(user, purchase_doc)
+
+        session = client.v1.checkout.sessions.create(params={
+            "mode": "payment",
+            "line_items": [{
+                "price_data": {
+                    "currency": "usd",
+                    "product_data": {"name": f"{package['name']} — {package.get('trainer_name') or 'trainer'}"},
+                    "unit_amount": amount_cents,
+                },
+                "quantity": 1,
+            }],
+            "payment_intent_data": {
+                "application_fee_amount": fee_cents,
+                "transfer_data": {"destination": connect_account_id},
+                "metadata": {"trainer_package_purchase_id": purchase_id},
+            },
+            "metadata": {"trainer_package_purchase_id": purchase_id},
+            "success_url": f"{base_url}/billing/trainer-packages/{purchase_id}?paid=1",
+            "cancel_url": f"{base_url}/billing/trainer-packages/{purchase_id}",
+        })
+        session_obj = session if isinstance(session, dict) else session.to_dict()
+        purchase_doc["stripe_checkout_session_id"] = session_obj.get("id")
+
+        await db.trainer_package_purchases.insert_one(purchase_doc)
+        await audit.record(
+            action="trainer_package.checkout_created", user=user, request=request,
+            resource_type="trainer_package_purchase", resource_id=purchase_id,
+            metadata={"amount_cents": amount_cents, "fee_cents": fee_cents, "is_live": is_live},
+        )
+        return {"url": session_obj.get("url"), "stripe_checkout_session_id": session_obj.get("id"),
+                "trainer_package_purchase_id": purchase_id}
+
+    # =========================================================================
+    # Webhook — anonymous, signature-verified. A separate Stripe webhook
+    # endpoint/secret from subscriptions and provider payments alike.
+    # =========================================================================
+
+    @router.post("/webhook/stripe-trainer-packages")
+    async def trainer_packages_webhook(request: Request):
+        payload = await request.body()
+        sig = request.headers.get("Stripe-Signature")
+        secret = os.environ.get("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET")
+        api_key = os.environ.get("STRIPE_API_KEY")
+        if not api_key and _is_production():
+            raise HTTPException(500, "STRIPE_API_KEY is required in production.")
+
+        if secret:
+            try:
+                ev_obj = construct_webhook_event(payload=payload, sig_header=sig, secret=secret, api_key=api_key)
+                event = ev_obj if isinstance(ev_obj, dict) else (
+                    ev_obj.to_dict() if hasattr(ev_obj, "to_dict") else dict(ev_obj))
+            except Exception as ex:
+                logger.warning("stripe-trainer-packages webhook signature invalid: %s", ex)
+                raise HTTPException(400, "Invalid webhook signature.")
+        else:
+            if _is_production():
+                raise HTTPException(500, "STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET is required in production.")
+            try:
+                import json
+                event = json.loads(payload or b"{}")
+            except Exception as ex:
+                logger.warning("stripe-trainer-packages webhook parse failed (dev): %s", ex)
+                raise HTTPException(400, "Invalid webhook payload.")
+
+        event_id = event.get("id")
+        event_type = event.get("type") or ""
+        if event_id:
+            already = await db.trainer_package_billing_events.find_one({"id": event_id}, {"_id": 0, "id": 1})
+            if already:
+                return {"ok": True, "duplicate": True}
+            await db.trainer_package_billing_events.insert_one({
+                "id": event_id, "type": event_type, "received_at": _iso(_now()),
+            })
+
+        obj = (event.get("data") or {}).get("object") or {}
+
+        if event_type == "checkout.session.completed":
+            purchase_id = (obj.get("metadata") or {}).get("trainer_package_purchase_id")
+            if purchase_id:
+                purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
+                credits_total = (purchase or {}).get("lesson_credits_total") or 0
+                await db.trainer_package_purchases.update_one(
+                    {"id": purchase_id},
+                    {"$set": {
+                        "status": "active",
+                        "lesson_credits_remaining": credits_total,
+                        "activated_at": _iso(_now()),
+                        "stripe_payment_intent_id": obj.get("payment_intent"),
+                    }},
+                )
+
+        elif event_type == "account.updated":
+            account_id = obj.get("id")
+            if account_id:
+                status = connect_status_from_account(obj)
+                await db.users.update_one(
+                    {"stripe_connect_account_id": account_id},
+                    {"$set": {
+                        "stripe_connect_status": status,
+                        "stripe_connect_updated_at": _iso(_now()),
+                    }},
+                )
+
+        return {"ok": True}
+
+    return router

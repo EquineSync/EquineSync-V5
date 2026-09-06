@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core.audit import record as audit_record
-from core.permissions import require
+from core.permissions import require, require_capability
 
 # Statuses that imply revenue-committed subscriptions (committed MRR).
 COMMITTED_STATUSES = ("active", "trialing", "past_due")
@@ -176,7 +176,9 @@ class GrantFacilityAccessBody(BaseModel):
 # ---------------------------------------------------------------------------
 
 def build_router(*, db, get_current_user):
-    router = APIRouter()
+    router = APIRouter(
+        dependencies=[Depends(require_capability("admin:access", get_current_user))]
+    )
 
     # =====================================================================
     # A. Headline metrics

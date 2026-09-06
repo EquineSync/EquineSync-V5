@@ -116,9 +116,11 @@ def make_require_active_facility(db, get_current_user):
         barn_id = user.get("barn_id") or resolve_barn_id(user)
         if not barn_id:
             return user
-        # Single projected read — hot-path safe.
+        # Single projected read — hot-path safe. `dunning_restricted` rides
+        # along on the same read (G1 dunning engine, core/dunning.py) so
+        # this stays a one-query gate rather than two.
         barn = await db.barns.find_one(
-            {"id": barn_id}, {"_id": 0, "status": 1},
+            {"id": barn_id}, {"_id": 0, "status": 1, "dunning_restricted": 1},
         )
         if not barn:
             # Ghost barn (legacy / mis-stamped user) — leave to existing
@@ -129,6 +131,18 @@ def make_require_active_facility(db, get_current_user):
             # Generic, non-enumerating response — does not reveal whether
             # the barn exists, who disabled it, or why.
             raise HTTPException(status_code=403, detail="Facility unavailable")
+        # Dunning day-60 restriction (core/dunning.py). Unlike the disabled
+        # check above, this one names the reason: the whole point is to get
+        # the account paid up, not to hide why access stopped. A
+        # `horse_owner` is never blocked here, at any dunning stage — the
+        # founder's explicit data-continuity carve-out — so this check
+        # comes after the unconditional `disabled` check but is otherwise
+        # independent of it.
+        if barn.get("dunning_restricted") and (user.get("role") or "").strip().lower() != "horse_owner":
+            raise HTTPException(
+                status_code=403,
+                detail="Account access restricted — subscription payment required",
+            )
         return user
 
     return _require_active_facility

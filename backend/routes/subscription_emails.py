@@ -12,13 +12,15 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 
-from core.permissions import require
+from core.permissions import require, require_capability
 from mailer import send as send_email, render as render_email
 from services.subscription_email_dispatcher import run_subscription_email_pass
 
 
 def build_router(*, db, get_current_user):
-    router = APIRouter()
+    router = APIRouter(
+        dependencies=[Depends(require_capability("admin:access", get_current_user))]
+    )
 
     @router.post("/admin/subscriptions/email-pass")
     async def manual_email_pass(user=Depends(get_current_user)):

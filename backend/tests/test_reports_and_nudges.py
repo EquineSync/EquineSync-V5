@@ -28,7 +28,7 @@ OWNER_REAL_EMAIL = os.environ.get("TEST_OWNER_REAL_EMAIL", "rian.ray2012@gmail.c
 
 # ---------- fixtures ----------
 @pytest.fixture(scope="module")
-def db():
+def db(_require_mongo):
     mongo_url = os.environ.get("MONGO_URL", "mongodb://localhost:27017")
     db_name = os.environ.get("DB_NAME", "test_database")
     client = MongoClient(mongo_url)

@@ -70,6 +70,7 @@ WORKFLOW_EVENT_SIGNUP = "event_signup"
 WORKFLOW_STUDENT_PROFILE = "student_profile"
 WORKFLOW_DOCUMENT_SIGNATURE = "document_signature"
 WORKFLOW_GUARDIAN_LIFECYCLE = "guardian_lifecycle_and_participant_removal"
+WORKFLOW_ACCOUNT_CREATION = "account_creation"
 GUARDIAN_REQUIRED_WORKFLOWS = {
     WORKFLOW_LESSON_READY,
     WORKFLOW_MESSAGING,
@@ -77,6 +78,7 @@ GUARDIAN_REQUIRED_WORKFLOWS = {
     WORKFLOW_MEDIA_RELEASE,
     WORKFLOW_PAYMENT,
     WORKFLOW_EVENT_SIGNUP,
+    WORKFLOW_ACCOUNT_CREATION,
 }
 
 AUTHORITY_SCOPE_COMMUNICATION = "COMMUNICATION"
@@ -87,6 +89,7 @@ AUTHORITY_SCOPE_MEDIA_RELEASE = "MEDIA_RELEASE"
 AUTHORITY_SCOPE_BILLING_PAYMENT = "BILLING_PAYMENT"
 AUTHORITY_SCOPE_EVENT_SIGNUP = "EVENT_SIGNUP"
 AUTHORITY_SCOPE_RELATIONSHIP_ADMINISTRATION = "RELATIONSHIP_ADMINISTRATION"
+AUTHORITY_SCOPE_ACCOUNT_CREATION = "ACCOUNT_CREATION"
 GUARDIAN_AUTHORITY_SCOPES = {
     AUTHORITY_SCOPE_COMMUNICATION,
     AUTHORITY_SCOPE_LESSON_PARTICIPATION,
@@ -96,6 +99,7 @@ GUARDIAN_AUTHORITY_SCOPES = {
     AUTHORITY_SCOPE_BILLING_PAYMENT,
     AUTHORITY_SCOPE_EVENT_SIGNUP,
     AUTHORITY_SCOPE_RELATIONSHIP_ADMINISTRATION,
+    AUTHORITY_SCOPE_ACCOUNT_CREATION,
 }
 WORKFLOW_AUTHORITY_SCOPES = {
     WORKFLOW_MESSAGING: AUTHORITY_SCOPE_COMMUNICATION,
@@ -106,6 +110,7 @@ WORKFLOW_AUTHORITY_SCOPES = {
     WORKFLOW_PAYMENT: AUTHORITY_SCOPE_BILLING_PAYMENT,
     WORKFLOW_EVENT_SIGNUP: AUTHORITY_SCOPE_EVENT_SIGNUP,
     WORKFLOW_GUARDIAN_LIFECYCLE: AUTHORITY_SCOPE_RELATIONSHIP_ADMINISTRATION,
+    WORKFLOW_ACCOUNT_CREATION: AUTHORITY_SCOPE_ACCOUNT_CREATION,
 }
 WORKFLOW_CONSENT_REQUIRED = {
     WORKFLOW_LESSON_READY,
@@ -114,6 +119,7 @@ WORKFLOW_CONSENT_REQUIRED = {
     WORKFLOW_MEDIA_RELEASE,
     WORKFLOW_PAYMENT,
     WORKFLOW_EVENT_SIGNUP,
+    WORKFLOW_ACCOUNT_CREATION,
 }
 
 PUBLIC_CODE_STUDENT_WORKFLOW_BLOCKED = "STUDENT_WORKFLOW_BLOCKED"
@@ -274,15 +280,77 @@ def can_create_independent_student_account(
     """Return whether a direct student login is allowed by age policy alone.
 
     Guardian workflow requirements are enforced separately by
-    `student_workflow_gate`. At launch, under-13 and unknown-age students cannot
-    create independent accounts.
+    `student_workflow_gate`. Founder decision, 6 Sep 2026: EquineSync does not
+    create ANY account or profile for a rider under 13 -- not even a
+    parent-managed one -- so under-13 is an unconditional False regardless of
+    `under_13_policy`. Unknown age also cannot create an independent account
+    (fail closed).
     """
     status = normalize_minor_status(minor_status)
-    if status == MINOR_STATUS_UNDER_13 and under_13_policy == UNDER_13_POLICY_PARENT_MANAGED_ONLY:
+    if status == MINOR_STATUS_UNDER_13:
         return False
     if status == MINOR_STATUS_UNKNOWN:
         return False
     return status in {MINOR_STATUS_ADULT, MINOR_STATUS_MINOR_13_TO_17}
+
+
+ACCOUNT_CREATION_ALLOW = "allow"
+ACCOUNT_CREATION_BLOCKED_UNDER_13 = "blocked_under_13"
+ACCOUNT_CREATION_GUARDIAN_MUST_INITIATE = "guardian_must_initiate"
+
+
+def account_creation_decision(minor_status: Any) -> Dict[str, str]:
+    """Founder decision, 6 Sep 2026: the age gate for creating a NEW account or
+    profile, evaluated before any guardian relationship exists.
+
+    - under 13: no account or profile of any kind. Full stop.
+    - 13-17 (or unknown/unverifiable age): the account cannot be self-served --
+      it must be created through the guardian-initiated flow, which starts
+      with the guardian's disclosure-and-sign-off (see
+      `WORKFLOW_ACCOUNT_CREATION` / `guardian_minor_workflow_gate`), not a
+      direct signup.
+    - 18+: ordinary self-service account creation.
+    """
+    status = normalize_minor_status(minor_status)
+    if status == MINOR_STATUS_UNDER_13:
+        return {
+            "decision": "block",
+            "reason_code": ACCOUNT_CREATION_BLOCKED_UNDER_13,
+            "message": "EquineSync does not create accounts or profiles for riders under 13.",
+        }
+    if status in (MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNKNOWN):
+        return {
+            "decision": "guardian_required",
+            "reason_code": ACCOUNT_CREATION_GUARDIAN_MUST_INITIATE,
+            "message": (
+                "Riders under 18 can't self-register. A parent or legal guardian must "
+                "start this account through the guardian-authorized signup flow."
+            ),
+        }
+    return {"decision": "allow", "reason_code": ACCOUNT_CREATION_ALLOW, "message": None}
+
+
+async def release_adult_guardian_links(db, student: Dict[str, Any]) -> int:
+    """Founder decision, 6 Sep 2026: a minor's account is released from guardian
+    oversight once they turn 18 -- revoke any still-active guardian_links for a
+    student profile whose current age resolves to adult.
+
+    Lazy/idempotent by design (mirrors the existing `resolve_barn_id`
+    "missing => primary" and `email_verified` "missing => verified" patterns
+    in this codebase): safe to call on every read of a student profile rather
+    than needing a scheduled job. Returns the number of links revoked.
+    """
+    if minor_status_for_student(student) != MINOR_STATUS_ADULT:
+        return 0
+    student_id = student.get("id")
+    if not student_id:
+        return 0
+    now = datetime.now(timezone.utc).isoformat()
+    result = await db[GUARDIAN_LINK_COLLECTION].update_many(
+        {"student_profile_id": student_id, "status": GUARDIAN_LINK_ACTIVE},
+        {"$set": {"status": GUARDIAN_LINK_REVOKED, "revoked_at": now, "revoked_reason": "minor_reached_18"}},
+    )
+    return getattr(result, "modified_count", 0) or 0
 
 
 def active_guardian_links(guardian_links: Iterable[Dict[str, Any]]) -> list[Dict[str, Any]]:

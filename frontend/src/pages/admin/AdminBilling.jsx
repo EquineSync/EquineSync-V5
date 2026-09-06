@@ -14,7 +14,7 @@
  *   - NO Phase 9 invoices. NO Stripe IDs.
  */
 import React, { useEffect, useState } from "react";
-import { Receipt, Activity } from "lucide-react";
+import { Receipt, Activity, AlertTriangle } from "lucide-react";
 import { api } from "../../lib/api";
 import UserStatusBadge from "./UserStatusBadge";
 
@@ -33,6 +33,7 @@ const formatMoney = (cents) => {
 const TABS = [
   { key: "payments", label: "Payments", Icon: Receipt },
   { key: "events", label: "Webhook events", Icon: Activity },
+  { key: "dunning", label: "Dunning", Icon: AlertTriangle },
 ];
 
 const PAY_STATUSES = ["", "paid", "open", "draft", "uncollectible", "void"];
@@ -40,6 +41,16 @@ const EVENT_STATUSES = [
   "", "ok", "processing", "retry_502", "metadata_missing_retryable",
   "metadata_missing_permanent", "unknown_event",
 ];
+// G1 (second slice) — the staged nonpayment policy's four active stages
+// (core/dunning.py). "none" is never shown here — a subscription in that
+// stage isn't dunning at all, so /admin/portal/dunning excludes it.
+const DUNNING_STAGES = ["", "warning", "final_notice", "suspended", "restricted"];
+const DUNNING_STAGE_LABEL = {
+  warning: "Warning",
+  final_notice: "Final notice",
+  suspended: "Suspended",
+  restricted: "Restricted",
+};
 
 function TabHeader({ active, onChange }) {
   return (
@@ -324,6 +335,167 @@ function EventsTab() {
   );
 }
 
+// Admin Portal palette only (Graphite / Slate / Frost / Lilac) — same
+// severity-without-red/amber convention as AdminSubscriptionHealth's own
+// StatusPill, reimplemented locally here since that one isn't exported
+// for reuse.
+function StagePill({ label, value, tone }) {
+  const toneCls =
+    tone === "danger"
+      ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite"
+      : tone === "warn"
+      ? "bg-equinesync-lilac/40 text-equinesync-graphite border-equinesync-graphite/30"
+      : "bg-equinesync-graphite/5 text-equinesync-graphite/55 border-equinesync-graphite/10";
+  return (
+    <div
+      data-testid={`admin-dunning-stage-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
+      className={`rounded-lg border px-3 py-2 ${toneCls}`}
+    >
+      <div className="text-[9.5px] tracking-[0.22em] uppercase opacity-80">{label}</div>
+      <div className="mt-1 font-display text-xl font-light leading-tight">{value ?? "—"}</div>
+    </div>
+  );
+}
+
+function DunningTab() {
+  const [items, setItems] = useState(null);
+  const [stageCounts, setStageCounts] = useState(null);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState(null);
+  const [stage, setStage] = useState("");
+  const [cursor, setCursor] = useState(0);
+  const [nextCursor, setNextCursor] = useState(null);
+
+  // Same async-callback pattern as PaymentsTab/EventsTab.
+  useEffect(() => {
+    let cancelled = false;
+    const params = new URLSearchParams();
+    if (stage) params.set("stage", stage);
+    params.set("limit", "25");
+    params.set("cursor", String(cursor));
+    api.get(`/admin/portal/dunning?${params.toString()}`)
+      .then((r) => {
+        if (cancelled) return;
+        setItems(r.data.items);
+        setStageCounts(r.data.stage_counts);
+        setTotal(r.data.total);
+        setNextCursor(r.data.next_cursor);
+        setErr(null);
+        setLoading(false);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setErr(e?.response?.data?.detail || "Failed to load dunning status.");
+        setLoading(false);
+      });
+    return () => { cancelled = true; setErr(null); };
+  }, [stage, cursor]);
+
+  return (
+    <div data-testid="admin-billing-dunning">
+      {stageCounts && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+          <StagePill label="Warning" value={stageCounts.warning} tone={stageCounts.warning ? "warn" : "muted"} />
+          <StagePill label="Final notice" value={stageCounts.final_notice} tone={stageCounts.final_notice ? "warn" : "muted"} />
+          <StagePill label="Suspended" value={stageCounts.suspended} tone={stageCounts.suspended ? "danger" : "muted"} />
+          <StagePill label="Restricted" value={stageCounts.restricted} tone={stageCounts.restricted ? "danger" : "muted"} />
+        </div>
+      )}
+
+      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3">
+        <div className="min-w-[180px]">
+          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Stage</label>
+          <select
+            value={stage}
+            onChange={(e) => { setCursor(0); setStage(e.target.value); }}
+            data-testid="admin-billing-dunning-stage-filter"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
+          >
+            {DUNNING_STAGES.map((o) => (
+              <option key={o} value={o}>{o ? DUNNING_STAGE_LABEL[o] : "Any stage"}</option>
+            ))}
+          </select>
+        </div>
+        <div className="text-[11.5px] text-equinesync-graphite/55 ml-auto">{total.toLocaleString()} total</div>
+      </div>
+
+      {err && (
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80"
+             data-testid="admin-billing-dunning-error">{err}</div>
+      )}
+
+      <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
+        {loading && !items && (
+          <div className="p-6 space-y-3" data-testid="admin-billing-dunning-loading">
+            {[0,1,2,3,4].map((i) => <div key={i} className="h-9 bg-equinesync-graphite/5 rounded animate-pulse" />)}
+          </div>
+        )}
+        {!loading && items && items.length === 0 && (
+          <div className="p-10 text-center text-[13px] text-equinesync-graphite/50" data-testid="admin-billing-dunning-empty">
+            No accounts are currently in dunning.
+          </div>
+        )}
+        {items && items.length > 0 && (
+          <table className="w-full text-[13px]" data-testid="admin-billing-dunning-table">
+            <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
+              <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
+                <th className="px-4 py-3 font-medium">Facility</th>
+                <th className="px-4 py-3 font-medium">Stage</th>
+                <th className="px-4 py-3 font-medium hidden md:table-cell">Started</th>
+                <th className="px-4 py-3 font-medium hidden md:table-cell">Last transition</th>
+                <th className="px-4 py-3 font-medium hidden lg:table-cell">Reinstatement fee</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((d) => (
+                <tr
+                  key={d.admin_ref}
+                  data-testid={`admin-billing-dunning-row-${d.admin_ref}`}
+                  className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost"
+                >
+                  <td className="px-4 py-3">
+                    <div className="text-equinesync-graphite font-medium">{d.facility_name || d.barn_id || "—"}</div>
+                    <div className="text-equinesync-graphite/55 text-[11.5px] font-mono">{d.admin_ref}</div>
+                  </td>
+                  <td className="px-4 py-3">
+                    <UserStatusBadge value={d.dunning_stage} />
+                  </td>
+                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden md:table-cell">{formatTs(d.dunning_started_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden md:table-cell">{formatTs(d.dunning_last_transition_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/75 hidden lg:table-cell">{formatMoney(d.dunning_fee_cents)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {items && items.length > 0 && (
+          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
+               data-testid="admin-billing-dunning-pagination">
+            <div>Showing {cursor + 1}–{cursor + items.length} of {total.toLocaleString()}</div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={cursor === 0}
+                onClick={() => setCursor(Math.max(0, cursor - 25))}
+                data-testid="admin-billing-dunning-prev"
+                className="px-3 py-1.5 rounded-lg border border-equinesync-graphite/15 disabled:opacity-40"
+              >Previous</button>
+              <button
+                type="button"
+                disabled={nextCursor === null}
+                onClick={() => setCursor(nextCursor)}
+                data-testid="admin-billing-dunning-next"
+                className="px-3 py-1.5 rounded-lg border border-equinesync-graphite/15 disabled:opacity-40"
+              >Next</button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function AdminBilling() {
   const [active, setActive] = useState("payments");
   return (
@@ -334,12 +506,15 @@ export default function AdminBilling() {
         </div>
         <h1 className="font-display text-3xl font-light text-equinesync-graphite mt-2">Billing control center</h1>
         <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
-          Read-only Phase 15 payments + webhook health. Phase 9 invoice
-          flows live elsewhere and are untouched by this surface.
+          Read-only Phase 15 payments + webhook health, plus the G1 staged
+          nonpayment dunning view. Phase 9 invoice flows live elsewhere and
+          are untouched by this surface.
         </p>
       </div>
       <TabHeader active={active} onChange={setActive} />
-      {active === "payments" ? <PaymentsTab /> : <EventsTab />}
+      {active === "payments" ? <PaymentsTab />
+        : active === "events" ? <EventsTab />
+        : <DunningTab />}
     </div>
   );
 }

@@ -25,9 +25,16 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from core.billing_provisioning import ADDON_PRICE_CATALOG, PLAN_CATALOG, PLAN_ORDER
+from core.stripe_client import (
+    construct_webhook_event,
+    stripe_client,
+    stripe_env_flag_enabled,
+    stripe_key_mode,
+    stripe_live_session_enabled,
+)
 from core.account_context import standalone_owner_membership_from_user
 from core.entitlements import normalize_plan_code
-from core.permissions import has_capability, require
+from core.permissions import has_capability, has_platform_role, require
 from core.subscription_records import sync_account_subscription_records
 from core.subscription_usage import (
     build_addon_suggestions,
@@ -78,13 +85,6 @@ def _now_iso() -> str:
 
 def _is_production() -> bool:
     return (os.environ.get("APP_ENV") or "development").lower() == "production"
-
-
-def _stripe_init():
-    api_key = os.environ.get("STRIPE_API_KEY")
-    if not api_key:
-        raise HTTPException(500, "Stripe is not configured on this server.")
-    stripe.api_key = api_key
 
 
 class CheckoutBody(BaseModel):
@@ -240,23 +240,28 @@ def _validate_origin_or_400(origin_url: str) -> str:
     return candidate
 
 
-async def _ensure_stripe_customer(db, user, barn) -> str:
-    """Lazy Stripe Customer creation. Stamps barn.stripe_customer_id once."""
+async def _ensure_stripe_customer(db, user, barn, *, client) -> str:
+    """Lazy Stripe Customer creation. Stamps barn.stripe_customer_id once.
+
+    Takes an already-constructed client (rather than reaching for the global
+    ``stripe`` module) so a single checkout request shares one client
+    instance across the customer-create and session-create calls, per
+    core/stripe_client.py's own "don't mutate the global Stripe API key" design.
+    """
     existing = barn.get("stripe_customer_id")
     if existing:
         return existing
-    _stripe_init()
-    customer = stripe.Customer.create(
-        email=user.get("email"),
-        name=user.get("full_name") or user.get("email"),
-        metadata={
+    customer = client.v1.customers.create(params={
+        "email": user.get("email"),
+        "name": user.get("full_name") or user.get("email"),
+        "metadata": {
             "barn_id": barn["id"],
             "billing_scope": barn.get("billing_scope") or "facility",
             "account_type": barn.get("account_type") or "facility",
             "owner_user_id": user["id"],
             "equinesync_managed": "true",
         },
-    )
+    })
     await db.barns.update_one(
         {"id": barn["id"]},
         {"$set": {
@@ -265,6 +270,43 @@ async def _ensure_stripe_customer(db, user, barn) -> str:
         }},
     )
     return customer["id"]
+
+
+def _integration_identifier() -> str:
+    """A short, opaque, non-PII tag stamped on live Checkout Sessions so a
+    live transaction can be traced back to EquineSync's integration without
+    embedding any account/barn identifier in the Stripe object itself."""
+    import random
+    import string
+    suffix = "".join(random.choices(string.ascii_lowercase, k=8))
+    return f"equinesync_checkout_{suffix}"
+
+
+def _require_stripe_session_guard(session_kind: str) -> bool:
+    """Gate a live-money Stripe session behind founder readiness approval.
+
+    Returns True when the caller is operating against a live Stripe key (so
+    the checkout-params builder can apply the extra live-only fields, and the
+    caller can additionally check platform billing authority); returns False
+    for an ordinary test/dev key, where no gating applies at all. Raises 503
+    when a live session isn't readiness-approved — never silently downgrades
+    a live request to a no-op.
+    """
+    is_live_key = stripe_key_mode(os.environ.get("STRIPE_API_KEY")) in {"restricted_live", "secret_live"}
+    if not is_live_key:
+        return False
+    live_ok = stripe_live_session_enabled(session_kind)
+    if session_kind == "checkout":
+        # Checkout additionally requires the narrower founder-proof flag —
+        # STRIPE_LIVE_CHECKOUT_ENABLED alone is the general kill switch;
+        # this is the extra confirmation for an actual live transaction.
+        live_ok = live_ok and stripe_env_flag_enabled("STRIPE_LIVE_FOUNDER_CHECKOUT_PROOF_ENABLED")
+    if not live_ok:
+        raise HTTPException(
+            503,
+            f"Live {session_kind} requires founder readiness approval before it can be enabled.",
+        )
+    return True
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -536,10 +578,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not price_id:
             raise HTTPException(500, f"Plan '{tier}' is missing a Stripe Price for cycle={cycle}.")
 
+        # Live-key gate — 503 without founder readiness approval. No-op for a
+        # test/dev key. Once readiness-approved, a live session additionally
+        # requires platform billing authority — money movement, not ordinary
+        # barn:manage territory.
+        is_live_session = _require_stripe_session_guard("checkout")
+        if is_live_session and not has_platform_role(user, "billing_admin"):
+            raise HTTPException(403, "Platform billing authority required for live checkout sessions.")
+
         # Mutating endpoint — barn row may need to be created so we can
         # attach the Stripe customer + subscription references.
         barn = await _resolve_or_create_barn(db, user, tier=tier)
-        customer_id = await _ensure_stripe_customer(db, user, barn)
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        customer_id = await _ensure_stripe_customer(db, user, barn, client=client)
 
         # 14-day trial only if this barn has no prior subscription.
         trial_days: Optional[int] = TRIAL_DAYS
@@ -550,35 +601,42 @@ def build_router(*, db, get_current_user) -> APIRouter:
         success_url = f"{normalized_origin}/billing/success?session_id={{CHECKOUT_SESSION_ID}}"
         cancel_url = f"{normalized_origin}/billing/subscription?cancelled=1"
 
-        _stripe_init()
         sub_data = {}
         if trial_days:
             sub_data["trial_period_days"] = trial_days
+        checkout_params = {
+            "mode": "subscription",
+            "customer": customer_id,
+            "line_items": [{"price": price_id, "quantity": 1}],
+            "success_url": success_url,
+            "cancel_url": cancel_url,
+            "subscription_data": sub_data or None,
+            "allow_promotion_codes": True,
+            "integration_identifier": _integration_identifier(),
+            "metadata": {
+                "barn_id": barn["id"],
+                "billing_scope": barn.get("billing_scope") or "facility",
+                "account_type": barn.get("account_type") or "facility",
+                "owner_user_id": user["id"],
+                "plan_tier_code": tier,
+                "billing_cycle": cycle,
+                "equinesync_managed": "true",
+            },
+        }
+        # Automatic tax is a separate, explicitly-flagged activation step —
+        # never bundled in by default even once live checkout itself is on.
+        if is_live_session and stripe_env_flag_enabled("STRIPE_LIVE_AUTOMATIC_TAX_ENABLED"):
+            checkout_params["automatic_tax"] = {"enabled": True}
+            checkout_params["customer_update"] = {"address": "auto"}
+            checkout_params["billing_address_collection"] = "required"
         try:
-            session = stripe.checkout.Session.create(
-                mode="subscription",
-                customer=customer_id,
-                line_items=[{"price": price_id, "quantity": 1}],
-                success_url=success_url,
-                cancel_url=cancel_url,
-                subscription_data=sub_data or None,
-                allow_promotion_codes=True,
-                metadata={
-                    "barn_id": barn["id"],
-                    "billing_scope": barn.get("billing_scope") or "facility",
-                    "account_type": barn.get("account_type") or "facility",
-                    "owner_user_id": user["id"],
-                    "plan_tier_code": tier,
-                    "billing_cycle": cycle,
-                    "equinesync_managed": "true",
-                },
-            )
+            session = client.v1.checkout.sessions.create(params=checkout_params)
         except stripe.error.StripeError as ex:
             logger.exception("subscriptions.checkout create failed")
             raise HTTPException(502, f"Could not start checkout: {ex}")
         return {
-            "url": session.url,
-            "session_id": session.id,
+            "url": session["url"],
+            "session_id": session["id"],
             "tier": tier,
             "billing_cycle": cycle,
             "trial_days": trial_days,
@@ -614,16 +672,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # Fall back to APP_BASE_URL when caller didn't supply one.
             return_origin = (os.environ.get("APP_BASE_URL") or "").rstrip("/")
         normalized_origin = _validate_origin_or_400(return_origin)
-        _stripe_init()
+        _require_stripe_session_guard("portal")
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         try:
-            session = stripe.billing_portal.Session.create(
-                customer=customer_id,
-                return_url=f"{normalized_origin}/billing/subscription",
-            )
+            session = client.v1.billing_portal.sessions.create(params={
+                "customer": customer_id,
+                "return_url": f"{normalized_origin}/billing/subscription",
+            })
         except stripe.error.StripeError as ex:
             logger.exception("customer portal create failed")
             raise HTTPException(502, f"Could not open billing portal: {ex}")
-        return {"url": session.url}
+        return {"url": session["url"]}
 
     # ------------------------------------------------------------------
     # /subscriptions/me — barn-scoped current sub summary
@@ -641,6 +700,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not sub:
             return {"barn_id": barn["id"], "subscription": None}
         STRIPE_FIELDS = {
+            # "id" excluded too: the paid-tier document's own id IS the raw
+            # Stripe subscription id (see subscriptions_webhook_handlers.py's
+            # sub_doc construction) -- an internal correlation key, not
+            # something the owner-facing view needs to expose.
+            "id",
             "stripe_customer_id",
             "stripe_subscription_id",
             "stripe_price_id",
@@ -657,21 +721,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
         sig = request.headers.get("Stripe-Signature")
         secret = os.environ.get("STRIPE_WEBHOOK_SECRET")
         api_key = os.environ.get("STRIPE_API_KEY")
-        if api_key:
-            stripe.api_key = api_key
-        elif _is_production():
+        if not api_key and _is_production():
             raise HTTPException(500, "STRIPE_API_KEY is required in production.")
 
         if secret:
             try:
-                # construct_event returns a StripeObject; convert to dict-like
-                # so we can use .get() uniformly with the dev path.
-                ev_obj = stripe.Webhook.construct_event(
-                    payload.decode("utf-8"),
-                    sig,
-                    secret,
+                # construct_webhook_event scopes the key to a client instance
+                # rather than mutating the global Stripe API key (per
+                # core/stripe_client.py's own design). Its return value may be
+                # a StripeObject (real SDK) or a plain dict (test doubles);
+                # normalize to dict-like either way.
+                ev_obj = construct_webhook_event(
+                    payload=payload,
+                    sig_header=sig,
+                    secret=secret,
+                    api_key=api_key,
                 )
-                if hasattr(ev_obj, "to_dict"):
+                if isinstance(ev_obj, dict):
+                    event = ev_obj
+                elif hasattr(ev_obj, "to_dict"):
                     event = ev_obj.to_dict()
                 elif hasattr(ev_obj, "_to_dict_recursive"):
                     event = ev_obj._to_dict_recursive()

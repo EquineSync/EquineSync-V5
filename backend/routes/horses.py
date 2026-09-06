@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from core.account_route_context import account_barn_filter
-from core.permissions import require
+from core.permissions import require, require_capability
 from core.provider_access import grant_horse_filter, is_provider_user, provider_grants
 from core.tenancy import barn_filter, stamp_barn
 
@@ -146,7 +146,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             await db.horses.update_one(scope, {"$set": updates})
         return await db.horses.find_one(scope, {"_id": 0})
 
-    @router.post("/horses/{horse_id}/passport")
+    @router.post(
+        "/horses/{horse_id}/passport",
+        dependencies=[Depends(require_capability("barn:manage", get_current_user))],
+    )
     async def upsert_horse_passport(
         horse_id: str,
         body: HorsePassportIn,
@@ -175,7 +178,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         })
         return await db.horse_passports.find_one(barn_filter(user, {"horse_id": horse_id}), {"_id": 0})
 
-    @router.post("/horses/{horse_id}/corrections")
+    @router.post(
+        "/horses/{horse_id}/corrections",
+        dependencies=[Depends(require_capability("barn:manage", get_current_user))],
+    )
     async def create_horse_correction(
         horse_id: str,
         body: HorseCorrectionIn,
@@ -206,7 +212,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         })
         return clean(correction)
 
-    @router.post("/horses/{horse_id}/merge")
+    @router.post(
+        "/horses/{horse_id}/merge",
+        dependencies=[Depends(require_capability("barn:manage", get_current_user))],
+    )
     async def merge_horse(
         horse_id: str,
         body: HorseMergeIn,
@@ -242,7 +251,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         })
         return clean(merge)
 
-    @router.post("/horses/{horse_id}/transfer")
+    @router.post(
+        "/horses/{horse_id}/transfer",
+        dependencies=[Depends(require_capability("barn:manage", get_current_user))],
+    )
     async def create_horse_transfer(
         horse_id: str,
         body: HorseTransferIn,

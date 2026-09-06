@@ -79,6 +79,7 @@ from routes.admin_review import build_router as build_admin_review_router
 from routes.subscriptions import build_router as build_subscriptions_router
 from routes.subscription_emails import build_router as build_subscription_emails_router
 from routes.admin_billing import build_router as build_admin_billing_router
+from routes.admin_billing_actions import build_router as build_admin_billing_actions_router
 from routes.recurring_charges import build_router as build_recurring_charges_router
 from routes.system import build_router as build_system_router
 from routes.admin import build_router as build_admin_router
@@ -86,6 +87,7 @@ from routes.analytics import build_router as build_analytics_router
 from routes.digests import build_router as build_digests_router
 from routes.barns import build_router as build_barns_router
 from routes.audit import build_router as build_audit_router
+from routes.account import build_router as build_account_router
 from routes.owner_updates import build_router as build_owner_updates_router
 from routes.owner import build_router as build_owner_router
 from routes.backlog import build_router as build_backlog_router
@@ -101,6 +103,8 @@ from routes.barn_owner_intake import build_router as build_barn_owner_intake_rou
 from routes.trainer_intake import build_router as build_trainer_intake_router
 from routes.trainer_operating_center import build_router as build_trainer_operating_center_router
 from routes.service_provider_center import build_router as build_service_provider_center_router
+from routes.service_provider_payments import build_router as build_service_provider_payments_router
+from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
 from routes.manager_intake import build_router as build_manager_intake_router
 from routes.staff_intake import build_router as build_staff_intake_router
 from routes.support import build_router as build_support_router
@@ -395,6 +399,25 @@ api_router.include_router(build_subscriptions_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
 
+# G1 — provider payments: Stripe Connect onboarding, provider-created
+# invoices, and owner-facing checkout (routes/service_provider_payments.py).
+# Mixed-auth router (anonymous `/webhook/stripe-provider-payments` +
+# authenticated provider/owner routes) — same optional-auth variant and
+# same reasoning as the Stripe Subscriptions router just above.
+api_router.include_router(build_service_provider_payments_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
+
+# G1 — trainer billing packages: Stripe Connect onboarding, package
+# offerings/purchase, and the owner-facing checkout
+# (routes/trainer_billing_packages.py). Same mixed-auth reasoning as
+# provider payments just above.
+api_router.include_router(build_trainer_billing_packages_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
+
 # Phase 15.D — manual trigger for the subscription-email dispatcher.
 api_router.include_router(build_subscription_emails_router(
     db=db,
@@ -403,6 +426,16 @@ api_router.include_router(build_subscription_emails_router(
 
 # Phase 15.E — Platform-admin billing dashboard endpoints.
 api_router.include_router(build_admin_billing_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+
+# Platform-admin refund/void/credit authority (FD-OPS-024, platform tier) —
+# routes/admin_billing_actions.py. Deliberately a separate router/file from
+# routes/admin_billing.py: that one is read-only observability gated by the
+# barn-scoped `admin:access` capability; this one moves real money and is
+# gated by the platform-role system instead (see that module's docstring).
+api_router.include_router(build_admin_billing_actions_router(
     db=db,
     get_current_user=get_current_user,
 ))
@@ -468,6 +501,12 @@ api_router.include_router(build_barns_router(
 # Audit log read API — Phase 5D (routes/audit.py)
 api_router.include_router(build_audit_router(db=db, get_current_user=get_current_user),
                           dependencies=PRODUCT_FACILITY_DEPS)
+
+# Self-service data export + account deletion (routes/account.py) — closes the
+# PIA-identified gap, FD-OPS-038. Deliberately NOT gated behind
+# PRODUCT_FACILITY_DEPS: a user must be able to export or delete their own
+# data even if their barn's facility has been disabled.
+api_router.include_router(build_account_router(db=db, get_current_user=get_current_user))
 
 # Owner Updates — Phase 7A Owner Trust Layer (routes/owner_updates.py)
 api_router.include_router(build_owner_updates_router(
