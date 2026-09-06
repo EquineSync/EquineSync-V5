@@ -117,8 +117,6 @@ def register_lifecycle(app, *, send_nudges):
             await ensure_auth_token_indexes(db)
             # Phase 5A: additive indexes for the immutable audit_log collection.
             await ensure_audit_indexes(db)
-            # Phase 9B-2: partial unique index for recurring-invoice dedup.
-            await ensure_billing_indexes(db)
             # Codex backlog foundations: module records, location sharing, upload
             # intents, export manifests, and integration readiness collections.
             await ensure_backlog_indexes(db)
@@ -181,6 +179,20 @@ def register_lifecycle(app, *, send_nudges):
                 logger.info("Task engine: materialized %d initial occurrences.", created)
         except Exception:
             logger.exception("Task engine startup failed")
+
+        # Phase 9B-2 — partial unique index preventing duplicate recurring
+        # invoices. Isolated from the Task Engine bootstrap above (matching
+        # the Phase 15.B / HorseOps-1A shape below) so a failure here can't
+        # be masked by, or mask, an unrelated task-engine index failure --
+        # this is the concurrent-race backstop for routes/recurring_charges.py's
+        # existing find-then-insert dedup guard, and losing it silently would
+        # let a race produce a real duplicate invoice with no defense at all.
+        try:
+            await ensure_billing_indexes(db)
+        except Exception:
+            logger.exception("Phase 9B-2 recurring-invoice index creation failed (non-fatal in dev)")
+            if (os.environ.get("APP_ENV") or "development").lower() == "production":
+                raise
 
         # Phase 15.A — Stripe subscription catalog provisioning.
         # Idempotent. In PRODUCTION this validates configured Price IDs and
