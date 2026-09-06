@@ -119,11 +119,12 @@ def test_build_router_importable_from_package():
 # Route-map preservation — every locked Admin-1..7B endpoint must still
 # be registered under the same path + same allowed HTTP methods.
 #
-# Total locked surface: 39 Admin Portal endpoints
+# Total locked surface: 40 Admin Portal endpoints
 #   = 27 legacy Admin-1..6 routes (19 GET + 8 POST)
 #   + 7 Admin-7B read-only routes (7 GET; no POST)
 #   + 3 Admin-4b facility mutations (1 PATCH + 2 POST)
 #   + 2 HorseOps-1G read-only routes (2 GET; no POST)
+#   + 1 G1 (second slice) dunning view (1 GET; no POST)
 # ---------------------------------------------------------------------
 LOCKED_GET_ROUTES = [
     # Admin-1
@@ -148,6 +149,10 @@ LOCKED_GET_ROUTES = [
     "/api/admin/portal/subscriptions/{admin_ref}",
     "/api/admin/portal/billing-events",
     "/api/admin/portal/payments",
+    # G1 (second slice) — the staged nonpayment dunning view
+    # (routes/admin_portal/billing.py), same surface module and
+    # role-gate discipline as billing-events/payments above.
+    "/api/admin/portal/dunning",
     # Admin-6
     "/api/admin/portal/audit-logs",
     "/api/admin/portal/audit-logs/{audit_ref}",
