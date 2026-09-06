@@ -102,6 +102,24 @@ python -m pytest backend/tests -m live --collect-only -q
 python -m pytest backend/tests
 ```
 
+### Sandbox startup cost when MongoDB is unreachable
+
+In a sandbox with no MongoDB at all (no service, no binary — not just a
+misconfigured connection string), the FIRST test that touches the app pays a
+fixed ~215s tax, even a test with zero MongoDB dependency of its own. Cause:
+`conftest.py`'s autouse, session-scoped `keep_app_client_open`/`app_client`
+fixture boots the real FastAPI app once per session, which runs its real
+`on_startup()` — several independent index-creation/provisioning blocks, each
+retrying against Motor's default 30s server-selection timeout with no
+internal backoff. Confirmed: 7 distinct real timeouts, ~215s total, present
+in a Mongo-less sandbox regardless of whether PR #30's CI reachability gate
+exists (that gate governs how CI classifies an unreachable MongoDB — pass,
+skip, or hard-fail — not how long `on_startup()` itself takes to give up).
+Against a reachable MongoDB (real CI's `mongo:7` service included), the same
+calls succeed in milliseconds and this cost does not appear. Not fixed —
+this note exists so the next person hitting a slow local run doesn't have to
+re-derive the cause.
+
 Most executable backend tests need MongoDB. CI uses `mongo:7` and sets:
 
 ```text
