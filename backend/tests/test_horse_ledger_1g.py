@@ -45,7 +45,7 @@ TAG = "_hl1g_test"
 
 
 @pytest.fixture
-def db():
+def db(_require_mongo):
     mongo_url = os.environ.get("MONGO_URL")
     if not mongo_url:
         raise RuntimeError("MONGO_URL not configured; export it or add backend/.env")
@@ -258,7 +258,7 @@ def test_admin_portal_route_lock_includes_1g_horse_routes():
     from tests.test_admin_portal_admin7a import (
         LOCKED_GET_ROUTES, LOCKED_POST_ROUTES, LOCKED_PATCH_ROUTES,
     )
-    assert len(LOCKED_GET_ROUTES) == 28
+    assert len(LOCKED_GET_ROUTES) == 29
     assert len(LOCKED_POST_ROUTES) == 10
     assert len(LOCKED_PATCH_ROUTES) == 1
     assert "/api/admin/portal/horses" in LOCKED_GET_ROUTES

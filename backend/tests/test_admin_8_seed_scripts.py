@@ -109,7 +109,7 @@ def _run_demo_seed(*flags, extra_env=None):
 
 
 @pytest.fixture
-def db():
+def db(_require_mongo):
     c = MongoClient(os.environ["MONGO_URL"])
     yield c[os.environ.get("DB_NAME") or "equinesync"]
     c.close()

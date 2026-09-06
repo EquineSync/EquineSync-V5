@@ -221,7 +221,7 @@ def test_gate6_admin_can_refund_stripe_linked_invoice(
     )
 
     response = client.post(
-        "/api/invoices/invoice-owner-one/refund",
+        "/api/invoices/invoice-owner-one/stripe-refund",
         headers=_auth_headers("billing_admin", "admin"),
         json={"amount": 45, "reason": "requested_by_customer"},
     )
@@ -263,7 +263,7 @@ def test_gate6_refund_requires_financial_role(client, isolated_app_database, mon
     )
 
     response = client.post(
-        "/api/invoices/invoice-owner-one/refund",
+        "/api/invoices/invoice-owner-one/stripe-refund",
         headers=_auth_headers("owner_one", "horse_owner"),
         json={"amount": 45},
     )
@@ -284,7 +284,7 @@ def test_gate6_refund_cross_barn_invoice_still_404_without_stripe_call(
     )
 
     response = client.post(
-        "/api/invoices/invoice-other-barn/refund",
+        "/api/invoices/invoice-other-barn/stripe-refund",
         headers=_auth_headers("billing_admin", "admin"),
         json={"amount": 1},
     )
@@ -304,7 +304,7 @@ def test_gate6_refund_requires_stripe_linked_paid_balance(
     )
 
     missing_link = client.post(
-        "/api/invoices/invoice-owner-one/refund",
+        "/api/invoices/invoice-owner-one/stripe-refund",
         headers=_auth_headers("billing_admin", "admin"),
         json={"amount": 45},
     )
@@ -316,7 +316,7 @@ def test_gate6_refund_requires_stripe_linked_paid_balance(
         {"$set": {"stripe_charge_id": "ch_gate6_refund", "refunded_amount": 1200}},
     )
     exhausted = client.post(
-        "/api/invoices/invoice-owner-one/refund",
+        "/api/invoices/invoice-owner-one/stripe-refund",
         headers=_auth_headers("billing_admin", "admin"),
         json={"amount": 1},
     )

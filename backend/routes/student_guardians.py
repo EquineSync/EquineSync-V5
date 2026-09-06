@@ -17,7 +17,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr, Field
 
 from core import audit
+from core.auth import hash_pwd
 from core.minor_safety import (
+    AUTHORITY_SCOPE_ACCOUNT_CREATION,
     AUTHORITY_SCOPE_RELATIONSHIP_ADMINISTRATION,
     CONSENT_GRANTED,
     CONSENT_REQUIRED,
@@ -25,11 +27,14 @@ from core.minor_safety import (
     GUARDIAN_LINK_ACTIVE,
     GUARDIAN_LINK_PENDING,
     GUARDIAN_WORKFLOW_CONSENT_COLLECTION,
+    MINOR_STATUS_UNDER_13,
     MINOR_STATUS_UNKNOWN,
     STUDENT_PROFILE_COLLECTION,
+    WORKFLOW_ACCOUNT_CREATION,
     WORKFLOW_AUTHORITY_SCOPES,
     WORKFLOW_CONSENT_REQUIRED,
     WORKFLOW_LESSON_READY,
+    account_creation_decision,
     audit_safe_guardian_minor_metadata,
     audit_safe_minor_metadata,
     guardian_minor_public_error_detail,
@@ -37,6 +42,7 @@ from core.minor_safety import (
     load_guardian_minor_authority_rows,
     minor_status_for_student,
     normalize_minor_status,
+    release_adult_guardian_links,
     requires_guardian,
     student_workflow_gate,
 )
@@ -96,6 +102,19 @@ class GuardianLinkRevoke(BaseModel):
     reason: Optional[str] = Field(default=None, max_length=200)
 
 
+class StudentIssueLoginBody(BaseModel):
+    """Founder decision, 6 Sep 2026: a 13-17 rider's own login can be created
+    only once a qualifying guardian has granted WORKFLOW_ACCOUNT_CREATION
+    consent (via the existing `/guardian-consents` endpoint) -- this body
+    just supplies the credentials and the same consent scope reference used
+    to grant that consent, so the gate can verify it actually covers this act.
+    """
+    email: EmailStr
+    password: str = Field(..., min_length=8)
+    scope_reference: str = Field(..., min_length=1, max_length=200)
+    policy_version: str = Field(default="v1", min_length=1, max_length=80)
+
+
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -136,6 +155,14 @@ async def _load_student_or_404(db, user: Dict[str, Any], student_id: str) -> Dic
     )
     if not student:
         raise HTTPException(status_code=404, detail="Student profile not found")
+    # Founder decision, 6 Sep 2026: a minor's account is released from guardian
+    # oversight at 18 -- lazily reconcile on every read rather than needing a
+    # scheduled job, same pattern the rest of this codebase already uses for
+    # this kind of derived state. Best-effort: never blocks the read.
+    try:
+        await release_adult_guardian_links(db, student)
+    except Exception:
+        pass
     return student
 
 
@@ -312,6 +339,14 @@ def build_router(
             "updated_at": _iso(_now_utc()),
         }
         doc["minor_status"] = minor_status_for_student(doc)
+        # Founder decision, 6 Sep 2026: no account or profile of any kind for a
+        # rider under 13 -- checked here too, not just at self-signup, since
+        # this is the staff-facing creation path.
+        if doc["minor_status"] == MINOR_STATUS_UNDER_13:
+            raise HTTPException(
+                status_code=422,
+                detail="EquineSync does not create accounts or profiles for riders under 13.",
+            )
         await db[STUDENT_PROFILE_COLLECTION].insert_one(doc)
         await _audit_minor_event(
             db=db,
@@ -496,6 +531,16 @@ def build_router(
         if existing:
             return existing
 
+        # Founder decision, 6 Sep 2026: a guardian retains access to ALL parts
+        # of a minor's account -- a caller cannot narrow a guardian's scopes
+        # on a minor's link. (Full access is still the pre-existing default
+        # for an adult's guardian-adjacent links too; this just makes it
+        # non-negotiable while the linked student is a minor.)
+        requested_scopes = body.authority_scopes
+        if requires_guardian(student.get("minor_status")) and requested_scopes is not None:
+            full = _default_authority_scopes()
+            if sorted({s.strip().upper() for s in requested_scopes}) != full:
+                requested_scopes = None  # force full access; don't error on a narrower request
         link = {
             "id": new_id(),
             "barn_id": barn_id,
@@ -505,7 +550,7 @@ def build_router(
             "is_primary": bool(body.is_primary),
             "status": GUARDIAN_LINK_ACTIVE,
             "consent_status": CONSENT_GRANTED if requires_guardian(student.get("minor_status")) else "not_required",
-            "authority_scopes": _normalize_authority_scopes(body.authority_scopes),
+            "authority_scopes": _normalize_authority_scopes(requested_scopes),
             "restricted_scopes": [],
             "restricted_workflows": [],
             "disputed": False,
@@ -596,6 +641,97 @@ def build_router(
             _db=db,
         )
         return consent
+
+    @router.post("/{student_id}/issue-login")
+    async def issue_student_login(
+        student_id: str,
+        body: StudentIssueLoginBody,
+        request: Request,
+        user=Depends(get_current_user),
+    ):
+        """Founder decision, 6 Sep 2026: a minor's own login credentials get
+        created only after the workflow began with a guardian's authorization
+        -- enforced here against the same WORKFLOW_ACCOUNT_CREATION consent
+        `/guardian-consents` already grants, not a new parallel mechanism.
+        Staff-operated like every other endpoint in this router; what proves
+        guardian involvement is the granted consent record, not who clicks
+        the button.
+        """
+        _require_student_manager(user)
+        student = await _load_student_or_404(db, user, student_id)
+        barn_id = resolve_barn_id(user)
+
+        if student.get("linked_user_id"):
+            raise HTTPException(status_code=409, detail="This student already has a login")
+
+        creation_gate = account_creation_decision(student.get("minor_status"))
+        if creation_gate["decision"] == "block":
+            # under-13 -- should never reach here given the create-time block,
+            # but this is the defense-in-depth backstop for it.
+            raise HTTPException(status_code=422, detail=creation_gate["message"])
+
+        gate = await _guard_student_workflow(
+            db=db,
+            student=student,
+            workflow=WORKFLOW_ACCOUNT_CREATION,
+            scope_reference=body.scope_reference,
+            policy_version=body.policy_version,
+            action="issue_login",
+        )
+        if gate["decision"] != "allow":
+            await audit.record(
+                action="student_profile.login_issue_blocked",
+                user=user,
+                request=request,
+                resource_type="student_profile",
+                resource_id=student_id,
+                outcome="denied",
+                metadata=audit_safe_guardian_minor_metadata(gate),
+                _db=db,
+            )
+            raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(gate))
+
+        existing = await db.users.find_one({"email": body.email.lower()})
+        if existing:
+            raise HTTPException(status_code=400, detail="Email already registered")
+
+        new_user_id = new_id()
+        now = _iso(_now_utc())
+        new_user = {
+            "id": new_user_id,
+            "email": body.email.lower(),
+            "full_name": student.get("display_name"),
+            "role": "rider",
+            "role_status": "active",
+            "barn_id": barn_id,
+            "password_hash": hash_pwd(body.password),
+            "email_verified": False,
+            "birthdate": student.get("birthdate"),
+            "minor_status": student.get("minor_status"),
+            "student_profile_id": student_id,
+            "created_at": now,
+        }
+        await db.users.insert_one(new_user)
+        await db[STUDENT_PROFILE_COLLECTION].update_one(
+            {"id": student_id, "barn_id": barn_id},
+            {
+                "$set": {
+                    "linked_user_id": new_user_id,
+                    "status": "lesson_ready" if student.get("status") == "guardian_pending" else student.get("status"),
+                    "updated_at": now,
+                }
+            },
+        )
+        await audit.record(
+            action="student_profile.login_issued",
+            user=user,
+            request=request,
+            resource_type="user",
+            resource_id=new_user_id,
+            metadata={"student_profile_id": student_id, **audit_safe_guardian_minor_metadata(gate)},
+            _db=db,
+        )
+        return {"ok": True, "user_id": new_user_id}
 
     @router.post("/{student_id}/guardian-links/{link_id}/revoke")
     async def revoke_guardian_link(

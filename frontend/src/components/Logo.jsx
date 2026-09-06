@@ -46,7 +46,7 @@ export const Logo = ({
 
   const Wrapper = linkTo ? Link : "span";
   const wrapperProps = linkTo
-    ? { to: linkTo, "aria-label": "Equine Sync home" }
+    ? { to: linkTo, "aria-label": "EquineSync home" }
     : {};
 
   if (variant === "icon" || !withText) {

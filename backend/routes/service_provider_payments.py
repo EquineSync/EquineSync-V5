@@ -1,0 +1,578 @@
+"""routes/service_provider_payments.py — provider invoicing, collection, and
+payout (G1, Stripe Connect).
+
+Founder decision (6 Sep): provider payments move real money through Stripe
+Connect — a provider (vet/farrier/service_provider) onboards a Connected
+Account, invoices a horse owner for a visit, and gets paid out by Stripe on
+that account's own payout schedule. EquineSync is the merchant of record on
+the Checkout Session and takes a platform fee via `application_fee_amount`
+(the standard Stripe Connect "destination charge" pattern) — Stripe itself
+handles the actual transfer and payout timing once the charge succeeds, so
+this file never move money to a bank account directly.
+
+Founder decisions D1-D4 (adopted from the formal Provider Payments and
+Platform Fee Policy, and the Provider Onboarding, Connected Accounts, and
+KYC Policy): commission rate is now set (`platform_fee_cents()` in
+core/provider_payments.py — 1.5% standard, $40 cap, tier lookup, see that
+module's docstring), Stripe's payout-schedule default is kept as-is (D2 —
+left at each Connected Account's own dashboard-configured cadence rather
+than forced from code), Stripe remains the 1099-K filer (D3 — no
+EquineSync-side tax-reporting surface needed), and Connect account
+creation now asks whether the payee is an individual or a business entity
+(D4's Legal-Payee Principle) instead of hardcoding "individual".
+
+Still deliberately scoped out of this slice (flagged, not guessed at —
+see the KYC policy's richer requirements for what these would need):
+practice-level shared Connected Accounts across multiple practitioners in
+one legal entity, an Authorized Representative concept, the policy's full
+multi-state payout-eligibility model (this codebase still uses the
+original 4-value CONNECT_STATUS_* enum), and elevated-verification/
+step-up-auth workflows for changing payout banking details. Those are a
+real architecture change, not a slice of this one.
+
+Mixed-auth router: the Stripe webhook is anonymous (signature-verified
+instead); everything else requires a logged-in provider or horse owner.
+Uses the *_optional_auth facility dependency in server.py, same as
+routes/subscriptions.py and routes/membership.py, so the webhook is never
+blocked by a disabled/restricted facility.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from core import audit
+from core.provider_access import (
+    is_provider_user,
+    provider_service_provider_ids,
+    require_provider_horse_access,
+)
+from core.provider_payments import (
+    CONNECT_STATUS_NOT_STARTED,
+    PROVIDER_INVOICE_STATUSES,
+    compute_provider_invoice_money,
+    connect_status_from_account,
+    platform_fee_cents,
+    refundable_cents,
+    total_cents,
+)
+from core.stripe_client import (
+    construct_webhook_event,
+    stripe_client,
+    stripe_key_mode,
+    stripe_live_session_enabled,
+)
+from core.tenancy import barn_filter, stamp_barn
+
+logger = logging.getLogger("equinesync.provider_payments")
+
+_LIVE_KEY_MODES = {"restricted_live", "secret_live"}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(dt: datetime) -> str:
+    return dt.isoformat()
+
+
+def _is_production() -> bool:
+    return (os.environ.get("ENVIRONMENT") or os.environ.get("ENV") or "").strip().lower() in {
+        "production", "prod",
+    }
+
+
+def _require_provider(user: Dict[str, Any]) -> None:
+    if not is_provider_user(user):
+        raise HTTPException(403, "Service provider account required")
+
+
+def _require_live_provider_payments_guard() -> bool:
+    """Same founder-readiness shape as checkout/refund/void/credit/dunning:
+    a test/dev key is never gated (provable end-to-end first); a live key
+    needs STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED on top of the mode check."""
+    mode = stripe_key_mode(os.environ.get("STRIPE_API_KEY"))
+    if mode not in _LIVE_KEY_MODES:
+        return False
+    if not stripe_live_session_enabled("provider_payments"):
+        raise HTTPException(
+            503, "Live provider payments require founder readiness approval before they can be enabled.")
+    return True
+
+
+class ConnectOnboardingIn(BaseModel):
+    """D4 (Provider Onboarding, Connected Accounts, and KYC Policy):
+    the Legal-Payee Principle (§3) means the payout recipient should be
+    whoever is legally entitled to the money -- an incorporated practice
+    onboards as the entity, not the individual practitioner who happens to
+    create invoices (§4); a true sole proprietor onboards individually
+    (§5). Only asked at Connect account *creation*; changing it afterward
+    is a material legal-entity change (§25-26) this endpoint deliberately
+    does not handle -- that needs its own reviewed flow, not a silent
+    PATCH.
+    """
+    business_type: Literal["individual", "company"] = "individual"
+
+
+class LineItemIn(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    description: Optional[str] = None
+    quantity: Optional[float] = None
+    unit_amount: Optional[float] = None
+    amount: Optional[float] = None
+
+
+class ProviderInvoiceIn(BaseModel):
+    horse_id: str
+    items: List[LineItemIn]
+    due_date: Optional[str] = None
+    notes: Optional[str] = None
+    discount: float = 0.0
+    tax_rate: float = 0.0
+
+
+class ProviderInvoiceVoidBody(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
+class ProviderInvoiceRefundBody(BaseModel):
+    amount_cents: Optional[int] = Field(
+        None, gt=0, description="Partial refund amount; omit for a full refund of the remaining balance.")
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
+def _line_amount(li: LineItemIn) -> float:
+    for name, val in (("quantity", li.quantity), ("unit_amount", li.unit_amount), ("amount", li.amount)):
+        if val is not None and float(val) < 0:
+            raise HTTPException(422, f"Line item {name} cannot be negative")
+    if li.amount is not None:
+        return round(float(li.amount), 2)
+    if li.quantity is not None and li.unit_amount is not None:
+        return round(float(li.quantity) * float(li.unit_amount), 2)
+    raise HTTPException(422, "Each line item needs 'amount', or both 'quantity' and 'unit_amount'")
+
+
+def _normalize_line(li: LineItemIn) -> dict:
+    d = li.model_dump(exclude_none=True)
+    d["amount"] = _line_amount(li)
+    return d
+
+
+def _safe_invoice(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in row.items() if k != "_id"}
+
+
+async def log_provider_billing_action(
+    db, *, tier: str, action: str, user: Dict[str, Any], request: Request,
+    invoice_id: str, metadata: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Append-only ledger for this surface's own refund/void authority,
+    parallel to routes/admin_billing_actions.py's `billing_actions` for
+    subscriptions -- kept as its own collection rather than shared, same
+    reasoning as this surface already keeping its own webhook secret and
+    its own billing-events collection. `tier` is "provider" (the invoice's
+    own issuer acting on it) or "platform" (a platform-admin override,
+    logged from routes/admin_billing_actions.py) so one collection answers
+    "who did what to this invoice" across both authorities.
+    """
+    entry = {
+        "id": f"provider_billing_action_{uuid.uuid4().hex[:12]}",
+        "action": action,
+        "tier": tier,
+        "invoice_id": invoice_id,
+        "performed_by": user.get("id"),
+        "created_at": _iso(_now()),
+        **metadata,
+    }
+    await db.provider_billing_actions.insert_one(entry)
+    await audit.record(
+        action=f"provider_invoice.{action}", user=user, request=request,
+        resource_type="provider_invoice", resource_id=invoice_id,
+        metadata={k: v for k, v in metadata.items()
+                  if k in ("amount_cents", "reason", "stripe_refund_id", "is_live")},
+    )
+    return entry
+
+
+def build_router(*, db, get_current_user) -> APIRouter:
+    router = APIRouter(tags=["service-provider-payments"])
+
+    # =========================================================================
+    # Stripe Connect onboarding — the provider's own person-level identity,
+    # stored on their user document (not the barn-scoped `service_providers`
+    # catalog row, which may have one row per barn for the same human).
+    # =========================================================================
+
+    @router.post("/service-provider/connect/onboarding-link")
+    async def create_onboarding_link(request: Request, body: ConnectOnboardingIn = ConnectOnboardingIn(),
+                                     user=Depends(get_current_user)):
+        _require_provider(user)
+        is_live = _require_live_provider_payments_guard()
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+
+        account_id = user.get("stripe_connect_account_id")
+        if not account_id:
+            account = client.v1.accounts.create(params={
+                "type": "express",
+                "email": user.get("email"),
+                "business_type": body.business_type,
+                "metadata": {"equinesync_user_id": str(user.get("id") or "")},
+            })
+            account_obj = account if isinstance(account, dict) else account.to_dict()
+            account_id = account_obj.get("id")
+            await db.users.update_one(
+                {"id": user["id"]},
+                {"$set": {
+                    "stripe_connect_account_id": account_id,
+                    "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
+                    "stripe_connect_business_type": body.business_type,
+                    "stripe_connect_created_at": _iso(_now()),
+                }},
+            )
+
+        base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+        link = client.v1.account_links.create(params={
+            "account": account_id,
+            "type": "account_onboarding",
+            "refresh_url": f"{base_url}/service-provider/connect/refresh",
+            "return_url": f"{base_url}/service-provider/connect/complete",
+        })
+        link_obj = link if isinstance(link, dict) else link.to_dict()
+
+        await audit.record(
+            action="provider.connect.onboarding_link_created", user=user, request=request,
+            resource_type="stripe_connect_account", resource_id=account_id,
+            metadata={"is_live": is_live},
+        )
+        return {"url": link_obj.get("url"), "stripe_connect_account_id": account_id}
+
+    @router.get("/service-provider/connect/status")
+    async def connect_status(user=Depends(get_current_user)):
+        _require_provider(user)
+        account_id = user.get("stripe_connect_account_id")
+        if not account_id:
+            return {"status": CONNECT_STATUS_NOT_STARTED, "stripe_connect_account_id": None}
+        return {
+            "status": user.get("stripe_connect_status") or CONNECT_STATUS_NOT_STARTED,
+            "stripe_connect_account_id": account_id,
+        }
+
+    # =========================================================================
+    # Provider-created invoices — billed to the horse's owner.
+    # =========================================================================
+
+    @router.post("/service-provider/invoices")
+    async def create_provider_invoice(body: ProviderInvoiceIn, request: Request,
+                                      user=Depends(get_current_user)):
+        _require_provider(user)
+        horse = await require_provider_horse_access(db, user, body.horse_id)
+        owner_id = horse.get("owner_id")
+        if not owner_id:
+            raise HTTPException(409, "This horse has no owner on file to invoice.")
+
+        items = [_normalize_line(li) for li in body.items]
+        if not items:
+            raise HTTPException(422, "An invoice needs at least one line item")
+        subtotal, discount, tax_rate, tax_amount, total = compute_provider_invoice_money(
+            items, body.discount, body.tax_rate)
+
+        provider_ids = await provider_service_provider_ids(db, user)
+        invoice_id = f"pinv_{uuid.uuid4().hex[:24]}"
+        doc = {
+            "id": invoice_id,
+            "barn_id": horse.get("barn_id"),
+            "provider_user_id": user.get("id"),
+            "provider_id": provider_ids[0] if provider_ids else None,
+            "provider_name": user.get("full_name") or user.get("email"),
+            "horse_id": body.horse_id,
+            "horse_name": horse.get("name"),
+            "owner_id": owner_id,
+            "items": items,
+            "subtotal": subtotal,
+            "discount": discount,
+            "tax_rate": tax_rate,
+            "tax_amount": tax_amount,
+            "total": total,
+            "due_date": body.due_date,
+            "notes": body.notes,
+            "status": "open",
+            "created_at": _iso(_now()),
+        }
+        stamp_barn(user, doc)
+        await db.provider_invoices.insert_one(doc)
+        await audit.record(
+            action="provider_invoice.created", user=user, request=request,
+            resource_type="provider_invoice", resource_id=invoice_id,
+            metadata={"amount": total, "horse_id": body.horse_id, "owner_id": owner_id},
+        )
+        return _safe_invoice(doc)
+
+    @router.get("/service-provider/invoices")
+    async def list_provider_invoices(user=Depends(get_current_user)):
+        _require_provider(user)
+        rows = await db.provider_invoices.find(
+            {"provider_user_id": user["id"]}, {"_id": 0},
+        ).sort([("created_at", -1)]).to_list(length=500)
+        return rows
+
+    # =========================================================================
+    # Provider-tier refund/void authority (FD-OPS-024's shape, applied to this
+    # surface's own real money movement). A provider may void their own
+    # unpaid invoice, or refund their own paid one -- see
+    # routes/admin_billing_actions.py for the platform-tier override that
+    # covers any provider invoice for dispute resolution.
+    # =========================================================================
+
+    @router.post("/service-provider/invoices/{invoice_id}/void")
+    async def void_provider_invoice(invoice_id: str, body: ProviderInvoiceVoidBody, request: Request,
+                                    user=Depends(get_current_user)):
+        _require_provider(user)
+        existing = await db.provider_invoices.find_one(
+            {"id": invoice_id, "provider_user_id": user["id"]}, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Invoice not found")
+        if existing.get("status") == "void":
+            return _safe_invoice(existing)  # idempotent no-op
+        if existing.get("status") in ("paid", "refunded"):
+            raise HTTPException(409, "A paid invoice cannot be voided; issue a refund instead.")
+
+        await db.provider_invoices.update_one(
+            {"id": invoice_id},
+            {"$set": {
+                "status": "void",
+                "voided_at": _iso(_now()),
+                "voided_by": user.get("id"),
+                "void_reason": body.reason,
+            }},
+        )
+        await log_provider_billing_action(
+            db, tier="provider", action="void", user=user, request=request,
+            invoice_id=invoice_id, metadata={"reason": body.reason},
+        )
+        return _safe_invoice(await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0}))
+
+    @router.post("/service-provider/invoices/{invoice_id}/refund")
+    async def refund_provider_invoice(invoice_id: str, body: ProviderInvoiceRefundBody, request: Request,
+                                      user=Depends(get_current_user)):
+        _require_provider(user)
+        existing = await db.provider_invoices.find_one(
+            {"id": invoice_id, "provider_user_id": user["id"]}, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Invoice not found")
+        if existing.get("status") not in ("paid", "refunded"):
+            raise HTTPException(409, "Only a paid invoice can be refunded")
+        if not existing.get("stripe_payment_intent_id"):
+            raise HTTPException(409, "This invoice has no recorded payment to refund.")
+
+        paid_cents = total_cents(existing.get("total") or 0)
+        already_refunded = int(existing.get("refunded_amount_cents") or 0)
+        remaining = refundable_cents(paid_cents, already_refunded)
+        amount_cents = body.amount_cents if body.amount_cents is not None else remaining
+        if amount_cents <= 0 or amount_cents > remaining:
+            raise HTTPException(
+                422, f"Refund amount must be between 1 and the remaining refundable balance ({remaining} cents).")
+
+        is_live = _require_live_provider_payments_guard()
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        # reverse_transfer pulls the corresponding amount back out of the
+        # provider's Connected Account balance (it was moved there by the
+        # original destination charge); refund_application_fee returns
+        # EquineSync's own cut proportionally. Without both, a refund here
+        # would leave the provider holding funds for an invoice the owner
+        # was actually refunded on, or leave the platform's fee uncollected
+        # back from the owner -- either way the books wouldn't balance.
+        refund = client.v1.refunds.create(params={
+            "payment_intent": existing["stripe_payment_intent_id"],
+            "amount": amount_cents,
+            "reverse_transfer": True,
+            "refund_application_fee": True,
+            "reason": "requested_by_customer",
+            "metadata": {
+                "equinesync_reason": body.reason[:500],
+                "equinesync_actor_user_id": str(user.get("id") or ""),
+                "provider_invoice_id": invoice_id,
+            },
+        })
+        refund_obj = refund if isinstance(refund, dict) else refund.to_dict()
+        stripe_refund_id = refund_obj.get("id")
+
+        new_refunded = already_refunded + amount_cents
+        new_status = "refunded" if new_refunded >= paid_cents else "paid"
+        await db.provider_invoices.update_one(
+            {"id": invoice_id},
+            {"$set": {
+                "status": new_status,
+                "refunded_amount_cents": new_refunded,
+                "last_refunded_at": _iso(_now()),
+                "last_refund_reason": body.reason,
+            }},
+        )
+        entry = await log_provider_billing_action(
+            db, tier="provider", action="refund", user=user, request=request,
+            invoice_id=invoice_id,
+            metadata={
+                "amount_cents": amount_cents,
+                "reason": body.reason,
+                "stripe_refund_id": stripe_refund_id,
+                "is_live": is_live,
+            },
+        )
+        return {"ok": True, "stripe_refund_id": stripe_refund_id, "amount_cents": amount_cents,
+                "status": new_status, "action": entry}
+
+    # =========================================================================
+    # Owner-facing: view and pay a provider invoice.
+    # =========================================================================
+
+    @router.get("/provider-invoices")
+    async def list_owner_provider_invoices(user=Depends(get_current_user)):
+        rows = await db.provider_invoices.find(
+            barn_filter(user, {"owner_id": user["id"]}), {"_id": 0},
+        ).sort([("created_at", -1)]).to_list(length=500)
+        return rows
+
+    @router.post("/provider-invoices/{invoice_id}/checkout")
+    async def checkout_provider_invoice(invoice_id: str, request: Request,
+                                        user=Depends(get_current_user)):
+        scope = barn_filter(user, {"id": invoice_id, "owner_id": user["id"]})
+        invoice = await db.provider_invoices.find_one(scope, {"_id": 0})
+        if not invoice:
+            raise HTTPException(404, "Invoice not found")
+        if invoice.get("status") != "open":
+            raise HTTPException(409, f"Invoice is {invoice.get('status')}, not open for payment.")
+
+        provider = await db.users.find_one(
+            {"id": invoice.get("provider_user_id")},
+            {
+                "_id": 0, "stripe_connect_account_id": 1, "stripe_connect_status": 1,
+                "provider_billing_tier": 1, "provider_billing_fee_bps_override": 1,
+            },
+        )
+        connect_account_id = (provider or {}).get("stripe_connect_account_id")
+        if not connect_account_id or (provider or {}).get("stripe_connect_status") != "active":
+            raise HTTPException(409, "This provider has not completed payment onboarding yet.")
+
+        is_live = _require_live_provider_payments_guard()
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        amount_cents = total_cents(invoice["total"])
+        fee_cents = platform_fee_cents(
+            amount_cents,
+            tier=(provider or {}).get("provider_billing_tier"),
+            override_bps=(provider or {}).get("provider_billing_fee_bps_override"),
+        )
+        base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+
+        session = client.v1.checkout.sessions.create(params={
+            "mode": "payment",
+            "line_items": [{
+                "price_data": {
+                    "currency": "usd",
+                    "product_data": {"name": f"{invoice.get('provider_name') or 'Provider'} — {invoice.get('horse_name') or 'service'}"},
+                    "unit_amount": amount_cents,
+                },
+                "quantity": 1,
+            }],
+            "payment_intent_data": {
+                "application_fee_amount": fee_cents,
+                "transfer_data": {"destination": connect_account_id},
+                "metadata": {"provider_invoice_id": invoice_id},
+            },
+            "metadata": {"provider_invoice_id": invoice_id},
+            "success_url": f"{base_url}/billing/provider-invoices/{invoice_id}?paid=1",
+            "cancel_url": f"{base_url}/billing/provider-invoices/{invoice_id}",
+        })
+        session_obj = session if isinstance(session, dict) else session.to_dict()
+
+        await db.provider_invoices.update_one(
+            scope, {"$set": {
+                "stripe_checkout_session_id": session_obj.get("id"),
+                "platform_fee_cents": fee_cents,
+            }},
+        )
+        await audit.record(
+            action="provider_invoice.checkout_created", user=user, request=request,
+            resource_type="provider_invoice", resource_id=invoice_id,
+            metadata={"amount_cents": amount_cents, "fee_cents": fee_cents, "is_live": is_live},
+        )
+        return {"url": session_obj.get("url"), "stripe_checkout_session_id": session_obj.get("id")}
+
+    # =========================================================================
+    # Webhook — anonymous, signature-verified. A SEPARATE Stripe webhook
+    # endpoint/secret from subscriptions (routes/subscriptions.py) — these are
+    # one-off provider-invoice Checkout Sessions and Connect account updates,
+    # not subscription lifecycle events.
+    # =========================================================================
+
+    @router.post("/webhook/stripe-provider-payments")
+    async def provider_payments_webhook(request: Request):
+        payload = await request.body()
+        sig = request.headers.get("Stripe-Signature")
+        secret = os.environ.get("STRIPE_PROVIDER_WEBHOOK_SECRET")
+        api_key = os.environ.get("STRIPE_API_KEY")
+        if not api_key and _is_production():
+            raise HTTPException(500, "STRIPE_API_KEY is required in production.")
+
+        if secret:
+            try:
+                ev_obj = construct_webhook_event(payload=payload, sig_header=sig, secret=secret, api_key=api_key)
+                event = ev_obj if isinstance(ev_obj, dict) else (
+                    ev_obj.to_dict() if hasattr(ev_obj, "to_dict") else dict(ev_obj))
+            except Exception as ex:
+                logger.warning("stripe-provider-payments webhook signature invalid: %s", ex)
+                raise HTTPException(400, "Invalid webhook signature.")
+        else:
+            if _is_production():
+                raise HTTPException(500, "STRIPE_PROVIDER_WEBHOOK_SECRET is required in production.")
+            try:
+                import json
+                event = json.loads(payload or b"{}")
+            except Exception as ex:
+                logger.warning("stripe-provider-payments webhook parse failed (dev): %s", ex)
+                raise HTTPException(400, "Invalid webhook payload.")
+
+        event_id = event.get("id")
+        event_type = event.get("type") or ""
+        if event_id:
+            already = await db.provider_billing_events.find_one({"id": event_id}, {"_id": 0, "id": 1})
+            if already:
+                return {"ok": True, "duplicate": True}
+            await db.provider_billing_events.insert_one({
+                "id": event_id, "type": event_type, "received_at": _iso(_now()),
+            })
+
+        obj = (event.get("data") or {}).get("object") or {}
+
+        if event_type == "checkout.session.completed":
+            invoice_id = (obj.get("metadata") or {}).get("provider_invoice_id")
+            if invoice_id:
+                await db.provider_invoices.update_one(
+                    {"id": invoice_id},
+                    {"$set": {
+                        "status": "paid",
+                        "paid_at": _iso(_now()),
+                        "stripe_payment_intent_id": obj.get("payment_intent"),
+                    }},
+                )
+
+        elif event_type == "account.updated":
+            account_id = obj.get("id")
+            if account_id:
+                status = connect_status_from_account(obj)
+                await db.users.update_one(
+                    {"stripe_connect_account_id": account_id},
+                    {"$set": {
+                        "stripe_connect_status": status,
+                        "stripe_connect_updated_at": _iso(_now()),
+                    }},
+                )
+
+        return {"ok": True}
+
+    return router

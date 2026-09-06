@@ -18,7 +18,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from core.config import is_production, allow_seed_route, evaluate_seed_access
-from core.permissions import require
+from core.permissions import require, require_capability
 from core.tenancy import resolve_barn_id
 from core import audit
 
@@ -81,7 +81,10 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
             raise HTTPException(status_code=code, detail=detail)
         return await run_seed(db)
 
-    @router.post("/admin/tenant-reset")
+    @router.post(
+        "/admin/tenant-reset",
+        dependencies=[Depends(require_capability("admin:access", get_current_user))],
+    )
     async def tenant_reset(body: TenantResetBody, request: Request,
                             user=Depends(get_current_user)):
         require(user, "admin:access")

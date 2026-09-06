@@ -189,8 +189,12 @@ def test_bn5d_guardian_invite_and_lesson_ready_source_evidence():
     assert "_user_is_guardian_candidate(db, guardian_user_id, barn_id)" in STUDENT_GUARDIANS_SRC
     assert 'GUARDIAN_USER_ROLES = {"parent", "horse_owner"}' in STUDENT_GUARDIANS_SRC
     assert 'GUARDIAN_MEMBERSHIP_RELATIONSHIPS = {"parent", "owner"}' in STUDENT_GUARDIANS_SRC
-    assert "db.users.insert_one" not in STUDENT_GUARDIANS_SRC.split("async def create_guardian_link", 1)[1]
-    assert "db.users.update_one" not in STUDENT_GUARDIANS_SRC.split("async def create_guardian_link", 1)[1]
+    create_guardian_link_section = (
+        STUDENT_GUARDIANS_SRC.split("async def create_guardian_link", 1)[1]
+        .split("async def create_guardian_workflow_consent", 1)[0]
+    )
+    assert "db.users.insert_one" not in create_guardian_link_section
+    assert "db.users.update_one" not in create_guardian_link_section
     assert 'status == "lesson_ready"' in STUDENT_GUARDIANS_SRC
     assert 'raise HTTPException(status_code=409, detail="Active guardian required")' in STUDENT_GUARDIANS_SRC
 

@@ -14,7 +14,7 @@ import os
 
 from fastapi import APIRouter, Depends
 
-from core.permissions import require
+from core.permissions import require, require_capability
 from mailer import send as send_email, render as render_email
 from owner_digest import (
     build_digest_for_owner,
@@ -48,7 +48,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "text": render_digest_text(payload),
         }
 
-    @router.post("/notifications/digest/send-me")
+    @router.post(
+        "/notifications/digest/send-me",
+        dependencies=[Depends(require_capability("digest:read_own", get_current_user))],
+    )
     async def digest_send_me(user=Depends(get_current_user)):
         """Owner: trigger their own digest now (useful pre-domain-verification)."""
         require(user, "digest:read_own")
@@ -56,7 +59,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         res = await send_digest_to_owner(db, mailer_handle, user["id"])
         return res
 
-    @router.post("/admin/digest/run-now")
+    @router.post(
+        "/admin/digest/run-now",
+        dependencies=[Depends(require_capability("digest:admin", get_current_user))],
+    )
     async def digest_run_now(user=Depends(get_current_user)):
         """Admin: force-run today's digest pass (idempotent — won't double-send)."""
         require(user, "digest:admin")
@@ -78,14 +84,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "text": render_weekly_recap_text(payload),
         }
 
-    @router.post("/notifications/weekly-recap/send-me")
+    @router.post(
+        "/notifications/weekly-recap/send-me",
+        dependencies=[Depends(require_capability("digest:read_own", get_current_user))],
+    )
     async def weekly_recap_send_me(user=Depends(get_current_user)):
         """Owner: trigger their own weekly recap now."""
         require(user, "digest:read_own")
         mailer_handle = {"send": send_email, "render": render_email}
         return await send_weekly_recap_to_owner(db, mailer_handle, user["id"])
 
-    @router.post("/admin/weekly-recap/run-now")
+    @router.post(
+        "/admin/weekly-recap/run-now",
+        dependencies=[Depends(require_capability("digest:admin", get_current_user))],
+    )
     async def weekly_recap_run_now(user=Depends(get_current_user)):
         """Admin: force-run this week's recap pass (idempotent on ISO week key)."""
         require(user, "digest:admin")

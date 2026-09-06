@@ -39,7 +39,7 @@ TAG  = "_hl1c_test"
 
 
 @pytest.fixture
-def db():
+def db(_require_mongo):
     c = MongoClient(os.environ["MONGO_URL"])
     yield c[os.environ.get("DB_NAME") or "test_database"]
     c.close()
@@ -806,7 +806,7 @@ def test_admin_portal_route_lock_unchanged_after_1c(db):
     from tests.test_admin_portal_admin7a import (
         LOCKED_GET_ROUTES, LOCKED_POST_ROUTES, LOCKED_PATCH_ROUTES,
     )
-    assert len(LOCKED_GET_ROUTES) == 28
+    assert len(LOCKED_GET_ROUTES) == 29
     assert len(LOCKED_POST_ROUTES) == 10
     assert len(LOCKED_PATCH_ROUTES) == 1
 
