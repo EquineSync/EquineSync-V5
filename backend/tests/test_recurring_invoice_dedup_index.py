@@ -84,7 +84,12 @@ def _recurring_charge_doc(rc_id: str, barn_id: str = BARN_ID) -> dict:
         "rider_id": None,
         "student_profile_id": None,
         "billing_agreement_id": None,
-        "items": [{"description": "Board", "quantity": 1, "unit_amount": 1000}],
+        # compute_money() (routes/billing.py) requires each item to already
+        # carry a pre-computed "amount" -- normally done by _normalize_line()
+        # when a charge is created through the API's own POST endpoint. This
+        # test seeds recurring_charges directly, bypassing that normalization,
+        # so it must supply "amount" itself (quantity * unit_amount here).
+        "items": [{"description": "Board", "quantity": 1, "unit_amount": 1000, "amount": 1000}],
         "discount": 0,
         "tax_rate": 0,
         "day_of_month": 1,
