@@ -113,6 +113,35 @@ def _seed_billing_authority_fixture(db):
     ])
 
 
+class _FakeRefunds:
+    def __init__(self, calls):
+        self.calls = calls
+
+    def create(self, *, params, options=None):
+        self.calls.append(params)
+        return {"id": "re_test_refund", "status": "succeeded", "currency": "usd"}
+
+
+class _FakeStripeV1:
+    def __init__(self, calls):
+        self.refunds = _FakeRefunds(calls)
+
+
+class _FakeStripeClient:
+    def __init__(self, calls):
+        self.v1 = _FakeStripeV1(calls)
+
+
+def _patch_stripe_refunds(monkeypatch):
+    calls = []
+
+    def fake_stripe_client(api_key=None):
+        return _FakeStripeClient(calls)
+
+    monkeypatch.setattr("routes.billing.stripe_client", fake_stripe_client)
+    return calls
+
+
 def test_gate6_owner_cannot_mark_own_invoice_paid(client, isolated_app_database):
     _seed_billing_authority_fixture(isolated_app_database)
 
@@ -179,3 +208,118 @@ def test_gate6_owner_invoice_reads_remain_owner_scoped(client, isolated_app_data
     assert response.status_code == 200, response.text
     ids = {invoice["id"] for invoice in response.json()}
     assert ids == {"invoice-owner-one"}
+
+
+def test_gate6_admin_can_refund_stripe_linked_invoice(
+    client, isolated_app_database, monkeypatch
+):
+    _seed_billing_authority_fixture(isolated_app_database)
+    calls = _patch_stripe_refunds(monkeypatch)
+    isolated_app_database.invoices.update_one(
+        {"id": "invoice-owner-one"},
+        {"$set": {"status": "paid", "stripe_payment_intent_id": "pi_gate6_refund"}},
+    )
+
+    response = client.post(
+        "/api/invoices/invoice-owner-one/stripe-refund",
+        headers=_auth_headers("billing_admin", "admin"),
+        json={"amount": 45, "reason": "requested_by_customer"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert calls == [
+        {
+            "amount": 4500,
+            "metadata": {"equinesync_invoice_id": "invoice-owner-one"},
+            "payment_intent": "pi_gate6_refund",
+            "reason": "requested_by_customer",
+        }
+    ]
+    body = response.json()
+    assert body["status"] == "partially_refunded"
+    assert body["refunded_amount"] == 45.0
+    assert body["refunds"][0]["id"] == "re_test_refund"
+    audit = isolated_app_database.audit_log.find_one(
+        {"action": "invoice.refunded", "resource_id": "invoice-owner-one"},
+        {"_id": 0},
+    )
+    assert audit["resource_type"] == "invoice"
+    assert audit["metadata"] == {
+        "amount": 45.0,
+        "currency": "usd",
+        "refund_status": "partially_refunded",
+        "stripe_refund_id": "re_test_refund",
+        "payment_reference_type": "payment_intent",
+        "reason": "requested_by_customer",
+    }
+
+
+def test_gate6_refund_requires_financial_role(client, isolated_app_database, monkeypatch):
+    _seed_billing_authority_fixture(isolated_app_database)
+    calls = _patch_stripe_refunds(monkeypatch)
+    isolated_app_database.invoices.update_one(
+        {"id": "invoice-owner-one"},
+        {"$set": {"status": "paid", "stripe_payment_intent_id": "pi_gate6_refund"}},
+    )
+
+    response = client.post(
+        "/api/invoices/invoice-owner-one/stripe-refund",
+        headers=_auth_headers("owner_one", "horse_owner"),
+        json={"amount": 45},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Financial role required"
+    assert calls == []
+
+
+def test_gate6_refund_cross_barn_invoice_still_404_without_stripe_call(
+    client, isolated_app_database, monkeypatch
+):
+    _seed_billing_authority_fixture(isolated_app_database)
+    calls = _patch_stripe_refunds(monkeypatch)
+    isolated_app_database.invoices.update_one(
+        {"id": "invoice-other-barn"},
+        {"$set": {"status": "paid", "stripe_payment_intent_id": "pi_other_barn"}},
+    )
+
+    response = client.post(
+        "/api/invoices/invoice-other-barn/stripe-refund",
+        headers=_auth_headers("billing_admin", "admin"),
+        json={"amount": 1},
+    )
+
+    assert response.status_code == 404
+    assert calls == []
+
+
+def test_gate6_refund_requires_stripe_linked_paid_balance(
+    client, isolated_app_database, monkeypatch
+):
+    _seed_billing_authority_fixture(isolated_app_database)
+    calls = _patch_stripe_refunds(monkeypatch)
+    isolated_app_database.invoices.update_one(
+        {"id": "invoice-owner-one"},
+        {"$set": {"status": "paid"}},
+    )
+
+    missing_link = client.post(
+        "/api/invoices/invoice-owner-one/stripe-refund",
+        headers=_auth_headers("billing_admin", "admin"),
+        json={"amount": 45},
+    )
+    assert missing_link.status_code == 409
+    assert missing_link.json()["detail"] == "Invoice is not linked to a refundable Stripe payment"
+
+    isolated_app_database.invoices.update_one(
+        {"id": "invoice-owner-one"},
+        {"$set": {"stripe_charge_id": "ch_gate6_refund", "refunded_amount": 1200}},
+    )
+    exhausted = client.post(
+        "/api/invoices/invoice-owner-one/stripe-refund",
+        headers=_auth_headers("billing_admin", "admin"),
+        json={"amount": 1},
+    )
+    assert exhausted.status_code == 409
+    assert exhausted.json()["detail"] == "Invoice has already been fully refunded"
+    assert calls == []
