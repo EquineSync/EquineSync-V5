@@ -117,8 +117,6 @@ def register_lifecycle(app, *, send_nudges):
             await ensure_auth_token_indexes(db)
             # Phase 5A: additive indexes for the immutable audit_log collection.
             await ensure_audit_indexes(db)
-            # Phase 9B-2: partial unique index for recurring-invoice dedup.
-            await ensure_billing_indexes(db)
             # Codex backlog foundations: module records, location sharing, upload
             # intents, export manifests, and integration readiness collections.
             await ensure_backlog_indexes(db)
@@ -181,6 +179,20 @@ def register_lifecycle(app, *, send_nudges):
                 logger.info("Task engine: materialized %d initial occurrences.", created)
         except Exception:
             logger.exception("Task engine startup failed")
+
+        # Phase 9B-2 — partial unique index preventing duplicate recurring
+        # invoices. Isolated from the Task Engine bootstrap above (matching
+        # the Phase 15.B / HorseOps-1A shape below) so a failure here can't
+        # be masked by, or mask, an unrelated task-engine index failure --
+        # this is the concurrent-race backstop for routes/recurring_charges.py's
+        # existing find-then-insert dedup guard, and losing it silently would
+        # let a race produce a real duplicate invoice with no defense at all.
+        try:
+            await ensure_billing_indexes(db)
+        except Exception:
+            logger.exception("Phase 9B-2 recurring-invoice index creation failed (non-fatal in dev)")
+            if (os.environ.get("APP_ENV") or "development").lower() == "production":
+                raise
 
         # Phase 15.A — Stripe subscription catalog provisioning.
         # Idempotent. In PRODUCTION this validates configured Price IDs and
@@ -373,9 +385,24 @@ def register_lifecycle(app, *, send_nudges):
             asyncio.create_task(_materialize_loop())
 
         # ---------- Notification dispatcher ----------
+        async def _notification_dispatcher_supervisor(mailer_handle):
+            # Belt-and-suspenders alongside start_dispatcher's own
+            # ensure_indexes try/except: if start_dispatcher ever exits
+            # unexpectedly for any OTHER reason (its while True loop already
+            # catches exceptions from drain_once, but nothing upstream of
+            # that loop is guaranteed forever), restart it rather than
+            # letting the task die silently with an unretrieved exception.
+            while True:
+                try:
+                    await start_notification_dispatcher(db, mailer_handle)
+                    logger.error("Notification dispatcher exited unexpectedly; restarting.")
+                except Exception:
+                    logger.exception("Notification dispatcher crashed; restarting")
+                await asyncio.sleep(15)
+
         if os.environ.get("DISABLE_NOTIFICATIONS", "").lower() not in ("1", "true", "yes"):
             mailer_handle = {"send": send_email, "render": render_email}
-            asyncio.create_task(start_notification_dispatcher(db, mailer_handle))
+            asyncio.create_task(_notification_dispatcher_supervisor(mailer_handle))
 
         # ---------- Owner daily digest scheduler (Phase-C) ----------
         if os.environ.get("DISABLE_OWNER_DIGEST", "").lower() not in ("1", "true", "yes"):
@@ -470,6 +497,36 @@ def register_lifecycle(app, *, send_nudges):
 
             asyncio.create_task(_subscription_email_loop())
 
+        # ---------- G1 (second slice) — Dunning engine automatic tick ----------
+        # Walks every past_due/mid-dunning subscription's staged-nonpayment
+        # clock forward (day 31/45/60), same run_dunning_tick pass
+        # POST /admin/billing/dunning/tick calls on demand. Same shape as the
+        # subscription-email loop just above (sleep-loop task, its own
+        # DISABLE_* flag, per-iteration try/except so one bad row never
+        # halts the loop) — the first slice's docstring claim that "this
+        # codebase has no cron/worker infrastructure" was an oversight;
+        # this loop uses the exact infrastructure already sitting right
+        # here for the other dispatchers.
+        if os.environ.get("DISABLE_DUNNING_TICK", "").lower() not in ("1", "true", "yes"):
+            from core.dunning import run_dunning_tick
+
+            async def _dunning_loop():
+                # Stagger similarly to the subscription-email loop so both
+                # don't share boot-time.
+                await asyncio.sleep(180)
+                interval_seconds = int(os.environ.get(
+                    "DUNNING_TICK_INTERVAL_SECONDS", "3600"))  # hourly default
+                while True:
+                    try:
+                        result = await run_dunning_tick(db)
+                        if result["stats"].get("advanced"):
+                            logger.info("Dunning tick: %s", result["stats"])
+                    except Exception:
+                        logger.exception("Dunning tick loop iteration failed")
+                    await asyncio.sleep(max(60, interval_seconds))
+
+            asyncio.create_task(_dunning_loop())
+
         # Phase 10B: structured startup-complete log — booleans/strings only,
         # no secrets/URLs/keys. Mirrors the /api/health/ready posture.
         def _enabled(flag: str) -> bool:
@@ -484,7 +541,8 @@ def register_lifecycle(app, *, send_nudges):
         logger.info(
             "startup complete: env=%s db_ok=%s indexes_ensured=%s "
             "task_materializer=%s notifications=%s owner_digest=%s "
-            "weekly_recap=%s auto_nudges=%s subscription_emails=%s",
+            "weekly_recap=%s auto_nudges=%s subscription_emails=%s "
+            "dunning_tick=%s",
             "production" if os.environ.get("APP_ENV", "").lower() == "production" else "development",
             db_ok,
             snap["indexes_ensured"],
@@ -494,6 +552,7 @@ def register_lifecycle(app, *, send_nudges):
             _enabled("DISABLE_OWNER_WEEKLY_RECAP"),
             _enabled("DISABLE_AUTO_NUDGES"),
             _enabled("DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER"),
+            _enabled("DISABLE_DUNNING_TICK"),
         )
 
     @app.on_event("shutdown")

@@ -80,6 +80,26 @@ def stripe_live_session_enabled(
         return stripe_env_flag_enabled("STRIPE_LIVE_CHECKOUT_ENABLED", env=source)
     if session_kind == "portal":
         return stripe_env_flag_enabled("STRIPE_LIVE_PORTAL_ENABLED", env=source)
+    # Platform-admin refund/void/credit authority (FD-OPS-024) — each action
+    # gets its own kill switch, same shape as checkout/portal above, so one
+    # can be proven and enabled independently of the others.
+    if session_kind == "refund":
+        return stripe_env_flag_enabled("STRIPE_LIVE_REFUND_ENABLED", env=source)
+    if session_kind == "void":
+        return stripe_env_flag_enabled("STRIPE_LIVE_VOID_ENABLED", env=source)
+    if session_kind == "credit":
+        return stripe_env_flag_enabled("STRIPE_LIVE_CREDIT_ENABLED", env=source)
+    # Dunning-engine reinstatement fee (G1 staged nonpayment policy).
+    if session_kind == "dunning_fee":
+        return stripe_env_flag_enabled("STRIPE_LIVE_DUNNING_ENABLED", env=source)
+    # Provider payments (G1) — Stripe Connect onboarding links and the
+    # owner-facing Checkout Session that pays a provider invoice.
+    if session_kind == "provider_payments":
+        return stripe_env_flag_enabled("STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED", env=source)
+    # Trainer billing packages (G1) — Stripe Connect onboarding links and the
+    # owner-facing Checkout Session that buys a lesson package.
+    if session_kind == "trainer_packages":
+        return stripe_env_flag_enabled("STRIPE_LIVE_TRAINER_PACKAGES_ENABLED", env=source)
     return False
 
 

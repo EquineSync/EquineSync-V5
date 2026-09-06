@@ -50,6 +50,7 @@ from core.auth_tokens import (
 )
 from core.login_attempts import check_lockout, record_failure, clear_attempts
 from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id, facility_status_for
+from core.dunning import dunning_status_for
 from core import audit
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 
@@ -676,6 +677,10 @@ def build_router(db) -> APIRouter:
         # so the frontend can render a "Facility unavailable" banner
         # for soft-disabled barns. Other fields unchanged.
         user["facility_status"] = await facility_status_for(db, user)
+        # G1 (second slice) — same additive pattern as facility_status above:
+        # a generic {"stage", "restricted"} so the frontend can render a
+        # staged dunning banner without exposing subscription internals.
+        user["dunning_status"] = await dunning_status_for(db, user)
         return await user_safe_with_context(db, user)
 
     # ---------------- password reset ----------------
