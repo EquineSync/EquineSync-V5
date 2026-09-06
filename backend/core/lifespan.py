@@ -373,9 +373,24 @@ def register_lifecycle(app, *, send_nudges):
             asyncio.create_task(_materialize_loop())
 
         # ---------- Notification dispatcher ----------
+        async def _notification_dispatcher_supervisor(mailer_handle):
+            # Belt-and-suspenders alongside start_dispatcher's own
+            # ensure_indexes try/except: if start_dispatcher ever exits
+            # unexpectedly for any OTHER reason (its while True loop already
+            # catches exceptions from drain_once, but nothing upstream of
+            # that loop is guaranteed forever), restart it rather than
+            # letting the task die silently with an unretrieved exception.
+            while True:
+                try:
+                    await start_notification_dispatcher(db, mailer_handle)
+                    logger.error("Notification dispatcher exited unexpectedly; restarting.")
+                except Exception:
+                    logger.exception("Notification dispatcher crashed; restarting")
+                await asyncio.sleep(15)
+
         if os.environ.get("DISABLE_NOTIFICATIONS", "").lower() not in ("1", "true", "yes"):
             mailer_handle = {"send": send_email, "render": render_email}
-            asyncio.create_task(start_notification_dispatcher(db, mailer_handle))
+            asyncio.create_task(_notification_dispatcher_supervisor(mailer_handle))
 
         # ---------- Owner daily digest scheduler (Phase-C) ----------
         if os.environ.get("DISABLE_OWNER_DIGEST", "").lower() not in ("1", "true", "yes"):

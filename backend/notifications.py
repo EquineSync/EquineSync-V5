@@ -530,8 +530,20 @@ async def drain_once(db, mailer=None) -> int:
 
 
 async def start_dispatcher(db, mailer=None):
-    """Background loop. Cancelable via task cancellation."""
-    await ensure_indexes(db)
+    """Background loop. Cancelable via task cancellation.
+
+    ``ensure_indexes`` is best-effort here, matching the fail-open posture
+    used for index creation everywhere else in the app: a transient Mongo
+    blip (or an index-option conflict) at boot must not prevent the poll
+    loop below from ever starting. Without this try/except, an exception
+    here raised out of the coroutine before ``while True`` was ever
+    reached, permanently killing the dispatcher task with no restart and
+    no alert -- notifications just silently stopped.
+    """
+    try:
+        await ensure_indexes(db)
+    except Exception:
+        logger.exception("Could not create notification indexes; dispatcher starting anyway")
     await asyncio.sleep(8)  # let server settle after startup
     while True:
         try:
