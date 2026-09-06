@@ -45,7 +45,7 @@ TAG = "_hl1g_test"
 
 
 @pytest.fixture
-def db():
+def db(_require_mongo):
     mongo_url = os.environ.get("MONGO_URL")
     if not mongo_url:
         raise RuntimeError("MONGO_URL not configured; export it or add backend/.env")

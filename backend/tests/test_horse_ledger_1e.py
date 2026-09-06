@@ -42,7 +42,7 @@ PATCH_TIMEOUT = int(os.environ.get("HL1E_PATCH_TIMEOUT", "30"))
 
 
 @pytest.fixture
-def db():
+def db(_require_mongo):
     c = MongoClient(os.environ["MONGO_URL"])
     yield c[os.environ.get("DB_NAME") or "test_database"]
     c.close()
