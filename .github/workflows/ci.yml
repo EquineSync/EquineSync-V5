@@ -11,10 +11,16 @@ name: CI
 # See backend/tests/README.md for what the markers mean and how to run each set
 # locally.
 
+# Runs on pull requests (the pre-merge check) and on every push to main (the
+# post-merge check). A merge to main is a single push of the merge commit, so a
+# PR merge produces one main run, not a duplicate of the PR run: the PR run
+# tested the synthetic refs/pull/N/merge ref, the main run tests what actually
+# landed. Both runs compare against the committed known-failure baseline, so the
+# gate needs no PR context.
 on:
   push:
     branches:
-      - integrate-emergent-final-zip
+      - main
   pull_request:
 
 # A new push supersedes an in-flight run on the same ref.
