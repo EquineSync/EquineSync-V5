@@ -317,7 +317,11 @@ class TaskEngine:
             return 0
 
         tenant_id = template.get("tenant_id", DEFAULT_TENANT_ID)
-        barn_id = template.get("barn_id", PRIMARY_BARN_ID)
+        # `or`, not a two-arg .get(): a template carrying an explicit
+        # barn_id: null must not propagate that null into every task
+        # materialized from it (the backfill only ever stamps null ->
+        # primary, so primary is the one value it can legitimately mean).
+        barn_id = template.get("barn_id") or PRIMARY_BARN_ID
         existing_times = await self._existing_occurrence_times(tenant_id, template["id"], barn_id)
 
         new_docs = [
@@ -377,7 +381,7 @@ class TaskEngine:
         event_doc = {
             "id": new_id(),
             "tenant_id": tenant_id,
-            "barn_id": task.get("barn_id", PRIMARY_BARN_ID),
+            "barn_id": task.get("barn_id") or PRIMARY_BARN_ID,
             "event_type": event_type,
             "task_id": task.get("id"),
             "category": task.get("category"),
@@ -560,7 +564,7 @@ class TaskEngine:
         doc = {
             "id": new_id(),
             "tenant_id": tenant_id,
-            "barn_id": task.get("barn_id", PRIMARY_BARN_ID),
+            "barn_id": task.get("barn_id") or PRIMARY_BARN_ID,
             "template_id": None,
             "category": task.get("category"),
             "title": f"Follow-up: {task.get('title')}",
@@ -598,7 +602,7 @@ class TaskEngine:
         """
         side_effects: Dict[str, Any] = {}
         cat = task.get("category")
-        barn_id = task.get("barn_id", PRIMARY_BARN_ID)
+        barn_id = task.get("barn_id") or PRIMARY_BARN_ID
         try:
             if cat == "vet" and body.outcome in ("done", "partial"):
                 rec = self._build_vet_record(task, body, completion["id"], barn_id)

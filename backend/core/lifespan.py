@@ -75,13 +75,22 @@ BARN_BACKFILL_COLLECTIONS = [
 async def _backfill_barn_id(db) -> int:
     """Idempotent, additive backfill of barn_id=primary on legacy documents.
 
-    Only touches documents missing the field, so it is safe to re-run on every
-    boot (no destructive updates). Returns the total number of docs modified.
+    Touches documents whose barn_id is ABSENT or EXPLICITLY NULL, and nothing
+    else, so it is safe to re-run on every boot (no destructive updates).
+    Returns the total number of docs modified.
+
+    Why null too: ``barn_filter()`` is an exact match, so a document with
+    ``barn_id: null`` is invisible to every tenant-scoped read exactly like
+    a missing field is -- but a ``{"$exists": False}`` filter (what this
+    used to run) skips it, because the key exists. Such a document could
+    never self-heal. In MongoDB a ``{"barn_id": None}`` filter matches both
+    "field absent" and "field present and null", which is precisely the set
+    that needs stamping.
     """
     total = 0
     for coll in BARN_BACKFILL_COLLECTIONS:
         res = await db[coll].update_many(
-            {"barn_id": {"$exists": False}},
+            {"barn_id": None},
             {"$set": {"barn_id": PRIMARY_BARN_ID}},
         )
         total += res.modified_count
@@ -109,6 +118,10 @@ def register_lifecycle(app, *, send_nudges):
                 logger.exception("Seed failed: %s", e)
 
         # ---------- Task Engine bootstrap ----------
+        # Each independent index/integrity block below reports its own
+        # outcome to runtime_state by name; /api/health/ready turns any
+        # recorded failure into a 503 so the deploy gate sees it.
+        task_engine_indexed = False
         try:
             engine = TaskEngine(db, _track)
             await engine.ensure_indexes()
@@ -120,8 +133,9 @@ def register_lifecycle(app, *, send_nudges):
             # Codex backlog foundations: module records, location sharing, upload
             # intents, export manifests, and integration readiness collections.
             await ensure_backlog_indexes(db)
-            # Phase 10B: indexes ensured — surfaced on /api/health/ready.
-            runtime_state.mark_indexes_ensured()
+            # Phase 10B: task-engine index block done — surfaced on /api/health/ready.
+            runtime_state.mark_index_block("task_engine", True)
+            task_engine_indexed = True
             # Safe migration (Phase 2C): backfill email_verified=True for any pre-existing
             # users missing the field so verification rollout never locks them out.
             backfill = await db.users.update_many(
@@ -139,6 +153,7 @@ def register_lifecycle(app, *, send_nudges):
             try:
                 await ensure_account_membership_indexes(db)
                 membership_res = await backfill_account_memberships_from_users(db)
+                runtime_state.mark_index_block("account_memberships", True)
                 if membership_res.get("upserted") or membership_res.get("modified"):
                     logger.info(
                         "Build-Next-3A: account_memberships mirror backfill scanned=%d upserted=%d modified=%d skipped=%d.",
@@ -149,6 +164,7 @@ def register_lifecycle(app, *, send_nudges):
                     )
             except Exception:
                 logger.exception("Build-Next-3A account_memberships mirror foundation failed")
+                runtime_state.mark_index_block("account_memberships", False)
             # Build-Next-5A: additive parent/minor safeguard indexes only.
             # No routes or product behavior are enabled here; future BN5-B/C
             # phases will write student_profiles / guardian_links after the
@@ -156,8 +172,10 @@ def register_lifecycle(app, *, send_nudges):
             try:
                 await ensure_minor_safety_indexes(db)
                 await ensure_guardian_minor_safeguarding_indexes(db)
+                runtime_state.mark_index_block("minor_safety", True)
             except Exception:
                 logger.exception("Build-Next-5A minor safety index foundation failed")
+                runtime_state.mark_index_block("minor_safety", False)
             # Retained compatibility hook; production no longer creates templates automatically.
             admin_user = await db.users.find_one({"role": "admin"}, {"_id": 0, "id": 1})
             admin_id = admin_user.get("id") if admin_user else None
@@ -171,14 +189,22 @@ def register_lifecycle(app, *, send_nudges):
                 barn_filled = await _backfill_barn_id(db)
                 if barn_filled:
                     logger.info("Phase 4A/4B-7: backfilled barn_id=primary on %d documents.", barn_filled)
+                runtime_state.mark_index_block("barn_id_backfill", True)
             except Exception:
                 logger.exception("barn_id backfill failed")
+                runtime_state.mark_index_block("barn_id_backfill", False)
             # Initial materialization for the 14-day horizon (post-backfill)
             created = await engine.materialize_all()
             if created:
                 logger.info("Task engine: materialized %d initial occurrences.", created)
         except Exception:
             logger.exception("Task engine startup failed")
+            # Only an index failure counts against readiness here. A later
+            # step in this block (seed templates, materialization) failing
+            # after the indexes were already ensured is logged but does not
+            # misreport the index block as failed.
+            if not task_engine_indexed:
+                runtime_state.mark_index_block("task_engine", False)
 
         # Phase 9B-2 — partial unique index preventing duplicate recurring
         # invoices. Isolated from the Task Engine bootstrap above (matching
@@ -189,8 +215,10 @@ def register_lifecycle(app, *, send_nudges):
         # let a race produce a real duplicate invoice with no defense at all.
         try:
             await ensure_billing_indexes(db)
+            runtime_state.mark_index_block("billing_dedup", True)
         except Exception:
             logger.exception("Phase 9B-2 recurring-invoice index creation failed (non-fatal in dev)")
+            runtime_state.mark_index_block("billing_dedup", False)
             if (os.environ.get("APP_ENV") or "development").lower() == "production":
                 raise
 
@@ -226,8 +254,10 @@ def register_lifecycle(app, *, send_nudges):
             await db.subscription_addons.create_index("addon_code", unique=True)
             await db.subscription_addons.create_index("stripe_price_id", unique=True, sparse=True)
             await db.account_usage_limits.create_index("account_id", unique=True)
+            runtime_state.mark_index_block("stripe_id_uniqueness", True)
         except Exception:
             logger.exception("Phase 15.B index creation failed (non-fatal in dev)")
+            runtime_state.mark_index_block("stripe_id_uniqueness", False)
             if (os.environ.get("APP_ENV") or "development").lower() == "production":
                 raise
 
@@ -364,8 +394,10 @@ def register_lifecycle(app, *, send_nudges):
             await db.horse_ledger_audit.create_index(
                 [("actor_user_id", 1), ("ts", -1)]
             )
+            runtime_state.mark_index_block("horse_ledger", True)
         except Exception:
             logger.exception("HorseOps-1A index creation failed (non-fatal in dev)")
+            runtime_state.mark_index_block("horse_ledger", False)
             if (os.environ.get("APP_ENV") or "development").lower() == "production":
                 raise
 
@@ -408,8 +440,10 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_OWNER_DIGEST", "").lower() not in ("1", "true", "yes"):
             try:
                 await ensure_digest_indexes(db)
+                runtime_state.mark_index_block("owner_digest", True)
             except Exception:
                 logger.exception("Could not create digest indexes")
+                runtime_state.mark_index_block("owner_digest", False)
 
             async def _digest_loop():
                 # Default delivery hour is 07:00 barn-local; we use UTC offset for simplicity.
@@ -539,13 +573,14 @@ def register_lifecycle(app, *, send_nudges):
             db_ok = False
         snap = runtime_state.snapshot()
         logger.info(
-            "startup complete: env=%s db_ok=%s indexes_ensured=%s "
+            "startup complete: env=%s db_ok=%s indexes_ensured=%s index_blocks_failed=%s "
             "task_materializer=%s notifications=%s owner_digest=%s "
             "weekly_recap=%s auto_nudges=%s subscription_emails=%s "
             "dunning_tick=%s",
             "production" if os.environ.get("APP_ENV", "").lower() == "production" else "development",
             db_ok,
             snap["indexes_ensured"],
+            ",".join(snap["index_blocks_failed"]) or "none",
             _enabled("DISABLE_TASK_MATERIALIZER"),
             _enabled("DISABLE_NOTIFICATIONS"),
             _enabled("DISABLE_OWNER_DIGEST"),
