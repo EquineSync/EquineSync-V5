@@ -33,6 +33,13 @@ from core import provider_payments as pp  # noqa: E402
 from core import trainer_billing_packages as tbp  # noqa: E402
 from routes.trainer_billing_packages import build_router as build_tbp_router  # noqa: E402
 from routes.operations import build_router as build_operations_router  # noqa: E402
+from core.minor_safety import (  # noqa: E402
+    AUTHORITY_SCOPE_BILLING_PAYMENT,
+    CONSENT_GRANTED,
+    GUARDIAN_LINK_ACTIVE,
+    WORKFLOW_PAYMENT,
+    student_workflow_scope,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -331,7 +338,7 @@ def test_owner_can_browse_active_packages_only():
 def test_purchase_requires_trainer_onboarded():
     db = _FakeDB()
     db.trainer_packages.rows.append(_package_row())
-    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider"})
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult"})
     db.users.rows.append(_trainer())  # no connect account
     client, _ = _client(_owner(), db)
 
@@ -345,7 +352,7 @@ def test_purchase_creates_destination_charge_session(monkeypatch):
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
     db = _FakeDB()
     db.trainer_packages.rows.append(_package_row())
-    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider"})
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult"})
     db.users.rows.append(_trainer(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
     client, _ = _client(_owner(), db)
 
@@ -369,7 +376,7 @@ def test_purchase_uses_trainers_billing_tier(monkeypatch):
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
     db = _FakeDB()
     db.trainer_packages.rows.append(_package_row())
-    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider"})
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult"})
     db.users.rows.append(_trainer(
         stripe_connect_account_id="acct_1", stripe_connect_status="active",
         provider_billing_tier="pro",
@@ -409,6 +416,94 @@ def test_owner_sees_only_their_own_purchases():
 # ---------------------------------------------------------------------------
 # Webhook
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Guardian/minor payment guard on purchase (closes the deferral flagged in
+# the first slice). Same rules the other guarded money paths lock down:
+# unknown age fails closed, a minor needs a verified guardian link with
+# BILLING_PAYMENT authority plus a granted WORKFLOW_PAYMENT consent for the
+# exact scope, and a blocked purchase must leave no Stripe session and no
+# purchase row behind.
+# ---------------------------------------------------------------------------
+
+def _guard_setup(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.trainer_packages.rows.append(_package_row())
+    db.users.rows.append(_trainer(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
+    return calls, db
+
+
+def test_purchase_unknown_rider_age_fails_closed(monkeypatch):
+    calls, db = _guard_setup(monkeypatch)
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider"})  # no age/status
+    client, _ = _client(_owner(), db)
+
+    r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"})
+
+    assert r.status_code == 403, r.text
+    assert calls == []  # never reached Stripe
+    assert db.trainer_package_purchases.rows == []  # nothing written
+
+
+def test_purchase_for_minor_without_guardian_consent_is_blocked(monkeypatch):
+    calls, db = _guard_setup(monkeypatch)
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Kid Rider", "minor_status": "minor_13_to_17"})
+    client, _ = _client(_owner(), db)
+
+    r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"})
+
+    assert r.status_code == 403, r.text
+    assert calls == []
+    assert db.trainer_package_purchases.rows == []
+
+
+def test_purchase_for_minor_with_verified_guardian_consent_proceeds(monkeypatch):
+    calls, db = _guard_setup(monkeypatch)
+    # Rider is linked to a student profile; the buying owner is that student's
+    # verified guardian with BILLING_PAYMENT authority and a granted payment
+    # consent for exactly the scope the guard derives for this student.
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Kid Rider", "student_profile_id": "student_1"})
+    db.student_profiles.rows.append({"id": "student_1", "barn_id": "barn-1", "minor_status": "minor_13_to_17"})
+    scope = student_workflow_scope("student_1", WORKFLOW_PAYMENT)
+    db.guardian_links.rows.append({
+        "id": "link_1", "barn_id": "barn-1", "student_profile_id": "student_1",
+        "guardian_user_id": "owner-1", "status": GUARDIAN_LINK_ACTIVE,
+        "authority_scopes": [AUTHORITY_SCOPE_BILLING_PAYMENT], "version": 1,
+    })
+    db.guardian_workflow_consents.rows.append({
+        "id": "consent_1", "barn_id": "barn-1", "student_profile_id": "student_1",
+        "guardian_user_id": "owner-1", "workflow": WORKFLOW_PAYMENT,
+        "scope_reference": scope, "policy_version": "billing-payment-v1",
+        "status": CONSENT_GRANTED, "version": 1,
+    })
+    client, _ = _client(_owner(), db)
+
+    r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"})
+
+    assert r.status_code == 200, r.text
+    assert calls[0]["kind"] == "checkout_session"
+    purchase = db.trainer_package_purchases.rows[0]
+    assert purchase["guardian_guard_scope_reference"] == scope
+    assert purchase["guardian_guard_policy_version"] == "billing-payment-v1"
+    assert purchase["guardian_guard_state_token"]  # issued by the gate, persisted for later steps
+
+
+def test_purchase_adult_rider_needs_no_guardian_rows(monkeypatch):
+    calls, db = _guard_setup(monkeypatch)
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "age": 34})
+    client, _ = _client(_owner(), db)
+
+    r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"})
+
+    assert r.status_code == 200, r.text
+    assert calls[0]["kind"] == "checkout_session"
+    purchase = db.trainer_package_purchases.rows[0]
+    # No minor involved: scope falls back to the purchase itself.
+    assert purchase["guardian_guard_scope_reference"] == f"trainer_package_purchase:{purchase['id']}"
+
 
 def _webhook_client(db: _FakeDB):
     async def get_current_user():

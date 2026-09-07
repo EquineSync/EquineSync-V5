@@ -14,8 +14,14 @@ exactly (same founder decision, same shape): a Stripe Connect Express
 account per trainer, an owner-facing Checkout Session using the standard
 "destination charge" pattern, and a separate anonymous webhook. See
 core/trainer_billing_packages.py's docstring for what's deliberately
-deferred (commission rate, payout cadence, guardian-consent gating for a
-minor rider's purchase).
+deferred (payout cadence). Guardian-consent gating for a minor rider's
+purchase — deferred from the first slice — is now enforced here: a package
+purchase collects real money for a specific rider, which is exactly the
+case the guardian/minor payment guard exists for, so `purchase_package`
+runs the same WORKFLOW_PAYMENT gate routes/billing.py and
+routes/recurring_charges.py already run (same closure shape as those two —
+there is no shared module-level helper in this codebase; each money
+surface carries its own copy next to the code it guards).
 """
 from __future__ import annotations
 
@@ -29,6 +35,22 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import audit
+from core.minor_safety import (
+    DECISION_ALLOW,
+    MINOR_STATUS_ADULT,
+    MINOR_STATUS_MINOR_13_TO_17,
+    MINOR_STATUS_UNDER_13,
+    MINOR_STATUS_UNKNOWN,
+    STUDENT_PROFILE_COLLECTION,
+    WORKFLOW_PAYMENT,
+    audit_safe_guardian_minor_metadata,
+    guardian_minor_public_error_detail,
+    guardian_minor_workflow_gate,
+    load_guardian_minor_authority_rows,
+    minor_status_for_student,
+    normalize_minor_status,
+    student_workflow_scope,
+)
 from core.stripe_client import (
     construct_webhook_event,
     stripe_client,
@@ -111,6 +133,11 @@ class TrainerPackageIn(BaseModel):
 
 class PurchaseIn(BaseModel):
     rider_id: str
+    # Guardian/minor payment guard (same request shape routes/operations.py
+    # uses for lesson creation): a consented flow passes back the scope and
+    # state token it was issued; an adult rider needs neither.
+    guardian_guard_scope_reference: Optional[str] = None
+    guardian_state_token: Optional[str] = None
 
 
 def _safe_row(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -235,6 +262,115 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ).sort([("created_at", -1)]).to_list(length=500)
         return rows
 
+    # ---------------- Guardian/minor payment guard ----------------
+    # Faithful copy of routes/billing.py's subject-resolution + gate closures,
+    # narrowed to this surface's one subject: the rider the package is bought
+    # for (plus the buyer's own student profile, if the buyer is themself a
+    # rider buying for themself). Fails closed on unknown age, same as every
+    # other guarded money path (test_cgp006 GMS-T-001 locks that rule).
+
+    def _minor_status_from_age(age) -> str:
+        try:
+            years = int(age)
+        except (TypeError, ValueError):
+            return MINOR_STATUS_UNKNOWN
+        if years < 13:
+            return MINOR_STATUS_UNDER_13
+        if years < 18:
+            return MINOR_STATUS_MINOR_13_TO_17
+        return MINOR_STATUS_ADULT
+
+    async def _student_from_profile_id(user, student_profile_id):
+        if not student_profile_id:
+            return None
+        return await db[STUDENT_PROFILE_COLLECTION].find_one(
+            barn_filter(user, {"id": student_profile_id}), {"_id": 0},
+        )
+
+    async def _student_from_rider(user, rider: Optional[Dict[str, Any]]):
+        if not rider:
+            return None
+        if rider.get("student_profile_id"):
+            linked = await _student_from_profile_id(user, rider["student_profile_id"])
+            if linked:
+                return linked
+            return {
+                "id": rider["student_profile_id"],
+                "barn_id": user.get("barn_id") or "primary",
+                "minor_status": MINOR_STATUS_UNKNOWN,
+            }
+        minor_status = normalize_minor_status(rider.get("minor_status") or MINOR_STATUS_UNKNOWN)
+        if minor_status == MINOR_STATUS_UNKNOWN and rider.get("age") is not None:
+            minor_status = _minor_status_from_age(rider.get("age"))
+        student = {
+            "id": f"rider:{rider.get('id')}",
+            "barn_id": rider.get("barn_id") or user.get("barn_id") or "primary",
+            "birthdate": rider.get("birthdate"),
+            "minor_status": minor_status,
+        }
+        student["minor_status"] = minor_status_for_student(student)
+        return student
+
+    def _purchase_scope_reference(students: list, explicit: Optional[str], purchase_id: str) -> str:
+        explicit = str(explicit or "").strip()
+        if explicit:
+            return explicit
+        guarded = [s for s in students if minor_status_for_student(s) != MINOR_STATUS_ADULT]
+        if len(guarded) == 1:
+            scoped = student_workflow_scope(guarded[0].get("id"), WORKFLOW_PAYMENT)
+            if scoped:
+                return scoped
+        return f"trainer_package_purchase:{purchase_id}"
+
+    async def _enforce_purchase_payment_guard(*, user, request: Request, rider: Dict[str, Any],
+                                              purchase_id: str, body: PurchaseIn) -> Dict[str, Any]:
+        students: list = []
+        seen: set = set()
+        for candidate in (
+            await _student_from_rider(user, rider),
+            await _student_from_profile_id(user, user.get("student_profile_id")),
+        ):
+            if candidate and str(candidate.get("id") or "") not in seen:
+                students.append(candidate)
+                seen.add(str(candidate.get("id") or ""))
+        barn_id = user.get("barn_id") or rider.get("barn_id") or "primary"
+        scope_reference = _purchase_scope_reference(students, body.guardian_guard_scope_reference, purchase_id)
+        if students and all(minor_status_for_student(s) == MINOR_STATUS_ADULT for s in students):
+            links, consents = [], []
+        else:
+            links, consents = await load_guardian_minor_authority_rows(
+                db,
+                barn_id=barn_id,
+                student_profile_ids=[s.get("id") for s in students],
+                workflow=WORKFLOW_PAYMENT,
+            )
+        gate = guardian_minor_workflow_gate(
+            workflow=WORKFLOW_PAYMENT,
+            students=students,
+            guardian_links=links,
+            workflow_consents=consents,
+            barn_id=barn_id,
+            scope_reference=scope_reference,
+            policy_version="billing-payment-v1",
+            expected_state_token=body.guardian_state_token,
+            action="trainer_package.purchase",
+        )
+        if gate["decision"] == DECISION_ALLOW:
+            gate["scope_reference"] = scope_reference
+            return gate
+        await audit.record(
+            action="trainer_package.guardian_minor_payment_blocked",
+            user=user,
+            request=request,
+            resource_type="trainer_package_purchase",
+            resource_id=purchase_id,
+            outcome="denied",
+            status_code=403,
+            metadata=audit_safe_guardian_minor_metadata(gate),
+            _db=db,
+        )
+        raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(gate))
+
     @router.post("/trainer-packages/{package_id}/purchase")
     async def purchase_package(package_id: str, body: PurchaseIn, request: Request,
                                user=Depends(get_current_user)):
@@ -246,6 +382,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rider = await db.riders.find_one(barn_filter(user, {"id": body.rider_id}), {"_id": 0})
         if not rider:
             raise HTTPException(404, "Rider not found")
+
+        # Guard BEFORE any Stripe call or any write: a blocked purchase must
+        # leave no Checkout Session and no pending purchase row behind.
+        purchase_id = f"tpp_{uuid.uuid4().hex[:24]}"
+        gate = await _enforce_purchase_payment_guard(
+            user=user, request=request, rider=rider, purchase_id=purchase_id, body=body,
+        )
 
         trainer = await db.users.find_one(
             {"id": package["trainer_user_id"]},
@@ -268,7 +411,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
 
-        purchase_id = f"tpp_{uuid.uuid4().hex[:24]}"
         purchase_doc = {
             "id": purchase_id,
             "package_id": package_id,
@@ -281,6 +423,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "lesson_credits_remaining": 0,
             "status": "pending",
             "created_at": _iso(_now()),
+            "guardian_guard_scope_reference": gate.get("scope_reference"),
+            "guardian_guard_policy_version": "billing-payment-v1",
+            "guardian_guard_state_token": gate.get("state_token"),
         }
         stamp_barn(user, purchase_doc)
 
