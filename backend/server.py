@@ -105,6 +105,7 @@ from routes.trainer_operating_center import build_router as build_trainer_operat
 from routes.service_provider_center import build_router as build_service_provider_center_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
+from routes.barn_invoice_payments import build_router as build_barn_invoice_payments_router
 from routes.manager_intake import build_router as build_manager_intake_router
 from routes.staff_intake import build_router as build_staff_intake_router
 from routes.support import build_router as build_support_router
@@ -416,6 +417,16 @@ api_router.include_router(build_service_provider_payments_router(
 api_router.include_router(build_trainer_billing_packages_router(
     db=db,
     get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
+
+# G1 — barn invoice collection: the anonymous Stripe webhook that confirms
+# an owner's Checkout payment of a barn invoice and syncs the barn's Connect
+# status (routes/barn_invoice_payments.py). The authenticated half (barn
+# Connect onboarding + owner checkout) lives in routes/billing.py, mounted
+# above under the full facility gate; only the webhook needs the optional-
+# auth variant — same reasoning as the two Connect routers just above.
+api_router.include_router(build_barn_invoice_payments_router(
+    db=db,
 ), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
 
 # Phase 15.D — manual trigger for the subscription-email dispatcher.

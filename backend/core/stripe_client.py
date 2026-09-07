@@ -114,6 +114,12 @@ def stripe_live_session_enabled(
     # owner-facing Checkout Session that buys a lesson package.
     if session_kind == "trainer_packages":
         return stripe_env_flag_enabled("STRIPE_LIVE_TRAINER_PACKAGES_ENABLED", env=source)
+    # Barn invoice collection (G1) — the barn's own Stripe Connect onboarding
+    # link and the owner-facing Checkout Session that pays a barn invoice
+    # (routes/billing.py). Closes the founder-flagged gap that barn invoicing
+    # was bookkeeping-only while every other G1 money surface was real.
+    if session_kind == "barn_invoices":
+        return stripe_env_flag_enabled("STRIPE_LIVE_BARN_INVOICES_ENABLED", env=source)
     return False
 
 
