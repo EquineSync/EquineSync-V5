@@ -69,7 +69,24 @@ BARN_BACKFILL_COLLECTIONS = [
     "tasks", "task_templates", "task_completions", "task_events", "media",
     # Codex feature-backlog foundations — additive, non-destructive barn stamp.
     *BACKLOG_RESET_COLLECTIONS,
+    # The audit trail. core/audit.py stamps every entry it writes (PRIMARY
+    # when there is no acting user), but the seed/bootstrap scripts under
+    # scripts/ insert audit rows directly without a barn -- the 8 Sep
+    # production audit found 89 of them. Stamping those PRIMARY matches
+    # what core/audit.py would have written for a user-less entry.
+    "audit_log",
 ]
+
+# Collections whose EXPLICIT null must be preserved. On `users`, a horse
+# owner with no barn is how the app recognizes a standalone individual
+# owner: core/account_context.py's normalize_memberships_for_user swaps that
+# user's facility membership for a standalone-owner one only while
+# `user.get("barn_id")` is falsy, and scripts/seed_bn12_uat_accounts.py
+# writes that null on purpose (test_build_next_12a_uat_account_seed pins
+# it). In-app signup always stamps PRIMARY, so a null on a user row is never
+# an accident -- stamping it would silently turn a standalone owner into a
+# primary-barn member. Only an ABSENT field is stamped here.
+_PRESERVE_EXPLICIT_NULL_COLLECTIONS = frozenset({"users"})
 
 
 async def _backfill_barn_id(db) -> int:
@@ -86,11 +103,19 @@ async def _backfill_barn_id(db) -> int:
     never self-heal. In MongoDB a ``{"barn_id": None}`` filter matches both
     "field absent" and "field present and null", which is precisely the set
     that needs stamping.
+
+    The one exception is `users` (see _PRESERVE_EXPLICIT_NULL_COLLECTIONS):
+    there an explicit null is the standalone-individual-owner marker and is
+    left alone; only an absent field is stamped, as before.
     """
     total = 0
     for coll in BARN_BACKFILL_COLLECTIONS:
+        if coll in _PRESERVE_EXPLICIT_NULL_COLLECTIONS:
+            query = {"barn_id": {"$exists": False}}
+        else:
+            query = {"barn_id": None}
         res = await db[coll].update_many(
-            {"barn_id": None},
+            query,
             {"$set": {"barn_id": PRIMARY_BARN_ID}},
         )
         total += res.modified_count
