@@ -33,11 +33,11 @@ export const FACILITY_ADMIN_NAVIGATION = [
       item("/staff", "Staff", "team"),
       item("/arena-schedule", "Schedule", "calendar"),
       item("/today", "Tasks", "tasks"),
+      item("/community-help", "Community Help", "clipboard"),
     ],
   },
   {
     label: "Business",
-      item("/community-help", "Community Help", "clipboard"),
     items: [
       item("/billing", "Billing", "billing"),
       item("/forms-signatures", "Documents", "documents"),
