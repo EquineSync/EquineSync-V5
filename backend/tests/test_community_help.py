@@ -1,0 +1,903 @@
+"""Community help — founder decisions 4–5 Sep and 8 Sep 2026.
+
+Pins, by name, the policy the founder set:
+
+  * opt-in mode: a barn admin/manager enables it facility-wide, a trainer
+    enables it independently for their own roster, and a rider / owner /
+    guardian must opt in on top — nothing is visible until both are on;
+  * routine husbandry only: medication, vet, farrier, and rehab tasks are
+    never eligible, whatever the member does;
+  * every report lands as "pending community review" on the task engine
+    and touches no official record until a trainer / barn manager / barn
+    admin approves it — and the approval writes the completion as the
+    reviewer, through the ordinary task-engine path;
+  * alerts go to the assigned trainer or the barn admin/manager's
+    notification queue and review queue, require acknowledgement, and
+    escalate to the barn admin/manager after 24 hours unacknowledged;
+  * community help never creates a medication, health, or incident record;
+  * the escalation loop is staged automation behind its own DISABLE flag.
+
+Fake DB, no network, no Mongo.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import os
+import re
+import sys
+from datetime import timedelta
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
+os.environ.setdefault("DB_NAME", "equinesync_test")
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from core import community_help as ch  # noqa: E402
+from routes.community_help import build_router  # noqa: E402
+from task_engine import CompleteBody, TaskEngine  # noqa: E402
+
+BARN = "barn-1"
+# The board is a "today plus overdue carry-over" window on the wall clock, so
+# seeded tasks are anchored to the real now, not a fixed date.
+NOW = ch.now_utc()
+
+# Collections that must never be written by community help.
+FORBIDDEN_COLLECTIONS = {"medications", "medication_logs", "vet_records", "farrier_history",
+                         "incidents", "health_records", "care_logs"}
+
+
+# ---------------------------------------------------------------------------
+# Fake Mongo — enough for core/community_help.py, the router, and
+# TaskEngine.complete_task.
+# ---------------------------------------------------------------------------
+
+def _get(doc: Dict[str, Any], key: str):
+    cur: Any = doc
+    for part in key.split("."):
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(part)
+    return cur
+
+
+def _match_value(actual: Any, expected: Any) -> bool:
+    if isinstance(expected, dict) and any(k.startswith("$") for k in expected):
+        for op, arg in expected.items():
+            if op == "$in":
+                ok = any(a in arg for a in actual) if isinstance(actual, list) else actual in arg
+            elif op == "$nin":
+                ok = not (any(a in arg for a in actual) if isinstance(actual, list) else actual in arg)
+            elif op == "$ne":
+                ok = actual != arg
+            elif op == "$exists":
+                ok = (actual is not None) == bool(arg)
+            elif op == "$lt":
+                ok = actual is not None and actual < arg
+            elif op == "$lte":
+                ok = actual is not None and actual <= arg
+            elif op == "$gt":
+                ok = actual is not None and actual > arg
+            elif op == "$gte":
+                ok = actual is not None and actual >= arg
+            else:
+                raise NotImplementedError(op)
+            if not ok:
+                return False
+        return True
+    if isinstance(actual, list) and not isinstance(expected, list):
+        return expected in actual
+    return actual == expected
+
+
+def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
+    for key, expected in (query or {}).items():
+        if key == "$or":
+            if not any(_matches(doc, clause) for clause in expected):
+                return False
+            continue
+        if key == "$and":
+            if not all(_matches(doc, clause) for clause in expected):
+                return False
+            continue
+        if not _match_value(_get(doc, key), expected):
+            return False
+    return True
+
+
+class _Cursor:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def sort(self, field, direction=1):
+        self.rows.sort(key=lambda r: str(r.get(field) or ""), reverse=direction < 0)
+        return self
+
+    def limit(self, n):
+        self.rows = self.rows[:n]
+        return self
+
+    async def to_list(self, length=None):
+        rows = self.rows if length is None else self.rows[:length]
+        return [copy.deepcopy(r) for r in rows]
+
+
+class _Coll:
+    def __init__(self, name: str, db: "_DB", rows=None):
+        self.name = name
+        self.db = db
+        self.rows: List[Dict[str, Any]] = [copy.deepcopy(r) for r in (rows or [])]
+
+    def find(self, query=None, projection=None):
+        return _Cursor([r for r in self.rows if _matches(r, query or {})])
+
+    async def find_one(self, query, projection=None):
+        for r in self.rows:
+            if _matches(r, query or {}):
+                return copy.deepcopy(r)
+        return None
+
+    async def count_documents(self, query):
+        return len([r for r in self.rows if _matches(r, query or {})])
+
+    async def insert_one(self, doc):
+        self.db.written.add(self.name)
+        self.rows.append(copy.deepcopy(doc))
+
+    async def insert_many(self, docs):
+        for d in docs:
+            await self.insert_one(d)
+
+    def _apply(self, row: Dict[str, Any], update: Dict[str, Any]) -> None:
+        for k, v in (update.get("$set") or {}).items():
+            row[k] = copy.deepcopy(v)
+        for k in (update.get("$unset") or {}):
+            row.pop(k, None)
+        for k, v in (update.get("$inc") or {}).items():
+            row[k] = (row.get(k) or 0) + v
+
+    async def update_one(self, query, update, upsert=False):
+        self.db.written.add(self.name)
+        for row in self.rows:
+            if _matches(row, query or {}):
+                self._apply(row, update)
+                return type("R", (), {"matched_count": 1, "modified_count": 1})()
+        if upsert:
+            row = {k: v for k, v in (query or {}).items() if not k.startswith("$") and not isinstance(v, dict)}
+            self._apply(row, update)
+            self.rows.append(row)
+            return type("R", (), {"matched_count": 0, "modified_count": 0, "upserted_id": row.get("id")})()
+        return type("R", (), {"matched_count": 0, "modified_count": 0})()
+
+    async def update_many(self, query, update):
+        self.db.written.add(self.name)
+        n = 0
+        for row in self.rows:
+            if _matches(row, query or {}):
+                self._apply(row, update)
+                n += 1
+        return type("R", (), {"matched_count": n, "modified_count": n})()
+
+    async def delete_many(self, query):
+        self.db.written.add(self.name)
+        before = len(self.rows)
+        self.rows = [r for r in self.rows if not _matches(r, query or {})]
+        return type("R", (), {"deleted_count": before - len(self.rows)})()
+
+
+class _DB:
+    """Collections are created lazily; every write records its collection
+    name in ``written`` so a test can prove what community help touched."""
+
+    def __init__(self):
+        object.__setattr__(self, "_colls", {})
+        object.__setattr__(self, "written", set())
+
+    def __getattr__(self, name):
+        return self[name]
+
+    def __getitem__(self, name):
+        colls = object.__getattribute__(self, "_colls")
+        if name not in colls:
+            colls[name] = _Coll(name, self)
+        return colls[name]
+
+    def seed(self, name: str, rows: List[Dict[str, Any]]) -> None:
+        self[name].rows.extend(copy.deepcopy(r) for r in rows)
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+def _user(uid: str, role: str, **extra) -> Dict[str, Any]:
+    row = {"id": uid, "role": role, "barn_id": BARN, "email": f"{uid}@example.test",
+           "full_name": uid.replace("-", " ").title()}
+    row.update(extra)
+    return row
+
+
+ADMIN = _user("admin-1", "admin")
+MANAGER = _user("manager-1", "barn_manager")
+TRAINER = _user("trainer-1", "trainer")
+TRAINER_2 = _user("trainer-2", "trainer")
+GROOM = _user("groom-1", "groom")
+RIDER = _user("rider-1", "rider")
+OWNER = _user("owner-1", "horse_owner")
+PARENT = _user("parent-1", "parent")
+
+
+def _task(tid: str, category: str, horse_ids: List[str], *, status: str = "scheduled",
+          payload: Optional[Dict[str, Any]] = None, hours_ago: float = 2, **extra) -> Dict[str, Any]:
+    sched = NOW - timedelta(hours=hours_ago)
+    row = {
+        "id": tid, "tenant_id": "default", "barn_id": BARN, "template_id": None,
+        "category": category, "title": f"{category} {tid}", "linked_horse_ids": list(horse_ids),
+        "linked_location_id": None, "assignee_user_id": None, "assignee_role": None,
+        "scheduled_at": ch.iso(sched), "window_start": ch.iso(sched - timedelta(minutes=30)),
+        "window_end": ch.iso(sched + timedelta(hours=2)), "priority": "standard", "status": status,
+        "payload": dict(payload or {}), "notes": None, "client_completion_id": None,
+        "created_at": ch.iso(sched), "updated_at": ch.iso(sched),
+    }
+    row.update(extra)
+    return row
+
+
+def _seeded_db() -> _DB:
+    db = _DB()
+    db.seed("users", [ADMIN, MANAGER, TRAINER, TRAINER_2, GROOM, RIDER, OWNER, PARENT,
+                      _user("admin-other", "admin", barn_id="barn-2")])
+    db.seed("barns", [{"id": BARN, "status": "active"}, {"id": "barn-2", "status": "active"}])
+    db.seed("horses", [
+        # Comet: ridden by rider-1, assigned to trainer-1.
+        {"id": "horse-1", "barn_id": BARN, "name": "Comet", "rider_id": "rider-1", "trainer_id": "trainer-1"},
+        # Bella: owned by owner-1, no trainer.
+        {"id": "horse-2", "barn_id": BARN, "name": "Bella", "owner_id": "owner-1"},
+        # Duke: nobody in this test's cast is connected to Duke; trainer-2's roster.
+        {"id": "horse-3", "barn_id": BARN, "name": "Duke", "trainer_user_id": "trainer-2"},
+    ])
+    db.seed("tasks", [
+        _task("task-feed", "feed", ["horse-1"]),
+        _task("task-water", "custom", ["horse-2"], payload={"routine_care_type": "water_refill"}),
+        _task("task-turnout", "turnout_out", ["horse-3"]),
+        _task("task-med", "medication", ["horse-1"]),
+        _task("task-vet", "vet", ["horse-2"]),
+        _task("task-done", "stall_clean", ["horse-1"], status="completed"),
+        _task("task-custom-plain", "custom", ["horse-1"]),
+    ])
+    return db
+
+
+def _client(user: Dict[str, Any], db: _DB) -> TestClient:
+    async def get_current_user():
+        return dict(user)
+
+    app = FastAPI()
+    app.include_router(build_router(db=db, get_current_user=get_current_user), prefix="/api")
+    return TestClient(app)
+
+
+def _capture_audit(monkeypatch) -> List[Dict[str, Any]]:
+    captured: List[Dict[str, Any]] = []
+
+    async def record(**kwargs):
+        captured.append(kwargs)
+
+    monkeypatch.setattr("core.audit.record", record)
+    return captured
+
+
+def _actions(captured: List[Dict[str, Any]]) -> List[str]:
+    return [c["action"] for c in captured]
+
+
+def _enable_facility(db: _DB, actor=ADMIN) -> None:
+    assert _client(actor, db).put("/api/community-help/settings/facility", json={"enabled": True}).status_code == 200
+
+
+def _opt_in(db: _DB, member) -> Dict[str, Any]:
+    r = _client(member, db).put("/api/community-help/membership", json={"opted_in": True})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _report(db: _DB, member, task_id: str, client_report_id: str = "report-000001", **body):
+    payload = {"client_report_id": client_report_id, "outcome": "done", **body}
+    return _client(member, db).post(f"/api/community-help/tasks/{task_id}/report", json=payload)
+
+
+def _notified(db: _DB, user_id: str, event_type: Optional[str] = None) -> List[Dict[str, Any]]:
+    rows = [n for n in db.notifications.rows if n["user_id"] == user_id]
+    if event_type:
+        rows = [n for n in rows if n["event_type"] == event_type]
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Opt-in: facility-wide by admin/manager, per-roster by trainer, member on top
+# ---------------------------------------------------------------------------
+
+def test_nothing_is_visible_until_a_program_switch_and_the_member_opt_in_are_both_on(monkeypatch):
+    """Required: an opt-in mode. Off → nothing; program on but member not
+    opted in → nothing; both on → the board."""
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    rider = _client(RIDER, db)
+
+    off = rider.get("/api/community-help/board").json()
+    assert off["scope"]["mode"] == "off" and off["tasks"] == []
+    assert _report(db, RIDER, "task-feed").status_code == 403
+
+    _enable_facility(db)
+    not_in = rider.get("/api/community-help/board").json()
+    assert not_in["scope"]["mode"] == "not_opted_in" and not_in["tasks"] == []
+    assert _report(db, RIDER, "task-feed").status_code == 403
+
+    scope = _opt_in(db, RIDER)["scope"]
+    assert scope["mode"] == "facility" and scope["horse_ids"] is None
+    board = rider.get("/api/community-help/board").json()
+    assert board["scope"]["mode"] == "facility"
+    assert {t["id"] for t in board["tasks"]} == {"task-feed", "task-water", "task-turnout"}
+    assert board["horses"] == {"horse-1": "Comet", "horse-2": "Bella", "horse-3": "Duke"}
+
+    # Opting back out closes the board again.
+    assert rider.put("/api/community-help/membership", json={"opted_in": False}).status_code == 200
+    assert rider.get("/api/community-help/board").json()["tasks"] == []
+
+
+def test_barn_admin_or_manager_enables_facility_wide_and_nobody_else_can(monkeypatch):
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    for who in (TRAINER, RIDER, GROOM):
+        r = _client(who, db).put("/api/community-help/settings/facility", json={"enabled": True})
+        assert r.status_code == 403, (who["role"], r.text)
+    assert db[ch.SETTINGS_COLLECTION].rows == []
+
+    r = _client(MANAGER, db).put("/api/community-help/settings/facility", json={"enabled": True})
+    assert r.status_code == 200 and r.json()["facility"]["enabled"] is True
+    row = db[ch.SETTINGS_COLLECTION].rows[0]
+    assert row["scope"] == "facility" and row["enabled"] is True and row["updated_by_user_id"] == "manager-1"
+    assert row["history"][-1] == {"enabled": True, "at": row["updated_at"], "by_user_id": "manager-1",
+                                  "by_role": "barn_manager"}
+    assert "community_help.settings.facility_changed" in _actions(captured)
+
+    # Re-sending the same value is a no-op: no history entry, no audit entry.
+    before = len(captured)
+    _client(ADMIN, db).put("/api/community-help/settings/facility", json={"enabled": True})
+    assert len(db[ch.SETTINGS_COLLECTION].rows[0]["history"]) == 1 and len(captured) == before
+
+    settings = _client(RIDER, db).get("/api/community-help/settings").json()
+    assert settings["facility"]["enabled"] is True and settings["can_manage_facility"] is False
+    assert settings["policy"]["creates_health_or_incident_records"] is False
+    assert settings["policy"]["excluded_task_categories"] == ["farrier", "medication", "rehab", "vet"]
+
+
+def test_trainer_enables_for_own_roster_only_and_members_outside_it_stay_off(monkeypatch):
+    """Required: a trainer can independently enable it for their own roster.
+    trainer-1's roster is Comet (assigned) plus Bella (on a lesson); rider-1
+    rides Comet, so rider-1 sees roster tasks only; parent-1 has no roster
+    horse, so community help stays off for them."""
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    db.seed("lessons", [{"id": "lesson-1", "barn_id": BARN, "trainer_id": "trainer-1",
+                         "horse_id": "horse-2", "rider_id": "rider-1"}])
+
+    assert _client(ADMIN, db).put("/api/community-help/settings/trainer", json={"enabled": True}).status_code == 403
+    r = _client(TRAINER, db).put("/api/community-help/settings/trainer", json={"enabled": True})
+    assert r.status_code == 200 and r.json()["my_trainer_program"]["enabled"] is True
+    assert "community_help.settings.trainer_changed" in _actions(captured)
+
+    scope = _opt_in(db, RIDER)["scope"]
+    assert scope["mode"] == "trainer" and scope["horse_ids"] == ["horse-1", "horse-2"]
+    board = _client(RIDER, db).get("/api/community-help/board").json()
+    assert {t["id"] for t in board["tasks"]} == {"task-feed", "task-water"}  # Duke's turnout is not on the roster
+    assert {h["id"] for h in board["alertable_horses"]} == {"horse-1", "horse-2"}
+    # A roster task on Duke is not even findable from this scope.
+    assert _report(db, RIDER, "task-turnout").status_code == 404
+
+    _opt_in(db, PARENT)
+    assert _client(PARENT, db).get("/api/community-help/board").json()["scope"]["mode"] == "off"
+
+    settings = _client(OWNER, db).get("/api/community-help/settings").json()
+    assert settings["trainer_programs"] == [{"trainer_user_id": "trainer-1", "trainer_name": "Trainer 1",
+                                            "enabled": True, "updated_at": settings["trainer_programs"][0]["updated_at"]}]
+    # Owner-1 owns Bella, which is on trainer-1's lesson: covered.
+    assert _opt_in(db, OWNER)["scope"]["mode"] == "trainer"
+
+    # Trainer switches off: the whole roster goes dark, member opt-in untouched.
+    _client(TRAINER, db).put("/api/community-help/settings/trainer", json={"enabled": False})
+    assert _client(RIDER, db).get("/api/community-help/board").json()["scope"]["mode"] == "off"
+    assert db[ch.MEMBERS_COLLECTION].find_one is not None
+    assert [m["opted_in"] for m in db[ch.MEMBERS_COLLECTION].rows if m["user_id"] == "rider-1"] == [True]
+
+
+def test_only_rider_owner_and_guardian_accounts_can_opt_in(monkeypatch):
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    for who in (GROOM, TRAINER, ADMIN):
+        r = _client(who, db).put("/api/community-help/membership", json={"opted_in": True})
+        assert r.status_code == 403, who["role"]
+        assert _client(who, db).get("/api/community-help/board").json()["scope"]["mode"] == "not_eligible"
+    assert db[ch.MEMBERS_COLLECTION].rows == []
+    for who in (RIDER, OWNER, PARENT):
+        assert _opt_in(db, who)["membership"]["opted_in"] is True
+    assert _actions(captured).count("community_help.member.opted_in") == 3
+    assert _actions(captured).count("community_help.denied") == 3
+
+
+# ---------------------------------------------------------------------------
+# Routine husbandry only
+# ---------------------------------------------------------------------------
+
+def test_only_routine_husbandry_is_community_eligible():
+    """Required: water refills, mucking, turnout placement/return, blanketing,
+    morning/evening feed, hay-net refills. Medication, health, and incident
+    work stays out entirely."""
+    eligible = ch.is_community_help_eligible
+    for category in ("feed", "turnout_out", "turnout_in", "stall_clean"):
+        assert eligible({"category": category}), category
+    for routine in ("water_refill", "hay_net_refill", "blanketing", "mucking", "turnout_placement", "turnout_return"):
+        assert eligible({"category": "custom", "payload": {"routine_care_type": routine}}), routine
+    assert not eligible({"category": "custom"})
+    assert not eligible({"category": "custom", "payload": {"routine_care_type": "wound_care"}})
+    for category in ("medication", "vet", "farrier", "rehab"):
+        assert not eligible({"category": category}), category
+        # A routine payload never launders an excluded category in.
+        assert not eligible({"category": category, "payload": {"routine_care_type": "water_refill"}}), category
+    assert not eligible({"category": "feed", "community_help_excluded": True})
+    assert not eligible({})
+    assert ch.ROUTINE_TASK_CATEGORIES.isdisjoint(ch.EXCLUDED_TASK_CATEGORIES)
+
+
+def test_board_never_lists_medication_health_or_closed_tasks(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER)
+    board = _client(OWNER, db).get("/api/community-help/board").json()
+    ids = {t["id"] for t in board["tasks"]}
+    assert "task-med" not in ids and "task-vet" not in ids
+    assert "task-done" not in ids and "task-custom-plain" not in ids
+    assert ids == {"task-feed", "task-water", "task-turnout"}
+    assert all(t["community_review_state"] is None for t in board["tasks"])
+
+
+def test_member_cannot_report_a_medication_task_even_facility_wide(monkeypatch):
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    for task_id in ("task-med", "task-vet"):
+        r = _report(db, RIDER, task_id, client_report_id=f"report-{task_id}")
+        assert r.status_code == 403, r.text
+        assert "not routine husbandry" in r.json()["detail"]
+    assert db[ch.REPORTS_COLLECTION].rows == []
+    assert next(t for t in db.tasks.rows if t["id"] == "task-med").get("community_review_state") is None
+    denials = [c for c in captured if c["action"] == "community_help.denied"]
+    assert {d["metadata"]["category"] for d in denials} == {"medication", "vet"}
+
+
+# ---------------------------------------------------------------------------
+# Reports: pending community review, staff approval writes the record
+# ---------------------------------------------------------------------------
+
+def test_report_lands_as_pending_community_review_and_touches_no_official_record(monkeypatch):
+    """Required: every reported action creates a "pending community review"
+    state distinct from a staff completion, and does not touch the horse's
+    official record until staff approve it."""
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    db.written.clear()
+
+    r = _report(db, RIDER, "task-feed", notes="Fed 2 flakes")
+    assert r.status_code == 200, r.text
+    report = r.json()["report"]
+    assert report["status"] == ch.REPORT_PENDING == "pending_community_review"
+    assert report["reported_by_user_id"] == "rider-1" and report["outcome"] == "done"
+    assert report["notes"] == "Fed 2 flakes" and report["completion_id"] is None
+
+    task = next(t for t in db.tasks.rows if t["id"] == "task-feed")
+    assert task["status"] == "scheduled"  # NOT completed
+    assert task["community_review_state"] == "pending" and task["community_report_id"] == report["id"]
+    assert db.task_completions.rows == [] and db.task_events.rows == [] and db.task_evidence.rows == []
+    assert db.written == {ch.REPORTS_COLLECTION, "tasks", "notifications"}
+    assert db.written.isdisjoint(FORBIDDEN_COLLECTIONS)
+
+    # Reviewers notified: admins, barn managers, and Comet's assigned trainer. Not the groom, not the member.
+    notified = {n["user_id"] for n in db.notifications.rows if n["event_type"] == "community_help.report_submitted"}
+    assert notified == {"admin-1", "manager-1", "trainer-1"}
+    assert _actions(captured) == ["community_help.settings.facility_changed", "community_help.member.opted_in",
+                                  "community_help.report.submitted"]
+    assert captured[-1]["metadata"]["reviewers_notified"] == 3
+
+    board = _client(RIDER, db).get("/api/community-help/board").json()
+    pending = next(t for t in board["tasks"] if t["id"] == "task-feed")
+    assert pending["community_review_state"] == "pending"
+    assert board["my_reports"][0]["id"] == report["id"]
+
+
+def test_report_is_idempotent_and_a_second_pending_report_on_the_same_task_is_refused(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    _opt_in(db, OWNER)
+    first = _report(db, RIDER, "task-feed", client_report_id="report-abcdef").json()
+    again = _report(db, RIDER, "task-feed", client_report_id="report-abcdef").json()
+    assert again["deduped"] is True and again["report"]["id"] == first["report"]["id"]
+    other = _report(db, OWNER, "task-feed", client_report_id="report-zzzzzz")
+    assert other.status_code == 409
+    assert other.json()["detail"]["code"] == "community_review_pending"
+    assert len(db[ch.REPORTS_COLLECTION].rows) == 1
+    # A closed task cannot be reported at all.
+    assert _report(db, RIDER, "task-done", client_report_id="report-closed1").status_code == 409
+
+
+def test_approval_by_staff_writes_the_official_completion_as_the_reviewer(monkeypatch):
+    """Required: the report counts only once a trainer / barn manager / barn
+    admin approves it. The approval runs the ordinary task-engine completion
+    as the reviewer, so the official record is theirs, with the member's
+    report carried inside it."""
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-feed", notes="Fed 2 flakes").json()["report"]
+
+    queue = _client(TRAINER, db).get("/api/community-help/review-queue").json()
+    assert queue["counts"] == {"pending_reports": 1, "open_alerts": 0, "escalated_alerts": 0}
+    assert queue["reports"][0]["id"] == report["id"] and queue["horses"] == {"horse-1": "Comet"}
+
+    r = _client(TRAINER, db).post(f"/api/community-help/reports/{report['id']}/approve", json={"note": "Looks right"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["report"]["status"] == "approved" and body["report"]["reviewed_by_user_id"] == "trainer-1"
+    assert body["task"]["status"] == "completed"
+
+    assert len(db.task_completions.rows) == 1
+    completion = db.task_completions.rows[0]
+    assert completion["completed_by_user_id"] == "trainer-1"
+    assert completion["client_completion_id"] == f"community-help:{report['id']}"
+    assert completion["completed_at"] == report["reported_at"]
+    assert completion["payload_actual"]["community_help"] == {
+        "report_id": report["id"], "reported_by_user_id": "rider-1", "reported_by_name": "Rider 1",
+        "reported_at": report["reported_at"], "approved_by_user_id": "trainer-1",
+    }
+    assert "reported by Rider 1 (rider)" in completion["notes"] and "Member note: Fed 2 flakes" in completion["notes"]
+    assert "Reviewer note: Looks right" in completion["notes"]
+    assert body["report"]["completion_id"] == completion["id"]
+
+    task = next(t for t in db.tasks.rows if t["id"] == "task-feed")
+    assert task["status"] == "completed" and task["community_review_state"] == "approved"
+    events = [e for e in db.task_events.rows if e["event_type"] == "task.completed"]
+    assert len(events) == 1 and events[0]["actor_user_id"] == "trainer-1"
+    assert events[0]["payload_snapshot"]["completion_id"] == completion["id"]
+
+    assert _notified(db, "rider-1", "community_help.report_approved")
+    assert _actions(captured)[-1] == "community_help.report.approved"
+    assert captured[-1]["metadata"]["completion_id"] == completion["id"]
+    assert db.written.isdisjoint(FORBIDDEN_COLLECTIONS)
+
+    # Approving twice is refused; the queue is empty; the decision is in history.
+    assert _client(ADMIN, db).post(f"/api/community-help/reports/{report['id']}/approve").status_code == 409
+    queue = _client(ADMIN, db).get("/api/community-help/review-queue").json()
+    assert queue["reports"] == [] and queue["recent_decisions"][0]["status"] == "approved"
+
+
+def test_rejection_returns_the_task_to_the_board_with_no_completion(monkeypatch):
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER)
+    report = _report(db, OWNER, "task-water").json()["report"]
+
+    r = _client(MANAGER, db).post(f"/api/community-help/reports/{report['id']}/reject",
+                                  json={"note": "Trough was still empty"})
+    assert r.status_code == 200, r.text
+    assert r.json()["report"]["status"] == "rejected" and r.json()["report"]["review_note"] == "Trough was still empty"
+
+    task = next(t for t in db.tasks.rows if t["id"] == "task-water")
+    assert task["status"] == "scheduled"
+    assert "community_review_state" not in task and "community_report_id" not in task
+    assert db.task_completions.rows == [] and db.task_events.rows == []
+    note = _notified(db, "owner-1", "community_help.report_rejected")[0]
+    assert "Trough was still empty" in note["summary"]
+    assert _actions(captured)[-1] == "community_help.report.rejected"
+
+    # Back on the board, and a fresh report is accepted.
+    board = _client(OWNER, db).get("/api/community-help/board").json()
+    assert next(t for t in board["tasks"] if t["id"] == "task-water")["community_review_state"] is None
+    assert _report(db, OWNER, "task-water", client_report_id="report-second").status_code == 200
+
+
+def test_only_a_trainer_barn_manager_or_barn_admin_can_review(monkeypatch):
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-feed").json()["report"]
+    for who in (RIDER, OWNER, PARENT, GROOM):
+        c = _client(who, db)
+        assert c.get("/api/community-help/review-queue").status_code == 403, who["role"]
+        assert c.post(f"/api/community-help/reports/{report['id']}/approve").status_code == 403, who["role"]
+        assert c.post(f"/api/community-help/reports/{report['id']}/reject").status_code == 403, who["role"]
+    assert db.task_completions.rows == []
+    assert next(r for r in db[ch.REPORTS_COLLECTION].rows)["status"] == ch.REPORT_PENDING
+    for who in (TRAINER, MANAGER, ADMIN):
+        assert _client(who, db).get("/api/community-help/review-queue").status_code == 200
+    assert _actions(captured).count("community_help.denied") == 12
+
+
+def test_approval_after_staff_already_completed_the_task_records_the_supersession(monkeypatch):
+    """A groom completes the task between the member's report and the
+    review. The engine keeps one canonical completion; approval records
+    that the staff completion stands and never double-counts."""
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-feed").json()["report"]
+    staff = asyncio.run(TaskEngine(db).complete_task(
+        "task-feed", CompleteBody(client_completion_id="groom-completion-1"), GROOM,
+    ))
+    canonical_id = staff["completion"]["id"]
+
+    r = _client(ADMIN, db).post(f"/api/community-help/reports/{report['id']}/approve")
+    assert r.status_code == 200, r.text
+    assert r.json()["report"]["completion_id"] == canonical_id
+    live = [c for c in db.task_completions.rows if not c.get("voided")]
+    assert [c["id"] for c in live] == [canonical_id]
+    stored = next(x for x in db[ch.REPORTS_COLLECTION].rows if x["id"] == report["id"])
+    assert stored["status"] == "approved" and stored["superseded_by_staff_completion"] is True
+
+
+# ---------------------------------------------------------------------------
+# Alerts: trainer or barn admin/manager queue, acknowledgement, 24h escalation
+# ---------------------------------------------------------------------------
+
+def test_alert_goes_to_the_assigned_trainer_queue_and_writes_no_health_or_incident_record(monkeypatch):
+    """Required: alerts go to the assigned trainer's notification queue and
+    review queue, and community help must not create medication, health,
+    or incident records."""
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    db.written.clear()
+
+    r = _client(RIDER, db).post("/api/community-help/alerts", json={
+        "horse_id": "horse-1", "kind": "injury", "message": "Comet has a cut on the left hind, not weight-bearing well",
+    })
+    assert r.status_code == 200, r.text
+    alert = r.json()["alert"]
+    assert alert["status"] == "open" and alert["route"] == "trainer" and alert["recipient_user_ids"] == ["trainer-1"]
+    assert alert["horse_name"] == "Comet" and alert["escalated_at"] is None
+
+    assert db.written == {ch.ALERTS_COLLECTION, "notifications"}
+    assert db.written.isdisjoint(FORBIDDEN_COLLECTIONS)
+    for coll in FORBIDDEN_COLLECTIONS:
+        assert db[coll].rows == [], coll
+    assert db.task_completions.rows == [] and db.tasks.rows[0]["status"] == "scheduled"
+
+    trainer_inbox = _notified(db, "trainer-1", "community_help.alert")
+    assert len(trainer_inbox) == 1 and "acknowledge within 24h" in trainer_inbox[0]["summary"]
+    assert trainer_inbox[0]["subject_horse_ids"] == ["horse-1"]
+    assert _notified(db, "admin-1") == [] and _notified(db, "manager-1") == []
+
+    queue = _client(TRAINER, db).get("/api/community-help/review-queue").json()
+    assert queue["counts"]["open_alerts"] == 1 and queue["alerts"][0]["id"] == alert["id"]
+    assert _actions(captured)[-1] == "community_help.alert.created"
+    assert captured[-1]["metadata"] == {"horse_id": "horse-1", "kind": "injury", "route": "trainer", "recipients": 1}
+
+
+def test_alert_without_an_assigned_trainer_goes_to_the_barn_admin_and_manager(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER)
+    r = _client(OWNER, db).post("/api/community-help/alerts", json={
+        "horse_id": "horse-2", "kind": "work_order", "message": "Bella's stall door latch is broken",
+    })
+    assert r.status_code == 200, r.text
+    alert = r.json()["alert"]
+    assert alert["route"] == "barn_admin" and sorted(alert["recipient_user_ids"]) == ["admin-1", "manager-1"]
+    assert {n["user_id"] for n in db.notifications.rows} == {"admin-1", "manager-1"}
+
+    # A stale trainer id on the horse (no such trainer in the barn) routes to admins too.
+    db.horses.rows.append({"id": "horse-9", "barn_id": BARN, "name": "Ghost", "trainer_id": "trainer-gone"})
+    r = _client(OWNER, db).post("/api/community-help/alerts", json={
+        "horse_id": "horse-9", "kind": "issue", "message": "Ghost is pacing the fence line",
+    })
+    assert r.status_code == 200 and r.json()["alert"]["route"] == "barn_admin"
+
+
+def test_alert_requires_acknowledgement_by_a_recipient(monkeypatch):
+    """Required: alerts require acknowledgement."""
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    alert = _client(RIDER, db).post("/api/community-help/alerts", json={
+        "horse_id": "horse-1", "kind": "issue", "message": "Comet's water bucket is cracked and leaking",
+    }).json()["alert"]
+
+    # The member, and a trainer it was not sent to, cannot acknowledge.
+    assert _client(RIDER, db).post(f"/api/community-help/alerts/{alert['id']}/acknowledge").status_code == 403
+    assert _client(TRAINER_2, db).post(f"/api/community-help/alerts/{alert['id']}/acknowledge").status_code == 403
+    r = _client(TRAINER, db).post(f"/api/community-help/alerts/{alert['id']}/acknowledge")
+    assert r.status_code == 200, r.text
+    acked = r.json()["alert"]
+    assert acked["status"] == "acknowledged" and acked["acknowledged_by_user_id"] == "trainer-1"
+    assert _notified(db, "rider-1", "community_help.alert_acknowledged")
+    assert _actions(captured)[-1] == "community_help.alert.acknowledged"
+    assert captured[-1]["metadata"]["was_escalated"] is False
+    assert _client(TRAINER, db).post(f"/api/community-help/alerts/{alert['id']}/acknowledge").status_code == 409
+
+    # Barn admin/manager can always acknowledge, even when routed to a trainer.
+    second = _client(RIDER, db).post("/api/community-help/alerts", json={
+        "horse_id": "horse-1", "kind": "work_order", "message": "Comet's blanket strap is torn",
+    }).json()["alert"]
+    assert _client(MANAGER, db).post(f"/api/community-help/alerts/{second['id']}/acknowledge").status_code == 200
+    queue = _client(ADMIN, db).get("/api/community-help/review-queue").json()
+    assert queue["counts"]["open_alerts"] == 0
+    assert [a["status"] for a in queue["alerts"]] == ["acknowledged", "acknowledged"]
+
+
+def test_unacknowledged_alert_escalates_to_the_barn_admin_and_manager_after_24_hours(monkeypatch):
+    """Required: if unacknowledged after 24 hours, escalate to the barn
+    admin/manager. Exactly once; never for an acknowledged alert."""
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    alert = _client(RIDER, db).post("/api/community-help/alerts", json={
+        "horse_id": "horse-1", "kind": "injury", "message": "Comet is favouring the right fore",
+    }).json()["alert"]
+    acked = _client(RIDER, db).post("/api/community-help/alerts", json={
+        "horse_id": "horse-1", "kind": "issue", "message": "Fly mask missing",
+    }).json()["alert"]
+    assert _client(TRAINER, db).post(f"/api/community-help/alerts/{acked['id']}/acknowledge").status_code == 200
+    created = ch.parse_iso(alert["created_at"])
+    db.notifications.rows.clear()
+
+    early = asyncio.run(ch.run_community_help_escalation_tick(db, now=created + timedelta(hours=23, minutes=59)))
+    assert early["stats"] == {"scanned": 0, "escalated": 0}
+    assert db.notifications.rows == []
+
+    due = asyncio.run(ch.run_community_help_escalation_tick(db, now=created + timedelta(hours=24)))
+    assert due["stats"] == {"scanned": 1, "escalated": 1}
+    assert due["escalated"] == [{"alert_id": alert["id"], "barn_id": BARN, "escalated_to": ["admin-1", "manager-1"]}]
+    row = next(a for a in db[ch.ALERTS_COLLECTION].rows if a["id"] == alert["id"])
+    assert row["status"] == "open" and row["escalated_at"] == ch.iso(created + timedelta(hours=24))
+    assert row["escalation_recipient_user_ids"] == ["admin-1", "manager-1"]
+    assert sorted(row["recipient_user_ids"]) == ["admin-1", "manager-1", "trainer-1"]
+    escalated_to = {n["user_id"] for n in db.notifications.rows if n["event_type"] == "community_help.alert_escalated"}
+    assert escalated_to == {"admin-1", "manager-1"}
+    esc = [c for c in captured if c["action"] == "community_help.alert.escalated"]
+    assert len(esc) == 1
+    assert esc[0]["metadata"] == {"hours": 24, "route": "trainer", "escalated_to": ["admin-1", "manager-1"]}
+    assert db.written.isdisjoint(FORBIDDEN_COLLECTIONS)
+
+    # Idempotent: a later tick does not escalate the same alert again, and
+    # the acknowledged one is never touched.
+    later = asyncio.run(ch.run_community_help_escalation_tick(db, now=created + timedelta(days=3)))
+    assert later["stats"] == {"scanned": 0, "escalated": 0}
+    assert next(a for a in db[ch.ALERTS_COLLECTION].rows if a["id"] == acked["id"])["escalated_at"] is None
+
+    queue = _client(ADMIN, db).get("/api/community-help/review-queue").json()
+    assert queue["counts"]["escalated_alerts"] == 1
+    r = _client(ADMIN, db).post(f"/api/community-help/alerts/{alert['id']}/acknowledge")
+    assert r.status_code == 200 and captured[-1]["metadata"]["was_escalated"] is True
+
+
+def test_manual_escalation_run_is_barn_scoped_and_needs_barn_manage(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    old = ch.iso(ch.now_utc() - timedelta(hours=30))
+    for barn, aid in ((BARN, "alert-here"), ("barn-2", "alert-there")):
+        db[ch.ALERTS_COLLECTION].rows.append({
+            "id": aid, "barn_id": barn, "horse_id": "h", "horse_name": "H", "kind": "issue", "message": "m",
+            "reported_by_user_id": "someone", "status": "open", "route": "trainer",
+            "recipient_user_ids": ["trainer-1"], "created_at": old, "updated_at": old,
+            "acknowledged_at": None, "escalated_at": None, "escalation_recipient_user_ids": [],
+        })
+    assert _client(TRAINER, db).post("/api/community-help/escalations/run").status_code == 403
+    r = _client(ADMIN, db).post("/api/community-help/escalations/run")
+    assert r.status_code == 200, r.text
+    assert r.json()["stats"] == {"scanned": 1, "escalated": 1}
+    assert r.json()["escalated"][0]["alert_id"] == "alert-here"
+    assert next(a for a in db[ch.ALERTS_COLLECTION].rows if a["id"] == "alert-there")["escalated_at"] is None
+
+
+def test_alert_kind_scope_and_opt_in_are_enforced(monkeypatch):
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    # Trainer-roster scope: rider-1 covers Comet only.
+    _client(TRAINER, db).put("/api/community-help/settings/trainer", json={"enabled": True})
+    c = _client(RIDER, db)
+    not_in = c.post("/api/community-help/alerts", json={"horse_id": "horse-1", "kind": "issue", "message": "hello"})
+    assert not_in.status_code == 403
+    _opt_in(db, RIDER)
+
+    def alert(horse_id: str, kind: str) -> int:
+        return c.post("/api/community-help/alerts", json={"horse_id": horse_id, "kind": kind, "message": "hello"}).status_code
+
+    assert alert("horse-1", "colic") == 422
+    assert alert("horse-3", "issue") == 404  # Duke is not on trainer-1's roster
+    assert alert("horse-1", "issue") == 200
+    assert len(db[ch.ALERTS_COLLECTION].rows) == 1
+    assert "community_help.denied" in _actions(captured)
+
+
+# ---------------------------------------------------------------------------
+# Structural pins: no health/incident writes, staged automation, wiring, UI
+# ---------------------------------------------------------------------------
+
+def test_community_help_never_writes_medication_health_or_incident_collections():
+    """Required: community help must not create medication, health, or
+    incident records unless that expanded safety workflow is separately
+    approved, implemented, and tested."""
+    assert ch.WRITE_COLLECTIONS.isdisjoint(FORBIDDEN_COLLECTIONS)
+    for path in (BACKEND / "core" / "community_help.py", BACKEND / "routes" / "community_help.py"):
+        src = path.read_text(encoding="utf-8")
+        for coll in FORBIDDEN_COLLECTIONS:
+            assert not re.search(rf"db(\.|\[[\"']){coll}\b", src), (path.name, coll)
+        # Only the task engine's own completion path may write a task record,
+        # and only from the approval route.
+        assert "insert_one" not in src or path.name == "community_help.py"
+    route_src = (BACKEND / "routes" / "community_help.py").read_text(encoding="utf-8")
+    assert route_src.count("engine.complete_task(") == 1
+    assert route_src.index("async def approve_report") < route_src.index("engine.complete_task(")
+
+
+def test_escalation_loop_is_staged_automation_behind_its_own_disable_flag(monkeypatch):
+    monkeypatch.delenv("DISABLE_COMMUNITY_HELP_ESCALATION", raising=False)
+    assert ch.escalation_automation_enabled() is True
+    monkeypatch.setenv("DISABLE_COMMUNITY_HELP_ESCALATION", "true")
+    assert ch.escalation_automation_enabled() is False
+    db = _seeded_db()
+    assert asyncio.run(ch.run_community_help_escalation_tick(db))["automation_enabled"] is False
+
+    lifespan = (BACKEND / "core" / "lifespan.py").read_text(encoding="utf-8")
+    block = lifespan[lifespan.index("DISABLE_COMMUNITY_HELP_ESCALATION"):]
+    assert "run_community_help_escalation_tick(db)" in block
+    assert "_community_help_escalation_loop" in block
+    assert "COMMUNITY_HELP_ESCALATION_INTERVAL_SECONDS" in block
+    render = (ROOT / "render.yaml").read_text(encoding="utf-8")
+    assert re.search(r"DISABLE_COMMUNITY_HELP_ESCALATION\n\s+value: \"true\"", render)
+    plan = (ROOT / "docs" / "V5_PRODUCTION_CUTOVER_PLAN.md").read_text(encoding="utf-8")
+    assert "`DISABLE_COMMUNITY_HELP_ESCALATION`" in plan
+    assert (ROOT / "backend" / ".env.example").read_text(encoding="utf-8").count("DISABLE_COMMUNITY_HELP_ESCALATION") == 1
+
+
+def test_router_is_registered_behind_the_facility_gate():
+    server = (BACKEND / "server.py").read_text(encoding="utf-8")
+    assert "from routes.community_help import build_router as build_community_help_router" in server
+    section = server[server.index("build_community_help_router("):]
+    section = section[:section.index("))") + 2]
+    assert "dependencies=PRODUCT_FACILITY_DEPS" in section
+
+
+def test_frontend_has_the_community_help_surface_with_a_visible_pending_state():
+    """The founder's G3 note: the pending state must read clearly as
+    not-yet-official. Pins the page, its route, and its navigation entries."""
+    page = (ROOT / "frontend" / "src" / "pages" / "CommunityHelp.jsx").read_text(encoding="utf-8")
+    for needle in ("/community-help/board", "/community-help/settings", "/community-help/review-queue",
+                   "/community-help/alerts", "/report", "/approve", "/reject", "/acknowledge",
+                   "Pending staff review", "not on the official record", "community-help-pending"):
+        assert needle in page, needle
+    app = (ROOT / "frontend" / "src" / "App.js").read_text(encoding="utf-8")
+    assert 'path="/community-help"' in app and "CommunityHelp" in app
+    nav = (ROOT / "frontend" / "src" / "lib" / "roleNavigation.js").read_text(encoding="utf-8")
+    assert nav.count('item("/community-help", "Community Help"') >= 6
