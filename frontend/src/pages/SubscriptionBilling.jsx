@@ -35,6 +35,10 @@ import {
   isPlanCheckoutable,
 } from "../lib/subscriptionBilling";
 
+// Gate 7: manual/free access tiers never go through Stripe. Mirrors the
+// backend's LOCAL_FREE_TIERS in routes/subscriptions.py.
+const LOCAL_FREE_TIERS = new Set(["free", "service_provider_free"]);
+
 const fmtDate = (iso) => {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -129,6 +133,15 @@ export default function SubscriptionBilling() {
   }
 
   const sub = me?.subscription || null;
+  // Gate 7: pilot/free and founder-managed (manual/comped) access is not a
+  // Stripe subscription, so the Stripe portal is offered only for a paid one.
+  const manualOrFreeSubscription = Boolean(
+    sub &&
+      (LOCAL_FREE_TIERS.has(planTier) ||
+        ["manual", "comped"].includes(sub.billing_provider) ||
+        sub.purchase_platform === "admin"),
+  );
+  const canManageStripe = Boolean(sub && !manualOrFreeSubscription);
   const status = sub?.status || (usage?.plan_tier_code === "free" ? "free" : null);
   const isResumable = sub && RESUMABLE_STATUSES.has(sub.status);
   const isTrialing = sub?.status === "trialing";
@@ -251,17 +264,27 @@ export default function SubscriptionBilling() {
               </div>
             </div>
             <div className="flex flex-col items-end gap-2">
-              <button
-                onClick={openPortal}
-                disabled={!sub || busyAction === "portal"}
-                data-testid="subscription-manage-stripe-btn"
-                className="inline-flex items-center gap-1.5 text-[12.5px] tracking-wide px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                title={sub ? "Manage in Stripe" : "Available after first checkout"}
-              >
-                {busyAction === "portal" ? "Opening…" : "Manage in Stripe"}{" "}
-                <ExternalLink className="w-3.5 h-3.5" />
-              </button>
-              {!sub && (
+              {canManageStripe ? (
+                <button
+                  onClick={openPortal}
+                  disabled={busyAction === "portal"}
+                  data-testid="subscription-manage-stripe-btn"
+                  className="inline-flex items-center gap-1.5 text-[12.5px] tracking-wide px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                  title="Manage in Stripe"
+                >
+                  {busyAction === "portal" ? "Opening…" : "Manage in Stripe"}{" "}
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </button>
+              ) : manualOrFreeSubscription ? (
+                <div
+                  data-testid="subscription-manual-access-note"
+                  className="text-[11.5px] text-equine-inkSoft text-right max-w-[220px] leading-relaxed"
+                >
+                  <div className="text-equine-ink font-medium">Pilot/free access is managed by EquineSync.</div>
+                  <div>Pilot/free access is founder-managed and does not require Stripe payment setup.</div>
+                  <div>Paid plan changes use Stripe Checkout when enabled.</div>
+                </div>
+              ) : (
                 <div className="text-[11px] text-equine-inkSoft text-right max-w-[180px]">
                   Available after your first subscription checkout.
                 </div>
@@ -299,7 +322,10 @@ export default function SubscriptionBilling() {
             </li>
             <li className="flex items-start gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 text-equine-lavenderDeep flex-shrink-0" />
-              <span>Cancellation, card updates, and invoice history live in Stripe&apos;s portal.</span>
+              <span>
+                Cancellation, card updates, and invoice history live in Stripe&apos;s portal for paid plans.
+                Pilot and invited accounts are founder-managed and free during the pilot.
+              </span>
             </li>
             <li className="flex items-start gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 text-equine-lavenderDeep flex-shrink-0" />

@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 import stripe
 
+from core.stripe_client import construct_webhook_event
 from core.stripe_client import stripe_value as _stripe_value
 
 logger = logging.getLogger(__name__)
@@ -110,10 +111,14 @@ async def _parse_legacy_checkout_event(request: Request) -> _LegacyCheckoutEvent
         )
         raise HTTPException(400, "Invalid webhook signature.")
     try:
-        event = stripe.Webhook.construct_event(
-            payload=body.decode("utf-8"),
+        # Shared constructor (core/stripe_client.py), the same one every other
+        # webhook router uses, so this legacy shim cannot drift from them and
+        # its security tests can exercise the failure path.
+        event = construct_webhook_event(
+            payload=body,
             sig_header=sig_header,
             secret=secret,
+            api_key=api_key,
         )
     except Exception as ex:
         logger.warning(

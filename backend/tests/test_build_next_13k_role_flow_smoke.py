@@ -10,8 +10,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend" / "src"
-README = ROOT / "BUILD_NEXT_13K_ROLE_FLOW_SMOKE_README.md"
-REPORT = ROOT / "outputs" / "build_next_13k_role_flow_smoke_report.md"
+README = ROOT / "docs" / "role-intake" / "BUILD_NEXT_13K_ROLE_FLOW_SMOKE_README.md"
+REPORT = ROOT / "docs" / "role-intake" / "build_next_13k_role_flow_smoke_report.md"
+# BN17D role-journey cleanup: pages/RoleHome.jsx is a thin wrapper that renders
+# pages/RoleIntake.jsx, where every role home shell lives. Pins read the shell source.
+ROLE_HOME_SOURCE = FRONTEND / "pages" / "RoleIntake.jsx"
 
 
 def _read(path: Path) -> str:
@@ -91,15 +94,16 @@ def test_role_landing_source_matches_bn13k_smoke_expectations():
         'owner: "/role-home/owner"',
         'guardian: "/role-home/guardian"',
         'rider: "/role-home/rider"',
-        'if (role === "groom" || role === "working_student") return ROLE_HOME_PATHS.staff;',
-        'if (role === "horse_owner") return ownerHorsePath(user);',
+        # BN17D: first login routes to the role intake shell until it is complete.
+        'if (role === "groom" || role === "working_student") return ROLE_INTAKE_PATHS.staff;',
+        'if (role === "horse_owner") return ROLE_INTAKE_PATHS.owner;',
     ]
     for needle in expected:
         assert needle in src
 
 
 def test_role_home_shells_exist_for_smoke_targets():
-    src = _read(FRONTEND / "pages" / "RoleHome.jsx")
+    src = _read(ROLE_HOME_SOURCE)
     for testid in [
         'data-testid="role-home-rider"',
         'data-testid="role-home-guardian"',

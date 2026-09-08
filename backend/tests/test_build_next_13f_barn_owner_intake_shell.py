@@ -11,7 +11,10 @@ from routes.barn_owner_intake import build_router
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend" / "src"
-README = ROOT / "BUILD_NEXT_13F_BARN_OWNER_INTAKE_README.md"
+README = ROOT / "docs" / "role-intake" / "BUILD_NEXT_13F_BARN_OWNER_INTAKE_README.md"
+# BN17D role-journey cleanup: pages/RoleHome.jsx is a thin wrapper that renders
+# pages/RoleIntake.jsx, where every role home shell lives. Pins read the shell source.
+ROLE_HOME_SOURCE = FRONTEND / "pages" / "RoleIntake.jsx"
 
 
 def _read(path: Path) -> str:
@@ -67,7 +70,7 @@ def test_bn13f_artifacts_exist():
     files = [
         README,
         ROOT / "backend" / "routes" / "barn_owner_intake.py",
-        FRONTEND / "pages" / "RoleHome.jsx",
+        ROLE_HOME_SOURCE,
         FRONTEND / "lib" / "roleLanding.js",
     ]
     for path in files:
@@ -242,15 +245,18 @@ def test_server_registers_barn_owner_router_without_product_facility_gate():
 def test_role_landing_routes_barn_owner_to_intake_home_without_breaking_admin_setup():
     src = _read(FRONTEND / "lib" / "roleLanding.js")
 
+    # BN17D: a barn owner lands on the facility dashboard, or facility setup
+    # when it is incomplete; the legacy /onboarding path redirects to setup.
     assert 'barnOwner: "/role-home/barn-owner"' in src
-    assert 'if (role === "barn_owner") return ROLE_HOME_PATHS.barnOwner;' in src
-    assert 'export const SETUP_ELIGIBLE_ROLES = ["admin", "barn_owner"];' in src
-    assert 'if (role === "admin")' in src
-    assert 'return "/onboarding";' in src
+    assert 'if (role === "admin" || role === "barn_owner") return DASHBOARD_PATHS.facility;' in src
+    assert 'export const SETUP_ELIGIBLE_ROLES = ["admin", "barn_owner", "barn_manager"];' in src
+    assert 'return shouldRouteToFacilitySetup(user) ? SETUP_ROUTE : resolveDashboardPath(user);' in src
+    assert 'export const SETUP_ROUTE = "/setup/facility";' in src
+    assert 'export const LEGACY_SETUP_ROUTE = "/onboarding";' in src
 
 
 def test_role_home_barn_owner_shell_uses_api_and_does_not_link_to_product_workflows():
-    src = _read(FRONTEND / "pages" / "RoleHome.jsx")
+    src = _read(ROLE_HOME_SOURCE)
 
     assert "function BarnOwnerHome" in src
     assert '"/barn-owner-intake/profile"' in src
@@ -279,6 +285,7 @@ def test_barn_owner_navigation_keeps_high_risk_workflows_out_of_role_home_nav():
         "export const STAFF_NAVIGATION", 1
     )[0]
 
-    assert 'item("/onboarding", "Setup", "sparkles")' in barn_owner
+    # BN17D: setup lives at SETUP_ROUTE (/setup/facility); /onboarding is a legacy redirect.
+    assert 'item(SETUP_ROUTE, "Setup", "sparkles")' in barn_owner
     for forbidden in ['"/admin', '"/billing"', '"/staff"']:
         assert forbidden not in barn_owner

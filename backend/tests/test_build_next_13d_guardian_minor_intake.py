@@ -11,7 +11,10 @@ from routes.guardian_intake import build_router
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend" / "src"
-README = ROOT / "BUILD_NEXT_13D_GUARDIAN_MINOR_INTAKE_README.md"
+README = ROOT / "docs" / "role-intake" / "BUILD_NEXT_13D_GUARDIAN_MINOR_INTAKE_README.md"
+# BN17D role-journey cleanup: pages/RoleHome.jsx is a thin wrapper that renders
+# pages/RoleIntake.jsx, where every role home shell lives. Pins read the shell source.
+ROLE_HOME_SOURCE = FRONTEND / "pages" / "RoleIntake.jsx"
 ZIP_PATH = ROOT / "outputs" / "build_next_13d_guardian_minor_intake.zip"
 
 
@@ -68,7 +71,7 @@ def test_bn13d_artifacts_exist():
     files = [
         README,
         ROOT / "backend" / "routes" / "guardian_intake.py",
-        FRONTEND / "pages" / "RoleHome.jsx",
+        ROLE_HOME_SOURCE,
     ]
     for path in files:
         assert path.exists(), str(path)
@@ -241,7 +244,7 @@ def test_server_registers_guardian_router_without_product_facility_gate():
 
 
 def test_role_home_guardian_shell_uses_api_and_does_not_link_to_product_workflows():
-    src = _read(FRONTEND / "pages" / "RoleHome.jsx")
+    src = _read(ROLE_HOME_SOURCE)
 
     assert "function GuardianHome" in src
     assert '"/guardian/minor-rider-profile"' in src
@@ -250,7 +253,7 @@ def test_role_home_guardian_shell_uses_api_and_does_not_link_to_product_workflow
     assert 'data-testid="guardian-intake-shell"' in src
     assert 'data-testid="guardian-intake-save"' in src
     assert 'data-testid="guardian-consent-status"' in src
-    guardian_section = src.split("function GuardianHome", 1)[1].split("export default function RoleHome", 1)[0]
+    guardian_section = src.split("function GuardianHome", 1)[1].split("export default function RoleIntake", 1)[0]
     for forbidden in ['to="/lessons"', '"/billing"', '"/admin', '"/staff"', '"/onboarding"']:
         assert forbidden not in guardian_section
 
@@ -261,6 +264,7 @@ def test_guardian_navigation_remains_on_role_home_placeholders():
         "export const RIDER_NAVIGATION", 1
     )[0]
 
-    assert 'roleHome("guardian")' in guardian
+    # BN17D: navigation points at the guardian dashboard, not the intake shell.
+    assert 'dashboardFor("guardian")' in guardian
     for forbidden in ['"/lessons"', '"/billing"', '"/admin', '"/staff"', '"/onboarding"']:
         assert forbidden not in guardian

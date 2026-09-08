@@ -39,7 +39,7 @@ init_sentry()
 
 # Shared infrastructure (imported only after .env load + config validation).
 from core.db import db
-from core.auth import get_current_user, create_token, hash_pwd, verify_pwd, require_setup_role
+from core.auth import get_current_user, create_token, hash_pwd, require_setup_role
 from core.helpers import (
     new_id, clean, list_collection, _user_safe, _client_meta,
 )
@@ -170,6 +170,20 @@ api_router.include_router(build_account_context_router(
     get_current_user=get_current_user,
 ))
 
+# RF9 — trainer operating-center read model. Facility-gated product data; unlike
+# trainer intake, this reads active lesson/training/horse/rider context.
+api_router.include_router(build_trainer_operating_center_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# RF10 — explicit-grant service-provider operating center.
+api_router.include_router(build_service_provider_center_router(
+    db=db,
+    get_current_user=get_current_user,
+    new_id=new_id,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Build-Next-13C — rider first-login profile/intake shell.
 # Authenticated and rider-role scoped, but intentionally not attached to the
 # facility product dependency: marketplace rider accounts may exist before
@@ -214,20 +228,6 @@ api_router.include_router(build_trainer_intake_router(
     db=db,
     get_current_user=get_current_user,
 ))
-
-# RF9 — trainer operating-center read model. Facility-gated product data; unlike
-# trainer intake, this reads active lesson/training/horse/rider context.
-api_router.include_router(build_trainer_operating_center_router(
-    db=db,
-    get_current_user=get_current_user,
-), dependencies=PRODUCT_FACILITY_DEPS)
-
-# RF10 — explicit-grant service-provider operating center.
-api_router.include_router(build_service_provider_center_router(
-    db=db,
-    get_current_user=get_current_user,
-    new_id=new_id,
-), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Build-Next-13H — barn manager first-login intake shell.
 # Authenticated and barn_manager-role scoped, but intentionally not attached to
@@ -281,6 +281,10 @@ api_router.include_router(_reports_router, dependencies=PRODUCT_FACILITY_DEPS)
 
 # Invites (routes/invites.py)
 def _build_invites_router(*, include_public=True, include_protected=True):
+    # routes/auth.py owns the auth model; server.py exports no auth helper
+    # (Phase 3G). The invites router still verifies an existing user's
+    # password with the shared core.auth implementation.
+    from core.auth import verify_pwd
     return build_invites_router(
         db=db,
         get_current_user=get_current_user,

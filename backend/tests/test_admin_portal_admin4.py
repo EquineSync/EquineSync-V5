@@ -362,11 +362,14 @@ def test_facility_detail_has_no_drill_down_links_or_billing_events(db):
 # contact_email, timezone, notes). POST/PUT/DELETE remain blocked on
 # both list + detail; PATCH on the list endpoint remains blocked.
 # ---------------------------------------------------------------------
-def test_no_mutations_exposed_on_admin4_list_endpoint():
+def test_no_mutations_exposed_on_admin4_list_endpoint(app_client):
     """The list endpoint must NEVER accept any mutation method."""
+    # In-process app client (conftest ``app_client``): this invariant needs no
+    # running server and no seeded data, so it runs in CI, not as ``live``.
     for method in ("post", "put", "patch", "delete"):
-        r = getattr(requests, method)(
-            f"{API}/admin/portal/facilities", timeout=10,
+        r = app_client.request(
+            method.upper(),
+            "/api/admin/portal/facilities",
             headers={"Content-Type": "application/json"}, json={},
         )
         assert r.status_code in (401, 403, 405), (
@@ -374,12 +377,15 @@ def test_no_mutations_exposed_on_admin4_list_endpoint():
         )
 
 
-def test_no_post_put_delete_on_admin4_detail_endpoint():
+def test_no_post_put_delete_on_admin4_detail_endpoint(app_client):
     """Detail endpoint: PATCH is now permitted (Admin-4b); POST / PUT /
     DELETE must still be rejected at the framework / permission layer."""
+    # In-process app client (conftest ``app_client``): this invariant needs no
+    # running server and no seeded data, so it runs in CI, not as ``live``.
     for method in ("post", "put", "delete"):
-        r = getattr(requests, method)(
-            f"{API}/admin/portal/facilities/primary", timeout=10,
+        r = app_client.request(
+            method.upper(),
+            "/api/admin/portal/facilities/primary",
             headers={"Content-Type": "application/json"}, json={},
         )
         assert r.status_code in (401, 403, 405), (
