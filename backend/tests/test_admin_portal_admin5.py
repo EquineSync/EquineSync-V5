@@ -687,11 +687,11 @@ def test_subscriptions_endpoints_do_not_reference_phase9_invoices(db):
     "/admin/portal/billing-events",
     "/admin/portal/payments",
 ])
-def test_no_mutations_exposed_on_admin5_endpoints(app_client, path):
-    # In-process app client (conftest ``app_client``): this invariant needs no
-    # running server and no seeded data, so it runs in CI, not as ``live``.
+def test_no_mutations_exposed_on_admin5_endpoints(client, path):
+    # In-process app client (conftest ``client``, Mongo-gated): this invariant
+    # needs no running server and no seeded data, so it runs in CI, not as ``live``.
     for method in ("post", "put", "patch", "delete"):
-        r = app_client.request(
+        r = client.request(
             method.upper(),
             f"/api{path}",
             headers={"Content-Type": "application/json"}, json={},

@@ -204,14 +204,14 @@ def test_portal_me_emits_audit_log(db):
 # ---------------------------------------------------------------------
 # Surface invariants
 # ---------------------------------------------------------------------
-def test_admin_portal_exposes_no_mutations(app_client):
+def test_admin_portal_exposes_no_mutations(client):
     """Admin-1 is read-only. Verifies the router doesn't accidentally
     expose POST/PUT/PATCH/DELETE endpoints under /api/admin/portal/*.
     """
-    # In-process app client (conftest ``app_client``): this invariant needs no
-    # running server and no seeded data, so it runs in CI, not as ``live``.
+    # In-process app client (conftest ``client``, Mongo-gated): this invariant
+    # needs no running server and no seeded data, so it runs in CI, not as ``live``.
     for method in ("post", "put", "patch", "delete"):
-        r = app_client.request(
+        r = client.request(
             method.upper(),
             "/api/admin/portal/me",
             headers={"Content-Type": "application/json"},
