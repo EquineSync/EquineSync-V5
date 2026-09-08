@@ -366,6 +366,50 @@ def test_legacy_health_endpoint_is_untouched_by_index_blocks(clean_runtime_state
 def test_unknown_block_name_fails_loudly(clean_runtime_state):
     with pytest.raises(KeyError):
         runtime_state.mark_index_block("not_a_block", True)
+    with pytest.raises(KeyError):
+        runtime_state.mark_index_block_skipped("not_a_block")
+
+
+def test_a_block_disabled_by_config_does_not_hold_indexes_ensured_false(clean_runtime_state):
+    """First boot of the per-block tracking on the Gate D app-development
+    service: DISABLE_OWNER_DIGEST is set there, so the owner_digest block
+    never ran, stayed pending, and the boot log read
+    ``indexes_ensured=False index_blocks_failed=none`` with nothing left
+    to run -- and the documented Gate D target (`indexes_ensured=true`)
+    could never be met. A skipped block has nothing to ensure."""
+    for name in runtime_state.INDEX_BLOCKS:
+        if name != "owner_digest":
+            runtime_state.mark_index_block(name, True)
+    runtime_state.mark_index_block_skipped("owner_digest")
+
+    status, body = _ready()
+
+    assert status == 200
+    assert body["status"] == "ok"
+    assert body["indexes_ensured"] is True
+    assert body["index_blocks_failed"] == []
+    assert body["index_blocks_pending"] == []
+    assert body["index_blocks_skipped"] == ["owner_digest"]
+
+
+def test_a_skipped_block_never_masks_a_failed_or_pending_one(clean_runtime_state):
+    runtime_state.mark_index_block_skipped("owner_digest")
+    runtime_state.mark_index_block("task_engine", False)
+
+    status, body = _ready()
+
+    assert status == 503
+    assert body["indexes_ensured"] is False
+    assert body["index_blocks_failed"] == ["task_engine"]
+    assert body["index_blocks_skipped"] == ["owner_digest"]
+    assert "billing_dedup" in body["index_blocks_pending"]
+
+
+def test_owner_digest_reports_skipped_when_disabled_by_config():
+    """Source pin: the DISABLE_OWNER_DIGEST branch must report the block as
+    skipped rather than leaving it pending forever."""
+    src = (ROOT / "backend" / "core" / "lifespan.py").read_text(encoding="utf-8")
+    assert 'mark_index_block_skipped("owner_digest")' in src
 
 
 def test_every_tracked_block_is_reported_from_lifespan():

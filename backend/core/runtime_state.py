@@ -19,6 +19,14 @@ startup window keeps its previous meaning; only a recorded failure
 degrades it. The deploy workflow's health gate checks the status code
 only, so this is what makes a genuine index-creation failure fail a
 deploy instead of hiding in the response body.
+
+A block that a configuration flag turns off entirely (today: the owner
+digest under ``DISABLE_OWNER_DIGEST``) reports itself as SKIPPED. A
+skipped block has nothing to ensure, so it counts toward
+`indexes_ensured` like a success; without that, a deployment with the
+digest disabled would read ``indexes_ensured: false`` forever with
+nothing failed and nothing left to run, which is exactly what the Gate D
+app-development service showed on its first boot of this code.
 """
 from __future__ import annotations
 
@@ -41,9 +49,16 @@ INDEX_BLOCKS = (
     "owner_digest",         # Phase-C owner digest indexes (only when the digest is enabled)
 )
 
+# Sentinel for a block that was deliberately not run because its feature is
+# disabled by configuration. Distinct from True/False/None on purpose so the
+# readiness snapshot can list it separately.
+SKIPPED = "skipped"
+
 _started_at_iso: Optional[str] = None
 _started_monotonic: Optional[float] = None
-_index_blocks: Dict[str, Optional[bool]] = {name: None for name in INDEX_BLOCKS}
+# Per-block outcome: None = not run yet, True = ensured, False = failed,
+# SKIPPED = disabled by configuration (nothing to ensure).
+_index_blocks: Dict[str, object] = {name: None for name in INDEX_BLOCKS}
 
 
 def mark_started() -> None:
@@ -63,6 +78,16 @@ def mark_index_block(name: str, ok: bool) -> None:
     _index_blocks[name] = bool(ok)
 
 
+def mark_index_block_skipped(name: str) -> None:
+    """Record that a named block was not run because its feature is disabled.
+
+    Same loud failure on an unknown name as `mark_index_block`.
+    """
+    if name not in _index_blocks:
+        raise KeyError(f"unknown startup index block: {name!r}")
+    _index_blocks[name] = SKIPPED
+
+
 def index_block_pending(name: str) -> bool:
     """True if the named block has not reported an outcome yet."""
     return _index_blocks[name] is None
@@ -73,9 +98,21 @@ def failed_index_blocks() -> List[str]:
     return [name for name in INDEX_BLOCKS if _index_blocks[name] is False]
 
 
+def skipped_index_blocks() -> List[str]:
+    """Names of blocks disabled by configuration, in INDEX_BLOCKS order."""
+    return [name for name in INDEX_BLOCKS if _index_blocks[name] is SKIPPED]
+
+
 def all_index_blocks_ensured() -> bool:
-    """True only when every tracked block reported success."""
-    return all(_index_blocks[name] is True for name in INDEX_BLOCKS)
+    """True only when every tracked block reported success or was skipped.
+
+    A skipped block has nothing to ensure, so it must not hold the flag
+    false; a pending or failed block does.
+    """
+    return all(
+        _index_blocks[name] is True or _index_blocks[name] is SKIPPED
+        for name in INDEX_BLOCKS
+    )
 
 
 def reset_for_tests() -> None:
@@ -97,5 +134,6 @@ def snapshot() -> dict:
         "uptime_seconds": uptime,
         "indexes_ensured": all_index_blocks_ensured(),
         "index_blocks_failed": failed_index_blocks(),
+        "index_blocks_skipped": skipped_index_blocks(),
         "index_blocks_pending": [name for name in INDEX_BLOCKS if _index_blocks[name] is None],
     }
