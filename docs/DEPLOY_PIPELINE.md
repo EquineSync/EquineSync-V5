@@ -1,8 +1,8 @@
 # Deploy Pipeline
 
-Date: 2026-09-02
+Date: 2026-09-02 (status updated 2026-09-08)
 
-Status: `PIPELINE_CONFIGURED_PENDING_SECRET_INSTALLATION`
+Status: `PIPELINE_ACTIVE_GATE_D` — Gate D secrets installed 8 Sep 2026; automated deploys to the Gate D service are green on `main`. Production path still `PENDING`: see `docs/V5_PRODUCTION_CUTOVER_PLAN.md`.
 
 ## Purpose
 

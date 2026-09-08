@@ -40,6 +40,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Request
 
+from core.barn_platform_fee import FEE_STATUS_COLLECTED, FEE_STATUS_PENDING
 from core.provider_payments import connect_status_from_account
 from core.stripe_client import construct_webhook_event
 
@@ -105,15 +106,26 @@ def build_router(*, db) -> APIRouter:
         if event_type == "checkout.session.completed":
             invoice_id = (obj.get("metadata") or {}).get("equinesync_invoice_id")
             if invoice_id:
-                await db.invoices.update_one(
-                    {"id": invoice_id},
-                    {"$set": {
-                        "status": "paid",
-                        "paid_at": _iso(_now()),
-                        "paid_via": "stripe_connect",
-                        "stripe_payment_intent_id": obj.get("payment_intent"),
-                    }},
-                )
+                paid_at = _iso(_now())
+                update = {
+                    "status": "paid",
+                    "paid_at": paid_at,
+                    "paid_via": "stripe_connect",
+                    "stripe_payment_intent_id": obj.get("payment_intent"),
+                }
+                # The barn platform fee is charged only when payment actually
+                # collects (core/barn_platform_fee.py). Checkout recorded it
+                # as pending; this is the moment it becomes collected.
+                existing = await db.invoices.find_one(
+                    {"id": invoice_id}, {"_id": 0, "platform_fee_cents": 1, "platform_fee_status": 1},
+                ) or {}
+                if existing.get("platform_fee_status") == FEE_STATUS_PENDING:
+                    update.update({
+                        "platform_fee_status": FEE_STATUS_COLLECTED,
+                        "platform_fee_collected_cents": int(existing.get("platform_fee_cents") or 0),
+                        "platform_fee_collected_at": paid_at,
+                    })
+                await db.invoices.update_one({"id": invoice_id}, {"$set": update})
 
         elif event_type == "account.updated":
             account_id = obj.get("id")
