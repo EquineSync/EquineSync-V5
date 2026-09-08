@@ -35,7 +35,11 @@ from pathlib import Path
 import pytest
 
 from core import runtime_state
-from core.lifespan import BARN_BACKFILL_COLLECTIONS, _backfill_barn_id
+from core.lifespan import (
+    _PRESERVE_EXPLICIT_NULL_COLLECTIONS,
+    BARN_BACKFILL_COLLECTIONS,
+    _backfill_barn_id,
+)
 from core.tenancy import PRIMARY_BARN_ID
 from routes.system import build_router
 from task_engine import CompleteBody, TaskEngine, iso, now_utc
@@ -144,8 +148,11 @@ def test_backfill_stamps_explicit_null_as_well_as_absent():
 
     # set(), not len(): the list carries one duplicated name (pre-existing,
     # harmless -- the second pass over it finds nothing left to stamp).
-    assert modified == 2 * len(set(BARN_BACKFILL_COLLECTIONS))
-    for coll in BARN_BACKFILL_COLLECTIONS:
+    # `users` contributes only its absent doc: its explicit null is the
+    # standalone-owner marker and is preserved (see the test below).
+    widened = set(BARN_BACKFILL_COLLECTIONS) - _PRESERVE_EXPLICIT_NULL_COLLECTIONS
+    assert modified == 2 * len(widened) + len(_PRESERVE_EXPLICIT_NULL_COLLECTIONS)
+    for coll in widened:
         by_id = {d["id"]: d for d in db[coll].docs}
         assert by_id["absent"]["barn_id"] == PRIMARY_BARN_ID
         assert by_id["null"]["barn_id"] == PRIMARY_BARN_ID, (
@@ -153,6 +160,36 @@ def test_backfill_stamps_explicit_null_as_well_as_absent():
             "is still using a $exists:false filter that skips it"
         )
         assert by_id["other"]["barn_id"] == "barn_two", "must never touch a stamped doc"
+
+
+def test_backfill_preserves_explicit_null_on_users_as_the_standalone_owner_marker():
+    """Found by the 8 Sep production audit: the one explicit null in
+    production is the UAT standalone individual owner, and
+    core/account_context.py's normalize_memberships_for_user relies on that
+    null to give a barn-less horse owner a standalone-owner membership.
+    Stamping it PRIMARY would silently turn that owner into a primary-barn
+    member. An ABSENT barn on a user is still stamped, as it always was."""
+    assert "users" in _PRESERVE_EXPLICIT_NULL_COLLECTIONS
+    db = _FakeDB()
+    db["users"].docs = [
+        {"id": "legacy_absent", "role": "rider"},
+        {"id": "standalone_owner", "role": "horse_owner", "barn_id": None},
+        {"id": "stamped", "role": "trainer", "barn_id": "barn_two"},
+    ]
+
+    modified = asyncio.run(_backfill_barn_id(db))
+
+    by_id = {d["id"]: d for d in db["users"].docs}
+    assert by_id["legacy_absent"]["barn_id"] == PRIMARY_BARN_ID
+    assert "barn_id" in by_id["standalone_owner"] and by_id["standalone_owner"]["barn_id"] is None
+    assert by_id["stamped"]["barn_id"] == "barn_two"
+    assert modified == 1
+
+
+def test_audit_log_is_now_in_the_backfill_list():
+    """Also from the 8 Sep audit: 89 seed/bootstrap-written audit rows had no
+    barn and, with audit_log outside the backfill list, never would."""
+    assert "audit_log" in BARN_BACKFILL_COLLECTIONS
 
 
 def test_backfill_is_idempotent_on_a_second_run():
