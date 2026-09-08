@@ -1,0 +1,520 @@
+"""routes/community_help.py — community help routes (founder decisions, 4–5 Sep and 8 Sep 2026).
+
+Surfaces, all barn-scoped and all on top of core/community_help.py:
+
+  * settings: the facility-wide switch (barn admin/manager), each trainer's
+    roster switch (the trainer only), and the member's own opt-in;
+  * the member board: routine-husbandry tasks the member may report on;
+  * reports: a member's "I did this" lands as pending community review and
+    is approved or rejected by a trainer / barn manager / barn admin —
+    approval is what writes the official completion, as the reviewer;
+  * alerts: a member's observed injury / issue / work-order item, sent to
+    the assigned trainer or the barn admin/manager, acknowledged by staff,
+    escalated after 24 hours unacknowledged;
+  * the review queue and a manual escalation pass.
+
+Nothing here writes a medication, health, or incident record; see
+core/community_help.py's WRITE_COLLECTIONS and the tests that pin it.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field, field_validator
+
+from core import audit
+from core import community_help as ch
+from core.permissions import require
+from core.tenancy import resolve_barn_id
+from task_engine import CompleteBody, TaskEngine
+
+
+class ProgramToggleIn(BaseModel):
+    enabled: bool
+
+
+class MembershipIn(BaseModel):
+    opted_in: bool
+
+
+class ReportIn(BaseModel):
+    client_report_id: str = Field(..., min_length=6, max_length=128)
+    outcome: str = "done"
+    notes: Optional[str] = Field(default=None, max_length=2000)
+    payload_actual: Dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("outcome")
+    @classmethod
+    def _outcome(cls, value: str) -> str:
+        value = (value or "").strip().lower()
+        if value not in ch.REPORT_OUTCOMES:
+            raise ValueError("outcome must be done or partial")
+        return value
+
+
+class ReviewIn(BaseModel):
+    note: Optional[str] = Field(default=None, max_length=2000)
+
+
+class AlertIn(BaseModel):
+    horse_id: str
+    kind: str
+    message: str = Field(..., min_length=3, max_length=2000)
+    location_id: Optional[str] = None
+
+    @field_validator("kind")
+    @classmethod
+    def _kind(cls, value: str) -> str:
+        value = (value or "").strip().lower()
+        if value not in ch.ALERT_KINDS:
+            raise ValueError("kind must be injury, issue, or work_order")
+        return value
+
+
+def _deny(user: Dict[str, Any], what: str, message: str, request: Optional[Request] = None,
+          status: int = 403, **meta: Any):
+    """403/409 with an audit denial entry, so a refused community action is
+    as visible in the trail as an accepted one."""
+    try:
+        import asyncio
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(audit.record(
+            action="community_help.denied", user=user, request=request, outcome="denied",
+            status_code=status, resource_type="community_help", resource_id=what,
+            metadata={"what": what, "message": message, **meta},
+        ))
+        audit._bg_tasks.add(task)
+        task.add_done_callback(audit._bg_tasks.discard)
+    except Exception:  # pragma: no cover - audit must never break the denial
+        pass
+    raise HTTPException(status, message)
+
+
+def _safe_report(row: Dict[str, Any]) -> Dict[str, Any]:
+    keys = ("id", "barn_id", "task_id", "task_title", "task_category", "linked_horse_ids",
+            "reported_by_user_id", "reported_by_name", "reported_by_role", "reported_at", "outcome",
+            "notes", "payload_actual", "status", "reviewed_at", "reviewed_by_user_id", "review_note",
+            "completion_id", "created_at", "updated_at")
+    return {k: row.get(k) for k in keys}
+
+
+def _safe_alert(row: Dict[str, Any]) -> Dict[str, Any]:
+    keys = ("id", "barn_id", "horse_id", "horse_name", "kind", "message", "location_id",
+            "reported_by_user_id", "reported_by_name", "reported_by_role", "status", "route",
+            "recipient_user_ids", "created_at", "acknowledged_at", "acknowledged_by_user_id",
+            "acknowledged_by_name", "escalated_at", "escalation_recipient_user_ids", "updated_at")
+    return {k: row.get(k) for k in keys}
+
+
+def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
+    router = APIRouter(prefix="/community-help", tags=["community-help"])
+    engine = TaskEngine(db, analytics_track)
+
+    async def _member_scope(user: Dict[str, Any]) -> Dict[str, Any]:
+        return await ch.resolve_member_scope(db, resolve_barn_id(user), user)
+
+    async def _require_active_member(user: Dict[str, Any], request: Request, what: str) -> Dict[str, Any]:
+        if not ch.is_member_role(user):
+            _deny(user, what, "Community help is for rider, owner, and guardian accounts", request)
+        scope = await _member_scope(user)
+        if scope["mode"] == "off":
+            _deny(user, what, "Community help is not enabled for you at this facility", request,
+                  mode=scope["mode"])
+        if scope["mode"] == "not_opted_in":
+            _deny(user, what, "Opt in to community help before reporting", request, mode=scope["mode"])
+        return scope
+
+    def _require_reviewer(user: Dict[str, Any], request: Request, what: str) -> None:
+        if not ch.is_reviewer_role(user):
+            _deny(user, what, "Trainer or Barn Manager access required", request)
+
+    # -- settings ------------------------------------------------------------
+
+    @router.get("/settings")
+    async def get_settings(user=Depends(get_current_user)):
+        barn_id = resolve_barn_id(user)
+        facility = await ch.facility_settings(db, barn_id)
+        programs = await db[ch.SETTINGS_COLLECTION].find(
+            {"barn_id": barn_id, "scope": "trainer"}, {"_id": 0},
+        ).to_list(500)
+        trainer_ids = [p.get("trainer_user_id") for p in programs if p.get("trainer_user_id")]
+        names: Dict[str, str] = {}
+        if trainer_ids:
+            trainers = await db.users.find(
+                {"id": {"$in": trainer_ids}}, {"_id": 0, "id": 1, "full_name": 1, "email": 1},
+            ).to_list(500)
+            for t in trainers:
+                names[t["id"]] = t.get("full_name") or t.get("email") or "Trainer"
+        my_program = None
+        if ch._role(user) == "trainer":
+            row = await ch.trainer_settings(db, barn_id, user["id"])
+            my_program = {"enabled": bool(row.get("enabled")), "updated_at": row.get("updated_at")}
+        scope = await _member_scope(user)
+        membership = await ch.membership_for(db, barn_id, user)
+        return {
+            "facility": {"enabled": bool(facility.get("enabled")), "updated_at": facility.get("updated_at"),
+                         "updated_by_user_id": facility.get("updated_by_user_id")},
+            "trainer_programs": [
+                {"trainer_user_id": p.get("trainer_user_id"),
+                 "trainer_name": names.get(p.get("trainer_user_id"), p.get("trainer_name") or "Trainer"),
+                 "enabled": bool(p.get("enabled")), "updated_at": p.get("updated_at")}
+                for p in programs
+            ],
+            "my_trainer_program": my_program,
+            "membership": {"eligible": ch.is_member_role(user), "opted_in": bool(membership.get("opted_in")),
+                           "opted_in_at": membership.get("opted_in_at")},
+            "scope": {"mode": scope["mode"], "covered_by": scope.get("covered_by"),
+                      "horse_ids": scope.get("horse_ids"), "trainer_user_ids": scope.get("trainer_user_ids")},
+            "policy": {
+                "routine_task_categories": sorted(ch.ROUTINE_TASK_CATEGORIES),
+                "routine_custom_types": sorted(ch.ROUTINE_CUSTOM_TYPES),
+                "excluded_task_categories": sorted(ch.EXCLUDED_TASK_CATEGORIES),
+                "alert_kinds": sorted(ch.ALERT_KINDS),
+                "escalation_hours": ch.ESCALATION_HOURS,
+                "escalation_automation_enabled": ch.escalation_automation_enabled(),
+                "creates_health_or_incident_records": False,
+            },
+            "can_manage_facility": ch._role(user) in ch.ESCALATION_ROLES,
+            "can_review": ch.is_reviewer_role(user),
+        }
+
+    @router.put("/settings/facility")
+    async def set_facility(body: ProgramToggleIn, request: Request, user=Depends(get_current_user)):
+        require(user, "barn:manage")
+        doc = await ch.set_program_enabled(
+            db, barn_id=resolve_barn_id(user), scope="facility", enabled=body.enabled, actor=user, request=request,
+        )
+        return {"facility": {"enabled": bool(doc.get("enabled")), "updated_at": doc.get("updated_at")}}
+
+    @router.put("/settings/trainer")
+    async def set_trainer(body: ProgramToggleIn, request: Request, user=Depends(get_current_user)):
+        if ch._role(user) != "trainer":
+            _deny(user, "settings.trainer", "Only a trainer can enable community help for their roster", request)
+        doc = await ch.set_program_enabled(
+            db, barn_id=resolve_barn_id(user), scope="trainer", enabled=body.enabled, actor=user,
+            trainer_user_id=user["id"], request=request,
+        )
+        return {"my_trainer_program": {"enabled": bool(doc.get("enabled")), "updated_at": doc.get("updated_at")}}
+
+    @router.put("/membership")
+    async def set_membership(body: MembershipIn, request: Request, user=Depends(get_current_user)):
+        if not ch.is_member_role(user):
+            _deny(user, "membership", "Community help is for rider, owner, and guardian accounts", request)
+        doc = await ch.set_membership(db, barn_id=resolve_barn_id(user), user=user, opted_in=body.opted_in,
+                                      request=request)
+        scope = await _member_scope(user)
+        return {"membership": {"opted_in": bool(doc.get("opted_in")), "opted_in_at": doc.get("opted_in_at")},
+                "scope": {"mode": scope["mode"], "horse_ids": scope.get("horse_ids")}}
+
+    # -- member board ---------------------------------------------------------
+
+    @router.get("/board")
+    async def board(user=Depends(get_current_user)):
+        barn_id = resolve_barn_id(user)
+        scope = await _member_scope(user)
+        tasks = await ch.board_tasks(db, barn_id, scope)
+        horse_ids = sorted({h for t in tasks for h in t.get("linked_horse_ids") or []})
+        horses = []
+        if horse_ids:
+            horses = await db.horses.find({"barn_id": barn_id, "id": {"$in": horse_ids}},
+                                          {"_id": 0, "id": 1, "name": 1}).to_list(500)
+        scope_horses = []
+        if ch.scope_is_active(scope):
+            q: Dict[str, Any] = {"barn_id": barn_id}
+            if scope.get("horse_ids") is not None:
+                q["id"] = {"$in": list(scope["horse_ids"])}
+            scope_horses = await db.horses.find(q, {"_id": 0, "id": 1, "name": 1}).sort("name", 1).to_list(500)
+        my_reports = await db[ch.REPORTS_COLLECTION].find(
+            {"barn_id": barn_id, "reported_by_user_id": user["id"]}, {"_id": 0},
+        ).sort("created_at", -1).to_list(50)
+        my_alerts = await db[ch.ALERTS_COLLECTION].find(
+            {"barn_id": barn_id, "reported_by_user_id": user["id"]}, {"_id": 0},
+        ).sort("created_at", -1).to_list(50)
+        return {
+            "scope": {"mode": scope["mode"], "covered_by": scope.get("covered_by"),
+                      "horse_ids": scope.get("horse_ids"), "opted_in": scope.get("opted_in")},
+            "tasks": tasks,
+            "horses": {h["id"]: h.get("name") for h in horses},
+            "alertable_horses": [{"id": h["id"], "name": h.get("name")} for h in scope_horses],
+            "my_reports": [_safe_report(r) for r in my_reports[:20]],
+            "my_alerts": [_safe_alert(a) for a in my_alerts[:20]],
+        }
+
+    # -- reports ---------------------------------------------------------------
+
+    @router.post("/tasks/{task_id}/report")
+    async def report_task(task_id: str, body: ReportIn, request: Request, user=Depends(get_current_user)):
+        barn_id = resolve_barn_id(user)
+        scope = await _require_active_member(user, request, "report")
+        task = await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0})
+        if not task or not ch.task_in_scope(scope, task):
+            raise HTTPException(404, "Task not found")
+        if not ch.is_community_help_eligible(task):
+            _deny(user, "report", "This task is not routine husbandry and cannot be reported through community help",
+                  request, task_id=task_id, category=task.get("category"))
+        if task.get("status") in ch.TERMINAL_TASK_STATUSES:
+            raise HTTPException(409, "This task is already closed")
+        existing = await db[ch.REPORTS_COLLECTION].find_one(
+            {"barn_id": barn_id, "task_id": task_id, "client_report_id": body.client_report_id}, {"_id": 0},
+        )
+        if existing:
+            return {"report": _safe_report(existing), "deduped": True}
+        pending = await db[ch.REPORTS_COLLECTION].find_one(
+            {"barn_id": barn_id, "task_id": task_id, "status": ch.REPORT_PENDING}, {"_id": 0},
+        )
+        if pending:
+            raise HTTPException(409, {"code": "community_review_pending", "report_id": pending["id"],
+                                      "message": "A report on this task is already waiting for staff review"})
+        doc = ch.build_report_doc(task=task, member=user, client_report_id=body.client_report_id,
+                                  outcome=body.outcome, notes=body.notes, payload_actual=body.payload_actual)
+        await db[ch.REPORTS_COLLECTION].insert_one(doc)
+        await db.tasks.update_one(
+            {"id": task_id, "barn_id": barn_id},
+            {"$set": {"community_review_state": "pending", "community_report_id": doc["id"],
+                      "updated_at": doc["created_at"]}},
+        )
+        reviewers = await ch.report_reviewer_ids(db, barn_id, task)
+        await ch.notify_users(
+            db, reviewers, event_type="community_help.report_submitted",
+            title=f"Community report: {task.get('title')}",
+            summary=f"{doc['reported_by_name']} reported {body.outcome}; waiting for your review",
+            resource_id=doc["id"], task_id=task_id, horse_ids=doc["linked_horse_ids"],
+        )
+        await audit.record(
+            action="community_help.report.submitted", user=user, request=request, barn_id=barn_id,
+            resource_type="community_help_report", resource_id=doc["id"],
+            metadata={"task_id": task_id, "category": task.get("category"), "outcome": body.outcome,
+                      "reviewers_notified": len(reviewers)},
+        )
+        return {"report": _safe_report(doc), "deduped": False}
+
+    # -- alerts ------------------------------------------------------------------
+
+    @router.post("/alerts")
+    async def create_alert(body: AlertIn, request: Request, user=Depends(get_current_user)):
+        barn_id = resolve_barn_id(user)
+        scope = await _require_active_member(user, request, "alert")
+        horse = await db.horses.find_one({"id": body.horse_id, "barn_id": barn_id}, {"_id": 0})
+        if not horse or not ch.horse_in_scope(scope, body.horse_id):
+            raise HTTPException(404, "Horse not found")
+        recipients, route = await ch.alert_recipients(db, barn_id, horse)
+        ts = ch.iso(ch.now_utc())
+        doc = {
+            "id": ch.new_id(),
+            "barn_id": barn_id,
+            "horse_id": body.horse_id,
+            "horse_name": horse.get("name"),
+            "kind": body.kind,
+            "message": body.message.strip(),
+            "location_id": body.location_id,
+            "reported_by_user_id": user["id"],
+            "reported_by_name": ch._name(user),
+            "reported_by_role": ch._role(user),
+            "status": ch.ALERT_OPEN,
+            "route": route,
+            "recipient_user_ids": recipients,
+            "created_at": ts,
+            "updated_at": ts,
+            "acknowledged_at": None,
+            "acknowledged_by_user_id": None,
+            "acknowledged_by_name": None,
+            "escalated_at": None,
+            "escalation_recipient_user_ids": [],
+        }
+        await db[ch.ALERTS_COLLECTION].insert_one(doc)
+        await ch.notify_users(
+            db, recipients, event_type="community_help.alert",
+            title=f"Community alert: {body.kind.replace('_', ' ')} on {horse.get('name') or 'a horse'}",
+            summary=f"{doc['reported_by_name']}: {doc['message'][:160]} (acknowledge within {ch.ESCALATION_HOURS}h)",
+            resource_id=doc["id"], horse_ids=[body.horse_id],
+        )
+        await audit.record(
+            action="community_help.alert.created", user=user, request=request, barn_id=barn_id,
+            resource_type="community_help_alert", resource_id=doc["id"],
+            metadata={"horse_id": body.horse_id, "kind": body.kind, "route": route,
+                      "recipients": len(recipients)},
+        )
+        return {"alert": _safe_alert(doc)}
+
+    @router.post("/alerts/{alert_id}/acknowledge")
+    async def acknowledge_alert(alert_id: str, request: Request, user=Depends(get_current_user)):
+        barn_id = resolve_barn_id(user)
+        _require_reviewer(user, request, "alert.acknowledge")
+        alert = await db[ch.ALERTS_COLLECTION].find_one({"id": alert_id, "barn_id": barn_id}, {"_id": 0})
+        if not alert:
+            raise HTTPException(404, "Alert not found")
+        allowed = set(alert.get("recipient_user_ids") or []) | set(alert.get("escalation_recipient_user_ids") or [])
+        if user["id"] not in allowed and ch._role(user) not in ch.ESCALATION_ROLES:
+            _deny(user, "alert.acknowledge", "This alert was not sent to you", request, alert_id=alert_id)
+        if alert.get("status") == ch.ALERT_ACKNOWLEDGED:
+            raise HTTPException(409, "Alert already acknowledged")
+        ts = ch.iso(ch.now_utc())
+        update = {"status": ch.ALERT_ACKNOWLEDGED, "acknowledged_at": ts, "acknowledged_by_user_id": user["id"],
+                  "acknowledged_by_name": ch._name(user), "updated_at": ts}
+        await db[ch.ALERTS_COLLECTION].update_one({"id": alert_id, "barn_id": barn_id}, {"$set": update})
+        await ch.notify_users(
+            db, [alert.get("reported_by_user_id")], event_type="community_help.alert_acknowledged",
+            title=f"Your alert on {alert.get('horse_name') or 'a horse'} was acknowledged",
+            summary=f"{ch._name(user)} acknowledged your {alert.get('kind', 'issue').replace('_', ' ')} alert",
+            resource_id=alert_id, horse_ids=[alert.get("horse_id")],
+        )
+        await audit.record(
+            action="community_help.alert.acknowledged", user=user, request=request, barn_id=barn_id,
+            resource_type="community_help_alert", resource_id=alert_id,
+            metadata={"kind": alert.get("kind"), "route": alert.get("route"),
+                      "was_escalated": bool(alert.get("escalated_at"))},
+        )
+        return {"alert": _safe_alert({**alert, **update})}
+
+    # -- review queue --------------------------------------------------------------
+
+    @router.get("/review-queue")
+    async def review_queue(request: Request, user=Depends(get_current_user)):
+        barn_id = resolve_barn_id(user)
+        _require_reviewer(user, request, "review_queue")
+        reports = await db[ch.REPORTS_COLLECTION].find(
+            {"barn_id": barn_id, "status": ch.REPORT_PENDING}, {"_id": 0},
+        ).sort("created_at", 1).to_list(500)
+        alerts = await db[ch.ALERTS_COLLECTION].find(
+            {"barn_id": barn_id, "status": {"$in": [ch.ALERT_OPEN, ch.ALERT_ACKNOWLEDGED]}}, {"_id": 0},
+        ).sort("created_at", -1).to_list(500)
+        open_alerts = [a for a in alerts if a.get("status") == ch.ALERT_OPEN]
+        acknowledged = [a for a in alerts if a.get("status") == ch.ALERT_ACKNOWLEDGED][:25]
+        history = await db[ch.REPORTS_COLLECTION].find(
+            {"barn_id": barn_id, "status": {"$in": [ch.REPORT_APPROVED, ch.REPORT_REJECTED]}}, {"_id": 0},
+        ).sort("reviewed_at", -1).to_list(25)
+        horse_ids = sorted({h for r in reports for h in r.get("linked_horse_ids") or []}
+                           | {a.get("horse_id") for a in alerts if a.get("horse_id")})
+        horses = {}
+        if horse_ids:
+            for h in await db.horses.find({"barn_id": barn_id, "id": {"$in": horse_ids}},
+                                          {"_id": 0, "id": 1, "name": 1}).to_list(500):
+                horses[h["id"]] = h.get("name")
+        return {
+            "counts": {"pending_reports": len(reports), "open_alerts": len(open_alerts),
+                       "escalated_alerts": sum(1 for a in open_alerts if a.get("escalated_at"))},
+            "reports": [_safe_report(r) for r in reports],
+            "alerts": [_safe_alert(a) for a in open_alerts + acknowledged],
+            "recent_decisions": [_safe_report(r) for r in history],
+            "horses": horses,
+            "escalation": {"hours": ch.ESCALATION_HOURS,
+                           "automation_enabled": ch.escalation_automation_enabled()},
+        }
+
+    @router.post("/reports/{report_id}/approve")
+    async def approve_report(report_id: str, request: Request, body: Optional[ReviewIn] = None,
+                             user=Depends(get_current_user)):
+        barn_id = resolve_barn_id(user)
+        _require_reviewer(user, request, "report.approve")
+        report = await db[ch.REPORTS_COLLECTION].find_one({"id": report_id, "barn_id": barn_id}, {"_id": 0})
+        if not report:
+            raise HTTPException(404, "Report not found")
+        if report.get("status") != ch.REPORT_PENDING:
+            raise HTTPException(409, f"Report is not pending review (current: {report.get('status')})")
+        if report.get("reported_by_user_id") == user["id"]:
+            _deny(user, "report.approve", "You cannot approve your own community report", request,
+                  report_id=report_id)
+        note = ((body.note if body else None) or "").strip() or None
+        # The official record is written HERE, by the reviewer, through the
+        # ordinary task-engine completion path — not by the member's report.
+        completion_notes = (
+            f"Community help: reported by {report.get('reported_by_name')} "
+            f"({report.get('reported_by_role')}) at {report.get('reported_at')}; "
+            f"approved by {ch._name(user)}."
+        )
+        if report.get("notes"):
+            completion_notes += f" Member note: {report['notes']}"
+        if note:
+            completion_notes += f" Reviewer note: {note}"
+        comp = CompleteBody(
+            client_completion_id=f"community-help:{report_id}",
+            completed_at=report.get("reported_at"),
+            outcome=report.get("outcome") or "done",
+            payload_actual={
+                **(report.get("payload_actual") or {}),
+                "community_help": {
+                    "report_id": report_id,
+                    "reported_by_user_id": report.get("reported_by_user_id"),
+                    "reported_by_name": report.get("reported_by_name"),
+                    "reported_at": report.get("reported_at"),
+                    "approved_by_user_id": user["id"],
+                },
+            },
+            notes=completion_notes[:2000],
+        )
+        result = await engine.complete_task(report["task_id"], comp, user)
+        completion = result.get("completion") or {}
+        ts = ch.iso(ch.now_utc())
+        update = {"status": ch.REPORT_APPROVED, "reviewed_at": ts, "reviewed_by_user_id": user["id"],
+                  "reviewed_by_name": ch._name(user), "review_note": note,
+                  "completion_id": completion.get("id"),
+                  "superseded_by_staff_completion": bool(result.get("duplicate_note_appended")),
+                  "updated_at": ts}
+        await db[ch.REPORTS_COLLECTION].update_one({"id": report_id, "barn_id": barn_id}, {"$set": update})
+        await db.tasks.update_one(
+            {"id": report["task_id"], "barn_id": barn_id},
+            {"$set": {"community_review_state": "approved", "updated_at": ts}},
+        )
+        await ch.notify_users(
+            db, [report.get("reported_by_user_id")], event_type="community_help.report_approved",
+            title=f"Approved: {report.get('task_title')}",
+            summary=f"{ch._name(user)} approved your report; it is now on the official record",
+            resource_id=report_id, task_id=report["task_id"], horse_ids=report.get("linked_horse_ids"),
+        )
+        await audit.record(
+            action="community_help.report.approved", user=user, request=request, barn_id=barn_id,
+            resource_type="community_help_report", resource_id=report_id,
+            metadata={"task_id": report["task_id"], "completion_id": completion.get("id"),
+                      "outcome": report.get("outcome"), "reported_by_user_id": report.get("reported_by_user_id"),
+                      "superseded_by_staff_completion": update["superseded_by_staff_completion"]},
+        )
+        return {"report": _safe_report({**report, **update}), "task": result.get("task")}
+
+    @router.post("/reports/{report_id}/reject")
+    async def reject_report(report_id: str, request: Request, body: Optional[ReviewIn] = None,
+                            user=Depends(get_current_user)):
+        barn_id = resolve_barn_id(user)
+        _require_reviewer(user, request, "report.reject")
+        report = await db[ch.REPORTS_COLLECTION].find_one({"id": report_id, "barn_id": barn_id}, {"_id": 0})
+        if not report:
+            raise HTTPException(404, "Report not found")
+        if report.get("status") != ch.REPORT_PENDING:
+            raise HTTPException(409, f"Report is not pending review (current: {report.get('status')})")
+        note = ((body.note if body else None) or "").strip() or None
+        ts = ch.iso(ch.now_utc())
+        update = {"status": ch.REPORT_REJECTED, "reviewed_at": ts, "reviewed_by_user_id": user["id"],
+                  "reviewed_by_name": ch._name(user), "review_note": note, "updated_at": ts}
+        await db[ch.REPORTS_COLLECTION].update_one({"id": report_id, "barn_id": barn_id}, {"$set": update})
+        # The task goes back to the board untouched: no completion was ever written.
+        await db.tasks.update_one(
+            {"id": report["task_id"], "barn_id": barn_id},
+            {"$set": {"updated_at": ts}, "$unset": {"community_review_state": "", "community_report_id": ""}},
+        )
+        await ch.notify_users(
+            db, [report.get("reported_by_user_id")], event_type="community_help.report_rejected",
+            title=f"Not approved: {report.get('task_title')}",
+            summary=(f"{ch._name(user)} did not approve your report" + (f": {note}" if note else "")),
+            resource_id=report_id, task_id=report["task_id"], horse_ids=report.get("linked_horse_ids"),
+        )
+        await audit.record(
+            action="community_help.report.rejected", user=user, request=request, barn_id=barn_id,
+            resource_type="community_help_report", resource_id=report_id,
+            metadata={"task_id": report["task_id"], "reported_by_user_id": report.get("reported_by_user_id"),
+                      "note": note},
+        )
+        return {"report": _safe_report({**report, **update})}
+
+    # -- escalation (manual pass; the loop lives in core/lifespan.py) -----------------
+
+    @router.post("/escalations/run")
+    async def run_escalations(request: Request, user=Depends(get_current_user)):
+        require(user, "barn:manage")
+        result = await ch.run_community_help_escalation_tick(db, barn_id=resolve_barn_id(user))
+        await audit.record(
+            action="community_help.escalation.manual_run", user=user, request=request,
+            resource_type="community_help_alert", resource_id="escalation_tick", metadata=result["stats"],
+        )
+        return result
+
+    return router
