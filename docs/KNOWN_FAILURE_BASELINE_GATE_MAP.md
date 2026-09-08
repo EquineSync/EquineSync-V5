@@ -1,0 +1,152 @@
+# Known-failure baseline: failure-to-gate map
+
+Generated 2026-09-08 from `backend/tests/ci_known_failure_baseline.json` (298 nodes, baseline commit `eebcc2d7`) and the CI run on the #42 merge commit (CI run 99, job `Backend known-failure non-regression gate`, 258 nodes still failing). Every failing node is assigned to the Flight Plan gate whose work closes it. **Founder decision, 8 Sep 2026: every node assigned to G1 must be closed; the baseline target is under 150 remaining by the end of Q4 2026.**
+
+Read the numbers as: *baseline* = nodes recorded on 1 Sep; *failing now* = nodes red on the 8 Sep run. The difference is what merged work has already resolved.
+
+## Totals by gate
+
+| Gate | Files | Baseline nodes | Failing now | Character |
+|---|---:|---:|---:|---|
+| G1 | 24 | 75 | 73 | Code defects, test-harness defects, and V4 reference docs the tests pin against. **All must be closed.** |
+| G2 | 2 | 8 | 8 | Admin-portal source-contract guards against the V4 layout. |
+| G3 | 18 | 73 | 73 | UX evidence packages and frontend source-contract drift. |
+| G4 | 5 | 16 | 16 | Mobile / native readiness evidence. |
+| G5 | 1 | 2 | 2 | App-store readiness proof. |
+| G8 | 16 | 86 | 86 | Staging UAT and launch-gate evidence packages. Documentary, regenerated or retired at G8. |
+| Resolved | 11 | 38 | 0 | Files whose every baseline node now passes (trust-workflow guards, Stripe readiness guards, rider intake shell, landing copy). |
+| **Total** | 77 | 298 | 258 | 40 baseline nodes already resolved; 0 failing nodes not in the baseline |
+
+## Resolved since the baseline
+
+40 nodes in the baseline passed on the 8 Sep run. By file:
+
+- `test_trust_workflow_tw0_tw1.py`: 6
+- `test_trust_workflow_tw6_tw7.py`: 5
+- `test_trust_workflow_tw9.py`: 5
+- `test_build_next_13c_rider_intake_shell.py`: 4
+- `test_trust_workflow_tw2_tw3.py`: 4
+- `test_trust_workflow_tw4_tw5.py`: 4
+- `test_trust_workflow_tw10.py`: 3
+- `test_trust_workflow_tw8.py`: 3
+- `test_landing_horse_passport_copy.py`: 2
+- `test_membership_legacy_stripe_webhook_security.py`: 1
+- `test_stripe_live_config_readiness.py`: 1
+- `test_stripe_webhook_projection_readiness.py`: 1
+- `test_subscriptions_15g.py`: 1
+
+## G1
+
+| Test file | Baseline | Failing now | Cause | Action |
+|---|---:|---:|---|---|
+| `test_build_next_13j_role_first_login_matrix.py` | 6 | 6 | Source drift caused by G1 work: PR #24 wired `PRODUCT_FACILITY_DEPS` (dunning access restriction) into intake routes these tests pin as free of it; the V4 README the test also expects is not in V5 | Update the pin to the post-dunning contract (the restriction is intended) and either port or retire the README expectation. |
+| `test_build_next_13k_role_flow_smoke.py` | 6 | 6 | Source drift caused by G1 work: PR #24 wired `PRODUCT_FACILITY_DEPS` (dunning access restriction) into intake routes these tests pin as free of it; the V4 README the test also expects is not in V5 | Update the pin to the post-dunning contract (the restriction is intended) and either port or retire the README expectation. |
+| `test_build_next_13f_barn_owner_intake_shell.py` | 5 | 5 | Source drift caused by G1 work: PR #24 wired `PRODUCT_FACILITY_DEPS` (dunning access restriction) into intake routes these tests pin as free of it; the V4 README the test also expects is not in V5 | Update the pin to the post-dunning contract (the restriction is intended) and either port or retire the README expectation. |
+| `test_build_next_3_multi_barn_gap_report.py` | 5 | 5 | Reference doc from V4 not carried into V5 (`docs/RF*`, `docs/PHASE_15R*`, `docs/assurance/*`); the test pins product boundaries against it | Port the doc into `docs/` (or point the test at its `docs/operating-reference/v4-source` copy) and re-verify the boundary it pins. |
+| `test_rf7_owner_client_portal_hardening.py` | 5 | 5 | Reference doc from V4 not carried into V5 (`docs/RF*`, `docs/PHASE_15R*`, `docs/assurance/*`); the test pins product boundaries against it | Port the doc into `docs/` (or point the test at its `docs/operating-reference/v4-source` copy) and re-verify the boundary it pins. |
+| `test_rf8_staff_workforce_model.py` | 5 | 5 | Reference doc from V4 not carried into V5 (`docs/RF*`, `docs/PHASE_15R*`, `docs/assurance/*`); the test pins product boundaries against it | Port the doc into `docs/` (or point the test at its `docs/operating-reference/v4-source` copy) and re-verify the boundary it pins. |
+| `test_admin_portal_admin5.py` | 4 | 4 | Test harness: calls a live server on 127.0.0.1:8001 with `requests` instead of the in-process app client | Rewrite against `app_client` (or mark `live` if it truly needs a deployed API). Real API checks; must run in CI. |
+| `test_build_next_13d_guardian_minor_intake.py` | 4 | 4 | Source drift caused by G1 work: PR #24 wired `PRODUCT_FACILITY_DEPS` (dunning access restriction) into intake routes these tests pin as free of it; the V4 README the test also expects is not in V5 | Update the pin to the post-dunning contract (the restriction is intended) and either port or retire the README expectation. |
+| `test_build_next_13e_owner_intake_shell.py` | 4 | 4 | Source drift caused by G1 work: PR #24 wired `PRODUCT_FACILITY_DEPS` (dunning access restriction) into intake routes these tests pin as free of it; the V4 README the test also expects is not in V5 | Update the pin to the post-dunning contract (the restriction is intended) and either port or retire the README expectation. |
+| `test_admin_portal_admin2.py` | 3 | 3 | Test harness: calls a live server on 127.0.0.1:8001 with `requests` instead of the in-process app client | Rewrite against `app_client` (or mark `live` if it truly needs a deployed API). Real API checks; must run in CI. |
+| `test_admin_portal_admin6.py` | 3 | 3 | Test harness: calls a live server on 127.0.0.1:8001 with `requests` instead of the in-process app client | Rewrite against `app_client` (or mark `live` if it truly needs a deployed API). Real API checks; must run in CI. |
+| `test_build_next_13h_manager_intake_shell.py` | 3 | 3 | Source drift caused by G1 work: PR #24 wired `PRODUCT_FACILITY_DEPS` (dunning access restriction) into intake routes these tests pin as free of it; the V4 README the test also expects is not in V5 | Update the pin to the post-dunning contract (the restriction is intended) and either port or retire the README expectation. |
+| `test_build_next_13i_staff_intake_shell.py` | 3 | 3 | Source drift caused by G1 work: PR #24 wired `PRODUCT_FACILITY_DEPS` (dunning access restriction) into intake routes these tests pin as free of it; the V4 README the test also expects is not in V5 | Update the pin to the post-dunning contract (the restriction is intended) and either port or retire the README expectation. |
+| `test_rf15_offline_lock_screen_field_reliability.py` | 3 | 3 | Offline / field-reliability proof reports `blocked` because its evidence inputs were not carried into V5 | Regenerate the proof as part of the G1 field-reliability task; closes with that task. |
+| `test_admin_portal_admin1.py` | 2 | 2 | Test harness: one node calls a live server on 127.0.0.1:8001, one uses a hard-coded `/app/` path | Rewrite against `app_client`; resolve the path from the repo root. |
+| `test_admin_portal_admin4.py` | 2 | 2 | Test harness: calls a live server on 127.0.0.1:8001 with `requests` instead of the in-process app client | Rewrite against `app_client` (or mark `live` if it truly needs a deployed API). Real API checks; must run in CI. |
+| `test_gate7_no_payment_entitlement_projection.py` | 2 | 2 | Real code or test defect | Fix in code or in the test's fixture. Details per file below. Expects `LOCAL_FREE_TIERS` and the `canManageStripe ? (` branch in `frontend/src/pages/SubscriptionBilling.jsx`; the free-tier set now lives in `Signup.jsx`. Re-point the pin or restore the helper in the billing page. |
+| `test_gate7_pr70_stripe_catalog_static_supersession.py` | 2 | 2 | Reference doc from V4 not carried into V5 (`docs/RF*`, `docs/PHASE_15R*`, `docs/assurance/*`); the test pins product boundaries against it | Port the doc into `docs/` (or point the test at its `docs/operating-reference/v4-source` copy) and re-verify the boundary it pins. |
+| `test_app_assembly.py` | 1 | 1 | Real code or test defect | Fix in code or in the test's fixture. Details per file below. `verify_pwd` is still defined in `server.py`; the test says the dead auth model must be removed. |
+| `test_build_next_6d_docusign_jwt_smoke.py` | 1 | 1 | Real code or test defect | Fix in code or in the test's fixture. Details per file below. The CI env var `DOCUSIGN_PRIVATE_KEY` is a one-line fake; the test asserts a multi-line PEM. Make the fixture supply a PEM-shaped fake. |
+| `test_membership_legacy_stripe_webhook_security.py` | 2 | 1 | Real code or test defect | Fix in code or in the test's fixture. Details per file below. `routes.membership` no longer exposes `construct_webhook_event`; the legacy membership webhook was sunset (RF6). Either delete the legacy route's dead security test with the route, or restore the symbol the test guards. |
+| `test_phase15r_stripe_catalog.py` | 1 | 1 | Reference doc from V4 not carried into V5 (`docs/RF*`, `docs/PHASE_15R*`, `docs/assurance/*`); the test pins product boundaries against it | Port the doc into `docs/` (or point the test at its `docs/operating-reference/v4-source` copy) and re-verify the boundary it pins. |
+| `test_rf9_trainer_operating_center.py` | 1 | 1 | Reference doc from V4 not carried into V5 (`docs/RF*`, `docs/PHASE_15R*`, `docs/assurance/*`); the test pins product boundaries against it | Port the doc into `docs/` (or point the test at its `docs/operating-reference/v4-source` copy) and re-verify the boundary it pins. |
+| `test_subscriptions_15g.py` | 2 | 1 | Real code or test defect | Fix in code or in the test's fixture. Details per file below. `test_manual_free_tiers_do_not_collide_on_stripe_subscription_index` hits `DuplicateKeyError` on `subscriptions.stripe_subscription_id`: the manual free-tier rows are written with the same (null/empty) Stripe id under a non-partial unique index. This is the exact collision the test exists to prevent; the fix is a partial unique index (only when the field is a non-empty string) in `core/lifespan.py`, plus the write path not stamping the field at all for manual tiers. |
+
+## G2
+
+| Test file | Baseline | Failing now | Cause | Action |
+|---|---:|---:|---|---|
+| `test_admin_portal_admin7a2.py` | 6 | 6 | Admin-portal source-contract guard against V4 paths / split-module layout | Re-point to V5 paths; the admin modules (`reports.py`, `integrations.py`, `settings.py`) exist. Closes with the G2 hardening pass. |
+| `test_admin_portal_admin7b.py` | 2 | 2 | Admin-portal source-contract guard against V4 paths / split-module layout | Re-point to V5 paths; the admin modules (`reports.py`, `integrations.py`, `settings.py`) exist. Closes with the G2 hardening pass. |
+
+## G3
+
+| Test file | Baseline | Failing now | Cause | Action |
+|---|---:|---:|---|---|
+| `test_build_next_15e_today_pulse_founder_acceptance_ledger.py` | 10 | 10 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_build_next_15f1_live_today_pulse_walkthrough.py` | 8 | 8 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_build_next_15f_live_today_pulse_walkthrough.py` | 8 | 8 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_build_next_13b_role_navigation.py` | 6 | 6 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_build_next_13l_role_smoke_prep.py` | 6 | 6 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_build_next_13m_role_smoke_evidence.py` | 6 | 6 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_build_next_13o_role_screenshot_pass.py` | 6 | 6 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_build_next_13a_role_routing.py` | 4 | 4 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_build_next_15d_today_pulse_uat_evidence.py` | 4 | 4 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_build_next_13n_role_credential_readiness.py` | 3 | 3 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_build_next_17c_role_journey_launch_trust_evidence.py` | 3 | 3 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_build_next_13g_trainer_intake_shell.py` | 2 | 2 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_build_next_13p_role_home_title_case.py` | 2 | 2 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_build_next_15c_a_today_pulse_frontend_wiring.py` | 1 | 1 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_build_next_15c_c_today_pulse_role_home_evidence.py` | 1 | 1 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_build_next_17a_launch_trust_route_taxonomy.py` | 1 | 1 | Frontend source-contract drift (nav labels, dashboard shell wrappers, subscription-billing helper location) | Fix alongside the G3 nav-rename / shell work; each is a small source edit. |
+| `test_build_next_17d_role_journey_cleanup.py` | 1 | 1 | V4 UX evidence package (README + `outputs/` report or screenshots) not carried into V5 | Regenerate the evidence on the V5 build as each G3 surface is accepted, or retire by founder decision if the surface is superseded. |
+| `test_rf17_feature_shell_ux_truth.py` | 1 | 1 | Frontend source-contract drift (nav labels, dashboard shell wrappers, subscription-billing helper location) | Fix alongside the G3 nav-rename / shell work; each is a small source edit. |
+
+## G4
+
+| Test file | Baseline | Failing now | Cause | Action |
+|---|---:|---:|---|---|
+| `test_build_next_2_mobile_readiness.py` | 5 | 5 | Native / mobile readiness evidence not carried into V5 | Regenerate during the G4 native pilot. |
+| `test_build_next_2b_mobile_screenshot_gate.py` | 4 | 4 | Native / mobile readiness evidence not carried into V5 | Regenerate during the G4 native pilot. |
+| `test_horse_ledger_1k.py` | 3 | 3 | Native / mobile readiness evidence not carried into V5 | Regenerate during the G4 native pilot. |
+| `test_horse_ledger_1j.py` | 2 | 2 | Native / mobile readiness evidence not carried into V5 | Regenerate during the G4 native pilot. |
+| `test_rf16_pwa_native_app_store_readiness.py` | 2 | 2 | Native / mobile readiness evidence not carried into V5 | Regenerate during the G4 native pilot. |
+
+## G5
+
+| Test file | Baseline | Failing now | Cause | Action |
+|---|---:|---:|---|---|
+| `test_build_next_18e_app_store_readiness_proof.py` | 2 | 2 | App-store readiness proof not carried into V5 | Regenerate during G5 store submission. |
+
+## G8
+
+| Test file | Baseline | Failing now | Cause | Action |
+|---|---:|---:|---|---|
+| `test_build_next_10_staging_uat_closure.py` | 9 | 9 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+| `test_build_next_11_staging_environment_proof.py` | 9 | 9 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+| `test_build_next_9_staging_uat_execution.py` | 9 | 9 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+| `test_build_next_12_prep_staging_inputs.py` | 8 | 8 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+| `test_build_next_12_closure.py` | 6 | 6 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+| `test_build_next_7_launch_gate.py` | 6 | 6 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+| `test_build_next_7a_staging_uat_evidence.py` | 6 | 6 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+| `test_build_next_8_go_live_runbook.py` | 6 | 6 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+| `test_gate7_pilot_evidence_privacy_protocol.py` | 5 | 5 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+| `test_gate7_pilot_support_runbook.py` | 5 | 5 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+| `test_build_next_19_founder_acceptance_ledger.py` | 3 | 3 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+| `test_build_next_20_bn12_closure.py` | 3 | 3 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+| `test_build_next_21_pilot_go_no_go.py` | 3 | 3 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+| `test_rf18_qa_uat_public_launch_readiness.py` | 3 | 3 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+| `test_rf19_staging_uat_evidence_capture.py` | 3 | 3 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+| `test_build_next_12a_uat_account_seed.py` | 2 | 2 | Staging UAT, launch-gate, go-live runbook, pilot go/no-go evidence packages from V4 (READMEs, `outputs/` reports, decision matrices, screenshots) | Documentary. Regenerate against the V5 staging service as part of G8's UAT closure, or retire by founder decision at G8. Not a code defect. |
+
+## Resolved files (no failing nodes on the 8 Sep run)
+
+| Test file | Baseline | Failing now | Cause | Action |
+|---|---:|---:|---|---|
+| `test_build_next_13c_rider_intake_shell.py` | 4 | 0 | Resolved before this map was written; listed so the file inventory stays complete. | None. |
+| `test_landing_horse_passport_copy.py` | 2 | 0 | Resolved before this map was written; listed so the file inventory stays complete. | None. |
+| `test_stripe_live_config_readiness.py` | 1 | 0 | Resolved before this map was written; listed so the file inventory stays complete. | None. |
+| `test_stripe_webhook_projection_readiness.py` | 1 | 0 | Resolved before this map was written; listed so the file inventory stays complete. | None. |
+| `test_trust_workflow_tw0_tw1.py` | 6 | 0 | Resolved before this map was written; listed so the file inventory stays complete. | None. |
+| `test_trust_workflow_tw10.py` | 3 | 0 | Resolved before this map was written; listed so the file inventory stays complete. | None. |
+| `test_trust_workflow_tw2_tw3.py` | 4 | 0 | Resolved before this map was written; listed so the file inventory stays complete. | None. |
+| `test_trust_workflow_tw4_tw5.py` | 4 | 0 | Resolved before this map was written; listed so the file inventory stays complete. | None. |
+| `test_trust_workflow_tw6_tw7.py` | 5 | 0 | Resolved before this map was written; listed so the file inventory stays complete. | None. |
+| `test_trust_workflow_tw8.py` | 3 | 0 | Resolved before this map was written; listed so the file inventory stays complete. | None. |
+| `test_trust_workflow_tw9.py` | 5 | 0 | Resolved before this map was written; listed so the file inventory stays complete. | None. |
+
+## How to refresh this map
+
+Run the gate's own inputs (see `backend/tests/README.md`), parse the `FAILED` lines of the pytest short summary, and re-apply the file-to-gate assignments above. Any file not listed here is a new failure and must be root-caused before it is assigned anywhere; the baseline is never expanded to absorb it.

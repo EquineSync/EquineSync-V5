@@ -51,6 +51,10 @@ jobs:
             exit 1
           fi
 
+          # Recorded before the POST so the health gate below can insist on a
+          # readiness response from a process that started after this deploy.
+          echo "deploy_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
+
           response="$(
             curl --fail-with-body --silent --show-error \
               --request POST \
@@ -98,7 +102,45 @@ jobs:
           exit 1
 
       - name: Verify Gate D health
-        run: curl --fail-with-body --silent --show-error "${HEALTH_URL}"
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Render swaps instances after a deploy reports "live", and for a short
+          # window the outgoing instance can still answer this URL, so a single
+          # curl proved nothing about the code just deployed (the 8 Sep #39
+          # deploy passed on the pre-#39 instance). Require a 200 whose
+          # `started_at` (core/runtime_state.py) is newer than the moment this
+          # workflow triggered the deploy, so the answer comes from the new
+          # process. A non-200 from the new process fails immediately.
+          deploy_started_at="${{ steps.deploy.outputs.deploy_started_at }}"
+          deploy_started_epoch="$(date -u -d "${deploy_started_at}" +%s)"
+          last_body=""
+          last_code=""
+          for attempt in $(seq 1 18); do
+            raw="$(curl --silent --show-error --output - --write-out '\n%{http_code}' "${HEALTH_URL}" || true)"
+            last_code="${raw##*$'\n'}"
+            last_body="${raw%$'\n'*}"
+            started_at="$(jq -r '.started_at // empty' <<<"${last_body}" 2>/dev/null || true)"
+            started_epoch=0
+            if [ -n "${started_at}" ]; then
+              started_epoch="$(date -u -d "${started_at}" +%s 2>/dev/null || echo 0)"
+            fi
+            if [ "${started_epoch}" -gt "${deploy_started_epoch}" ]; then
+              if [ "${last_code}" = "200" ]; then
+                echo "Readiness 200 from the new instance (started_at=${started_at})."
+                echo "${last_body}" | jq .
+                exit 0
+              fi
+              echo "The new instance (started_at=${started_at}) answered HTTP ${last_code}; failing the deploy." >&2
+              echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2
+              exit 1
+            fi
+            echo "Attempt ${attempt}: HTTP ${last_code} from an instance started at '${started_at:-unknown}' (not after ${deploy_started_at}); waiting for the swap."
+            sleep 10
+          done
+          echo "Timed out waiting for a readiness response from the new instance." >&2
+          echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2
+          exit 1
 
   production:
     name: Deploy production
@@ -136,6 +178,10 @@ jobs:
             echo "RENDER_API_KEY secret is required." >&2
             exit 1
           fi
+
+          # Recorded before the POST so the health gate below can insist on a
+          # readiness response from a process that started after this deploy.
+          echo "deploy_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
 
           response="$(
             curl --fail-with-body --silent --show-error \
@@ -185,4 +231,37 @@ jobs:
 
       - name: Verify production health
         if: env.HEALTH_URL != ''
-        run: curl --fail-with-body --silent --show-error "${HEALTH_URL}"
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Same swap-safe gate as the Gate D job: only a 200 from a process
+          # that started after this deploy was triggered counts.
+          deploy_started_at="${{ steps.deploy.outputs.deploy_started_at }}"
+          deploy_started_epoch="$(date -u -d "${deploy_started_at}" +%s)"
+          last_body=""
+          last_code=""
+          for attempt in $(seq 1 18); do
+            raw="$(curl --silent --show-error --output - --write-out '\n%{http_code}' "${HEALTH_URL}" || true)"
+            last_code="${raw##*$'\n'}"
+            last_body="${raw%$'\n'*}"
+            started_at="$(jq -r '.started_at // empty' <<<"${last_body}" 2>/dev/null || true)"
+            started_epoch=0
+            if [ -n "${started_at}" ]; then
+              started_epoch="$(date -u -d "${started_at}" +%s 2>/dev/null || echo 0)"
+            fi
+            if [ "${started_epoch}" -gt "${deploy_started_epoch}" ]; then
+              if [ "${last_code}" = "200" ]; then
+                echo "Readiness 200 from the new instance (started_at=${started_at})."
+                echo "${last_body}" | jq .
+                exit 0
+              fi
+              echo "The new instance (started_at=${started_at}) answered HTTP ${last_code}; failing the deploy." >&2
+              echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2
+              exit 1
+            fi
+            echo "Attempt ${attempt}: HTTP ${last_code} from an instance started at '${started_at:-unknown}' (not after ${deploy_started_at}); waiting for the swap."
+            sleep 10
+          done
+          echo "Timed out waiting for a readiness response from the new instance." >&2
+          echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2
+          exit 1
