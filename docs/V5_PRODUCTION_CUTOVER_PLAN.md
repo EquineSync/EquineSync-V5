@@ -96,7 +96,7 @@ Copy from the V4 service what is unchanged and add what V5 introduced. Values ne
 | Monitoring | `SENTRY_DSN`, `SENTRY_ENVIRONMENT=production`, `SENTRY_RELEASE` | |
 | Safety | `ALLOW_SEED_ROUTE=false`, `ALLOW_AUTO_SEED=false`, `RATE_LIMIT_ENABLED=true`, `ENFORCE_EMAIL_VERIFICATION` per founder decision | |
 | Fees | `BARN_INVOICE_PLATFORM_FEE_BPS` is superseded by the barn platform-fee config decided 8 Sep (0.75%, $25 cap); set the new variables once that lands. | |
-| Loops | leave `DISABLE_*` unset; set `DISABLE_DUNNING_TICK=true` only if the founder wants dunning manual at first. | |
+| Loops | staged per §4.5: required, maintenance, and readiness loops on at cutover; revenue-impacting or externally visible automation manual or gated for the first two weeks. | Founder decision 8 Sep 2026 (expanded launch scope, item 6). |
 
 `.env.example` is a development template and does not list the production-only variables above; keep this table as the production reference until a production env template is written.
 
@@ -107,6 +107,28 @@ Changing a service's repository is not available through the Render API this ses
 - Repository → `rianray2012-coder/EquineSync-V5`, branch `release/production`, root directory `backend` (unchanged), build and start commands unchanged.
 - Auto-deploy → **off**. Production deploys are triggered by the GitHub workflow from `release/production`, which is what gives us the swap-safe readiness gate (PR #43). With auto-deploy on `checksPass` a merge would deploy without that gate.
 - Health check path → `/api/health/live` (liveness only; readiness is the workflow's job).
+
+### 4.5 Staged automation (founder decision, 8 Sep 2026)
+
+Expanded launch uses staged automation, not blanket activation. Revenue-impacting or externally visible automation turns on only after **two weeks of clean launch evidence**, unless the founder explicitly approves earlier activation.
+
+| Loop or workflow | Controlled by | At cutover | After two weeks of clean evidence |
+| --- | --- | --- | --- |
+| Startup index creation, `barn_id` backfill, Stripe catalog validation | always on (`core/lifespan.py`) | **on** — required | on |
+| Readiness and health reporting | always on | **on** | on |
+| Task materializer (routine care tasks) | `DISABLE_TASK_MATERIALIZER` | **on** — non-destructive maintenance | on |
+| Notification dispatcher (in-app queue) | `DISABLE_NOTIFICATIONS` | **on** for in-app delivery; external channels below stay gated | on |
+| Owner daily digest email | `DISABLE_OWNER_DIGEST` | **off** — externally visible | founder enables |
+| Owner weekly recap email | `DISABLE_OWNER_WEEKLY_RECAP` | **off** — externally visible | founder enables |
+| Auto nudges | `DISABLE_AUTO_NUDGES` | **off** — externally visible | founder enables |
+| Subscription email dispatcher (billing lifecycle and dunning emails) | `DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER` | **off** — billing-retry communications | founder enables |
+| Automatic hourly dunning tick | `DISABLE_DUNNING_TICK` | **off** — manual via `POST /admin/billing/dunning/tick` | founder enables |
+| Externally visible provider notifications | notification channel configuration | **off** | founder enables |
+| Community-help escalations (24-hour) | community-help feature flag (to be built) | **off** until community help launches; then manual review for two weeks | founder enables |
+| SMS and push workflows | `TWILIO_SMS_ENABLED`, push configuration | **off** (SMS also waits on A2P approval) | founder enables |
+| Every `STRIPE_LIVE_*` money-movement flag | per-surface flags | **off** | one surface at a time, each with its own founder proof |
+
+Set the `DISABLE_*` variables explicitly on the production service rather than relying on defaults, so the cutover-day state is recorded in the environment itself. Each later activation is a single environment change and a Render redeploy; record the date and the evidence reviewed in the founder decisions log.
 
 ## 5. Cutover day
 
