@@ -69,6 +69,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import audit
+from core import barn_platform_fee as barn_fee
 from core.dunning import run_dunning_tick
 from core.permissions import has_platform_role
 from core.provider_access import PROVIDER_ROLES
@@ -161,6 +162,26 @@ class FeeTierBody(BaseModel):
         None, ge=0, le=10_000,
         description="Negotiated rate in basis points. Required for enterprise, forbidden otherwise.")
     reason: str = Field(..., min_length=1, max_length=500)
+
+
+class BarnPlatformFeeBody(BaseModel):
+    """Per-barn platform-fee policy on barn-collected owner invoices.
+
+    `default` follows the platform configuration (0.75% capped at $25);
+    `override` is a negotiated rate/cap for one barn; `waived` is a $0 fee.
+    `effective_from` may be in the future to schedule a change."""
+    mode: str = Field(..., min_length=1, max_length=16, description="default | override | waived")
+    bps: Optional[int] = Field(None, ge=0, le=10_000,
+                               description="Negotiated rate in basis points; override only.")
+    cap_cents: Optional[int] = Field(None, ge=0,
+                                     description="Per-invoice cap in cents; override only (default cap if omitted).")
+    effective_from: Optional[str] = Field(None, max_length=64, description="ISO-8601; defaults to now.")
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
+# Amounts the admin preview is rendered for, so a policy change can be read
+# as dollars before it is applied: $100, $500, $2,000, $5,000.
+_BARN_FEE_PREVIEW_AMOUNTS_CENTS = (10_000, 50_000, 200_000, 500_000)
 
 
 # Who can hold a fee tier: anyone who can collect money through Stripe
@@ -564,5 +585,123 @@ def build_router(*, db, get_current_user) -> APIRouter:
             },
         )
         return {"ok": True, "previous": previous, "current": current, "action": entry}
+
+    # ---------------- Barn-collected invoice platform fee (8 Sep 2026 policy) ----------------
+    # Platform billing authority only: the fee is what EquineSync earns on
+    # every invoice a barn collects, so setting a barn's override or waiver
+    # is a platform decision, never barn self-service.
+
+    def _barn_fee_view(barn: Dict[str, Any]) -> Dict[str, Any]:
+        effective = barn_fee.resolve_barn_fee_policy(barn, datetime.now(timezone.utc))
+        return {
+            "barn_id": barn.get("id"),
+            "barn_name": barn.get("name"),
+            "stored": barn.get(barn_fee.POLICY_FIELD),
+            "effective": effective,
+            "preview": [barn_fee.fee_preview(amount, effective) for amount in _BARN_FEE_PREVIEW_AMOUNTS_CENTS],
+            "history": list(barn.get(barn_fee.HISTORY_FIELD) or [])[-20:],
+        }
+
+    async def _load_barn_for_fee(barn_id: str) -> Dict[str, Any]:
+        row = await db.barns.find_one({"id": barn_id}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Barn not found")
+        return row
+
+    @router.get("/admin/billing/barn-platform-fee")
+    async def get_barn_platform_fee_defaults(user=Depends(get_current_user)):
+        _require_platform_billing_authority(user)
+        policy = {**barn_fee.default_policy(), "source": "platform_default"}
+        return {
+            "default": policy,
+            "max_override_bps": barn_fee.MAX_OVERRIDE_BPS,
+            "modes": list(barn_fee.MODES),
+            "preview": [barn_fee.fee_preview(amount, policy) for amount in _BARN_FEE_PREVIEW_AMOUNTS_CENTS],
+        }
+
+    @router.get("/admin/billing/barns/{barn_id}/platform-fee")
+    async def get_barn_platform_fee(barn_id: str, user=Depends(get_current_user)):
+        _require_platform_billing_authority(user)
+        return _barn_fee_view(await _load_barn_for_fee(barn_id))
+
+    @router.put("/admin/billing/barns/{barn_id}/platform-fee")
+    async def assign_barn_platform_fee(barn_id: str, body: BarnPlatformFeeBody,
+                                       request: Request, user=Depends(get_current_user)):
+        _require_platform_billing_authority(user)
+        barn = await _load_barn_for_fee(barn_id)
+        assignment = barn_fee.normalize_barn_fee_policy_assignment(
+            body.mode, body.bps, body.cap_cents, body.effective_from)
+
+        previous_view = _barn_fee_view(barn)
+        stored = barn.get(barn_fee.POLICY_FIELD) or {}
+        stored_mode = stored.get("mode") or barn_fee.MODE_DEFAULT
+        same_terms = (
+            stored_mode == assignment["mode"]
+            and (stored.get("bps") if stored else None) == assignment["bps"]
+            and (stored.get("cap_cents") if stored else None) == assignment["cap_cents"]
+        )
+        if same_terms and previous_view["effective"]["pending"] is None and body.effective_from is None:
+            return {"ok": True, "noop": True, "previous": previous_view, "current": previous_view}
+
+        now = _now_iso()
+        new_policy = {
+            **assignment,
+            "reason": body.reason,
+            "set_at": now,
+            "set_by": user.get("id"),
+            "set_by_platform_role": user.get("platform_role"),
+        }
+        history_entry = {
+            "previous": stored or None,
+            "new": new_policy,
+            "changed_at": now,
+            "changed_by": user.get("id"),
+        }
+        await db.barns.update_one(
+            {"id": barn_id},
+            {"$set": {barn_fee.POLICY_FIELD: new_policy},
+             "$push": {barn_fee.HISTORY_FIELD: history_entry}},
+        )
+        current_view = _barn_fee_view({
+            **barn,
+            barn_fee.POLICY_FIELD: new_policy,
+            barn_fee.HISTORY_FIELD: list(barn.get(barn_fee.HISTORY_FIELD) or []) + [history_entry],
+        })
+
+        entry = {
+            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
+            "action": "barn_platform_fee.assign",
+            "tier": "platform",
+            "barn_id": barn_id,
+            "previous_policy": stored or None,
+            "new_policy": new_policy,
+            "effective_bps": current_view["effective"]["bps"],
+            "effective_cap_cents": current_view["effective"]["cap_cents"],
+            "effective_mode": current_view["effective"]["mode"],
+            "scheduled": current_view["effective"]["pending"] is not None,
+            "reason": body.reason,
+            "performed_by": user.get("id"),
+            "performed_by_platform_role": user.get("platform_role"),
+            "created_at": now,
+        }
+        await db.billing_actions.insert_one(entry)
+        await audit.record(
+            action="admin.billing.barn_platform_fee.assign",
+            user=user,
+            request=request,
+            resource_type="barn_platform_fee",
+            resource_id=barn_id,
+            outcome="success",
+            status_code=200,
+            metadata={
+                "previous_mode": stored_mode if stored else None,
+                "new_mode": assignment["mode"],
+                "new_bps": assignment["bps"],
+                "new_cap_cents": assignment["cap_cents"],
+                "effective_from": assignment["effective_from"],
+                "reason": body.reason,
+            },
+        )
+        return {"ok": True, "previous": previous_view, "current": current_view, "action": entry}
 
     return router
