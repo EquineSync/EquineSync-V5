@@ -1,0 +1,156 @@
+# V5 production cutover plan
+
+Date: 2026-09-08
+
+Status: `PLANNED_NOT_STARTED` — founder decision of 8 Sep 2026: proceed with the promotion PR plus a staging rehearsal first; the production re-point happens only after the rehearsal passes and the items in section 5 are done.
+
+Every fact below marked *verified* was read from the repository or the Render API on 8 Sep 2026. Items marked *to confirm* were not checked and must be before the cutover day.
+
+## 1. Where things stand
+
+| Item | State | Source |
+| --- | --- | --- |
+| Production API service | Render `equine-sync-api` (`srv-d8uc4eraml3c73dd2mng`), region oregon, plan starter, `rootDir=backend`, build `pip install -r requirements.txt`, start `uvicorn server:app --host 0.0.0.0 --port $PORT`, **repo `rianray2012-coder/EquineSync-V4`, branch `release/production`**, autoDeploy on `checksPass`, no health-check path. | verified (Render API) |
+| Staging API service | Render `equine-sync-financial-assurance-staging` (`srv-d9ls2fe417fc73dgpri0`), region virginia, **repo `EquineSync-V5`, branch `main`**, autoDeploy off, health-check path `/api/health/live`. | verified (Render API) |
+| Gate D app-development service | `equinesync-api-app-development` (`srv-dac5ttp5efls73flnsgg`), V5 `main`, deployed by `.github/workflows/deploy.yml` on every push to `main`; readiness gate green on current `main` since PR #42. | verified |
+| V5 `release/production` branch | Exists at `e5d3d2a` (1 Sep 2026, merge of PR #5). 47 commits behind `main`, 1 merge commit ahead. Nothing has been promoted since. | verified (`git`) |
+| Deploy workflow, production job | Manual `workflow_dispatch` with `target=production`, refuses any ref other than `refs/heads/release/production`, needs GitHub environment `production` with secret `PRODUCTION_RENDER_SERVICE_ID`, secret `RENDER_API_KEY`, and variable `PRODUCTION_HEALTH_URL`. | verified (`deploy.yml`) |
+| Production frontend | `frontend/vercel.json` exists; the frontend reads `REACT_APP_BACKEND_URL`. Which Vercel project serves `app.equine-sync.com`, and which repo/branch it builds from, was not checked. | to confirm |
+| Production database | Atlas project "Equine Sync", cluster `ESProduction`, database `equinesync_production` (the 8 Sep `barn_id` audit ran against it). | verified (audit run) |
+
+Nothing built in V5 since 1 Sep runs in production. Production is V4 code.
+
+## 2. Sequence
+
+1. **Promotion PR** — open `main` → `release/production` in this repository, merge with a merge commit (no history rewrite). This makes `release/production` the exact code the rehearsal will run. It deploys nowhere by itself: the production Render service still watches the V4 repository.
+2. **Staging rehearsal** — section 3. Must pass before anything in section 5 starts.
+3. **Production prerequisites** — section 4. Founder-side configuration work; can run in parallel with the rehearsal.
+4. **Cutover day** — section 5.
+5. **Rollback** — section 6, read before cutover day, not during it.
+
+## 3. Staging rehearsal (production-shaped boot)
+
+Purpose: prove that the V5 code boots and validates the way production will, against data shaped like production, before the production service is touched. The staging service is the right place: it already builds this repository.
+
+Rehearsal configuration on the staging service:
+
+| Variable | Rehearsal value | Why |
+| --- | --- | --- |
+| `APP_ENV` | `production` | Turns on every fail-fast path: `core/config.py` (`JWT_SECRET` strength, `CORS_ORIGINS` set and not wildcard), `core/billing_provisioning.py` (`STRIPE_API_KEY` required, every Stripe-provisioned tier must resolve monthly and annual Price IDs, each retrieved from Stripe), and the billing-dedup index block that raises instead of logging. |
+| `STRIPE_API_KEY` | a **test-mode** key | `_validate_prod_catalog` retrieves each configured Price with this key, so test-mode price IDs must be supplied for every provisioned tier (below). Do not use the live key on staging. |
+| `STRIPE_PRICE_<TIER>_MONTHLY` / `_ANNUAL` | test-mode Price IDs for: `individual_owner`, `private_owner_plus`, `starter_barn`, `advanced_barn`, `elite_barn`, `trainer_no_lesson`, `trainer_lesson_15`, `trainer_lesson_50`, **`service_provider_premium`** | The env vars override the live map in `LIVE_STRIPE_PRICE_IDS`. Premium has no live map entry at all (a test pins that), so it needs the env vars in every production-shaped environment. |
+| `MONGO_URL` / `DB_NAME` | a **restored copy** of `equinesync_production` in the Financial Assurance Atlas project | The first V5 boot creates unique indexes on Stripe-keyed collections and the recurring-invoice dedup index, and runs the `barn_id` backfill. Unique-index creation fails on existing duplicate data, and in production that failure aborts startup. Only a real copy of the data proves this. Never point staging at the production cluster itself. |
+| `JWT_SECRET` | a strong random value | Weak or placeholder values fail production config validation. |
+| `CORS_ORIGINS` | the staging frontend origin | Must be set and not `*`. |
+| `STRIPE_LIVE_*_ENABLED` | unset (all default off) | These are the founder-readiness kill switches; the rehearsal is about boot, not money movement. |
+| `DISABLE_*` loop flags | unset | Production runs the background loops; the rehearsal should too. `DISABLE_OWNER_DIGEST` set would only exercise the skipped-block path (#42). |
+
+Rehearsal pass criteria:
+
+- Render deploy reaches `live`.
+- `/api/health/ready` returns 200 with `database: connected`, `indexes_ensured: true`, `index_blocks_failed: []`.
+- Boot log line reads `startup complete: env=production db_ok=True indexes_ensured=True index_blocks_failed=none` and `Stripe catalog validated against env Price IDs (production).`
+- The `barn_id` audit script (`scripts/barn_id_null_vs_missing_audit.js`) run against the restored copy after boot shows `users` explicit-null count unchanged (the standalone owner marker survives, per #41) and `audit_log` missing count 0.
+- A login with a UAT account works and `/auth/me` returns the expected `dunning_status` and `facility_status` fields.
+
+If unique-index creation fails on the copy, the duplicates in the production data must be resolved (a documented, founder-approved data fix) before cutover. That is a real possibility and the main reason the rehearsal exists.
+
+## 4. Production prerequisites (founder-side)
+
+### 4.1 GitHub
+
+- Environment `production` with secret `PRODUCTION_RENDER_SERVICE_ID` = `srv-d8uc4eraml3c73dd2mng`, secret `RENDER_API_KEY` (the same key already used by the Gate D environment), and variable `PRODUCTION_HEALTH_URL` = `https://equine-sync-api.onrender.com/api/health/ready`.
+- Optional but recommended: a required reviewer on the `production` environment so a dispatch waits for a second person.
+
+### 4.2 Stripe (live mode)
+
+- Confirm every Product/Price in `LIVE_STRIPE_PRICE_IDS` still exists and is active in the live account (the map was reconciled against the founder's exported catalog PDF in Phase 15R-H).
+- Create the live **Service Provider Premium** product with a `$15/month` and `$180/year` price; set `STRIPE_PRICE_SERVICE_PROVIDER_PREMIUM_MONTHLY` and `_ANNUAL` on the production service. Without them the V5 production boot aborts (`_validate_prod_catalog`).
+- Create four live webhook endpoints pointing at the production API and store each signing secret:
+
+| Endpoint path | Secret env var | Router |
+| --- | --- | --- |
+| `/api/webhook/stripe-subscriptions` | `STRIPE_WEBHOOK_SECRET` | `routes/subscriptions.py` |
+| `/api/webhook/stripe-provider-payments` | `STRIPE_PROVIDER_WEBHOOK_SECRET` | `routes/service_provider_payments.py` |
+| `/api/webhook/stripe-trainer-packages` | `STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET` | `routes/trainer_billing_packages.py` |
+| `/api/webhook/stripe-barn-invoices` | `STRIPE_BARN_INVOICE_WEBHOOK_SECRET` | `routes/barn_invoice_payments.py` |
+
+  Event types each handler actually processes (verified from the handlers on 8 Sep): the subscriptions endpoint handles `checkout.session.completed`, `customer.subscription.created` / `.updated` / `.deleted` / `.trial_will_end`, `invoice.created` / `.finalized` / `.paid` / `.payment_failed`, and `payment_intent.succeeded` / `.payment_failed`; each of the three Connect endpoints handles `checkout.session.completed` and `account.updated` only (refunds are initiated by the API, not learned from webhooks). Subscribe each endpoint to exactly its list. The legacy `/api/webhook/stripe` in `routes/membership.py` is sunset and gets no live endpoint.
+- Leave every `STRIPE_LIVE_*_ENABLED` flag unset at cutover. Enable them one surface at a time afterwards, each with its own founder proof, exactly as the readiness pattern was designed.
+
+### 4.3 Production environment variables
+
+Copy from the V4 service what is unchanged and add what V5 introduced. Values never go in this repository; the vault policy (FD-OPS-036) applies.
+
+| Group | Variables | Note |
+| --- | --- | --- |
+| Required to import | `MONGO_URL`, `DB_NAME` | `equinesync_production` on `ESProduction`, using an application user scoped to that database, not the `readWriteAnyDatabase` admin user. |
+| Required in production | `JWT_SECRET` (strong), `CORS_ORIGINS` (exact origins), `STRIPE_API_KEY` (live) | Config validation aborts startup otherwise. |
+| Stripe prices | the nine `STRIPE_PRICE_*` pairs above, or rely on the live map for the eight that have one | Premium is the one with no map entry. |
+| Stripe webhooks | the four secrets above | |
+| URLs | `APP_BASE_URL`, `PUBLIC_FRONTEND_URL`, `FRONTEND_URL`, `WEBSITE_URL`, `APP_DOWNLOAD_URL` | Checkout success/cancel URLs are built from `APP_BASE_URL`. |
+| Email | `RESEND_API_KEY`, `RESEND_FROM`, `EMAIL_LOGO_URL` | |
+| SMS | `TWILIO_*`, `TWILIO_SMS_ENABLED=false` until A2P approval | G1 task. |
+| Documents | `DOCUSIGN_*` | Only when the DocuSign production gate (G1) closes. |
+| Storage | `STORAGE_*`, `AI_STORAGE_*` | |
+| Monitoring | `SENTRY_DSN`, `SENTRY_ENVIRONMENT=production`, `SENTRY_RELEASE` | |
+| Safety | `ALLOW_SEED_ROUTE=false`, `ALLOW_AUTO_SEED=false`, `RATE_LIMIT_ENABLED=true`, `ENFORCE_EMAIL_VERIFICATION` per founder decision | |
+| Fees | `BARN_INVOICE_PLATFORM_FEE_BPS` is superseded by the barn platform-fee config decided 8 Sep (0.75%, $25 cap); set the new variables once that lands. | |
+| Loops | staged per §4.5: required, maintenance, and readiness loops on at cutover; revenue-impacting or externally visible automation manual or gated for the first two weeks. | Founder decision 8 Sep 2026 (expanded launch scope, item 6). |
+
+`.env.example` is a development template and does not list the production-only variables above; keep this table as the production reference until a production env template is written.
+
+### 4.4 Render production service
+
+Changing a service's repository is not available through the Render API this session uses; it is done in the Render dashboard for `equine-sync-api`:
+
+- Repository → `rianray2012-coder/EquineSync-V5`, branch `release/production`, root directory `backend` (unchanged), build and start commands unchanged.
+- Auto-deploy → **off**. Production deploys are triggered by the GitHub workflow from `release/production`, which is what gives us the swap-safe readiness gate (PR #43). With auto-deploy on `checksPass` a merge would deploy without that gate.
+- Health check path → `/api/health/live` (liveness only; readiness is the workflow's job).
+
+### 4.5 Staged automation (founder decision, 8 Sep 2026)
+
+Expanded launch uses staged automation, not blanket activation. Revenue-impacting or externally visible automation turns on only after **two weeks of clean launch evidence**, unless the founder explicitly approves earlier activation.
+
+| Loop or workflow | Controlled by | At cutover | After two weeks of clean evidence |
+| --- | --- | --- | --- |
+| Startup index creation, `barn_id` backfill, Stripe catalog validation | always on (`core/lifespan.py`) | **on** — required | on |
+| Readiness and health reporting | always on | **on** | on |
+| Task materializer (routine care tasks) | `DISABLE_TASK_MATERIALIZER` | **on** — non-destructive maintenance | on |
+| Notification dispatcher (in-app queue) | `DISABLE_NOTIFICATIONS` | **on** for in-app delivery; external channels below stay gated | on |
+| Owner daily digest email | `DISABLE_OWNER_DIGEST` | **off** — externally visible | founder enables |
+| Owner weekly recap email | `DISABLE_OWNER_WEEKLY_RECAP` | **off** — externally visible | founder enables |
+| Auto nudges | `DISABLE_AUTO_NUDGES` | **off** — externally visible | founder enables |
+| Subscription email dispatcher (billing lifecycle and dunning emails) | `DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER` | **off** — billing-retry communications | founder enables |
+| Automatic hourly dunning tick | `DISABLE_DUNNING_TICK` | **off** — manual via `POST /admin/billing/dunning/tick` | founder enables |
+| Externally visible provider notifications | notification channel configuration | **off** | founder enables |
+| Community-help escalations (24-hour) | community-help feature flag (to be built) | **off** until community help launches; then manual review for two weeks | founder enables |
+| SMS and push workflows | `TWILIO_SMS_ENABLED`, push configuration | **off** (SMS also waits on A2P approval) | founder enables |
+| Every `STRIPE_LIVE_*` money-movement flag | per-surface flags | **off** | one surface at a time, each with its own founder proof |
+
+Set the `DISABLE_*` variables explicitly on the production service rather than relying on defaults, so the cutover-day state is recorded in the environment itself. Each later activation is a single environment change and a Render redeploy; record the date and the evidence reviewed in the founder decisions log.
+
+## 5. Cutover day
+
+1. Rehearsal (section 3) passed within the last 7 days on the current `release/production` head.
+2. Take an Atlas snapshot of `equinesync_production` and note its name.
+3. Set every variable in 4.3 on the production service (this triggers no deploy while auto-deploy is off).
+4. Re-point the service (4.4). Do **not** click "Manual deploy" in the dashboard.
+5. Dispatch the Deploy workflow with `target=production` on `release/production`. It triggers the Render deploy on that exact commit, waits for `live`, then requires a 200 from `/api/health/ready` whose `started_at` is newer than the trigger.
+6. Read the boot log: `env=production db_ok=True indexes_ensured=True index_blocks_failed=none`, plus the Stripe catalog validation line.
+7. Run the `barn_id` audit against production; confirm the standalone owner's null is intact and `audit_log` missing is 0.
+8. Smoke: login, `/auth/me`, one horse ledger read, one invoice list, admin portal `/api/admin/portal/me`.
+9. Frontend: confirm the production frontend build points at the same API URL and is built from the V5 frontend (to confirm, section 1).
+10. Leave all `STRIPE_LIVE_*` flags off. Enable per surface in later, separate founder-approved steps.
+
+## 6. Rollback
+
+- Render: "Rollback to previous deploy" on `equine-sync-api` restores the last V4 build immediately. Because the repository setting was changed, a rollback restores the build image, not the repository pointer; re-point to V4 in the dashboard if V4 must receive further deploys.
+- Data: V5's first boot is additive (index creation, `barn_id` stamping on documents that had none or null, `audit_log` stamping). None of it breaks V4. The one thing that cannot be undone by a rollback is a unique index that V4 code would violate on a later write; the rehearsal's index result decides whether that risk exists.
+- Snapshot from step 2 is the last resort.
+
+## 7. What this plan does not do
+
+- It does not enable any live money movement. Every Stripe live surface stays behind its flag.
+- It does not advance G8. Production running V5 is an engineering state, not launch approval.
+- It does not cover the frontend deployment path, which must be confirmed separately (section 1).
