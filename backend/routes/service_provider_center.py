@@ -8,9 +8,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from core import audit
+from core.provider_entitlements import require_provider_capability, resolve_provider_entitlements
 from core.provider_access import (
     grant_care_filter,
     grant_horse_filter,
@@ -116,12 +118,16 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         vet_records = await db.vet_records.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
         farrier = await db.farrier_history.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
         notes = await db.provider_visit_notes.find(grant_care_filter(grants), {"_id": 0}).sort("created_at", -1).to_list(50)
+        # Plan and per-capability state for the UI gate (core/provider_entitlements.py).
+        # Never widens access: grants above still decide what is visible.
+        entitlements = await resolve_provider_entitlements(db, user)
         return {
             "provider": {
                 "id": user.get("id"),
                 "name": user.get("full_name") or user.get("email"),
                 "role": user.get("role"),
             },
+            "entitlements": entitlements,
             "counts": {
                 "active_grants": len(grants),
                 "shared_horses": len(horses),
@@ -148,8 +154,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         }
 
     @router.post("/visit-notes")
-    async def create_visit_note(body: ProviderVisitNoteIn, user=Depends(get_current_user)):
+    async def create_visit_note(body: ProviderVisitNoteIn, request: Request, user=Depends(get_current_user)):
         _require_provider(user)
+        # Visit notes / client notes are a Service Provider Premium capability
+        # (founder decision, 8 Sep 2026). Entitlement is checked before the
+        # grant so a Free provider gets a clear "premium_required", and the
+        # grant is still checked after so Premium never widens access.
+        await require_provider_capability(
+            db, user, "client_notes", request=request, resource_type="provider_visit_note",
+        )
         if body.category not in PROVIDER_NOTE_CATEGORIES:
             raise HTTPException(422, "category must be a known provider note type")
         horse = await require_provider_horse_access(db, user, body.horse_id)
@@ -163,6 +176,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "created_at": _iso_now(),
         })
         await db.provider_visit_notes.insert_one(doc)
+        await audit.record(
+            action="provider.visit_note.created", user=user, request=request,
+            resource_type="provider_visit_note", resource_id=doc["id"],
+            metadata={"horse_id": body.horse_id, "category": body.category, "capability": "client_notes"},
+        )
         return _safe_note(doc)
 
     return router
