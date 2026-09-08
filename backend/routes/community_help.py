@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from core import audit
 from core import community_help as ch
-from core.permissions import require
+from core.permissions import require, require_capability
 from core.tenancy import resolve_barn_id
 from task_engine import CompleteBody, TaskEngine
 
@@ -179,7 +179,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             "can_review": ch.is_reviewer_role(user),
         }
 
-    @router.put("/settings/facility")
+    @router.put("/settings/facility",
+                dependencies=[Depends(require_capability("barn:manage", get_current_user))])
     async def set_facility(body: ProgramToggleIn, request: Request, user=Depends(get_current_user)):
         require(user, "barn:manage")
         doc = await ch.set_program_enabled(
@@ -507,7 +508,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
 
     # -- escalation (manual pass; the loop lives in core/lifespan.py) -----------------
 
-    @router.post("/escalations/run")
+    @router.post("/escalations/run",
+                 dependencies=[Depends(require_capability("barn:manage", get_current_user))])
     async def run_escalations(request: Request, user=Depends(get_current_user)):
         require(user, "barn:manage")
         result = await ch.run_community_help_escalation_tick(db, barn_id=resolve_barn_id(user))
