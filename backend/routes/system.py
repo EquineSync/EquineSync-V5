@@ -101,10 +101,19 @@ def build_router(db) -> APIRouter:
     async def health_ready():
         """Readiness probe (Phase 10B). Same dependency check as /health, plus
         additive, no-secret runtime fields. A defensive copy is made so /health
-        can never inherit these by mutation."""
+        can never inherit these by mutation.
+
+        Unlike /health, this probe also degrades to 503 when any startup
+        index/integrity block recorded a failure (see core/runtime_state.py).
+        The deploy workflow's health gate checks only the status code, so
+        this is what makes a real index-creation failure fail a deploy.
+        A block that simply hasn't run yet does not degrade readiness."""
         body, status = await _build_health()
         ready_body = dict(body)  # copy before extending — /health stays clean
         ready_body.update(runtime_state.snapshot())
+        if ready_body["index_blocks_failed"]:
+            ready_body["status"] = "degraded"
+            status = 503
         return JSONResponse(ready_body, status_code=status)
 
     return router
