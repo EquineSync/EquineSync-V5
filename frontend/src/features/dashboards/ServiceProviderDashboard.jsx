@@ -52,6 +52,13 @@ export default function ServiceProviderDashboard() {
 
   const counts = data?.counts || {};
   const providerName = data?.provider?.name || "Provider";
+  // Service Provider Premium (founder decision, 8 Sep 2026): the API reports
+  // each capability as granted / locked / disabled_pending_verification.
+  // Only "granted" unlocks anything here; the route enforces the same rule.
+  const entitlements = data?.entitlements || {};
+  const capabilities = entitlements.capabilities || {};
+  const notesGranted = capabilities.client_notes === "granted";
+  const isPremium = Boolean(entitlements.premium);
 
   return (
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="dashboard-service-provider">
@@ -128,11 +135,26 @@ export default function ServiceProviderDashboard() {
             />
           </div>
 
-          <SectionEyebrow>Provider Notes</SectionEyebrow>
+          <div className="flex items-center justify-between gap-3 flex-wrap mb-3" data-testid="provider-plan-row">
+            <SectionEyebrow>Provider Notes</SectionEyebrow>
+            <StatusPill tone={isPremium ? "success" : "neutral"} testid="provider-plan-pill">
+              {isPremium ? "Service Provider Premium" : "Service Provider Free"}
+            </StatusPill>
+          </div>
+          {!notesGranted && (
+            <div
+              className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 mb-4 text-[13px] text-equine-inkMuted"
+              data-testid="provider-notes-locked"
+            >
+              Visit notes and client notes are a Service Provider Premium capability. Upgrade from Billing to author notes on the horses you hold grants for; existing notes stay visible to the facility.
+            </div>
+          )}
           <Panel
             title="Recent Visit Notes"
             icon={FileText}
-            empty="Visit notes you author will appear here for facility review and follow-up."
+            empty={notesGranted
+              ? "Visit notes you author will appear here for facility review and follow-up."
+              : "No visit notes yet. Authoring notes requires Service Provider Premium."}
             rows={data.visit_notes || []}
             wide
             render={(row) => (
