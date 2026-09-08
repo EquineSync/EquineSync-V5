@@ -233,7 +233,20 @@ def test_provider_medication_logs_are_scoped_by_medication_and_barn():
 
 
 def test_provider_visit_note_requires_granted_horse_and_stamps_provider():
-    client, db = _client({"id": "farrier-1", "barn_id": "barn-1", "role": "farrier", "full_name": "Fran Farrier"})
+    # Visit notes are a Service Provider Premium capability (founder
+    # decision, 8 Sep 2026; core/provider_entitlements.py). A Free provider
+    # is refused before any grant is consulted...
+    free_client, free_db = _client({"id": "farrier-1", "barn_id": "barn-1", "role": "farrier", "full_name": "Fran Farrier"})
+    refused = free_client.post("/api/service-provider/visit-notes", json={
+        "horse_id": "horse-1", "category": "farrier", "title": "Trim notes",
+    })
+    assert refused.status_code == 403
+    assert refused.json()["detail"]["code"] == "premium_required"
+    assert free_db.provider_visit_notes.rows == []
+
+    # ...and a Premium provider is still bound by explicit grants.
+    client, db = _client({"id": "farrier-1", "barn_id": "barn-1", "role": "farrier", "full_name": "Fran Farrier",
+                          "membership_tier": "service_provider_premium", "subscription_status": "active"})
 
     denied = client.post("/api/service-provider/visit-notes", json={
         "horse_id": "horse-2",

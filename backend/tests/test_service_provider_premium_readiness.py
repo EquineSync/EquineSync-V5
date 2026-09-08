@@ -258,12 +258,14 @@ def test_premium_entitlement_flags_versus_free():
         assert free[never] is False and premium[never] is False, never
 
 
-def test_premium_only_flags_are_catalog_metadata_not_yet_enforced_in_routes():
-    """Honest finding for the founder's outline: no route reads any Premium-only
-    flag today. Provider visit notes are open to every provider role regardless
-    of plan; provider documents and messaging are not built. Until a
-    Premium-gated feature exists, Premium grants nothing beyond Free in code.
-    When enforcement lands, this pin must change deliberately."""
+def test_only_verified_premium_flags_are_enforced_in_routes():
+    """Founder decision, 8 Sep 2026: Premium capabilities are enforced one at a
+    time, and only once each has a route gate, a UI gate, audit coverage, and
+    tests (core/provider_entitlements.py VERIFIED_CAPABILITIES). Today that is
+    client_notes (provider visit notes). The other Premium-only flags appear in
+    routes only as read-only projections in the subscriptions usage view; they
+    stay disabled for every plan until verified. Enforcing another one must
+    change this pin deliberately, in the same PR as its gates."""
     routes_dir = BACKEND / "routes"
     hits: Dict[str, List[str]] = {}
     for path in sorted(routes_dir.rglob("*.py")):
@@ -271,9 +273,11 @@ def test_premium_only_flags_are_catalog_metadata_not_yet_enforced_in_routes():
         for flag in PREMIUM_ONLY_FLAGS:
             if re.search(rf"[\"']{flag}[\"']", text):
                 hits.setdefault(flag, []).append(path.relative_to(routes_dir).as_posix())
-    # The only references are read-only projections of the entitlement
-    # document in the subscriptions usage view (`feature_flags`), not gates.
-    assert hits == {"advanced_reporting": ["subscriptions.py"], "messaging": ["subscriptions.py"]}, hits
+    assert hits == {
+        "client_notes": ["service_provider_center.py"],
+        "advanced_reporting": ["subscriptions.py"],
+        "messaging": ["subscriptions.py"],
+    }, hits
     usage_src = (routes_dir / "subscriptions.py").read_text(encoding="utf-8")
     assert '"messaging": bool(ent.get("messaging"))' in usage_src
     assert '"advanced_reporting": bool(ent.get("advanced_reporting"))' in usage_src
@@ -390,7 +394,9 @@ def test_subscription_status_never_bypasses_provider_grant_checks():
     assert note.status_code == 404
     assert db.provider_visit_notes.rows == []
 
-    # A Free provider WITH a grant sees the horse and can write the note.
+    # A Free provider WITH a grant sees the horse. Authoring a note is a
+    # Premium capability (8 Sep decision), so the Free provider is refused
+    # with premium_required, never with a widened or narrowed grant.
     db.horse_provider_assignments.rows.append({
         "id": "grant-1", "horse_id": "horse-1", "barn_id": "barn-1",
         "provider_user_id": "prov-1", "category": "vet", "status": "active",
@@ -402,6 +408,13 @@ def test_subscription_status_never_bypasses_provider_grant_checks():
     assert body["recent_vet_records"][0]["id"] == "vr-1"
     note = free.post("/api/service-provider/visit-notes",
                      json={"horse_id": "horse-1", "category": "vet", "title": "Check"})
+    assert note.status_code == 403 and note.json()["detail"]["code"] == "premium_required"
+    assert db.provider_visit_notes.rows == []
+
+    # A Premium provider WITH the grant can write the note.
+    premium_granted = _center_client(_provider(PREMIUM, subscription_status="active"), db)
+    note = premium_granted.post("/api/service-provider/visit-notes",
+                                json={"horse_id": "horse-1", "category": "vet", "title": "Check"})
     assert note.status_code == 200, note.text
     assert db.provider_visit_notes.rows[0]["horse_id"] == "horse-1"
 
