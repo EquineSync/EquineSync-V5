@@ -491,6 +491,11 @@ def register_lifecycle(app, *, send_nudges):
                     await asyncio.sleep(max(60, seconds_to_next_hour))
 
             asyncio.create_task(_digest_loop())
+        else:
+            # Disabled by configuration: nothing to ensure. Report it as
+            # skipped so `indexes_ensured` is not held false forever by a
+            # block that will never run (see core/runtime_state.py).
+            runtime_state.mark_index_block_skipped("owner_digest")
 
         # ---------- Owner weekly recap scheduler (lightweight, Sunday-evening) ----------
         if os.environ.get("DISABLE_OWNER_WEEKLY_RECAP", "").lower() not in ("1", "true", "yes"):
@@ -599,6 +604,7 @@ def register_lifecycle(app, *, send_nudges):
         snap = runtime_state.snapshot()
         logger.info(
             "startup complete: env=%s db_ok=%s indexes_ensured=%s index_blocks_failed=%s "
+            "index_blocks_skipped=%s "
             "task_materializer=%s notifications=%s owner_digest=%s "
             "weekly_recap=%s auto_nudges=%s subscription_emails=%s "
             "dunning_tick=%s",
@@ -606,6 +612,7 @@ def register_lifecycle(app, *, send_nudges):
             db_ok,
             snap["indexes_ensured"],
             ",".join(snap["index_blocks_failed"]) or "none",
+            ",".join(snap["index_blocks_skipped"]) or "none",
             _enabled("DISABLE_TASK_MATERIALIZER"),
             _enabled("DISABLE_NOTIFICATIONS"),
             _enabled("DISABLE_OWNER_DIGEST"),
