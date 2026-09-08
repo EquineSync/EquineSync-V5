@@ -340,7 +340,7 @@ const TaskRow = ({ task, horseName, onChange }) => {
 };
 
 const AlertComposer = ({ board, active, onChange }) => {
-  const horses = board.alertable_horses || [];
+  const horses = useMemo(() => board.alertable_horses || [], [board.alertable_horses]);
   const [horseId, setHorseId] = useState("");
   const [kind, setKind] = useState("issue");
   const [message, setMessage] = useState("");
@@ -581,10 +581,7 @@ const EmptyState = ({ children }) => (
 
 const PolicyFooter = ({ settings }) => {
   const policy = settings.policy || {};
-  const routine = useMemo(
-    () => [...(policy.routine_task_categories || []), ...(policy.routine_custom_types || [])].map(labelFor).join(", "),
-    [policy.routine_task_categories, policy.routine_custom_types],
-  );
+  const routine = [...(policy.routine_task_categories || []), ...(policy.routine_custom_types || [])].map(labelFor).join(", ");
   return (
     <Card hover={false} data-testid="community-help-policy">
       <div className="text-[12.5px] text-equine-inkMuted leading-relaxed">
