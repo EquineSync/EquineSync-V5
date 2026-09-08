@@ -208,7 +208,8 @@ def _webhook_client(db: _FakeDB):
 
 def _patch_stripe(monkeypatch, key="sk_test_barn_proof"):
     monkeypatch.setenv("STRIPE_API_KEY", key)
-    monkeypatch.delenv("BARN_INVOICE_PLATFORM_FEE_BPS", raising=False)
+    monkeypatch.delenv("BARN_COLLECTED_INVOICE_PLATFORM_FEE_BPS", raising=False)
+    monkeypatch.delenv("BARN_COLLECTED_INVOICE_PLATFORM_FEE_CAP_CENTS", raising=False)
     calls: List[Dict[str, Any]] = []
     monkeypatch.setattr("routes.billing.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
     return calls
@@ -381,7 +382,7 @@ def test_checkout_rejects_non_payable_invoice(monkeypatch):
     assert calls == []
 
 
-def test_checkout_creates_destination_charge_session_with_no_fee_by_default(monkeypatch):
+def test_checkout_creates_destination_charge_session_with_the_default_barn_fee(monkeypatch):
     calls = _patch_stripe(monkeypatch)
     db = _FakeDB()
     db.barns.rows.append(_onboarded_barn())
@@ -391,21 +392,27 @@ def test_checkout_creates_destination_charge_session_with_no_fee_by_default(monk
     r = client.post("/api/invoices/inv-1/checkout")
 
     assert r.status_code == 200, r.text
-    assert r.json() == {"url": "https://checkout.stripe.com/c/test_barn", "stripe_checkout_session_id": "cs_test_barn_1"}
+    assert r.json() == {
+        "url": "https://checkout.stripe.com/c/test_barn",
+        "stripe_checkout_session_id": "cs_test_barn_1",
+        "platform_fee_cents": 93,
+    }
     assert [c["kind"] for c in calls] == ["checkout_session"]
     params = calls[0]["params"]
     assert params["mode"] == "payment"
     assert params["line_items"][0]["price_data"]["unit_amount"] == 12345
     pid = params["payment_intent_data"]
     assert pid["transfer_data"] == {"destination": "acct_barn_1"}
-    # No founder-set rate for barns -> no application_fee_amount at all.
-    assert "application_fee_amount" not in pid
+    # The founder's 8 Sep barn policy: 0.75% of $123.45 = 92.6c -> 93c,
+    # well under the $25 cap, carried as the application fee.
+    assert pid["application_fee_amount"] == 93
     assert pid["metadata"]["equinesync_invoice_id"] == "inv-1"
     assert params["metadata"]["equinesync_invoice_id"] == "inv-1"
     inv = db.invoices.rows[0]
     assert inv["stripe_checkout_session_id"] == "cs_test_barn_1"
     assert inv["stripe_destination_account_id"] == "acct_barn_1"
-    assert inv["platform_fee_cents"] == 0
+    assert inv["platform_fee_cents"] == 93
+    assert inv["platform_fee_status"] == "pending_collection"  # charged only on collection
     assert inv["status"] == "open"  # only the webhook marks it paid
 
 
@@ -418,9 +425,9 @@ def test_checkout_overdue_invoice_is_still_payable(monkeypatch):
     assert client.post("/api/invoices/inv-1/checkout").status_code == 200
 
 
-def test_checkout_applies_explicit_barn_fee_bps(monkeypatch):
+def test_checkout_applies_configured_barn_fee_bps(monkeypatch):
     calls = _patch_stripe(monkeypatch)
-    monkeypatch.setenv("BARN_INVOICE_PLATFORM_FEE_BPS", "100")  # 1.0%
+    monkeypatch.setenv("BARN_COLLECTED_INVOICE_PLATFORM_FEE_BPS", "100")  # 1.0%
     db = _FakeDB()
     db.barns.rows.append(_onboarded_barn())
     db.invoices.rows.append(_invoice(total=100.0))

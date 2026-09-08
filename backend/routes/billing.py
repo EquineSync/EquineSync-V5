@@ -47,6 +47,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core.tenancy import barn_filter, stamp_barn
 from core import audit
+from core import barn_platform_fee as barn_fee
 from core.provider_payments import CONNECT_STATUS_NOT_STARTED
 from core.stripe_client import (
     stripe_client,
@@ -161,25 +162,23 @@ class ConnectOnboardingIn(BaseModel):
     business_type: Literal["individual", "company"] = "company"
 
 
-def _barn_invoice_platform_fee_cents(amount_cents: int) -> int:
-    """Platform commission on a barn invoice collected through Checkout.
+_BARN_PROJECTION_FOR_FEE = {
+    "_id": 0, "id": 1, "name": 1, "stripe_connect_account_id": 1, "stripe_connect_status": 1,
+    barn_fee.POLICY_FIELD: 1,
+}
 
-    Deliberately NOT the provider/trainer fee schedule: the founder-adopted
-    Provider Payments and Platform Fee Policy's "Applies To" section names
-    vets, farriers, bodyworkers, haulers, trainers and other *service
-    providers* — a barn collecting board/lesson invoices from its own owners
-    is the platform's paying subscriber, not a commissioned provider, and
-    no founder decision has set a rate for it. So this defaults to 0% and
-    is only changed by an explicit BARN_INVOICE_PLATFORM_FEE_BPS, never by a
-    guess made here. When it is 0 the Checkout Session simply carries no
-    `application_fee_amount` at all.
-    """
-    raw = (os.environ.get("BARN_INVOICE_PLATFORM_FEE_BPS") or "0").strip()
-    try:
-        bps = max(0, int(raw))
-    except ValueError:
-        bps = 0
-    return (int(amount_cents) * bps) // 10_000
+# Who may see the fee preview besides the paying owner: the roles that
+# manage the barn's invoices (same set that can void/refund/credit them).
+_FEE_PREVIEW_STAFF_ROLES = _BARN_CONNECT_ROLES | {"trainer"}
+
+
+def _barn_fee_preview(existing: Dict[str, Any], barn: Dict[str, Any]) -> Dict[str, Any]:
+    """The barn-collected platform fee (core/barn_platform_fee.py) for one
+    invoice under the barn's policy in force right now. Deliberately NOT
+    the provider/trainer fee schedule: a barn collecting from its own
+    owners pays the dedicated barn fee the founder set on 8 Sep 2026."""
+    policy = barn_fee.resolve_barn_fee_policy(barn, _now_utc())
+    return barn_fee.fee_preview(_cents(_money(existing.get("total") or 0)), policy)
 
 
 def _require_live_barn_invoices_guard() -> bool:
@@ -572,6 +571,38 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "stripe_connect_account_id": account_id,
         }
 
+    @router.get("/invoices/{invoice_id}/fee-preview")
+    async def invoice_fee_preview(invoice_id: str, user=Depends(get_current_user)):
+        """The platform fee the barn will pay if this invoice collects through
+        Checkout -- shown to the owner before they pay and to barn staff on
+        the invoice. Scoped exactly like checkout: the invoice's owner, or a
+        role that manages the barn's invoices; anyone else 404s."""
+        scope = barn_filter(user, {"id": invoice_id})
+        existing = await db.invoices.find_one(scope, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Invoice not found")
+        is_owner = existing.get("owner_id") == user.get("id")
+        if not is_owner and user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
+            raise HTTPException(404, "Invoice not found")
+        barn = await db.barns.find_one(
+            {"id": existing.get("barn_id") or user.get("barn_id") or "primary"},
+            _BARN_PROJECTION_FOR_FEE,
+        ) or {}
+        preview = _barn_fee_preview(existing, barn)
+        preview.update({
+            "invoice_id": invoice_id,
+            "invoice_status": existing.get("status"),
+            "collectable": (
+                existing.get("status") in {"open", "overdue"}
+                and bool(barn.get("stripe_connect_account_id"))
+                and barn.get("stripe_connect_status") == "active"
+            ),
+            "platform_fee_status": existing.get("platform_fee_status"),
+            "platform_fee_collected_cents": existing.get("platform_fee_collected_cents"),
+            "platform_fee_refunded_cents": existing.get("platform_fee_refunded_cents"),
+        })
+        return preview
+
     @router.post("/invoices/{invoice_id}/checkout")
     async def checkout_invoice(invoice_id: str, request: Request, user=Depends(get_current_user)):
         # Owner-only: the invoice's `owner_id` pays with their own card. Scoped
@@ -589,7 +620,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
         barn = await db.barns.find_one(
             {"id": existing.get("barn_id") or user.get("barn_id") or "primary"},
-            {"_id": 0, "stripe_connect_account_id": 1, "stripe_connect_status": 1, "name": 1},
+            _BARN_PROJECTION_FOR_FEE,
         ) or {}
         connect_account_id = barn.get("stripe_connect_account_id")
         if not connect_account_id or barn.get("stripe_connect_status") != "active":
@@ -602,7 +633,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         is_live = _require_live_barn_invoices_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         amount_cents = _cents(total)
-        fee_cents = _barn_invoice_platform_fee_cents(amount_cents)
+        # The barn-collected platform fee (0.75% capped at $25 by default, or
+        # the barn's own override/waiver). Passed to Stripe as the
+        # application fee on the destination charge, so it is only ever
+        # collected if the payment succeeds; recorded here as pending until
+        # the webhook confirms collection.
+        fee_view = _barn_fee_preview(existing, barn)
+        fee_cents = fee_view["fee_cents"]
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
 
         payment_intent_data: Dict[str, Any] = {
@@ -634,6 +671,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "stripe_checkout_session_id": session_obj.get("id"),
                 "stripe_destination_account_id": connect_account_id,
                 "platform_fee_cents": fee_cents,
+                "platform_fee_bps": fee_view["bps"],
+                "platform_fee_cap_cents": fee_view["cap_cents"],
+                "platform_fee_policy_mode": fee_view["mode"],
+                "platform_fee_policy_source": fee_view["source"],
+                "platform_fee_status": barn_fee.FEE_STATUS_PENDING,
+                "platform_fee_is_live": is_live,
                 "guardian_guard_scope_reference": existing.get("guardian_guard_scope_reference"),
                 "guardian_guard_state_token": existing.get("guardian_guard_state_token"),
             }},
@@ -641,9 +684,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await audit.record(
             action="invoice.checkout_created", user=user, request=request,
             resource_type="invoice", resource_id=invoice_id,
-            metadata={"amount_cents": amount_cents, "fee_cents": fee_cents, "is_live": is_live},
+            metadata={
+                "amount_cents": amount_cents, "fee_cents": fee_cents, "is_live": is_live,
+                "fee_bps": fee_view["bps"], "fee_cap_cents": fee_view["cap_cents"],
+                "fee_policy_mode": fee_view["mode"], "fee_policy_source": fee_view["source"],
+            },
         )
-        return {"url": session_obj.get("url"), "stripe_checkout_session_id": session_obj.get("id")}
+        return {
+            "url": session_obj.get("url"),
+            "stripe_checkout_session_id": session_obj.get("id"),
+            "platform_fee_cents": fee_cents,
+        }
 
     # ---------------- Refund / void / credit (FD-OPS-024, barn tier) ----------------
     # Barn Owner, Barn Manager, and trainer accounts may issue refunds, credits,
@@ -890,14 +941,35 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         local_refund_status = (
             "refunded" if new_refunded_amount >= invoice_total else "partially_refunded"
         )
-        await db.invoices.update_one(
-            scope,
-            {"$set": {
+        status_update: Dict[str, Any] = {
+            "$set": {
                 "status": local_refund_status,
                 "refund_status": local_refund_status,
                 "refunded_at": refund_doc["created_at"],
-            }},
-        )
+            },
+        }
+        # Record the platform fee Stripe is handing back with this refund
+        # (`refund_application_fee` above): proportional on a partial refund,
+        # everything still outstanding on a full one, so the books show the
+        # fee EquineSync actually kept on this invoice.
+        fee_reversed = 0
+        if existing.get("stripe_destination_account_id"):
+            fee_reversed = barn_fee.proportional_fee_reversal(
+                existing.get("platform_fee_cents") or 0,
+                _cents(refund_amount),
+                _cents(invoice_total),
+                existing.get("platform_fee_refunded_cents") or 0,
+                is_full=local_refund_status == "refunded",
+            )
+        if fee_reversed > 0 or existing.get("platform_fee_status"):
+            status_update["$set"]["platform_fee_status"] = (
+                barn_fee.FEE_STATUS_REFUNDED if local_refund_status == "refunded"
+                else barn_fee.FEE_STATUS_PARTIALLY_REFUNDED
+            )
+        if fee_reversed > 0:
+            status_update["$inc"] = {"platform_fee_refunded_cents": fee_reversed}
+            refund_doc["platform_fee_refunded_cents"] = fee_reversed
+        await db.invoices.update_one(scope, status_update)
         await audit.record(
             action="invoice.refunded", user=user, request=request,
             resource_type="invoice", resource_id=invoice_id,
