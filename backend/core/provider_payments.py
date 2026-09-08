@@ -117,6 +117,87 @@ TIER_BPS = {
     "standard": STANDARD_FEE_BPS_DEFAULT,
     "pro": 100,
 }
+# Enterprise (§19): individually negotiated, 0.50%-0.75%. Stored as an
+# explicit `provider_billing_fee_bps_override` on the user row, never
+# looked up. The band is enforced at assignment time (see
+# normalize_fee_tier_assignment) so a typo can't grant a 5% or 0.05% rate.
+ENTERPRISE_TIER = "enterprise"
+ENTERPRISE_MIN_BPS = 50
+ENTERPRISE_MAX_BPS = 75
+# What a platform billing admin may assign. "enterprise" is the only tier
+# that carries an override; every other assignment clears any stale one.
+ASSIGNABLE_TIERS = ("free", "payg", "standard", "pro", ENTERPRISE_TIER)
+DEFAULT_TIER = "standard"
+
+
+def effective_fee_bps(tier: Optional[str] = None, override_bps: Optional[int] = None) -> int:
+    """The rate `platform_fee_cents` will actually apply for this
+    tier/override pair -- the single place that precedence is decided.
+    An override wins outright and is not clamped (it IS the negotiated
+    exception to the ordinary ceiling, §6/§19); otherwise the tier is
+    looked up, unknown/missing falls back to standard, and the result is
+    clamped to the ordinary ceiling."""
+    if override_bps is not None:
+        return max(0, int(override_bps))
+    bps = TIER_BPS.get((tier or "").strip().lower(), STANDARD_FEE_BPS_DEFAULT)
+    return min(max(0, bps), ORDINARY_MAX_BPS)
+
+
+def normalize_fee_tier_assignment(
+    tier: Optional[str], override_bps: Optional[int],
+) -> Tuple[str, Optional[int]]:
+    """Validate a platform admin's fee-tier assignment against the policy
+    and return the (tier, override_bps) pair to store on the user row.
+
+    - tier must be one of ASSIGNABLE_TIERS.
+    - "enterprise" REQUIRES override_bps, and it must sit inside the §19
+      band (ENTERPRISE_MIN_BPS..ENTERPRISE_MAX_BPS). Anything outside that
+      band is a policy exception that needs a policy change, not a
+      request body.
+    - every other tier must NOT carry an override: since an override takes
+      precedence in effective_fee_bps, leaving a stale one behind would
+      silently keep charging the old negotiated rate. Assigning a
+      non-enterprise tier therefore always clears it.
+    Raises HTTPException(422) with a reason a human can act on.
+    """
+    normalized = (tier or "").strip().lower()
+    if normalized not in ASSIGNABLE_TIERS:
+        raise HTTPException(
+            422, f"Unknown fee tier {tier!r}. Choose one of: {', '.join(ASSIGNABLE_TIERS)}.")
+    if normalized == ENTERPRISE_TIER:
+        if override_bps is None:
+            raise HTTPException(
+                422, "An enterprise assignment requires override_bps -- the negotiated rate "
+                     f"in basis points, {ENTERPRISE_MIN_BPS}-{ENTERPRISE_MAX_BPS} (0.50%-0.75%).")
+        bps = int(override_bps)
+        if not (ENTERPRISE_MIN_BPS <= bps <= ENTERPRISE_MAX_BPS):
+            raise HTTPException(
+                422, f"override_bps={bps} is outside the enterprise band "
+                     f"({ENTERPRISE_MIN_BPS}-{ENTERPRISE_MAX_BPS} bps, i.e. 0.50%-0.75%). "
+                     "A rate outside that band is a fee-policy exception, not an assignment.")
+        return normalized, bps
+    if override_bps is not None:
+        raise HTTPException(
+            422, f"override_bps is only valid with tier='{ENTERPRISE_TIER}'; "
+                 f"the '{normalized}' tier's rate is fixed by policy at {TIER_BPS[normalized]} bps.")
+    return normalized, None
+
+
+def fee_schedule() -> Dict[str, Any]:
+    """The policy's fee schedule as data, for an admin UI. No secrets."""
+    return {
+        "standard_bps": STANDARD_FEE_BPS_DEFAULT,
+        "max_fee_cents": MAX_FEE_CENTS,
+        "ordinary_max_bps": ORDINARY_MAX_BPS,
+        "default_tier": DEFAULT_TIER,
+        "tiers": [
+            {"tier": name, "bps": bps, "requires_override": False}
+            for name, bps in TIER_BPS.items()
+        ] + [{
+            "tier": ENTERPRISE_TIER, "bps": None, "requires_override": True,
+            "override_min_bps": ENTERPRISE_MIN_BPS, "override_max_bps": ENTERPRISE_MAX_BPS,
+        }],
+    }
 
 
 def _money(x: Any) -> float:
@@ -178,11 +259,7 @@ def platform_fee_cents(
     MAX_FEE_CENTS ($40, §4) — this makes the cap binding for any invoice
     over roughly $2,667 at the 1.5% standard rate.
     """
-    if override_bps is not None:
-        bps = max(0, int(override_bps))
-    else:
-        bps = TIER_BPS.get((tier or "").strip().lower(), STANDARD_FEE_BPS_DEFAULT)
-        bps = min(max(0, bps), ORDINARY_MAX_BPS)
+    bps = effective_fee_bps(tier, override_bps)
     pct_fee = (int(invoice_total_cents) * bps) // 10_000
     return min(pct_fee, MAX_FEE_CENTS)
 

@@ -45,6 +45,18 @@ invoices) that lives in routes/service_provider_payments.py itself. Gated
 by STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED — the one flag that surface's
 checkout already uses — rather than a new flag, since this is the same
 money-moving surface, not a new one.
+
+And it hosts fee-tier assignment (G1, the "self-serve tier-assignment UI"
+gap flagged when the founder's fee policy shipped in PR #29): until now
+nothing ever WROTE `provider_billing_tier` or
+`provider_billing_fee_bps_override` on a user row, so every provider and
+trainer paid the 1.5% standard rate in practice regardless of policy.
+Assigning a tier changes what EquineSync earns on every future payment
+that provider collects, so it is platform billing authority -- the same
+roles as above -- not provider self-service. The policy math itself
+(which tiers exist, the enterprise band, what clears what) lives in
+core/provider_payments.py next to platform_fee_cents(), so the endpoint
+can't drift from the rate the checkout actually charges.
 """
 from __future__ import annotations
 
@@ -59,7 +71,15 @@ from pydantic import BaseModel, Field
 from core import audit
 from core.dunning import run_dunning_tick
 from core.permissions import has_platform_role
-from core.provider_payments import refundable_cents, total_cents
+from core.provider_access import PROVIDER_ROLES
+from core.provider_payments import (
+    DEFAULT_TIER,
+    effective_fee_bps,
+    fee_schedule,
+    normalize_fee_tier_assignment,
+    refundable_cents,
+    total_cents,
+)
 from core.stripe_client import stripe_client, stripe_key_mode, stripe_live_session_enabled
 from routes.service_provider_payments import log_provider_billing_action
 
@@ -132,6 +152,22 @@ class CreditBody(BaseModel):
 
 class VoidBody(BaseModel):
     reason: str = Field(..., min_length=1, max_length=500)
+
+
+class FeeTierBody(BaseModel):
+    tier: str = Field(..., min_length=1, max_length=32,
+                      description="free | payg | standard | pro | enterprise")
+    override_bps: Optional[int] = Field(
+        None, ge=0, le=10_000,
+        description="Negotiated rate in basis points. Required for enterprise, forbidden otherwise.")
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
+# Who can hold a fee tier: anyone who can collect money through Stripe
+# Connect on this platform -- the service-provider roles and trainers (the
+# fee policy's "Applies To" names both). Assigning a tier to any other role
+# would be a silent no-op at checkout time, so it is refused instead.
+_FEE_TIER_ELIGIBLE_ROLES = frozenset(PROVIDER_ROLES) | {"trainer"}
 
 
 async def _log_action(db, *, action: str, user: Dict[str, Any], request: Request,
@@ -408,5 +444,125 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _require_platform_billing_authority(user)
         result = await run_dunning_tick(db)
         return {"ok": True, **result}
+
+    # =========================================================================
+    # Fee-tier assignment (G1) -- which commission rate a provider or trainer
+    # pays on every payment they collect through Stripe Connect. Read by
+    # routes/service_provider_payments.py's and routes/trainer_billing_packages.py's
+    # checkout via platform_fee_cents(tier=..., override_bps=...); this is
+    # the only writer of those two user-row fields.
+    # =========================================================================
+    _TIER_PROJECTION = {
+        "_id": 0, "id": 1, "role": 1, "full_name": 1, "email": 1,
+        "provider_billing_tier": 1, "provider_billing_fee_bps_override": 1,
+        "provider_billing_tier_updated_at": 1, "provider_billing_tier_updated_by": 1,
+        "provider_billing_tier_reason": 1,
+    }
+
+    def _assignment_view(row: Dict[str, Any]) -> Dict[str, Any]:
+        tier = row.get("provider_billing_tier")
+        override = row.get("provider_billing_fee_bps_override")
+        return {
+            "user_id": row.get("id"),
+            "role": row.get("role"),
+            "full_name": row.get("full_name"),
+            "tier": tier or DEFAULT_TIER,
+            "assigned": bool(tier),
+            "override_bps": override,
+            "effective_bps": effective_fee_bps(tier, override),
+            "updated_at": row.get("provider_billing_tier_updated_at"),
+            "updated_by": row.get("provider_billing_tier_updated_by"),
+            "reason": row.get("provider_billing_tier_reason"),
+        }
+
+    async def _load_fee_tier_target(user_id: str) -> Dict[str, Any]:
+        row = await db.users.find_one({"id": user_id}, _TIER_PROJECTION)
+        if not row:
+            raise HTTPException(404, "User not found")
+        role = (row.get("role") or "").strip().lower()
+        if role not in _FEE_TIER_ELIGIBLE_ROLES:
+            raise HTTPException(
+                409, f"Fee tiers apply to providers and trainers, not to the '{role or 'unknown'}' role.")
+        return row
+
+    @router.get("/admin/billing/fee-tiers")
+    async def get_fee_schedule(user=Depends(get_current_user)):
+        _require_platform_billing_authority(user)
+        return fee_schedule()
+
+    @router.get("/admin/billing/providers/{user_id}/fee-tier")
+    async def get_provider_fee_tier(user_id: str, user=Depends(get_current_user)):
+        _require_platform_billing_authority(user)
+        return _assignment_view(await _load_fee_tier_target(user_id))
+
+    @router.put("/admin/billing/providers/{user_id}/fee-tier")
+    async def assign_provider_fee_tier(user_id: str, body: FeeTierBody,
+                                       request: Request, user=Depends(get_current_user)):
+        _require_platform_billing_authority(user)
+        target = await _load_fee_tier_target(user_id)
+        tier, override_bps = normalize_fee_tier_assignment(body.tier, body.override_bps)
+
+        previous = _assignment_view(target)
+        if (target.get("provider_billing_tier") == tier
+                and target.get("provider_billing_fee_bps_override") == override_bps):
+            return {"ok": True, "noop": True, "previous": previous, "current": previous}
+
+        now = _now_iso()
+        await db.users.update_one(
+            {"id": user_id},
+            {"$set": {
+                "provider_billing_tier": tier,
+                # Always written, so a non-enterprise assignment CLEARS a
+                # stale negotiated override rather than leaving it to win
+                # silently in effective_fee_bps.
+                "provider_billing_fee_bps_override": override_bps,
+                "provider_billing_tier_updated_at": now,
+                "provider_billing_tier_updated_by": user.get("id"),
+                "provider_billing_tier_reason": body.reason,
+            }},
+        )
+        current = _assignment_view({
+            **target,
+            "provider_billing_tier": tier,
+            "provider_billing_fee_bps_override": override_bps,
+            "provider_billing_tier_updated_at": now,
+            "provider_billing_tier_updated_by": user.get("id"),
+            "provider_billing_tier_reason": body.reason,
+        })
+
+        entry = {
+            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
+            "action": "fee_tier.assign",
+            "tier": "platform",
+            "provider_user_id": user_id,
+            "provider_role": target.get("role"),
+            "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
+            "previous_override_bps": previous["override_bps"],
+            "new_fee_tier": tier,
+            "new_override_bps": override_bps,
+            "effective_bps": current["effective_bps"],
+            "reason": body.reason,
+            "performed_by": user.get("id"),
+            "performed_by_platform_role": user.get("platform_role"),
+            "created_at": now,
+        }
+        await db.billing_actions.insert_one(entry)
+        await audit.record(
+            action="admin.billing.fee_tier.assign",
+            user=user,
+            request=request,
+            resource_type="provider_fee_tier",
+            resource_id=user_id,
+            outcome="success",
+            status_code=200,
+            metadata={
+                "previous_fee_tier": entry["previous_fee_tier"],
+                "new_fee_tier": tier,
+                "new_override_bps": override_bps,
+                "effective_bps": current["effective_bps"],
+                "reason": body.reason,
+            },
+        )
+        return {"ok": True, "previous": previous, "current": current, "action": entry}
 
     return router
