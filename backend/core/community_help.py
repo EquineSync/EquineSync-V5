@@ -1,0 +1,553 @@
+"""core/community_help.py — community help (founder decisions, 4–5 Sep and 8 Sep 2026).
+
+Community help is an opt-in mode that lets riders, participants (rider
+accounts), and horse owners help with **routine husbandry** across every
+horse it covers — not just their own — with every reported action routed to
+staff for approval before it counts.
+
+The founder's boundaries, all of which this module enforces structurally:
+
+* **Scope is routine husbandry only**: water refills, mucking, turnout
+  placement/return, blanketing, morning/evening feed, hay-net refills.
+  Medication, vet, farrier, and rehab tasks are never community-eligible
+  (``is_community_help_eligible``), and community help never creates a
+  medication, health, or incident record — the only collections it writes
+  are its own (settings, members, reports, alerts), the inbox
+  (``notifications``), the audit trail, and, on **staff approval only**, the
+  task engine's own completion path.
+
+* **Two independent opt-in switches**: a barn admin/manager can enable it
+  facility-wide; a trainer can independently enable it for their own roster.
+  Members opt themselves in on top of that. Nothing is visible to anyone
+  until both a program switch and the member's own switch are on.
+
+* **Pending community review**: a member's report is a *report*, not a
+  completion. It lands as ``pending_community_review`` on the task engine
+  (``tasks.community_review_state``) and does not touch the horse's official
+  record until a trainer, barn manager, or barn admin approves it, at which
+  point the approval runs the ordinary ``TaskEngine.complete_task`` path as
+  the reviewer — so the completion, evidence, timeline event, and category
+  hooks are the same ones a staff completion produces.
+
+* **Alerts are escalations, never records**: a member may send an alert to
+  the horse's assigned trainer, or to the barn admin/manager when no trainer
+  is assigned, noting an observed injury, issue, or work-order item. The
+  alert lands in the recipients' notification queue and the review queue,
+  requires acknowledgement, and escalates to the barn admin/manager after
+  24 hours unacknowledged (``run_community_help_escalation_tick``). It never
+  writes a health, incident, or care record itself.
+
+* **Staged automation** (cutover plan §4.5): the escalation tick is shared
+  by a manual endpoint and a background loop gated by
+  ``DISABLE_COMMUNITY_HELP_ESCALATION``, the same shape as the dunning tick,
+  so the loop can stay off for the first two weeks after launch while the
+  manual pass still works.
+"""
+from __future__ import annotations
+
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+
+from core import audit
+
+# --- vocabulary -----------------------------------------------------------
+
+# Task-engine categories that are routine husbandry by definition.
+ROUTINE_TASK_CATEGORIES: Set[str] = {"feed", "turnout_out", "turnout_in", "stall_clean"}
+# A `custom` task is routine husbandry only when it declares one of these
+# in its payload (staff set this on the template/task; nothing else counts).
+ROUTINE_CUSTOM_TYPES: Set[str] = {
+    "water_refill", "hay_net_refill", "blanketing", "mucking",
+    "turnout_placement", "turnout_return",
+}
+# Never community-eligible, whatever the payload says.
+EXCLUDED_TASK_CATEGORIES: Set[str] = {"medication", "vet", "farrier", "rehab"}
+
+MEMBER_ROLES: Set[str] = {"rider", "horse_owner", "parent"}
+REVIEWER_ROLES: Set[str] = {"admin", "barn_manager", "trainer"}
+ESCALATION_ROLES: Set[str] = {"admin", "barn_manager"}
+
+ALERT_KINDS: Set[str] = {"injury", "issue", "work_order"}
+REPORT_OUTCOMES: Set[str] = {"done", "partial"}
+
+REPORT_PENDING = "pending_community_review"
+REPORT_APPROVED = "approved"
+REPORT_REJECTED = "rejected"
+
+ALERT_OPEN = "open"
+ALERT_ACKNOWLEDGED = "acknowledged"
+
+ALERT_ROUTE_TRAINER = "trainer"
+ALERT_ROUTE_BARN_ADMIN = "barn_admin"
+
+ESCALATION_HOURS = 24
+
+SETTINGS_COLLECTION = "community_help_settings"
+MEMBERS_COLLECTION = "community_help_members"
+REPORTS_COLLECTION = "community_help_reports"
+ALERTS_COLLECTION = "community_help_alerts"
+
+# The only collections community help ever writes. Pinned by tests: a
+# medication, health, or incident collection must never appear here.
+WRITE_COLLECTIONS: Set[str] = {
+    SETTINGS_COLLECTION, MEMBERS_COLLECTION, REPORTS_COLLECTION, ALERTS_COLLECTION,
+    "notifications", "audit_log",
+    # Written by the task engine on staff approval only (see approve_report):
+    "tasks", "task_completions", "task_events", "task_evidence",
+}
+
+TERMINAL_TASK_STATUSES = {"completed", "skipped", "cancelled"}
+
+
+# --- helpers --------------------------------------------------------------
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso(dt: datetime) -> str:
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+def parse_iso(value: str) -> datetime:
+    dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+def _role(user: Optional[Dict[str, Any]]) -> str:
+    return ((user or {}).get("role") or "").strip().lower()
+
+
+def _name(user: Optional[Dict[str, Any]]) -> str:
+    return (user or {}).get("full_name") or (user or {}).get("email") or "Community member"
+
+
+def escalation_automation_enabled() -> bool:
+    """True when the background escalation loop is allowed to run. Off
+    means only the manual pass (``POST /community-help/escalations/run``)
+    escalates — the staged-automation posture for the first two weeks."""
+    return os.environ.get("DISABLE_COMMUNITY_HELP_ESCALATION", "").lower() not in ("1", "true", "yes")
+
+
+def is_member_role(user: Dict[str, Any]) -> bool:
+    return _role(user) in MEMBER_ROLES
+
+
+def is_reviewer_role(user: Dict[str, Any]) -> bool:
+    return _role(user) in REVIEWER_ROLES
+
+
+def is_community_help_eligible(task: Dict[str, Any]) -> bool:
+    """Routine husbandry only. Medication/vet/farrier/rehab are never
+    eligible; a `custom` task is eligible only when its payload names one
+    of ROUTINE_CUSTOM_TYPES; a task staff explicitly excluded is not."""
+    if not task:
+        return False
+    if task.get("community_help_excluded"):
+        return False
+    category = (task.get("category") or "").strip().lower()
+    if category in EXCLUDED_TASK_CATEGORIES:
+        return False
+    if category in ROUTINE_TASK_CATEGORIES:
+        return True
+    if category == "custom":
+        payload = task.get("payload") or {}
+        return (payload.get("routine_care_type") or "").strip().lower() in ROUTINE_CUSTOM_TYPES
+    return False
+
+
+# --- program settings -------------------------------------------------------
+
+def _settings_doc(barn_id: str, scope: str, trainer_user_id: Optional[str] = None) -> Dict[str, Any]:
+    doc = {"id": new_id(), "barn_id": barn_id, "scope": scope, "enabled": False,
+           "updated_at": None, "updated_by_user_id": None, "history": []}
+    if trainer_user_id:
+        doc["trainer_user_id"] = trainer_user_id
+    return doc
+
+
+async def facility_settings(db, barn_id: str) -> Dict[str, Any]:
+    row = await db[SETTINGS_COLLECTION].find_one({"barn_id": barn_id, "scope": "facility"}, {"_id": 0})
+    return row or _settings_doc(barn_id, "facility")
+
+
+async def trainer_settings(db, barn_id: str, trainer_user_id: str) -> Dict[str, Any]:
+    row = await db[SETTINGS_COLLECTION].find_one(
+        {"barn_id": barn_id, "scope": "trainer", "trainer_user_id": trainer_user_id}, {"_id": 0},
+    )
+    return row or _settings_doc(barn_id, "trainer", trainer_user_id)
+
+
+async def enabled_trainer_programs(db, barn_id: str) -> List[Dict[str, Any]]:
+    rows = await db[SETTINGS_COLLECTION].find(
+        {"barn_id": barn_id, "scope": "trainer", "enabled": True}, {"_id": 0},
+    ).to_list(500)
+    return rows
+
+
+async def set_program_enabled(db, *, barn_id: str, scope: str, enabled: bool, actor: Dict[str, Any],
+                              trainer_user_id: Optional[str] = None, request=None,
+                              now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Flip the facility-wide or a trainer's roster switch. Every change is
+    appended to the row's own history and to the audit trail."""
+    current = (await trainer_settings(db, barn_id, trainer_user_id) if scope == "trainer"
+               else await facility_settings(db, barn_id))
+    ts = iso(now or now_utc())
+    changed = bool(current.get("enabled")) != bool(enabled)
+    entry = {"enabled": bool(enabled), "at": ts, "by_user_id": actor.get("id"), "by_role": _role(actor)}
+    history = list(current.get("history") or [])
+    if changed:
+        history.append(entry)
+    doc = {**current, "enabled": bool(enabled), "updated_at": ts, "updated_by_user_id": actor.get("id"),
+           "history": history}
+    query = {"barn_id": barn_id, "scope": scope}
+    if scope == "trainer":
+        query["trainer_user_id"] = trainer_user_id
+        doc["trainer_user_id"] = trainer_user_id
+        doc["trainer_name"] = _name(actor) if actor.get("id") == trainer_user_id else doc.get("trainer_name")
+    await db[SETTINGS_COLLECTION].update_one(query, {"$set": doc}, upsert=True)
+    if changed:
+        await audit.record(
+            action=f"community_help.settings.{scope}_changed", user=actor, request=request,
+            barn_id=barn_id, resource_type="community_help_settings", resource_id=doc["id"],
+            metadata={"scope": scope, "enabled": bool(enabled), "trainer_user_id": trainer_user_id},
+        )
+    return doc
+
+
+# --- membership --------------------------------------------------------------
+
+async def membership_for(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    row = await db[MEMBERS_COLLECTION].find_one({"barn_id": barn_id, "user_id": user.get("id")}, {"_id": 0})
+    if row:
+        return row
+    return {"id": None, "barn_id": barn_id, "user_id": user.get("id"), "role": _role(user),
+            "opted_in": False, "opted_in_at": None, "opted_out_at": None}
+
+
+async def set_membership(db, *, barn_id: str, user: Dict[str, Any], opted_in: bool,
+                         request=None, now: Optional[datetime] = None) -> Dict[str, Any]:
+    ts = iso(now or now_utc())
+    current = await membership_for(db, barn_id, user)
+    doc = {**current, "id": current.get("id") or new_id(), "role": _role(user), "opted_in": bool(opted_in),
+           "updated_at": ts}
+    if opted_in:
+        doc["opted_in_at"] = ts
+    else:
+        doc["opted_out_at"] = ts
+    await db[MEMBERS_COLLECTION].update_one(
+        {"barn_id": barn_id, "user_id": user.get("id")}, {"$set": doc}, upsert=True,
+    )
+    if bool(current.get("opted_in")) != bool(opted_in):
+        await audit.record(
+            action="community_help.member.opted_in" if opted_in else "community_help.member.opted_out",
+            user=user, request=request, barn_id=barn_id,
+            resource_type="community_help_member", resource_id=doc["id"], metadata={"role": _role(user)},
+        )
+    return doc
+
+
+# --- scope resolution ----------------------------------------------------------
+
+async def trainer_roster_horse_ids(db, barn_id: str, trainer_user_id: str) -> Set[str]:
+    """The horses a trainer's roster covers: horses assigned to the trainer
+    plus horses on that trainer's lessons and training rows — the same
+    resolution routes/trainer_operating_center.py uses for the trainer's
+    own view."""
+    horse_ids: Set[str] = set()
+    trainer_clause = {"$or": [{"trainer_id": trainer_user_id}, {"trainer_user_id": trainer_user_id}]}
+    for coll in ("lessons", "training"):
+        rows = await db[coll].find({"barn_id": barn_id, **trainer_clause}, {"_id": 0, "horse_id": 1}).to_list(1000)
+        horse_ids.update(r.get("horse_id") for r in rows if r.get("horse_id"))
+    horses = await db.horses.find({"barn_id": barn_id, **trainer_clause}, {"_id": 0, "id": 1}).to_list(1000)
+    horse_ids.update(h.get("id") for h in horses if h.get("id"))
+    return horse_ids
+
+
+async def member_horse_ids(db, barn_id: str, user: Dict[str, Any]) -> Set[str]:
+    """Horses a member is personally connected to: owned, ridden (directly
+    or through their rider record), or, for a guardian, ridden by a rider
+    they are linked to."""
+    user_id = user.get("id")
+    ids: Set[str] = set()
+    rider_ids: Set[str] = {user_id}
+    riders = await db.riders.find({"barn_id": barn_id, "user_id": user_id}, {"_id": 0, "id": 1}).to_list(50)
+    rider_ids.update(r.get("id") for r in riders if r.get("id"))
+    if _role(user) == "parent":
+        links = await db.guardian_links.find(
+            {"barn_id": barn_id, "guardian_user_id": user_id}, {"_id": 0, "student_profile_id": 1},
+        ).to_list(100)
+        student_ids = [link.get("student_profile_id") for link in links if link.get("student_profile_id")]
+        if student_ids:
+            students = await db.student_profiles.find(
+                {"barn_id": barn_id, "id": {"$in": student_ids}}, {"_id": 0, "linked_user_id": 1, "rider_id": 1},
+            ).to_list(100)
+            for s in students:
+                for key in ("linked_user_id", "rider_id"):
+                    if s.get(key):
+                        rider_ids.add(s[key])
+    horses = await db.horses.find(
+        {"barn_id": barn_id, "$or": [{"owner_id": user_id}, {"rider_id": {"$in": sorted(rider_ids)}}]},
+        {"_id": 0, "id": 1},
+    ).to_list(1000)
+    ids.update(h.get("id") for h in horses if h.get("id"))
+    return ids
+
+
+async def resolve_member_scope(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    """What a member may see.
+
+    ``mode`` is one of:
+      * ``not_eligible`` — not a rider/owner/parent account;
+      * ``off`` — no program switch is on for this member (facility off and
+        no enabled trainer whose roster includes them);
+      * ``not_opted_in`` — a program covers them but they have not opted in;
+      * ``facility`` — facility-wide: every eligible task in the barn;
+      * ``trainer`` — one or more trainers' rosters: only tasks linked to a
+        roster horse (``horse_ids``).
+    """
+    if not is_member_role(user):
+        return {"mode": "not_eligible", "horse_ids": None, "trainer_user_ids": [], "opted_in": False}
+    membership = await membership_for(db, barn_id, user)
+    opted_in = bool(membership.get("opted_in"))
+    facility = await facility_settings(db, barn_id)
+    if facility.get("enabled"):
+        return {"mode": "facility" if opted_in else "not_opted_in", "covered_by": "facility",
+                "horse_ids": None, "trainer_user_ids": [], "opted_in": opted_in}
+    programs = await enabled_trainer_programs(db, barn_id)
+    if not programs:
+        return {"mode": "off", "horse_ids": None, "trainer_user_ids": [], "opted_in": opted_in}
+    mine = await member_horse_ids(db, barn_id, user)
+    covered: Set[str] = set()
+    trainers: List[str] = []
+    for program in programs:
+        trainer_id = program.get("trainer_user_id")
+        if not trainer_id:
+            continue
+        roster = await trainer_roster_horse_ids(db, barn_id, trainer_id)
+        if roster & mine:
+            covered |= roster
+            trainers.append(trainer_id)
+    if not trainers:
+        return {"mode": "off", "horse_ids": None, "trainer_user_ids": [], "opted_in": opted_in}
+    return {"mode": "trainer" if opted_in else "not_opted_in", "covered_by": "trainer",
+            "horse_ids": sorted(covered), "trainer_user_ids": trainers, "opted_in": opted_in}
+
+
+def scope_is_active(scope: Dict[str, Any]) -> bool:
+    return scope.get("mode") in ("facility", "trainer")
+
+
+def task_in_scope(scope: Dict[str, Any], task: Dict[str, Any]) -> bool:
+    if not scope_is_active(scope):
+        return False
+    if scope.get("horse_ids") is None:
+        return True
+    linked = set(task.get("linked_horse_ids") or [])
+    return bool(linked & set(scope["horse_ids"]))
+
+
+def horse_in_scope(scope: Dict[str, Any], horse_id: str) -> bool:
+    if not scope_is_active(scope):
+        return False
+    if scope.get("horse_ids") is None:
+        return True
+    return horse_id in set(scope["horse_ids"])
+
+
+# --- board ---------------------------------------------------------------------
+
+async def board_tasks(db, barn_id: str, scope: Dict[str, Any], now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """Eligible, in-scope, non-terminal tasks for today plus any overdue
+    carry-over — the same window the staff Today view uses, filtered down
+    to routine husbandry the member may report on."""
+    if not scope_is_active(scope):
+        return []
+    current = now or now_utc()
+    start = current.replace(hour=0, minute=0, second=0, microsecond=0)
+    end = start + timedelta(days=1)
+    rows = await db.tasks.find(
+        {"barn_id": barn_id, "scheduled_at": {"$lt": iso(end)},
+         "status": {"$nin": sorted(TERMINAL_TASK_STATUSES)}},
+        {"_id": 0},
+    ).sort("scheduled_at", 1).to_list(1000)
+    out = []
+    for task in rows:
+        if not is_community_help_eligible(task) or not task_in_scope(scope, task):
+            continue
+        out.append(_board_task(task))
+    return out
+
+
+def _board_task(task: Dict[str, Any]) -> Dict[str, Any]:
+    payload = task.get("payload") or {}
+    return {
+        "id": task.get("id"),
+        "title": task.get("title"),
+        "category": task.get("category"),
+        "routine_care_type": payload.get("routine_care_type"),
+        "linked_horse_ids": list(task.get("linked_horse_ids") or []),
+        "linked_location_id": task.get("linked_location_id"),
+        "scheduled_at": task.get("scheduled_at"),
+        "window_start": task.get("window_start"),
+        "window_end": task.get("window_end"),
+        "priority": task.get("priority"),
+        "status": task.get("status"),
+        "community_review_state": task.get("community_review_state"),
+        "community_report_id": task.get("community_report_id"),
+        "notes": task.get("notes"),
+    }
+
+
+# --- notifications (inbox queue) ------------------------------------------------
+
+async def notify_users(db, user_ids: Iterable[str], *, event_type: str, title: str, summary: str,
+                       resource_id: str, task_id: Optional[str] = None,
+                       horse_ids: Optional[List[str]] = None, now: Optional[datetime] = None) -> int:
+    """Append one inbox notification per recipient, in the exact document
+    shape notifications.py's ``_deliver_inbox`` writes so the existing bell,
+    unread counts, and mark-read routes work unchanged."""
+    ts = iso(now or now_utc())
+    count = 0
+    for uid in dict.fromkeys(u for u in user_ids if u):
+        await db.notifications.insert_one({
+            "id": new_id(),
+            "user_id": uid,
+            "event_id": resource_id,
+            "event_type": event_type,
+            "category": "community_help",
+            "title": title,
+            "summary": summary,
+            "task_id": task_id,
+            "subject_horse_ids": list(horse_ids or []),
+            "occurred_at": ts,
+            "read_at": None,
+            "created_at": ts,
+        })
+        count += 1
+    return count
+
+
+async def barn_staff_ids(db, barn_id: str, roles: Iterable[str]) -> List[str]:
+    rows = await db.users.find(
+        {"barn_id": barn_id, "role": {"$in": sorted(set(roles))}}, {"_id": 0, "id": 1},
+    ).to_list(500)
+    return [r["id"] for r in rows if r.get("id")]
+
+
+async def assigned_trainer_id(db, barn_id: str, horse: Dict[str, Any]) -> Optional[str]:
+    """The horse's assigned trainer, if that user exists as a trainer in the
+    barn. A stale id on the horse row never routes an alert to nobody."""
+    candidate = horse.get("trainer_user_id") or horse.get("trainer_id")
+    if not candidate:
+        return None
+    trainer = await db.users.find_one({"id": candidate, "barn_id": barn_id, "role": "trainer"}, {"_id": 0, "id": 1})
+    return trainer["id"] if trainer else None
+
+
+async def alert_recipients(db, barn_id: str, horse: Dict[str, Any]) -> Tuple[List[str], str]:
+    trainer_id = await assigned_trainer_id(db, barn_id, horse)
+    if trainer_id:
+        return [trainer_id], ALERT_ROUTE_TRAINER
+    return await barn_staff_ids(db, barn_id, ESCALATION_ROLES), ALERT_ROUTE_BARN_ADMIN
+
+
+# --- reports -----------------------------------------------------------------------
+
+def build_report_doc(*, task: Dict[str, Any], member: Dict[str, Any], client_report_id: str,
+                     outcome: str, notes: Optional[str], payload_actual: Dict[str, Any],
+                     now: Optional[datetime] = None) -> Dict[str, Any]:
+    ts = iso(now or now_utc())
+    return {
+        "id": new_id(),
+        "barn_id": task.get("barn_id"),
+        "task_id": task.get("id"),
+        "task_title": task.get("title"),
+        "task_category": task.get("category"),
+        "linked_horse_ids": list(task.get("linked_horse_ids") or []),
+        "client_report_id": client_report_id,
+        "reported_by_user_id": member.get("id"),
+        "reported_by_name": _name(member),
+        "reported_by_role": _role(member),
+        "reported_at": ts,
+        "outcome": outcome,
+        "notes": (notes or "").strip() or None,
+        "payload_actual": dict(payload_actual or {}),
+        "status": REPORT_PENDING,
+        "reviewed_at": None,
+        "reviewed_by_user_id": None,
+        "review_note": None,
+        "completion_id": None,
+        "created_at": ts,
+        "updated_at": ts,
+    }
+
+
+async def report_reviewer_ids(db, barn_id: str, task: Dict[str, Any]) -> List[str]:
+    """Admins and barn managers, plus the assigned trainer of any linked horse."""
+    ids = set(await barn_staff_ids(db, barn_id, ESCALATION_ROLES))
+    horse_ids = list(task.get("linked_horse_ids") or [])
+    if horse_ids:
+        horses = await db.horses.find(
+            {"barn_id": barn_id, "id": {"$in": horse_ids}}, {"_id": 0, "trainer_id": 1, "trainer_user_id": 1},
+        ).to_list(100)
+        for horse in horses:
+            trainer_id = await assigned_trainer_id(db, barn_id, horse)
+            if trainer_id:
+                ids.add(trainer_id)
+    return sorted(ids)
+
+
+# --- escalation --------------------------------------------------------------------
+
+async def run_community_help_escalation_tick(db, *, barn_id: Optional[str] = None,
+                                             now: Optional[datetime] = None,
+                                             hours: int = ESCALATION_HOURS) -> Dict[str, Any]:
+    """Escalate every open alert unacknowledged for ``hours`` to the barn
+    admin/manager. Shared by ``POST /community-help/escalations/run`` (manual,
+    barn-scoped) and core/lifespan.py's ``_community_help_escalation_loop``
+    (automatic, gated by ``DISABLE_COMMUNITY_HELP_ESCALATION``), so neither
+    can drift from the other. Idempotent: an alert escalates once."""
+    current = now or now_utc()
+    cutoff = iso(current - timedelta(hours=hours))
+    query: Dict[str, Any] = {"status": ALERT_OPEN, "escalated_at": None, "created_at": {"$lte": cutoff}}
+    if barn_id:
+        query["barn_id"] = barn_id
+    rows = await db[ALERTS_COLLECTION].find(query, {"_id": 0}).to_list(10_000)
+    stats = {"scanned": len(rows), "escalated": 0}
+    escalated: List[Dict[str, Any]] = []
+    for alert in rows:
+        if alert.get("escalated_at"):
+            continue
+        admins = await barn_staff_ids(db, alert["barn_id"], ESCALATION_ROLES)
+        ts = iso(current)
+        recipients = sorted(set(alert.get("recipient_user_ids") or []) | set(admins))
+        await db[ALERTS_COLLECTION].update_one(
+            {"id": alert["id"]},
+            {"$set": {"escalated_at": ts, "escalation_recipient_user_ids": admins,
+                      "recipient_user_ids": recipients, "updated_at": ts}},
+        )
+        await notify_users(
+            db, admins, event_type="community_help.alert_escalated",
+            title=f"Escalated: {alert.get('kind', 'issue').replace('_', ' ')} on {alert.get('horse_name') or 'a horse'}",
+            summary=(f"Community alert unacknowledged for {hours}h: {alert.get('message', '')[:140]}"),
+            resource_id=alert["id"], horse_ids=[alert.get("horse_id")], now=current,
+        )
+        await audit.record(
+            action="community_help.alert.escalated", barn_id=alert["barn_id"],
+            actor_role="system", resource_type="community_help_alert", resource_id=alert["id"],
+            metadata={"hours": hours, "route": alert.get("route"), "escalated_to": admins},
+        )
+        stats["escalated"] += 1
+        escalated.append({"alert_id": alert["id"], "barn_id": alert["barn_id"], "escalated_to": admins})
+    return {"stats": stats, "escalated": escalated, "automation_enabled": escalation_automation_enabled()}

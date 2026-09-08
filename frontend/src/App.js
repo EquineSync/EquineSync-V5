@@ -41,6 +41,7 @@ import ReviewQueue from "./pages/ReviewQueue";
 import AdminReviewQueue from "./pages/AdminReviewQueue";
 import AdminBillingDashboard from "./pages/AdminBillingDashboard";
 import Today from "./pages/Today";
+import CommunityHelp from "./pages/CommunityHelp";
 import MyWork from "./pages/MyWork";
 import Rehab from "./pages/Rehab";
 import Turnout from "./pages/Turnout";
@@ -305,6 +306,7 @@ function App() {
               <Route path="/intake/rider" element={<Navigate to="/role-intake/rider" replace />} />
               <Route path="/today" element={permit(<Today />, BN17D_DIRECT_ROUTE_ROLES.barnOperations)} />
               <Route path="/my-work" element={permit(<MyWork />, ROLE_GROUPS.staff)} />
+              <Route path="/community-help" element={permit(<CommunityHelp />, ROLE_GROUPS.communityHelp)} />
               <Route path="/barn-board" element={<Navigate to="/today" replace />} />
               <Route path="/setup/facility" element={<SetupProtected><Onboarding /></SetupProtected>} />
               <Route path="/onboarding" element={<Navigate to={SETUP_ROUTE} replace />} />

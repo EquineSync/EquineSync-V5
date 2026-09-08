@@ -591,6 +591,30 @@ def register_lifecycle(app, *, send_nudges):
 
             asyncio.create_task(_dunning_loop())
 
+        # Community-help alert escalation (core/community_help.py). Escalates
+        # every alert unacknowledged for 24 hours to the barn admin/manager;
+        # the same run_community_help_escalation_tick pass that
+        # POST /community-help/escalations/run runs on demand per barn. Its
+        # own DISABLE_* flag so the loop can stay off for the staged-automation
+        # window (cutover plan §4.5) while the manual pass still works.
+        if os.environ.get("DISABLE_COMMUNITY_HELP_ESCALATION", "").lower() not in ("1", "true", "yes"):
+            from core.community_help import run_community_help_escalation_tick
+
+            async def _community_help_escalation_loop():
+                await asyncio.sleep(240)
+                interval_seconds = int(os.environ.get(
+                    "COMMUNITY_HELP_ESCALATION_INTERVAL_SECONDS", "900"))  # every 15 minutes
+                while True:
+                    try:
+                        result = await run_community_help_escalation_tick(db)
+                        if result["stats"].get("escalated"):
+                            logger.info("Community-help escalation tick: %s", result["stats"])
+                    except Exception:
+                        logger.exception("Community-help escalation loop iteration failed")
+                    await asyncio.sleep(max(60, interval_seconds))
+
+            asyncio.create_task(_community_help_escalation_loop())
+
         # Phase 10B: structured startup-complete log — booleans/strings only,
         # no secrets/URLs/keys. Mirrors the /api/health/ready posture.
         def _enabled(flag: str) -> bool:
@@ -607,7 +631,7 @@ def register_lifecycle(app, *, send_nudges):
             "index_blocks_skipped=%s "
             "task_materializer=%s notifications=%s owner_digest=%s "
             "weekly_recap=%s auto_nudges=%s subscription_emails=%s "
-            "dunning_tick=%s",
+            "dunning_tick=%s community_help_escalation=%s",
             "production" if os.environ.get("APP_ENV", "").lower() == "production" else "development",
             db_ok,
             snap["indexes_ensured"],
@@ -620,6 +644,7 @@ def register_lifecycle(app, *, send_nudges):
             _enabled("DISABLE_AUTO_NUDGES"),
             _enabled("DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER"),
             _enabled("DISABLE_DUNNING_TICK"),
+            _enabled("DISABLE_COMMUNITY_HELP_ESCALATION"),
         )
 
     @app.on_event("shutdown")

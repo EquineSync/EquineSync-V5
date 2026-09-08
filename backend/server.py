@@ -76,6 +76,7 @@ from routes.operations import build_router as build_operations_router
 from routes.billing import build_router as build_billing_router
 from routes.membership import build_router as build_membership_router
 from routes.admin_review import build_router as build_admin_review_router
+from routes.community_help import build_router as build_community_help_router
 from routes.subscriptions import build_router as build_subscriptions_router
 from routes.subscription_emails import build_router as build_subscription_emails_router
 from routes.admin_billing import build_router as build_admin_billing_router
@@ -389,6 +390,15 @@ api_router.include_router(build_admin_review_router(
     db=db,
     get_current_user=get_current_user,
 ))
+
+# Community help (routes/community_help.py) — founder decisions 4–5 Sep and
+# 8 Sep 2026: opt-in routine-husbandry help with staff review, plus the
+# alert/acknowledge/24h-escalation policy. Tenant data, so facility-gated.
+api_router.include_router(build_community_help_router(
+    db=db,
+    get_current_user=get_current_user,
+    analytics_track=_track,
+), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Phase 15.A — facility-level Stripe Subscriptions (routes/subscriptions.py)
 # Mixed-auth router (anonymous `/webhook/stripe-subscriptions` + public
