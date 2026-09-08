@@ -619,6 +619,48 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "preview": [barn_fee.fee_preview(amount, policy) for amount in _BARN_FEE_PREVIEW_AMOUNTS_CENTS],
         }
 
+    @router.get("/admin/billing/barn-platform-fee/revenue")
+    async def get_barn_platform_fee_revenue(barn_id: Optional[str] = None,
+                                            user=Depends(get_current_user)):
+        """Reporting treatment for the barn fee (founder decision, 8 Sep 2026,
+        expanded launch scope item 4): test-mode collections calculate,
+        display, route, refund, and reverse exactly like production ones but
+        are flagged non-live and excluded from revenue. This is the one
+        place revenue is summed, so the exclusion lives here: `revenue_cents`
+        is live net fees only; test-mode fees are reported in their own
+        bucket and never added to it."""
+        _require_platform_billing_authority(user)
+        query: Dict[str, Any] = {"platform_fee_status": {"$in": [
+            barn_fee.FEE_STATUS_COLLECTED, barn_fee.FEE_STATUS_PARTIALLY_REFUNDED, barn_fee.FEE_STATUS_REFUNDED,
+        ]}}
+        if barn_id:
+            query["barn_id"] = barn_id
+        rows = await db.invoices.find(query, {
+            "_id": 0, "id": 1, "barn_id": 1, "platform_fee_is_live": 1, "platform_fee_status": 1,
+            "platform_fee_collected_cents": 1, "platform_fee_refunded_cents": 1,
+        }).to_list(10_000)
+
+        def _bucket() -> Dict[str, int]:
+            return {"invoices": 0, "collected_cents": 0, "refunded_cents": 0, "net_cents": 0}
+
+        live, test_mode = _bucket(), _bucket()
+        for row in rows:
+            bucket = live if row.get("platform_fee_is_live") is True else test_mode
+            collected = int(row.get("platform_fee_collected_cents") or 0)
+            refunded = int(row.get("platform_fee_refunded_cents") or 0)
+            bucket["invoices"] += 1
+            bucket["collected_cents"] += collected
+            bucket["refunded_cents"] += refunded
+            bucket["net_cents"] += collected - refunded
+        return {
+            "barn_id": barn_id,
+            "revenue_cents": live["net_cents"],
+            "live": live,
+            "test_mode": test_mode,
+            "excluded_test_mode_cents": test_mode["net_cents"],
+            "policy": "Test-mode barn fees mirror production but are flagged non-live and excluded from revenue.",
+        }
+
     @router.get("/admin/billing/barns/{barn_id}/platform-fee")
     async def get_barn_platform_fee(barn_id: str, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
