@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 
 import { api } from "../lib/api";
+import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
@@ -164,6 +165,8 @@ export default function SubscriptionBilling() {
           </div>
         </Card>
       )}
+
+      <BusinessReadinessPanel title="Plan Fit & Billing Proof" testid="subscription-business-readiness" />
 
       {/* RESUME CTA — primary placement when the subscription is canceled,
           past_due, unpaid, or incomplete_expired. Soft-warn, not blocking. */}

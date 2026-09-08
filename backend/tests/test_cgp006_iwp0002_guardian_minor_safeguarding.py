@@ -813,7 +813,12 @@ def test_gms_t_057_payment_expansion_uses_verified_legacy_guardian_helper_and_re
     assert "load_verified_guardian_linked_students" in recurring
     assert '{"barn_id": barn_id, "guardian_user_id": owner_id, "status": "active"}' not in billing
     assert '{"barn_id": barn_id, "guardian_user_id": owner_id, "status": "active"}' not in recurring
-    assert 'action == "invoice.pay" and not expected_state_token' in billing
+    # The missing-pay-token protection must cover every path that collects
+    # money: the bookkeeping mark-as-paid AND the G1 Stripe Checkout path
+    # (`invoice.checkout`, routes/billing.py `checkout_invoice`). A revert to
+    # the pay-only literal would silently drop the Checkout path from this
+    # protection, so the strengthened condition is what's pinned.
+    assert 'action in ("invoice.pay", "invoice.checkout") and not expected_state_token' in billing
     assert '__missing_guardian_guard_state_token__' in billing
 
 

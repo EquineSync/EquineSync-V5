@@ -6,7 +6,7 @@ process-global ``stripe.api_key`` value.
 from __future__ import annotations
 
 import os
-from typing import Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 import stripe
 
@@ -24,6 +24,20 @@ def stripe_client(api_key: Optional[str] = None) -> stripe.StripeClient:
     if not key:
         raise ValueError("STRIPE_API_KEY is required")
     return stripe.StripeClient(key)
+
+
+def stripe_value(obj: Any, key: str, default: Any = None) -> Any:
+    """Read ``key`` off a Stripe response object regardless of shape.
+
+    Newer stripe-python objects expose ``to_dict_recursive``; older/mocked
+    ones behave like plain dicts or attribute-bearing objects. Shared by every
+    route that has to unwrap a Stripe API response.
+    """
+    if hasattr(obj, "to_dict_recursive"):
+        obj = obj.to_dict_recursive()
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
 
 
 def construct_webhook_event(
@@ -80,6 +94,32 @@ def stripe_live_session_enabled(
         return stripe_env_flag_enabled("STRIPE_LIVE_CHECKOUT_ENABLED", env=source)
     if session_kind == "portal":
         return stripe_env_flag_enabled("STRIPE_LIVE_PORTAL_ENABLED", env=source)
+    # Platform-admin refund/void/credit authority (FD-OPS-024) — each action
+    # gets its own kill switch, same shape as checkout/portal above, so one
+    # can be proven and enabled independently of the others.
+    if session_kind == "refund":
+        return stripe_env_flag_enabled("STRIPE_LIVE_REFUND_ENABLED", env=source)
+    if session_kind == "void":
+        return stripe_env_flag_enabled("STRIPE_LIVE_VOID_ENABLED", env=source)
+    if session_kind == "credit":
+        return stripe_env_flag_enabled("STRIPE_LIVE_CREDIT_ENABLED", env=source)
+    # Dunning-engine reinstatement fee (G1 staged nonpayment policy).
+    if session_kind == "dunning_fee":
+        return stripe_env_flag_enabled("STRIPE_LIVE_DUNNING_ENABLED", env=source)
+    # Provider payments (G1) — Stripe Connect onboarding links and the
+    # owner-facing Checkout Session that pays a provider invoice.
+    if session_kind == "provider_payments":
+        return stripe_env_flag_enabled("STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED", env=source)
+    # Trainer billing packages (G1) — Stripe Connect onboarding links and the
+    # owner-facing Checkout Session that buys a lesson package.
+    if session_kind == "trainer_packages":
+        return stripe_env_flag_enabled("STRIPE_LIVE_TRAINER_PACKAGES_ENABLED", env=source)
+    # Barn invoice collection (G1) — the barn's own Stripe Connect onboarding
+    # link and the owner-facing Checkout Session that pays a barn invoice
+    # (routes/billing.py). Closes the founder-flagged gap that barn invoicing
+    # was bookkeeping-only while every other G1 money surface was real.
+    if session_kind == "barn_invoices":
+        return stripe_env_flag_enabled("STRIPE_LIVE_BARN_INVOICES_ENABLED", env=source)
     return False
 
 

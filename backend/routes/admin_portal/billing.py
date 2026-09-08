@@ -26,6 +26,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core import audit
+from core.dunning import (
+    STAGE_FINAL_NOTICE,
+    STAGE_NONE,
+    STAGE_RESTRICTED,
+    STAGE_SUSPENDED,
+    STAGE_WARNING,
+)
 from core.permissions import (
     PLATFORM_ROLES,
     platform_role,
@@ -182,4 +189,62 @@ def register(router, ctx) -> None:
         )
         return {"items": items, "total": total, "limit": limit,
                 "cursor": cursor, "next_cursor": next_cursor}
+
+    @router.get("/admin/portal/dunning")
+    async def list_dunning(
+        request: Request,
+        stage: Optional[str] = Query(default=None, max_length=32),
+        limit: int = Query(default=25, ge=1, le=100),
+        cursor: int = Query(default=0, ge=0),
+        user=Depends(get_current_user),
+    ):
+        """G1 (second slice) — the admin dunning view the Flight Plan's G1
+        exit criterion asked for. Stage counts + a roster of every
+        subscription currently mid-dunning (never STAGE_NONE). Same
+        no-Stripe-IDs, no-cache-for-triage discipline as
+        `/admin/portal/subscription-health` and the two rosters above.
+        support_admin gets 403, same as payments/billing-events.
+        """
+        require_platform_role(user)
+        _require_billing_access(user)
+
+        async def _safe_count(query: Dict[str, Any]) -> int:
+            try:
+                return int(await db.subscriptions.count_documents(query))
+            except Exception:
+                logger.exception("admin.portal.dunning count failed")
+                return 0
+
+        stage_counts = {
+            s: await _safe_count({"dunning_stage": s})
+            for s in (STAGE_WARNING, STAGE_FINAL_NOTICE, STAGE_SUSPENDED, STAGE_RESTRICTED)
+        }
+
+        mongo_q: Dict[str, Any] = {"dunning_stage": {"$exists": True, "$ne": STAGE_NONE}}
+        if stage:
+            mongo_q["dunning_stage"] = stage
+
+        total = await db.subscriptions.count_documents(mongo_q)
+        items = await db.subscriptions.find(
+            mongo_q, _SUBSCRIPTION_SAFE_FIELDS,
+        ).sort("dunning_last_transition_at", -1).skip(cursor).limit(limit).to_list(length=limit)
+        labels = await _facility_label_map([r.get("barn_id") for r in items])
+        for row in items:
+            row["facility_name"] = labels.get(row.get("barn_id"))
+        items = [_strip_keys(r, _SUBSCRIPTION_STRIP_KEYS) for r in items]
+        # Mint opaque admin_ref + drop the raw Stripe-shaped subscription id
+        # (see _SUBSCRIPTION_SAFE_FIELDS's own comment in subscriptions.py),
+        # same handling the subscriptions roster/detail already gives it.
+        items = [_attach_admin_ref("as", r) for r in items]
+        next_cursor = cursor + len(items) if (cursor + len(items)) < total else None
+        await audit.record(
+            action="admin.portal.read.dunning",
+            user=user, request=request,
+            resource_type="admin_portal", resource_id="dunning",
+            outcome="success", status_code=200,
+            metadata={"limit": limit, "cursor": cursor, "count": len(items),
+                      "filter_keys": sorted(mongo_q.keys())},
+        )
+        return {"stage_counts": stage_counts, "items": items, "total": total,
+                "limit": limit, "cursor": cursor, "next_cursor": next_cursor}
 

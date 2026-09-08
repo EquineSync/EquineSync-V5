@@ -69,19 +69,53 @@ BARN_BACKFILL_COLLECTIONS = [
     "tasks", "task_templates", "task_completions", "task_events", "media",
     # Codex feature-backlog foundations — additive, non-destructive barn stamp.
     *BACKLOG_RESET_COLLECTIONS,
+    # The audit trail. core/audit.py stamps every entry it writes (PRIMARY
+    # when there is no acting user), but the seed/bootstrap scripts under
+    # scripts/ insert audit rows directly without a barn -- the 8 Sep
+    # production audit found 89 of them. Stamping those PRIMARY matches
+    # what core/audit.py would have written for a user-less entry.
+    "audit_log",
 ]
+
+# Collections whose EXPLICIT null must be preserved. On `users`, a horse
+# owner with no barn is how the app recognizes a standalone individual
+# owner: core/account_context.py's normalize_memberships_for_user swaps that
+# user's facility membership for a standalone-owner one only while
+# `user.get("barn_id")` is falsy, and scripts/seed_bn12_uat_accounts.py
+# writes that null on purpose (test_build_next_12a_uat_account_seed pins
+# it). In-app signup always stamps PRIMARY, so a null on a user row is never
+# an accident -- stamping it would silently turn a standalone owner into a
+# primary-barn member. Only an ABSENT field is stamped here.
+_PRESERVE_EXPLICIT_NULL_COLLECTIONS = frozenset({"users"})
 
 
 async def _backfill_barn_id(db) -> int:
     """Idempotent, additive backfill of barn_id=primary on legacy documents.
 
-    Only touches documents missing the field, so it is safe to re-run on every
-    boot (no destructive updates). Returns the total number of docs modified.
+    Touches documents whose barn_id is ABSENT or EXPLICITLY NULL, and nothing
+    else, so it is safe to re-run on every boot (no destructive updates).
+    Returns the total number of docs modified.
+
+    Why null too: ``barn_filter()`` is an exact match, so a document with
+    ``barn_id: null`` is invisible to every tenant-scoped read exactly like
+    a missing field is -- but a ``{"$exists": False}`` filter (what this
+    used to run) skips it, because the key exists. Such a document could
+    never self-heal. In MongoDB a ``{"barn_id": None}`` filter matches both
+    "field absent" and "field present and null", which is precisely the set
+    that needs stamping.
+
+    The one exception is `users` (see _PRESERVE_EXPLICIT_NULL_COLLECTIONS):
+    there an explicit null is the standalone-individual-owner marker and is
+    left alone; only an absent field is stamped, as before.
     """
     total = 0
     for coll in BARN_BACKFILL_COLLECTIONS:
+        if coll in _PRESERVE_EXPLICIT_NULL_COLLECTIONS:
+            query = {"barn_id": {"$exists": False}}
+        else:
+            query = {"barn_id": None}
         res = await db[coll].update_many(
-            {"barn_id": {"$exists": False}},
+            query,
             {"$set": {"barn_id": PRIMARY_BARN_ID}},
         )
         total += res.modified_count
@@ -109,6 +143,10 @@ def register_lifecycle(app, *, send_nudges):
                 logger.exception("Seed failed: %s", e)
 
         # ---------- Task Engine bootstrap ----------
+        # Each independent index/integrity block below reports its own
+        # outcome to runtime_state by name; /api/health/ready turns any
+        # recorded failure into a 503 so the deploy gate sees it.
+        task_engine_indexed = False
         try:
             engine = TaskEngine(db, _track)
             await engine.ensure_indexes()
@@ -117,13 +155,12 @@ def register_lifecycle(app, *, send_nudges):
             await ensure_auth_token_indexes(db)
             # Phase 5A: additive indexes for the immutable audit_log collection.
             await ensure_audit_indexes(db)
-            # Phase 9B-2: partial unique index for recurring-invoice dedup.
-            await ensure_billing_indexes(db)
             # Codex backlog foundations: module records, location sharing, upload
             # intents, export manifests, and integration readiness collections.
             await ensure_backlog_indexes(db)
-            # Phase 10B: indexes ensured — surfaced on /api/health/ready.
-            runtime_state.mark_indexes_ensured()
+            # Phase 10B: task-engine index block done — surfaced on /api/health/ready.
+            runtime_state.mark_index_block("task_engine", True)
+            task_engine_indexed = True
             # Safe migration (Phase 2C): backfill email_verified=True for any pre-existing
             # users missing the field so verification rollout never locks them out.
             backfill = await db.users.update_many(
@@ -141,6 +178,7 @@ def register_lifecycle(app, *, send_nudges):
             try:
                 await ensure_account_membership_indexes(db)
                 membership_res = await backfill_account_memberships_from_users(db)
+                runtime_state.mark_index_block("account_memberships", True)
                 if membership_res.get("upserted") or membership_res.get("modified"):
                     logger.info(
                         "Build-Next-3A: account_memberships mirror backfill scanned=%d upserted=%d modified=%d skipped=%d.",
@@ -151,6 +189,7 @@ def register_lifecycle(app, *, send_nudges):
                     )
             except Exception:
                 logger.exception("Build-Next-3A account_memberships mirror foundation failed")
+                runtime_state.mark_index_block("account_memberships", False)
             # Build-Next-5A: additive parent/minor safeguard indexes only.
             # No routes or product behavior are enabled here; future BN5-B/C
             # phases will write student_profiles / guardian_links after the
@@ -158,8 +197,10 @@ def register_lifecycle(app, *, send_nudges):
             try:
                 await ensure_minor_safety_indexes(db)
                 await ensure_guardian_minor_safeguarding_indexes(db)
+                runtime_state.mark_index_block("minor_safety", True)
             except Exception:
                 logger.exception("Build-Next-5A minor safety index foundation failed")
+                runtime_state.mark_index_block("minor_safety", False)
             # Retained compatibility hook; production no longer creates templates automatically.
             admin_user = await db.users.find_one({"role": "admin"}, {"_id": 0, "id": 1})
             admin_id = admin_user.get("id") if admin_user else None
@@ -173,14 +214,38 @@ def register_lifecycle(app, *, send_nudges):
                 barn_filled = await _backfill_barn_id(db)
                 if barn_filled:
                     logger.info("Phase 4A/4B-7: backfilled barn_id=primary on %d documents.", barn_filled)
+                runtime_state.mark_index_block("barn_id_backfill", True)
             except Exception:
                 logger.exception("barn_id backfill failed")
+                runtime_state.mark_index_block("barn_id_backfill", False)
             # Initial materialization for the 14-day horizon (post-backfill)
             created = await engine.materialize_all()
             if created:
                 logger.info("Task engine: materialized %d initial occurrences.", created)
         except Exception:
             logger.exception("Task engine startup failed")
+            # Only an index failure counts against readiness here. A later
+            # step in this block (seed templates, materialization) failing
+            # after the indexes were already ensured is logged but does not
+            # misreport the index block as failed.
+            if not task_engine_indexed:
+                runtime_state.mark_index_block("task_engine", False)
+
+        # Phase 9B-2 — partial unique index preventing duplicate recurring
+        # invoices. Isolated from the Task Engine bootstrap above (matching
+        # the Phase 15.B / HorseOps-1A shape below) so a failure here can't
+        # be masked by, or mask, an unrelated task-engine index failure --
+        # this is the concurrent-race backstop for routes/recurring_charges.py's
+        # existing find-then-insert dedup guard, and losing it silently would
+        # let a race produce a real duplicate invoice with no defense at all.
+        try:
+            await ensure_billing_indexes(db)
+            runtime_state.mark_index_block("billing_dedup", True)
+        except Exception:
+            logger.exception("Phase 9B-2 recurring-invoice index creation failed (non-fatal in dev)")
+            runtime_state.mark_index_block("billing_dedup", False)
+            if (os.environ.get("APP_ENV") or "development").lower() == "production":
+                raise
 
         # Phase 15.A — Stripe subscription catalog provisioning.
         # Idempotent. In PRODUCTION this validates configured Price IDs and
@@ -214,8 +279,10 @@ def register_lifecycle(app, *, send_nudges):
             await db.subscription_addons.create_index("addon_code", unique=True)
             await db.subscription_addons.create_index("stripe_price_id", unique=True, sparse=True)
             await db.account_usage_limits.create_index("account_id", unique=True)
+            runtime_state.mark_index_block("stripe_id_uniqueness", True)
         except Exception:
             logger.exception("Phase 15.B index creation failed (non-fatal in dev)")
+            runtime_state.mark_index_block("stripe_id_uniqueness", False)
             if (os.environ.get("APP_ENV") or "development").lower() == "production":
                 raise
 
@@ -352,8 +419,10 @@ def register_lifecycle(app, *, send_nudges):
             await db.horse_ledger_audit.create_index(
                 [("actor_user_id", 1), ("ts", -1)]
             )
+            runtime_state.mark_index_block("horse_ledger", True)
         except Exception:
             logger.exception("HorseOps-1A index creation failed (non-fatal in dev)")
+            runtime_state.mark_index_block("horse_ledger", False)
             if (os.environ.get("APP_ENV") or "development").lower() == "production":
                 raise
 
@@ -373,16 +442,33 @@ def register_lifecycle(app, *, send_nudges):
             asyncio.create_task(_materialize_loop())
 
         # ---------- Notification dispatcher ----------
+        async def _notification_dispatcher_supervisor(mailer_handle):
+            # Belt-and-suspenders alongside start_dispatcher's own
+            # ensure_indexes try/except: if start_dispatcher ever exits
+            # unexpectedly for any OTHER reason (its while True loop already
+            # catches exceptions from drain_once, but nothing upstream of
+            # that loop is guaranteed forever), restart it rather than
+            # letting the task die silently with an unretrieved exception.
+            while True:
+                try:
+                    await start_notification_dispatcher(db, mailer_handle)
+                    logger.error("Notification dispatcher exited unexpectedly; restarting.")
+                except Exception:
+                    logger.exception("Notification dispatcher crashed; restarting")
+                await asyncio.sleep(15)
+
         if os.environ.get("DISABLE_NOTIFICATIONS", "").lower() not in ("1", "true", "yes"):
             mailer_handle = {"send": send_email, "render": render_email}
-            asyncio.create_task(start_notification_dispatcher(db, mailer_handle))
+            asyncio.create_task(_notification_dispatcher_supervisor(mailer_handle))
 
         # ---------- Owner daily digest scheduler (Phase-C) ----------
         if os.environ.get("DISABLE_OWNER_DIGEST", "").lower() not in ("1", "true", "yes"):
             try:
                 await ensure_digest_indexes(db)
+                runtime_state.mark_index_block("owner_digest", True)
             except Exception:
                 logger.exception("Could not create digest indexes")
+                runtime_state.mark_index_block("owner_digest", False)
 
             async def _digest_loop():
                 # Default delivery hour is 07:00 barn-local; we use UTC offset for simplicity.
@@ -405,6 +491,11 @@ def register_lifecycle(app, *, send_nudges):
                     await asyncio.sleep(max(60, seconds_to_next_hour))
 
             asyncio.create_task(_digest_loop())
+        else:
+            # Disabled by configuration: nothing to ensure. Report it as
+            # skipped so `indexes_ensured` is not held false forever by a
+            # block that will never run (see core/runtime_state.py).
+            runtime_state.mark_index_block_skipped("owner_digest")
 
         # ---------- Owner weekly recap scheduler (lightweight, Sunday-evening) ----------
         if os.environ.get("DISABLE_OWNER_WEEKLY_RECAP", "").lower() not in ("1", "true", "yes"):
@@ -470,6 +561,36 @@ def register_lifecycle(app, *, send_nudges):
 
             asyncio.create_task(_subscription_email_loop())
 
+        # ---------- G1 (second slice) — Dunning engine automatic tick ----------
+        # Walks every past_due/mid-dunning subscription's staged-nonpayment
+        # clock forward (day 31/45/60), same run_dunning_tick pass
+        # POST /admin/billing/dunning/tick calls on demand. Same shape as the
+        # subscription-email loop just above (sleep-loop task, its own
+        # DISABLE_* flag, per-iteration try/except so one bad row never
+        # halts the loop) — the first slice's docstring claim that "this
+        # codebase has no cron/worker infrastructure" was an oversight;
+        # this loop uses the exact infrastructure already sitting right
+        # here for the other dispatchers.
+        if os.environ.get("DISABLE_DUNNING_TICK", "").lower() not in ("1", "true", "yes"):
+            from core.dunning import run_dunning_tick
+
+            async def _dunning_loop():
+                # Stagger similarly to the subscription-email loop so both
+                # don't share boot-time.
+                await asyncio.sleep(180)
+                interval_seconds = int(os.environ.get(
+                    "DUNNING_TICK_INTERVAL_SECONDS", "3600"))  # hourly default
+                while True:
+                    try:
+                        result = await run_dunning_tick(db)
+                        if result["stats"].get("advanced"):
+                            logger.info("Dunning tick: %s", result["stats"])
+                    except Exception:
+                        logger.exception("Dunning tick loop iteration failed")
+                    await asyncio.sleep(max(60, interval_seconds))
+
+            asyncio.create_task(_dunning_loop())
+
         # Phase 10B: structured startup-complete log — booleans/strings only,
         # no secrets/URLs/keys. Mirrors the /api/health/ready posture.
         def _enabled(flag: str) -> bool:
@@ -482,18 +603,23 @@ def register_lifecycle(app, *, send_nudges):
             db_ok = False
         snap = runtime_state.snapshot()
         logger.info(
-            "startup complete: env=%s db_ok=%s indexes_ensured=%s "
+            "startup complete: env=%s db_ok=%s indexes_ensured=%s index_blocks_failed=%s "
+            "index_blocks_skipped=%s "
             "task_materializer=%s notifications=%s owner_digest=%s "
-            "weekly_recap=%s auto_nudges=%s subscription_emails=%s",
+            "weekly_recap=%s auto_nudges=%s subscription_emails=%s "
+            "dunning_tick=%s",
             "production" if os.environ.get("APP_ENV", "").lower() == "production" else "development",
             db_ok,
             snap["indexes_ensured"],
+            ",".join(snap["index_blocks_failed"]) or "none",
+            ",".join(snap["index_blocks_skipped"]) or "none",
             _enabled("DISABLE_TASK_MATERIALIZER"),
             _enabled("DISABLE_NOTIFICATIONS"),
             _enabled("DISABLE_OWNER_DIGEST"),
             _enabled("DISABLE_OWNER_WEEKLY_RECAP"),
             _enabled("DISABLE_AUTO_NUDGES"),
             _enabled("DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER"),
+            _enabled("DISABLE_DUNNING_TICK"),
         )
 
     @app.on_event("shutdown")

@@ -1,0 +1,505 @@
+"""FD-OPS-024 — two-tier refund/void/credit authority.
+
+Platform tier (routes/admin_billing_actions.py): EquineSync administrators
+(the platform-role system — super_admin/platform_admin/billing_admin) issue
+refund/credit/void against EquineSync's own subscription billing, via a real
+scoped Stripe client, gated behind the same "founder readiness" live-key
+kill-switch pattern already proven for Checkout/Portal.
+
+Barn tier (routes/billing.py): Barn Owner / Barn Manager / trainer accounts
+issue refund/credit/void against their own client invoices. Bookkeeping-only
+(no payment processor at this tier, per that module's own scope note).
+
+No live Mongo, no live Stripe, no network — a fake DB + a fake Stripe client,
+mirroring the pattern established by test_stripe_test_mode_activation_proof.py.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from typing import Any, Dict, List
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
+os.environ.setdefault("DB_NAME", "equinesync_test")
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from core.helpers import clean, new_id  # noqa: E402
+from routes.admin_billing_actions import build_router as build_admin_actions_router  # noqa: E402
+from routes.billing import build_router as build_billing_router  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Shared fake DB primitives (mirrors tests/test_stripe_test_mode_activation_proof.py)
+# ---------------------------------------------------------------------------
+
+def _value(doc: Dict[str, Any], key: str) -> Any:
+    actual: Any = doc
+    for part in key.split("."):
+        if not isinstance(actual, dict):
+            return None
+        actual = actual.get(part)
+    return actual
+
+
+def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
+    for key, expected in (query or {}).items():
+        actual = _value(doc, key)
+        if isinstance(expected, dict) and "$in" in expected:
+            if actual not in expected["$in"]:
+                return False
+        elif actual != expected:
+            return False
+    return True
+
+
+def _project(doc: Dict[str, Any], projection: Dict[str, Any] | None) -> Dict[str, Any]:
+    if not projection or projection == {"_id": 0}:
+        return {k: v for k, v in doc.items() if k != "_id"}
+    included = {k for k, v in projection.items() if v and k != "_id"}
+    return {k: doc.get(k) for k in included if k in doc}
+
+
+class _Cursor:
+    def __init__(self, rows: List[Dict[str, Any]], projection=None):
+        self.rows = rows
+        self.projection = projection
+
+    def sort(self, field, direction=1):
+        # Accept both the bare (field, direction) call and Motor-style
+        # .sort([(field, direction), ...]) — sort by the first key only,
+        # which is all these tests need.
+        if isinstance(field, list):
+            field, direction = field[0]
+        self.rows.sort(key=lambda row: str(_value(row, field) or ""), reverse=direction < 0)
+        return self
+
+    async def to_list(self, length=None, limit=None):
+        max_rows = length if length is not None else limit
+        selected = self.rows if max_rows is None else self.rows[:max_rows]
+        return [_project(row, self.projection) for row in selected]
+
+
+class _Collection:
+    def __init__(self, rows=None):
+        self.rows = list(rows or [])
+        self.insert_calls: List[Dict[str, Any]] = []
+        self.update_calls: List[Dict[str, Any]] = []
+
+    async def find_one(self, query, projection=None):
+        for row in self.rows:
+            if _matches(row, query or {}):
+                return _project(row, projection)
+        return None
+
+    def find(self, query=None, projection=None):
+        return _Cursor([row for row in self.rows if _matches(row, query or {})], projection)
+
+    async def insert_one(self, doc):
+        self.insert_calls.append(dict(doc))
+        self.rows.append(dict(doc))
+
+    async def update_one(self, query, update, upsert=False):
+        self.update_calls.append({"query": dict(query), "update": dict(update)})
+        for row in self.rows:
+            if _matches(row, query or {}):
+                row.update((update or {}).get("$set", {}))
+                return type("UpdateResult", (), {"matched_count": 1})()
+        return type("UpdateResult", (), {"matched_count": 0})()
+
+    async def count_documents(self, query):
+        return len([row for row in self.rows if _matches(row, query or {})])
+
+
+class _FakeDB:
+    def __init__(self):
+        self.subscriptions = _Collection([])
+        self.payments = _Collection([])
+        self.billing_actions = _Collection([])
+        self.invoices = _Collection([])
+
+    def __getitem__(self, name):
+        return getattr(self, name)
+
+
+class _FakeStripeObj(dict):
+    def to_dict(self):
+        return dict(self)
+
+
+class _FakeStripeClient:
+    """Supports the three call shapes admin_billing_actions.py makes."""
+
+    def __init__(self, calls):
+        self.calls = calls
+        self.v1 = self
+        self.refunds = type("Refunds", (), {"create": self._refund_create})()
+        self.subscriptions = type("Subs", (), {"cancel": self._sub_cancel})()
+        self.customers = type("Customers", (), {
+            "create_balance_transaction": self._balance_txn,
+        })()
+
+    def _refund_create(self, params):
+        self.calls.append({"kind": "refund", "params": params})
+        return _FakeStripeObj({"id": "re_test_1", "amount": params.get("amount")})
+
+    def _sub_cancel(self, subscription_id, params=None):
+        self.calls.append({"kind": "cancel", "id": subscription_id, "params": params})
+        return _FakeStripeObj({"id": subscription_id, "status": "canceled"})
+
+    def _balance_txn(self, customer_id, params=None):
+        self.calls.append({"kind": "balance_txn", "customer_id": customer_id, "params": params})
+        return _FakeStripeObj({"id": "cbtxn_test_1", "amount": params.get("amount")})
+
+
+def _admin_actions_client(user: Dict[str, Any], db: _FakeDB | None = None):
+    fake_db = db or _FakeDB()
+
+    async def get_current_user():
+        return dict(user)
+
+    app = FastAPI()
+    app.include_router(build_admin_actions_router(db=fake_db, get_current_user=get_current_user), prefix="/api")
+    return TestClient(app), fake_db
+
+
+# ---------------------------------------------------------------------------
+# Platform tier — routes/admin_billing_actions.py
+# ---------------------------------------------------------------------------
+
+def _sub_row(**overrides):
+    row = {
+        "stripe_subscription_id": "sub_proof_1",
+        "stripe_customer_id": "cus_proof_1",
+        "status": "active",
+        "currency": "usd",
+    }
+    row.update(overrides)
+    return row
+
+
+def _payment_row(**overrides):
+    row = {
+        "stripe_payment_intent_id": "pi_proof_1",
+        "subscription_id": "sub_proof_1",
+        "status": "succeeded",
+        "amount_cents": 7900,
+        "processed_at": "2026-01-01T00:00:00+00:00",
+    }
+    row.update(overrides)
+    return row
+
+
+def test_refund_requires_platform_billing_authority(monkeypatch):
+    monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row())
+    db.payments.rows.append(_payment_row())
+    client, _ = _admin_actions_client({"id": "u1", "role": "admin"}, db)
+
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund", json={"reason": "duplicate charge"})
+    assert r.status_code == 403, r.text
+    assert "Platform billing authority required" in r.json()["detail"]
+
+
+def test_refund_404_for_unknown_subscription(monkeypatch):
+    monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+    client, _ = _admin_actions_client({"id": "u1", "platform_role": "billing_admin"})
+    r = client.post("/api/admin/billing/subscriptions/sub_missing/refund", json={"reason": "n/a"})
+    assert r.status_code == 404
+
+
+def test_refund_409_without_a_successful_payment(monkeypatch):
+    monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row())
+    client, _ = _admin_actions_client({"id": "u1", "platform_role": "billing_admin"}, db)
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund", json={"reason": "n/a"})
+    assert r.status_code == 409
+    assert "No successful payment" in r.json()["detail"]
+
+
+def test_full_refund_test_key_succeeds_and_updates_ledger(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_refund_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr(
+        "routes.admin_billing_actions.stripe_client",
+        lambda api_key=None: _FakeStripeClient(calls),
+    )
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row())
+    db.payments.rows.append(_payment_row())
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund", json={"reason": "goodwill refund"})
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["stripe_refund_id"] == "re_test_1"
+    assert body["amount_cents"] == 7900
+    assert [c["kind"] for c in calls] == ["refund"]
+    assert calls[0]["params"]["payment_intent"] == "pi_proof_1"
+    assert calls[0]["params"]["amount"] == 7900
+    assert db.payments.rows[0]["status"] == "refunded"
+    assert db.payments.rows[0]["refunded_amount_cents"] == 7900
+    assert len(db.billing_actions.rows) == 1
+    assert db.billing_actions.rows[0]["action"] == "refund"
+    assert db.billing_actions.rows[0]["is_live"] is False
+
+
+def test_partial_refund_then_overrefund_is_rejected(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_refund_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr(
+        "routes.admin_billing_actions.stripe_client",
+        lambda api_key=None: _FakeStripeClient(calls),
+    )
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row())
+    db.payments.rows.append(_payment_row(amount_cents=10000))
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+
+    first = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund",
+                        json={"amount_cents": 4000, "reason": "partial"})
+    assert first.status_code == 200, first.text
+    assert db.payments.rows[0]["refunded_amount_cents"] == 4000
+    assert db.payments.rows[0]["status"] == "succeeded"  # not fully refunded yet
+
+    over = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund",
+                       json={"amount_cents": 7000, "reason": "too much"})
+    assert over.status_code == 422
+    assert "remaining refundable balance" in over.json()["detail"]
+
+
+def test_live_refund_is_blocked_by_default(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "rk_live_refund_proof")
+    monkeypatch.delenv("STRIPE_LIVE_REFUND_ENABLED", raising=False)
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr(
+        "routes.admin_billing_actions.stripe_client",
+        lambda api_key=None: _FakeStripeClient(calls),
+    )
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row())
+    db.payments.rows.append(_payment_row())
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/refund", json={"reason": "n/a"})
+    assert r.status_code == 503, r.text
+    assert "founder readiness approval" in r.json()["detail"]
+    assert calls == []
+
+
+def test_void_is_idempotent_when_already_canceled(monkeypatch):
+    monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row(status="canceled"))
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/void", json={"reason": "test"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "noop": True, "status": "canceled"}
+
+
+def test_void_test_key_cancels_and_logs(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_void_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr(
+        "routes.admin_billing_actions.stripe_client",
+        lambda api_key=None: _FakeStripeClient(calls),
+    )
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row())
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "super_admin"}, db)
+
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/void", json={"reason": "TOS violation"})
+    assert r.status_code == 200, r.text
+    assert [c["kind"] for c in calls] == ["cancel"]
+    assert db.subscriptions.rows[0]["status"] == "canceled"
+    assert db.subscriptions.rows[0]["void_reason"] == "TOS violation"
+    assert db.billing_actions.rows[0]["action"] == "void"
+
+
+def test_live_void_requires_founder_readiness(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_live_void_proof")
+    monkeypatch.delenv("STRIPE_LIVE_VOID_ENABLED", raising=False)
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr(
+        "routes.admin_billing_actions.stripe_client",
+        lambda api_key=None: _FakeStripeClient(calls),
+    )
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row())
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "platform_admin"}, db)
+
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/void", json={"reason": "n/a"})
+    assert r.status_code == 503, r.text
+    assert calls == []
+
+
+def test_credit_requires_stripe_customer(monkeypatch):
+    monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row(stripe_customer_id=None))
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/credit",
+                    json={"amount_cents": 500, "reason": "service outage"})
+    assert r.status_code == 409
+
+
+def test_credit_test_key_sends_negative_balance_amount(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_credit_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr(
+        "routes.admin_billing_actions.stripe_client",
+        lambda api_key=None: _FakeStripeClient(calls),
+    )
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row())
+    client, _ = _admin_actions_client({"id": "billing-admin-1", "platform_role": "billing_admin"}, db)
+
+    r = client.post("/api/admin/billing/subscriptions/sub_proof_1/credit",
+                    json={"amount_cents": 1500, "reason": "service outage credit"})
+    assert r.status_code == 200, r.text
+    assert calls[0]["kind"] == "balance_txn"
+    assert calls[0]["customer_id"] == "cus_proof_1"
+    assert calls[0]["params"]["amount"] == -1500
+    assert db.billing_actions.rows[0]["action"] == "credit"
+
+
+def test_support_admin_and_read_only_auditor_cannot_move_money(monkeypatch):
+    monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row())
+    for platform_role in ("support_admin", "read_only_auditor"):
+        client, _ = _admin_actions_client({"id": "u", "platform_role": platform_role}, db)
+        r = client.post("/api/admin/billing/subscriptions/sub_proof_1/void", json={"reason": "n/a"})
+        assert r.status_code == 403, (platform_role, r.text)
+
+
+# ---------------------------------------------------------------------------
+# Barn tier — routes/billing.py (invoice void/refund/credit)
+# ---------------------------------------------------------------------------
+
+async def _fake_list_collection(coll, query=None, sort_field=None, limit=500):
+    raise AssertionError("list_collection should not be called by these tests")
+
+
+def _billing_client(user: Dict[str, Any], db: _FakeDB | None = None):
+    fake_db = db or _FakeDB()
+
+    async def get_current_user():
+        return dict(user)
+
+    app = FastAPI()
+    app.include_router(build_billing_router(
+        db=fake_db, get_current_user=get_current_user,
+        list_collection=_fake_list_collection, clean=clean, new_id=new_id,
+    ), prefix="/api")
+    return TestClient(app), fake_db
+
+
+def _owner(role="barn_owner", barn_id="barn-1"):
+    return {"id": "u-owner", "role": role, "barn_id": barn_id}
+
+
+def _invoice_row(**overrides):
+    row = {
+        "id": "inv-1",
+        "barn_id": "barn-1",
+        "owner_id": "owner-1",
+        "total": 100.0,
+        "status": "paid",
+        "due_date": "2026-01-01",
+    }
+    row.update(overrides)
+    return row
+
+
+def test_barn_tier_void_requires_financial_role():
+    db = _FakeDB()
+    db.invoices.rows.append(_invoice_row(status="open"))
+    client, _ = _billing_client({"id": "u", "role": "horse_owner", "barn_id": "barn-1"}, db)
+    r = client.post("/api/invoices/inv-1/void", json={"reason": "test"})
+    assert r.status_code == 403
+
+
+def test_barn_tier_trainer_and_barn_owner_can_void_open_invoice():
+    for role in ("trainer", "barn_owner"):
+        db = _FakeDB()
+        db.invoices.rows.append(_invoice_row(status="open"))
+        client, _ = _billing_client(_owner(role=role), db)
+        r = client.post("/api/invoices/inv-1/void", json={"reason": "cancelled service"})
+        assert r.status_code == 200, (role, r.text)
+        assert r.json()["status"] == "void"
+        assert r.json()["void_reason"] == "cancelled service"
+
+
+def test_barn_tier_cannot_void_a_paid_invoice():
+    db = _FakeDB()
+    db.invoices.rows.append(_invoice_row(status="paid"))
+    client, _ = _billing_client(_owner(), db)
+    r = client.post("/api/invoices/inv-1/void", json={"reason": "test"})
+    assert r.status_code == 409
+
+
+def test_barn_tier_void_is_idempotent():
+    db = _FakeDB()
+    db.invoices.rows.append(_invoice_row(status="void"))
+    client, _ = _billing_client(_owner(), db)
+    r = client.post("/api/invoices/inv-1/void", json={"reason": "again"})
+    assert r.status_code == 200
+    assert r.json()["status"] == "void"
+
+
+def test_barn_tier_refund_full_then_overrefund_rejected():
+    db = _FakeDB()
+    db.invoices.rows.append(_invoice_row(status="paid", total=100.0))
+    client, _ = _billing_client(_owner(role="trainer"), db)
+
+    partial = client.post("/api/invoices/inv-1/refund", json={"amount": 40, "reason": "partial refund"})
+    assert partial.status_code == 200, partial.text
+    assert partial.json()["status"] == "paid"
+    assert partial.json()["refunded_amount"] == 40
+
+    full = client.post("/api/invoices/inv-1/refund", json={"reason": "remainder"})
+    assert full.status_code == 200, full.text
+    assert full.json()["status"] == "refunded"
+    assert full.json()["refunded_amount"] == 100
+
+    over = client.post("/api/invoices/inv-1/refund", json={"amount": 1, "reason": "too much"})
+    assert over.status_code == 422
+
+
+def test_barn_tier_cannot_refund_an_open_invoice():
+    db = _FakeDB()
+    db.invoices.rows.append(_invoice_row(status="open"))
+    client, _ = _billing_client(_owner(), db)
+    r = client.post("/api/invoices/inv-1/refund", json={"reason": "n/a"})
+    assert r.status_code == 409
+
+
+def test_barn_tier_credit_creates_linked_negative_invoice():
+    db = _FakeDB()
+    db.invoices.rows.append(_invoice_row(status="paid", total=250.0, owner_id="owner-9"))
+    client, _ = _billing_client(_owner(role="barn_manager"), db)
+
+    r = client.post("/api/invoices/inv-1/credit", json={"amount": 50, "reason": "loyalty credit"})
+    assert r.status_code == 200, r.text
+    credit = r.json()
+    assert credit["total"] == -50
+    assert credit["status"] == "credit"
+    assert credit["credit_for_invoice_id"] == "inv-1"
+    assert credit["owner_id"] == "owner-9"
+    # original invoice is untouched
+    original = db.invoices.rows[0]
+    assert original["status"] == "paid"
+    assert original["total"] == 250.0

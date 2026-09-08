@@ -46,7 +46,7 @@ API = f"{BASE}/api"
 
 
 @pytest.fixture
-def db():
+def db(_require_mongo):
     mongo_url = os.environ["MONGO_URL"]
     db_name = os.environ.get("DB_NAME") or "test_database"
     c = MongoClient(mongo_url)

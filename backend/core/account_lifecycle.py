@@ -1,0 +1,292 @@
+"""Account data-export and deletion ("right to erasure," minimal viable form).
+
+Closes the gap identified in the PIA draft (FD-OPS-038): before this module,
+no account deletion, data export, or erasure mechanism existed anywhere in
+the product — a user or guardian had no built-in way to request either.
+
+Design constraints, carried over from existing product policy rather than
+invented fresh:
+
+* A horse is not the personal data of the human who owned or cared for it.
+  Horses, invoices, and audit-log rows are never deleted here. Personal
+  identifiers on the deleted account are scrubbed to a tombstone; records
+  this platform has a legitimate-interest reason to keep (accounting,
+  security audit trail, animal-welfare continuity) are preserved with the
+  user reference left as an opaque, already-anonymized id — see the PIA's
+  retention recommendation (no per-category retention schedule exists yet;
+  this does not invent one, it just stops treating "delete nothing" as the
+  default for the one thing that clearly should be actionable today).
+* Minor safety. A rider/student account that `core.minor_safety.requires_guardian`
+  would flag can never delete itself through the self-service path — mirrors
+  the platform's existing guardian-required-workflow pattern (messaging,
+  waivers, payments, ...) rather than inventing a new rule for this one
+  action. Deletion of a minor's own login must be requested by an active
+  guardian or a barn admin via the assisted path.
+* Guardian continuity. An account that is the *sole* active guardian for a
+  student profile cannot self-delete without another guardian first —
+  deleting it would silently strip a minor of required guardian coverage.
+* Barn continuity. The sole admin/owner of a barn cannot self-delete — it
+  would orphan every other member of that barn with no one able to manage it.
+"""
+from __future__ import annotations
+
+import secrets
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from core.minor_safety import (
+    GUARDIAN_LINK_ACTIVE,
+    MINOR_STATUS_ADULT,
+    minor_status_for_student,
+    normalize_minor_status,
+    requires_guardian,
+)
+from core.tenancy import resolve_barn_id
+
+BARN_ADMIN_ROLES = {"admin", "barn_owner"}
+
+REASON_MINOR_REQUIRES_GUARDIAN = "minor_requires_guardian_action"
+REASON_SOLE_GUARDIAN = "sole_active_guardian"
+REASON_SOLE_BARN_ADMIN = "sole_barn_admin"
+
+_TOMBSTONE_DOMAIN = "deleted.equinesync.invalid"
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+async def find_linked_minor_profile(db, user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Best-effort lookup of the minor-safety profile behind a *login* account.
+
+    Neither ``riders`` nor ``student_profiles`` is guaranteed to carry the
+    login's user id today, so this matches defensively — an explicit link
+    field first, then email — and only trusts what it actually finds. It
+    never infers "adult" from an absent record; an absent record simply
+    means this path has nothing to flag, and the caller's own default holds.
+    """
+    uid = user.get("id")
+    email = (user.get("email") or "").strip().lower() or None
+    if not uid and not email:
+        return None
+
+    for collection in ("student_profiles", "riders"):
+        clauses: List[Dict[str, Any]] = []
+        if uid:
+            clauses.append({"linked_user_id": uid})
+            clauses.append({"user_id": uid})
+        if email:
+            clauses.append({"email": email})
+        doc = await db[collection].find_one({"$or": clauses}, {"_id": 0})
+        if doc and (doc.get("birthdate") or doc.get("minor_status")):
+            doc = dict(doc)
+            doc["_source_collection"] = collection
+            return doc
+    return None
+
+
+async def _is_sole_active_guardian(db, user: Dict[str, Any]) -> bool:
+    uid = user.get("id")
+    if not uid:
+        return False
+    links = await db.guardian_links.find(
+        {"guardian_user_id": uid, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 0}
+    ).to_list(1000)
+    for link in links:
+        student_id = link.get("student_profile_id")
+        if not student_id:
+            continue
+        siblings = await db.guardian_links.find(
+            {"student_profile_id": student_id, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 0}
+        ).to_list(100)
+        other_active = [s for s in siblings if s.get("guardian_user_id") != uid]
+        if not other_active:
+            return True
+    return False
+
+
+async def _is_sole_barn_admin(db, user: Dict[str, Any]) -> bool:
+    role = (user.get("role") or "").strip().lower()
+    if role not in BARN_ADMIN_ROLES:
+        return False
+    barn_id = resolve_barn_id(user)
+    others = await db.users.find(
+        {
+            "barn_id": barn_id,
+            "role": {"$in": sorted(BARN_ADMIN_ROLES)},
+            "id": {"$ne": user.get("id")},
+            "account_status": {"$nin": ["deleted", "suspended"]},
+        },
+        {"_id": 0, "id": 1},
+    ).to_list(10)
+    return len(others) == 0
+
+
+async def deletion_gate(db, user: Dict[str, Any]) -> Dict[str, Any]:
+    """Return the deletion decision for ``user``'s own account.
+
+    ``{"decision": "allow"}`` or ``{"decision": "block", "reason_code": ..., "message": ...}``.
+    Checked in order: minor safeguarding, guardian continuity, barn continuity.
+    """
+    minor_profile = await find_linked_minor_profile(db, user)
+    minor_status = normalize_minor_status(
+        minor_status_for_student(minor_profile) if minor_profile else MINOR_STATUS_ADULT
+    )
+    if requires_guardian(minor_status):
+        return {
+            "decision": "block",
+            "reason_code": REASON_MINOR_REQUIRES_GUARDIAN,
+            "message": (
+                "This account belongs to a minor. An active guardian or a barn "
+                "admin must request this deletion — it cannot be self-served."
+            ),
+        }
+    if await _is_sole_active_guardian(db, user):
+        return {
+            "decision": "block",
+            "reason_code": REASON_SOLE_GUARDIAN,
+            "message": (
+                "This account is the only active guardian on record for at least "
+                "one minor. Add a co-guardian or have a barn admin reassign "
+                "guardianship before deleting it."
+            ),
+        }
+    if await _is_sole_barn_admin(db, user):
+        return {
+            "decision": "block",
+            "reason_code": REASON_SOLE_BARN_ADMIN,
+            "message": (
+                "This account is the only admin/owner on its barn. Transfer "
+                "barn ownership or add another admin before deleting it."
+            ),
+        }
+    return {"decision": "allow", "reason_code": "ok", "message": None}
+
+
+# ---------------------------------------------------------------------------
+# Export
+# ---------------------------------------------------------------------------
+
+_EXPORT_COLLECTIONS: List[str] = [
+    "owners",
+    "riders",
+    "invoices",
+    "student_profiles",
+    "guardian_links",
+    "guardian_workflow_consents",
+    "messages",
+    "incidents",
+]
+
+
+async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
+    """Assemble a self-service, read-only export of this account's data.
+
+    Covers records that reference the account's id or email within its own
+    barn. Never mutates anything. Horses are listed only as a reference (an
+    owner's link to a horse, not the horse's full record) — the horse itself
+    is not this person's personal data.
+    """
+    uid = user.get("id")
+    email = (user.get("email") or "").strip().lower() or None
+    barn_id = resolve_barn_id(user)
+
+    out: Dict[str, Any] = {
+        "generated_at": _now_iso(),
+        "account": {k: v for k, v in user.items() if k not in {"password_hash", "_id"}},
+    }
+
+    id_or_email_clauses: List[Dict[str, Any]] = []
+    if uid:
+        id_or_email_clauses += [
+            {"user_id": uid},
+            {"linked_user_id": uid},
+            {"created_by_user_id": uid},
+            {"guardian_user_id": uid},
+            {"bill_to_user_id": uid},
+            {"owner_user_id": uid},
+            {"reported_by_user_id": uid},
+            {"actor_user_id": uid},
+        ]
+    if email:
+        id_or_email_clauses.append({"email": email})
+
+    for collection in _EXPORT_COLLECTIONS:
+        if not id_or_email_clauses:
+            out[collection] = []
+            continue
+        out[collection] = await db[collection].find(
+            {"barn_id": barn_id, "$or": id_or_email_clauses}, {"_id": 0}
+        ).to_list(2000)
+
+    out["horses_owned_reference"] = (
+        await db.horses.find(
+            {"barn_id": barn_id, "owner_user_id": uid}, {"_id": 0, "id": 1, "name": 1}
+        ).to_list(2000)
+        if uid
+        else []
+    )
+    out["audit_log_about_me"] = (
+        await db.audit_log.find({"actor_user_id": uid}, {"_id": 0}).to_list(2000) if uid else []
+    )
+    out["note"] = (
+        "This export covers records referencing your account id or email within "
+        "your barn. Horses are listed by reference only, not exported in full — "
+        "a horse's record is not your personal data."
+    )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Deletion
+# ---------------------------------------------------------------------------
+
+async def anonymize_and_deactivate_user(
+    db,
+    user: Dict[str, Any],
+    *,
+    performed_by: Dict[str, Any],
+    reason: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Irreversibly scrub personal identifiers and deactivate the login.
+
+    Preserves horses, invoices, and the audit trail with the deleted user's
+    reference left as a tombstoned id rather than erased outright, pending an
+    explicit founder-approved retention schedule (see the PIA's
+    recommendations). Revokes guardian links where this account is the
+    guardian and any active provider-horse grants.
+    """
+    uid = user["id"]
+    now = _now_iso()
+    tombstone_email = f"deleted-{uid}@{_TOMBSTONE_DOMAIN}"
+    unusable_hash = "!" + secrets.token_hex(32)  # never a valid bcrypt hash — login becomes impossible
+
+    await db.users.update_one(
+        {"id": uid},
+        {
+            "$set": {
+                "email": tombstone_email,
+                "full_name": "Deleted User",
+                "phone": None,
+                "photo_url": None,
+                "password_hash": unusable_hash,
+                "account_status": "deleted",
+                "deleted_at": now,
+            }
+        },
+    )
+    await db.guardian_links.update_many(
+        {"guardian_user_id": uid, "status": GUARDIAN_LINK_ACTIVE},
+        {"$set": {"status": "revoked", "revoked_at": now, "revoked_reason": "guardian_account_deleted"}},
+    )
+    await db.horse_provider_assignments.update_many(
+        {"provider_user_id": uid, "status": "active"},
+        {"$set": {"status": "revoked", "revoked_at": now, "revoked_reason": "provider_account_deleted"}},
+    )
+
+    return {
+        "deleted_at": now,
+        "user_id": uid,
+        "performed_by_user_id": performed_by.get("id"),
+        "reason": reason,
+    }

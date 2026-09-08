@@ -19,6 +19,7 @@ import logging
 from dateutil.rrule import rrulestr
 
 from core.account_route_context import resolve_read_facility_barn_id
+from core.schedule_conflict import classify_schedule_conflict
 from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,21 @@ def parse_iso(s: str) -> datetime:
 
 def new_id() -> str:
     return str(uuid.uuid4())
+
+
+TERMINAL_TASK_STATUSES = {"completed", "skipped", "cancelled"}
+
+
+def _task_conflict_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": row.get("id"),
+        "title": row.get("title"),
+        "category": row.get("category"),
+        "status": row.get("status"),
+        "scheduled_at": row.get("scheduled_at"),
+        "window_start": row.get("window_start"),
+        "window_end": row.get("window_end"),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -136,6 +152,7 @@ class AdHocTaskIn(BaseModel):
     window_minutes_before: int = 30
     window_minutes_after: int = 120
     notes: Optional[str] = None
+    allow_schedule_conflict: bool = False
 
 
 class TaskPatch(BaseModel):
@@ -146,6 +163,7 @@ class TaskPatch(BaseModel):
     priority: Optional[Literal["critical", "standard", "informational"]] = None
     notes: Optional[str] = None
     payload: Optional[Dict[str, Any]] = None
+    allow_schedule_conflict: bool = False
 
 
 class CompleteBody(BaseModel):
@@ -299,7 +317,11 @@ class TaskEngine:
             return 0
 
         tenant_id = template.get("tenant_id", DEFAULT_TENANT_ID)
-        barn_id = template.get("barn_id", PRIMARY_BARN_ID)
+        # `or`, not a two-arg .get(): a template carrying an explicit
+        # barn_id: null must not propagate that null into every task
+        # materialized from it (the backfill only ever stamps null ->
+        # primary, so primary is the one value it can legitimately mean).
+        barn_id = template.get("barn_id") or PRIMARY_BARN_ID
         existing_times = await self._existing_occurrence_times(tenant_id, template["id"], barn_id)
 
         new_docs = [
@@ -359,7 +381,7 @@ class TaskEngine:
         event_doc = {
             "id": new_id(),
             "tenant_id": tenant_id,
-            "barn_id": task.get("barn_id", PRIMARY_BARN_ID),
+            "barn_id": task.get("barn_id") or PRIMARY_BARN_ID,
             "event_type": event_type,
             "task_id": task.get("id"),
             "category": task.get("category"),
@@ -542,7 +564,7 @@ class TaskEngine:
         doc = {
             "id": new_id(),
             "tenant_id": tenant_id,
-            "barn_id": task.get("barn_id", PRIMARY_BARN_ID),
+            "barn_id": task.get("barn_id") or PRIMARY_BARN_ID,
             "template_id": None,
             "category": task.get("category"),
             "title": f"Follow-up: {task.get('title')}",
@@ -580,7 +602,7 @@ class TaskEngine:
         """
         side_effects: Dict[str, Any] = {}
         cat = task.get("category")
-        barn_id = task.get("barn_id", PRIMARY_BARN_ID)
+        barn_id = task.get("barn_id") or PRIMARY_BARN_ID
         try:
             if cat == "vet" and body.outcome in ("done", "partial"):
                 rec = self._build_vet_record(task, body, completion["id"], barn_id)
@@ -738,6 +760,45 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     engine = TaskEngine(db, analytics_track)
     router = APIRouter()
     enforce_active_facility = require_active_facility or get_current_user
+
+    async def _classify_task_schedule_conflict(
+        *,
+        barn_id: str,
+        window_start: str,
+        window_end: str,
+        allow_override: bool,
+        exclude_task_id: Optional[str] = None,
+        assignee_user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        query: Dict[str, Any] = {
+            "tenant_id": DEFAULT_TENANT_ID,
+            "barn_id": barn_id,
+            "status": {"$nin": list(TERMINAL_TASK_STATUSES)},
+            "$or": [
+                {"window_start": {"$lt": window_end}, "window_end": {"$gt": window_start}},
+                {"window_start": {"$exists": False}, "scheduled_at": {"$gte": window_start, "$lt": window_end}},
+                {"window_end": {"$exists": False}, "scheduled_at": {"$gte": window_start, "$lt": window_end}},
+            ],
+        }
+        if exclude_task_id:
+            query["id"] = {"$ne": exclude_task_id}
+        if assignee_user_id:
+            # A "schedule conflict" means the same person is double-booked, not
+            # that two unrelated tasks merely fall in the same barn-wide time
+            # window. Scoping to the shared assignee keeps unrelated staff's
+            # overlapping tasks from spuriously requiring review. Tasks with no
+            # assignee_user_id (role-only assignment) keep the prior barn-wide
+            # check since there's no specific person to scope the conflict to.
+            query["assignee_user_id"] = assignee_user_id
+        overlaps = [
+            _task_conflict_row(row)
+            for row in await db.tasks.find(query, {"_id": 0}).sort("scheduled_at", 1).to_list(25)
+        ]
+        return classify_schedule_conflict(
+            overlaps=overlaps,
+            allow_override=allow_override,
+            reason="task_schedule_overlap",
+        )
 
     # -- templates ------------------------------------------------------
     @router.get("/task-templates")
@@ -921,11 +982,23 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     @router.post("/tasks")
     async def create_task(body: AdHocTaskIn, user=Depends(get_current_user),
                           _active=Depends(enforce_active_facility)):
+        barn_id = resolve_barn_id(user)
         sched = parse_iso(body.scheduled_at)
+        window_start = sched - timedelta(minutes=body.window_minutes_before)
+        window_end = sched + timedelta(minutes=body.window_minutes_after)
+        conflict = await _classify_task_schedule_conflict(
+            barn_id=barn_id,
+            window_start=iso(window_start),
+            window_end=iso(window_end),
+            allow_override=body.allow_schedule_conflict,
+            assignee_user_id=body.assignee_user_id,
+        )
+        if conflict["requires_review"]:
+            raise HTTPException(409, {"code": "schedule_conflict_review_required", **conflict})
         doc = {
             "id": new_id(),
             "tenant_id": DEFAULT_TENANT_ID,
-            "barn_id": resolve_barn_id(user),
+            "barn_id": barn_id,
             "template_id": None,
             "category": body.category,
             "title": body.title,
@@ -934,8 +1007,14 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             "assignee_user_id": body.assignee_user_id,
             "assignee_role": body.assignee_role,
             "scheduled_at": iso(sched),
-            "window_start": iso(sched - timedelta(minutes=body.window_minutes_before)),
-            "window_end": iso(sched + timedelta(minutes=body.window_minutes_after)),
+            "window_start": iso(window_start),
+            "window_end": iso(window_end),
+            # Persisted (not just used to compute window_start/end above) so a
+            # later scheduled_at-only patch recomputes the window from the
+            # task's own configured margins instead of silently falling back
+            # to the 30/120 defaults via existing.get(..., default).
+            "window_minutes_before": body.window_minutes_before,
+            "window_minutes_after": body.window_minutes_after,
             "priority": body.priority,
             "status": "scheduled",
             "payload": body.payload,
@@ -944,6 +1023,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             "created_at": iso(now_utc()),
             "updated_at": iso(now_utc()),
         }
+        if conflict["state"] != "clear":
+            doc["schedule_conflict_state"] = conflict["state"]
+            doc["schedule_conflict_details"] = conflict
         await db.tasks.insert_one(doc)
         await engine.emit_event(
             tenant_id=DEFAULT_TENANT_ID,
@@ -964,18 +1046,38 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         if existing.get("status") in ("completed", "cancelled"):
             raise HTTPException(400, "Cannot edit a completed or cancelled task; void first")
         updates: Dict[str, Any] = {"updated_at": iso(now_utc())}
+        unset: Dict[str, Any] = {}
         data = body.model_dump(exclude_unset=True)
         if "scheduled_at" in data and data["scheduled_at"]:
             sched = parse_iso(data["scheduled_at"])
+            window_start = sched - timedelta(minutes=int(existing.get("window_minutes_before", 30) or 30))
+            window_end = sched + timedelta(minutes=int(existing.get("window_minutes_after", 120) or 120))
+            conflict = await _classify_task_schedule_conflict(
+                barn_id=scope["barn_id"],
+                window_start=iso(window_start),
+                window_end=iso(window_end),
+                allow_override=body.allow_schedule_conflict,
+                exclude_task_id=task_id,
+                assignee_user_id=data.get("assignee_user_id", existing.get("assignee_user_id")),
+            )
+            if conflict["requires_review"]:
+                raise HTTPException(409, {"code": "schedule_conflict_review_required", **conflict})
             updates["scheduled_at"] = iso(sched)
-            wb = int(existing.get("window_minutes_before", 30) or 30)
-            wa = int(existing.get("window_minutes_after", 120) or 120)
-            updates["window_start"] = iso(sched - timedelta(minutes=wb))
-            updates["window_end"] = iso(sched + timedelta(minutes=wa))
+            updates["window_start"] = iso(window_start)
+            updates["window_end"] = iso(window_end)
+            if conflict["state"] != "clear":
+                updates["schedule_conflict_state"] = conflict["state"]
+                updates["schedule_conflict_details"] = conflict
+            else:
+                unset["schedule_conflict_state"] = ""
+                unset["schedule_conflict_details"] = ""
         for f in ("title", "assignee_user_id", "assignee_role", "priority", "notes", "payload"):
             if f in data and data[f] is not None:
                 updates[f] = data[f]
-        await db.tasks.update_one(scope, {"$set": updates})
+        op: Dict[str, Any] = {"$set": updates}
+        if unset:
+            op["$unset"] = unset
+        await db.tasks.update_one(scope, op)
         updated = await db.tasks.find_one(scope, {"_id": 0})
         return {"task": updated}
 

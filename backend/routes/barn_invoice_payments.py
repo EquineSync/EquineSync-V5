@@ -1,0 +1,144 @@
+"""routes/barn_invoice_payments.py — the anonymous Stripe webhook for barn
+invoice collection (G1, Stripe Connect).
+
+The authenticated half of this surface lives in routes/billing.py next to
+the rest of the invoice actions: `POST /billing/connect/onboarding-link`
+(the barn onboards its Connected Account), `GET /billing/connect/status`,
+and `POST /invoices/{id}/checkout` (the owner pays via a Checkout Session
+destination charge). This file holds only what cannot sit behind the
+facility gate that guards routes/billing.py: Stripe's signature-verified,
+unauthenticated callback.
+
+Why a separate router/file rather than a route in billing.py: server.py
+mounts the billing router with the full `require_active_facility`
+dependency (every request must carry a logged-in user from a non-disabled
+barn). A Stripe webhook carries no user at all, so it would be rejected
+before the handler ran. Provider payments and trainer packages solved the
+same problem by being mixed-auth routers mounted with the *optional-auth*
+facility dependency; this file is mounted the same way, for the same
+reason, and — like those two — uses its OWN webhook endpoint, secret
+(STRIPE_BARN_INVOICE_WEBHOOK_SECRET), and event-dedup collection
+(`barn_invoice_billing_events`) rather than sharing the subscription
+webhook's, because these are one-off invoice Checkout Sessions and Connect
+account updates, not subscription lifecycle events.
+
+What the webhook does:
+  * `checkout.session.completed` — marks the invoice paid and records
+    `stripe_payment_intent_id` on it. That field is the precondition
+    routes/billing.py's `/stripe-refund` has required since it shipped
+    (#14) but that nothing in the codebase ever wrote for a barn invoice;
+    this is what makes that endpoint reachable.
+  * `account.updated` — syncs the barn's redacted Connect status onto its
+    `barns` document, so checkout's "has this barn finished onboarding"
+    check reflects Stripe's actual answer.
+"""
+from __future__ import annotations
+
+import logging
+import os
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, HTTPException, Request
+
+from core.barn_platform_fee import FEE_STATUS_COLLECTED, FEE_STATUS_PENDING
+from core.provider_payments import connect_status_from_account
+from core.stripe_client import construct_webhook_event
+
+logger = logging.getLogger("equinesync.barn_invoice_payments")
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(dt: datetime) -> str:
+    return dt.isoformat()
+
+
+def _is_production() -> bool:
+    return (os.environ.get("ENVIRONMENT") or os.environ.get("ENV") or "").strip().lower() in {
+        "production", "prod",
+    }
+
+
+def build_router(*, db) -> APIRouter:
+    router = APIRouter(tags=["barn-invoice-payments"])
+
+    @router.post("/webhook/stripe-barn-invoices")
+    async def barn_invoices_webhook(request: Request):
+        payload = await request.body()
+        sig = request.headers.get("Stripe-Signature")
+        secret = os.environ.get("STRIPE_BARN_INVOICE_WEBHOOK_SECRET")
+        api_key = os.environ.get("STRIPE_API_KEY")
+        if not api_key and _is_production():
+            raise HTTPException(500, "STRIPE_API_KEY is required in production.")
+
+        if secret:
+            try:
+                ev_obj = construct_webhook_event(payload=payload, sig_header=sig, secret=secret, api_key=api_key)
+                event = ev_obj if isinstance(ev_obj, dict) else (
+                    ev_obj.to_dict() if hasattr(ev_obj, "to_dict") else dict(ev_obj))
+            except Exception as ex:
+                logger.warning("stripe-barn-invoices webhook signature invalid: %s", ex)
+                raise HTTPException(400, "Invalid webhook signature.")
+        else:
+            if _is_production():
+                raise HTTPException(500, "STRIPE_BARN_INVOICE_WEBHOOK_SECRET is required in production.")
+            try:
+                import json
+                event = json.loads(payload or b"{}")
+            except Exception as ex:
+                logger.warning("stripe-barn-invoices webhook parse failed (dev): %s", ex)
+                raise HTTPException(400, "Invalid webhook payload.")
+
+        event_id = event.get("id")
+        event_type = event.get("type") or ""
+        if event_id:
+            already = await db.barn_invoice_billing_events.find_one({"id": event_id}, {"_id": 0, "id": 1})
+            if already:
+                return {"ok": True, "duplicate": True}
+            await db.barn_invoice_billing_events.insert_one({
+                "id": event_id, "type": event_type, "received_at": _iso(_now()),
+            })
+
+        obj = (event.get("data") or {}).get("object") or {}
+
+        if event_type == "checkout.session.completed":
+            invoice_id = (obj.get("metadata") or {}).get("equinesync_invoice_id")
+            if invoice_id:
+                paid_at = _iso(_now())
+                update = {
+                    "status": "paid",
+                    "paid_at": paid_at,
+                    "paid_via": "stripe_connect",
+                    "stripe_payment_intent_id": obj.get("payment_intent"),
+                }
+                # The barn platform fee is charged only when payment actually
+                # collects (core/barn_platform_fee.py). Checkout recorded it
+                # as pending; this is the moment it becomes collected.
+                existing = await db.invoices.find_one(
+                    {"id": invoice_id}, {"_id": 0, "platform_fee_cents": 1, "platform_fee_status": 1},
+                ) or {}
+                if existing.get("platform_fee_status") == FEE_STATUS_PENDING:
+                    update.update({
+                        "platform_fee_status": FEE_STATUS_COLLECTED,
+                        "platform_fee_collected_cents": int(existing.get("platform_fee_cents") or 0),
+                        "platform_fee_collected_at": paid_at,
+                    })
+                await db.invoices.update_one({"id": invoice_id}, {"$set": update})
+
+        elif event_type == "account.updated":
+            account_id = obj.get("id")
+            if account_id:
+                status = connect_status_from_account(obj)
+                await db.barns.update_one(
+                    {"stripe_connect_account_id": account_id},
+                    {"$set": {
+                        "stripe_connect_status": status,
+                        "stripe_connect_updated_at": _iso(_now()),
+                    }},
+                )
+
+        return {"ok": True}
+
+    return router

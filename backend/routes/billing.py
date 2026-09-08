@@ -9,20 +9,52 @@ server-authoritative on money — it computes `subtotal`/`discount`/`tax_rate`/
 total**. `/invoices/{id}/pay` remains bookkeeping-only (a status flip to
 "paid"); list/scoping/audit behavior is unchanged.
 
-Scope note: billing is intentionally **invoice bookkeeping only** — there is NO
-payment processor (no Stripe/charges/subscriptions). A real payments integration
-would be a separate, explicitly-scoped feature.
+Scope note (historical): this tier was **invoice bookkeeping only** — no payment
+processor — until G1. The founder flagged that as its own gap once provider
+payments and trainer packages moved real money through Stripe Connect (see
+core/provider_payments.py's docstring). This module now closes it with the same
+shape those two surfaces already proved:
+
+  * `POST /billing/connect/onboarding-link` — a barn admin/owner/manager onboards
+    the *barn's* Stripe Connect Express account (stored on the barn's `barns`
+    document, the same platform-level barn record the tenancy gate, dunning, and
+    subscriptions already read — not on any one staff user, because the barn is
+    the legal payee, per D4's Legal-Payee Principle).
+  * `POST /invoices/{id}/checkout` — the invoice's owner pays via Stripe Checkout
+    using the standard Connect "destination charge" pattern (the platform's
+    Checkout Session collects; Stripe transfers the barn's share to its Connected
+    Account). Runs `_enforce_payment_guard` — this IS collecting money, exactly
+    what that guard exists for.
+  * `POST /webhook/stripe-barn-invoices` (routes/barn_invoice_payments.py — a
+    separate mixed-auth router so the anonymous webhook isn't behind the facility
+    gate) marks the invoice paid and records `stripe_payment_intent_id`, which is
+    the precondition `/stripe-refund` below always required but nothing wrote.
+
+`/invoices/{id}/pay` stays as the bookkeeping-only mark-as-paid flip for barns
+that collect outside the platform. The FD-OPS-024 void/refund/credit trio stays
+bookkeeping-only too; `/stripe-refund` is the processor-backed reversal.
 """
 from __future__ import annotations
 
+import logging
+import os
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
+import stripe
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from core.tenancy import barn_filter, stamp_barn
 from core import audit
+from core import barn_platform_fee as barn_fee
+from core.provider_payments import CONNECT_STATUS_NOT_STARTED
+from core.stripe_client import (
+    stripe_client,
+    stripe_key_mode,
+    stripe_live_session_enabled,
+    stripe_value as _stripe_value,
+)
 from core.minor_safety import (
     DECISION_ALLOW,
     MINOR_STATUS_ADULT,
@@ -60,6 +92,14 @@ class LineItem(BaseModel):
     amount: Optional[float] = None
 
 
+class InvoiceActionBody(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
+class RefundInvoiceBody(InvoiceActionBody):
+    amount: Optional[float] = Field(None, gt=0, description="Partial refund/credit amount; omit for the full total.")
+
+
 class InvoiceIn(BaseModel):
     owner_id: str
     horse_id: Optional[str] = None
@@ -80,12 +120,86 @@ class InvoiceIn(BaseModel):
     tax_rate: float = 0.0   # percentage applied to (subtotal - discount)
 
 
+class InvoiceRefundIn(BaseModel):
+    amount: Optional[float] = None
+    reason: Optional[str] = None
+
+
 _VALID_STATUS = {"open", "paid", "overdue"}
-_FINANCIAL_ROLES = {"admin", "barn_manager"}
+# FD-OPS-024 — barn-tier refund/void/credit authority: "Barn Owner, Barn
+# Manager, all trainer accounts may issue refunds, credits, and voids
+# relative to their individual accounts client base". Extended from the
+# original {admin, barn_manager} (which only ever gated invoice.pay) to add
+# barn_owner and trainer for the three new mutation endpoints below; `admin`
+# and `barn_manager` keep their existing invoice.pay authority unchanged.
+_FINANCIAL_ROLES = {"admin", "barn_owner", "barn_manager", "trainer"}
+# Stripe-processor refund reason enum (stripe-refund endpoint below only —
+# the bookkeeping-only /refund endpoint above doesn't touch Stripe so it has
+# no such constraint).
+_STRIPE_REFUND_REASONS = {"duplicate", "fraudulent", "requested_by_customer"}
+
+# Who may onboard the *barn's* Stripe Connect account (G1 barn invoice
+# collection). This is the barn's own payout identity — a legal/financial act
+# on behalf of the facility — so it's the barn-management set (`barn:manage`
+# = admin/barn_manager) plus barn_owner, and deliberately NOT trainer even
+# though trainer is in _FINANCIAL_ROLES: a trainer may issue/void/refund
+# client invoices for their own book, but does not own the barn's bank
+# account (trainers have their own person-level Connect account for
+# packages — routes/trainer_billing_packages.py).
+_BARN_CONNECT_ROLES = {"admin", "barn_owner", "barn_manager"}
+_LIVE_KEY_MODES = {"restricted_live", "secret_live"}
+
+logger = logging.getLogger("equinesync.billing")
+
+
+class ConnectOnboardingIn(BaseModel):
+    """D4 (Legal-Payee Principle): the payout recipient is whoever is legally
+    entitled to the money. A barn is almost always a business entity, but a
+    sole-proprietor stable exists too, so this is asked — not assumed — at
+    account creation, same as the provider/trainer surfaces. Only asked at
+    *creation*; changing it afterward is a material legal-entity change that
+    needs its own reviewed flow, not a silent PATCH."""
+    business_type: Literal["individual", "company"] = "company"
+
+
+_BARN_PROJECTION_FOR_FEE = {
+    "_id": 0, "id": 1, "name": 1, "stripe_connect_account_id": 1, "stripe_connect_status": 1,
+    barn_fee.POLICY_FIELD: 1,
+}
+
+# Who may see the fee preview besides the paying owner: the roles that
+# manage the barn's invoices (same set that can void/refund/credit them).
+_FEE_PREVIEW_STAFF_ROLES = _BARN_CONNECT_ROLES | {"trainer"}
+
+
+def _barn_fee_preview(existing: Dict[str, Any], barn: Dict[str, Any]) -> Dict[str, Any]:
+    """The barn-collected platform fee (core/barn_platform_fee.py) for one
+    invoice under the barn's policy in force right now. Deliberately NOT
+    the provider/trainer fee schedule: a barn collecting from its own
+    owners pays the dedicated barn fee the founder set on 8 Sep 2026."""
+    policy = barn_fee.resolve_barn_fee_policy(barn, _now_utc())
+    return barn_fee.fee_preview(_cents(_money(existing.get("total") or 0)), policy)
+
+
+def _require_live_barn_invoices_guard() -> bool:
+    """Same founder-readiness shape as every other G1 money surface: a
+    test/dev key is never gated (provable end-to-end first); a live key
+    needs STRIPE_LIVE_BARN_INVOICES_ENABLED on top of the mode check."""
+    mode = stripe_key_mode(os.environ.get("STRIPE_API_KEY"))
+    if mode not in _LIVE_KEY_MODES:
+        return False
+    if not stripe_live_session_enabled("barn_invoices"):
+        raise HTTPException(
+            503, "Live barn invoice collection requires founder readiness approval before it can be enabled.")
+    return True
 
 
 def _money(x) -> float:
     return round(float(x) + 0.0, 2)
+
+
+def _cents(amount: float) -> int:
+    return int(round(_money(amount) * 100))
 
 
 def _line_amount(li: LineItem) -> float:
@@ -270,7 +384,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 workflow=WORKFLOW_PAYMENT,
             )
         expected_state_token = invoice_doc.get("guardian_guard_state_token")
-        if action == "invoice.pay" and not expected_state_token and not all(
+        if action in ("invoice.pay", "invoice.checkout") and not expected_state_token and not all(
             minor_status_for_student(student) == MINOR_STATUS_ADULT for student in students
         ):
             expected_state_token = "__missing_guardian_guard_state_token__"
@@ -341,6 +455,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         stamp_barn(user, doc)
         await _enforce_payment_guard(user=user, request=request, invoice_doc=doc, action="invoice.create")
         await db.invoices.insert_one(doc)
+        await audit.record(
+            action="invoice.created", user=user, request=request,
+            resource_type="invoice", resource_id=invoice_id,
+            metadata={
+                "amount": total,
+                "status": doc.get("status"),
+                "line_item_count": len(items),
+            },
+        )
         return clean(doc)
 
     @router.post("/invoices/{invoice_id}/pay")
@@ -367,6 +490,497 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             action="invoice.paid", user=user, request=request,
             resource_type="invoice", resource_id=invoice_id,
             metadata={"amount": existing.get("total")},
+        )
+        return await db.invoices.find_one(scope, {"_id": 0})
+
+    # ---------------- Stripe Connect collection (G1, barn tier) ----------------
+    # The barn's own Connected Account + the owner-facing Checkout Session.
+    # Same destination-charge pattern as provider payments / trainer packages;
+    # completion is confirmed by the anonymous webhook in
+    # routes/barn_invoice_payments.py, never by trusting the redirect.
+
+    @router.post("/billing/connect/onboarding-link")
+    async def create_barn_onboarding_link(request: Request,
+                                          body: ConnectOnboardingIn = ConnectOnboardingIn(),
+                                          user=Depends(get_current_user)):
+        if user.get("role") not in _BARN_CONNECT_ROLES:
+            raise HTTPException(403, "Barn owner or manager access required")
+        barn_id = user.get("barn_id") or "primary"
+        is_live = _require_live_barn_invoices_guard()
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+
+        barn = await db.barns.find_one(
+            {"id": barn_id},
+            {"_id": 0, "stripe_connect_account_id": 1, "name": 1},
+        ) or {}
+        account_id = barn.get("stripe_connect_account_id")
+        if not account_id:
+            account = client.v1.accounts.create(params={
+                "type": "express",
+                "email": user.get("email"),
+                "business_type": body.business_type,
+                "metadata": {"equinesync_barn_id": str(barn_id)},
+            })
+            account_obj = account if isinstance(account, dict) else account.to_dict()
+            account_id = account_obj.get("id")
+            # Upsert: the platform-level `barns` row may not exist yet for a
+            # barn that only ever had the onboarding-era `barn` singleton
+            # doc; the tenancy gate already treats a missing row as an
+            # active "ghost barn", so creating it here is additive.
+            await db.barns.update_one(
+                {"id": barn_id},
+                {"$set": {
+                    "stripe_connect_account_id": account_id,
+                    "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
+                    "stripe_connect_business_type": body.business_type,
+                    "stripe_connect_created_at": _iso(_now_utc()),
+                    "stripe_connect_created_by": user.get("id"),
+                }},
+                upsert=True,
+            )
+
+        base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+        link = client.v1.account_links.create(params={
+            "account": account_id,
+            "type": "account_onboarding",
+            "refresh_url": f"{base_url}/billing/connect/refresh",
+            "return_url": f"{base_url}/billing/connect/complete",
+        })
+        link_obj = link if isinstance(link, dict) else link.to_dict()
+
+        await audit.record(
+            action="barn.connect.onboarding_link_created", user=user, request=request,
+            resource_type="stripe_connect_account", resource_id=account_id,
+            metadata={"barn_id": barn_id, "is_live": is_live},
+        )
+        return {"url": link_obj.get("url"), "stripe_connect_account_id": account_id}
+
+    @router.get("/billing/connect/status")
+    async def barn_connect_status(user=Depends(get_current_user)):
+        if user.get("role") not in _BARN_CONNECT_ROLES:
+            raise HTTPException(403, "Barn owner or manager access required")
+        barn = await db.barns.find_one(
+            {"id": user.get("barn_id") or "primary"},
+            {"_id": 0, "stripe_connect_account_id": 1, "stripe_connect_status": 1},
+        ) or {}
+        account_id = barn.get("stripe_connect_account_id")
+        if not account_id:
+            return {"status": CONNECT_STATUS_NOT_STARTED, "stripe_connect_account_id": None}
+        return {
+            "status": barn.get("stripe_connect_status") or CONNECT_STATUS_NOT_STARTED,
+            "stripe_connect_account_id": account_id,
+        }
+
+    @router.get("/invoices/{invoice_id}/fee-preview")
+    async def invoice_fee_preview(invoice_id: str, user=Depends(get_current_user)):
+        """The platform fee the barn will pay if this invoice collects through
+        Checkout -- shown to the owner before they pay and to barn staff on
+        the invoice. Scoped exactly like checkout: the invoice's owner, or a
+        role that manages the barn's invoices; anyone else 404s."""
+        scope = barn_filter(user, {"id": invoice_id})
+        existing = await db.invoices.find_one(scope, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Invoice not found")
+        is_owner = existing.get("owner_id") == user.get("id")
+        if not is_owner and user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
+            raise HTTPException(404, "Invoice not found")
+        barn = await db.barns.find_one(
+            {"id": existing.get("barn_id") or user.get("barn_id") or "primary"},
+            _BARN_PROJECTION_FOR_FEE,
+        ) or {}
+        preview = _barn_fee_preview(existing, barn)
+        preview.update({
+            "invoice_id": invoice_id,
+            "invoice_status": existing.get("status"),
+            "collectable": (
+                existing.get("status") in {"open", "overdue"}
+                and bool(barn.get("stripe_connect_account_id"))
+                and barn.get("stripe_connect_status") == "active"
+            ),
+            "platform_fee_status": existing.get("platform_fee_status"),
+            "platform_fee_collected_cents": existing.get("platform_fee_collected_cents"),
+            "platform_fee_refunded_cents": existing.get("platform_fee_refunded_cents"),
+        })
+        return preview
+
+    @router.post("/invoices/{invoice_id}/checkout")
+    async def checkout_invoice(invoice_id: str, request: Request, user=Depends(get_current_user)):
+        # Owner-only: the invoice's `owner_id` pays with their own card. Scoped
+        # by id + barn + owner so another owner's (or another barn's) invoice
+        # 404s with no existence leak, same as every other invoice action.
+        scope = barn_filter(user, {"id": invoice_id, "owner_id": user["id"]})
+        existing = await db.invoices.find_one(scope, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Invoice not found")
+        if existing.get("status") not in {"open", "overdue"}:
+            raise HTTPException(409, f"Invoice is {existing.get('status')}, not open for payment.")
+        total = _money(existing.get("total") or 0)
+        if total <= 0:
+            raise HTTPException(409, "Invoice total must be greater than zero to collect payment.")
+
+        barn = await db.barns.find_one(
+            {"id": existing.get("barn_id") or user.get("barn_id") or "primary"},
+            _BARN_PROJECTION_FOR_FEE,
+        ) or {}
+        connect_account_id = barn.get("stripe_connect_account_id")
+        if not connect_account_id or barn.get("stripe_connect_status") != "active":
+            raise HTTPException(409, "This barn has not completed payment onboarding yet.")
+
+        # Money collection from/for a possibly-minor subject — the exact case
+        # the guardian-consent guard exists for. Same call pay_invoice makes.
+        await _enforce_payment_guard(user=user, request=request, invoice_doc=existing, action="invoice.checkout")
+
+        is_live = _require_live_barn_invoices_guard()
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        amount_cents = _cents(total)
+        # The barn-collected platform fee (0.75% capped at $25 by default, or
+        # the barn's own override/waiver). Passed to Stripe as the
+        # application fee on the destination charge, so it is only ever
+        # collected if the payment succeeds; recorded here as pending until
+        # the webhook confirms collection.
+        fee_view = _barn_fee_preview(existing, barn)
+        fee_cents = fee_view["fee_cents"]
+        base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+
+        payment_intent_data: Dict[str, Any] = {
+            "transfer_data": {"destination": connect_account_id},
+            "metadata": {"equinesync_invoice_id": invoice_id, "barn_connect_account_id": connect_account_id},
+        }
+        if fee_cents > 0:
+            payment_intent_data["application_fee_amount"] = fee_cents
+        session = client.v1.checkout.sessions.create(params={
+            "mode": "payment",
+            "line_items": [{
+                "price_data": {
+                    "currency": "usd",
+                    "product_data": {"name": f"{barn.get('name') or 'Barn'} — invoice {invoice_id}"},
+                    "unit_amount": amount_cents,
+                },
+                "quantity": 1,
+            }],
+            "payment_intent_data": payment_intent_data,
+            "metadata": {"equinesync_invoice_id": invoice_id, "barn_connect_account_id": connect_account_id},
+            "success_url": f"{base_url}/billing/invoices/{invoice_id}?paid=1",
+            "cancel_url": f"{base_url}/billing/invoices/{invoice_id}",
+        })
+        session_obj = session if isinstance(session, dict) else session.to_dict()
+
+        await db.invoices.update_one(
+            scope,
+            {"$set": {
+                "stripe_checkout_session_id": session_obj.get("id"),
+                "stripe_destination_account_id": connect_account_id,
+                "platform_fee_cents": fee_cents,
+                "platform_fee_bps": fee_view["bps"],
+                "platform_fee_cap_cents": fee_view["cap_cents"],
+                "platform_fee_policy_mode": fee_view["mode"],
+                "platform_fee_policy_source": fee_view["source"],
+                "platform_fee_status": barn_fee.FEE_STATUS_PENDING,
+                "platform_fee_is_live": is_live,
+                "guardian_guard_scope_reference": existing.get("guardian_guard_scope_reference"),
+                "guardian_guard_state_token": existing.get("guardian_guard_state_token"),
+            }},
+        )
+        await audit.record(
+            action="invoice.checkout_created", user=user, request=request,
+            resource_type="invoice", resource_id=invoice_id,
+            metadata={
+                "amount_cents": amount_cents, "fee_cents": fee_cents, "is_live": is_live,
+                "fee_bps": fee_view["bps"], "fee_cap_cents": fee_view["cap_cents"],
+                "fee_policy_mode": fee_view["mode"], "fee_policy_source": fee_view["source"],
+            },
+        )
+        return {
+            "url": session_obj.get("url"),
+            "stripe_checkout_session_id": session_obj.get("id"),
+            "platform_fee_cents": fee_cents,
+        }
+
+    # ---------------- Refund / void / credit (FD-OPS-024, barn tier) ----------------
+    # Barn Owner, Barn Manager, and trainer accounts may issue refunds, credits,
+    # and voids against their own client invoices. This tier is bookkeeping-only
+    # (see module docstring — no payment processor here), so these endpoints
+    # record the reversal/adjustment on the invoice itself rather than moving
+    # real money; a barn using a real processor reconciles that money movement
+    # on their own and records it here for their books.
+    #
+    # Unlike `pay_invoice`, these three do NOT run `_enforce_payment_guard`:
+    # that guard exists to stop an unconsented party from *collecting* money
+    # from/for a minor, and none of void/refund/credit collects anything — each
+    # only reduces or reverses an obligation already on the books.
+
+    @router.post("/invoices/{invoice_id}/void")
+    async def void_invoice(invoice_id: str, body: InvoiceActionBody, request: Request,
+                           user=Depends(get_current_user)):
+        scope = barn_filter(user, {"id": invoice_id})
+        existing = await db.invoices.find_one(scope, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Invoice not found")
+        if user.get("role") not in _FINANCIAL_ROLES:
+            raise HTTPException(403, "Financial role required")
+        if existing.get("status") == "void":
+            return existing  # idempotent no-op
+        if existing.get("status") == "paid":
+            raise HTTPException(409, "A paid invoice cannot be voided; issue a refund instead.")
+        await db.invoices.update_one(scope, {"$set": {
+            "status": "void",
+            "voided_at": _iso(_now_utc()),
+            "voided_by": user.get("id"),
+            "void_reason": body.reason,
+        }})
+        await audit.record(
+            action="invoice.void", user=user, request=request,
+            resource_type="invoice", resource_id=invoice_id,
+            metadata={"reason": body.reason},
+        )
+        return await db.invoices.find_one(scope, {"_id": 0})
+
+    @router.post("/invoices/{invoice_id}/refund")
+    async def refund_invoice(invoice_id: str, body: RefundInvoiceBody, request: Request,
+                             user=Depends(get_current_user)):
+        scope = barn_filter(user, {"id": invoice_id})
+        existing = await db.invoices.find_one(scope, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Invoice not found")
+        if user.get("role") not in _FINANCIAL_ROLES:
+            raise HTTPException(403, "Financial role required")
+        if existing.get("status") not in ("paid", "refunded"):
+            raise HTTPException(409, "Only a paid invoice can be refunded")
+        total = _money(existing.get("total") or 0)
+        already_refunded = _money(existing.get("refunded_amount") or 0)
+        remaining = _money(total - already_refunded)
+        amount = _money(body.amount) if body.amount is not None else remaining
+        if amount <= 0 or amount > remaining:
+            raise HTTPException(422, f"Refund amount must be between 0 and the remaining refundable balance ({remaining})")
+        new_refunded = _money(already_refunded + amount)
+        new_status = "refunded" if new_refunded >= total else "paid"
+        await db.invoices.update_one(scope, {"$set": {
+            "status": new_status,
+            "refunded_amount": new_refunded,
+            "last_refunded_at": _iso(_now_utc()),
+            "last_refund_reason": body.reason,
+        }})
+        await audit.record(
+            action="invoice.refund", user=user, request=request,
+            resource_type="invoice", resource_id=invoice_id,
+            metadata={"amount": amount, "reason": body.reason},
+        )
+        return await db.invoices.find_one(scope, {"_id": 0})
+
+    @router.post("/invoices/{invoice_id}/credit")
+    async def credit_invoice(invoice_id: str, body: RefundInvoiceBody, request: Request,
+                             user=Depends(get_current_user)):
+        """Issue account credit against this invoice's owner. Creates a
+        negative-total bookkeeping invoice (a credit note) linked to the
+        original — this reduces what the owner is shown as owing across
+        their invoices without altering the original invoice's own record."""
+        scope = barn_filter(user, {"id": invoice_id})
+        existing = await db.invoices.find_one(scope, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Invoice not found")
+        if user.get("role") not in _FINANCIAL_ROLES:
+            raise HTTPException(403, "Financial role required")
+        amount = _money(body.amount) if body.amount is not None else _money(existing.get("total") or 0)
+        if amount <= 0:
+            raise HTTPException(422, "Credit amount must be positive")
+        credit_id = new_id()
+        credit_doc = {
+            "id": credit_id,
+            "owner_id": existing.get("owner_id"),
+            "horse_id": existing.get("horse_id"),
+            "rider_id": existing.get("rider_id"),
+            "student_profile_id": existing.get("student_profile_id"),
+            "credit_for_invoice_id": invoice_id,
+            "items": [{"description": f"Credit: {body.reason}", "amount": -amount}],
+            "subtotal": -amount,
+            "discount": 0.0,
+            "tax_rate": 0.0,
+            "tax_amount": 0.0,
+            "total": -amount,
+            "due_date": existing.get("due_date"),
+            "status": "credit",
+            "notes": body.reason,
+            "created_at": _iso(_now_utc()),
+            "created_by": user.get("id"),
+            "source": "credit",
+        }
+        stamp_barn(user, credit_doc)
+        await db.invoices.insert_one(credit_doc)
+        await audit.record(
+            action="invoice.credit", user=user, request=request,
+            resource_type="invoice", resource_id=credit_id,
+            metadata={"amount": amount, "reason": body.reason, "credit_for_invoice_id": invoice_id},
+        )
+        return clean(credit_doc)
+
+    # Stripe-processor refund: reverses a REAL Stripe charge for an invoice
+    # actually paid through Stripe (linked PaymentIntent/Charge). Kept as its
+    # own endpoint at a distinct path rather than folded into refund_invoice
+    # above -- that one is FD-OPS-024's barn-tier bookkeeping adjustment
+    # (deliberately skips _enforce_payment_guard and moves no real money);
+    # this one runs the guard, calls Stripe, and accumulates refunded_amount
+    # atomically via $inc rather than a read-then-set, both because a real
+    # concurrent-refund race against a live processor is a real risk a
+    # bookkeeping-only adjustment doesn't share.
+    @router.post("/invoices/{invoice_id}/stripe-refund")
+    async def stripe_refund_invoice(
+        invoice_id: str,
+        body: InvoiceRefundIn,
+        request: Request,
+        user=Depends(get_current_user),
+    ):
+        scope = barn_filter(user, {"id": invoice_id})
+        existing = await db.invoices.find_one(scope, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Invoice not found")
+        if user.get("role") not in _FINANCIAL_ROLES:
+            raise HTTPException(403, "Financial role required")
+        if existing.get("status") not in {"paid", "partially_refunded"}:
+            raise HTTPException(409, "Only paid invoices can be refunded")
+
+        payment_intent_id = (
+            existing.get("stripe_payment_intent_id") or existing.get("payment_intent_id")
+        )
+        charge_id = existing.get("stripe_charge_id") or existing.get("charge_id")
+        if not payment_intent_id and not charge_id:
+            raise HTTPException(409, "Invoice is not linked to a refundable Stripe payment")
+
+        invoice_total = _money(existing.get("total") or 0)
+        already_refunded = _money(existing.get("refunded_amount") or 0)
+        remaining = _money(invoice_total - already_refunded)
+        if remaining <= 0:
+            raise HTTPException(409, "Invoice has already been fully refunded")
+        refund_amount = remaining if body.amount is None else _money(body.amount)
+        if refund_amount <= 0:
+            raise HTTPException(422, "Refund amount must be greater than zero")
+        if refund_amount > remaining:
+            raise HTTPException(422, "Refund amount exceeds remaining refundable balance")
+        reason = (body.reason or "").strip() or None
+        if reason and reason not in _STRIPE_REFUND_REASONS:
+            raise HTTPException(
+                422,
+                "Refund reason must be duplicate, fraudulent, or requested_by_customer",
+            )
+
+        await _enforce_payment_guard(
+            user=user, request=request, invoice_doc=existing, action="invoice.refund"
+        )
+        params: Dict[str, Any] = {
+            "amount": _cents(refund_amount),
+            "metadata": {"equinesync_invoice_id": invoice_id},
+        }
+        if payment_intent_id:
+            params["payment_intent"] = payment_intent_id
+        else:
+            params["charge"] = charge_id
+        if reason:
+            params["reason"] = reason
+        # An invoice collected through the barn's Connect account (see
+        # checkout_invoice above) was a destination charge: the barn's share
+        # already left the platform balance for the barn's Connected Account.
+        # A plain refund would return the owner's money out of the platform's
+        # own balance and leave the barn holding the transfer — so pull the
+        # transfer back (`reverse_transfer`) and return the platform's fee
+        # proportionally (`refund_application_fee`), exactly as the
+        # provider-payment refund does. Left off for any invoice that was not
+        # Connect-collected, where there is no transfer to reverse.
+        if existing.get("stripe_destination_account_id"):
+            params["reverse_transfer"] = True
+            params["refund_application_fee"] = True
+        # The idempotency key is derived from the invoice's pre-refund balance
+        # plus the requested amount rather than a random value: a client retry
+        # after a timeout, or after the DB write below fails post-Stripe-success,
+        # replays the same already_refunded/refund_amount pair and gets back the
+        # original refund instead of Stripe issuing a second, real refund. A
+        # retry that lands after the DB write did succeed sees an updated
+        # already_refunded and naturally mints a new key for what is genuinely
+        # a new refund.
+        idempotency_key = (
+            f"invoice-refund:{invoice_id}:{_cents(already_refunded)}:{_cents(refund_amount)}"
+        )
+        try:
+            refund = stripe_client().v1.refunds.create(
+                params=params, options={"idempotency_key": idempotency_key}
+            )
+        except stripe.StripeError as exc:
+            raise HTTPException(502, "Stripe refund failed") from exc
+
+        refund_id = _stripe_value(refund, "id")
+        refund_status = _stripe_value(refund, "status")
+        currency = _stripe_value(refund, "currency", "usd")
+        refund_doc = {
+            "id": refund_id,
+            "amount": refund_amount,
+            "currency": currency,
+            "status": refund_status,
+            "reason": reason,
+            "stripe_payment_intent_id": payment_intent_id,
+            "stripe_charge_id": charge_id,
+            "created_at": _iso(_now_utc()),
+            "created_by_user_id": user.get("id"),
+        }
+        # Accumulate with $inc instead of a read-then-$set of a locally
+        # computed sum: two concurrent refunds on the same invoice both read
+        # the same already_refunded, so a $set here would let one refund's
+        # write silently overwrite the other's contribution. $inc is atomic
+        # per request, so the running total always reflects every refund
+        # actually applied, regardless of request ordering.
+        updated = await db.invoices.find_one_and_update(
+            scope,
+            {
+                "$inc": {"refunded_amount": refund_amount},
+                "$set": {
+                    "guardian_guard_scope_reference": existing.get("guardian_guard_scope_reference"),
+                    "guardian_guard_state_token": existing.get("guardian_guard_state_token"),
+                },
+                "$push": {"refunds": refund_doc},
+            },
+            return_document=True,
+        )
+        new_refunded_amount = _money((updated or {}).get("refunded_amount") or 0)
+        local_refund_status = (
+            "refunded" if new_refunded_amount >= invoice_total else "partially_refunded"
+        )
+        status_update: Dict[str, Any] = {
+            "$set": {
+                "status": local_refund_status,
+                "refund_status": local_refund_status,
+                "refunded_at": refund_doc["created_at"],
+            },
+        }
+        # Record the platform fee Stripe is handing back with this refund
+        # (`refund_application_fee` above): proportional on a partial refund,
+        # everything still outstanding on a full one, so the books show the
+        # fee EquineSync actually kept on this invoice.
+        fee_reversed = 0
+        if existing.get("stripe_destination_account_id"):
+            fee_reversed = barn_fee.proportional_fee_reversal(
+                existing.get("platform_fee_cents") or 0,
+                _cents(refund_amount),
+                _cents(invoice_total),
+                existing.get("platform_fee_refunded_cents") or 0,
+                is_full=local_refund_status == "refunded",
+            )
+        if fee_reversed > 0 or existing.get("platform_fee_status"):
+            status_update["$set"]["platform_fee_status"] = (
+                barn_fee.FEE_STATUS_REFUNDED if local_refund_status == "refunded"
+                else barn_fee.FEE_STATUS_PARTIALLY_REFUNDED
+            )
+        if fee_reversed > 0:
+            status_update["$inc"] = {"platform_fee_refunded_cents": fee_reversed}
+            refund_doc["platform_fee_refunded_cents"] = fee_reversed
+        await db.invoices.update_one(scope, status_update)
+        await audit.record(
+            action="invoice.refunded", user=user, request=request,
+            resource_type="invoice", resource_id=invoice_id,
+            metadata={
+                "amount": refund_amount,
+                "currency": currency,
+                "refund_status": local_refund_status,
+                "stripe_refund_id": refund_id,
+                "payment_reference_type": "payment_intent" if payment_intent_id else "charge",
+                "reason": reason,
+            },
         )
         return await db.invoices.find_one(scope, {"_id": 0})
 

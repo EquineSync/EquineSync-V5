@@ -50,7 +50,7 @@ export default function AdminForbidden({ user }) {
             className="mt-8 inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-equinesync-lilac/15 text-equinesync-frost hover:bg-equinesync-lilac/25 transition-colors text-[13px] tracking-wide"
           >
             <ArrowLeft className="w-4 h-4" />
-            Back to Equine·Sync
+            Back to EquineSync
           </Link>
         </div>
       </div>

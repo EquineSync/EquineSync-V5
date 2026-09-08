@@ -1,0 +1,605 @@
+"""G1 — barn invoice collection via Stripe Connect (routes/billing.py's
+barn Connect onboarding + owner checkout, routes/barn_invoice_payments.py's
+webhook, and the /stripe-refund path this finally makes reachable).
+
+Closes the founder-flagged gap that routes/billing.py's barn-invoicing tier
+was bookkeeping-only while provider payments (#25) and trainer packages
+(#26) moved real money. Same destination-charge + signature-verified-webhook
+shape as those two.
+
+No live Mongo, no live Stripe, no network — a fake DB + a fake Stripe
+client, mirroring test_provider_payments.py / test_refund_void_credit_authority.py.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from typing import Any, Dict, List
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
+os.environ.setdefault("DB_NAME", "equinesync_test")
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from core import provider_payments as pp  # noqa: E402
+from core.helpers import clean, new_id  # noqa: E402
+from core.minor_safety import MINOR_STATUS_MINOR_13_TO_17  # noqa: E402
+from routes.barn_invoice_payments import build_router as build_webhook_router  # noqa: E402
+from routes.billing import build_router as build_billing_router  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Fake DB primitives
+# ---------------------------------------------------------------------------
+
+def _value(doc: Dict[str, Any], key: str) -> Any:
+    actual: Any = doc
+    for part in key.split("."):
+        if not isinstance(actual, dict):
+            return None
+        actual = actual.get(part)
+    return actual
+
+
+def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
+    for key, expected in (query or {}).items():
+        if key == "$or":
+            if not any(_matches(doc, clause) for clause in expected):
+                return False
+            continue
+        actual = _value(doc, key)
+        if isinstance(expected, dict) and "$in" in expected:
+            if actual not in expected["$in"]:
+                return False
+        elif isinstance(expected, dict) and "$exists" in expected:
+            present = key in doc
+            if present != bool(expected["$exists"]):
+                return False
+        elif actual != expected:
+            return False
+    return True
+
+
+def _project(doc: Dict[str, Any], projection: Dict[str, Any] | None) -> Dict[str, Any]:
+    if not projection or projection == {"_id": 0}:
+        return {k: v for k, v in doc.items() if k != "_id"}
+    included = {k for k, v in projection.items() if v and k != "_id"}
+    return {k: doc.get(k) for k in included if k in doc}
+
+
+class _Cursor:
+    def __init__(self, rows: List[Dict[str, Any]], projection=None):
+        self.rows = rows
+        self.projection = projection
+
+    def sort(self, field, direction=1):
+        if isinstance(field, list):
+            field, direction = field[0]
+        self.rows.sort(key=lambda row: str(_value(row, field) or ""), reverse=direction < 0)
+        return self
+
+    async def to_list(self, length=None, limit=None):
+        max_rows = length if length is not None else limit
+        selected = self.rows if max_rows is None else self.rows[:max_rows]
+        return [_project(row, self.projection) for row in selected]
+
+
+def _apply(row: Dict[str, Any], update: Dict[str, Any]) -> None:
+    for key, value in (update or {}).get("$set", {}).items():
+        row[key] = value
+    for key, value in (update or {}).get("$inc", {}).items():
+        row[key] = (row.get(key) or 0) + value
+    for key, value in (update or {}).get("$push", {}).items():
+        row.setdefault(key, []).append(value)
+
+
+class _Collection:
+    def __init__(self, rows=None):
+        self.rows = list(rows or [])
+
+    async def find_one(self, query, projection=None):
+        for row in self.rows:
+            if _matches(row, query or {}):
+                return _project(row, projection)
+        return None
+
+    def find(self, query=None, projection=None):
+        return _Cursor([row for row in self.rows if _matches(row, query or {})], projection)
+
+    async def insert_one(self, doc):
+        self.rows.append(dict(doc))
+
+    async def update_one(self, query, update, upsert=False):
+        for row in self.rows:
+            if _matches(row, query or {}):
+                _apply(row, update)
+                return type("UpdateResult", (), {"matched_count": 1})()
+        if upsert:
+            doc = dict(query or {})
+            _apply(doc, update)
+            self.rows.append(doc)
+        return type("UpdateResult", (), {"matched_count": 0})()
+
+    async def find_one_and_update(self, query, update, return_document=False, **_):
+        for row in self.rows:
+            if _matches(row, query or {}):
+                _apply(row, update)
+                return _project(row, None)
+        return None
+
+
+class _FakeDB:
+    def __init__(self):
+        self.users = _Collection([])
+        self.horses = _Collection([])
+        self.riders = _Collection([])
+        self.student_profiles = _Collection([])
+        self.guardian_links = _Collection([])
+        self.guardian_workflow_consents = _Collection([])
+        self.barns = _Collection([])
+        self.invoices = _Collection([])
+        self.barn_invoice_billing_events = _Collection([])
+
+    def __getitem__(self, name):
+        return getattr(self, name)
+
+
+class _FakeStripeObj(dict):
+    def to_dict(self):
+        return dict(self)
+
+
+class _FakeStripeClient:
+    def __init__(self, calls):
+        self.calls = calls
+        self.v1 = self
+        self.accounts = type("Accounts", (), {"create": self._account_create})()
+        self.account_links = type("AccountLinks", (), {"create": self._link_create})()
+        self.checkout = type("Checkout", (), {"sessions": type("Sessions", (), {"create": self._checkout_create})()})()
+        self.refunds = type("Refunds", (), {"create": self._refund_create})()
+
+    def _account_create(self, params):
+        self.calls.append({"kind": "account", "params": params})
+        return _FakeStripeObj({"id": "acct_barn_1", "charges_enabled": False, "payouts_enabled": False})
+
+    def _link_create(self, params):
+        self.calls.append({"kind": "account_link", "params": params})
+        return _FakeStripeObj({"url": "https://connect.stripe.com/setup/barn"})
+
+    def _checkout_create(self, params):
+        self.calls.append({"kind": "checkout_session", "params": params})
+        return _FakeStripeObj({"id": "cs_test_barn_1", "url": "https://checkout.stripe.com/c/test_barn"})
+
+    def _refund_create(self, params, options=None):
+        self.calls.append({"kind": "refund", "params": params, "options": options})
+        return _FakeStripeObj({"id": "re_barn_1", "status": "succeeded", "currency": "usd"})
+
+
+async def _list_collection(coll, query=None, sort_field=None, limit=500):  # unused by these routes
+    return []
+
+
+def _billing_client(user: Dict[str, Any], db: _FakeDB | None = None):
+    fake_db = db or _FakeDB()
+
+    async def get_current_user():
+        return dict(user)
+
+    app = FastAPI()
+    app.include_router(build_billing_router(
+        db=fake_db, get_current_user=get_current_user,
+        list_collection=_list_collection, clean=clean, new_id=new_id,
+    ), prefix="/api")
+    return TestClient(app), fake_db
+
+
+def _webhook_client(db: _FakeDB):
+    app = FastAPI()
+    app.include_router(build_webhook_router(db=db), prefix="/api")
+    return TestClient(app)
+
+
+def _patch_stripe(monkeypatch, key="sk_test_barn_proof"):
+    monkeypatch.setenv("STRIPE_API_KEY", key)
+    monkeypatch.delenv("BARN_COLLECTED_INVOICE_PLATFORM_FEE_BPS", raising=False)
+    monkeypatch.delenv("BARN_COLLECTED_INVOICE_PLATFORM_FEE_CAP_CENTS", raising=False)
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.billing.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    return calls
+
+
+def _admin(**overrides):
+    row = {"id": "admin-1", "role": "admin", "barn_id": "barn-1", "email": "admin@barn.test"}
+    row.update(overrides)
+    return row
+
+
+def _owner(**overrides):
+    row = {"id": "owner-1", "role": "horse_owner", "barn_id": "barn-1", "email": "owner@barn.test"}
+    row.update(overrides)
+    return row
+
+
+def _onboarded_barn(**overrides):
+    row = {"id": "barn-1", "name": "Willow Creek", "stripe_connect_account_id": "acct_barn_1",
+           "stripe_connect_status": "active"}
+    row.update(overrides)
+    return row
+
+
+def _invoice(**overrides):
+    row = {"id": "inv-1", "barn_id": "barn-1", "owner_id": "owner-1", "total": 100.0, "status": "open"}
+    row.update(overrides)
+    return row
+
+
+# ---------------------------------------------------------------------------
+# Barn Connect onboarding
+# ---------------------------------------------------------------------------
+
+def test_onboarding_requires_barn_management_role(monkeypatch):
+    calls = _patch_stripe(monkeypatch)
+    for role in ("horse_owner", "trainer", "groom"):
+        client, _ = _billing_client(_admin(role=role))
+        r = client.post("/api/billing/connect/onboarding-link")
+        assert r.status_code == 403, (role, r.text)
+    assert calls == []
+
+
+def test_onboarding_creates_account_and_upserts_barns_row(monkeypatch):
+    calls = _patch_stripe(monkeypatch)
+    db = _FakeDB()  # no `barns` row yet — the upsert must create it
+    client, _ = _billing_client(_admin(), db)
+
+    r = client.post("/api/billing/connect/onboarding-link")
+
+    assert r.status_code == 200, r.text
+    assert r.json() == {"url": "https://connect.stripe.com/setup/barn", "stripe_connect_account_id": "acct_barn_1"}
+    assert [c["kind"] for c in calls] == ["account", "account_link"]
+    assert calls[0]["params"]["type"] == "express"
+    assert calls[0]["params"]["metadata"] == {"equinesync_barn_id": "barn-1"}
+    # D4 default for a barn: a business entity, unless told otherwise.
+    assert calls[0]["params"]["business_type"] == "company"
+    assert calls[1]["params"]["account"] == "acct_barn_1"
+    barn = db.barns.rows[0]
+    assert barn["id"] == "barn-1"
+    assert barn["stripe_connect_account_id"] == "acct_barn_1"
+    assert barn["stripe_connect_status"] == pp.CONNECT_STATUS_NOT_STARTED
+    assert barn["stripe_connect_business_type"] == "company"
+    assert barn["stripe_connect_created_by"] == "admin-1"
+
+
+def test_onboarding_accepts_individual_business_type(monkeypatch):
+    calls = _patch_stripe(monkeypatch)
+    db = _FakeDB()
+    client, _ = _billing_client(_admin(role="barn_owner"), db)
+
+    r = client.post("/api/billing/connect/onboarding-link", json={"business_type": "individual"})
+
+    assert r.status_code == 200, r.text
+    assert calls[0]["params"]["business_type"] == "individual"
+    assert db.barns.rows[0]["stripe_connect_business_type"] == "individual"
+
+
+def test_onboarding_reuses_existing_barn_account(monkeypatch):
+    calls = _patch_stripe(monkeypatch)
+    db = _FakeDB()
+    db.barns.rows.append({"id": "barn-1", "stripe_connect_account_id": "acct_existing"})
+    client, _ = _billing_client(_admin(role="barn_manager"), db)
+
+    r = client.post("/api/billing/connect/onboarding-link")
+
+    assert r.status_code == 200, r.text
+    assert [c["kind"] for c in calls] == ["account_link"]  # no second account
+    assert calls[0]["params"]["account"] == "acct_existing"
+    assert len(db.barns.rows) == 1
+
+
+def test_live_onboarding_requires_founder_readiness(monkeypatch):
+    calls = _patch_stripe(monkeypatch, key="rk_live_barn_proof")
+    monkeypatch.delenv("STRIPE_LIVE_BARN_INVOICES_ENABLED", raising=False)
+    client, _ = _billing_client(_admin())
+
+    r = client.post("/api/billing/connect/onboarding-link")
+
+    assert r.status_code == 503, r.text
+    assert calls == []
+
+
+def test_live_onboarding_allowed_once_flag_is_on(monkeypatch):
+    calls = _patch_stripe(monkeypatch, key="rk_live_barn_proof")
+    monkeypatch.setenv("STRIPE_LIVE_BARN_INVOICES_ENABLED", "true")
+    client, _ = _billing_client(_admin())
+
+    r = client.post("/api/billing/connect/onboarding-link")
+
+    assert r.status_code == 200, r.text
+    assert [c["kind"] for c in calls] == ["account", "account_link"]
+
+
+def test_connect_status_not_started_then_reflects_barn_row():
+    client, db = _billing_client(_admin())
+    assert client.get("/api/billing/connect/status").json() == {
+        "status": pp.CONNECT_STATUS_NOT_STARTED, "stripe_connect_account_id": None,
+    }
+    db.barns.rows.append(_onboarded_barn())
+    assert client.get("/api/billing/connect/status").json() == {
+        "status": "active", "stripe_connect_account_id": "acct_barn_1",
+    }
+
+
+def test_connect_status_requires_barn_management_role():
+    client, _ = _billing_client(_owner())
+    assert client.get("/api/billing/connect/status").status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# Owner checkout
+# ---------------------------------------------------------------------------
+
+def test_checkout_404_for_someone_elses_invoice(monkeypatch):
+    calls = _patch_stripe(monkeypatch)
+    db = _FakeDB()
+    db.barns.rows.append(_onboarded_barn())
+    db.invoices.rows.append(_invoice(owner_id="owner-2"))
+    client, _ = _billing_client(_owner(), db)
+
+    r = client.post("/api/invoices/inv-1/checkout")
+
+    assert r.status_code == 404
+    assert calls == []
+
+
+def test_checkout_409_when_barn_not_onboarded(monkeypatch):
+    calls = _patch_stripe(monkeypatch)
+    for barn_row in (None, {"id": "barn-1", "stripe_connect_account_id": "acct_barn_1", "stripe_connect_status": "pending"}):
+        db = _FakeDB()
+        if barn_row:
+            db.barns.rows.append(barn_row)
+        db.invoices.rows.append(_invoice())
+        client, _ = _billing_client(_owner(), db)
+        r = client.post("/api/invoices/inv-1/checkout")
+        assert r.status_code == 409, (barn_row, r.text)
+    assert calls == []
+
+
+def test_checkout_rejects_non_payable_invoice(monkeypatch):
+    calls = _patch_stripe(monkeypatch)
+    for status in ("paid", "void", "refunded", "credit"):
+        db = _FakeDB()
+        db.barns.rows.append(_onboarded_barn())
+        db.invoices.rows.append(_invoice(status=status))
+        client, _ = _billing_client(_owner(), db)
+        r = client.post("/api/invoices/inv-1/checkout")
+        assert r.status_code == 409, (status, r.text)
+    assert calls == []
+
+
+def test_checkout_creates_destination_charge_session_with_the_default_barn_fee(monkeypatch):
+    calls = _patch_stripe(monkeypatch)
+    db = _FakeDB()
+    db.barns.rows.append(_onboarded_barn())
+    db.invoices.rows.append(_invoice(total=123.45))
+    client, _ = _billing_client(_owner(), db)
+
+    r = client.post("/api/invoices/inv-1/checkout")
+
+    assert r.status_code == 200, r.text
+    assert r.json() == {
+        "url": "https://checkout.stripe.com/c/test_barn",
+        "stripe_checkout_session_id": "cs_test_barn_1",
+        "platform_fee_cents": 93,
+    }
+    assert [c["kind"] for c in calls] == ["checkout_session"]
+    params = calls[0]["params"]
+    assert params["mode"] == "payment"
+    assert params["line_items"][0]["price_data"]["unit_amount"] == 12345
+    pid = params["payment_intent_data"]
+    assert pid["transfer_data"] == {"destination": "acct_barn_1"}
+    # The founder's 8 Sep barn policy: 0.75% of $123.45 = 92.6c -> 93c,
+    # well under the $25 cap, carried as the application fee.
+    assert pid["application_fee_amount"] == 93
+    assert pid["metadata"]["equinesync_invoice_id"] == "inv-1"
+    assert params["metadata"]["equinesync_invoice_id"] == "inv-1"
+    inv = db.invoices.rows[0]
+    assert inv["stripe_checkout_session_id"] == "cs_test_barn_1"
+    assert inv["stripe_destination_account_id"] == "acct_barn_1"
+    assert inv["platform_fee_cents"] == 93
+    assert inv["platform_fee_status"] == "pending_collection"  # charged only on collection
+    assert inv["status"] == "open"  # only the webhook marks it paid
+
+
+def test_checkout_overdue_invoice_is_still_payable(monkeypatch):
+    _patch_stripe(monkeypatch)
+    db = _FakeDB()
+    db.barns.rows.append(_onboarded_barn())
+    db.invoices.rows.append(_invoice(status="overdue"))
+    client, _ = _billing_client(_owner(), db)
+    assert client.post("/api/invoices/inv-1/checkout").status_code == 200
+
+
+def test_checkout_applies_configured_barn_fee_bps(monkeypatch):
+    calls = _patch_stripe(monkeypatch)
+    monkeypatch.setenv("BARN_COLLECTED_INVOICE_PLATFORM_FEE_BPS", "100")  # 1.0%
+    db = _FakeDB()
+    db.barns.rows.append(_onboarded_barn())
+    db.invoices.rows.append(_invoice(total=100.0))
+    client, _ = _billing_client(_owner(), db)
+
+    r = client.post("/api/invoices/inv-1/checkout")
+
+    assert r.status_code == 200, r.text
+    assert calls[0]["params"]["payment_intent_data"]["application_fee_amount"] == 100
+    assert db.invoices.rows[0]["platform_fee_cents"] == 100
+
+
+def test_live_checkout_requires_founder_readiness(monkeypatch):
+    calls = _patch_stripe(monkeypatch, key="sk_live_barn_proof")
+    monkeypatch.delenv("STRIPE_LIVE_BARN_INVOICES_ENABLED", raising=False)
+    db = _FakeDB()
+    db.barns.rows.append(_onboarded_barn())
+    db.invoices.rows.append(_invoice())
+    client, _ = _billing_client(_owner(), db)
+
+    r = client.post("/api/invoices/inv-1/checkout")
+
+    assert r.status_code == 503, r.text
+    assert calls == []
+
+
+def test_checkout_is_blocked_by_guardian_guard_for_unconsented_minor(monkeypatch):
+    # The whole point of running _enforce_payment_guard here: collecting
+    # money for a minor rider with no guardian consent on file must not
+    # reach Stripe at all.
+    calls = _patch_stripe(monkeypatch)
+    db = _FakeDB()
+    db.barns.rows.append(_onboarded_barn())
+    db.horses.rows.append({"id": "horse-1", "barn_id": "barn-1", "owner_id": "owner-1", "rider_id": "rider-1"})
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "minor_status": MINOR_STATUS_MINOR_13_TO_17})
+    db.invoices.rows.append(_invoice(horse_id="horse-1"))
+    client, _ = _billing_client(_owner(), db)
+
+    r = client.post("/api/invoices/inv-1/checkout")
+
+    assert r.status_code == 403, r.text
+    assert calls == []
+    assert "stripe_checkout_session_id" not in db.invoices.rows[0]
+
+
+# ---------------------------------------------------------------------------
+# Webhook
+# ---------------------------------------------------------------------------
+
+def test_webhook_checkout_completed_marks_paid_and_records_payment_intent(monkeypatch):
+    monkeypatch.delenv("STRIPE_BARN_INVOICE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.invoices.rows.append(_invoice(stripe_checkout_session_id="cs_test_barn_1"))
+    client = _webhook_client(db)
+
+    r = client.post("/api/webhook/stripe-barn-invoices", json={
+        "id": "evt_1", "type": "checkout.session.completed",
+        "data": {"object": {"metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
+    })
+
+    assert r.status_code == 200, r.text
+    inv = db.invoices.rows[0]
+    assert inv["status"] == "paid"
+    assert inv["paid_via"] == "stripe_connect"
+    assert inv["stripe_payment_intent_id"] == "pi_barn_1"
+    assert inv["paid_at"]
+
+
+def test_webhook_account_updated_syncs_barn_connect_status(monkeypatch):
+    monkeypatch.delenv("STRIPE_BARN_INVOICE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.barns.rows.append(_onboarded_barn(stripe_connect_status="pending"))
+    client = _webhook_client(db)
+
+    r = client.post("/api/webhook/stripe-barn-invoices", json={
+        "id": "evt_2", "type": "account.updated",
+        "data": {"object": {"id": "acct_barn_1", "charges_enabled": True, "payouts_enabled": True}},
+    })
+
+    assert r.status_code == 200, r.text
+    assert db.barns.rows[0]["stripe_connect_status"] == pp.CONNECT_STATUS_ACTIVE
+
+
+def test_webhook_is_idempotent_on_duplicate_event_id(monkeypatch):
+    monkeypatch.delenv("STRIPE_BARN_INVOICE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.invoices.rows.append(_invoice())
+    client = _webhook_client(db)
+    body = {
+        "id": "evt_dup", "type": "checkout.session.completed",
+        "data": {"object": {"metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
+    }
+    assert client.post("/api/webhook/stripe-barn-invoices", json=body).json() == {"ok": True}
+    assert client.post("/api/webhook/stripe-barn-invoices", json=body).json() == {"ok": True, "duplicate": True}
+    assert len(db.barn_invoice_billing_events.rows) == 1
+
+
+def test_webhook_rejects_bad_signature_when_secret_configured(monkeypatch):
+    monkeypatch.setenv("STRIPE_BARN_INVOICE_WEBHOOK_SECRET", "whsec_test")
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_barn_proof")
+    db = _FakeDB()
+    client = _webhook_client(db)
+
+    r = client.post("/api/webhook/stripe-barn-invoices", json={"id": "evt_x", "type": "checkout.session.completed"},
+                    headers={"Stripe-Signature": "t=1,v1=bogus"})
+
+    assert r.status_code == 400
+    assert db.barn_invoice_billing_events.rows == []
+
+
+# ---------------------------------------------------------------------------
+# End to end: checkout -> webhook -> /stripe-refund is now reachable
+# ---------------------------------------------------------------------------
+
+def test_connect_collected_invoice_can_be_stripe_refunded_with_transfer_reversal(monkeypatch):
+    calls = _patch_stripe(monkeypatch)
+    db = _FakeDB()
+    db.barns.rows.append(_onboarded_barn())
+    db.invoices.rows.append(_invoice(total=100.0))
+    owner_client, _ = _billing_client(_owner(), db)
+
+    assert owner_client.post("/api/invoices/inv-1/checkout").status_code == 200
+    _webhook_client(db).post("/api/webhook/stripe-barn-invoices", json={
+        "id": "evt_1", "type": "checkout.session.completed",
+        "data": {"object": {"metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
+    })
+    assert db.invoices.rows[0]["status"] == "paid"
+
+    admin_client, _ = _billing_client(_admin(), db)
+    r = admin_client.post("/api/invoices/inv-1/stripe-refund", json={"amount": 40})
+
+    assert r.status_code == 200, r.text
+    refund = [c for c in calls if c["kind"] == "refund"][0]
+    assert refund["params"]["payment_intent"] == "pi_barn_1"
+    assert refund["params"]["amount"] == 4000
+    # Destination charge -> the barn's transfer and the platform fee both
+    # come back, or the books don't balance (#27's reasoning, applied here).
+    assert refund["params"]["reverse_transfer"] is True
+    assert refund["params"]["refund_application_fee"] is True
+    assert refund["options"]["idempotency_key"] == "invoice-refund:inv-1:0:4000"
+    inv = db.invoices.rows[0]
+    assert inv["status"] == "partially_refunded"
+    assert inv["refunded_amount"] == 40.0
+    assert inv["refunds"][0]["id"] == "re_barn_1"
+
+
+def test_stripe_refund_without_connect_collection_does_not_reverse_transfer(monkeypatch):
+    # An invoice that carries a payment intent but was NOT collected through
+    # the barn's Connected Account has no transfer to reverse — #14's
+    # original behaviour is preserved for that (hypothetical) shape.
+    calls = _patch_stripe(monkeypatch)
+    db = _FakeDB()
+    db.invoices.rows.append(_invoice(status="paid", stripe_payment_intent_id="pi_direct"))
+    client, _ = _billing_client(_admin(), db)
+
+    r = client.post("/api/invoices/inv-1/stripe-refund", json={})
+
+    assert r.status_code == 200, r.text
+    refund = [c for c in calls if c["kind"] == "refund"][0]
+    assert "reverse_transfer" not in refund["params"]
+    assert "refund_application_fee" not in refund["params"]
+
+
+def test_stripe_refund_still_409s_before_any_collection_has_happened(monkeypatch):
+    # The pre-slice state, preserved: no payment reference -> 409, not a
+    # Stripe call against nothing.
+    calls = _patch_stripe(monkeypatch)
+    db = _FakeDB()
+    db.invoices.rows.append(_invoice(status="paid"))
+    client, _ = _billing_client(_admin(), db)
+
+    r = client.post("/api/invoices/inv-1/stripe-refund", json={})
+
+    assert r.status_code == 409, r.text
+    assert calls == []

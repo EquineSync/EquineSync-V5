@@ -1,0 +1,61 @@
+services:
+  - type: web
+    name: equinesync-api-app-development
+    runtime: python
+    plan: free
+    rootDir: .
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: cd backend && uvicorn server:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health/live
+    autoDeploy: false
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.13
+      - key: APP_ENV
+        value: development
+      - key: APP_VERSION
+        value: gate-d-app-development-1e597fad
+      - key: PUBLIC_FRONTEND_URL
+        value: https://app.equine-sync.com
+      - key: FRONTEND_URL
+        value: https://app.equine-sync.com
+      - key: CORS_ORIGINS
+        value: https://app.equine-sync.com
+      - key: RATE_LIMIT_ENABLED
+        value: "false"
+      - key: ALLOW_AUTO_SEED
+        value: "false"
+      - key: ALLOW_SEED_ROUTE
+        value: "false"
+      - key: DISABLE_TASK_MATERIALIZER
+        value: "true"
+      - key: DISABLE_NOTIFICATIONS
+        value: "true"
+      - key: DISABLE_OWNER_DIGEST
+        value: "true"
+      - key: DISABLE_OWNER_WEEKLY_RECAP
+        value: "true"
+      - key: DISABLE_AUTO_NUDGES
+        value: "true"
+      - key: DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER
+        value: "true"
+      - key: DISABLE_DUNNING_TICK
+        value: "true"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MONGO_URL
+        sync: false
+      - key: DB_NAME
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: STRIPE_API_KEY
+        sync: false
+      - key: DOCUSIGN_CLIENT_ID
+        sync: false
+      - key: DOCUSIGN_CLIENT_SECRET
+        sync: false
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false

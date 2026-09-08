@@ -1,0 +1,267 @@
+name: Deploy
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Deployment target
+        required: true
+        type: choice
+        options:
+          - gate-d-app-development
+          - production
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.target || 'gate-d-app-development' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  gate-d-app-development:
+    name: Deploy Gate D app-development
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'gate-d-app-development')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: gate-d-app-development
+      url: https://equinesync-api-app-development.onrender.com
+    env:
+      RENDER_SERVICE_ID: ${{ secrets.GATE_D_RENDER_SERVICE_ID }}
+      RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+      HEALTH_URL: ${{ vars.GATE_D_HEALTH_URL || 'https://equinesync-api-app-development.onrender.com/api/health/ready' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Trigger Render deploy
+        id: deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${RENDER_SERVICE_ID}" ]; then
+            echo "GATE_D_RENDER_SERVICE_ID secret is required." >&2
+            exit 1
+          fi
+          if [ -z "${RENDER_API_KEY}" ]; then
+            echo "RENDER_API_KEY secret is required." >&2
+            exit 1
+          fi
+
+          # Recorded before the POST so the health gate below can insist on a
+          # readiness response from a process that started after this deploy.
+          echo "deploy_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
+
+          response="$(
+            curl --fail-with-body --silent --show-error \
+              --request POST \
+              --url "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys" \
+              --header "accept: application/json" \
+              --header "authorization: Bearer ${RENDER_API_KEY}" \
+              --header "content-type: application/json" \
+              --data "{\"commitId\":\"${GITHUB_SHA}\",\"clearCache\":\"do_not_clear\"}"
+          )"
+          deploy_id="$(jq -r '.id // .deploy.id // empty' <<<"${response}")"
+          if [ -z "${deploy_id}" ]; then
+            echo "Render deploy response did not include a deploy id." >&2
+            echo "${response}" | jq .
+            exit 1
+          fi
+          echo "deploy_id=${deploy_id}" >> "${GITHUB_OUTPUT}"
+
+      - name: Wait for Render deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          deploy_id="${{ steps.deploy.outputs.deploy_id }}"
+          for _ in $(seq 1 40); do
+            response="$(
+              curl --fail-with-body --silent --show-error \
+                --request GET \
+                --url "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys/${deploy_id}" \
+                --header "accept: application/json" \
+                --header "authorization: Bearer ${RENDER_API_KEY}"
+            )"
+            status="$(jq -r '.status // .deploy.status // empty' <<<"${response}")"
+            echo "Render deploy ${deploy_id}: ${status}"
+            case "${status}" in
+              live)
+                exit 0
+                ;;
+              *failed*|canceled|cancelled)
+                echo "${response}" | jq .
+                exit 1
+                ;;
+            esac
+            sleep 15
+          done
+          echo "Timed out waiting for Render deploy ${deploy_id}." >&2
+          exit 1
+
+      - name: Verify Gate D health
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Render swaps instances after a deploy reports "live", and for a short
+          # window the outgoing instance can still answer this URL, so a single
+          # curl proved nothing about the code just deployed (the 8 Sep #39
+          # deploy passed on the pre-#39 instance). Require a 200 whose
+          # `started_at` (core/runtime_state.py) is newer than the moment this
+          # workflow triggered the deploy, so the answer comes from the new
+          # process. A non-200 from the new process fails immediately.
+          deploy_started_at="${{ steps.deploy.outputs.deploy_started_at }}"
+          deploy_started_epoch="$(date -u -d "${deploy_started_at}" +%s)"
+          last_body=""
+          last_code=""
+          for attempt in $(seq 1 18); do
+            raw="$(curl --silent --show-error --output - --write-out '\n%{http_code}' "${HEALTH_URL}" || true)"
+            last_code="${raw##*$'\n'}"
+            last_body="${raw%$'\n'*}"
+            started_at="$(jq -r '.started_at // empty' <<<"${last_body}" 2>/dev/null || true)"
+            started_epoch=0
+            if [ -n "${started_at}" ]; then
+              started_epoch="$(date -u -d "${started_at}" +%s 2>/dev/null || echo 0)"
+            fi
+            if [ "${started_epoch}" -gt "${deploy_started_epoch}" ]; then
+              if [ "${last_code}" = "200" ]; then
+                echo "Readiness 200 from the new instance (started_at=${started_at})."
+                echo "${last_body}" | jq .
+                exit 0
+              fi
+              echo "The new instance (started_at=${started_at}) answered HTTP ${last_code}; failing the deploy." >&2
+              echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2
+              exit 1
+            fi
+            echo "Attempt ${attempt}: HTTP ${last_code} from an instance started at '${started_at:-unknown}' (not after ${deploy_started_at}); waiting for the swap."
+            sleep 10
+          done
+          echo "Timed out waiting for a readiness response from the new instance." >&2
+          echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2
+          exit 1
+
+  production:
+    name: Deploy production
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: production
+    env:
+      RENDER_SERVICE_ID: ${{ secrets.PRODUCTION_RENDER_SERVICE_ID }}
+      RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+      HEALTH_URL: ${{ vars.PRODUCTION_HEALTH_URL }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Enforce production branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/release/production" ]; then
+            echo "Production deploys must be manually run from release/production." >&2
+            exit 1
+          fi
+
+      - name: Trigger Render production deploy
+        id: deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${RENDER_SERVICE_ID}" ]; then
+            echo "PRODUCTION_RENDER_SERVICE_ID secret is required." >&2
+            exit 1
+          fi
+          if [ -z "${RENDER_API_KEY}" ]; then
+            echo "RENDER_API_KEY secret is required." >&2
+            exit 1
+          fi
+
+          # Recorded before the POST so the health gate below can insist on a
+          # readiness response from a process that started after this deploy.
+          echo "deploy_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
+
+          response="$(
+            curl --fail-with-body --silent --show-error \
+              --request POST \
+              --url "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys" \
+              --header "accept: application/json" \
+              --header "authorization: Bearer ${RENDER_API_KEY}" \
+              --header "content-type: application/json" \
+              --data "{\"commitId\":\"${GITHUB_SHA}\",\"clearCache\":\"do_not_clear\"}"
+          )"
+          deploy_id="$(jq -r '.id // .deploy.id // empty' <<<"${response}")"
+          if [ -z "${deploy_id}" ]; then
+            echo "Render deploy response did not include a deploy id." >&2
+            echo "${response}" | jq .
+            exit 1
+          fi
+          echo "deploy_id=${deploy_id}" >> "${GITHUB_OUTPUT}"
+
+      - name: Wait for Render production deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          deploy_id="${{ steps.deploy.outputs.deploy_id }}"
+          for _ in $(seq 1 40); do
+            response="$(
+              curl --fail-with-body --silent --show-error \
+                --request GET \
+                --url "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys/${deploy_id}" \
+                --header "accept: application/json" \
+                --header "authorization: Bearer ${RENDER_API_KEY}"
+            )"
+            status="$(jq -r '.status // .deploy.status // empty' <<<"${response}")"
+            echo "Render deploy ${deploy_id}: ${status}"
+            case "${status}" in
+              live)
+                exit 0
+                ;;
+              *failed*|canceled|cancelled)
+                echo "${response}" | jq .
+                exit 1
+                ;;
+            esac
+            sleep 15
+          done
+          echo "Timed out waiting for Render deploy ${deploy_id}." >&2
+          exit 1
+
+      - name: Verify production health
+        if: env.HEALTH_URL != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Same swap-safe gate as the Gate D job: only a 200 from a process
+          # that started after this deploy was triggered counts.
+          deploy_started_at="${{ steps.deploy.outputs.deploy_started_at }}"
+          deploy_started_epoch="$(date -u -d "${deploy_started_at}" +%s)"
+          last_body=""
+          last_code=""
+          for attempt in $(seq 1 18); do
+            raw="$(curl --silent --show-error --output - --write-out '\n%{http_code}' "${HEALTH_URL}" || true)"
+            last_code="${raw##*$'\n'}"
+            last_body="${raw%$'\n'*}"
+            started_at="$(jq -r '.started_at // empty' <<<"${last_body}" 2>/dev/null || true)"
+            started_epoch=0
+            if [ -n "${started_at}" ]; then
+              started_epoch="$(date -u -d "${started_at}" +%s 2>/dev/null || echo 0)"
+            fi
+            if [ "${started_epoch}" -gt "${deploy_started_epoch}" ]; then
+              if [ "${last_code}" = "200" ]; then
+                echo "Readiness 200 from the new instance (started_at=${started_at})."
+                echo "${last_body}" | jq .
+                exit 0
+              fi
+              echo "The new instance (started_at=${started_at}) answered HTTP ${last_code}; failing the deploy." >&2
+              echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2
+              exit 1
+            fi
+            echo "Attempt ${attempt}: HTTP ${last_code} from an instance started at '${started_at:-unknown}' (not after ${deploy_started_at}); waiting for the swap."
+            sleep 10
+          done
+          echo "Timed out waiting for a readiness response from the new instance." >&2
+          echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2
+          exit 1

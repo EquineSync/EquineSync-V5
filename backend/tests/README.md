@@ -16,18 +16,22 @@ the job result.
 
 ## Known-Failure Ratchet
 
-`backend/tests/ci_known_failure_baseline.json` records the reviewed PR #3
-baseline from commit `614768d0afe01591c4f044fe6840e5317e6cda56`:
+`backend/tests/ci_known_failure_baseline.json` is the single source of truth
+for the reviewed baseline. Read the numbers from the file itself rather than
+from this page: `baseline_commit` and `baseline_generation.timestamp_utc` say
+which commit the baseline was measured on, `counts` holds the collected /
+selected / passed / failed / errored / skipped totals, and
+`known_failure_or_error_nodes` lists every accepted failing node. The gate
+validates that the node list matches `counts.failed + counts.errors`, so the
+JSON cannot silently disagree with itself; a copy of those numbers here can,
+and has, drifted from it.
 
-| Metric | Baseline |
-| --- | ---: |
-| Total collected | 2286 |
-| Selected non-live | 1080 |
-| Deselected live | 1207 |
-| Passed | 919 |
-| Failed | 158 |
-| Errored | 3 |
-| Skipped | 0 |
+```bash
+python -c "import json; print(json.load(open('backend/tests/ci_known_failure_baseline.json'))['counts'])"
+```
+
+Every baseline change is logged in the file's `baseline_count_adjustments`
+list with a timestamp and rationale.
 
 The full non-live set still runs:
 
@@ -101,6 +105,24 @@ python -m pytest backend/tests -m live --collect-only -q
 # Everything, with no marker exclusion.
 python -m pytest backend/tests
 ```
+
+### Sandbox startup cost when MongoDB is unreachable
+
+In a sandbox with no MongoDB at all (no service, no binary — not just a
+misconfigured connection string), the FIRST test that touches the app pays a
+fixed ~215s tax, even a test with zero MongoDB dependency of its own. Cause:
+`conftest.py`'s autouse, session-scoped `keep_app_client_open`/`app_client`
+fixture boots the real FastAPI app once per session, which runs its real
+`on_startup()` — several independent index-creation/provisioning blocks, each
+retrying against Motor's default 30s server-selection timeout with no
+internal backoff. Confirmed: 7 distinct real timeouts, ~215s total, present
+in a Mongo-less sandbox regardless of whether PR #30's CI reachability gate
+exists (that gate governs how CI classifies an unreachable MongoDB — pass,
+skip, or hard-fail — not how long `on_startup()` itself takes to give up).
+Against a reachable MongoDB (real CI's `mongo:7` service included), the same
+calls succeed in milliseconds and this cost does not appear. Not fixed —
+this note exists so the next person hitting a slow local run doesn't have to
+re-derive the cause.
 
 Most executable backend tests need MongoDB. CI uses `mongo:7` and sets:
 
