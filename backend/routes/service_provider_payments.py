@@ -48,6 +48,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from core import audit
+from core import provider_kyc as kyc
 from core.provider_access import (
     is_provider_user,
     provider_service_provider_ids,
@@ -57,7 +58,6 @@ from core.provider_payments import (
     CONNECT_STATUS_NOT_STARTED,
     PROVIDER_INVOICE_STATUSES,
     compute_provider_invoice_money,
-    connect_status_from_account,
     platform_fee_cents,
     refundable_cents,
     total_cents,
@@ -234,13 +234,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
                     "stripe_connect_business_type": body.business_type,
                     "stripe_connect_created_at": _iso(_now()),
+                    "payout_eligibility": kyc.initial_eligibility(_now()),
                 }},
             )
 
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+        # KYC-1: account_onboarding until Stripe has the details, then
+        # account_update for step-up verification (architecture §3.4).
         link = client.v1.account_links.create(params={
             "account": account_id,
-            "type": "account_onboarding",
+            "type": kyc.onboarding_link_type(user),
             "refresh_url": f"{base_url}/service-provider/connect/refresh",
             "return_url": f"{base_url}/service-provider/connect/complete",
         })
@@ -257,11 +260,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def connect_status(user=Depends(get_current_user)):
         _require_provider(user)
         account_id = user.get("stripe_connect_account_id")
+        eligibility = kyc.eligibility_view(user)
         if not account_id:
-            return {"status": CONNECT_STATUS_NOT_STARTED, "stripe_connect_account_id": None}
+            return {"status": CONNECT_STATUS_NOT_STARTED, "stripe_connect_account_id": None,
+                    "payout_eligibility": eligibility}
         return {
             "status": user.get("stripe_connect_status") or CONNECT_STATUS_NOT_STARTED,
             "stripe_connect_account_id": account_id,
+            "payout_eligibility": eligibility,
         }
 
     # =========================================================================
@@ -453,11 +459,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {
                 "_id": 0, "stripe_connect_account_id": 1, "stripe_connect_status": 1,
                 "provider_billing_tier": 1, "provider_billing_fee_bps_override": 1,
+                "payout_eligibility": 1,
             },
         )
         connect_account_id = (provider or {}).get("stripe_connect_account_id")
-        if not connect_account_id or (provider or {}).get("stripe_connect_status") != "active":
-            raise HTTPException(409, "This provider has not completed payment onboarding yet.")
+        # KYC-1: onboarding incomplete, or an admin hold, refuses payment;
+        # a step-up in progress does not while Stripe keeps payouts enabled.
+        blocked = kyc.checkout_block_reason(provider)
+        if blocked:
+            raise HTTPException(409, blocked)
 
         is_live = _require_live_provider_payments_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
@@ -562,16 +572,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 )
 
         elif event_type == "account.updated":
-            account_id = obj.get("id")
-            if account_id:
-                status = connect_status_from_account(obj)
-                await db.users.update_one(
-                    {"stripe_connect_account_id": account_id},
-                    {"$set": {
-                        "stripe_connect_status": status,
-                        "stripe_connect_updated_at": _iso(_now()),
-                    }},
-                )
+            # KYC-1: writes the seven-state payout_eligibility object plus the
+            # legacy four-value status, and handles step-up notification.
+            if obj.get("id"):
+                await kyc.apply_account_update(db, obj, request=request)
 
         return {"ok": True}
 

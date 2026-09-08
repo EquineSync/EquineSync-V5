@@ -290,8 +290,12 @@ def test_connect_status_not_started_by_default():
     client, _ = _client(_trainer())
     r = client.get("/api/trainer/connect/status")
     assert r.status_code == 200
-    assert r.json() == {"status": tbp.CONNECT_STATUS_NOT_STARTED if hasattr(tbp, "CONNECT_STATUS_NOT_STARTED") else "not_started",
-                        "stripe_connect_account_id": None}
+    body = r.json()
+    assert body["status"] == (tbp.CONNECT_STATUS_NOT_STARTED if hasattr(tbp, "CONNECT_STATUS_NOT_STARTED") else "not_started")
+    assert body["stripe_connect_account_id"] is None
+    # KYC-1 (8 Sep 2026): the status endpoint also carries payout eligibility.
+    assert body["payout_eligibility"]["status"] == "not_started"
+    assert body["payout_eligibility"]["next_action"] == "start_onboarding"
 
 
 # ---------------------------------------------------------------------------
