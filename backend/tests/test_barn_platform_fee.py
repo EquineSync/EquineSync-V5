@@ -574,6 +574,68 @@ def test_admin_fee_controls_require_platform_billing_authority(monkeypatch):
     assert db.billing_actions.rows == [] and "platform_fee_policy" not in db.barns.rows[0]
 
 
+def test_revenue_report_counts_live_fees_only_and_reports_test_mode_separately(monkeypatch):
+    """Required (8 Sep expanded launch scope, item 4): test-mode fees mirror
+    production but are flagged non-live and excluded from revenue reporting."""
+    _capture_audit(monkeypatch)
+    db = _DB()
+    db.invoices.rows.extend([
+        # live: collected 75, partial refund returned 30 -> net 45
+        {"id": "l1", "barn_id": "barn-1", "platform_fee_status": "partially_refunded",
+         "platform_fee_is_live": True, "platform_fee_collected_cents": 75, "platform_fee_refunded_cents": 30},
+        # live: collected 2500 (capped), untouched
+        {"id": "l2", "barn_id": "barn-1", "platform_fee_status": "collected",
+         "platform_fee_is_live": True, "platform_fee_collected_cents": 2500},
+        # live: fully refunded -> net 0
+        {"id": "l3", "barn_id": "barn-2", "platform_fee_status": "refunded",
+         "platform_fee_is_live": True, "platform_fee_collected_cents": 75, "platform_fee_refunded_cents": 75},
+        # test mode: collected 75 -> reported, never revenue
+        {"id": "t1", "barn_id": "barn-1", "platform_fee_status": "collected",
+         "platform_fee_is_live": False, "platform_fee_collected_cents": 75},
+        # pending: checkout created, never paid -> not in any bucket
+        {"id": "p1", "barn_id": "barn-1", "platform_fee_status": "pending_collection",
+         "platform_fee_is_live": True, "platform_fee_cents": 75},
+        # waived barn: collected with a zero fee -> counted, contributes 0
+        {"id": "w1", "barn_id": "barn-3", "platform_fee_status": "collected",
+         "platform_fee_is_live": True, "platform_fee_collected_cents": 0},
+        # legacy row with no fee fields at all -> ignored
+        {"id": "old", "barn_id": "barn-1", "status": "paid"},
+    ])
+    client = _admin_client(_platform_admin(), db)
+
+    body = client.get("/api/admin/billing/barn-platform-fee/revenue").json()
+
+    assert body["revenue_cents"] == 45 + 2500 + 0 + 0
+    assert body["live"] == {"invoices": 4, "collected_cents": 2650, "refunded_cents": 105, "net_cents": 2545}
+    assert body["test_mode"] == {"invoices": 1, "collected_cents": 75, "refunded_cents": 0, "net_cents": 75}
+    assert body["excluded_test_mode_cents"] == 75
+    assert body["revenue_cents"] == body["live"]["net_cents"]   # test mode never leaks in
+
+    scoped = client.get("/api/admin/billing/barn-platform-fee/revenue?barn_id=barn-1").json()
+    assert scoped["barn_id"] == "barn-1"
+    assert scoped["live"] == {"invoices": 2, "collected_cents": 2575, "refunded_cents": 30, "net_cents": 2545}
+    assert scoped["test_mode"]["invoices"] == 1
+
+    for user in (_admin(), _admin(platform_role="support_admin")):
+        assert _admin_client(user, db).get("/api/admin/billing/barn-platform-fee/revenue").status_code == 403
+
+
+def test_test_mode_collection_and_refund_land_in_the_test_bucket_end_to_end(monkeypatch):
+    """The whole path in test mode -- checkout, webhook, partial refund --
+    mirrors production and then shows up as excluded revenue."""
+    _capture_audit(monkeypatch)
+    db = _DB()
+    db.barns.rows.append(_onboarded_barn())
+    _checkout_and_collect(db, monkeypatch, total=100.0)          # sk_test key -> non-live
+    admin_client, _ = _billing_client(_admin(), db)
+    assert admin_client.post("/api/invoices/inv-1/stripe-refund", json={"amount": 40}).status_code == 200
+
+    body = _admin_client(_platform_admin(), db).get("/api/admin/billing/barn-platform-fee/revenue").json()
+    assert body["revenue_cents"] == 0
+    assert body["live"]["invoices"] == 0
+    assert body["test_mode"] == {"invoices": 1, "collected_cents": 75, "refunded_cents": 30, "net_cents": 45}
+
+
 def test_admin_defaults_endpoint_shows_policy_and_dollar_previews(monkeypatch):
     monkeypatch.delenv(bf.ENV_BPS, raising=False)
     monkeypatch.delenv(bf.ENV_CAP_CENTS, raising=False)
