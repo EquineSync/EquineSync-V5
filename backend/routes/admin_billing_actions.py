@@ -70,6 +70,7 @@ from pydantic import BaseModel, Field
 
 from core import audit
 from core import barn_platform_fee as barn_fee
+from core import provider_kyc as kyc
 from core.dunning import run_dunning_tick
 from core.permissions import has_platform_role
 from core.provider_access import PROVIDER_ROLES
@@ -162,6 +163,20 @@ class FeeTierBody(BaseModel):
         None, ge=0, le=10_000,
         description="Negotiated rate in basis points. Required for enterprise, forbidden otherwise.")
     reason: str = Field(..., min_length=1, max_length=500)
+
+
+class KycReviewBody(BaseModel):
+    """A recorded review of one account's KYC state (architecture §4.2)."""
+    outcome: str = Field(..., pattern="^(cleared|needs_follow_up|escalate)$")
+    note: str = Field(..., min_length=3, max_length=2000)
+
+
+class KycOverrideBody(BaseModel):
+    """Place or lift an admin hold. There is deliberately no verb that marks
+    an account eligible: the override can only narrow, never widen."""
+    action: str = Field(..., pattern="^(hold|lift)$")
+    reason: str = Field(..., min_length=3, max_length=2000)
+    expires_at: Optional[str] = None
 
 
 class BarnPlatformFeeBody(BaseModel):
@@ -585,6 +600,181 @@ def build_router(*, db, get_current_user) -> APIRouter:
             },
         )
         return {"ok": True, "previous": previous, "current": current, "action": entry}
+
+    # ---------------- Provider KYC / payout eligibility (KYC-1, 8 Sep 2026 decision) ----------------
+    # Platform billing authority only. Onboarding visibility, a recorded
+    # review path, and an admin hold that can only narrow (hold / lift),
+    # never widen: nothing here marks an account eligible when Stripe says
+    # it is not. Every action writes the billing_actions ledger + audit.
+
+    _KYC_ROSTER_ROLES = sorted(_FEE_TIER_ELIGIBLE_ROLES)
+    _KYC_PROJECTION = {
+        "_id": 0, "id": 1, "role": 1, "full_name": 1, "email": 1, "barn_id": 1,
+        "stripe_connect_account_id": 1, "stripe_connect_status": 1, "stripe_connect_business_type": 1,
+        "stripe_connect_created_at": 1, "stripe_connect_updated_at": 1, "payout_eligibility": 1,
+    }
+
+    async def _load_kyc_individual(user_id: str) -> Dict[str, Any]:
+        row = await db.users.find_one({"id": user_id}, _KYC_PROJECTION)
+        if not row:
+            raise HTTPException(404, "User not found")
+        if (row.get("role") or "").strip().lower() not in _FEE_TIER_ELIGIBLE_ROLES:
+            raise HTTPException(409, "Payout eligibility applies to providers and trainers.")
+        return row
+
+    def _require_kind(kind: str) -> None:
+        if kind != "individual":
+            # Practice accounts are KYC-2 (PROVIDER_PRACTICE_ACCOUNTS_ENABLED); until
+            # then only individuals exist.
+            raise HTTPException(404, "Unknown account kind")
+
+    @router.get("/admin/billing/kyc/accounts")
+    async def list_kyc_accounts(status: Optional[str] = None, user=Depends(get_current_user)):
+        _require_platform_billing_authority(user)
+        rows = await db.users.find(
+            {"role": {"$in": _KYC_ROSTER_ROLES}}, _KYC_PROJECTION,
+        ).to_list(5000)
+        now = datetime.now(timezone.utc)
+        items = [kyc.admin_view(r, now=now) for r in rows]
+        if status:
+            items = [i for i in items if i["status"] == status]
+        counts: Dict[str, int] = {}
+        for item in items if not status else [kyc.admin_view(r, now=now) for r in rows]:
+            counts[item["status"]] = counts.get(item["status"], 0) + 1
+        items.sort(key=lambda i: (i["status"] != kyc.RESTRICTED, i["status"] != kyc.ADMIN_HOLD,
+                                  i["current_deadline"] or "9999", i["full_name"] or ""))
+        return {"items": items, "count": len(items), "counts_by_status": counts,
+                "statuses": list(kyc.STATUSES),
+                "external_notifications_enabled": kyc.external_notifications_enabled()}
+
+    @router.get("/admin/billing/kyc/accounts/{kind}/{account_id}")
+    async def get_kyc_account(kind: str, account_id: str, user=Depends(get_current_user)):
+        _require_platform_billing_authority(user)
+        _require_kind(kind)
+        row = await _load_kyc_individual(account_id)
+        elig = row.get("payout_eligibility") or {}
+        reviews = await db.provider_kyc_reviews.find(
+            {"user_id": account_id}, {"_id": 0},
+        ).sort("created_at", -1).to_list(100)
+        actions = await db.billing_actions.find(
+            {"provider_user_id": account_id, "action": {"$in": ["kyc.review", "kyc.override.hold", "kyc.override.lift"]}},
+            {"_id": 0},
+        ).sort("created_at", -1).to_list(100)
+        return {
+            **kyc.admin_view(row),
+            "eligibility": {k: elig.get(k) for k in (
+                "status", "stripe_status", "reasons", "currently_due", "past_due", "eventually_due",
+                "pending_verification", "errors", "disabled_reason", "current_deadline", "charges_enabled",
+                "payouts_enabled", "details_submitted", "stripe_snapshot_at", "admin_hold",
+                "last_admin_action_id", "reminders_sent")},
+            "history": list(elig.get("history") or []),
+            "reviews": reviews,
+            "actions": actions,
+            "connect": {"created_at": row.get("stripe_connect_created_at"),
+                        "updated_at": row.get("stripe_connect_updated_at")},
+        }
+
+    @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/review")
+    async def review_kyc_account(kind: str, account_id: str, body: KycReviewBody, request: Request,
+                                 user=Depends(get_current_user)):
+        _require_platform_billing_authority(user)
+        _require_kind(kind)
+        row = await _load_kyc_individual(account_id)
+        now = _now_iso()
+        status = kyc.admin_view(row)["status"]
+        review = {
+            "id": f"kyc_review_{uuid.uuid4().hex[:12]}",
+            "user_id": account_id, "kind": "individual",
+            "outcome": body.outcome, "note": body.note,
+            "status_at_review": status,
+            "reviewed_by": user.get("id"), "reviewed_by_platform_role": user.get("platform_role"),
+            "created_at": now,
+        }
+        await db.provider_kyc_reviews.insert_one(review)
+        entry = {
+            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
+            "action": "kyc.review", "tier": "platform",
+            "provider_user_id": account_id, "provider_role": row.get("role"),
+            "outcome": body.outcome, "status_at_review": status, "review_id": review["id"],
+            "reason": body.note,
+            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
+            "created_at": now,
+        }
+        await db.billing_actions.insert_one(entry)
+        await db.users.update_one({"id": account_id}, {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
+        await audit.record(
+            action="admin.billing.kyc.review", user=user, request=request,
+            resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id") or account_id,
+            outcome="success", status_code=200,
+            metadata={"user_id": account_id, "outcome": body.outcome, "status_at_review": status,
+                      "review_id": review["id"]},
+        )
+        return {"ok": True, "review": review, "action": entry}
+
+    @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/override")
+    async def override_kyc_account(kind: str, account_id: str, body: KycOverrideBody, request: Request,
+                                   user=Depends(get_current_user)):
+        _require_platform_billing_authority(user)
+        _require_kind(kind)
+        row = await _load_kyc_individual(account_id)
+        if not row.get("stripe_connect_account_id"):
+            raise HTTPException(409, "This account has not started Connect onboarding; there is nothing to hold.")
+        expires_at = None
+        if body.expires_at:
+            parsed = kyc.parse_iso(body.expires_at)
+            if not parsed:
+                raise HTTPException(422, "expires_at must be an ISO-8601 timestamp")
+            if parsed <= datetime.now(timezone.utc):
+                raise HTTPException(422, "expires_at must be in the future")
+            expires_at = kyc.iso(parsed)
+        now_dt = datetime.now(timezone.utc)
+        elig = row.get("payout_eligibility") or kyc.build_eligibility(
+            {"id": row.get("stripe_connect_account_id"), "details_submitted": False}, now=now_dt)
+        before = kyc.effective_status(elig, now_dt)
+        action_id = f"billing_action_{uuid.uuid4().hex[:12]}"
+        if body.action == kyc.OVERRIDE_HOLD:
+            if before == kyc.ADMIN_HOLD:
+                return {"ok": True, "noop": True, "status": before}
+            updated = kyc.place_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id,
+                                     expires_at=expires_at, now=now_dt)
+        else:
+            if before != kyc.ADMIN_HOLD:
+                return {"ok": True, "noop": True, "status": before}
+            updated = kyc.lift_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id, now=now_dt)
+        await db.users.update_one({"id": account_id}, {"$set": {"payout_eligibility": updated}})
+        after = kyc.effective_status(updated, now_dt)
+        entry = {
+            "id": action_id,
+            "action": f"kyc.override.{body.action}", "tier": "platform",
+            "provider_user_id": account_id, "provider_role": row.get("role"),
+            "previous_status": before, "new_status": after, "stripe_status": updated.get("stripe_status"),
+            "expires_at": expires_at, "reason": body.reason,
+            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
+            "created_at": kyc.iso(now_dt),
+        }
+        await db.billing_actions.insert_one(entry)
+        await audit.record(
+            action=f"admin.billing.kyc.override.{body.action}", user=user, request=request,
+            resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id"),
+            outcome="success", status_code=200,
+            metadata={"user_id": account_id, "previous_status": before, "new_status": after,
+                      "stripe_status": updated.get("stripe_status"), "expires_at": expires_at,
+                      "reason": body.reason},
+        )
+        return {"ok": True, "previous_status": before, "status": after, "action": entry,
+                "eligibility": kyc.eligibility_view({**row, "payout_eligibility": updated}, now=now_dt)}
+
+    @router.post("/admin/billing/kyc/reminders/run")
+    async def run_kyc_reminders(request: Request, user=Depends(get_current_user)):
+        """Manual deadline-reminder pass (architecture §3.4). In-app always;
+        email only under PROVIDER_KYC_EXTERNAL_NOTIFICATIONS_ENABLED."""
+        _require_platform_billing_authority(user)
+        result = await kyc.run_provider_kyc_reminder_tick(db)
+        await audit.record(
+            action="admin.billing.kyc.reminders.manual_run", user=user, request=request,
+            resource_type="stripe_connect_account", resource_id="reminder_tick", metadata=result["stats"],
+        )
+        return result
 
     # ---------------- Barn-collected invoice platform fee (8 Sep 2026 policy) ----------------
     # Platform billing authority only: the fee is what EquineSync earns on

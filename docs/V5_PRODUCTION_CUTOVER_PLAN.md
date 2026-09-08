@@ -123,7 +123,7 @@ Expanded launch uses staged automation, not blanket activation. Revenue-impactin
 | Auto nudges | `DISABLE_AUTO_NUDGES` | **off** — externally visible | founder enables |
 | Subscription email dispatcher (billing lifecycle and dunning emails) | `DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER` | **off** — billing-retry communications | founder enables |
 | Automatic hourly dunning tick | `DISABLE_DUNNING_TICK` | **off** — manual via `POST /admin/billing/dunning/tick` | founder enables |
-| Externally visible provider notifications | notification channel configuration | **off** | founder enables |
+| Externally visible provider notifications (KYC step-up and deadline reminder email, `core/provider_kyc.py`) | `PROVIDER_KYC_EXTERNAL_NOTIFICATIONS_ENABLED` (default off; in-app inbox delivery is always on) | **off** — leave unset | founder enables |
 | Community-help alert escalations (24-hour) | `DISABLE_COMMUNITY_HELP_ESCALATION` (loop in `core/lifespan.py`, `core/community_help.py`) | **off** — set the flag to `true`; staff escalate manually via `POST /community-help/escalations/run` (barn admin/manager) for the first two weeks. Community help itself is a per-barn switch (facility-wide by the barn admin/manager, per roster by a trainer), off until a barn turns it on. | founder enables |
 | SMS and push workflows | `TWILIO_SMS_ENABLED`, push configuration | **off** (SMS also waits on A2P approval) | founder enables |
 | Every `STRIPE_LIVE_*` money-movement flag | per-surface flags | **off** | one surface at a time, each with its own founder proof |
