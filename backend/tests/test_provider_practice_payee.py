@@ -604,3 +604,26 @@ def test_wiring_index_and_docs():
     assert payee.CHOICES == ("requested", "only_eligible_practice", "default_individual")
     assert payee.INVOICE_PAYEE_FIELDS == ("payee_kind", "payee_id", "payee_name", "payee_connect_account_id",
                                           "payee_choice", "payee_membership_role", "billed_by")
+
+
+def test_provider_invoice_page_offers_the_payee_choice_and_shows_billed_by():
+    """The invoice form (frontend/src/pages/ProviderInvoices.jsx) offers the
+    options the payee-options endpoint reports, sends the choice, handles the
+    choice-required refusal, and shows who billed each invoice."""
+    page = (ROOT / "frontend" / "src" / "pages" / "ProviderInvoices.jsx").read_text(encoding="utf-8")
+    for needle in ('api.get("/service-provider/payee-options")', 'api.post("/service-provider/invoices", body)',
+                   'api.get("/service-provider/invoices")', "payee_choice_required",
+                   'return { kind: "individual" }', 'return { kind: "practice", practice_id: payee.slice',
+                   "practice_accounts_enabled", "cannot receive payments yet", "Billed by {inv.billed_by",
+                   "provider-invoice-payee-individual", "`/service-provider/invoices/${inv.id}/void`",
+                   "`/service-provider/invoices/${inv.id}/refund`"):
+        assert needle in page, needle
+    # With the flag off (no practices reported) the form sends no payee and the backend default applies.
+    assert "if (!showPayeeChoice) return undefined;" in page
+    app = (ROOT / "frontend" / "src" / "App.js").read_text(encoding="utf-8")
+    route = ('path="/service-provider/invoices" '
+             'element={permit(<ProviderInvoices />, ROLE_DASHBOARD_ROLES.serviceProvider)}')
+    assert route in app
+    dashboard = (ROOT / "frontend" / "src" / "features" / "dashboards" / "ServiceProviderDashboard.jsx").read_text(
+        encoding="utf-8")
+    assert 'to="/service-provider/invoices"' in dashboard

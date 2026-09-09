@@ -112,6 +112,7 @@ A user with both may choose per invoice; the choice is shown on the invoice to t
 | `POST .../members/accept`, `PATCH .../members/{user_id}` | Accept an invitation; suspend / reactivate / re-role a member (KYC-2). |
 | `POST /service-provider/invoices` | Accepts optional `payee: {"kind": "individual"}` or `{"kind": "practice", "practice_id": ...}`; resolves per §3.5 and stores `payee_kind`, `payee_id`, `payee_name`, `payee_connect_account_id`, `payee_choice` (`requested`, `only_eligible_practice`, `default_individual`), `payee_membership_role`, and the owner-facing `billed_by` (KYC-3). |
 | `GET /service-provider/payee-options` | The individual account, each practice the caller may invoice through with its eligibility, and the §3.5 default the form should preselect (KYC-3). |
+| `/service-provider/invoices` (page) | `frontend/src/pages/ProviderInvoices.jsx`: line items for a granted horse, the payee choice from `payee-options` (individual, each eligible practice, ineligible practices shown disabled), the choice-required refusal handled inline, the issued list with "Billed by" and the stored choice, void and refund actions. Linked from the provider dashboard. |
 
 ### 4.2 Admin (platform billing authority)
 
