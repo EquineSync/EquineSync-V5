@@ -8,6 +8,7 @@ import {
   PLAN_ORDER, sortPlans, formatCents, annualSavingsPct, isPlanCheckoutable,
 } from "../lib/subscriptionBilling";
 import { ENROLLMENT_CONTEXT_BY_ID, ENROLLMENT_PATH_BY_ROLE } from "../lib/enrollmentPaths";
+import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 
 // Phase 15.C — these recommendations map the marketplace role pick (Step 0)
 // to a default tier from the pricing addendum. Invited owner-portal access is
@@ -669,7 +670,13 @@ export default function Signup() {
                     className="mt-0.5"
                     data-testid="signup-accept-terms"
                   />
-                  <span>I agree to the EquineSync Terms of Service.<span className="text-brand-lilac ml-1">*</span></span>
+                  <span>
+                    I agree to the EquineSync{" "}
+                    <Link to="/terms" target="_blank" rel="noopener noreferrer" className="text-brand-lilac underline" data-testid="signup-terms-link">
+                      Terms of Service
+                    </Link>
+                    {" "}(version {TERMS_VERSION}).<span className="text-brand-lilac ml-1">*</span>
+                  </span>
                 </label>
                 <label className="flex items-start gap-3 text-[13px] text-white/75 cursor-pointer">
                   <input
@@ -679,7 +686,13 @@ export default function Signup() {
                     className="mt-0.5"
                     data-testid="signup-accept-privacy"
                   />
-                  <span>I agree to the EquineSync Privacy Policy.<span className="text-brand-lilac ml-1">*</span></span>
+                  <span>
+                    I agree to the EquineSync{" "}
+                    <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="text-brand-lilac underline" data-testid="signup-privacy-link">
+                      Privacy Policy
+                    </Link>
+                    {" "}(version {PRIVACY_VERSION}).<span className="text-brand-lilac ml-1">*</span>
+                  </span>
                 </label>
               </div>
 
