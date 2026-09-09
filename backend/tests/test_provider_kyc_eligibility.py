@@ -826,3 +826,29 @@ def test_staged_automation_flag_is_documented_where_operators_look():
         assert "reason\"]" not in src or "errors" in src  # Stripe's free-text error reason is never stored
     core_src = (BACKEND / "core" / "provider_kyc.py").read_text(encoding="utf-8")
     assert 'err.get("reason")' not in core_src
+
+
+def test_connect_status_panel_reads_the_three_status_routes_and_the_eligibility_view():
+    """One panel (frontend/src/components/ConnectStatusPanel.jsx) on the
+    provider dashboard, the trainer dashboard, and the billing page, driven
+    by the status routes and the KYC-1 eligibility view; onboarding links
+    are minted by the backend and opened in place."""
+    panel = (ROOT / "frontend" / "src" / "components" / "ConnectStatusPanel.jsx").read_text(encoding="utf-8")
+    for needle in ('status: "/service-provider/connect/status"',
+                   'onboarding: "/service-provider/connect/onboarding-link"',
+                   'status: "/trainer/connect/status"', 'onboarding: "/trainer/connect/onboarding-link"',
+                   'status: "/billing/connect/status"', 'onboarding: "/billing/connect/onboarding-link"',
+                   "data.payout_eligibility", "eligibility?.next_action", "onboarding_link_available",
+                   "window.location.assign(url)", 'e?.response?.status === 403'):
+        assert needle in panel, needle
+    for action in kyc.NEXT_ACTION_BY_STATUS.values():
+        assert f"{action}:" in panel, action  # every next action the view can report has a label
+    assert "attest_authorized_representative:" in panel
+    provider = (ROOT / "frontend" / "src" / "features" / "dashboards" / "ServiceProviderDashboard.jsx").read_text(
+        encoding="utf-8")
+    trainer = (ROOT / "frontend" / "src" / "features" / "dashboards" / "TrainerDashboard.jsx").read_text(
+        encoding="utf-8")
+    billing = (ROOT / "frontend" / "src" / "pages" / "Billing.jsx").read_text(encoding="utf-8")
+    assert '<ConnectStatusPanel surface="provider"' in provider
+    assert '<ConnectStatusPanel surface="trainer"' in trainer
+    assert '<ConnectStatusPanel surface="barn"' in billing
