@@ -191,23 +191,32 @@ UAT_ROWS: tuple[UatRow, ...] = (
 FOUNDER_DECISION_ROWS: tuple[Dict[str, str], ...] = (
     {
         "decision": "Accept RF18 as an evidence/UAT gate, not public launch approval.",
-        "status": "requires founder review",
-        "notes": "RF18 can prepare the launch-readiness ledger, but founder approval is still required before first-client or public launch claims.",
+        "status": "decided 2026-09-09",
+        "notes": "FD-2026-09-09-01: launch is no-go today; RF18 is an evidence gate. Previously: RF18 can "
+                 "prepare the launch-readiness ledger, but founder approval is still required before "
+                 "first-client or public launch claims.",
     },
     {
         "decision": "Choose official UAT environment and accounts.",
-        "status": "requires founder review",
-        "notes": "Localhost/source proof is reference evidence; launch-clearing UAT should use production-like staging with safe seeded role accounts.",
+        "status": "decided 2026-09-09",
+        "notes": "FD-2026-09-09-01: production-shaped staging/UAT on a restored copy of production data, with "
+                 "a reset UAT roster. Previously: Localhost/source proof is reference evidence; "
+                 "launch-clearing UAT should use production-like staging with safe seeded role accounts.",
     },
     {
         "decision": "Approve or defer remaining migration/backfill work.",
-        "status": "requires founder review",
-        "notes": "Historical staff_task_assignments, supply_inventory_items, owner_media_updates, name-only staff rows, leasee access, and limited-trial enforcement require explicit migration scope.",
+        "status": "decided 2026-09-09",
+        "notes": "FD-2026-09-09-02: all six categories approved for launch scope; the audit script sizes and "
+                 "sequences them. Previously: Historical staff_task_assignments, supply_inventory_items, "
+                 "owner_media_updates, name-only staff rows, leasee access, and limited-trial enforcement "
+                 "require explicit migration scope.",
     },
     {
         "decision": "Approve public launch or keep launch no-go.",
-        "status": "requires founder review",
-        "notes": "Default RF18 recommendation remains no-go for broad public launch until UAT evidence is executed and accepted.",
+        "status": "decided 2026-09-09",
+        "notes": "FD-2026-09-09-01: no-go until the rehearsal, roster, redaction and evidence conditions are "
+                 "met. Previously: Default RF18 recommendation remains no-go for broad public launch until "
+                 "UAT evidence is executed and accepted.",
     },
 )
 

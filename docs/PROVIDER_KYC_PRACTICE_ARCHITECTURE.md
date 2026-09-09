@@ -138,8 +138,8 @@ Nothing here lets an admin mark an account `eligible` when Stripe says it is not
 
 Estimated size: KYC-1 is comparable to the fee-tier PR (#40); KYC-2 and KYC-3 together are comparable to the barn-fee PR (#45).
 
-## 7. Open questions for the founder (none block KYC-1)
+## 7. Founder answers (9 Sep 2026, `docs/FOUNDER_DECISIONS_2026-09-09.md`)
 
-1. Is any provider in the first launch cohort a clinic, farrier group, or multi-practitioner business? This decides whether the flag is on at launch.
-2. Should a practitioner be able to invoice as an individual while also a practice member, or must a practice member always bill through the practice? §3.5 assumes the choice is allowed and audited.
-3. Reminder cadence for step-up deadlines (§3.4 proposes 7 days and 1 day before).
+1. **Practice flag and KYC-3 are launch scope** (FD-2026-09-09-09). If any first-cohort provider is a clinic, farrier group, or multi-practitioner business, `PROVIDER_PRACTICE_ACCOUNTS_ENABLED` is on at launch and KYC-3 must be built for launch; otherwise the flag may stay hidden operationally, but the model must be ready. The cohort list decides the flag.
+2. **A practice member may invoice either individually or through the practice** (FD-2026-09-09-10), with the choice captured per invoice, auditable, and visible to admins. §3.5 stands as designed.
+3. **Reminder cadence is 7 days and 1 day** before the Stripe deadline (FD-2026-09-09-11), as built in `core/provider_kyc.py`.

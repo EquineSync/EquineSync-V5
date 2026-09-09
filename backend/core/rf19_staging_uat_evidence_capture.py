@@ -145,8 +145,10 @@ FOUNDER_DECISION_ROWS: tuple[Dict[str, str], ...] = (
     },
     {
         "decision": "Choose the first service-provider type for UAT.",
-        "status": "requires founder action",
-        "notes": "RF10 supports explicit grants, but RF19 needs a concrete provider type for official staging execution.",
+        "status": "decided 2026-09-04",
+        "notes": "Farrier or veterinarian, per the 4 Sep founder decision; reaffirmed 9 Sep 2026. Previously: "
+                 "RF10 supports explicit grants, but RF19 needs a concrete provider type for official staging "
+                 "execution.",
     },
     {
         "decision": "Accept, fail, defer, or rerun each RF19 UAT row after evidence is captured.",

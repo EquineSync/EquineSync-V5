@@ -20,21 +20,25 @@ class RF9Row:
 FOUNDER_DECISIONS = [
     {
         "decision": "Prioritize trainer workflow order.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF9",
-        "notes": "Choose first among lesson packages, horse training logs/plans, haul-ins, school horses, and multi-facility trainer context.",
+        "notes": "FD-2026-09-09-26: training logs and plans, then haul-ins, then school horses, then "
+                 "multi-facility context. Previously: Choose first among lesson packages, horse training "
+                 "logs/plans, haul-ins, school horses, and multi-facility trainer context.",
     },
     {
         "decision": "Decide trainer signup review posture.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF9",
-        "notes": "RF5 kept trainer signup public but review-gated; RF9 keeps the review posture documented.",
+        "notes": "FD-2026-09-09-07: pending-review at launch. Previously: RF5 kept trainer signup public but "
+                 "review-gated; RF9 keeps the review posture documented.",
     },
     {
         "decision": "Decide whether trainer package/billing truth belongs in RF9 or RF12.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF9, RF12",
-        "notes": "RF9 does not implement paid trainer packages or billing truth.",
+        "notes": "Built as billing truth: trainer billing packages via Stripe Connect (PR #26). Previously: "
+                 "RF9 does not implement paid trainer packages or billing truth.",
     },
     {
         "decision": "Decide first-client trainer UAT scenarios.",

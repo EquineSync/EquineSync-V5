@@ -62,27 +62,34 @@ FOUNDER_DECISIONS = [
     },
     {
         "decision": "Decide which critical signup fields become required by path.",
-        "status": "requires founder decision",
+        "status": "decided 2026-09-09",
         "phase": "RF5, RF7, RF9, RF10",
-        "notes": "RF5 lists critical data without adding backend validation or deeper enrollment schemas.",
+        "notes": "FD-2026-09-09-06: required fields per path recorded in "
+                 "docs/FOUNDER_DECISIONS_2026-09-09.md; server-side validation is a build item. Previously: "
+                 "RF5 lists critical data without adding backend validation or deeper enrollment schemas.",
     },
     {
         "decision": "Decide whether trainer and service-provider self-signup stays review-gated.",
-        "status": "requires founder decision",
+        "status": "decided 2026-09-09",
         "phase": "RF9, RF10",
-        "notes": "Existing signup marks trainer, barn owner, and service provider roles pending review.",
+        "notes": "FD-2026-09-09-07: pending-review at launch with a one-business-day admin SLA. Previously: "
+                 "Existing signup marks trainer, barn owner, and service provider roles pending review.",
     },
     {
         "decision": "Accept rider, guardian, and staff access as invite-first with a limited-trial fallback.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF5, RF7, RF18",
-        "notes": "RF5 records the fallback but does not enforce limited-trial access caps server-side.",
+        "notes": "Confirmed by the founder on 9 Sep 2026: riders, guardians and staff stay invite-first. "
+                 "Previously: RF5 records the fallback but does not enforce limited-trial access caps "
+                 "server-side.",
     },
     {
         "decision": "Accept leasee invites as owner/trainer controlled with owner oversight preserved.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF7",
-        "notes": "RF5 records the leasee policy only; RF7 must implement the grant and revocation model.",
+        "notes": "FD-2026-09-09-08: confirmed; the grant/revocation model with audit history is launch scope. "
+                 "Previously: RF5 records the leasee policy only; RF7 must implement the grant and revocation "
+                 "model.",
     },
     {
         "decision": "Accept admin account-health inventory as RF5 opening evidence only.",

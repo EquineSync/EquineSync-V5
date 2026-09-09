@@ -22,39 +22,47 @@ class CanonicalDecision:
 FOUNDER_DECISIONS = [
     {
         "decision": "Accept Task Engine as the canonical operational task system.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF6, RF8",
-        "notes": "Staff Tasks should be migrated into Task Engine, hidden, or kept admin-readiness only until RF8.",
+        "notes": "FD-2026-09-09-25: Task Engine supersedes Staff Tasks. Previously: Staff Tasks should be "
+                 "migrated into Task Engine, hidden, or kept admin-readiness only until RF8.",
     },
     {
         "decision": "Accept Inventory as the canonical supply/inventory system.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF6, RF17",
-        "notes": "Supply Inventory should become alias/migration source or move out of daily navigation.",
+        "notes": "FD-2026-09-09-25: Inventory supersedes Supply Inventory. Previously: Supply Inventory "
+                 "should become alias/migration source or move out of daily navigation.",
     },
     {
         "decision": "Accept Owner Updates as canonical over owner media update feature-module records.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF6, RF7, RF17",
-        "notes": "Feature-module owner media updates should be migrated, hidden, or kept read-only until RF7/RF17.",
+        "notes": "FD-2026-09-09-25: Owner Updates supersedes feature-module media updates. Previously: "
+                 "Feature-module owner media updates should be migrated, hidden, or kept read-only until "
+                 "RF7/RF17.",
     },
     {
         "decision": "Accept document-signatures workflows as canonical for legal signature workflows.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF6, RF14",
-        "notes": "Digital forms remain local acknowledgement/readiness records until RF14 consolidates storage and signer rules.",
+        "notes": "Document-signature legal-equivalence boundary (FD-OPS, 4 Sep). Previously: Digital forms "
+                 "remain local acknowledgement/readiness records until RF14 consolidates storage and signer "
+                 "rules.",
     },
     {
         "decision": "Accept account subscription records as canonical billing entitlement truth.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF6, RF12",
-        "notes": "Legacy membership endpoints and feature-module payment records must not be used as subscription entitlement truth.",
+        "notes": "Billing-entitlement ownership (FD-OPS, 4 Sep). Previously: Legacy membership endpoints and "
+                 "feature-module payment records must not be used as subscription entitlement truth.",
     },
     {
         "decision": "Accept integration readiness as manifest/status evidence only until provider phases.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF6, RF10, RF12, RF13, RF14, RF16, RF17",
-        "notes": "Provider-specific live sync claims remain deferred unless a later phase proves them.",
+        "notes": "FD-2026-09-09-25: integration readiness is status only. Previously: Provider-specific live "
+                 "sync claims remain deferred unless a later phase proves them.",
     },
 ]
 

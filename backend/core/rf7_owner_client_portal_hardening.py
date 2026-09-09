@@ -20,21 +20,27 @@ class RF7Row:
 FOUNDER_DECISIONS = [
     {
         "decision": "Accept that RF7 hardens owner portal reads and owner request submission without implementing a leasee grant model.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF7, RF18",
-        "notes": "Leasee invites remain invite-only from the horse owner or assigned trainer, with owner oversight preserved, but grant/revocation data model work is deferred.",
+        "notes": "FD-2026-09-09-08: the leasee grant/revocation model is launch scope, no longer deferred. "
+                 "Previously: Leasee invites remain invite-only from the horse owner or assigned trainer, "
+                 "with owner oversight preserved, but grant/revocation data model work is deferred.",
     },
     {
         "decision": "Accept limited modified-individual-owner trial posture as documented but not fully enforced in RF7.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF7, RF18",
-        "notes": "Rider, guardian, and staff public self-signup must stay invite-first except the limited fallback path; server-side access caps remain RF18/UAT work.",
+        "notes": "Invite-first confirmed 9 Sep; limited-trial enforcement is launch scope (FD-2026-09-09-02). "
+                 "Previously: Rider, guardian, and staff public self-signup must stay invite-first except the "
+                 "limited fallback path; server-side access caps remain RF18/UAT work.",
     },
     {
         "decision": "Accept Owner Updates lifecycle as canonical for owner-trust updates.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF6, RF7, RF17",
-        "notes": "Feature-module owner media updates remain migration/hide candidates and must not be presented as the canonical owner-update workflow.",
+        "notes": "FD-2026-09-09-25: Owner Updates is canonical. Previously: Feature-module owner media "
+                 "updates remain migration/hide candidates and must not be presented as the canonical "
+                 "owner-update workflow.",
     },
     {
         "decision": "Accept the legacy concierge service request workflow for staff/admin preview users while horse owners submit through owner-care-ledger requests.",

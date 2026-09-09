@@ -71,15 +71,20 @@ FOUNDER_DECISIONS = [
     },
     {
         "decision": "Choose which readiness/scaffold pages remain visible before RF17.",
-        "status": "requires founder decision",
+        "status": "decided 2026-09-09",
         "phase": "RF4, RF17",
-        "notes": "Mobile Readiness, Integration Readiness, AI Automation, Staff Tasks, Group Messaging, and Forms & Signatures can remain as truthful setup/readiness surfaces or move under Admin Setup.",
+        "notes": "FD-2026-09-09-25: visible only when labelled readiness/status; hide pages implying live "
+                 "launch, active integration or certification. Previously: Mobile Readiness, Integration "
+                 "Readiness, AI Automation, Staff Tasks, Group Messaging, and Forms & Signatures can remain "
+                 "as truthful setup/readiness surfaces or move under Admin Setup.",
     },
     {
         "decision": "Accept manifest-only export and push-preview wording until later implementation phases.",
-        "status": "requires founder decision",
+        "status": "decided 2026-09-09",
         "phase": "RF12, RF13, RF17",
-        "notes": "RF4 relabels current behavior; RF12/RF13 must build real export/delivery truth before stronger claims.",
+        "notes": "FD-2026-09-09-14 and -15: wording stays until the Excel/PDF generators and a live delivery "
+                 "provider ship. Previously: RF4 relabels current behavior; RF12/RF13 must build real "
+                 "export/delivery truth before stronger claims.",
     },
 ]
 
