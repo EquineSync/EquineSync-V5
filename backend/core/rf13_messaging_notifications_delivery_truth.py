@@ -23,8 +23,10 @@ FOUNDER_DECISIONS = [
         "status": "decided 2026-09-09",
         "phase": "RF13, RF17",
         "notes": "FD-2026-09-09-15: locally logged and held; never implies external delivery until provider "
-                 "proof exists. Previously: RF13 recommends treating existing `sent` as a local communication "
-                 "log until live provider delivery is implemented.",
+                 "proof exists. Built: the Group Messaging page labels sent as logged locally, held, and a "
+                 "sent record carries delivery_state logged_and_held (routes/backlog.py). Previously: RF13 "
+                 "recommends treating existing `sent` as a local communication log until live provider "
+                 "delivery is implemented.",
     },
     {
         "decision": "Decide first live communication channel.",
@@ -39,8 +41,10 @@ FOUNDER_DECISIONS = [
         "status": "decided 2026-09-09",
         "phase": "RF13, RF14, RF18",
         "notes": "FD-2026-09-09-16: guardian-only under 13, guardian-copy for 13 to 17; no direct minor "
-                 "messaging at launch. Previously: Confirm guardian-only, guardian-copy, or direct minor "
-                 "messaging before stronger claims.",
+                 "messaging at launch. Built: core/minor_communication.py recipient rules applied on "
+                 "POST /messages and Group Messaging custom audiences, recorded on the row and audited "
+                 "(docs/MINOR_MESSAGING_RULES.md). Previously: Confirm guardian-only, guardian-copy, or "
+                 "direct minor messaging before stronger claims.",
     },
     {
         "decision": "Decide provider/trainer messaging scope.",
@@ -215,14 +219,15 @@ def build_rf13_messaging_notifications_delivery_truth(root: Path = ROOT) -> Dict
             if _contains_all(
                 group_messaging,
                 [
-                    'sent: "logged locally"',
-                    "Log locally",
-                    "Local communication log",
+                    'sent: "logged locally, held"',
+                    "Log locally and hold",
+                    "Local communication log, held (not delivered)",
                     "Current records track channel intent and local status without sending external push notifications.",
                 ],
             )
             else "blocked",
-            evidence="Group Messaging UI labels local status as logged locally rather than claiming provider delivery.",
+            evidence="Group Messaging UI labels a sent record as logged locally and held (FD-2026-09-09-15) "
+                     "rather than claiming provider delivery; the record carries delivery_state logged_and_held.",
             next_action="RF17 should hide/demote or further label any remaining feature-shell communication surfaces if founder wants fewer readiness surfaces.",
         ),
         RF13Row(

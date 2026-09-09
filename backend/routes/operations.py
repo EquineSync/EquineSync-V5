@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from core.minor_communication import (
+    apply_message_minor_recipient_rules,
     audit_safe_minor_communication_metadata,
     message_guardian_minor_safeguarding_gate,
     message_minor_communication_gate,
@@ -775,6 +776,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 _db=db,
             )
             raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(v11_gate))
+        # FD-2026-09-09-16: guardian-only under 13, guardian-copy for 13 to 17.
+        # The guards above decided the message may exist; this decides who
+        # receives it, and the row records what was held and who was copied.
+        doc, recipient_policy = await apply_message_minor_recipient_rules(db=db, actor_user=user, message=doc)
+        if recipient_policy:
+            await audit.record(
+                action="minor_communication.recipients_adjusted", user=user, request=request,
+                resource_type="student_profile",
+                resource_id=(doc.get("student_profile_id") or None),
+                metadata=recipient_policy,
+            )
         doc.update({
             "id": new_id(),
             "from_user_id": user["id"],

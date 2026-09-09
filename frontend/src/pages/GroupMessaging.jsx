@@ -7,7 +7,8 @@ import QuickAddSheet from "../components/QuickAddSheet";
 
 const STATUSES = ["draft", "queued", "sent"];
 const STATUS_TONE = { draft: "neutral", queued: "warning", sent: "success" };
-const DISPLAY_LABELS = { draft: "draft", queued: "queued", sent: "logged locally" };
+// FD-2026-09-09-15: "sent" means logged locally and held until a live delivery provider is active.
+const DISPLAY_LABELS = { draft: "draft", queued: "queued", sent: "logged locally, held" };
 const ADD_FIELDS = [
   { key: "subject", label: "Subject", required: true, placeholder: "Message subject", full: true },
   { key: "audience", label: "Audience", kind: "select", opts: ["all_staff", "owners", "trainers", "custom"] },
@@ -121,6 +122,7 @@ export default function GroupMessaging() {
           <div className="flex-1 text-[13px] text-equine-inkMuted leading-relaxed">
             <div>
               Push notification payload previews are app-token shaped. Current records track channel intent and local status without sending external push notifications.
+              <span className="block mt-1">A message marked sent is logged locally and held until a live delivery provider is active; nothing leaves EquineSync. Custom audiences follow the minor rules: a recipient under 13 is replaced by their guardians, a recipient of 13 to 17 has their guardians copied.</span>
               {placeholders[0] && <span className="block mt-1 text-equine-inkSoft">{placeholders[0].ready_for.join(" · ")}</span>}
             </div>
           </div>
@@ -202,9 +204,14 @@ export default function GroupMessaging() {
                 <div className="hairline mt-4 pt-3 flex flex-wrap items-center gap-2">
                   {status !== "sent" ? (
                     <button type="button" onClick={() => setStatus(record, status === "draft" ? "queued" : "sent")} className="btn-secondary text-[12px] py-2 px-4 inline-flex items-center gap-1">
-                      <Send className="w-3.5 h-3.5" /> {status === "draft" ? "Queue" : "Log locally"}
+                      <Send className="w-3.5 h-3.5" /> {status === "draft" ? "Queue" : "Log locally and hold"}
                     </button>
-                  ) : <span className="text-[12px] text-equine-inkSoft">Local communication log</span>}
+                  ) : <span className="text-[12px] text-equine-inkSoft">Local communication log, held (not delivered)</span>}
+                  {data.minor_recipient_policy && (
+                    <span className="text-[12px] text-equine-inkSoft" data-testid="group-message-minor-policy">
+                      Minor rules applied: {data.minor_recipient_policy.held_from_user_ids?.length || 0} held, {data.minor_recipient_policy.guardian_copies_added?.length || 0} guardian copies
+                    </span>
+                  )}
                   <button type="button" onClick={() => archiveRecord(record)} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">
                     Archive
                   </button>
