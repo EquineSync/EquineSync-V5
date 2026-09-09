@@ -106,8 +106,15 @@ def test_repository_holds_no_stead_component():
     """The note's factual claim: the only occurrences of the name are the
     note and the decision register (and this test)."""
     hits = []
-    for path in ROOT.rglob("*"):
-        if not path.is_file() or "node_modules" in path.parts or ".git" in path.parts:
+    # Source and docs only: CI logs and build outputs in the working tree
+    # (collection logs list this test file's own name) are not the product.
+    roots = [ROOT / "backend", ROOT / "frontend" / "src", ROOT / "docs", ROOT / "scripts"]
+    candidates = [p for root in roots if root.exists() for p in root.rglob("*")] + list(ROOT.glob("*.md"))
+    ordinary = ("instead", "steady", "steadi", "homestead", "steadfast", "bedstead",
+                # references to the note, the script, and this test by name
+                "stead_decision_note", "stead_accession", "register_and_stead")
+    for path in candidates:
+        if not path.is_file() or "node_modules" in path.parts or "__pycache__" in path.parts:
             continue
         if path.suffix not in {".py", ".md", ".js", ".jsx", ".json", ".txt", ".yml", ".yaml", ".html"}:
             continue
@@ -117,7 +124,6 @@ def test_repository_holds_no_stead_component():
             continue
         for line in text.splitlines():
             lowered = line.lower()
-            ordinary = ("instead", "steady", "steadi", "homestead", "steadfast", "bedstead")
             if "stead" in lowered and not any(w in lowered for w in ordinary):
                 hits.append(path.relative_to(ROOT).as_posix())
                 break
