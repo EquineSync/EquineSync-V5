@@ -20,6 +20,7 @@ from typing import Any, Dict
 import pytest, requests
 from pymongo import MongoClient
 from dotenv import load_dotenv
+from _signup_fixtures import signup_fields  # noqa: E402
 
 sys.path.insert(0, "/app/backend")
 load_dotenv("/app/backend/.env")
@@ -51,7 +52,7 @@ def _signup(role="horse_owner"):
     email = f"hl1d_{uuid.uuid4().hex[:10]}@example.com"
     r = requests.post(f"{API}/auth/signup",
                       json={"email": email, "password": "securepass1",
-                            "full_name": "HL1D Test", "role": role}, timeout=15)
+                            "full_name": "HL1D Test", "role": role, **signup_fields(role)}, timeout=15)
     r.raise_for_status()
     return r.json()
 

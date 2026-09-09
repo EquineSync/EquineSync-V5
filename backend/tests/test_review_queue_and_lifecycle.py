@@ -17,6 +17,7 @@ import pathlib
 import time
 
 import requests
+from _signup_fixtures import signup_fields  # noqa: E402
 
 
 def _base_url():
@@ -40,6 +41,7 @@ def _signup(role: str, *, tier: str | None = None):
         "password": "phase14pass",
         "full_name": f"P14 {role}",
         "role": role,
+        **signup_fields(role),
     }
     if tier:
         p["tier"] = tier
