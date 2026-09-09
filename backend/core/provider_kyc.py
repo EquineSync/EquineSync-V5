@@ -327,8 +327,8 @@ def admin_view(user_row: Dict[str, Any], *, now: Optional[datetime] = None) -> D
 
 # --- inbox + email -----------------------------------------------------------------
 
-async def _inbox(db, user_id: str, *, event_type: str, title: str, summary: str, resource_id: str,
-                 now: datetime) -> None:
+async def notify_inbox(db, user_id: str, *, event_type: str, title: str, summary: str, resource_id: str,
+                       now: datetime, category: str = "provider_kyc") -> None:
     """Same document shape notifications.py's ``_deliver_inbox`` writes."""
     ts = iso(now)
     await db.notifications.insert_one({
@@ -336,7 +336,7 @@ async def _inbox(db, user_id: str, *, event_type: str, title: str, summary: str,
         "user_id": user_id,
         "event_id": resource_id,
         "event_type": event_type,
-        "category": "provider_kyc",
+        "category": category,
         "title": title,
         "summary": summary,
         "task_id": None,
@@ -383,32 +383,82 @@ def _describe_outstanding(elig: Dict[str, Any]) -> str:
 
 # --- the webhook entry point ------------------------------------------------------------
 
+# Rows that carry a Connected Account: individuals (users) and, under KYC-2,
+# practices. Each target names its collection, the metadata key Stripe
+# carries back to us, and the audit/ledger id field.
+_INDIVIDUAL_TARGET = {"collection": "users", "id_field": "user_id", "metadata_key": "equinesync_user_id",
+                      "kind": "individual", "where": "Provider > Payments"}
+_PRACTICE_TARGET = {"collection": "provider_practices", "id_field": "practice_id",
+                    "metadata_key": "equinesync_practice_id", "kind": "practice",
+                    "where": "Provider > Payments > Practice"}
+TARGETS = (_INDIVIDUAL_TARGET, _PRACTICE_TARGET)
+
+
+async def practice_recipients(db, practice: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Who is told about a practice account's step-up or deadline: the
+    Authorized Representative on file (§3.4); if none, every active member
+    who may manage the account (owner / authorized_representative)."""
+    rep = practice.get("authorized_representative") or {}
+    if rep.get("user_id"):
+        user = await db.users.find_one({"id": rep["user_id"]}, {"_id": 0})
+        if user:
+            return [user]
+    memberships = await db.provider_practice_memberships.find(
+        {"practice_id": practice.get("id"), "status": "active",
+         "role": {"$in": ["owner", "authorized_representative"]}}, {"_id": 0},
+    ).to_list(100)
+    out: List[Dict[str, Any]] = []
+    for m in memberships:
+        user = await db.users.find_one({"id": m.get("user_id")}, {"_id": 0})
+        if user and user.get("id") not in {u.get("id") for u in out}:
+            out.append(user)
+    return out
+
+
+async def resolve_account_target(db, account_obj: Dict[str, Any]):
+    """Find the row that owns a Stripe Account: by stored account id first,
+    then by the metadata we stamped at creation. Individuals are checked
+    before practices. Returns (target, row, recipients) or None."""
+    account_id = account_obj.get("id")
+    metadata = account_obj.get("metadata") or {}
+    for target in TARGETS:
+        coll = db[target["collection"]]
+        row = await coll.find_one({"stripe_connect_account_id": account_id}, {"_id": 0})
+        if not row:
+            meta_id = (metadata.get(target["metadata_key"]) or "").strip()
+            if meta_id:
+                row = await coll.find_one({"id": meta_id}, {"_id": 0})
+        if row:
+            recipients = [row] if target is _INDIVIDUAL_TARGET else await practice_recipients(db, row)
+            return target, row, recipients
+    return None
+
+
 async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional[datetime] = None,
                                request=None) -> Optional[Dict[str, Any]]:
     """Write the eligibility object (and the legacy four-value status) for
-    the user who owns this Connected Account. Returns the stored object, or
-    None when no user carries the account.
+    the row that owns this Connected Account — a user (KYC-1) or a practice
+    (KYC-2). Returns the stored object, or None when nothing carries the
+    account.
 
     Step-up (§3.4): when requirements become currently due, or a deadline
-    appears, and the previous snapshot had neither, the provider is told
-    in-app at once and by email when the staged-automation flag allows, and
-    the audit trail records ``provider.kyc.step_up_required``. A move into
-    ``restricted`` or ``disabled`` is audited too. Idempotent: the same
-    Stripe snapshot twice changes nothing and notifies nobody.
+    appears, and the previous snapshot had neither, the provider (or the
+    practice's Authorized Representative) is told in-app at once and by
+    email when the staged-automation flag allows, and the audit trail
+    records ``provider.kyc.step_up_required``. A move into ``restricted``
+    or ``disabled`` is audited too. Idempotent: the same Stripe snapshot
+    twice changes nothing and notifies nobody.
     """
     current = now or now_utc()
     account_id = account_obj.get("id")
     if not account_id:
         return None
-    user = await db.users.find_one({"stripe_connect_account_id": account_id}, {"_id": 0})
-    if not user:
-        meta_user_id = ((account_obj.get("metadata") or {}).get("equinesync_user_id") or "").strip()
-        if meta_user_id:
-            user = await db.users.find_one({"id": meta_user_id}, {"_id": 0})
-    if not user:
+    resolved = await resolve_account_target(db, account_obj)
+    if not resolved:
         return None
+    target, row, recipients = resolved
 
-    existing = user.get("payout_eligibility") or {}
+    existing = row.get("payout_eligibility") or {}
     elig = build_eligibility(account_obj, existing=existing, now=current)
     legacy = connect_status_from_account(account_obj)
 
@@ -427,41 +477,51 @@ async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional
         # A fresh requirement cycle: earlier reminders no longer apply.
         elig["reminders_sent"] = []
 
-    await db.users.update_one(
-        {"id": user["id"]},
+    await db[target["collection"]].update_one(
+        {"id": row["id"]},
         {"$set": {
             "payout_eligibility": elig,
             "stripe_connect_status": legacy,
             "stripe_connect_updated_at": iso(current),
         }},
     )
+    ident = {target["id_field"]: row["id"]}
+    if target is not _INDIVIDUAL_TARGET:
+        ident["kind"] = target["kind"]
+        ident["recipient_user_ids"] = [u.get("id") for u in recipients]
 
     if step_up:
         outstanding = _describe_outstanding(elig)
-        await _inbox(
-            db, user["id"], event_type="provider.kyc.step_up_required",
-            title="Payment verification needed",
-            summary=f"Stripe needs {outstanding} to keep your payouts active. Open Provider > Payments to continue.",
-            resource_id=account_id, now=current,
-        )
-        delivery = await _email(
-            db, user, event_type="provider.kyc.step_up_required",
-            subject="EquineSync — payment verification needed",
-            body=(f"Stripe needs {outstanding} to keep your EquineSync payouts active. "
-                  "Sign in and open Provider > Payments to complete verification."),
-            now=current,
-        )
+        subject_name = row.get("name") if target is _PRACTICE_TARGET else None
+        prefix = f"{subject_name}: " if subject_name else ""
+        deliveries = []
+        for recipient in recipients:
+            await notify_inbox(
+                db, recipient["id"], event_type="provider.kyc.step_up_required",
+                title="Payment verification needed",
+                summary=(f"{prefix}Stripe needs {outstanding} to keep payouts active. "
+                         f"Open {target['where']} to continue."),
+                resource_id=account_id, now=current,
+            )
+            deliveries.append(await _email(
+                db, recipient, event_type="provider.kyc.step_up_required",
+                subject="EquineSync — payment verification needed",
+                body=(f"{prefix}Stripe needs {outstanding} to keep EquineSync payouts active. "
+                      f"Sign in and open {target['where']} to complete verification."),
+                now=current,
+            ))
         await audit.record(
-            action="provider.kyc.step_up_required", actor_role="system", barn_id=user.get("barn_id"),
+            action="provider.kyc.step_up_required", actor_role="system", barn_id=row.get("barn_id"),
             request=request, resource_type="stripe_connect_account", resource_id=account_id,
-            metadata={"user_id": user["id"], "status": elig["status"], "reasons": elig["reasons"],
-                      "current_deadline": elig["current_deadline"], "email": delivery},
+            metadata={**ident, "status": elig["status"], "reasons": elig["reasons"],
+                      "current_deadline": elig["current_deadline"],
+                      "email": deliveries[0] if len(deliveries) == 1 else deliveries},
         )
     if status_changed and elig["stripe_status"] in (RESTRICTED, DISABLED):
         await audit.record(
-            action=f"provider.kyc.{elig['stripe_status']}", actor_role="system", barn_id=user.get("barn_id"),
+            action=f"provider.kyc.{elig['stripe_status']}", actor_role="system", barn_id=row.get("barn_id"),
             request=request, resource_type="stripe_connect_account", resource_id=account_id,
-            metadata={"user_id": user["id"], "from": previous_stripe_status, "reasons": elig["reasons"],
+            metadata={**ident, "from": previous_stripe_status, "reasons": elig["reasons"],
                       "disabled_reason": elig["disabled_reason"]},
         )
     return elig
@@ -512,47 +572,56 @@ async def run_provider_kyc_reminder_tick(db, *, now: Optional[datetime] = None,
                                          offsets_days: Iterable[int] = REMINDER_OFFSETS_DAYS) -> Dict[str, Any]:
     """Remind providers of an approaching Stripe deadline at each offset,
     once per offset per requirement cycle. In-app always; email only when
-    the staged-automation flag allows. Shared by the manual admin endpoint
-    and any future loop, so neither can drift."""
+    the staged-automation flag allows. Individuals and practices alike (a
+    practice's reminder goes to its Authorized Representative). Shared by
+    the manual admin endpoint and any future loop, so neither can drift."""
     current = now or now_utc()
-    rows = await db.users.find(
-        {"payout_eligibility.current_deadline": {"$ne": None}}, {"_id": 0},
-    ).to_list(10_000)
     stats = {"scanned": 0, "reminded": 0}
     sent: List[Dict[str, Any]] = []
-    for user in rows:
-        elig = user.get("payout_eligibility") or {}
-        deadline = parse_iso(elig.get("current_deadline"))
-        if not deadline or effective_status(elig, current) not in (PENDING_VERIFICATION, RESTRICTED):
-            continue
-        stats["scanned"] += 1
-        already = set(elig.get("reminders_sent") or [])
-        remaining = deadline - current
-        for days in sorted(offsets_days, reverse=True):
-            key = f"{days}d"
-            if key in already or remaining.total_seconds() > days * 86400 or remaining.total_seconds() <= 0:
+    for target in TARGETS:
+        rows = await db[target["collection"]].find(
+            {"payout_eligibility.current_deadline": {"$ne": None}}, {"_id": 0},
+        ).to_list(10_000)
+        for row in rows:
+            elig = row.get("payout_eligibility") or {}
+            deadline = parse_iso(elig.get("current_deadline"))
+            if not deadline or effective_status(elig, current) not in (PENDING_VERIFICATION, RESTRICTED):
                 continue
-            outstanding = _describe_outstanding(elig)
-            await _inbox(
-                db, user["id"], event_type="provider.kyc.deadline_reminder",
-                title=f"Payment verification due in {days} day{'s' if days != 1 else ''}",
-                summary=f"Stripe still needs {outstanding}. Open Provider > Payments to finish.",
-                resource_id=user.get("stripe_connect_account_id") or user["id"], now=current,
-            )
-            delivery = await _email(
-                db, user, event_type="provider.kyc.deadline_reminder",
-                subject=f"EquineSync — payment verification due in {days} day{'s' if days != 1 else ''}",
-                body=f"Stripe still needs {outstanding}. Sign in and open Provider > Payments to finish.",
-                now=current,
-            )
-            already.add(key)
-            await db.users.update_one({"id": user["id"]}, {"$set": {"payout_eligibility.reminders_sent": sorted(already)}})
-            await audit.record(
-                action="provider.kyc.deadline_reminder", actor_role="system", barn_id=user.get("barn_id"),
-                resource_type="stripe_connect_account", resource_id=user.get("stripe_connect_account_id"),
-                metadata={"user_id": user["id"], "offset_days": days, "current_deadline": elig.get("current_deadline"),
-                          "email": delivery},
-            )
-            stats["reminded"] += 1
-            sent.append({"user_id": user["id"], "offset_days": days, "email": delivery})
+            stats["scanned"] += 1
+            recipients = [row] if target is _INDIVIDUAL_TARGET else await practice_recipients(db, row)
+            prefix = f"{row.get('name')}: " if target is _PRACTICE_TARGET and row.get("name") else ""
+            already = set(elig.get("reminders_sent") or [])
+            remaining = deadline - current
+            for days in sorted(offsets_days, reverse=True):
+                key = f"{days}d"
+                if key in already or remaining.total_seconds() > days * 86400 or remaining.total_seconds() <= 0:
+                    continue
+                outstanding = _describe_outstanding(elig)
+                plural = "s" if days != 1 else ""
+                deliveries = []
+                for recipient in recipients:
+                    await notify_inbox(
+                        db, recipient["id"], event_type="provider.kyc.deadline_reminder",
+                        title=f"Payment verification due in {days} day{plural}",
+                        summary=f"{prefix}Stripe still needs {outstanding}. Open {target['where']} to finish.",
+                        resource_id=row.get("stripe_connect_account_id") or row["id"], now=current,
+                    )
+                    deliveries.append(await _email(
+                        db, recipient, event_type="provider.kyc.deadline_reminder",
+                        subject=f"EquineSync — payment verification due in {days} day{plural}",
+                        body=f"{prefix}Stripe still needs {outstanding}. Sign in and open {target['where']} to finish.",
+                        now=current,
+                    ))
+                already.add(key)
+                await db[target["collection"]].update_one(
+                    {"id": row["id"]}, {"$set": {"payout_eligibility.reminders_sent": sorted(already)}})
+                delivery = deliveries[0] if len(deliveries) == 1 else deliveries
+                await audit.record(
+                    action="provider.kyc.deadline_reminder", actor_role="system", barn_id=row.get("barn_id"),
+                    resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id"),
+                    metadata={target["id_field"]: row["id"], "offset_days": days,
+                              "current_deadline": elig.get("current_deadline"), "email": delivery},
+                )
+                stats["reminded"] += 1
+                sent.append({target["id_field"]: row["id"], "offset_days": days, "email": delivery})
     return {"stats": stats, "sent": sent, "external_notifications_enabled": external_notifications_enabled()}

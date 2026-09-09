@@ -105,6 +105,7 @@ from routes.trainer_intake import build_router as build_trainer_intake_router
 from routes.trainer_operating_center import build_router as build_trainer_operating_center_router
 from routes.service_provider_center import build_router as build_service_provider_center_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
+from routes.provider_practices import build_router as build_provider_practices_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
 from routes.barn_invoice_payments import build_router as build_barn_invoice_payments_router
 from routes.manager_intake import build_router as build_manager_intake_router
@@ -432,6 +433,18 @@ api_router.include_router(build_trainer_billing_packages_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
+
+# KYC-2 — practice-level Connected Accounts (routes/provider_practices.py):
+# practices, memberships, the Authorized Representative attestation, and the
+# practice's own Express account (business_type company), all behind
+# PROVIDER_PRACTICE_ACCOUNTS_ENABLED (every route is 404 while it is off).
+# Authenticated provider routes only: a practice account's account.updated
+# events arrive on the provider-payments webhook above and are routed to the
+# practice row by core/provider_kyc.py.
+api_router.include_router(build_provider_practices_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
 
 # G1 — barn invoice collection: the anonymous Stripe webhook that confirms
 # an owner's Checkout payment of a barn invoice and syncs the barn's Connect
