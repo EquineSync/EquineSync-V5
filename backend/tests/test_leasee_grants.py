@@ -327,3 +327,27 @@ def test_server_wiring_indexes_and_docs():
         assert needle in doc, needle
     assert lg.STATUSES == ("pending", "active", "revoked", "expired")
     assert lg.LESSEE_ROLES == ("horse_owner", "parent", "rider")
+
+
+def test_frontend_surfaces_use_the_grant_routes_and_keep_owner_oversight():
+    """The owner's horse view, the staff horse profile, and the owner portal
+    carry the leasee surfaces, all through the routes above; the owner-safe
+    page keeps its private-term boundary."""
+    panel = (ROOT / "frontend" / "src" / "components" / "LeaseeGrantsPanel.jsx").read_text(encoding="utf-8")
+    for needle in ("`/horses/${horseId}/leasee-grants`", "`/horses/${horseId}/leasee-grants/${grant.id}/revoke`",
+                   'api.get("/me/leasee-grants")', "The owner keeps oversight and may end any grant.",
+                   'e?.response?.status === 403', "waits as pending and activates when that person joins the barn",
+                   'data-testid="leasee-grants-panel"', "leasee-grant-revoke-", "leasee-grant-history-"):
+        assert needle in panel, needle
+    # Revoke is offered to the owner and oversight roles for any grant, and to the issuer of a grant.
+    assert 'OVERSIGHT_ROLES = new Set(["owner", "admin", "barn_manager"])' in panel
+    assert "grant.granted_by_user_id === user?.id" in panel
+    owner_page = (ROOT / "frontend" / "src" / "pages" / "OwnerCareLedger.jsx").read_text(encoding="utf-8")
+    assert 'data-testid="owner-leasee-access-section"' in owner_page
+    assert "<LeaseeGrantsPanel horseId={horseId} />" in owner_page
+    profile = (ROOT / "frontend" / "src" / "pages" / "HorseProfile.jsx").read_text(encoding="utf-8")
+    assert '"Leasee access"' in profile and 'tab === "Leasee access" && canManage' in profile
+    portal = (ROOT / "frontend" / "src" / "pages" / "OwnerPortal.jsx").read_text(encoding="utf-8")
+    assert "usesOwnerSafeHorseList && <MyLeaseeAccessCard" in portal
+    doc = (ROOT / "docs" / "LEASEE_ACCESS.md").read_text(encoding="utf-8")
+    assert "LeaseeGrantsPanel.jsx" in doc
