@@ -533,8 +533,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                           "billing_cycle": None,
                           "entitlements_snapshot": snapshot,
                           "updated_at": now, "last_event_at": now},
+                 # No stripe_subscription_id on a manual/free row: the field is
+                 # Stripe-only and the unique index covers strings only.
                  "$setOnInsert": {"barn_id": barn["id"],
-                                  "stripe_subscription_id": None,
                                   "plan_tier_code": tier,
                                   "owner_user_id": user.get("id"),
                                   "amount_cents": 0,

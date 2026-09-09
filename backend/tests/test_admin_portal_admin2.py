@@ -326,13 +326,15 @@ def test_activity_feed_requires_platform_role():
     "/admin/portal/subscription-health",
     "/admin/portal/activity",
 ])
-def test_no_mutations_exposed_on_admin2_endpoints(path):
+def test_no_mutations_exposed_on_admin2_endpoints(client, path):
     """Codex round-1 invariant extended to Admin-2: POST/PUT/PATCH/DELETE
     on any new dashboard endpoint must be rejected (no mutation surface)."""
+    # In-process app client (conftest ``client``, Mongo-gated): this invariant
+    # needs no running server and no seeded data, so it runs in CI, not as ``live``.
     for method in ("post", "put", "patch", "delete"):
-        r = getattr(requests, method)(
-            f"{API}{path}",
-            timeout=10,
+        r = client.request(
+            method.upper(),
+            f"/api{path}",
             headers={"Content-Type": "application/json"},
             json={},
         )

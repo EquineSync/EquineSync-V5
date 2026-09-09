@@ -89,6 +89,31 @@ BARN_BACKFILL_COLLECTIONS = [
 _PRESERVE_EXPLICIT_NULL_COLLECTIONS = frozenset({"users"})
 
 
+async def _ensure_partial_unique_stripe_subscription_index(db) -> None:
+    """Unique on ``subscriptions.stripe_subscription_id`` only when the field
+    is a string. Replaces the earlier sparse unique index (same name) in
+    place: Mongo refuses to change an existing index's options, so a legacy
+    sparse index is dropped first, then the partial one is created.
+    Idempotent on every later boot."""
+    name = "stripe_subscription_id_1"
+    partial = {"stripe_subscription_id": {"$type": "string"}}
+    existing = None
+    try:
+        for info in await db.subscriptions.list_indexes().to_list(100):
+            if info.get("name") == name:
+                existing = info
+                break
+    except Exception:
+        existing = None
+    if existing is not None and existing.get("partialFilterExpression") != partial:
+        await db.subscriptions.drop_index(name)
+        existing = None
+    if existing is None:
+        await db.subscriptions.create_index(
+            "stripe_subscription_id", unique=True, partialFilterExpression=partial,
+        )
+
+
 async def _backfill_barn_id(db) -> int:
     """Idempotent, additive backfill of barn_id=primary on legacy documents.
 
@@ -268,7 +293,10 @@ def register_lifecycle(app, *, send_nudges):
             await db.billing_events.create_index("stripe_event_id", unique=True)
             await db.subscription_invoices.create_index("stripe_invoice_id", unique=True)
             await db.payments.create_index("stripe_payment_intent_id", unique=True)
-            await db.subscriptions.create_index("stripe_subscription_id", unique=True, sparse=True)
+            # Partial, not sparse: a sparse unique index still indexes an
+            # explicit null, so two manual/free rows (which have no Stripe
+            # subscription) collided on it. Only real Stripe ids are unique.
+            await _ensure_partial_unique_stripe_subscription_index(db)
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt

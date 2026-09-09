@@ -704,10 +704,13 @@ def test_support_detail_recent_activity_is_audit_log_only(db):
     "/admin/portal/audit-logs/al_doesnotexist",
     "/admin/portal/alerts",
 ])
-def test_no_mutations_exposed_on_audit_or_alerts(path):
+def test_no_mutations_exposed_on_audit_or_alerts(client, path):
+    # In-process app client (conftest ``client``, Mongo-gated): this invariant
+    # needs no running server and no seeded data, so it runs in CI, not as ``live``.
     for method in ("post", "put", "patch", "delete"):
-        r = getattr(requests, method)(
-            f"{API}{path}", timeout=10,
+        r = client.request(
+            method.upper(),
+            f"/api{path}",
             headers={"Content-Type": "application/json"}, json={},
         )
         assert r.status_code in (401, 403, 405), (

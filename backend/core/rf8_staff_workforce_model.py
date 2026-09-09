@@ -83,7 +83,11 @@ def build_rf8_staff_workforce_model(root: Path = ROOT) -> Dict[str, object]:
             if _contains_all(
                 backlog,
                 [
-                    '@router.get("/staff-portal/staff-directory")',
+                    # The decorator now also carries the structural capability
+                    # dependency (test_capability_route_dependency_guard), so it
+                    # spans lines; pin the path and both gates.
+                    '"/staff-portal/staff-directory",',
+                    'require_capability("staff:read", get_current_user)',
                     'require_permission(user, "staff:read")',
                     '"role": {"$in": sorted(STAFF_ROLES)}',
                     '"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1',
