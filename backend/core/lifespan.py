@@ -328,6 +328,16 @@ def register_lifecycle(app, *, send_nudges):
 
             await db.service_providers.create_index([("barn_id", 1), ("category", 1)])
 
+            # KYC-2 — practice-level Connected Accounts (core/provider_practices.py):
+            # one membership row per (practice, user); account-id lookup for
+            # the account.updated webhook.
+            await db.provider_practices.create_index("id", unique=True)
+            await db.provider_practices.create_index("stripe_connect_account_id")
+            await db.provider_practice_memberships.create_index(
+                [("practice_id", 1), ("user_id", 1)], unique=True
+            )
+            await db.provider_practice_memberships.create_index("user_id")
+
             await db.horse_provider_assignments.create_index("horse_id")
             await db.horse_provider_assignments.create_index(
                 [("barn_id", 1), ("next_due_date", 1)]
