@@ -55,6 +55,7 @@ from core import audit
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 from core import signup_requirements as signup_rules
 from core import limited_trial
+from core import leasee_grants
 
 logger = logging.getLogger(__name__)
 
@@ -372,6 +373,9 @@ def build_router(db) -> APIRouter:
             "created_at": now_iso(),
         }
         await db.users.insert_one(user)
+        # FD-08: a leasee grant issued to this email before the account
+        # existed becomes active now (same barn only).
+        await leasee_grants.activate_pending_grants(db, user)
         # Issue + send an email-verification token (best-effort; never blocks signup).
         verify_ttl = email_verify_ttl_hours()
         raw_verify = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, verify_ttl)
@@ -518,6 +522,9 @@ def build_router(db) -> APIRouter:
             "created_at": now_iso(),
         }
         await db.users.insert_one(user)
+        # FD-08: a leasee grant issued to this email before the account
+        # existed becomes active now (same barn only).
+        await leasee_grants.activate_pending_grants(db, user)
         # Best-effort verification email (never blocks signup).
         verify_ttl = email_verify_ttl_hours()
         raw_verify = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, verify_ttl)

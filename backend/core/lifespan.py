@@ -338,6 +338,12 @@ def register_lifecycle(app, *, send_nudges):
             )
             await db.provider_practice_memberships.create_index("user_id")
 
+            # FD-08 — leasee access grants (core/leasee_grants.py).
+            await db.horse_access_grants.create_index("id", unique=True)
+            await db.horse_access_grants.create_index([("horse_id", 1), ("status", 1)])
+            await db.horse_access_grants.create_index([("grantee_user_id", 1), ("status", 1)])
+            await db.horse_access_grants.create_index([("grantee_email", 1), ("status", 1)])
+
             await db.horse_provider_assignments.create_index("horse_id")
             await db.horse_provider_assignments.create_index(
                 [("barn_id", 1), ("next_due_date", 1)]
