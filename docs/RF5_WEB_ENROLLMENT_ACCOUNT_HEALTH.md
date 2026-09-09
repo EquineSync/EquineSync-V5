@@ -15,6 +15,31 @@
 - **Leasee access is recorded as invite-only** from the horse owner or the horse's assigned
   trainer (`leasee_invite_rule`); the landing copy names the rule and grants nothing itself.
 
+## Required sign-up fields per path (FD-2026-09-09-06)
+
+Decided 9 Sep 2026 and enforced server-side by `core/signup_requirements.py` on
+`POST /auth/signup`; the sign-up page collects the same fields before the account is created.
+
+- **Every decided path:** name, email, password, phone, country, state or province, and
+  explicit consent to the Terms of Service and the Privacy Policy (stored as
+  `signup_consent` with the policy versions and timestamp).
+- **Horse owner:** horse name, relationship to the horse (owner, co-owner, lessee,
+  authorized agent, rider, guardian, staff), stable or facility association if applicable.
+  The limited individual-owner trial is this path; the facility, trainer, or provider it
+  names is the association.
+- **Trainer:** business or individual display name, facility affiliation, service area,
+  role type (independent, facility trainer, clinician).
+- **Barn owner / facility:** facility legal or display name, physical address, facility
+  role authority (owner, manager, authorized agent).
+- **Service provider:** provider type (veterinarian, farrier, body worker, dentist, hauler,
+  other), billing identity (individual or business), service area, and a credential or
+  license number when the provider type is veterinarian or farrier.
+- **Rider:** unchanged; invite-first with the limited fallback, birthdate age gate only.
+
+A request missing any of these is refused with `422 signup_fields_required`, naming every
+missing field; the refusal is audited and creates nothing. Review gating (FD-07) is
+unchanged: trainers, barn owners, and service providers still land in `pending_review`.
+
 ## Account health
 
 - `/auth/me` carries `facility_status` and `dunning_status` so the shell can show the

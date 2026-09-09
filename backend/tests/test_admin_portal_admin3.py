@@ -31,6 +31,7 @@ import pytest
 import requests
 from pymongo import MongoClient
 from dotenv import load_dotenv
+from _signup_fixtures import signup_fields  # noqa: E402
 
 sys.path.insert(0, "/app/backend")
 load_dotenv("/app/backend/.env")
@@ -63,7 +64,7 @@ def _signup(role: str = "horse_owner") -> dict:
     r = requests.post(
         f"{API}/auth/signup",
         json={"email": email, "password": "securepass1",
-              "full_name": "Adm3 Test", "role": role},
+              "full_name": "Adm3 Test", "role": role, **signup_fields(role)},
         timeout=15,
     )
     r.raise_for_status()
@@ -462,7 +463,7 @@ def test_suspended_user_cannot_log_in(db):
     r = requests.post(
         f"{API}/auth/signup",
         json={"email": email, "password": pw, "full_name": "Suspend Login Test",
-              "role": "horse_owner"},
+              "role": "horse_owner", **signup_fields("horse_owner")},
         timeout=15,
     )
     assert r.status_code == 200
@@ -500,7 +501,7 @@ def test_suspended_user_refresh_token_is_rejected(db):
     requests.post(
         f"{API}/auth/signup",
         json={"email": email, "password": pw, "full_name": "Refresh Test",
-              "role": "horse_owner"},
+              "role": "horse_owner", **signup_fields("horse_owner")},
         timeout=15,
     )
     login = requests.post(f"{API}/auth/login",
@@ -542,7 +543,7 @@ def test_reactivate_restores_login_and_protected_access(db):
     requests.post(
         f"{API}/auth/signup",
         json={"email": email, "password": pw, "full_name": "React Test",
-              "role": "horse_owner"},
+              "role": "horse_owner", **signup_fields("horse_owner")},
         timeout=15,
     )
     login1 = requests.post(f"{API}/auth/login",
