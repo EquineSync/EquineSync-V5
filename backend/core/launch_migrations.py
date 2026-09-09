@@ -40,6 +40,13 @@ from core.permissions import STAFF_ROLES
 from core.tenancy import PRIMARY_BARN_ID
 
 TENANT_ID = "default"  # task engine tenant alias for the primary barn
+
+# FD-25: the launch-migration runner records its verification signals here
+# on an applied run, so the code they gate (the payroll staff-name filter in
+# routes/backlog.py) reads a persisted, audited verification rather than a
+# dry-run projection.
+LAUNCH_SIGNALS_COLLECTION = "launch_signals"
+PAYROLL_NAME_FILTER_SIGNAL = "payroll_name_filter_retirement_ready"
 ACTOR = "system:launch_migration"
 
 LEGACY_STAFF_STATUS_TO_TASK = {
@@ -425,11 +432,50 @@ async def run(db, categories: Optional[List[str]] = None, *, dry_run: bool = Tru
         reports["limited_trial"] = await stamp_limited_trial_expiry(db, dry_run=dry_run, now=current)
     payroll_name_only = (reports.get("staff_identity", {}).get("by_collection", {})
                          .get("time_clock_entries", {}).get("unresolved"))
+    # FD-25: the payroll staff-name filter is retired once no time-clock
+    # row is name-only. This is that verification signal.
+    payroll_ready = payroll_name_only == 0 if payroll_name_only is not None else None
+    if not dry_run and payroll_ready is not None:
+        await record_signal(db, PAYROLL_NAME_FILTER_SIGNAL, payroll_ready, now=current,
+                            detail={"time_clock_name_only": payroll_name_only})
     return {
         "dry_run": dry_run,
         "generated_at": iso(current),
         "reports": reports,
-        # FD-25: the payroll staff-name filter is retired once no time-clock
-        # row is name-only. This is that verification signal.
-        "payroll_name_filter_retirement_ready": payroll_name_only == 0 if payroll_name_only is not None else None,
+        "payroll_name_filter_retirement_ready": payroll_ready,
     }
+
+
+# --- verification signals (FD-25) ------------------------------------------------------------
+
+async def record_signal(db, key: str, value: bool, *, now: Optional[datetime] = None,
+                        detail: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Persist one verification signal from an applied run. The latest applied
+    run wins, so a later backfill that leaves name-only rows behind reopens
+    what an earlier one closed."""
+    current = now or now_utc()
+    row = {"key": key, "value": bool(value), "verified_at": iso(current), "detail": detail or {}}
+    existing = await db[LAUNCH_SIGNALS_COLLECTION].find_one({"key": key}, {"_id": 0})
+    if existing:
+        await db[LAUNCH_SIGNALS_COLLECTION].update_one({"key": key}, {"$set": row})
+    else:
+        await db[LAUNCH_SIGNALS_COLLECTION].insert_one(dict(row))
+    await audit.record(
+        action="launch_migration.signal_recorded", actor_role="system",
+        resource_type="launch_signal", resource_id=key,
+        metadata={"value": row["value"], "verified_at": row["verified_at"], **(detail or {})},
+    )
+    return row
+
+
+async def signal_value(db, key: str) -> Optional[bool]:
+    row = await db[LAUNCH_SIGNALS_COLLECTION].find_one({"key": key}, {"_id": 0})
+    if not row:
+        return None
+    return bool(row.get("value"))
+
+
+async def payroll_name_filter_retired(db) -> bool:
+    """FD-25 gate read by the payroll export: True only after an applied
+    staff-identity backfill verified that no time-clock row is name-only."""
+    return await signal_value(db, PAYROLL_NAME_FILTER_SIGNAL) is True

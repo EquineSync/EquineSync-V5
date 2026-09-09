@@ -29,7 +29,16 @@ RF5 documented the limited seven-day individual-owner trial for riders, guardian
 
 ## Payroll staff-name filter (FD-25)
 
-The founder retires the admin payroll staff-name filter after backfill verification. The runner reports `payroll_name_filter_retirement_ready` as true only when no `time_clock_entries` row is name-only after category 4 has run. The filter stays in `routes/backlog.py` until that reads true on production; the follow-up PR removes the `staff_name` path and keeps `staff_user_id` as the only selector.
+The founder retires the admin payroll staff-name filter after backfill verification. The runner reports `payroll_name_filter_retirement_ready` as true only when no `time_clock_entries` row is name-only after category 4 has run, and an **applied** run records that value in the `launch_signals` collection (audit `launch_migration.signal_recorded`); a dry run only projects it.
+
+The payroll export (`POST /staff-portal/payroll-export`, `routes/backlog.py`) reads the recorded signal on every call:
+
+| Signal recorded | `staff_name` in the request | Manifest `filters.staff_name_filter` |
+| --- | --- | --- |
+| none, or `false` | applied as the legacy exact-name filter | `legacy_until_backfill_verified` |
+| `true` | refused with 410 and a message naming `staff_user_id` | `retired` |
+
+Nothing is removed by hand: applying the backfill on production is the retirement, and a later applied run that finds new name-only rows records `false` and reopens the filter until they are resolved. `staff_user_id` is the selector in both states.
 
 ## Superseded surfaces (FD-25)
 
