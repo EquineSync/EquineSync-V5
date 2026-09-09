@@ -2061,6 +2061,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     def _can_use_owner_request_contract(user, horse) -> bool:
         role = (user.get("role") or "").strip().lower()
+        # FD-08: an active lessee may use the owner request contract.
+        if role in {"horse_owner", "parent", "rider"} and user.get("id") in (horse.get("lessee_user_ids") or []):
+            return True
         if role == "horse_owner":
             return _is_horse_owner_for(user, horse)
         if role == "parent":
@@ -2093,6 +2096,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"guardian_user_ids": uid},
             {"rider_user_id": uid},
             {"rider_user_ids": uid},
+            # FD-08: an active leasee grant (core/leasee_grants.py) reads like
+            # ownership on the owner-safe surfaces; the owner keeps oversight.
+            {"lessee_user_ids": uid},
         ]
 
     async def _list_owner_safe_horses(user) -> Dict[str, Any]:
