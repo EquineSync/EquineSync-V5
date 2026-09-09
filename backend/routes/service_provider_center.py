@@ -8,10 +8,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
 
 from core import audit
+from core import provider_reports as pr
+from core import report_exports as rx
 from core.provider_entitlements import require_provider_capability, resolve_provider_entitlements
 from core.provider_access import (
     grant_care_filter,
@@ -107,6 +109,12 @@ def _safe_grant(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+class ProviderReportExportIn(BaseModel):
+    format: str = Field(rx.FORMAT_XLSX, description="xlsx, pdf, or manifest")
+    filters: Dict[str, Any] = Field(default_factory=dict)
+    name: Optional[str] = Field(None, max_length=120)
+
+
 def build_router(*, db, get_current_user, new_id) -> APIRouter:
     router = APIRouter(prefix="/service-provider", tags=["service-provider"])
 
@@ -182,5 +190,60 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             metadata={"horse_id": body.horse_id, "category": body.category, "capability": "client_notes"},
         )
         return _safe_note(doc)
+
+    # Advanced reporting is the second verified Service Provider Premium
+    # capability (core/provider_reports.py). The family list is readable by
+    # any provider so the UI can show the locked state honestly; the export
+    # itself is gated, audited, and scoped to the caller's own invoices,
+    # notes, and granted horses. Premium never widens access.
+    @router.get("/reports")
+    async def list_provider_reports(user=Depends(get_current_user)):
+        _require_provider(user)
+        entitlements = await resolve_provider_entitlements(db, user)
+        return {
+            "capability": pr.CAPABILITY,
+            "state": entitlements["capabilities"].get(pr.CAPABILITY),
+            "premium": entitlements["premium"],
+            "items": [pr.family_view(fam) for fam in pr.FAMILIES.values()],
+            "formats": list(rx.FORMATS),
+        }
+
+    @router.post("/reports/{family}/export")
+    async def export_provider_report(family: str, body: ProviderReportExportIn, request: Request,
+                                     user=Depends(get_current_user)):
+        _require_provider(user)
+        fam = pr.FAMILIES.get((family or "").strip().lower())
+        if not fam:
+            raise HTTPException(404, f"Unknown provider report; choose one of: {', '.join(pr.FAMILY_KEYS)}")
+        fmt = (body.format or rx.FORMAT_XLSX).strip().lower()
+        if fmt not in rx.FORMATS:
+            raise HTTPException(422, f"format must be one of: {', '.join(rx.FORMATS)}")
+        await require_provider_capability(
+            db, user, "advanced_reporting", request=request, resource_type="provider_report",
+            resource_id=fam.key,
+        )
+        sheets, meta = await pr.build_family_sheets(db, user, fam.key, body.filters)
+        now = datetime.now(timezone.utc)
+        name = body.name or f"{fam.label} report"
+        filename = rx.filename_for(name, fmt, now)
+        row_count = sum(len(s.rows) for s in sheets)
+        await audit.record(
+            action="report_export.generated", user=user, request=request,
+            resource_type="provider_report", resource_id=filename,
+            metadata={"kind": "provider_family", "family": fam.key, "format": fmt, "filename": filename,
+                      "row_count": row_count, "capability": pr.CAPABILITY, "filters": body.filters,
+                      "sections": [{"title": s.title, "rows": len(s.rows)} for s in sheets], **meta},
+        )
+        provider_name = user.get("full_name") or user.get("email") or ""
+        content = pr.render(fam, sheets, fmt, name=name, generated_at=now, provider_name=provider_name,
+                            filters=body.filters)
+        if fmt == rx.FORMAT_MANIFEST:
+            content["filename"] = filename
+            return content
+        return Response(
+            content=content, media_type=rx.CONTENT_TYPES[fmt],
+            headers={"Content-Disposition": f'attachment; filename="{filename}"',
+                     "X-EquineSync-Row-Count": str(row_count)},
+        )
 
     return router

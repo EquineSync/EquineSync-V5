@@ -262,9 +262,10 @@ def test_only_verified_premium_flags_are_enforced_in_routes():
     """Founder decision, 8 Sep 2026: Premium capabilities are enforced one at a
     time, and only once each has a route gate, a UI gate, audit coverage, and
     tests (core/provider_entitlements.py VERIFIED_CAPABILITIES). Today that is
-    client_notes (provider visit notes). The other Premium-only flags appear in
-    routes only as read-only projections in the subscriptions usage view; they
-    stay disabled for every plan until verified. Enforcing another one must
+    client_notes (provider visit notes) and advanced_reporting (provider
+    reports). The other Premium-only flags appear in routes only as read-only
+    projections in the subscriptions usage view; they stay disabled for every
+    plan until verified. Enforcing another one must
     change this pin deliberately, in the same PR as its gates."""
     routes_dir = BACKEND / "routes"
     hits: Dict[str, List[str]] = {}
@@ -275,7 +276,9 @@ def test_only_verified_premium_flags_are_enforced_in_routes():
                 hits.setdefault(flag, []).append(path.relative_to(routes_dir).as_posix())
     assert hits == {
         "client_notes": ["service_provider_center.py"],
-        "advanced_reporting": ["subscriptions.py"],
+        # advanced_reporting: verified and enforced in the provider center
+        # (core/provider_reports.py); the subscriptions hit is the usage view.
+        "advanced_reporting": ["service_provider_center.py", "subscriptions.py"],
         "messaging": ["subscriptions.py"],
     }, hits
     usage_src = (routes_dir / "subscriptions.py").read_text(encoding="utf-8")
