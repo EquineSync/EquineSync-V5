@@ -1,0 +1,407 @@
+"""Retention and deletion job (FD-2026-09-09-20): core/retention.py,
+routes/retention.py, the lifespan loop, and the documents that describe them.
+
+Fake-DB harness (the repo convention: no mocking of real Motor calls in real
+tests): the community-help ``_DB`` records every collection written, so each
+test proves both what the job removed and what it never touched.
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+if str(BACKEND / "tests") not in sys.path:
+    sys.path.insert(0, str(BACKEND / "tests"))
+
+from test_community_help import _DB, _capture_audit  # noqa: E402
+
+from core import retention  # noqa: E402
+from routes.retention import build_router  # noqa: E402
+
+NOW = datetime(2026, 9, 9, 12, 0, tzinfo=timezone.utc)
+
+
+def _ago(days: int) -> str:
+    return (NOW - timedelta(days=days)).isoformat()
+
+
+SUPER = {"id": "u-super", "email": "founder@example.com", "role": "admin", "platform_role": "super_admin"}
+PLATFORM = {"id": "u-platform", "email": "ops@example.com", "role": "admin", "platform_role": "platform_admin"}
+SUPPORT = {"id": "u-support", "email": "help@example.com", "role": "admin", "platform_role": "support_admin"}
+AUDITOR = {"id": "u-auditor", "email": "audit@example.com", "role": "admin", "platform_role": "read_only_auditor"}
+BARN_ADMIN = {"id": "u-barn", "email": "barn@example.com", "role": "admin", "barn_id": "barn-1"}
+
+
+class _Storage:
+    """Stub provider: records deletes; ``fail`` makes them raise."""
+
+    def __init__(self, fail: bool = False):
+        self.deleted: List[str] = []
+        self.fail = fail
+
+    def name(self) -> str:
+        return "stub"
+
+    async def delete(self, key: str) -> None:
+        if self.fail:
+            raise RuntimeError("bucket unreachable")
+        self.deleted.append(key)
+
+
+@pytest.fixture
+def storage(monkeypatch) -> _Storage:
+    stub = _Storage()
+    monkeypatch.setattr("storage.get_provider", lambda: stub)
+    return stub
+
+
+def _seeded() -> _DB:
+    db = _DB()
+    db.seed("health_documents", [
+        {"id": "hd-old", "barn_id": "barn-1", "archived_at": _ago(31), "storage_key": "barn-1/doc/old.pdf",
+         "notes": "coggins"},
+        {"id": "hd-fresh", "barn_id": "barn-1", "archived_at": _ago(5), "storage_key": "barn-1/doc/fresh.pdf"},
+        {"id": "hd-live", "barn_id": "barn-1", "notes": "still active"},
+    ])
+    db.seed("owner_media_updates", [
+        {"id": "omu-old", "barn_id": "barn-2", "user_id": "u-owner", "archived_at": _ago(45)},
+    ])
+    db.seed("owner_updates", [
+        {"id": "ou-old", "barn_id": "barn-1", "status": "archived", "archived_at": _ago(40), "archived_by": "u-barn"},
+    ])
+    db.seed("expenses", [
+        {"id": "exp-archived", "barn_id": "barn-1", "archived_at": _ago(400), "created_at": _ago(400)},
+    ])
+    db.seed("users", [
+        {"id": "u-gone", "account_status": "deleted", "deleted_at": _ago(91), "barn_id": "barn-1",
+         "email": "deleted-u-gone@deleted.equinesync.invalid"},
+        {"id": "u-recent", "account_status": "deleted", "deleted_at": _ago(10), "barn_id": "barn-1"},
+        {"id": "u-active", "account_status": "active", "barn_id": "barn-1"},
+    ])
+    db.seed("refresh_tokens", [
+        {"user_id": "u-gone", "token_hash": "a"}, {"user_id": "u-gone", "token_hash": "b"},
+        {"user_id": "u-active", "token_hash": "c"},
+    ])
+    db.seed("notifications", [{"id": "n-1", "user_id": "u-gone"}, {"id": "n-2", "user_id": "u-recent"}])
+    db.seed("notification_preferences", [{"user_id": "u-gone", "email": False}])
+    db.seed("audit_log", [
+        {"id": "al-ancient", "ts": (NOW - timedelta(days=8 * 365)).isoformat(), "action": "login"},
+        {"id": "al-recent", "ts": _ago(3), "action": "login"},
+    ])
+    db.seed("billing_actions", [
+        {"id": "ba-ancient", "created_at": (NOW - timedelta(days=8 * 365)).isoformat(), "kind": "refund"},
+    ])
+    return db
+
+
+def _run(db: _DB, **kwargs) -> Dict[str, Any]:
+    return asyncio.run(retention.run_retention_job(db, now=NOW, **kwargs))
+
+
+def _ids(db: _DB, name: str) -> List[str]:
+    return sorted(str(r.get("id") or r.get("token_hash")) for r in db[name].rows)
+
+
+# ---------------------------------------------------------------------------
+# Policy shape
+# ---------------------------------------------------------------------------
+
+def test_collection_lists_match_the_feature_module_registry_and_keep_legal_records_apart():
+    backlog = (BACKEND / "routes" / "backlog.py").read_text(encoding="utf-8")
+    registry = set(re.findall(r'_module\(\s*"[a-z0-9-]+",\s*"[^"]+",\s*"[^"]+",\s*"([a-z_]+)"', backlog))
+    assert registry, "feature-module registry not found"
+    soft = set(retention.SOFT_DELETE_COLLECTIONS)
+    legal = set(retention.LEGAL_RECORD_COLLECTIONS)
+    # Every soft-delete collection is a registry collection or owner updates,
+    # and every registry collection lands in exactly one of the two lists.
+    assert soft - registry == {"owner_updates"}
+    assert registry <= (soft | legal), sorted(registry - soft - legal)
+    assert not (soft & legal)
+    # The legal list carries the financial and signed registry collections
+    # plus the ledgers and the audit trail the register names.
+    assert {"expenses", "payment_profiles", "recurring_billing_rules", "time_clock_entries", "digital_forms"} <= legal
+    assert {"audit_log", "billing_actions", "provider_billing_actions"} <= legal
+    assert retention.LEGAL_RECORD_COLLECTIONS["audit_log"] == "ts"
+    assert (retention.SOFT_DELETE_RECOVERY_DAYS, retention.DELETED_ACCOUNT_PURGE_DAYS) == (30, 90)
+    assert retention.LEGAL_RECORD_RETENTION_DAYS == 7 * 365 + 2
+
+
+def test_owner_update_archive_and_module_archive_both_stamp_archived_at():
+    backlog = (BACKEND / "routes" / "backlog.py").read_text(encoding="utf-8")
+    owner_updates = (BACKEND / "routes" / "owner_updates.py").read_text(encoding="utf-8")
+    assert '"archived_at": _now_iso()' in backlog
+    assert '"status": "archived", "archived_at": now' in owner_updates
+
+
+# ---------------------------------------------------------------------------
+# Dry run
+# ---------------------------------------------------------------------------
+
+def test_dry_run_reports_every_window_and_removes_nothing(monkeypatch, storage):
+    db = _seeded()
+    captured = _capture_audit(monkeypatch)
+    run = _run(db)
+
+    assert run["mode"] == "dry_run"
+    soft = run["phases"]["soft_delete_recovery_expired"]["collections"]
+    assert soft["health_documents"]["candidates"] == 1 and soft["health_documents"]["purged"] == 1
+    assert soft["health_documents"]["objects_deleted"] == 1
+    assert soft["owner_media_updates"]["purged"] == 1 and soft["owner_updates"]["purged"] == 1
+    assert "expenses" not in soft  # legal record, seven-year window
+    accounts = run["phases"]["deleted_accounts"]
+    assert accounts["candidates"] == 1 and accounts["purged"] == 1
+    assert accounts["rows_removed"] == {"refresh_tokens": 2, "notifications": 1, "notification_preferences": 1}
+    legal = run["phases"]["legal_records_expired"]["collections"]
+    assert legal["audit_log"]["purged"] == 1 and legal["billing_actions"]["purged"] == 1
+    assert legal["expenses"]["purged"] == 0  # archived 400 days ago is well inside seven years
+    # hd-old, omu-old, ou-old, u-gone, al-ancient, ba-ancient
+    assert run["totals"] == {"candidates": 6, "held": 0, "purged": 6, "objects_deleted": 1, "object_failures": 0}
+
+    # Nothing left the database or the bucket; only the run record was written.
+    assert db.written == {retention.RUNS_COLLECTION}
+    assert storage.deleted == []
+    assert _ids(db, "health_documents") == ["hd-fresh", "hd-live", "hd-old"]
+    assert _ids(db, "refresh_tokens") == ["a", "b", "c"]
+    assert [c["action"] for c in captured] == ["retention.dry_run_completed"]
+    assert captured[0]["metadata"]["mode"] == "dry_run"
+
+
+# ---------------------------------------------------------------------------
+# Apply
+# ---------------------------------------------------------------------------
+
+def test_apply_removes_expired_rows_objects_first_and_audits_ids_not_content(monkeypatch, storage):
+    db = _seeded()
+    captured = _capture_audit(monkeypatch)
+    run = _run(db, apply=True, actor=SUPER)
+
+    assert run["mode"] == "apply"
+    assert _ids(db, "health_documents") == ["hd-fresh", "hd-live"]
+    assert storage.deleted == ["barn-1/doc/old.pdf"]
+    assert _ids(db, "owner_media_updates") == [] and _ids(db, "owner_updates") == []
+    assert _ids(db, "expenses") == ["exp-archived"]
+    assert _ids(db, "audit_log") == ["al-recent"] and _ids(db, "billing_actions") == []
+
+    # The deleted account: personal rows gone, tombstone kept and stamped,
+    # the recently deleted and the active accounts untouched.
+    assert _ids(db, "refresh_tokens") == ["c"]
+    assert _ids(db, "notifications") == ["n-2"]
+    assert db.notification_preferences.rows == []
+    gone = next(r for r in db.users.rows if r["id"] == "u-gone")
+    assert gone["retention_purged_at"] and gone["email"].startswith("deleted-")
+    assert "retention_purged_at" not in next(r for r in db.users.rows if r["id"] == "u-recent")
+    assert len(db.users.rows) == 3
+
+    actions = [c["action"] for c in captured]
+    # health_documents, owner_media_updates, owner_updates, audit_log, billing_actions
+    assert actions.count("retention.purged") == 5
+    assert actions.count("retention.account_purged") == 1
+    assert actions[-1] == "retention.run_completed"
+    purged = next(c for c in captured
+                  if c["action"] == "retention.purged" and c["resource_id"] == "health_documents")
+    assert purged["metadata"]["record_ids"] == ["hd-old"] and purged["metadata"]["count"] == 1
+    assert "notes" not in str(purged["metadata"]) and "coggins" not in str(purged["metadata"])
+    account = next(c for c in captured if c["action"] == "retention.account_purged")
+    assert account["resource_id"] == "u-gone" and account["user"] == SUPER
+    assert account["metadata"]["rows_removed"] == {
+        "refresh_tokens": 2, "notifications": 1, "notification_preferences": 1}
+
+    # A second run finds nothing: the job is idempotent.
+    again = _run(db, apply=True, actor=SUPER)
+    assert again["totals"]["purged"] == 0 and again["totals"]["candidates"] == 0
+
+
+def test_object_delete_failure_keeps_the_row_for_the_next_run(monkeypatch):
+    stub = _Storage(fail=True)
+    monkeypatch.setattr("storage.get_provider", lambda: stub)
+    db = _seeded()
+    _capture_audit(monkeypatch)
+    run = _run(db, apply=True)
+    docs = run["phases"]["soft_delete_recovery_expired"]["collections"]["health_documents"]
+    assert docs == {"candidates": 1, "held": 0, "purged": 0, "objects_deleted": 0, "object_failures": 1,
+                    "held_record_ids": []}
+    assert "hd-old" in _ids(db, "health_documents")
+    assert run["totals"]["object_failures"] == 1
+
+
+def test_batch_limit_bounds_each_collection_per_run(monkeypatch, storage):
+    db = _DB()
+    db.seed("group_messages", [{"id": f"gm-{i}", "barn_id": "b", "archived_at": _ago(60)} for i in range(7)])
+    _capture_audit(monkeypatch)
+    first = _run(db, apply=True, limit=3)
+    assert first["phases"]["soft_delete_recovery_expired"]["collections"]["group_messages"]["purged"] == 3
+    assert len(db.group_messages.rows) == 4
+    second = _run(db, apply=True, limit=3)
+    assert second["totals"]["purged"] == 3
+    assert _run(db, apply=True, limit=3)["totals"]["purged"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Legal holds
+# ---------------------------------------------------------------------------
+
+def test_legal_hold_blocks_every_pass_by_record_user_or_barn_and_lifts_only_once(monkeypatch, storage):
+    db = _seeded()
+    captured = _capture_audit(monkeypatch)
+    place = retention.place_legal_hold
+    asyncio.run(place(db, reference="Notice 2026-14", reason="Litigation hold on the coggins document",
+                      scope={"collection": "health_documents", "record_id": "hd-old"}, placed_by=SUPPORT))
+    asyncio.run(place(db, reference="Notice 2026-15", reason="Regulator request for a former member",
+                      scope={"user_id": "u-gone"}, placed_by=PLATFORM))
+    barn_hold = asyncio.run(place(db, reference="Notice 2026-16", reason="Dispute with barn 2",
+                                  scope={"barn_id": "barn-2"}, placed_by=SUPER))
+
+    run = _run(db, apply=True, actor=SUPER)
+    soft = run["phases"]["soft_delete_recovery_expired"]["collections"]
+    assert soft["health_documents"] == {"candidates": 1, "held": 1, "purged": 0, "objects_deleted": 0,
+                                        "object_failures": 0, "held_record_ids": ["hd-old"]}
+    assert soft["owner_media_updates"]["held"] == 1 and soft["owner_media_updates"]["held_record_ids"] == ["omu-old"]
+    assert soft["owner_updates"]["purged"] == 1  # barn-1, no hold
+    accounts = run["phases"]["deleted_accounts"]
+    assert accounts["held"] == 1 and accounts["held_user_ids"] == ["u-gone"] and accounts["purged"] == 0
+    assert _ids(db, "refresh_tokens") == ["a", "b", "c"]
+    assert storage.deleted == []
+    assert run["totals"]["held"] == 3 and run["active_legal_holds"] == 3
+
+    # Lift the barn hold: the owner media update is removed on the next run,
+    # the record-id and user-id holds still stand.
+    lifted = asyncio.run(retention.lift_legal_hold(db, barn_hold["id"], lifted_by=SUPER, note="Settled"))
+    assert lifted["status"] == "lifted" and lifted["lifted_by_user_id"] == "u-super"
+    with pytest.raises(retention.LegalHoldError):
+        asyncio.run(retention.lift_legal_hold(db, barn_hold["id"], lifted_by=SUPER))
+    run2 = _run(db, apply=True, actor=SUPER)
+    assert run2["phases"]["soft_delete_recovery_expired"]["collections"]["owner_media_updates"]["purged"] == 1
+    assert run2["totals"]["held"] == 2
+    actions = [c["action"] for c in captured]
+    assert actions.count("retention.legal_hold.placed") == 3 and actions.count("retention.legal_hold.lifted") == 1
+
+
+def test_a_hold_must_name_something_and_carry_the_notice_reference():
+    db = _DB()
+    with pytest.raises(retention.LegalHoldError):
+        asyncio.run(retention.place_legal_hold(db, reference="N-1", reason="reason", scope={}, placed_by=SUPER))
+    with pytest.raises(retention.LegalHoldError):
+        asyncio.run(retention.place_legal_hold(db, reference="", reason="reason", scope={"user_id": "u"},
+                                               placed_by=SUPER))
+    assert db.legal_holds.rows == []
+
+
+# ---------------------------------------------------------------------------
+# Admin routes
+# ---------------------------------------------------------------------------
+
+def _client(user: Dict[str, Any], db: _DB) -> TestClient:
+    async def get_current_user():
+        return dict(user)
+
+    app = FastAPI()
+    app.include_router(build_router(db=db, get_current_user=get_current_user), prefix="/api")
+    return TestClient(app)
+
+
+def test_routes_are_platform_tier_and_apply_needs_the_top_roles(monkeypatch, storage):
+    db = _seeded()
+    _capture_audit(monkeypatch)
+
+    assert _client(BARN_ADMIN, db).get("/api/admin/retention/policy").status_code == 403
+    policy = _client(AUDITOR, db).get("/api/admin/retention/policy")
+    assert policy.status_code == 200
+    assert policy.json()["policy_version"] == "FD-2026-09-09-20"
+    assert policy.json()["soft_delete_recovery_days"] == 30
+
+    dry = _client(AUDITOR, db).post("/api/admin/retention/run", json={"apply": False})
+    assert dry.status_code == 200 and dry.json()["mode"] == "dry_run"
+    assert _ids(db, "refresh_tokens") == ["a", "b", "c"]
+
+    assert _client(SUPPORT, db).post("/api/admin/retention/run", json={"apply": True}).status_code == 403
+    assert _client(AUDITOR, db).post("/api/admin/retention/run", json={"apply": True}).status_code == 403
+    applied = _client(PLATFORM, db).post("/api/admin/retention/run", json={"apply": True})
+    assert applied.status_code == 200 and applied.json()["mode"] == "apply"
+    assert applied.json()["triggered_by_user_id"] == "u-platform" and applied.json()["trigger"] == "admin"
+    assert _ids(db, "refresh_tokens") == ["c"]
+
+    runs = _client(AUDITOR, db).get("/api/admin/retention/runs")
+    assert [r["mode"] for r in runs.json()["runs"]] == ["apply", "dry_run"]
+
+
+def test_hold_routes_place_by_three_roles_and_lift_by_super_admin_only(monkeypatch):
+    db = _DB()
+    _capture_audit(monkeypatch)
+    body = {"reference": "Notice 2026-20", "reason": "Written notice received",
+            "scope": {"user_id": "u-gone"}}
+    assert _client(AUDITOR, db).post("/api/admin/retention/legal-holds", json=body).status_code == 403
+    assert _client(BARN_ADMIN, db).post("/api/admin/retention/legal-holds", json=body).status_code == 403
+    placed = _client(SUPPORT, db).post("/api/admin/retention/legal-holds", json=body)
+    assert placed.status_code == 201
+    hold_id = placed.json()["id"]
+    assert placed.json()["scope"] == {"collection": None, "record_id": None, "user_id": "u-gone", "barn_id": None}
+
+    empty = _client(SUPPORT, db).post("/api/admin/retention/legal-holds",
+                                      json={**body, "scope": {"collection": "users"}})
+    assert empty.status_code == 400
+
+    listed = _client(AUDITOR, db).get("/api/admin/retention/legal-holds?status=active")
+    assert [h["id"] for h in listed.json()["holds"]] == [hold_id]
+    assert _client(AUDITOR, db).get("/api/admin/retention/legal-holds?status=bogus").status_code == 400
+
+    assert _client(PLATFORM, db).post(f"/api/admin/retention/legal-holds/{hold_id}/lift", json={}).status_code == 403
+    assert _client(SUPPORT, db).post(f"/api/admin/retention/legal-holds/{hold_id}/lift", json={}).status_code == 403
+    lifted = _client(SUPER, db).post(f"/api/admin/retention/legal-holds/{hold_id}/lift", json={"note": "Closed"})
+    assert lifted.status_code == 200 and lifted.json()["status"] == "lifted"
+    assert _client(SUPER, db).post(f"/api/admin/retention/legal-holds/{hold_id}/lift", json={}).status_code == 409
+    assert _client(SUPER, db).post("/api/admin/retention/legal-holds/nope/lift", json={}).status_code == 404
+    assert _client(AUDITOR, db).get("/api/admin/retention/legal-holds?status=active").json()["holds"] == []
+
+
+# ---------------------------------------------------------------------------
+# Staged automation and the documents
+# ---------------------------------------------------------------------------
+
+def test_loop_is_dry_run_by_default_behind_its_own_flags(monkeypatch):
+    for name in ("DISABLE_RETENTION_JOB", "RETENTION_JOB_APPLY"):
+        monkeypatch.delenv(name, raising=False)
+    assert retention.automation_enabled() is True and retention.apply_mode_enabled() is False
+    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    assert retention.apply_mode_enabled() is True
+    monkeypatch.setenv("DISABLE_RETENTION_JOB", "true")
+    assert retention.automation_enabled() is False
+    assert retention.policy()["automation_enabled"] is False and retention.policy()["apply_mode_enabled"] is True
+
+    lifespan = (BACKEND / "core" / "lifespan.py").read_text(encoding="utf-8")
+    block = lifespan[lifespan.index('DISABLE_RETENTION_JOB", "")'):]
+    assert "run_retention_job(db, apply=apply_mode_enabled(), trigger=\"loop\")" in block
+    assert "_retention_loop" in block and "RETENTION_JOB_INTERVAL_SECONDS" in block
+    assert 'mark_index_block("retention", True)' in block and 'mark_index_block_skipped("retention")' in block
+    render = (ROOT / "render.yaml").read_text(encoding="utf-8")
+    assert re.search(r"DISABLE_RETENTION_JOB\n\s+value: \"false\"", render)
+    assert re.search(r"RETENTION_JOB_APPLY\n\s+value: \"false\"", render)
+    env = (BACKEND / ".env.example").read_text(encoding="utf-8")
+    assert len(re.findall(r"^DISABLE_RETENTION_JOB=$", env, re.M)) == 1
+    assert len(re.findall(r"^RETENTION_JOB_APPLY=$", env, re.M)) == 1
+    server = (BACKEND / "server.py").read_text(encoding="utf-8")
+    assert "build_retention_router(" in server
+
+
+def test_register_cutover_plan_and_rf14_point_to_the_built_job():
+    register = (ROOT / "docs" / "SERVICE_PROVIDER_REGISTER.md").read_text(encoding="utf-8")
+    assert "backend/core/retention.py" in register and "docs/DATA_RETENTION_JOB.md" in register
+    plan = (ROOT / "docs" / "V5_PRODUCTION_CUTOVER_PLAN.md").read_text(encoding="utf-8")
+    assert "`DISABLE_RETENTION_JOB`" in plan and "`RETENTION_JOB_APPLY`" in plan
+    rf14 = (BACKEND / "core" / "rf14_documents_signatures_storage_consolidation.py").read_text(encoding="utf-8")
+    assert "core/retention.py" in rf14 and "RETENTION_JOB_APPLY=true" in rf14
+    doc = (ROOT / "docs" / "DATA_RETENTION_JOB.md").read_text(encoding="utf-8")
+    for needle in ("Dry run is the default", "Legal holds", "super_admin", "retention.purged",
+                   "RETENTION_JOB_BATCH_SIZE", "does not delete the tombstoned user row"):
+        assert needle in doc, needle

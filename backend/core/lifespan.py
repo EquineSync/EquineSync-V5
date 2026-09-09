@@ -661,6 +661,42 @@ def register_lifecycle(app, *, send_nudges):
 
             asyncio.create_task(_community_help_escalation_loop())
 
+        # Retention and deletion job (core/retention.py, FD-2026-09-09-20).
+        # One bounded pass a day over the three retention windows in
+        # docs/SERVICE_PROVIDER_REGISTER.md §2, the same run_retention_job
+        # pass POST /admin/retention/run runs on demand. Dry run unless
+        # RETENTION_JOB_APPLY is true, so the loop can be on from cutover
+        # while removal itself waits for the founder's review (§4.5).
+        if os.environ.get("DISABLE_RETENTION_JOB", "").lower() not in ("1", "true", "yes"):
+            from core.retention import apply_mode_enabled, ensure_retention_indexes, run_retention_job
+
+            try:
+                await ensure_retention_indexes(db)
+                runtime_state.mark_index_block("retention", True)
+            except Exception:
+                logger.exception("Retention index creation failed (non-fatal in dev)")
+                runtime_state.mark_index_block("retention", False)
+                if (os.environ.get("APP_ENV") or "development").lower() == "production":
+                    raise
+
+            async def _retention_loop():
+                await asyncio.sleep(300)
+                interval_seconds = int(os.environ.get(
+                    "RETENTION_JOB_INTERVAL_SECONDS", "86400"))  # daily default
+                while True:
+                    try:
+                        result = await run_retention_job(db, apply=apply_mode_enabled(), trigger="loop")
+                        logger.info("Retention job (%s): %s", result["mode"], result["totals"])
+                    except Exception:
+                        logger.exception("Retention job loop iteration failed")
+                    await asyncio.sleep(max(3600, interval_seconds))
+
+            asyncio.create_task(_retention_loop())
+        else:
+            # Disabled by configuration: nothing to ensure (same posture as
+            # the owner-digest block above).
+            runtime_state.mark_index_block_skipped("retention")
+
         # Phase 10B: structured startup-complete log — booleans/strings only,
         # no secrets/URLs/keys. Mirrors the /api/health/ready posture.
         def _enabled(flag: str) -> bool:
@@ -677,7 +713,7 @@ def register_lifecycle(app, *, send_nudges):
             "index_blocks_skipped=%s "
             "task_materializer=%s notifications=%s owner_digest=%s "
             "weekly_recap=%s auto_nudges=%s subscription_emails=%s "
-            "dunning_tick=%s community_help_escalation=%s",
+            "dunning_tick=%s community_help_escalation=%s retention_job=%s retention_apply=%s",
             "production" if os.environ.get("APP_ENV", "").lower() == "production" else "development",
             db_ok,
             snap["indexes_ensured"],
@@ -691,6 +727,8 @@ def register_lifecycle(app, *, send_nudges):
             _enabled("DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER"),
             _enabled("DISABLE_DUNNING_TICK"),
             _enabled("DISABLE_COMMUNITY_HELP_ESCALATION"),
+            _enabled("DISABLE_RETENTION_JOB"),
+            os.environ.get("RETENTION_JOB_APPLY", "").lower() in ("1", "true", "yes"),
         )
 
     @app.on_event("shutdown")

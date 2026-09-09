@@ -67,8 +67,11 @@ def test_register_carries_the_decided_retention_table_and_slas():
         "Provider offboarding |",
     ):
         assert needle in text, needle
-    # Honest about what is built: no automated retention job yet.
-    assert "No automated deletion or archival job exists yet" in text
+    # Honest about what is built: the retention job exists and is dry run
+    # until the founder flips RETENTION_JOB_APPLY (docs/DATA_RETENTION_JOB.md).
+    assert "No automated deletion or archival job exists yet" not in text
+    assert "backend/core/retention.py" in text and "POST /admin/retention/run" in text
+    assert "RETENTION_JOB_APPLY=true" in text and "docs/DATA_RETENTION_JOB.md" in text
     assert "PIA v0.4" in text
 
 

@@ -248,7 +248,8 @@ def build_rf14_documents_signatures_storage_consolidation(root: Path = ROOT) -> 
             evidence="docs/SERVICE_PROVIDER_REGISTER.md records every approved provider (Supabase approved but "
                      "unused), the decided retention table, and the archival and deletion SLAs; backend/storage.py "
                      "targets R2 through the S3-compatible variables.",
-            next_action="Build the retention job the table specifies; until then the SLAs are operated by hand.",
+            next_action="Retention job built (core/retention.py, docs/DATA_RETENTION_JOB.md); the loop runs in "
+                        "dry run until the founder sets RETENTION_JOB_APPLY=true after reviewing the run records.",
         ),
         RF14Row(
             key="owner_document_visibility_boundary",

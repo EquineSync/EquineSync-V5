@@ -82,6 +82,7 @@ from routes.subscriptions import build_router as build_subscriptions_router
 from routes.subscription_emails import build_router as build_subscription_emails_router
 from routes.admin_billing import build_router as build_admin_billing_router
 from routes.admin_billing_actions import build_router as build_admin_billing_actions_router
+from routes.retention import build_router as build_retention_router
 from routes.recurring_charges import build_router as build_recurring_charges_router
 from routes.system import build_router as build_system_router
 from routes.admin import build_router as build_admin_router
@@ -483,6 +484,15 @@ api_router.include_router(build_admin_billing_router(
 # barn-scoped `admin:access` capability; this one moves real money and is
 # gated by the platform-role system instead (see that module's docstring).
 api_router.include_router(build_admin_billing_actions_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+
+# Retention and deletion job, legal holds (FD-2026-09-09-20) —
+# routes/retention.py over core/retention.py. Platform-tier authority like
+# the billing actions above; the job itself runs from core/lifespan.py in
+# dry run unless RETENTION_JOB_APPLY is set (cutover plan §4.5).
+api_router.include_router(build_retention_router(
     db=db,
     get_current_user=get_current_user,
 ))
