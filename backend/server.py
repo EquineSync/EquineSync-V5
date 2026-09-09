@@ -90,6 +90,7 @@ from routes.barns import build_router as build_barns_router
 from routes.audit import build_router as build_audit_router
 from routes.account import build_router as build_account_router
 from routes.owner_updates import build_router as build_owner_updates_router
+from routes.report_exports import build_router as build_report_exports_router
 from routes.owner import build_router as build_owner_router
 from routes.backlog import build_router as build_backlog_router
 from routes.horse_ledger import build_router as build_horse_ledger_router
@@ -565,6 +566,14 @@ api_router.include_router(build_backlog_router(
     db=db,
     get_current_user=get_current_user,
     new_id=new_id,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FD-2026-09-09-14 — native Excel and PDF report files (routes/report_exports.py):
+# the six customer-facing report families and the custom-builder selection
+# as real .xlsx/.pdf downloads; the export manifest above stays as it is.
+api_router.include_router(build_report_exports_router(
+    db=db,
+    get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Build-Next-6A — document-signature provider readiness.

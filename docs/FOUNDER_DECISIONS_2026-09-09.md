@@ -7,7 +7,7 @@ Decision posture (verbatim): approve the product, legal, migration, billing, com
 Two engineering notes are recorded alongside, without changing any decision:
 
 - **FD-2026-09-09-20 and Supabase.** Founder clarification, 9 Sep 2026: Supabase will not be used at this time, but is authorized as an approved service provider if needed at a later date. The V5 system of record stays MongoDB Atlas (`ESProduction`, `equinesync_production`); no Supabase integration is built or configured. Cloudflare R2 is the object store through the existing S3-compatible variables (`AI_STORAGE_*`, `STORAGE_*`).
-- **Excel and PDF exports (FD-2026-09-09-14)** are new build scope; today's advanced reports are manifest downloads only (RF12). Customer-facing export claims stay at manifest wording until the generators ship.
+- **Excel and PDF exports (FD-2026-09-09-14)** were new build scope and are built: `core/report_exports.py` and `routes/report_exports.py` generate real `.xlsx` and `.pdf` files for the six report families and the custom builder (`docs/REPORT_EXPORTS.md`); the manifest download stays beside them. QuickBooks and payroll exports remain CSV-compatible manifests, the support utility the decision allows.
 
 ## Launch and cutover
 
@@ -38,7 +38,7 @@ Earlier on 9 Sep the founder also confirmed: any member type can join and subscr
 | FD-2026-09-09-11 | Step-up reminder cadence is confirmed as **7 days and 1 day** before the Stripe deadline. | None; built as such in `core/provider_kyc.py`. |
 | FD-2026-09-09-12 | Premium maps to the **standard** fee tier when mapped. It never maps to pro. | Optional mapping rule when Premium-to-tier mapping is built. |
 | FD-2026-09-09-13 | App-store billing posture is **web Stripe only** for launch. Native shells may distribute through TestFlight/Play internal testing, but paid purchases and subscription management remain web Stripe until a separate store-billing release is approved. | RF16 native shell carries no in-app purchase; copy must not imply store billing. |
-| FD-2026-09-09-14 | Export formats for launch are **manifest download, native Excel, and PDF** for customer-facing finance, provider, horse, task, inventory, and compliance reports. CSV may remain a support/admin utility; customer-facing export claims should be Excel/PDF where reports are sold as business records. | Excel and PDF generators for the six report families (G1/G2); claims stay manifest-only until shipped. |
+| FD-2026-09-09-14 | Export formats for launch are **manifest download, native Excel, and PDF** for customer-facing finance, provider, horse, task, inventory, and compliance reports. CSV may remain a support/admin utility; customer-facing export claims should be Excel/PDF where reports are sold as business records. | Built: Excel and PDF generators for the six report families and the custom builder (`core/report_exports.py`, `docs/REPORT_EXPORTS.md`). |
 
 ## Communications
 

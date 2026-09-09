@@ -52,8 +52,9 @@ FOUNDER_DECISIONS = [
         "status": "decided 2026-09-09",
         "phase": "RF12, RF17",
         "notes": "FD-2026-09-09-14: manifest plus native Excel and PDF for customer-facing reports; CSV stays "
-                 "a support utility. Previously: Current advanced reports are manifest/download readiness, "
-                 "not native Excel/PDF binary generation.",
+                 "a support utility. Built: core/report_exports.py and routes/report_exports.py generate real "
+                 ".xlsx and .pdf files for the six report families and the custom builder; the manifest "
+                 "stays. Previously: Current advanced reports were manifest/download readiness only.",
     },
     {
         "decision": "Decide app-store billing posture.",
@@ -92,6 +93,9 @@ def build_rf12_billing_payments_exports_financial_truth(root: Path = ROOT) -> Di
     rf10_doc = _read(root, "docs/RF10_SERVICE_PROVIDER_CARE_PARTNER.md")
     rf12_plan = _read(root, "docs/RF12_BILLING_PAYMENTS_EXPORTS_FINANCIAL_TRUTH_PLAN.md")
     rf12_tests = _read(root, "backend/tests/test_rf12_billing_payments_exports_financial_truth.py")
+    report_exports = _read(root, "backend/core/report_exports.py")
+    report_export_routes = _read(root, "backend/routes/report_exports.py")
+    report_export_tests = _read(root, "backend/tests/test_report_exports.py")
 
     rows = [
         RF12Row(
@@ -229,8 +233,31 @@ def build_rf12_billing_payments_exports_financial_truth(root: Path = ROOT) -> Di
             )
             and _contains_all(feature_backlog, ["Native Excel/PDF binary generation", "export manifests"])
             else "blocked",
-            evidence="Advanced reports produce audited export manifests/download payloads; native Excel/PDF binary generation remains outside RF12.",
-            next_action="RF17 should keep labels truthful unless founder requires native Excel/PDF generation.",
+            evidence="Advanced reports produce audited export manifests/download payloads; the manifest endpoint "
+                     "is unchanged by FD-2026-09-09-14 (native files are the row below).",
+            next_action="Keep the manifest wording where the manifest is what is offered.",
+        ),
+        RF12Row(
+            key="native_excel_pdf_exports",
+            area="Native Excel and PDF export truth (FD-2026-09-09-14)",
+            status="ready"
+            if _contains_all(
+                report_exports,
+                ["def write_xlsx(", "def write_pdf(", "SpreadsheetML", "FAMILY_KEYS = tuple(FAMILIES)"],
+            )
+            and _contains_all(
+                report_export_routes,
+                ['"/reports/families/{family}/export"', '"/reports/export/file"', "report_export.generated"],
+            )
+            and _contains_all(report_export_tests, [
+                "def test_xlsx_is_a_real_spreadsheetml_package_that_reads_back",
+                "def test_pdf_is_a_real_document_with_title_sections_rows_and_page_numbers",
+            ])
+            else "blocked",
+            evidence="core/report_exports.py writes real .xlsx (SpreadsheetML) and .pdf (PyMuPDF) files for the six "
+                     "customer-facing report families and the custom builder, audited per download, read back in "
+                     "tests.",
+            next_action="RF18 should browser-smoke one Excel and one PDF download per family with seeded barn data.",
         ),
         RF12Row(
             key="provider_trainer_financials_deferred",
