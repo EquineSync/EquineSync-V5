@@ -1,0 +1,58 @@
+# Service provider register, storage, and retention (FD-2026-09-09-20)
+
+Status: `RECORDED` — founder decision, 9 Sep 2026, with the founder's clarification the same day: production object storage is **Cloudflare R2**; **Supabase is not used at this time** and is authorized only as an approved service provider if needed later; the system of record stays **MongoDB Atlas**. The retention table below is the decided one. Archival and deletion SLAs are recorded here, as the decision requires, before launch. This register is the operator reference the cutover plan (`docs/V5_PRODUCTION_CUTOVER_PLAN.md`, section 4.3) and the RF14 storage proof point to.
+
+## 1. Approved service providers
+
+| Provider | Role | Status at launch | Configured through | Data it holds |
+| --- | --- | --- | --- | --- |
+| MongoDB Atlas | system of record (`ESProduction`, `equinesync_production`) | in use | `MONGO_URL`, `DB_NAME` | every application record, audit log, billing ledger |
+| Cloudflare R2 | object storage (owner uploads, document scans, media, generated files when a store is added) | in use, S3-compatible | `STORAGE_PROVIDER=r2`, `STORAGE_ENDPOINT_URL`, `STORAGE_REGION`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`, `STORAGE_BUCKET`, `STORAGE_PUBLIC_BASE_URL` (`backend/storage.py`); the AI extraction staging bucket through `AI_STORAGE_*` | files members upload; nothing else |
+| Stripe | payments, subscriptions, Connect payouts, 1099-K filing | in use (live keys at cutover; live paths founder-gated) | `STRIPE_*` | customers, payment methods, Connected Account identity (KYC), payouts |
+| Resend | transactional email | in use (staged automation) | `RESEND_API_KEY`, `RESEND_FROM` | recipient addresses and message bodies in transit |
+| Twilio | SMS | off until A2P approval and the STOP/HELP proof (FD-2026-09-09-18) | `TWILIO_*`, `TWILIO_SMS_ENABLED=false` | phone numbers and message bodies in transit, once on |
+| DocuSign | legal signatures | off until the DocuSign production gate closes (FD-2026-09-09-21) | `DOCUSIGN_*` | envelopes and signer identity, once on |
+| OpenAI | draft-only AI extraction from staged private sources | in use for human-review drafts only | `OPENAI_API_KEY`, `OPENAI_EXTRACTION_MODEL` | the staged source content sent for extraction |
+| Render | API hosting (`equine-sync-api`) | in use | Render dashboard | runtime logs |
+| Vercel | web hosting | in use | Vercel project | request logs |
+| Sentry | error monitoring | in use | `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE` | stack traces and request context, scrubbed |
+| GitHub | source, CI, deploy workflow | in use | repository settings | source code, CI logs |
+| Apple App Store, Google Play | native shell distribution (TestFlight, Play internal testing) | when RF16 ships; no store billing (FD-2026-09-09-13) | store consoles | store account data only |
+| **Supabase** | **approved, not used** | authorized as an approved service provider for later use; no integration is built or configured, no data is held | none | none |
+
+Adding a provider to this list is a founder decision; adding an integration to the code without a row here is a vault-policy breach (FD-OPS-036). Secrets for every row live only in the runtime environment, never in the repository (`backend/.env.example` carries placeholders only).
+
+## 2. Retention table (decided)
+
+| Record class | Retained | Then |
+| --- | --- | --- |
+| Active customer records (accounts, horses, care, tasks, messages, documents, media) | while the account is active | the deletion path below when the account closes |
+| Deleted-user export window | 30 days after deletion is requested | the member may export their records (manifest, Excel, PDF; `docs/REPORT_EXPORTS.md`) during the window |
+| Soft-delete recovery | 30 days | a soft-deleted record (`archived_at`, `deleted_at`) can be restored by an admin during the window; after it, it enters irreversible deletion |
+| Routine backups | 30 days, unless the provider's default is longer (Atlas continuous backup and snapshots follow the cluster's policy) | rotated by the provider |
+| Legal and audit records (audit log, billing ledgers, `billing_actions`, `provider_billing_actions`, consent and attestation records, signed documents, KYC reviews) | 7 years | irreversible deletion, unless a legal hold applies |
+| Irreversible deletion | completed within 90 days of the request, unless a legal hold applies | object storage keys and database rows removed; backups age out on the schedule above |
+
+## 3. Archival and deletion SLAs
+
+| Service level | Target | How it is met |
+| --- | --- | --- |
+| Account deletion request acknowledged | within 5 business days | support runbook; the request is logged in the audit trail |
+| Export available to the member | within the 30-day export window, on request | the export surfaces in `docs/REPORT_EXPORTS.md`; a full-account export is a support action until a self-serve surface ships |
+| Soft-delete recovery | any time within 30 days of deletion | admin restore |
+| Irreversible deletion complete | within 90 days of the request (legal hold excepted) | database rows removed; R2 objects deleted by key; the deletion recorded in the audit log without the deleted content |
+| Legal hold | applied on written notice; suspends deletion for the named records | recorded in the audit log with the hold reference; lifted only by the founder |
+| Archival of legal and audit records | retained in place for 7 years; exported to cold storage on Cloudflare R2 when the primary store is pruned | annual review |
+| Provider offboarding | data deleted or returned per the provider's contract when a provider is retired from this register | founder decision, recorded here |
+
+## 4. Where the code stands today
+
+- `backend/storage.py` is provider-neutral and targets Cloudflare R2 through the S3-compatible variables above; document-scan preparation returns an upload-intent manifest and does not mutate external storage (RF14).
+- No automated deletion or archival job exists yet. The SLAs above are operated by hand through the support runbook until a retention job is built; the retention table is the specification for that job.
+- The retention table and this register are part of the PIA v0.4 ratification package (FD-2026-09-09-05).
+
+## What this register does not do
+
+- It does not enable any provider: Twilio, DocuSign, and store billing stay behind their own gates.
+- It does not claim Supabase is configured anywhere; it is not.
+- It does not replace the PIA or legal review; it records the operating decisions they depend on.
