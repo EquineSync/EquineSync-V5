@@ -22,6 +22,17 @@ const downloadBlob = (content, filename, type) => {
   URL.revokeObjectURL(url);
 };
 
+const FAMILY_FORMATS = [
+  { key: "xlsx", label: "Excel" },
+  { key: "pdf", label: "PDF" },
+  { key: "manifest", label: "Manifest" },
+];
+
+const filenameFromDisposition = (headers, fallback) => {
+  const match = /filename="?([^";]+)"?/.exec(headers?.["content-disposition"] || "");
+  return match ? match[1] : fallback;
+};
+
 const manifestToCsv = (manifest) => {
   const columns = manifest.columns || [];
   const rows = manifest.rows || [];
@@ -43,6 +54,9 @@ export default function AdvancedReports() {
   const [filters, setFilters] = useState("{}");
   const [definition, setDefinition] = useState(null);
   const [exportManifest, setExportManifest] = useState(null);
+  const [families, setFamilies] = useState([]);
+  const [familyBusy, setFamilyBusy] = useState(null);
+  const [downloadingFormat, setDownloadingFormat] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [building, setBuilding] = useState(false);
@@ -52,12 +66,14 @@ export default function AdvancedReports() {
     setLoading(true);
     setError(null);
     try {
-      const [dashboardRes, modulesRes] = await Promise.all([
+      const [dashboardRes, modulesRes, familiesRes] = await Promise.all([
         api.get("/reports/backlog-dashboard"),
         api.get("/feature-modules"),
+        api.get("/reports/families"),
       ]);
       setDashboard(dashboardRes.data);
       setModules(Array.isArray(modulesRes.data) ? modulesRes.data : modulesRes.data.modules || []);
+      setFamilies(familiesRes.data?.items || []);
     } catch (err) {
       setError(err?.response?.data?.detail || "Could not load advanced reports.");
     } finally {
@@ -145,14 +161,64 @@ export default function AdvancedReports() {
     }
   };
 
+  // FD-2026-09-09-14: the custom selection as a real .xlsx / .pdf file.
+  const downloadReportFile = async (format) => {
+    const payload = reportPayload();
+    if (!payload) {
+      return;
+    }
+    setDownloadingFormat(format);
+    try {
+      const r = await api.post("/reports/export/file", { ...payload, format }, { responseType: "blob" });
+      const filename = filenameFromDisposition(r.headers, `${payload.name}.${format}`);
+      downloadBlob(r.data, filename, r.headers?.["content-type"] || "application/octet-stream");
+      toast.success(`${format.toUpperCase()} file downloaded`);
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not generate the file");
+    } finally {
+      setDownloadingFormat(null);
+    }
+  };
+
+  // FD-2026-09-09-14: one of the six report families as Excel, PDF, or manifest.
+  const exportFamily = async (family, format) => {
+    const busyKey = `${family.key}:${format}`;
+    setFamilyBusy(busyKey);
+    try {
+      if (format === "manifest") {
+        const r = await api.post(`/reports/families/${family.key}/export`, { format });
+        downloadBlob(JSON.stringify(r.data, null, 2), r.data.filename, "application/json;charset=utf-8");
+        toast.success(`${family.label} manifest downloaded (${r.data.row_count} rows)`);
+      } else {
+        const r = await api.post(`/reports/families/${family.key}/export`, { format }, { responseType: "blob" });
+        const filename = filenameFromDisposition(r.headers, `${family.key}-report.${format}`);
+        downloadBlob(r.data, filename, r.headers?.["content-type"] || "application/octet-stream");
+        const skipped = r.headers?.["x-equinesync-skipped-sources"];
+        toast.success(skipped
+          ? `${family.label} ${format.toUpperCase()} downloaded; not included: ${skipped}`
+          : `${family.label} ${format.toUpperCase()} downloaded`);
+      }
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || `Could not export the ${family.label} report`);
+    } finally {
+      setFamilyBusy(null);
+    }
+  };
+
   return (
     <div data-testid="advanced-reports-page">
       <PageHeader
         eyebrow="Reporting"
         title="Barn Performance Reports"
-        subtitle="Occupancy, revenue, health trends, trainer performance inputs, custom report definitions, and export manifests."
+        subtitle="Occupancy, revenue, health trends, trainer performance inputs, custom report definitions, native Excel and PDF files, and export manifests."
         action={
           <div className="flex items-center gap-3">
+            <button onClick={() => downloadReportFile("xlsx")} disabled={downloadingFormat === "xlsx"} className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" data-testid="advanced-reports-download-xlsx">
+              <FileSpreadsheet className="w-4 h-4" /> {downloadingFormat === "xlsx" ? "Generating" : "Excel file"}
+            </button>
+            <button onClick={() => downloadReportFile("pdf")} disabled={downloadingFormat === "pdf"} className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" data-testid="advanced-reports-download-pdf">
+              <Download className="w-4 h-4" /> {downloadingFormat === "pdf" ? "Generating" : "PDF file"}
+            </button>
             <button onClick={() => exportReport("xlsx")} disabled={exportingFormat === "xlsx"} className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" data-testid="advanced-reports-export-xlsx">
               <FileSpreadsheet className="w-4 h-4" /> {exportingFormat === "xlsx" ? "Preparing" : "Excel manifest"}
             </button>
@@ -167,6 +233,41 @@ export default function AdvancedReports() {
       />
 
       <BusinessReadinessPanel title="Reporting & Portability Proof" testid="reports-business-readiness" />
+
+      {families.length > 0 && (
+        <Card hover={false} className="mb-6" data-testid="report-families">
+          <div className="label-eyebrow mb-2">Report families</div>
+          <h2 className="font-display text-3xl text-equine-ink mb-1">Business records, ready to send</h2>
+          <div className="text-[12.5px] text-equine-inkMuted mb-4">
+            Finance, provider, horse, task, inventory, and compliance reports as native Excel or PDF files, or as a manifest. Each file covers this barn only and lists the sources you can read.
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            {families.map((family) => (
+              <div key={family.key} className="rounded-lg border border-equine-cloud bg-white/70 px-4 py-3" data-testid={`report-family-${family.key}`}>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <div className="text-equine-ink font-medium">{family.label}</div>
+                  {!family.readable && <StatusPill tone="warning">no readable sources</StatusPill>}
+                </div>
+                <div className="text-[12px] text-equine-inkSoft mb-3">{family.description}</div>
+                <div className="flex flex-wrap gap-2">
+                  {FAMILY_FORMATS.map((format) => (
+                    <button
+                      key={format.key}
+                      type="button"
+                      onClick={() => exportFamily(family, format.key)}
+                      disabled={!family.readable || familyBusy === `${family.key}:${format.key}`}
+                      className="btn-secondary text-[12px] px-3 py-1.5 disabled:opacity-50"
+                      data-testid={`report-family-${family.key}-${format.key}`}
+                    >
+                      {familyBusy === `${family.key}:${format.key}` ? "Generating" : format.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {loading ? (
         <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading reports...</div></Card>
