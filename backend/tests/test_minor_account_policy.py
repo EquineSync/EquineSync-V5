@@ -168,6 +168,7 @@ class _FakeDB:
         self.audit_log = _Collection([])
         self.auth_tokens = _Collection([])
         self.refresh_tokens = _Collection([])
+        self.horse_access_grants = _Collection([])  # FD-08: sign-up activates pending leasee grants
 
     def __getitem__(self, name):
         return getattr(self, name)

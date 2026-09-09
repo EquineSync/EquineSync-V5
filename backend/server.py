@@ -352,14 +352,6 @@ api_router.include_router(build_horses_router(
     require_active_facility=require_active_facility,
 ))
 
-# FD-08 — leasee access grants on a horse (routes/leasee_grants.py): the
-# owner, the assigned trainer, or a barn admin/manager grants; the owner keeps
-# oversight and may revoke any grant; every write carries audit history.
-api_router.include_router(build_leasee_grants_router(
-    db=db,
-    get_current_user=get_current_user,
-), dependencies=PRODUCT_FACILITY_DEPS)
-
 # Care records (routes/care.py)
 api_router.include_router(build_care_router(
     db=db,
@@ -367,6 +359,14 @@ api_router.include_router(build_care_router(
     list_collection=list_collection,
     clean=clean,
     new_id=new_id,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FD-08 — leasee access grants on a horse (routes/leasee_grants.py): the
+# owner, the assigned trainer, or a barn admin/manager grants; the owner keeps
+# oversight and may revoke any grant; every write carries audit history.
+api_router.include_router(build_leasee_grants_router(
+    db=db,
+    get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Operations (routes/operations.py)
