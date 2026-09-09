@@ -55,6 +55,11 @@ Rehearsal pass criteria:
 
 If unique-index creation fails on the copy, the duplicates in the production data must be resolved (a documented, founder-approved data fix) before cutover. That is a real possibility and the main reason the rehearsal exists.
 
+### Launch migrations on the restored copy (FD-2026-09-09-02)
+
+With the rehearsal service booted against the restored copy of production data, size and apply the launch migrations there first: `python scripts/launch_migrations.py --json launch-migrations-dry-run.json`, review every unresolved row (a horse name that matches nothing, a staff name that matches two people) and fix the source data or accept that the row stays in its legacy collection, then `--apply` and re-run the dry run until it reports zero pending rows. The production sizing comes from the read-only `scripts/launch_migration_sizing_audit.js` (founder-run, like the `barn_id` audit). Details in `docs/LAUNCH_MIGRATIONS.md`.
+
+
 ## 4. Production prerequisites (founder-side)
 
 ### 4.1 GitHub
@@ -140,9 +145,10 @@ Set the `DISABLE_*` variables explicitly on the production service rather than r
 5. Dispatch the Deploy workflow with `target=production` on `release/production`. It triggers the Render deploy on that exact commit, waits for `live`, then requires a 200 from `/api/health/ready` whose `started_at` is newer than the trigger.
 6. Read the boot log: `env=production db_ok=True indexes_ensured=True index_blocks_failed=none`, plus the Stripe catalog validation line.
 7. Run the `barn_id` audit against production; confirm the standalone owner's null is intact and `audit_log` missing is 0.
-8. Smoke: login, `/auth/me`, one horse ledger read, one invoice list, admin portal `/api/admin/portal/me`.
-9. Frontend: confirm the production frontend build points at the same API URL and is built from the V5 frontend (to confirm, section 1).
-10. Leave all `STRIPE_LIVE_*` flags off. Enable per surface in later, separate founder-approved steps.
+8. Run the launch migrations on production, exactly as rehearsed: `cd backend && python scripts/launch_migrations.py --json launch-migrations-dry-run.json`, compare the pending counts and unresolved list with the rehearsal, then `python scripts/launch_migrations.py --apply --json launch-migrations-applied.json` (FD-2026-09-09-02, `docs/LAUNCH_MIGRATIONS.md`). Every applied category writes a `launch_migration.<category>` audit entry.
+9. Smoke: login, `/auth/me`, one horse ledger read, one invoice list, admin portal `/api/admin/portal/me`.
+10. Frontend: confirm the production frontend build points at the same API URL and is built from the V5 frontend (to confirm, section 1).
+11. Leave all `STRIPE_LIVE_*` flags off. Enable per surface in later, separate founder-approved steps.
 
 ## 6. Rollback
 
