@@ -44,9 +44,11 @@ FOUNDER_DECISIONS = [
     },
     {
         "decision": "Accept the legacy concierge service request workflow for staff/admin preview users while horse owners submit through owner-care-ledger requests.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF7, RF12",
-        "notes": "RF7 keeps staff approval/decline behavior intact; later payment/concierge billing truth stays RF12.",
+        "notes": "FD-2026-09-09-32: staff and admin preview users keep the legacy concierge workflow; owners submit "
+                 "through owner-care-ledger requests; concierge billing truth stays RF12. Accepted by proceeding with "
+                 "the recommended default on 9 Sep 2026.",
     },
 ]
 

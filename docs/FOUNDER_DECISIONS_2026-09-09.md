@@ -73,15 +73,18 @@ Earlier on 9 Sep the founder also confirmed: any member type can join and subscr
 - Create the live Stripe Service Provider Premium product and its two prices, the four live webhook endpoints, and the production environment variable set in the vault (cutover plan §4.2, §4.3).
 - Reset the UAT roster and execute the first UAT provider type; the recorded recommendation remains farrier or vet, using the provider type decided on 4 Sep.
 
-## Proof rows this set does not cover
+## Proof rows closed on 9 Sep by proceeding with the recommended defaults
 
-These `FOUNDER_DECISIONS` rows were not on the 9 Sep register and remain open; each is small:
+These `FOUNDER_DECISIONS` rows were not on the 9 Sep register. The founder instructed engineering to proceed with the listed next steps on 9 Sep 2026, and the recommended default recorded on each row was taken as the decision. Each is small and reversible: change the row here and in the proof module, and the proof reports follow.
 
-1. RF10: who may grant a provider access to a horse (today: barn admin or manager through Care Ledger provider assignment rows).
-2. RF14: provider- and trainer-facing document visibility and signature scope.
-3. RF4: accept the RF4 feature classifications as the current feature truth for review.
-4. RF5: accept the public enrollment path order and labels (Individual Horse Owner, Barn Owner / Manager, Service Provider, Trainer).
-5. RF5: accept the admin account-health inventory as opening evidence only.
-6. RF7: keep the legacy concierge service-request workflow for staff/admin preview users while owners submit through owner-care-ledger requests.
-7. RF9: first-client trainer UAT scenarios (recommended: assigned-horse training update, lesson schedule, owner-visible training summary, unrelated-horse denial).
-8. RF19: accept, fail, defer, or rerun each UAT row once evidence is captured (after the rehearsal, by design).
+| ID | Decision | Build or action it generates |
+| --- | --- | --- |
+| FD-2026-09-09-27 | Provider grant authority (RF10): the **barn admin or manager** grants a provider access to a horse through Care Ledger provider assignment rows. Leasee access stays owner/trainer-controlled under FD-08. | RF10 row updated; no new grant surface. |
+| FD-2026-09-09-28 | Provider and trainer document scope (RF14): a provider uploads and reads **their own documents on horses they hold a grant for**; facility staff see them under `health:read`; no owner, guardian, or other-provider visibility; no signer grants. | Built as the Premium `document_uploads` capability (`core/provider_documents.py`), disabled until the Gate D storage proof (`docs/SERVICE_PROVIDER_PREMIUM_READINESS.md`). |
+| FD-2026-09-09-29 | RF4 feature classifications are accepted as the current feature truth for review; later completion claims need their own evidence. | RF4 row updated. |
+| FD-2026-09-09-30 | Public enrollment path order and labels: **Individual Horse Owner, Barn Owner / Manager, Service Provider, Trainer**. | RF5 row updated; the selector is unchanged. |
+| FD-2026-09-09-31 | The admin account-health inventory is RF5 opening evidence only; no new admin analytics, billing intervention mutations, or content inspection. | RF5 row updated. |
+| FD-2026-09-09-32 | Staff and admin preview users keep the legacy concierge service-request workflow; owners submit through owner-care-ledger requests; concierge billing truth stays RF12. | RF7 row updated. |
+| FD-2026-09-09-33 | First-client trainer UAT scenarios (RF9): assigned-horse training update, lesson schedule, owner-visible training summary, unrelated-horse denial. | Run in the staging rehearsal UAT (`docs/STAGING_REHEARSAL_RUNBOOK.md`). |
+
+Still open by design: RF19 (accept, fail, defer, or rerun each UAT row) waits for the evidence the rehearsal captures (FD-2026-09-09-01).

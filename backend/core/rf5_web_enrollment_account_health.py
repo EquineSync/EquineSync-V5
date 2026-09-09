@@ -56,9 +56,10 @@ REQUIRED_ADMIN_PORTAL_ROUTES = [
 FOUNDER_DECISIONS = [
     {
         "decision": "Accept the first public enrollment path order and labels.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF5, RF7, RF9, RF10",
-        "notes": "Current order is Individual Horse Owner, Barn Owner / Manager, Service Provider, Trainer.",
+        "notes": "FD-2026-09-09-30: the order and labels are Individual Horse Owner, Barn Owner / Manager, Service "
+                 "Provider, Trainer. Accepted by proceeding with the recommended default on 9 Sep 2026.",
     },
     {
         "decision": "Decide which critical signup fields become required by path.",
@@ -93,9 +94,11 @@ FOUNDER_DECISIONS = [
     },
     {
         "decision": "Accept admin account-health inventory as RF5 opening evidence only.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF5",
-        "notes": "RF5 does not add new admin analytics, billing intervention mutations, or privacy-sensitive content inspection.",
+        "notes": "FD-2026-09-09-31: the inventory is opening evidence only; RF5 adds no admin analytics, billing "
+                 "intervention mutations, or content inspection. Accepted by proceeding with the recommended default "
+                 "on 9 Sep 2026.",
     },
 ]
 

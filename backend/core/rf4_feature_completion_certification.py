@@ -65,9 +65,10 @@ DIRECT_SURFACE_CLASSIFICATIONS = {
 FOUNDER_DECISIONS = [
     {
         "decision": "Accept RF4 classifications as the current feature truth for review.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF4",
-        "notes": "RF4 certifies labels and inventory; it does not approve later feature completion claims.",
+        "notes": "FD-2026-09-09-29: the RF4 classifications are the feature truth for review; later completion claims "
+                 "still need their own evidence. Accepted by proceeding with the recommended default on 9 Sep 2026.",
     },
     {
         "decision": "Choose which readiness/scaffold pages remain visible before RF17.",

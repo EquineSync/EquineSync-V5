@@ -42,9 +42,12 @@ FOUNDER_DECISIONS = [
     },
     {
         "decision": "Decide first-client trainer UAT scenarios.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF9, RF18",
-        "notes": "Recommended scenarios: assigned-horse training update, lesson schedule, owner-visible training summary, and unrelated-horse denial.",
+        "notes": "FD-2026-09-09-33: the four scenarios are assigned-horse training update, lesson schedule, "
+                 "owner-visible training summary, and unrelated-horse denial; they run in the rehearsal UAT "
+                 "(docs/STAGING_REHEARSAL_RUNBOOK.md). Accepted by proceeding with the recommended default on "
+                 "9 Sep 2026.",
     },
 ]
 

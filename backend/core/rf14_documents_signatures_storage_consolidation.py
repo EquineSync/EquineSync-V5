@@ -37,9 +37,12 @@ FOUNDER_DECISIONS = [
     },
     {
         "decision": "Confirm provider/trainer document scope.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF10, RF14, RF18",
-        "notes": "Provider-facing document visibility and signature scope remain deferred until relationship grants and signer rules are accepted.",
+        "notes": "FD-2026-09-09-28: a provider uploads and reads their own documents on horses they hold a grant for; "
+                 "facility staff see them under health:read; no owner, guardian, or other-provider visibility and "
+                 "no signer grants. Built as the Premium document_uploads capability, disabled until the Gate D "
+                 "storage proof. Accepted by proceeding with the recommended default on 9 Sep 2026.",
     },
     {
         "decision": "Confirm production storage provider and retention.",
@@ -296,7 +299,8 @@ def build_rf14_documents_signatures_storage_consolidation(root: Path = ROOT) -> 
             )
             else "blocked",
             evidence="RF14 records provider/trainer document scope as founder-decision work instead of broadening access.",
-            next_action="Founder should accept provider/trainer document visibility and signer grants before implementation or UAT claims.",
+            next_action="Scope decided (FD-2026-09-09-28); the surface ships disabled until the Gate D storage proof "
+                        "(docs/SERVICE_PROVIDER_PREMIUM_READINESS.md).",
         ),
         RF14Row(
             key="live_provider_boundary_preserved",

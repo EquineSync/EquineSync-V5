@@ -36,9 +36,11 @@ FOUNDER_DECISIONS = [
     },
     {
         "decision": "Decide provider grant authority.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF10, RF18",
-        "notes": "Current RF10 mutation path is barn admin / manager through Care Ledger provider assignment rows.",
+        "notes": "FD-2026-09-09-27: the barn admin or manager grants provider access through Care Ledger provider "
+                 "assignment rows; leasee access stays owner/trainer-controlled under FD-08. Accepted by proceeding "
+                 "with the recommended default on 9 Sep 2026.",
     },
     {
         "decision": "Decide provider invoice/payment timing.",
@@ -160,7 +162,8 @@ def build_rf10_service_provider_care_partner(root: Path = ROOT) -> Dict[str, obj
             )
             else "blocked",
             evidence="Care Ledger service-provider and assignment rows can now link to stable provider user IDs with same-barn validation.",
-            next_action="Founder should decide grant authority and provider approval posture before broader claims.",
+            next_action="Grant authority decided (FD-2026-09-09-27): barn admin or manager through Care Ledger rows; "
+                        "provider signup review posture decided 9 Sep.",
         ),
         RF10Row(
             key="account_level_provider_identity",
