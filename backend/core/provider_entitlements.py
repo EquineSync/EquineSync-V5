@@ -58,7 +58,7 @@ PREMIUM_CAPABILITIES: Dict[str, str] = {
     "client_notes": "Provider visit notes and client notes (POST /service-provider/visit-notes)",
     "advanced_reporting": "Provider reporting (POST /service-provider/reports/{family}/export)",
     "premium_provider_features": "Premium provider workspace features (not built)",
-    "document_uploads": "Provider-specific document uploads (not built; needs verified storage and access controls)",
+    "document_uploads": "Provider document uploads (routes/provider_documents.py; storage proof on Gate D pending)",
     "messaging": "Provider messaging (not built; needs verified permissions, notification rules, safeguarding boundaries)",
 }
 

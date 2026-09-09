@@ -279,6 +279,10 @@ def test_only_verified_premium_flags_are_enforced_in_routes():
         # advanced_reporting: verified and enforced in the provider center
         # (core/provider_reports.py); the subscriptions hit is the usage view.
         "advanced_reporting": ["service_provider_center.py", "subscriptions.py"],
+        # document_uploads: routes/provider_documents.py gates on
+        # core.provider_documents.CAPABILITY (no literal here) and the
+        # capability stays outside VERIFIED_CAPABILITIES until the Gate D
+        # storage proof, so that gate refuses every plan.
         "messaging": ["subscriptions.py"],
     }, hits
     usage_src = (routes_dir / "subscriptions.py").read_text(encoding="utf-8")
