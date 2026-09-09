@@ -49,6 +49,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core import audit
 from core import provider_kyc as kyc
+from core import provider_payee as payee_rules
 from core.provider_access import (
     is_provider_user,
     provider_service_provider_ids,
@@ -129,6 +130,13 @@ class LineItemIn(BaseModel):
     amount: Optional[float] = None
 
 
+class PayeeIn(BaseModel):
+    """KYC-3 (FD-2026-09-09-10): who bills this invoice. Omit it and §3.5
+    decides (the individual, or the provider's only eligible practice)."""
+    kind: Literal["individual", "practice"]
+    practice_id: Optional[str] = Field(None, min_length=1, max_length=128)
+
+
 class ProviderInvoiceIn(BaseModel):
     horse_id: str
     items: List[LineItemIn]
@@ -136,6 +144,7 @@ class ProviderInvoiceIn(BaseModel):
     notes: Optional[str] = None
     discount: float = 0.0
     tax_rate: float = 0.0
+    payee: Optional[PayeeIn] = None
 
 
 class ProviderInvoiceVoidBody(BaseModel):
@@ -288,6 +297,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, "An invoice needs at least one line item")
         subtotal, discount, tax_rate, tax_amount, total = compute_provider_invoice_money(
             items, body.discount, body.tax_rate)
+        # KYC-3 (§3.5, FD-2026-09-09-10): the payee is decided once, here,
+        # and stored on the invoice; checkout and refunds read it back.
+        try:
+            payee = await payee_rules.resolve_payee(
+                db, user, body.payee.model_dump() if body.payee else None, now=_now())
+        except payee_rules.PayeeError as ex:
+            raise HTTPException(ex.status, ex.detail())
 
         provider_ids = await provider_service_provider_ids(db, user)
         invoice_id = f"pinv_{uuid.uuid4().hex[:24]}"
@@ -310,15 +326,27 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "notes": body.notes,
             "status": "open",
             "created_at": _iso(_now()),
+            **payee,
         }
         stamp_barn(user, doc)
         await db.provider_invoices.insert_one(doc)
         await audit.record(
             action="provider_invoice.created", user=user, request=request,
             resource_type="provider_invoice", resource_id=invoice_id,
-            metadata={"amount": total, "horse_id": body.horse_id, "owner_id": owner_id},
+            metadata={"amount": total, "horse_id": body.horse_id, "owner_id": owner_id,
+                      "payee_kind": payee["payee_kind"], "payee_id": payee["payee_id"],
+                      "payee_choice": payee["payee_choice"]},
         )
         return _safe_invoice(doc)
+
+    @router.get("/service-provider/payee-options")
+    async def provider_payee_options(user=Depends(get_current_user)):
+        """KYC-3: what the invoice form may offer as the payee — the
+        individual account always, each practice the provider may invoice
+        through with its eligibility, and the §3.5 default."""
+        _require_provider(user)
+        me = await db.users.find_one({"id": user.get("id")}, {"_id": 0}) or user
+        return await payee_rules.payee_options(db, me, now=_now())
 
     @router.get("/service-provider/invoices")
     async def list_provider_invoices(user=Depends(get_current_user)):
@@ -404,6 +432,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "equinesync_reason": body.reason[:500],
                 "equinesync_actor_user_id": str(user.get("id") or ""),
                 "provider_invoice_id": invoice_id,
+                # KYC-3: the account the transfer is reversed from is the
+                # stored payee, whether practitioner or practice.
+                **payee_rules.refund_payee_metadata(existing),
             },
         })
         refund_obj = refund if isinstance(refund, dict) else refund.to_dict()
@@ -428,6 +459,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "reason": body.reason,
                 "stripe_refund_id": stripe_refund_id,
                 "is_live": is_live,
+                **payee_rules.refund_payee_metadata(existing),
             },
         )
         return {"ok": True, "stripe_refund_id": stripe_refund_id, "amount_cents": amount_cents,
@@ -454,37 +486,32 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if invoice.get("status") != "open":
             raise HTTPException(409, f"Invoice is {invoice.get('status')}, not open for payment.")
 
-        provider = await db.users.find_one(
-            {"id": invoice.get("provider_user_id")},
-            {
-                "_id": 0, "stripe_connect_account_id": 1, "stripe_connect_status": 1,
-                "provider_billing_tier": 1, "provider_billing_fee_bps_override": 1,
-                "payout_eligibility": 1,
-            },
-        )
-        connect_account_id = (provider or {}).get("stripe_connect_account_id")
+        # KYC-3 (§3.5): the payee stored on the invoice — the practitioner's
+        # own account, or the practice's — receives the money, decides the
+        # block rule, and carries the fee tier.
+        payee_row, payee_kind = await payee_rules.load_payee_row(db, invoice)
+        connect_account_id = (payee_row or {}).get("stripe_connect_account_id")
         # KYC-1: onboarding incomplete, or an admin hold, refuses payment;
         # a step-up in progress does not while Stripe keeps payouts enabled.
-        blocked = kyc.checkout_block_reason(provider)
+        # KYC-2 adds the last-representative freeze for a practice.
+        blocked = payee_rules.checkout_block_reason(payee_row, payee_kind)
         if blocked:
             raise HTTPException(409, blocked)
 
         is_live = _require_live_provider_payments_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         amount_cents = total_cents(invoice["total"])
-        fee_cents = platform_fee_cents(
-            amount_cents,
-            tier=(provider or {}).get("provider_billing_tier"),
-            override_bps=(provider or {}).get("provider_billing_fee_bps_override"),
-        )
+        tier, override_bps = payee_rules.fee_tier_of(payee_row)
+        fee_cents = platform_fee_cents(amount_cents, tier=tier, override_bps=override_bps)
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+        billed_by = payee_rules.billed_by(invoice) or "Provider"
 
         session = client.v1.checkout.sessions.create(params={
             "mode": "payment",
             "line_items": [{
                 "price_data": {
                     "currency": "usd",
-                    "product_data": {"name": f"{invoice.get('provider_name') or 'Provider'} — {invoice.get('horse_name') or 'service'}"},
+                    "product_data": {"name": f"{billed_by} — {invoice.get('horse_name') or 'service'}"},
                     "unit_amount": amount_cents,
                 },
                 "quantity": 1,
@@ -492,7 +519,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "payment_intent_data": {
                 "application_fee_amount": fee_cents,
                 "transfer_data": {"destination": connect_account_id},
-                "metadata": {"provider_invoice_id": invoice_id},
+                "metadata": {"provider_invoice_id": invoice_id, "payee_kind": payee_kind},
             },
             "metadata": {"provider_invoice_id": invoice_id},
             "success_url": f"{base_url}/billing/provider-invoices/{invoice_id}?paid=1",
@@ -504,12 +531,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
             scope, {"$set": {
                 "stripe_checkout_session_id": session_obj.get("id"),
                 "platform_fee_cents": fee_cents,
+                # The account the money actually went to, for the refund path.
+                "payee_kind": payee_kind,
+                "payee_connect_account_id": connect_account_id,
             }},
         )
         await audit.record(
             action="provider_invoice.checkout_created", user=user, request=request,
             resource_type="provider_invoice", resource_id=invoice_id,
-            metadata={"amount_cents": amount_cents, "fee_cents": fee_cents, "is_live": is_live},
+            metadata={"amount_cents": amount_cents, "fee_cents": fee_cents, "is_live": is_live,
+                      "payee_kind": payee_kind, "payee_id": invoice.get("payee_id")
+                      or invoice.get("provider_user_id")},
         )
         return {"url": session_obj.get("url"), "stripe_checkout_session_id": session_obj.get("id")}
 

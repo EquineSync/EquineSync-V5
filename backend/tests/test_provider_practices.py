@@ -645,7 +645,8 @@ def test_practice_flag_is_documented_where_operators_look():
     plan = (ROOT / "docs" / "V5_PRODUCTION_CUTOVER_PLAN.md").read_text(encoding="utf-8")
     assert f"`{FLAG}`" in plan and "Practice-level Connected Accounts" in plan
     doc = (ROOT / "docs" / "PROVIDER_KYC_PRACTICE_ARCHITECTURE.md").read_text(encoding="utf-8")
-    assert "KYC-2 BUILT" in doc and "KYC-3 DESIGNED_NOT_BUILT" in doc
+    # KYC-3 shipped after KYC-2 (FD-2026-09-09-09); test_provider_practice_payee.py pins its own status.
+    assert "KYC-2 BUILT" in doc and "KYC-3 BUILT" in doc
     assert "backend/tests/test_provider_practices.py" in doc
     for role in practices.ROLES:
         assert f"`{role}`" in doc
