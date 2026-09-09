@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, CalendarDays, FileText, HeartPulse, RefreshCw, Stethoscope } from "lucide-react";
+import { AlertTriangle, CalendarDays, Download, FileSpreadsheet, FileText, HeartPulse, RefreshCw, Stethoscope } from "lucide-react";
+import { toast } from "sonner";
 import { api, fmtDate } from "../../lib/api";
 import { Card, PageHeader, SectionEyebrow, Stat, StatusPill } from "../../components/Primitives";
 import LastSyncedBadge from "../../components/today/LastSyncedBadge";
@@ -60,6 +61,7 @@ export default function ServiceProviderDashboard() {
   const entitlements = data?.entitlements || {};
   const capabilities = entitlements.capabilities || {};
   const notesGranted = capabilities.client_notes === "granted";
+  const reportingState = capabilities.advanced_reporting || "locked";
   const isPremium = Boolean(entitlements.premium);
 
   return (
@@ -156,6 +158,8 @@ export default function ServiceProviderDashboard() {
               Visit notes and client notes are a Service Provider Premium capability. Upgrade from Billing to author notes on the horses you hold grants for; existing notes stay visible to the facility.
             </div>
           )}
+          <ProviderReportsCard state={reportingState} />
+
           <Panel
             title="Recent Visit Notes"
             icon={FileText}
@@ -179,6 +183,106 @@ export default function ServiceProviderDashboard() {
     </div>
   );
 }
+
+// Advanced reporting: the second verified Service Provider Premium
+// capability. The families come from GET /service-provider/reports; the
+// export route is gated server-side, so a locked state here is a courtesy,
+// not the enforcement. Files are minted by the backend and saved as blobs.
+const downloadBlob = (content, filename, type) => {
+  const blob = content instanceof Blob ? content : new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+const filenameFromDisposition = (headers, fallback) => {
+  const raw = headers?.["content-disposition"] || "";
+  const match = /filename="?([^";]+)"?/i.exec(raw);
+  return match ? match[1] : fallback;
+};
+
+const REPORTING_COPY = {
+  granted: null,
+  locked: "Provider reports are a Service Provider Premium capability. Upgrade from Billing to download your invoices, visit notes, care records, and grants as Excel or PDF files.",
+  disabled_pending_verification: "Provider reports are not yet available.",
+};
+
+const ProviderReportsCard = ({ state }) => {
+  const [families, setFamilies] = useState([]);
+  const [busy, setBusy] = useState(null);
+  const granted = state === "granted";
+
+  useEffect(() => {
+    api.get("/service-provider/reports")
+      .then((r) => setFamilies(r.data?.items || []))
+      .catch(() => setFamilies([]));
+  }, []);
+
+  const exportFamily = async (family, format) => {
+    const key = `${family.key}:${format}`;
+    setBusy(key);
+    try {
+      const r = await api.post(`/service-provider/reports/${family.key}/export`, { format }, { responseType: "blob" });
+      const filename = filenameFromDisposition(r.headers, `${family.key}-report.${format}`);
+      downloadBlob(r.data, filename, r.headers?.["content-type"] || "application/octet-stream");
+      toast.success(`${family.label} ${format.toUpperCase()} downloaded`);
+    } catch (err) {
+      let detail = err?.response?.data?.detail;
+      if (err?.response?.data instanceof Blob) {
+        try { detail = JSON.parse(await err.response.data.text())?.detail; } catch (_) { detail = null; }
+      }
+      toast.error((detail && (detail.message || detail)) || `Could not export the ${family.label} report`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Card hover={false} className="mb-10" data-testid="provider-reports" data-reporting-state={state}>
+      <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
+        <div className="flex items-center gap-2">
+          <FileSpreadsheet className="w-4 h-4 text-equine-lilac" />
+          <h2 className="font-display text-2xl text-equine-ink">Provider Reports</h2>
+        </div>
+        <StatusPill tone={granted ? "success" : "neutral"} testid="provider-reports-pill">
+          {granted ? "Included in Premium" : labelFor(state)}
+        </StatusPill>
+      </div>
+      {!granted && (
+        <div
+          className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted"
+          data-testid="provider-reports-locked"
+        >
+          {REPORTING_COPY[state] || REPORTING_COPY.locked}
+        </div>
+      )}
+      {granted && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          {families.map((family) => (
+            <div key={family.key} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-4" data-testid={`provider-report-${family.key}`}>
+              <div className="text-equine-ink font-display text-xl leading-tight">{family.label}</div>
+              <div className="text-[12.5px] text-equine-inkMuted mt-1">{family.description}</div>
+              <div className="flex items-center gap-2 mt-3">
+                <button type="button" onClick={() => exportFamily(family, "xlsx")} disabled={Boolean(busy)} className="btn-secondary text-[12px] inline-flex items-center gap-1 disabled:opacity-50" data-testid={`provider-report-${family.key}-xlsx`}>
+                  <FileSpreadsheet className="w-3.5 h-3.5" /> {busy === `${family.key}:xlsx` ? "Generating" : "Excel file"}
+                </button>
+                <button type="button" onClick={() => exportFamily(family, "pdf")} disabled={Boolean(busy)} className="btn-secondary text-[12px] inline-flex items-center gap-1 disabled:opacity-50" data-testid={`provider-report-${family.key}-pdf`}>
+                  <Download className="w-3.5 h-3.5" /> {busy === `${family.key}:pdf` ? "Generating" : "PDF file"}
+                </button>
+              </div>
+            </div>
+          ))}
+          {families.length === 0 && <div className="text-[13px] text-equine-inkSoft">Loading report families...</div>}
+        </div>
+      )}
+    </Card>
+  );
+};
 
 const RefreshButton = ({ onClick, refreshing }) => (
   <button onClick={onClick} disabled={refreshing} className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" data-testid="provider-dashboard-refresh">
