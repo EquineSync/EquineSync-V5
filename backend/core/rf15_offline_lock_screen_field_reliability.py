@@ -383,21 +383,24 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
 FOUNDER_DECISIONS: tuple[Dict[str, str], ...] = (
     {
         "decision": "Accept RF15 as narrow field core rather than full offline app support.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF15, RF18",
-        "notes": "Recommended: preserve the online-first / limited-field-recovery launch posture.",
+        "notes": "FD-2026-09-09-22: narrow field core, online-first with limited field recovery. Previously: "
+                 "Recommended: preserve the online-first / limited-field-recovery launch posture.",
     },
     {
         "decision": "Accept online-only status for medical, incident, owner request, provider, billing, and admin workflows.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF15, RF18",
-        "notes": "These workflows require dedicated queue/cache/security gates before stronger claims.",
+        "notes": "FD-2026-09-09-22: online-only at launch. Previously: These workflows require dedicated "
+                 "queue/cache/security gates before stronger claims.",
     },
     {
         "decision": "Decide whether a future cached-read phase is needed before field-heavy rollout.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF15, RF18",
-        "notes": "RF15 does not add last-known-good horse/profile/task read caches.",
+        "notes": "FD-2026-09-09-22: a cached-read phase is required before any field-heavy rollout claim. "
+                 "Previously: RF15 does not add last-known-good horse/profile/task read caches.",
     },
 )
 

@@ -20,39 +20,48 @@ class RF12Row:
 FOUNDER_DECISIONS = [
     {
         "decision": "Decide soft-warning and nonpayment enforcement policy.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF5, RF12, RF18",
-        "notes": "Critical horse-care access must not be blocked by billing state unless explicitly accepted.",
+        "notes": "Staged 30/45/60-day policy with the horse-owner data-continuity carve-out (FD-OPS, built PR "
+                 "#24). Previously: Critical horse-care access must not be blocked by billing state unless "
+                 "explicitly accepted.",
     },
     {
         "decision": "Decide refund/void authority and audit requirements.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF12, RF18",
-        "notes": "RF12 classifies refund/void lifecycle as deferred until role authority and audit policy are accepted.",
+        "notes": "Two-tier authority per FD-OPS-024, built PR #23. Previously: RF12 classifies refund/void "
+                 "lifecycle as deferred until role authority and audit policy are accepted.",
     },
     {
         "decision": "Decide provider invoice/payment/payout timing.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF10, RF12",
-        "notes": "RF10 deferred provider invoices and payouts; RF12 keeps that as future billing truth work.",
+        "notes": "Built: Stripe Connect provider payments (PR #25, #29). Previously: RF10 deferred provider "
+                 "invoices and payouts; RF12 keeps that as future billing truth work.",
     },
     {
         "decision": "Decide trainer package billing timing.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF9, RF12",
-        "notes": "RF9 deferred paid trainer packages; RF12 keeps package entitlement/payment truth explicit.",
+        "notes": "Built: trainer billing packages via Stripe Connect (PR #26, #35). Previously: RF9 deferred "
+                 "paid trainer packages; RF12 keeps package entitlement/payment truth explicit.",
     },
     {
         "decision": "Decide export format requirements.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF12, RF17",
-        "notes": "Current advanced reports are manifest/download readiness, not native Excel/PDF binary generation.",
+        "notes": "FD-2026-09-09-14: manifest plus native Excel and PDF for customer-facing reports; CSV stays "
+                 "a support utility. Previously: Current advanced reports are manifest/download readiness, "
+                 "not native Excel/PDF binary generation.",
     },
     {
         "decision": "Decide app-store billing posture.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "BN18E, RF12, RF16",
-        "notes": "Web Stripe billing remains separate from any future Apple/Google in-app purchase implementation.",
+        "notes": "FD-2026-09-09-13: web Stripe only for launch; no in-app purchase until a store-billing "
+                 "release is approved. Previously: Web Stripe billing remains separate from any future "
+                 "Apple/Google in-app purchase implementation.",
     },
 ]
 

@@ -20,15 +20,19 @@ class RF10Row:
 FOUNDER_DECISIONS = [
     {
         "decision": "Choose first RF10 provider type for UAT.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF10",
-        "notes": "Recommended first choice remains farrier or veterinarian because both require explicit horse grants and visit-note context.",
+        "notes": "Farrier or veterinarian, per the 4 Sep founder decision; reaffirmed 9 Sep 2026. Previously: "
+                 "Recommended first choice remains farrier or veterinarian because both require explicit "
+                 "horse grants and visit-note context.",
     },
     {
         "decision": "Decide service-provider signup review posture.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF5, RF10",
-        "notes": "RF5 separates service-provider enrollment; RF10 keeps approval posture as founder-review work.",
+        "notes": "FD-2026-09-09-07: stays pending-review at launch; admin review with a one-business-day SLA. "
+                 "Previously: RF5 separates service-provider enrollment; RF10 keeps approval posture as "
+                 "founder-review work.",
     },
     {
         "decision": "Decide provider grant authority.",
@@ -38,9 +42,10 @@ FOUNDER_DECISIONS = [
     },
     {
         "decision": "Decide provider invoice/payment timing.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF10, RF12",
-        "notes": "RF10 does not implement provider invoice/payment/payout truth.",
+        "notes": "Built: provider invoices, payments and payouts via Stripe Connect (PR #25, #29). "
+                 "Previously: RF10 does not implement provider invoice/payment/payout truth.",
     },
 ]
 

@@ -20,15 +20,20 @@ class RF14Row:
 FOUNDER_DECISIONS = [
     {
         "decision": "Confirm canonical legal-signature source.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF14, RF18",
-        "notes": "Recommended: keep DocuSign-backed document-signature workflows canonical for legal signature claims; keep Digital Forms as local acknowledgement/readiness only.",
+        "notes": "DocuSign-backed document-signature workflows are canonical for legal signatures (FD-OPS, 4 "
+                 "Sep). Previously: Recommended: keep DocuSign-backed document-signature workflows canonical "
+                 "for legal signature claims; keep Digital Forms as local acknowledgement/readiness only.",
     },
     {
         "decision": "Confirm guardian/minor signer policy.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF14, RF18",
-        "notes": "RF14 enforces guardian IDs for guardian-required requests; founder/legal should confirm under-13 and 13-17 signing posture before UAT acceptance.",
+        "notes": "FD-2026-09-09-19: guardian signer only under 13; 13 to 17 guardian signer required, minor "
+                 "acknowledgement only with legal approval. Previously: RF14 enforces guardian IDs for "
+                 "guardian-required requests; founder/legal should confirm under-13 and 13-17 signing posture "
+                 "before UAT acceptance.",
     },
     {
         "decision": "Confirm provider/trainer document scope.",
@@ -38,15 +43,21 @@ FOUNDER_DECISIONS = [
     },
     {
         "decision": "Confirm production storage provider and retention.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF14, RF18",
-        "notes": "RF14 records scan upload intents only; production storage, retention, signed-document archival, and deletion SLAs need owner acceptance.",
+        "notes": "FD-2026-09-09-20: Cloudflare R2 objects; retention table recorded in "
+                 "docs/FOUNDER_DECISIONS_2026-09-09.md. Previously: RF14 records scan upload intents only; "
+                 "production storage, retention, signed-document archival, and deletion SLAs need owner "
+                 "acceptance.",
     },
     {
         "decision": "Confirm live DocuSign timing.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF14, BN22A, RF18",
-        "notes": "RF14 does not send live envelopes. Sandbox/live provider activation should wait for credentials, legal approval, app-store/native posture, and UAT evidence.",
+        "notes": "FD-2026-09-09-21: launch scope only after credentials, legal approval, signer policy and "
+                 "native/web posture are verified. Previously: RF14 does not send live envelopes. "
+                 "Sandbox/live provider activation should wait for credentials, legal approval, "
+                 "app-store/native posture, and UAT evidence.",
     },
 ]
 

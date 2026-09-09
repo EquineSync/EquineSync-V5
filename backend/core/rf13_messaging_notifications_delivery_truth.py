@@ -20,33 +20,42 @@ class RF13Row:
 FOUNDER_DECISIONS = [
     {
         "decision": "Decide what Group Messaging `sent` means before provider delivery exists.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF13, RF17",
-        "notes": "RF13 recommends treating existing `sent` as a local communication log until live provider delivery is implemented.",
+        "notes": "FD-2026-09-09-15: locally logged and held; never implies external delivery until provider "
+                 "proof exists. Previously: RF13 recommends treating existing `sent` as a local communication "
+                 "log until live provider delivery is implemented.",
     },
     {
         "decision": "Decide first live communication channel.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-08",
         "phase": "RF13, RF18",
-        "notes": "Options include in-app only, email, push, SMS, or staged combinations; RF13 does not turn on external delivery.",
+        "notes": "Staged automation: in-app on at cutover; email, SMS and push founder-enabled later (cutover "
+                 "plan section 4.5). Previously: Options include in-app only, email, push, SMS, or staged "
+                 "combinations; RF13 does not turn on external delivery.",
     },
     {
         "decision": "Decide guardian/minor communication rules.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF13, RF14, RF18",
-        "notes": "Confirm guardian-only, guardian-copy, or direct minor messaging before stronger claims.",
+        "notes": "FD-2026-09-09-16: guardian-only under 13, guardian-copy for 13 to 17; no direct minor "
+                 "messaging at launch. Previously: Confirm guardian-only, guardian-copy, or direct minor "
+                 "messaging before stronger claims.",
     },
     {
         "decision": "Decide provider/trainer messaging scope.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF10, RF13, RF18",
-        "notes": "Provider/trainer audiences should stay grant- and ID-scoped before pilot claims.",
+        "notes": "FD-2026-09-09-17: grant- and ID-scoped for pilot and launch claims. Previously: "
+                 "Provider/trainer audiences should stay grant- and ID-scoped before pilot claims.",
     },
     {
         "decision": "Decide community-help audience and escalation model.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-08",
         "phase": "RF11, RF13, RF18",
-        "notes": "RF11 deferred whether help is barn-internal, linked-user, provider-linked, or broader community behavior.",
+        "notes": "Routine husbandry only, opt-in, staff review, alerts with 24-hour escalation (built, PR "
+                 "#52). Previously: RF11 deferred whether help is barn-internal, linked-user, "
+                 "provider-linked, or broader community behavior.",
     },
 ]
 

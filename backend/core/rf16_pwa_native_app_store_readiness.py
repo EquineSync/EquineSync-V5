@@ -168,27 +168,32 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
 FOUNDER_DECISIONS: tuple[Dict[str, str], ...] = (
     {
         "decision": "Approve Capacitor as the native shell strategy.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF16, RF18",
-        "notes": "RF16 creates shell readiness evidence but does not submit to stores.",
+        "notes": "FD-2026-09-09-23: Capacitor approved. Previously: RF16 creates shell readiness evidence but "
+                 "does not submit to stores.",
     },
     {
         "decision": "Approve app identity values.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF16, RF18",
-        "notes": "RF16 defaults to EquineSync / com.equinesync.app pending final founder/legal approval.",
+        "notes": "FD-2026-09-09-23: EquineSync / com.equinesync.app. Previously: RF16 defaults to EquineSync "
+                 "/ com.equinesync.app pending final founder/legal approval.",
     },
     {
         "decision": "Approve native billing and subscriber-access posture.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF16, RF18",
-        "notes": "RF16 does not implement Apple/Google in-app purchase or native billing compliance.",
+        "notes": "FD-2026-09-09-13: web Stripe only; no in-app purchase for launch. Previously: RF16 does not "
+                 "implement Apple/Google in-app purchase or native billing compliance.",
     },
     {
         "decision": "Approve TestFlight and Play internal-test timing.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF16, RF18",
-        "notes": "Local Android debug and iOS simulator builds pass; TestFlight and Play internal-test timing remain founder/store decisions.",
+        "notes": "FD-2026-09-09-23: TestFlight first, Play internal testing after the G4 window; public store "
+                 "release waits for launch evidence. Previously: Local Android debug and iOS simulator builds "
+                 "pass; TestFlight and Play internal-test timing remain founder/store decisions.",
     },
 )
 

@@ -20,21 +20,27 @@ class RF8Row:
 FOUNDER_DECISIONS = [
     {
         "decision": "Accept Task Engine as canonical over Staff Tasks while Staff Tasks remains migration/hide work.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF8, RF17",
-        "notes": "RF8 prevents new staff-task ID drift but does not migrate Staff Tasks into Task Engine.",
+        "notes": "FD-2026-09-09-25: Task Engine supersedes Staff Tasks; migration is launch scope. "
+                 "Previously: RF8 prevents new staff-task ID drift but does not migrate Staff Tasks into Task "
+                 "Engine.",
     },
     {
         "decision": "Approve a legacy staff-row backfill strategy.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF8, RF18",
-        "notes": "Legacy rows with only staff display names remain visible/admin-editable but are not self-service authorization truth.",
+        "notes": "FD-2026-09-09-25: legacy staff rows are backfilled into the canonical staff model. "
+                 "Previously: Legacy rows with only staff display names remain visible/admin-editable but are "
+                 "not self-service authorization truth.",
     },
     {
         "decision": "Decide when to retire admin payroll staff-name filtering.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF8, RF12",
-        "notes": "RF8 keeps `staff_user_id` as the stable payroll selector while preserving the old staff-name filter for admin compatibility.",
+        "notes": "FD-2026-09-09-25: retired after backfill verification. Previously: RF8 keeps "
+                 "`staff_user_id` as the stable payroll selector while preserving the old staff-name filter "
+                 "for admin compatibility.",
     },
 ]
 
