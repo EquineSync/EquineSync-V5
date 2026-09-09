@@ -54,6 +54,7 @@ from core.dunning import dunning_status_for
 from core import audit
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 from core import signup_requirements as signup_rules
+from core import limited_trial
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +175,10 @@ async def user_safe_with_context(db, user: dict) -> dict:
         completed = bool(progress.get("completed")) if progress else False
         safe["onboarding_completed"] = completed
         safe["facility_setup_complete"] = completed
+    # FD-02 limited-trial enforcement: the shell reads the window and the cap.
+    trial = limited_trial.limited_trial_state(user)
+    if trial:
+        safe["limited_trial"] = trial
     return safe
 
 
@@ -483,6 +488,12 @@ def build_router(db) -> APIRouter:
             "state": (body.state or "").strip() or None,
             "profile": signup_rules.stored_profile(role, body.profile),
             "enrollment_path": (body.enrollment_path or "").strip() or None,
+            # FD-02 limited-trial enforcement: the seven-day window starts now.
+            "limited_trial_expires_at": (
+                limited_trial.expires_at_for(None)
+                if role == "horse_owner"
+                and (body.enrollment_path or "").strip() == limited_trial.LIMITED_TRIAL_ENROLLMENT_PATH
+                else None),
             "signup_consent": signup_rules.consent_record(
                 body.model_dump(), now_iso=now_iso(), ip=(await client_meta(request))[1]),
             "birthdate": body.birthdate if role == "rider" else None,

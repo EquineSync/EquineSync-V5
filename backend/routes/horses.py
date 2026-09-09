@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from core.account_route_context import account_barn_filter
+from core import limited_trial
 from core.permissions import require, require_capability
 from core.provider_access import grant_horse_filter, is_provider_user, provider_grants
 from core.tenancy import barn_filter, stamp_barn
@@ -112,7 +113,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
 
     @router.post("/horses")
     async def create_horse(body: HorseIn, user=Depends(get_current_user), _active=Depends(enforce_active_facility)):
+        # FD-02 limited-trial enforcement: one horse while the window is open,
+        # no owner writes after it closes until a plan is active.
+        await limited_trial.require_horse_capacity(db, user)
         doc = body.model_dump()
+        if limited_trial.is_limited_trial_account(user) and not doc.get("owner_id"):
+            doc["owner_id"] = user["id"]  # the trial account is the owner it counts against
         doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         # Phase 4B-1: stamp the caller's barn at write time.
         stamp_barn(user, doc)
@@ -135,6 +141,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
 
     @router.patch("/horses/{horse_id}")
     async def update_horse(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user), _active=Depends(enforce_active_facility)):
+        limited_trial.require_write_allowed(user)
         scope = barn_filter(user, {"id": horse_id})
         existing = await db.horses.find_one(scope, {"_id": 0})
         if not existing:
