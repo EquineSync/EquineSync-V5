@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { AlertTriangle, CalendarDays, FileText, HeartPulse, RefreshCw, Stethoscope } from "lucide-react";
 import { api, fmtDate } from "../../lib/api";
 import { Card, PageHeader, SectionEyebrow, Stat, StatusPill } from "../../components/Primitives";
@@ -69,6 +70,9 @@ export default function ServiceProviderDashboard() {
         action={
           <div className="flex items-center gap-2 flex-wrap justify-end">
             <LastSyncedBadge at={lastSyncedAt} onRefresh={load} refreshing={refreshing} verb="Updated" tone="secondary" />
+            <Link to="/service-provider/invoices" className="btn-primary inline-flex items-center gap-2" data-testid="provider-invoices-link">
+              Invoices
+            </Link>
             <RefreshButton onClick={load} refreshing={refreshing} />
           </div>
         }
