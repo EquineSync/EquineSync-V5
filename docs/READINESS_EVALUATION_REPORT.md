@@ -7,9 +7,9 @@ Launch ready overall: **not yet**.
 
 | Status | Items |
 | --- | --- |
-| Launch ready | 37 |
+| Launch ready | 38 |
 | Gated | 15 |
-| Not ready | 13 |
+| Not ready | 12 |
 | Deferred | 3 |
 | Total | 68 |
 
