@@ -44,8 +44,8 @@ Earlier on 9 Sep the founder also confirmed: any member type can join and subscr
 
 | ID | Decision | Build or action it generates |
 | --- | --- | --- |
-| FD-2026-09-09-15 | Group Messaging "sent" means **locally logged and held** until a live delivery provider is active. It must not imply external delivery until provider proof exists. | Copy and status labels in Group Messaging (RF13 wording). |
-| FD-2026-09-09-16 | Guardian and minor messaging: **guardian-only under 13, guardian-copy for 13 to 17**. Direct minor messaging is not approved for launch without legal sign-off and PIA ratification. | Messaging recipient rules in the minor-safety layer (G1/G3). |
+| FD-2026-09-09-15 | Group Messaging "sent" means **locally logged and held** until a live delivery provider is active. It must not imply external delivery until provider proof exists. | Built: the Group Messaging page labels sent as logged locally, held; a sent record carries `delivery_state: logged_and_held` (`docs/MINOR_MESSAGING_RULES.md`). |
+| FD-2026-09-09-16 | Guardian and minor messaging: **guardian-only under 13, guardian-copy for 13 to 17**. Direct minor messaging is not approved for launch without legal sign-off and PIA ratification. | Built: recipient rules in `core/minor_communication.py` applied on `POST /messages` and Group Messaging custom audiences, recorded on the row and audited (`docs/MINOR_MESSAGING_RULES.md`). |
 | FD-2026-09-09-17 | Provider and trainer messaging scope is confirmed as **grant- and ID-scoped** for pilot and launch claims. | None beyond the existing RF13 posture. |
 | FD-2026-09-09-18 | SMS activates only after A2P approval and a founder-controlled proof verifying STOP and HELP. SMS stays off before that proof except approved urgent-only pilot use. | `TWILIO_SMS_ENABLED` stays false; urgent-only pilot use needs an explicit approval record. |
 

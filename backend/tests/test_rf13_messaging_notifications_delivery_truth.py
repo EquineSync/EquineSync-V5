@@ -192,6 +192,11 @@ class _FakeDB:
         self.owner_media_updates = _Collection([])
         self.integration_connections = _Collection([])
         self.backlog_audit_events = _Collection([])
+        # FD-2026-09-09-16: Group Messaging custom audiences are checked against
+        # the minor-safety rows; none here, so every recipient is treated as an adult.
+        self.student_profiles = _Collection([])
+        self.guardian_links = _Collection([])
+        self.guardian_workflow_consents = _Collection([])
         self.users = _Collection([
             {"id": "admin-1", "barn_id": "barn-1", "role": "admin"},
             {"id": "manager-1", "barn_id": "barn-1", "role": "barn_manager"},
