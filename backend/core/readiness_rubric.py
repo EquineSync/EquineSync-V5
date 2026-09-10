@@ -635,9 +635,9 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         "founder",
     ),
     LineItem(
-        "stead_supersession", A_DOCS,
-        "No Stead component exists in the repository; supersession by the V5 implementation record is in effect "
-        "until a byte-exact accession record is committed.",
+        "predecessor_component_supersession_fd04", A_DOCS,
+        "No component of the V0.3.1 predecessor exists in the repository (its decision note is the only mention); "
+        "supersession by the V5 implementation record is in effect until a byte-exact accession record is committed.",
         STATUS_LAUNCH_READY,
         (T("backend/tests/test_service_register_and_stead.py::test_stead_note_records_supersession_until_an_accession_exists"),
          D("docs/STEAD_DECISION_NOTE.md"), FD("FD-2026-09-09-04")),
