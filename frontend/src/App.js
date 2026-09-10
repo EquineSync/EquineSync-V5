@@ -104,6 +104,8 @@ import AdminSubscriptions from "./pages/admin/AdminSubscriptions";
 import AdminBilling from "./pages/admin/AdminBilling";
 import AdminAuditLogs from "./pages/admin/AdminAuditLogs";
 import AdminSupport from "./pages/admin/AdminSupport";
+import AdminAssist from "./pages/admin/AdminAssist";
+import AdminFeatures from "./pages/admin/AdminFeatures";
 import AdminAlerts from "./pages/admin/AdminAlerts";
 // Admin-7B
 import AdminReports from "./pages/admin/AdminReports";
@@ -280,6 +282,8 @@ function App() {
               <Route path="integrations" element={<AdminIntegrations />} />
               <Route path="settings" element={<AdminSettings />} />
               <Route path="audit-logs" element={<AdminAuditLogs />} />
+              <Route path="assist" element={<AdminAssist />} />
+              <Route path="features" element={<AdminFeatures />} />
               <Route path="monitoring-proof" element={<AdminMonitoringProof />} />
             </Route>
             {/* Admin-7B — dedicated admin login route. Uses existing

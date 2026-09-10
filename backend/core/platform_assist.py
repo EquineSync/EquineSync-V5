@@ -1,0 +1,348 @@
+"""core/platform_assist.py — the EquineSync admin surface (FD-2026-09-09-31).
+
+Founder decision FD-2026-09-09-31 (docs/FOUNDER_DECISIONS_2026-09-09.md,
+10 Sep 2026): the EquineSync admin surface exists so EquineSync employees
+and the founder can manage the platform, assist clients and other users,
+gain detailed insight into each feature's function and usability, and
+resolve users' issues, with the backend access needed to reach any account
+and any information on the platform. "Admin" means an EquineSync employee
+(a platform role); "Barn Admin" means a client facility administrator; the
+two are named distinctly everywhere.
+
+This module is the rule behind ``routes/admin_portal/assist.py``:
+
+* **Audited cross-tenant reads.** Every assist read requires a stated
+  reason and writes an ``admin.assist.read.<scope>`` audit entry carrying
+  the operator, the reason, the target, and whether the target holds a
+  minor's data. Nothing here mutates.
+* **Any account, any information.** ``account_view`` returns the whole
+  user row (secrets stripped), the memberships, every horse the person
+  owns, follows, or may read, the grants they hold and issued, their
+  invoices, support tickets, and recent audit trail, across barns.
+  ``horse_view`` returns the whole horse ledger with no redaction, its
+  owner, custodians, and grants. ``facility_view`` returns the barn, its
+  members, horses, subscription posture, and open support.
+* **Feature usability insight.** ``feature_usability`` reports, per
+  feature module in the RF4 inventory, its classification, the audit
+  activity it generated in the window, the denied and failed share, and
+  the open support tickets that name it.
+* **The naming split.** ``ADMIN_LABEL`` and ``BARN_ADMIN_LABEL`` are the
+  two names; ``ROLE_LABELS["admin"]`` in core/constants.py says "Barn
+  Admin"; the portal calls itself "EquineSync Admin".
+
+Secrets never cross this layer (``SENSITIVE_KEYS`` are stripped from
+every document, recursively) and Stripe-shaped identifiers are redacted.
+"""
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional
+
+from fastapi import HTTPException
+
+from core import audit
+from core import horse_ledger_grants as hlg
+from core import leasee_grants as fd08
+from core.rf4_feature_completion_certification import FEATURE_MODULE_CLASSIFICATIONS
+
+DECISION = "FD-2026-09-09-31"
+
+# --- the naming split ------------------------------------------------------------------------
+
+ADMIN_LABEL = "Admin (EquineSync)"
+BARN_ADMIN_LABEL = "Barn Admin"
+PORTAL_NAME = "EquineSync Admin"
+NAMING_RULE = ('"Admin" means an EquineSync employee holding a platform role; "Barn Admin" means a client '
+               'facility administrator (the barn-scoped admin role). The two are named distinctly everywhere.')
+
+# Platform roles that may read any account (support work); auditors and
+# billing admins keep their own surfaces.
+ASSIST_ROLES = ("super_admin", "platform_admin", "support_admin")
+FEATURES_ROLES = ("super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor")
+
+REASON_MIN = 5
+SEARCH_LIMIT = 25
+AUDIT_SAMPLE = 5000
+
+SENSITIVE_KEYS = frozenset({
+    "password", "password_hash", "token", "access_token", "refresh_token", "refresh_tokens", "jwt",
+    "stripe_secret_key", "stripe_webhook_secret", "client_secret", "api_key", "mfa_secret", "totp_secret",
+    "reset_token", "verification_token", "subscription_id",
+})
+_STRIPE_RE = re.compile(r"\b(?:cus|sub|in|pi|ch|acct|price|prod|seti|pm|cs|evt|txn|tr|po|re)_[A-Za-z0-9]{14,}\b")
+
+
+def scrub(value: Any) -> Any:
+    """Strip secret-bearing keys and Stripe-shaped identifiers, recursively."""
+    if isinstance(value, dict):
+        return {k: scrub(v) for k, v in value.items() if k not in SENSITIVE_KEYS and k != "_id"}
+    if isinstance(value, list):
+        return [scrub(v) for v in value]
+    if isinstance(value, str):
+        return _STRIPE_RE.sub("[stripe_id_redacted]", value)
+    return value
+
+
+def require_reason(reason: Optional[str]) -> str:
+    clean = (reason or "").strip()
+    if len(clean) < REASON_MIN:
+        raise HTTPException(422, {"code": "assist_reason_required",
+                                  "message": "State why you are opening this record; every assist read is audited "
+                                             "with its reason."})
+    return clean
+
+
+def _is_minor_data(user: Optional[Dict[str, Any]]) -> bool:
+    status = ((user or {}).get("minor_status") or "").strip().lower()
+    return bool(user) and status not in ("", "adult")
+
+
+async def record_access(db, operator: Dict[str, Any], *, scope: str, target_kind: str, target_id: Optional[str],
+                        reason: str, request=None, includes_minor_data: bool = False,
+                        extra: Optional[Dict[str, Any]] = None) -> None:
+    await audit.record(
+        action=f"admin.assist.read.{scope}", user=operator, request=request,
+        resource_type=target_kind, resource_id=target_id, outcome="success", status_code=200,
+        metadata={"reason": reason, "decision": DECISION, "includes_minor_data": includes_minor_data,
+                  "operator_platform_role": (operator.get("platform_role") or ""), **(extra or {})},
+    )
+
+
+# --- any account ------------------------------------------------------------------------------
+
+USER_SUMMARY_FIELDS = ("id", "email", "full_name", "role", "role_status", "platform_role", "barn_id",
+                       "profile_type", "enrollment_path", "created_at")
+
+
+def _summary(user: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not user:
+        return None
+    return {k: user.get(k) for k in USER_SUMMARY_FIELDS}
+
+
+async def search_accounts(db, q: str) -> List[Dict[str, Any]]:
+    needle = (q or "").strip()
+    if len(needle) < 2:
+        return []
+    pattern = {"$regex": re.escape(needle), "$options": "i"}
+    rows = await db.users.find({"$or": [{"email": pattern}, {"full_name": pattern}, {"id": needle}]},
+                               {"_id": 0}).to_list(SEARCH_LIMIT)
+    return [_summary(r) for r in rows[:SEARCH_LIMIT]]
+
+
+def _account_label(user: Dict[str, Any]) -> Optional[str]:
+    """Admin (EquineSync) for a platform role; Barn Admin for the facility ``admin`` role; else None."""
+    if user.get("platform_role"):
+        return ADMIN_LABEL
+    if (user.get("role") or "") == "admin":
+        return BARN_ADMIN_LABEL
+    return None
+
+
+async def account_view(db, user_id: str) -> Optional[Dict[str, Any]]:
+    user = await db.users.find_one({"id": user_id}, {"_id": 0})
+    if not user:
+        return None
+    memberships = await db.account_memberships.find({"user_id": user_id}, {"_id": 0}).to_list(100)
+    owner_clauses = [{f: user_id} for f in fd08.OWNER_FIELDS + fd08.OWNER_LIST_FIELDS]
+    horses_owned = await db.horses.find({"$or": owner_clauses}, {"_id": 0}).to_list(500)
+    horses_followed = await db.horses.find(
+        {"$or": [{fd08.HORSE_FIELD: user_id}, {hlg.HORSE_FIELD: user_id}, {"trainer_id": user_id},
+                 {"guardian_user_ids": user_id}, {"rider_user_ids": user_id}]}, {"_id": 0}).to_list(500)
+    grants_held = await db[hlg.COLLECTION].find({"grantee_user_id": user_id}, {"_id": 0}).to_list(500)
+    grants_issued = await db[hlg.COLLECTION].find({"granted_by_user_id": user_id}, {"_id": 0}).to_list(500)
+    invoices = await db.provider_invoices.find(
+        {"$or": [{"provider_user_id": user_id}, {"owner_user_id": user_id}, {"billed_user_id": user_id}]},
+        {"_id": 0}).to_list(500)
+    tickets = await db.support_tickets.find(
+        {"$or": [{"user_id": user_id}, {"created_by_user_id": user_id}, {"requester_user_id": user_id}]},
+        {"_id": 0}).to_list(200)
+    removals = await db[hlg.REMOVAL_COLLECTION].find(
+        {"$or": [{"target_user_id": user_id}, {"initiated_by_user_id": user_id}, {"owner_user_id": user_id}]},
+        {"_id": 0}).to_list(200)
+    recent_audit = await db.audit_log.find(
+        {"$or": [{"actor_user_id": user_id}, {"resource_id": user_id}]}, {"_id": 0}).sort("ts", -1).to_list(50)
+    notifications = await db.notifications.count_documents({"user_id": user_id})
+    barn = await db.barns.find_one({"id": user.get("barn_id")}, {"_id": 0}) if user.get("barn_id") else None
+    return scrub({
+        "decision": DECISION,
+        "user": user,
+        "barn": barn,
+        "memberships": memberships,
+        "horses": {"owned": horses_owned, "followed": [h for h in horses_followed
+                                                       if h.get("id") not in {o.get("id") for o in horses_owned}]},
+        "grants": {"held": grants_held, "issued": grants_issued},
+        "custodian_removals": removals,
+        "invoices": invoices,
+        "support_tickets": tickets,
+        "notifications_count": notifications,
+        "recent_audit": recent_audit,
+        "includes_minor_data": _is_minor_data(user),
+        "label": _account_label(user),
+    })
+
+
+# --- any horse ---------------------------------------------------------------------------------
+
+async def horse_view(db, horse_id: str) -> Optional[Dict[str, Any]]:
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+    if not horse:
+        return None
+    # The whole ledger, no redaction: the granted-view composer with an
+    # empty redaction list is exactly that.
+    ledger = await hlg.compose_granted_view(db, horse, {"id": None, "category": "equinesync_admin", "redactions": []})
+    owner = await hlg.horse_owner_user(db, horse)
+    trainer = await db.users.find_one({"id": horse.get("trainer_id")}, {"_id": 0}) if horse.get("trainer_id") else None
+    barn = await db.barns.find_one({"id": horse.get("barn_id")}, {"_id": 0}) if horse.get("barn_id") else None
+    grants = await db[hlg.COLLECTION].find({"horse_id": horse_id}, {"_id": 0}).to_list(500)
+    removals = await db[hlg.REMOVAL_COLLECTION].find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
+    requests_ = await db.service_requests.find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
+    owner_minor = _is_minor_data(owner)
+    return scrub({
+        "decision": DECISION,
+        "horse": horse,
+        "barn": barn,
+        "owner": _summary(owner),
+        "trainer": _summary(trainer),
+        "ledger": {k: v for k, v in ledger.items() if k not in ("grant_id", "category", "view", "preview",
+                                                                "redactions_applied", "redacted_fields",
+                                                                "material_records_notice", "decision")},
+        "grants": grants,
+        "custodian_removals": removals,
+        "service_requests": requests_,
+        "includes_minor_data": owner_minor,
+    })
+
+
+# --- any facility ---------------------------------------------------------------------------------
+
+MEMBER_FIELDS = USER_SUMMARY_FIELDS + ("minor_status", "last_login_at")
+
+
+async def facility_view(db, barn_id: str) -> Optional[Dict[str, Any]]:
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0})
+    if not barn:
+        return None
+    members = await db.users.find({"barn_id": barn_id}, {"_id": 0}).to_list(2000)
+    horses = await db.horses.find({"barn_id": barn_id}, {"_id": 0}).to_list(2000)
+    tickets = await db.support_tickets.find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
+    open_tickets = [t for t in tickets if (t.get("status") or "") not in ("resolved", "closed")]
+    subscription = await db.subscriptions.find_one({"barn_id": barn_id}, {"_id": 0}) if hasattr(db, "subscriptions") else None
+    return scrub({
+        "decision": DECISION,
+        "facility": barn,
+        "barn_admins": [{k: m.get(k) for k in MEMBER_FIELDS} for m in members if (m.get("role") or "") == "admin"],
+        "members": [{k: m.get(k) for k in MEMBER_FIELDS} for m in members],
+        "member_count": len(members),
+        "horses": [{"id": h.get("id"), "name": h.get("name"), "status": h.get("status"),
+                    "primary_owner_id": h.get("primary_owner_id") or h.get("owner_id")} for h in horses],
+        "horse_count": len(horses),
+        "subscription": subscription,
+        "support_tickets_open": open_tickets,
+        "includes_minor_data": any(_is_minor_data(m) for m in members),
+        "barn_admin_label": BARN_ADMIN_LABEL,
+    })
+
+
+# --- feature usability -------------------------------------------------------------------------------
+
+# Audit action prefixes that belong to each feature module. The module key
+# itself (with underscores) is always included, so a feature that audits
+# under its own name needs no entry here.
+FEATURE_ACTION_PREFIXES: Dict[str, List[str]] = {
+    "payments": ["payment", "provider_invoice", "provider_payout", "billing", "stripe"],
+    "recurring-billing": ["recurring_billing", "billing_run", "invoice"],
+    "forms-signatures": ["form", "digital_form", "docusign", "signature"],
+    "group-messaging": ["message", "messaging", "conversation"],
+    "health-documents": ["document", "provider_document", "health_document"],
+    "document-scans": ["document_scan", "scan"],
+    "medication-logs": ["medication"],
+    "farrier-history": ["farrier"],
+    "injury-tracking": ["injury"],
+    "health-reminders": ["reminder", "health_reminder"],
+    "owner-updates": ["owner_update"],
+    "staff-scheduling": ["shift", "schedule", "staff_schedule"],
+    "time-clock": ["time_clock", "clock"],
+    "staff-tasks": ["task", "staff_task"],
+    "supply-inventory": ["inventory", "supply"],
+    "training-plans": ["training_plan", "training"],
+    "integrations": ["integration", "webhook"],
+    "offline-sync": ["offline", "sync"],
+    "ai-automation": ["ai", "automation"],
+    "emergency-contacts": ["emergency_contact"],
+    "emergency-workflows": ["emergency"],
+    "handoff-reports": ["handoff"],
+    "expenses": ["expense"],
+    "equipment": ["equipment"],
+    "arena-schedule": ["arena"],
+    "pasture-schedule": ["pasture", "turnout"],
+    "stall-map": ["stall"],
+    "competitions": ["competition"],
+    "qr-horse-id": ["qr"],
+    "ride-gps": ["ride", "gps"],
+    "waitlist": ["waitlist"],
+    "weight-trends": ["weight"],
+}
+
+FAILURE_OUTCOMES = frozenset({"denied", "error", "failure", "failed"})
+
+
+def _prefixes_for(feature: str) -> List[str]:
+    own = feature.replace("-", "_")
+    extra = FEATURE_ACTION_PREFIXES.get(feature, [])
+    return list(dict.fromkeys([own] + extra))
+
+
+def _action_matches(action: str, prefixes: Iterable[str]) -> bool:
+    head = (action or "").split(".")[0]
+    return head in set(prefixes)
+
+
+async def feature_usability(db, *, days: int = 30, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Per feature module: what it is (RF4 classification), how much audited
+    activity it produced in the window, how much of that was refused or
+    failed, and the open support tickets that name it."""
+    current = now or datetime.now(timezone.utc)
+    since = (current - timedelta(days=max(1, min(days, 365)))).isoformat()
+    rows = await db.audit_log.find({}, {"_id": 0, "action": 1, "ts": 1, "outcome": 1}).sort("ts", -1).to_list(AUDIT_SAMPLE)
+    rows = [r for r in rows if (r.get("ts") or "") >= since]
+    tickets = await db.support_tickets.find({}, {"_id": 0, "status": 1, "category": 1, "feature": 1, "title": 1,
+                                                 "subject": 1}).to_list(2000)
+    open_tickets = [t for t in tickets if (t.get("status") or "") not in ("resolved", "closed")]
+    features = []
+    for key, classification in FEATURE_MODULE_CLASSIFICATIONS.items():
+        prefixes = _prefixes_for(key)
+        hits = [r for r in rows if _action_matches(r.get("action") or "", prefixes)]
+        failures = [r for r in hits if (r.get("outcome") or "").lower() in FAILURE_OUTCOMES]
+        names = {key, key.replace("-", "_"), key.replace("-", " ")}
+        ticket_hits = [t for t in open_tickets
+                       if any((t.get(f) or "").lower() in names or key in (t.get(f) or "").lower()
+                              for f in ("category", "feature", "title", "subject"))]
+        features.append({
+            "feature": key,
+            "classification": classification,
+            "audit_action_prefixes": prefixes,
+            "activity": len(hits),
+            "failures": len(failures),
+            "failure_share": round(len(failures) / len(hits), 3) if hits else 0.0,
+            "open_support_tickets": len(ticket_hits),
+            "signal": ("no_activity" if not hits else
+                       "failing" if hits and len(failures) / len(hits) >= 0.25 else
+                       "support_load" if ticket_hits else "healthy"),
+        })
+    features.sort(key=lambda f: (-f["failures"], -f["open_support_tickets"], -f["activity"], f["feature"]))
+    return {
+        "decision": DECISION,
+        "window_days": days,
+        "since": since,
+        "audit_rows_considered": len(rows),
+        "audit_sample_cap": AUDIT_SAMPLE,
+        "features": features,
+    }
+
+
+def naming() -> Dict[str, Any]:
+    return {"decision": DECISION, "admin_label": ADMIN_LABEL, "barn_admin_label": BARN_ADMIN_LABEL,
+            "portal_name": PORTAL_NAME, "rule": NAMING_RULE,
+            "platform_roles": list(FEATURES_ROLES), "facility_admin_role": "admin"}
