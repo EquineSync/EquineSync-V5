@@ -114,8 +114,8 @@ def test_decisions_doc_records_the_closures_and_the_open_row():
     for needle in ("Horse-ledger access grants", "foundering", "Owner always sees everything about their horse",
                    "RF4 retired", "Horse Trainer with Rider Lesson Program", "Equine Facility Manager",
                    "\"Barn Admin\" means a client facility administrator", "four required scenarios",
-                   "Rider and guardian public sign-up (FD-30, founder ruling 10 Sep)", "Build order (founder approval 10 Sep)",
-                   "docs/STAGING_REHEARSAL_RUNBOOK.md"):
+                   "Rider and guardian public sign-up (FD-30, founder ruling 10 Sep)",
+                   "Build order (founder approval 10 Sep)", "docs/STAGING_REHEARSAL_RUNBOOK.md"):
         assert needle in text, needle
 
 
