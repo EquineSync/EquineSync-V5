@@ -389,9 +389,13 @@ async def stamp_limited_trial_expiry(db, *, dry_run: bool = True, now: Optional[
     current = now or now_utc()
     report = _report("limited_trial")
     rows = await db.users.find(
-        {"enrollment_path": limited_trial.LIMITED_TRIAL_ENROLLMENT_PATH, "role": "horse_owner",
-         "limited_trial_expires_at": {"$exists": False}}, {"_id": 0, "id": 1, "created_at": 1},
+        {"enrollment_path": {"$in": sorted(limited_trial.LIMITED_TRIAL_PATHS)},
+         "limited_trial_expires_at": {"$exists": False}},
+        {"_id": 0, "id": 1, "created_at": 1, "role": 1, "enrollment_path": 1},
     ).to_list(100_000)
+    # FD-30: each limited path serves one role; a row on a path for another
+    # role is not a limited-trial account and is left alone.
+    rows = [r for r in rows if limited_trial.is_limited_trial_path(r.get("enrollment_path"), r.get("role"))]
     report["scanned"] = len(rows)
     report["already_expired"] = 0
     for row in rows:

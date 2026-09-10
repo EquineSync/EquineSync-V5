@@ -30,10 +30,10 @@ def test_rf5_public_enrollment_route_and_entry_points_exist():
     assert 'import Enrollment from "./pages/Enrollment"' in app
     assert "goToEnrollment" in landing
     assert 'navigate(roleId ? LANDING_ROLE_SIGNUP_PATHS[roleId] || "/enroll" : "/enroll")' in landing
-    assert "/signup?enrollment=individual_horse_owner&role=horse_owner" in landing
-    assert "/signup?enrollment=barn_facility_owner&role=barn_owner" in landing
-    assert "/signup?enrollment=service_provider&role=service_provider" in landing
-    assert "/signup?enrollment=trainer&role=trainer" in landing
+    assert "/signup?profile_type=horse_owner&role=horse_owner" in landing
+    assert "/signup?profile_type=equine_facility_owner&role=barn_owner" in landing
+    assert "/signup?profile_type=veterinarian_equine_health_professional&role=service_provider" in landing
+    assert "/signup?profile_type=horse_trainer&role=trainer" in landing
     assert 'to="/enroll"' in login
     assert 'data-testid="login-join-link"' in login
 
@@ -82,7 +82,10 @@ def test_rf5_declares_required_enrollment_paths_without_public_phase_labels():
     )
 
 
-def test_rf5_excludes_rider_guardian_and_staff_from_public_main_paths():
+def test_rf5_keeps_staff_invite_first_while_riders_and_guardians_enroll_publicly():
+    """FD-2026-09-09-30 (founder ruling, 10 Sep): riders over 18 and guardians
+    have public limited-trial profile types; staff stay invite-first with the
+    limited individual-owner fallback."""
     landing = _read("frontend/src/pages/Landing.jsx")
     enrollment_paths = _read("frontend/src/lib/enrollmentPaths.js")
     enrollment_page = _read("frontend/src/pages/Enrollment.jsx")
@@ -91,8 +94,10 @@ def test_rf5_excludes_rider_guardian_and_staff_from_public_main_paths():
     assert 'id: "rider"' not in landing
     for role in INVITE_ONLY_PUBLIC_ROLES:
         assert f'role: "{role}"' not in enrollment_paths
-    assert "Rider, guardian, and staff accounts remain invitation-based" in landing
-    assert "Rider, Guardian, Or Staff?" in enrollment_page
+    assert 'id: "rider_lesson_participant"' in enrollment_paths and 'role: "rider"' in enrollment_paths
+    assert 'id: "parent_guardian_of_rider"' in enrollment_paths and 'role: "parent"' in enrollment_paths
+    assert "Staff accounts remain invitation-based" in landing
+    assert "Barn staff without an invite?" in enrollment_page
     assert "limited seven-day individual-owner trial" in enrollment_page
     assert "boarding facility, trainer, or equine provider" in enrollment_page
     assert "facility_or_provider_contact" in signup
@@ -136,9 +141,10 @@ def test_rf5_admin_account_health_inventory_is_present():
 
 def test_rf5_signup_backend_contract_carries_only_the_decided_fields():
     """RF5 itself added nothing to the sign-up contract. FD-2026-09-09-06
-    later decided the required fields per path, so the body now carries
-    country/state, consent, and the enrollment path, and the route enforces
-    them through core/signup_requirements.py. Nothing else was added."""
+    later decided the required fields per path, so the body carries
+    country/state, consent, and the enrollment path, and FD-2026-09-09-30
+    added the profile type that fixes the role and the path. The route
+    enforces both through core/signup_requirements.py. Nothing else was added."""
     auth = _read("backend/routes/auth.py")
 
     assert "class MarketplaceSignupBody(BaseModel)" in auth
@@ -146,8 +152,10 @@ def test_rf5_signup_backend_contract_carries_only_the_decided_fields():
     body = auth.split("class MarketplaceSignupBody(BaseModel)", 1)[1].split("\nclass ", 1)[0].split("\ndef ", 1)[0]
     declared = re.findall(r"^    ([a-z_]+): ", body, flags=re.M)
     assert declared == ["email", "password", "full_name", "role", "phone", "location", "tier", "profile",
-                        "birthdate", "country", "state", "accept_terms", "accept_privacy", "enrollment_path"]
-    assert "signup_rules.validate_marketplace_signup(role, body.model_dump(), body.profile)" in auth
+                        "birthdate", "country", "state", "accept_terms", "accept_privacy", "enrollment_path",
+                        "profile_type"]
+    assert "signup_rules.validate_marketplace_signup(" in auth
+    assert "role, body.model_dump(), body.profile, profile_type=ptype.id if ptype else None)" in auth
 
 
 def test_rf5_report_renders_ready_without_blockers():

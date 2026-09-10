@@ -160,11 +160,12 @@ const HIDDEN_LANDING_PRICING_TIERS = new Set([
 ]);
 
 const CONTACT_SALES_MAILTO = "mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry";
+// FD-2026-09-09-30: role links open the first profile type that creates the role.
 const LANDING_ROLE_SIGNUP_PATHS = {
-  horse_owner: "/signup?enrollment=individual_horse_owner&role=horse_owner",
-  barn_owner: "/signup?enrollment=barn_facility_owner&role=barn_owner",
-  service_provider: "/signup?enrollment=service_provider&role=service_provider",
-  trainer: "/signup?enrollment=trainer&role=trainer",
+  horse_owner: "/signup?profile_type=horse_owner&role=horse_owner",
+  barn_owner: "/signup?profile_type=equine_facility_owner&role=barn_owner",
+  service_provider: "/signup?profile_type=veterinarian_equine_health_professional&role=service_provider",
+  trainer: "/signup?profile_type=horse_trainer&role=trainer",
 };
 
 const buildLandingLimitBullet = (plan) => {
@@ -328,8 +329,9 @@ export default function Landing() {
               designed to stay with the horse, so the next owner is not starting from a blank
               page. Barn operations, owner horse management, trainer programs, service-provider
               coordination, billing, documents, care records, and scheduling come together in
-              one calm platform. Public signup supports owners, barn operators, trainers, and
-              service providers. Rider, guardian, and staff accounts remain invitation-based.
+              one calm platform. Public signup supports owners, trainers, facility owners and
+              managers, service providers, riders over 18, parents and guardians, and prospective
+              owners. Staff accounts remain invitation-based.
             </p>
             <div className="mt-10 flex flex-wrap items-center gap-4">
               <button

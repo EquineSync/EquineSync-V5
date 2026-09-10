@@ -54,3 +54,7 @@ RF5 records the enrollment entry points and account-health signals. It does not 
 the horse access model: **RF7 owns the real invite/grant model** (owner-safe projections,
 guardian links, provider grants), and RF7's report lists the enrollment depth that stays
 deferred (limited trial depth and leasee depth remain explicit, not implied).
+
+## FD-2026-09-09-30 (10 Sep 2026)
+
+The main selector now lists the founder's thirteen profile types in order; riders over 18 and parents or guardians enroll publicly into the limited trial with their facility contact; staff stay invite-first with the limited individual-owner fallback. See `docs/SIGNUP_PROFILE_TYPES.md`.

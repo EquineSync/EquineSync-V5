@@ -21,10 +21,13 @@ The decided fields, verbatim:
   or individual billing identity, service area, country/state,
   credential/license field when applicable, consent.
 
-Riders are not one of the four decided paths (they stay invite-first with
-the limited fallback) and keep the birthdate age gate only. The limited
-individual-owner trial is the horse-owner path: the facility, trainer, or
-provider it names is the "stable or facility association".
+Riders are not one of the four decided paths and, without a profile type,
+keep the birthdate age gate only. Since FD-2026-09-09-30
+(core/signup_profile_types.py) every public profile type collects the common
+fields and consent on top of its role's fields; riders over 18 and guardians
+add the facility contact. The limited individual-owner trial is the
+horse-owner path: the facility, trainer, or provider it names is the "stable
+or facility association".
 
 Name, email and password are validated by the request model and the
 existing checks; this module covers everything else. Vocabularies are
@@ -34,6 +37,8 @@ category.
 from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from core import signup_profile_types as profile_types
 
 DECIDED_PATH_ROLES = ("horse_owner", "trainer", "barn_owner", "service_provider")
 
@@ -99,6 +104,7 @@ LABELS = {
 for _role, _fields in PROFILE_REQUIRED.items():
     for _name, _label, _ in _fields:
         LABELS.setdefault(_name, _label)
+LABELS.update({k: v for k, v in profile_types.LABELS.items() if k not in LABELS})
 
 
 def _present(value: Any) -> bool:
@@ -121,19 +127,26 @@ def normalize_profile(role: str, profile: Optional[Dict[str, Any]]) -> Dict[str,
     return out
 
 
-def validate_marketplace_signup(role: str, body: Dict[str, Any], profile: Optional[Dict[str, Any]]
-                                ) -> Tuple[List[str], Dict[str, str]]:
+def validate_marketplace_signup(role: str, body: Dict[str, Any], profile: Optional[Dict[str, Any]],
+                                profile_type: Optional[str] = None) -> Tuple[List[str], Dict[str, str]]:
     """Return (missing, invalid) for a public sign-up.
 
     ``missing`` lists required fields that are absent or blank, as the
     request keys (profile fields are reported by their profile key).
     ``invalid`` maps a field to the reason its value is outside the closed
-    vocabulary. Both empty means the path's requirements are met. Roles
-    outside the four decided paths always validate.
+    vocabulary. Both empty means the path's requirements are met.
+
+    Without a ``profile_type`` (the pre-FD-30 request shape) roles outside
+    the four decided paths always validate. With one (FD-2026-09-09-30),
+    every type needs the common fields and consent, the FD-06 fields of its
+    role except those the type waives, and the type's own fields.
     """
-    if role not in DECIDED_PATH_ROLES:
+    ptype = profile_types.get(profile_type) if profile_type else None
+    if ptype is None and role not in DECIDED_PATH_ROLES:
         return [], {}
     prof = normalize_profile(role, profile)
+    if ptype is not None:
+        prof = profile_types.apply_fixed_profile(ptype, prof)
     missing: List[str] = []
     invalid: Dict[str, str] = {}
 
@@ -144,7 +157,10 @@ def validate_marketplace_signup(role: str, body: Dict[str, Any], profile: Option
         if body.get(field) is not True:
             missing.append(field)
 
-    for field, _label, allowed in PROFILE_REQUIRED[role]:
+    waived = set(ptype.waives_role_fields) if ptype is not None else set()
+    for field, _label, allowed in PROFILE_REQUIRED.get(role, ()):
+        if field in waived:
+            continue
         value = prof.get(field)
         if not _present(value):
             missing.append(field)
@@ -152,15 +168,22 @@ def validate_marketplace_signup(role: str, body: Dict[str, Any], profile: Option
             invalid[field] = f"must be one of {', '.join(allowed)}"
 
     if role == "service_provider":
-        ptype = (prof.get("provider_type") or "").strip().lower()
-        if ptype in LICENSED_PROVIDER_TYPES and not _present(prof.get("credential_license")):
+        kind = (prof.get("provider_type") or "").strip().lower()
+        if kind in LICENSED_PROVIDER_TYPES and not _present(prof.get("credential_license")):
             missing.append("credential_license")
+
+    if ptype is not None:
+        m, i = profile_types.validate_profile_type(ptype, prof)
+        missing.extend(x for x in m if x not in missing)
+        invalid.update(i)
     return missing, invalid
 
 
-def stored_profile(role: str, profile: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def stored_profile(role: str, profile: Optional[Dict[str, Any]],
+                   profile_type: Optional[str] = None) -> Dict[str, Any]:
     """The profile as written to the user row: aliases resolved, vocabulary
-    values lower-cased, blank strings dropped."""
+    values lower-cased, blank strings dropped, and (FD-30) the profile
+    type's fixed and normalised fields applied last."""
     prof = normalize_profile(role, profile)
     out: Dict[str, Any] = {}
     vocab = {f: allowed for f, _l, allowed in PROFILE_REQUIRED.get(role, ()) if allowed}
@@ -172,6 +195,9 @@ def stored_profile(role: str, profile: Optional[Dict[str, Any]]) -> Dict[str, An
             if key in vocab:
                 value = value.lower()
         out[key] = value
+    ptype = profile_types.get(profile_type) if profile_type else None
+    if ptype is not None:
+        out.update(profile_types.stored_profile_extras(ptype, prof))
     return out
 
 

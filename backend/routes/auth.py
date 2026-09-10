@@ -54,6 +54,7 @@ from core.dunning import dunning_status_for
 from core import audit
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 from core import signup_requirements as signup_rules
+from core import signup_profile_types as profile_types
 from core import limited_trial
 from core import horse_ledger_grants, leasee_grants
 
@@ -67,7 +68,9 @@ ROLES = ["admin", "barn_manager", "trainer", "groom", "working_student",
 # horse_owner + rider auto-approve. trainer/barn_owner/service_provider are
 # flagged pending_review for admin verification; they still get a session
 # (login-with-banner UX) but their role-status is recorded explicitly.
-MARKETPLACE_ROLES = ["horse_owner", "rider", "trainer", "barn_owner", "service_provider"]
+# FD-2026-09-09-30: the Parent / Guardian of Rider profile type creates a
+# ``parent`` account on the limited-trial path.
+MARKETPLACE_ROLES = ["horse_owner", "rider", "parent", "trainer", "barn_owner", "service_provider"]
 MARKETPLACE_PENDING_REVIEW_ROLES = {"trainer", "barn_owner", "service_provider"}
 MARKETPLACE_TIERS = {
     "free",
@@ -254,7 +257,8 @@ class MarketplaceSignupBody(BaseModel):
     email: EmailStr
     password: str
     full_name: str
-    role: str
+    # FD-2026-09-09-30: optional when ``profile_type`` is given (the type fixes the role).
+    role: Optional[str] = None
     phone: Optional[str] = None
     location: Optional[str] = None
     tier: Optional[str] = None  # legacy marketplace tier or modern plan code
@@ -273,6 +277,11 @@ class MarketplaceSignupBody(BaseModel):
     accept_terms: Optional[bool] = None
     accept_privacy: Optional[bool] = None
     enrollment_path: Optional[str] = None
+    # FD-2026-09-09-30: one of core/signup_profile_types.py's ordered types.
+    # When present it decides the role, the enrollment path, the fixed
+    # profile fields, and the required fields. Optional so the pre-FD-30
+    # request shape keeps working.
+    profile_type: Optional[str] = None
 
 
 # ---------------- transactional email helpers ----------------
@@ -408,6 +417,13 @@ def build_router(db) -> APIRouter:
             resp["dev_verification_token"] = raw_verify
         return resp
 
+    @router.get("/auth/signup/profile-types")
+    async def signup_profile_types():
+        """FD-2026-09-09-30: the public sign-up profile types, in the founder's
+        order, with the role each creates and the fields it needs."""
+        return {"decision": profile_types.DECISION, "profile_types": profile_types.catalog(),
+                "facility_contact_fields": [{"name": n, "label": lb} for n, lb in profile_types.FACILITY_CONTACT_FIELDS]}
+
     @router.post("/auth/signup", dependencies=[Depends(auth_rate_limiter)])
     async def marketplace_signup(request: Request, body: MarketplaceSignupBody):
         """EquineSync public marketplace signup (riders, owners, trainers,
@@ -416,8 +432,21 @@ def build_router(db) -> APIRouter:
         roles get role_status='pending_review' for admin verification.
         """
         role = (body.role or "").strip().lower()
+        # FD-2026-09-09-30: the profile type is the public selector; it fixes
+        # the role and the enrollment path.
+        ptype = None
+        if body.profile_type:
+            ptype = profile_types.get(body.profile_type)
+            if ptype is None:
+                raise HTTPException(400, {"code": "unknown_profile_type",
+                                          "message": "Choose one of the sign-up profile types.",
+                                          "profile_types": list(profile_types.PROFILE_TYPE_IDS)})
+            if role and role != ptype.role:
+                raise HTTPException(400, f"The {ptype.label} profile type creates a {ptype.role} account.")
+            role = ptype.role
         if role not in MARKETPLACE_ROLES:
             raise HTTPException(400, f"Invalid role. Choose one of {MARKETPLACE_ROLES}.")
+        enrollment_path = ptype.enrollment_path if ptype else ((body.enrollment_path or "").strip() or None)
         if body.tier and body.tier not in MARKETPLACE_TIERS:
             raise HTTPException(400, f"Invalid tier. Choose one of {sorted(MARKETPLACE_TIERS)}.")
         if len(body.password) < 8:
@@ -427,12 +456,16 @@ def build_router(db) -> APIRouter:
             raise HTTPException(400, "Email already registered")
         # FD-2026-09-09-06: required fields per decided path, enforced here
         # so no client can create a thinner account than the sign-up page.
-        missing, invalid = signup_rules.validate_marketplace_signup(role, body.model_dump(), body.profile)
+        missing, invalid = signup_rules.validate_marketplace_signup(
+            role, body.model_dump(), body.profile, profile_type=ptype.id if ptype else None)
+        if ptype and ptype.requires_birthdate and not body.birthdate:
+            missing.append("birthdate")
         if missing or invalid:
             await audit.record(
                 action="auth.signup_rejected", actor_email=body.email.lower(), request=request,
                 resource_type="user", outcome="denied", status_code=422,
-                metadata={"role": role, "missing": missing, "invalid": sorted(invalid)},
+                metadata={"role": role, "profile_type": ptype.id if ptype else None,
+                          "missing": missing, "invalid": sorted(invalid)},
             )
             raise HTTPException(422, {
                 "code": "signup_fields_required",
@@ -491,14 +524,15 @@ def build_router(db) -> APIRouter:
             "location": body.location,
             "country": (body.country or "").strip() or None,
             "state": (body.state or "").strip() or None,
-            "profile": signup_rules.stored_profile(role, body.profile),
-            "enrollment_path": (body.enrollment_path or "").strip() or None,
-            # FD-02 limited-trial enforcement: the seven-day window starts now.
+            "profile": signup_rules.stored_profile(role, body.profile, profile_type=ptype.id if ptype else None),
+            "profile_type": ptype.id if ptype else None,
+            "enrollment_path": enrollment_path,
+            # FD-02 limited-trial enforcement: the seven-day window starts now
+            # on every limited path (FD-30 added the rider, guardian,
+            # prospective-owner, and other paths to the legacy owner one).
             "limited_trial_expires_at": (
                 limited_trial.expires_at_for(None)
-                if role == "horse_owner"
-                and (body.enrollment_path or "").strip() == limited_trial.LIMITED_TRIAL_ENROLLMENT_PATH
-                else None),
+                if limited_trial.is_limited_trial_path(enrollment_path, role) else None),
             "signup_consent": signup_rules.consent_record(
                 body.model_dump(), now_iso=now_iso(), ip=(await client_meta(request))[1]),
             "birthdate": body.birthdate if role == "rider" else None,

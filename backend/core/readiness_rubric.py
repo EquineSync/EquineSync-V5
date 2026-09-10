@@ -137,18 +137,23 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "signup_profile_types_fd30", A_ENROLL,
-        "The public selector offers the fourteen profile types in the founder's order, with facility services and "
-        "disciplines, provider type, and rider or guardian limited-trial sign-up with facility contact fields.",
-        STATUS_NOT_READY,
-        (FD("FD-2026-09-09-30"),),
-        ("Replace the four-path selector with the fourteen ordered profile types and their path-to-role mapping.",
-         "Add facility service checkboxes (Boarding, Training, Breeding, lesson provider variants, Other, Combination) "
-         "with a disciplines list for each lesson option, and the provider type field with a specify option.",
-         "Rider (Over 18) and Parent / Guardian paths create limited-trial accounts and require facility name, "
-         "point of contact, facility or trainer phone, and city and state.",
-         "Extend core/signup_requirements.py required fields per path and the sign-up page; update the RF5 pins "
-         "that assert four public paths.",
-         "Tests for every path's required fields, the role mapping, and the limited-trial posture."),
+        "The public selector offers the thirteen profile types in the founder's order, each fixing its role and "
+        "enrollment path, with facility service checkboxes and lesson disciplines, a typed provider with a specify "
+        "option, and rider (over 18) and guardian limited-trial sign-up with the facility contact fields.",
+        STATUS_LAUNCH_READY,
+        (T("backend/tests/test_signup_profile_types.py::"
+           "test_the_thirteen_profile_types_in_the_founders_order_and_their_roles"),
+         T("backend/tests/test_signup_profile_types.py::"
+           "test_each_profile_type_accepts_the_decided_shape_and_stores_its_role_and_path"),
+         T("backend/tests/test_signup_profile_types.py::test_a_thin_body_is_refused_with_every_missing_field_named"),
+         T("backend/tests/test_signup_profile_types.py::"
+           "test_facility_services_are_a_closed_list_and_lesson_options_need_disciplines"),
+         T("backend/tests/test_signup_profile_types.py::"
+           "test_rider_over_18_signs_up_into_the_limited_trial_with_the_facility_contact"),
+         T("backend/tests/test_signup_profile_types.py::test_parent_guardian_signs_up_publicly_into_the_limited_trial"),
+         T("backend/tests/test_signup_profile_types.py::"
+           "test_the_selector_and_the_signup_page_carry_the_thirteen_types_in_order"),
+         M("backend/core/signup_profile_types.py"), D("docs/SIGNUP_PROFILE_TYPES.md"), FD("FD-2026-09-09-30")),
     ),
     LineItem(
         "limited_trial_enforcement", A_ENROLL,
@@ -172,13 +177,14 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "marketplace_signup_review_posture", A_ENROLL,
-        "Owner sign-up is active at once; trainer and service-provider sign-up land in pending review; rider, "
-        "guardian, and staff are not public main paths today.",
+        "Owner sign-up is active at once; trainer, facility, and service-provider sign-up land in pending review; "
+        "riders over 18 and guardians enroll publicly into the limited trial (FD-30); staff are not public main "
+        "paths.",
         STATUS_LAUNCH_READY,
         (T("backend/tests/test_marketplace_signup.py::test_signup_horse_owner_active"),
          T("backend/tests/test_marketplace_signup.py::test_signup_trainer_pending_review"),
-         T("backend/tests/test_rf5_web_enrollment_account_health.py::test_rf5_excludes_rider_guardian_and_staff_from_public_main_paths",
-           "changes under FD-30: riders over 18 and guardians gain a limited-trial public path"),
+         T("backend/tests/test_rf5_web_enrollment_account_health.py::"
+           "test_rf5_keeps_staff_invite_first_while_riders_and_guardians_enroll_publicly"),
          M("backend/core/rf5_web_enrollment_account_health.py"), D("docs/RF5_WEB_ENROLLMENT_ACCOUNT_HEALTH.md")),
     ),
     LineItem(
