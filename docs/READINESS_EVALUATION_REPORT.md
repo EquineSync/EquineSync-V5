@@ -112,7 +112,7 @@ Launch ready overall: **not yet**.
 | Item | Status | Claim | Proof | Owner |
 | --- | --- | --- | --- | --- |
 | `platform_roles_and_admin_portal` | Launch ready | Platform roles are separate from the barn admin role; every portal endpoint requires one; mutations write audit entries with before and after. | `backend/tests/test_admin_portal_admin1.py::test_role_admin_barn_admin_does_not_inherit_platform_access`<br>`backend/tests/test_admin_portal_admin1.py::test_portal_me_allows_each_platform_role`<br>`backend/tests/test_admin_portal_admin3.py::test_each_mutation_writes_audit_log_with_before_after`<br>`backend/core/permissions.py` | engineering |
-| `equinesync_admin_console_fd31` | Not ready | An EquineSync employee console with audited access to any account and any information, account assistance, feature usability insight, and the Admin versus Barn Admin naming split. | FD-2026-09-09-31 | engineering |
+| `equinesync_admin_console_fd31` | Launch ready | EquineSync employees reach any account, any horse, and any facility through reason-required, audited, read-only assist views inside the admin portal; a feature usability report covers every module; "Admin" means an EquineSync employee and "Barn Admin" a client facility administrator, on both sides. | `backend/tests/test_equinesync_admin_console.py::test_assist_reads_need_a_platform_role_and_a_reason_and_are_audited`<br>`backend/tests/test_equinesync_admin_console.py::test_assist_reaches_any_account_any_horse_and_any_facility_across_barns`<br>`backend/tests/test_equinesync_admin_console.py::test_assist_strips_secrets_and_flags_minor_data`<br>`backend/tests/test_equinesync_admin_console.py::test_feature_usability_reports_function_activity_failures_and_support`<br>`backend/tests/test_equinesync_admin_console.py::test_admin_and_barn_admin_are_named_distinctly`<br>`backend/core/platform_assist.py`<br>`backend/routes/admin_portal/assist.py`<br>`docs/EQUINESYNC_ADMIN.md`<br>FD-2026-09-09-31 | engineering |
 | `audit_trail` | Launch ready | Security-relevant actions write the audit log; passwords and secrets never appear in it. | `backend/tests/test_admin_portal_admin1.py::test_portal_me_emits_audit_log`<br>`backend/tests/test_admin_8_seed_scripts.py::test_no_password_value_in_audit_log`<br>`backend/core/audit.py` | engineering |
 | `health_and_readiness_probes` | Launch ready | Liveness never touches the database; readiness degrades on a failed index block and exposes only booleans. | `backend/tests/test_health_10b.py::test_liveness_never_touches_db_and_is_200`<br>`backend/tests/test_health_10b.py::test_readiness_degrades_gracefully_with_additive_fields`<br>`backend/core/runtime_state.py` | engineering |
 | `secrets_and_vault_policy` | Launch ready | No secret is committed; production refuses weak secrets; readiness reports never carry raw secrets. | `backend/tests/test_config.py::test_resolve_rejects_insecure_secret_in_production`<br>`backend/tests/test_stripe_live_config_readiness.py::test_rendered_wave_b_report_never_contains_raw_secret_inputs`<br>`docs/PHASE_15A_ENV_PLACEHOLDERS.md` | engineering |
@@ -170,13 +170,6 @@ Every item that is not launch ready, with its outline. Gated items are built and
 1. Close the known-failure baseline nodes in test_build_next_2_mobile_readiness.py.
 2. Capture the screenshot pass on the Gate D build and commit the evidence.
 3. Re-evaluate with those tests as proof.
-
-**`equinesync_admin_console_fd31`** (Platform administration, audit, and security, owner: engineering)
-1. Design the audited cross-tenant read layer: operator, reason, and target recorded on every access.
-2. Build the account-assistance console (view any account, its horses, billing, and records) on that layer.
-3. Add feature usability views that report each feature's function and failure signals.
-4. Rename UI copy and docs so 'Admin' means an EquineSync employee and 'Barn Admin' means a client facility administrator, with tests pinning both.
-5. Record the PIA implications for minors' data and private notes.
 
 **`staging_rehearsal`** (Launch operations and evidence, owner: founder)
 1. Merge PR #73, which carries docs/STAGING_REHEARSAL_RUNBOOK.md and the read-only evidence collector.

@@ -714,16 +714,20 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "equinesync_admin_console_fd31", A_ADMIN,
-        "An EquineSync employee console with audited access to any account and any information, account "
-        "assistance, feature usability insight, and the Admin versus Barn Admin naming split.",
-        STATUS_NOT_READY,
-        (FD("FD-2026-09-09-31"),),
-        ("Design the audited cross-tenant read layer: operator, reason, and target recorded on every access.",
-         "Build the account-assistance console (view any account, its horses, billing, and records) on that layer.",
-         "Add feature usability views that report each feature's function and failure signals.",
-         "Rename UI copy and docs so 'Admin' means an EquineSync employee and 'Barn Admin' means a client "
-         "facility administrator, with tests pinning both.",
-         "Record the PIA implications for minors' data and private notes."),
+        "EquineSync employees reach any account, any horse, and any facility through reason-required, audited, "
+        "read-only assist views inside the admin portal; a feature usability report covers every module; "
+        "\"Admin\" means an EquineSync employee and \"Barn Admin\" a client facility administrator, on both sides.",
+        STATUS_LAUNCH_READY,
+        (T("backend/tests/test_equinesync_admin_console.py::"
+           "test_assist_reads_need_a_platform_role_and_a_reason_and_are_audited"),
+         T("backend/tests/test_equinesync_admin_console.py::"
+           "test_assist_reaches_any_account_any_horse_and_any_facility_across_barns"),
+         T("backend/tests/test_equinesync_admin_console.py::test_assist_strips_secrets_and_flags_minor_data"),
+         T("backend/tests/test_equinesync_admin_console.py::"
+           "test_feature_usability_reports_function_activity_failures_and_support"),
+         T("backend/tests/test_equinesync_admin_console.py::test_admin_and_barn_admin_are_named_distinctly"),
+         M("backend/core/platform_assist.py"), M("backend/routes/admin_portal/assist.py"),
+         D("docs/EQUINESYNC_ADMIN.md"), FD("FD-2026-09-09-31")),
     ),
     LineItem(
         "audit_trail", A_ADMIN,

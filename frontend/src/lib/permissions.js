@@ -100,6 +100,8 @@ export const ADMIN_SECTION_CAPS = {
   integrations:  ["super_admin", "platform_admin", "billing_admin", "read_only_auditor"],
   settings:      ["super_admin", "platform_admin"],
   audit_logs:    ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
+  assist:        ["super_admin", "platform_admin", "support_admin"],
+  features:      ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
 };
 
 export const canSeeAdminSection = (user, sectionKey) => {

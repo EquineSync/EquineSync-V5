@@ -18,7 +18,7 @@ const ROLE_OPTIONS = [
   { v: "parent",          l: "Parent / Guardian" },
   { v: "veterinarian",    l: "Veterinarian" },
   { v: "farrier",         l: "Farrier" },
-  { v: "admin",           l: "Admin" },
+  { v: "admin",           l: "Barn Admin" },
 ];
 
 const StaffStep = ({ onAnyChange }) => {
