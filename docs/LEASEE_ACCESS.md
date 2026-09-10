@@ -24,6 +24,10 @@ An active grant puts the lessee's user id into the horse's `lessee_user_ids` lis
 | `GET /me/leasee-grants` | the lessee | their own active grants with the horse |
 | `POST /leasee-grants/expire-run` | admin, manager | durable expiry for grants past `ends_at` in the caller's barn |
 
+## In the app
+
+`frontend/src/components/LeaseeGrantsPanel.jsx` is the one panel behind every surface: the owner's horse view (`/owner/horses/{id}`, a "Leasee access" section under the passport transfer panel), the staff horse profile (`/horses/{id}`, a "Leasee access" tab for admins, managers, and trainers), and the owner portal (a "Leasee access" card listing the horses the signed-in person follows as a lessee). The panel grants by email or user id with an optional end date and note, lists live grants with a history toggle and an ended-access list, offers revoke to the owner and oversight roles for any grant and to a trainer for the grants they issued, and hides itself when the backend says the viewer may not see grants. The backend enforces every rule; the panel only reflects it.
+
 ## What this does not do
 
 - It does not grant billing visibility or make the lessee a payer; invoices stay with the owner.
