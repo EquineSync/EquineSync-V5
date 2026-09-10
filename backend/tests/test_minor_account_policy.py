@@ -41,6 +41,7 @@ from core.minor_safety import (
 )
 from routes.auth import build_router as build_auth_router
 from routes.student_guardians import build_router as build_student_guardians_router
+from _signup_fixtures import signup_fields  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -263,7 +264,7 @@ def test_signup_owner_role_unaffected_by_birthdate_requirement():
     client, db = _auth_client()
     resp = client.post("/api/auth/signup", json={
         "email": "owner@example.com", "password": "longenough1", "full_name": "O",
-        "role": "horse_owner",
+        "role": "horse_owner", **signup_fields("horse_owner"),
     })
     assert resp.status_code == 200, resp.text
 

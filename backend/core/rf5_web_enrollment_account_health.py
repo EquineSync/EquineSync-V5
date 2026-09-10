@@ -131,6 +131,7 @@ def build_rf5_readiness(root: Path = ROOT) -> Dict[str, object]:
     enrollment = _read(root, "frontend/src/pages/Enrollment.jsx")
     enrollment_paths = _read(root, "frontend/src/lib/enrollmentPaths.js")
     auth = _read(root, "backend/routes/auth.py")
+    signup_rules_src = _read(root, "backend/core/signup_requirements.py")
 
     order_positions = [
         enrollment_paths.find(f'id: "{path_id}"')
@@ -206,6 +207,23 @@ def build_rf5_readiness(root: Path = ROOT) -> Dict[str, object]:
             else "blocked",
             evidence="Rider, guardian, and staff accounts are not public main enrollment paths; RF5 offers invite guidance and a separate limited individual-owner signup branch.",
             next_action="RF7/RF18 must implement and test the limited-trial/access-cap semantics before stronger claims.",
+        ),
+        ProofRow(
+            key="required_signup_fields_enforced_per_path",
+            status="ready"
+            if "signup_rules.validate_marketplace_signup(" in auth
+            and 'raise HTTPException(422, {' in auth
+            and '"code": "signup_fields_required"' in auth
+            and "DECIDED_PATH_ROLES" in signup_rules_src
+            and all(f'"{role}"' in signup_rules_src
+                    for role in ("horse_owner", "trainer", "barn_owner", "service_provider"))
+            and "accept_terms" in signup and "accept_privacy" in signup
+            and "REQUIRED_PATH_ROLES" in signup
+            else "blocked",
+            evidence="FD-2026-09-09-06: phone, country/state, the per-path profile fields, and consent are required "
+                     "server-side on /auth/signup for the four decided paths (core/signup_requirements.py) and "
+                     "collected by the sign-up page before the account is created.",
+            next_action="RF18 verifies each path's required fields on the official staging service.",
         ),
         ProofRow(
             key="signup_receives_enrollment_context",

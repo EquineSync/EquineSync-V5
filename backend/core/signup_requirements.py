@@ -1,0 +1,194 @@
+"""core/signup_requirements.py — required sign-up fields per public enrollment path.
+
+Founder decision FD-2026-09-09-06 (docs/FOUNDER_DECISIONS_2026-09-09.md):
+each of the four public enrollment paths must collect a fixed set of fields
+at sign-up. This module is the single statement of that rule; the public
+sign-up route (``POST /auth/signup`` in routes/auth.py) enforces it
+server-side and the sign-up page collects the same fields.
+
+The decided fields, verbatim:
+
+* Horse owner: name, email, phone, password, stable or facility association
+  if applicable, horse name, horse relationship/authority, country/state,
+  consent to terms and privacy.
+* Trainer: name, email, phone, password, business or individual display
+  name, facility affiliation, service area, role type, country/state,
+  consent.
+* Barn owner/facility: owner/admin name, email, phone, password, facility
+  legal/display name, physical address, country/state, facility role
+  authority, consent.
+* Service provider: name, email, phone, password, provider type, business
+  or individual billing identity, service area, country/state,
+  credential/license field when applicable, consent.
+
+Riders are not one of the four decided paths (they stay invite-first with
+the limited fallback) and keep the birthdate age gate only. The limited
+individual-owner trial is the horse-owner path: the facility, trainer, or
+provider it names is the "stable or facility association".
+
+Name, email and password are validated by the request model and the
+existing checks; this module covers everything else. Vocabularies are
+closed so the values are reportable, never free text pretending to be a
+category.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+DECIDED_PATH_ROLES = ("horse_owner", "trainer", "barn_owner", "service_provider")
+
+TERMS_VERSION = "2026-09-09"
+PRIVACY_VERSION = "2026-09-09"
+
+HORSE_RELATIONSHIPS = ("owner", "co_owner", "lessee", "authorized_agent", "rider", "guardian", "staff")
+TRAINER_ROLE_TYPES = ("independent", "facility_trainer", "clinician")
+FACILITY_ROLES = ("owner", "manager", "authorized_agent")
+PROVIDER_TYPES = ("veterinarian", "farrier", "bodyworker", "dentist", "hauler", "other")
+BILLING_IDENTITIES = ("individual", "business")
+# Provider types whose credential or license field is required ("when applicable").
+LICENSED_PROVIDER_TYPES = ("veterinarian", "farrier")
+
+# Top-level request fields every decided path needs beyond name/email/password.
+COMMON_REQUIRED = ("phone", "country", "state")
+
+# Profile fields per path: (field, label, allowed values or None).
+PROFILE_REQUIRED: Dict[str, Tuple[Tuple[str, str, Optional[Tuple[str, ...]]], ...]] = {
+    "horse_owner": (
+        ("horse_name", "Horse name", None),
+        ("horse_relationship", "Your relationship to the horse", HORSE_RELATIONSHIPS),
+    ),
+    "trainer": (
+        ("display_name", "Business or individual display name", None),
+        ("facility_affiliation", "Facility affiliation", None),
+        ("service_area", "Service area", None),
+        ("role_type", "Trainer role type", TRAINER_ROLE_TYPES),
+    ),
+    "barn_owner": (
+        ("facility_name", "Facility legal or display name", None),
+        ("facility_address", "Facility physical address", None),
+        ("facility_role", "Your facility role authority", FACILITY_ROLES),
+    ),
+    "service_provider": (
+        ("provider_type", "Provider type", PROVIDER_TYPES),
+        ("billing_identity", "Business or individual billing identity", BILLING_IDENTITIES),
+        ("service_area", "Service area", None),
+    ),
+}
+
+# Optional-but-recorded fields per path ("if applicable").
+PROFILE_OPTIONAL: Dict[str, Tuple[str, ...]] = {
+    "horse_owner": ("facility_association",),
+    "service_provider": ("credential_license",),
+}
+
+# Legacy profile keys the sign-up page used before FD-06; accepted as aliases.
+PROFILE_ALIASES = {
+    "barn_owner": {"facility_name": ("barn_name",)},
+    "horse_owner": {"facility_association": ("facility_or_provider_name",)},
+    "service_provider": {"provider_type": ("service_type",)},
+}
+
+LABELS = {
+    "phone": "Phone",
+    "country": "Country",
+    "state": "State or province",
+    "accept_terms": "Consent to the Terms of Service",
+    "accept_privacy": "Consent to the Privacy Policy",
+    "credential_license": "Credential or license",
+}
+for _role, _fields in PROFILE_REQUIRED.items():
+    for _name, _label, _ in _fields:
+        LABELS.setdefault(_name, _label)
+
+
+def _present(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _clean(value: Any) -> Optional[str]:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def normalize_profile(role: str, profile: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Copy the profile, resolving legacy aliases onto the decided keys."""
+    out = dict(profile or {})
+    for key, aliases in PROFILE_ALIASES.get(role, {}).items():
+        if not _present(out.get(key)):
+            for alias in aliases:
+                if _present(out.get(alias)):
+                    out[key] = out[alias]
+                    break
+    return out
+
+
+def validate_marketplace_signup(role: str, body: Dict[str, Any], profile: Optional[Dict[str, Any]]
+                                ) -> Tuple[List[str], Dict[str, str]]:
+    """Return (missing, invalid) for a public sign-up.
+
+    ``missing`` lists required fields that are absent or blank, as the
+    request keys (profile fields are reported by their profile key).
+    ``invalid`` maps a field to the reason its value is outside the closed
+    vocabulary. Both empty means the path's requirements are met. Roles
+    outside the four decided paths always validate.
+    """
+    if role not in DECIDED_PATH_ROLES:
+        return [], {}
+    prof = normalize_profile(role, profile)
+    missing: List[str] = []
+    invalid: Dict[str, str] = {}
+
+    for field in COMMON_REQUIRED:
+        if not _present(body.get(field)):
+            missing.append(field)
+    for field in ("accept_terms", "accept_privacy"):
+        if body.get(field) is not True:
+            missing.append(field)
+
+    for field, _label, allowed in PROFILE_REQUIRED[role]:
+        value = prof.get(field)
+        if not _present(value):
+            missing.append(field)
+        elif allowed and value.strip().lower() not in allowed:
+            invalid[field] = f"must be one of {', '.join(allowed)}"
+
+    if role == "service_provider":
+        ptype = (prof.get("provider_type") or "").strip().lower()
+        if ptype in LICENSED_PROVIDER_TYPES and not _present(prof.get("credential_license")):
+            missing.append("credential_license")
+    return missing, invalid
+
+
+def stored_profile(role: str, profile: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The profile as written to the user row: aliases resolved, vocabulary
+    values lower-cased, blank strings dropped."""
+    prof = normalize_profile(role, profile)
+    out: Dict[str, Any] = {}
+    vocab = {f: allowed for f, _l, allowed in PROFILE_REQUIRED.get(role, ()) if allowed}
+    for key, value in prof.items():
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                continue
+            if key in vocab:
+                value = value.lower()
+        out[key] = value
+    return out
+
+
+def consent_record(body: Dict[str, Any], *, now_iso: str, ip: Optional[str]) -> Optional[Dict[str, Any]]:
+    """What the user row keeps about the sign-up consent, or None when the
+    path did not require it (riders)."""
+    if body.get("accept_terms") is not True or body.get("accept_privacy") is not True:
+        return None
+    return {
+        "terms_version": TERMS_VERSION,
+        "privacy_version": PRIVACY_VERSION,
+        "terms_accepted_at": now_iso,
+        "privacy_accepted_at": now_iso,
+        "source": "marketplace_signup",
+        "ip": ip,
+    }
+
+
+def describe_missing(missing: Iterable[str]) -> str:
+    return ", ".join(LABELS.get(m, m.replace("_", " ")) for m in missing)

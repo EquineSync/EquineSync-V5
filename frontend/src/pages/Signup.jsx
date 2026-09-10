@@ -8,6 +8,7 @@ import {
   PLAN_ORDER, sortPlans, formatCents, annualSavingsPct, isPlanCheckoutable,
 } from "../lib/subscriptionBilling";
 import { ENROLLMENT_CONTEXT_BY_ID, ENROLLMENT_PATH_BY_ROLE } from "../lib/enrollmentPaths";
+import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 
 // Phase 15.C — these recommendations map the marketplace role pick (Step 0)
 // to a default tier from the pricing addendum. Invited owner-portal access is
@@ -58,9 +59,32 @@ const buildPlanFeatureRows = (plan) => {
   return rows;
 };
 
+// FD-2026-09-09-06 — required sign-up fields per public enrollment path
+// (core/signup_requirements.py enforces the same rule server-side). Fields
+// marked required must be filled before the account is created; `options`
+// are the closed vocabularies the API accepts.
+const HORSE_RELATIONSHIP_OPTIONS = [
+  ["owner", "Owner"], ["co_owner", "Co-owner"], ["lessee", "Lessee"], ["authorized_agent", "Authorized agent"],
+  ["rider", "Rider"], ["guardian", "Parent / guardian"], ["staff", "Staff"],
+];
+const TRAINER_ROLE_TYPE_OPTIONS = [
+  ["independent", "Independent trainer"], ["facility_trainer", "Facility trainer"], ["clinician", "Clinician"],
+];
+const FACILITY_ROLE_OPTIONS = [
+  ["owner", "Owner"], ["manager", "Manager"], ["authorized_agent", "Authorized agent"],
+];
+const PROVIDER_TYPE_OPTIONS = [
+  ["veterinarian", "Veterinarian"], ["farrier", "Farrier"], ["bodyworker", "Body worker"],
+  ["dentist", "Equine dentist"], ["hauler", "Hauler"], ["other", "Other service provider"],
+];
+const BILLING_IDENTITY_OPTIONS = [["individual", "Individual"], ["business", "Business"]];
+const LICENSED_PROVIDER_TYPES = new Set(["veterinarian", "farrier"]);
+
 const ROLE_PROFILE_FIELDS = {
   horse_owner: [
-    { name: "horse_name", label: "Your horse's name", placeholder: "Optional" },
+    { name: "horse_name", label: "Your horse's name", placeholder: "", required: true },
+    { name: "horse_relationship", label: "Your relationship to the horse", options: HORSE_RELATIONSHIP_OPTIONS, required: true },
+    { name: "facility_association", label: "Stable or facility (if applicable)", placeholder: "Where the horse is kept" },
     { name: "horse_breed", label: "Breed", placeholder: "Optional" },
     { name: "discipline", label: "Discipline", placeholder: "Dressage, jumping, trail…" },
   ],
@@ -70,28 +94,61 @@ const ROLE_PROFILE_FIELDS = {
     { name: "goals", label: "What are you working towards?", placeholder: "Optional", textarea: true },
   ],
   trainer: [
+    { name: "display_name", label: "Business or individual display name", placeholder: "How clients will see you", required: true },
+    { name: "facility_affiliation", label: "Facility affiliation", placeholder: "Facility name, or Independent", required: true },
+    { name: "service_area", label: "Service area", placeholder: "City, region, or radius", required: true },
+    { name: "role_type", label: "Trainer role type", options: TRAINER_ROLE_TYPE_OPTIONS, required: true },
     { name: "specialties", label: "Specialties", placeholder: "e.g. Hunter/Jumper, Eventing" },
     { name: "years_experience", label: "Years of experience", placeholder: "Optional" },
     { name: "certifications", label: "Certifications", placeholder: "Optional", textarea: true },
   ],
   barn_owner: [
-    { name: "barn_name", label: "Barn / facility name", placeholder: "" },
+    { name: "facility_name", label: "Facility legal or display name", placeholder: "", required: true },
+    { name: "facility_address", label: "Facility physical address", placeholder: "Street, city, state, postal code", required: true },
+    { name: "facility_role", label: "Your facility role authority", options: FACILITY_ROLE_OPTIONS, required: true },
     { name: "stall_capacity", label: "Stall capacity", placeholder: "Approx. number of stalls" },
     { name: "boarding_options", label: "Boarding options", placeholder: "Full / Pasture / Self-care…", textarea: true },
   ],
   service_provider: [
-    { name: "service_type", label: "Service type", placeholder: "Veterinarian, farrier, body worker…" },
+    { name: "provider_type", label: "Provider type", options: PROVIDER_TYPE_OPTIONS, required: true },
+    { name: "billing_identity", label: "Billing identity", options: BILLING_IDENTITY_OPTIONS, required: true },
+    { name: "service_area", label: "Service area", placeholder: "City, region, or radius", required: true },
+    { name: "credential_license", label: "License / credential number", placeholder: "Required for veterinarians and farriers", requiredWhen: (p) => LICENSED_PROVIDER_TYPES.has(p.provider_type) },
     { name: "service_radius_miles", label: "Service radius (miles)", placeholder: "Optional" },
     { name: "bio", label: "Short bio", placeholder: "Optional", textarea: true },
   ],
 };
 
 const LIMITED_TRIAL_PROFILE_FIELDS = [
-  { name: "horse_name", label: "Horse's name", placeholder: "Optional" },
-  { name: "facility_or_provider_name", label: "Boarding facility, trainer, or provider", placeholder: "Name" },
-  { name: "facility_or_provider_contact", label: "Facility, trainer, or provider contact", placeholder: "Email or phone" },
-  { name: "relationship_to_horse", label: "Your relationship to the horse", placeholder: "Rider, parent/guardian, staff, leasee…", textarea: true },
+  { name: "horse_name", label: "Horse's name", placeholder: "", required: true },
+  { name: "horse_relationship", label: "Your relationship to the horse", options: HORSE_RELATIONSHIP_OPTIONS, required: true },
+  { name: "facility_or_provider_name", label: "Boarding facility, trainer, or provider", placeholder: "Name", required: true },
+  { name: "facility_or_provider_contact", label: "Facility, trainer, or provider contact", placeholder: "Email or phone", required: true },
+  { name: "relationship_to_horse", label: "Anything else about your connection to the horse", placeholder: "Rider, parent/guardian, staff, leasee…", textarea: true },
 ];
+
+// The four decided paths; riders keep the lighter invite-first fallback.
+const REQUIRED_PATH_ROLES = new Set(["horse_owner", "trainer", "barn_owner", "service_provider"]);
+const SIGNUP_FIELD_LABELS = {
+  phone: "Phone", country: "Country", state: "State or province",
+  accept_terms: "consent to the Terms of Service", accept_privacy: "consent to the Privacy Policy",
+};
+
+const isFieldRequired = (f, profileValues) => !!f.required || (typeof f.requiredWhen === "function" && f.requiredWhen(profileValues));
+
+const describeSignupError = (detail) => {
+  if (!detail) return "Could not create your account.";
+  if (typeof detail === "string") return detail;
+  if (detail.code === "signup_fields_required") {
+    const missing = (detail.missing || []).map((m) => SIGNUP_FIELD_LABELS[m] || m.replace(/_/g, " "));
+    const invalid = Object.keys(detail.invalid || {}).map((k) => k.replace(/_/g, " "));
+    const parts = [];
+    if (missing.length) parts.push(`Please complete: ${missing.join(", ")}.`);
+    if (invalid.length) parts.push(`Please choose a valid value for: ${invalid.join(", ")}.`);
+    return parts.join(" ") || detail.message || "Please complete the required fields.";
+  }
+  return detail.message || "Could not create your account.";
+};
 
 const STEPS = ["Account", "Profile", "Membership"];
 
@@ -131,6 +188,10 @@ export default function Signup() {
     phone: "",
     password: "",
     location: "",
+    country: "",
+    state: "",
+    accept_terms: false,
+    accept_privacy: false,
     role: resolvedInitialRole,
   });
   const [profile, setProfile] = useState({});
@@ -145,9 +206,11 @@ export default function Signup() {
 
   const role = ROLE_OPTIONS.find((r) => r.id === form.role);
   const enrollmentContext = selectedEnrollment && selectedEnrollment.role === form.role ? selectedEnrollment : null;
-  const profileFields = enrollmentContext?.limitedAccess
-    ? LIMITED_TRIAL_PROFILE_FIELDS
-    : (ROLE_PROFILE_FIELDS[form.role] || []);
+  const limitedAccess = !!enrollmentContext?.limitedAccess;
+  const profileFields = useMemo(
+    () => (limitedAccess ? LIMITED_TRIAL_PROFILE_FIELDS : ROLE_PROFILE_FIELDS[form.role] || []),
+    [limitedAccess, form.role],
+  );
   const selectedPlanForTier = plans.find((p) => p.tier_code === tier);
 
   useEffect(() => {
@@ -157,7 +220,7 @@ export default function Signup() {
   // Lazy-load the plan catalog when Step 3 becomes reachable (after the
   // account is created and the session is set in submitAccount).
   useEffect(() => {
-    if (stepIdx < 1) return;
+    if (stepIdx < 2) return;
     if (plans.length) return;
     api.get("/billing/plans").then((r) => setPlans(sortPlans(r.data))).catch(() => setPlans([]));
   }, [stepIdx, plans.length]);
@@ -165,14 +228,24 @@ export default function Signup() {
   const updateForm = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const updateProfile = (k, v) => setProfile((p) => ({ ...p, [k]: v }));
 
+  const requiresDecidedFields = REQUIRED_PATH_ROLES.has(form.role);
+
   const canProceedStep0 = useMemo(() => {
-    return (
+    const basics =
       form.full_name.trim().length >= 2 &&
       /\S+@\S+\.\S+/.test(form.email) &&
       form.password.length >= 8 &&
-      !!form.role
-    );
+      !!form.role;
+    if (!basics) return false;
+    if (!REQUIRED_PATH_ROLES.has(form.role)) return true;
+    return form.phone.trim().length >= 7 && form.country.trim().length >= 2 && form.state.trim().length >= 2;
   }, [form]);
+
+  const missingProfileFields = useMemo(
+    () => profileFields.filter((f) => isFieldRequired(f, profile) && !String(profile[f.name] || "").trim()),
+    [profileFields, profile],
+  );
+  const consentComplete = form.accept_terms && form.accept_privacy;
 
   const submitAccount = async () => {
     setErr("");
@@ -183,8 +256,12 @@ export default function Signup() {
         password: form.password,
         full_name: form.full_name.trim(),
         role: form.role,
-        phone: form.phone || null,
+        phone: form.phone.trim() || null,
         location: form.location || null,
+        country: form.country.trim() || null,
+        state: form.state.trim() || null,
+        accept_terms: form.accept_terms,
+        accept_privacy: form.accept_privacy,
         // Persist the intended plan at account creation so email verification
         // can return paid self-signups to Membership instead of dropping them
         // into a completed-service state before Stripe Checkout.
@@ -202,8 +279,7 @@ export default function Signup() {
       setSession(data.user);
       return data;
     } catch (e) {
-      const msg = e?.response?.data?.detail || "Could not create your account.";
-      setErr(typeof msg === "string" ? msg : "Could not create your account.");
+      setErr(describeSignupError(e?.response?.data?.detail));
       throw e;
     } finally {
       setSubmitting(false);
@@ -284,24 +360,49 @@ export default function Signup() {
     setErr("");
     if (stepIdx === 0) {
       if (!canProceedStep0) {
-        setErr("Please complete name, email, an 8+ character password, and choose a role.");
+        setErr(
+          requiresDecidedFields
+            ? "Please complete name, email, phone, country, state, and an 8+ character password."
+            : "Please complete name, email, an 8+ character password, and choose a role.",
+        );
         return;
       }
-      // Create account on transition from Step 0 → Step 1 so the next steps
-      // can call authenticated endpoints (checkout requires auth).
+      setStepIdx(1);
+    } else if (stepIdx === 1) {
+      // FD-06: the decided paths must complete their profile fields and
+      // consent before the account exists. The account is created here, on
+      // the transition into Step 3, so the membership step can call
+      // authenticated endpoints (checkout requires auth).
+      if (missingProfileFields.length) {
+        setErr(`Please complete: ${missingProfileFields.map((f) => f.label).join(", ")}.`);
+        return;
+      }
+      if (!consentComplete) {
+        setErr("Please agree to the Terms of Service and the Privacy Policy to continue.");
+        return;
+      }
       try {
         await submitAccount();
       } catch {
         return;
       }
-      setStepIdx(1);
-    } else if (stepIdx === 1) {
       setStepIdx(2);
     }
   };
 
-  const skipProfile = () => {
+  // Riders keep the lighter path: profile is optional and can be skipped.
+  const skipProfile = async () => {
+    setErr("");
+    if (!consentComplete) {
+      setErr("Please agree to the Terms of Service and the Privacy Policy to continue.");
+      return;
+    }
     setProfile({});
+    try {
+      await submitAccount();
+    } catch {
+      return;
+    }
     setStepIdx(2);
   };
 
@@ -403,13 +504,13 @@ export default function Signup() {
                     placeholder="you@your-barn.com"
                   />
                 </Field>
-                <Field label="Phone">
+                <Field label="Phone" required={requiresDecidedFields}>
                   <input
                     value={form.phone}
                     onChange={(e) => updateForm("phone", e.target.value)}
                     className={inputCls}
                     data-testid="signup-phone"
-                    placeholder="Optional"
+                    placeholder={requiresDecidedFields ? "Mobile or business phone" : "Optional"}
                   />
                 </Field>
                 <Field label="Location">
@@ -419,6 +520,24 @@ export default function Signup() {
                     className={inputCls}
                     data-testid="signup-location"
                     placeholder="City, State"
+                  />
+                </Field>
+                <Field label="Country" required={requiresDecidedFields}>
+                  <input
+                    value={form.country}
+                    onChange={(e) => updateForm("country", e.target.value)}
+                    className={inputCls}
+                    data-testid="signup-country"
+                    placeholder="United States"
+                  />
+                </Field>
+                <Field label="State or province" required={requiresDecidedFields}>
+                  <input
+                    value={form.state}
+                    onChange={(e) => updateForm("state", e.target.value)}
+                    className={inputCls}
+                    data-testid="signup-state"
+                    placeholder="Kentucky"
                   />
                 </Field>
                 <Field label="Password" required full>
@@ -485,25 +604,42 @@ export default function Signup() {
             <div data-testid="signup-step-profile">
               <div className="flex items-center justify-between mb-3">
                 <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium">Step 2 of 3</div>
-                <button
-                  onClick={skipProfile}
-                  className="text-[12px] tracking-wide text-brand-lilac hover:text-white transition-colors px-3 py-1 rounded-full border border-brand-lilac/30 hover:bg-brand-lilac/10"
-                  data-testid="signup-skip-profile"
-                >
-                  Skip & complete later
-                </button>
+                {!requiresDecidedFields && !enrollmentContext?.limitedAccess && (
+                  <button
+                    onClick={skipProfile}
+                    disabled={submitting}
+                    className="text-[12px] tracking-wide text-brand-lilac hover:text-white transition-colors px-3 py-1 rounded-full border border-brand-lilac/30 hover:bg-brand-lilac/10"
+                    data-testid="signup-skip-profile"
+                  >
+                    Skip & complete later
+                  </button>
+                )}
               </div>
               <h2 className="font-display text-3xl md:text-4xl font-light text-white mb-2">
                 Tell us about your {role?.label?.toLowerCase()}
               </h2>
               <p className="text-white/60 text-[14px] mb-8">
-                Optional — fill out anything you want now, the rest can wait.
+                {requiresDecidedFields || enrollmentContext?.limitedAccess
+                  ? "Fields marked * are required to open your account; everything else can wait."
+                  : "Optional — fill out anything you want now, the rest can wait."}
               </p>
 
               <div className="space-y-4">
                 {profileFields.map((f) => (
-                  <Field key={f.name} label={f.label} full>
-                    {f.textarea ? (
+                  <Field key={f.name} label={f.label} required={isFieldRequired(f, profile)} full>
+                    {f.options ? (
+                      <select
+                        value={profile[f.name] || ""}
+                        onChange={(e) => updateProfile(f.name, e.target.value)}
+                        className={inputCls}
+                        data-testid={`signup-profile-${f.name}`}
+                      >
+                        <option value="">Choose…</option>
+                        {f.options.map(([value, label]) => (
+                          <option key={value} value={value}>{label}</option>
+                        ))}
+                      </select>
+                    ) : f.textarea ? (
                       <textarea
                         rows={3}
                         value={profile[f.name] || ""}
@@ -525,6 +661,43 @@ export default function Signup() {
                 ))}
               </div>
 
+              <div className="mt-8 space-y-3" data-testid="signup-consent">
+                <label className="flex items-start gap-3 text-[13px] text-white/75 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.accept_terms}
+                    onChange={(e) => updateForm("accept_terms", e.target.checked)}
+                    className="mt-0.5"
+                    data-testid="signup-accept-terms"
+                  />
+                  <span>
+                    I agree to the EquineSync{" "}
+                    <Link to="/terms" target="_blank" rel="noopener noreferrer" className="text-brand-lilac underline" data-testid="signup-terms-link">
+                      Terms of Service
+                    </Link>
+                    {" "}(version {TERMS_VERSION}).<span className="text-brand-lilac ml-1">*</span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-3 text-[13px] text-white/75 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.accept_privacy}
+                    onChange={(e) => updateForm("accept_privacy", e.target.checked)}
+                    className="mt-0.5"
+                    data-testid="signup-accept-privacy"
+                  />
+                  <span>
+                    I agree to the EquineSync{" "}
+                    <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="text-brand-lilac underline" data-testid="signup-privacy-link">
+                      Privacy Policy
+                    </Link>
+                    {" "}(version {PRIVACY_VERSION}).<span className="text-brand-lilac ml-1">*</span>
+                  </span>
+                </label>
+              </div>
+
+              {err && <div className="mt-5 text-equine-clay text-[13px]" data-testid="signup-error">{err}</div>}
+
               <div className="mt-8 flex items-center justify-between">
                 <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">
                   <ArrowLeft className="w-4 h-4" /> Back
@@ -535,7 +708,7 @@ export default function Signup() {
                   className="bg-white text-brand-graphite hover:bg-brand-lilac transition-all px-6 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
                   data-testid="signup-step-next"
                 >
-                  Continue <ArrowRight className="w-4 h-4" />
+                  {submitting ? "Creating…" : "Create account"} <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
             </div>

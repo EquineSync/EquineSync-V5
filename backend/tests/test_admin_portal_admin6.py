@@ -28,6 +28,7 @@ import pytest
 import requests
 from pymongo import MongoClient
 from dotenv import load_dotenv
+from _signup_fixtures import signup_fields  # noqa: E402
 
 sys.path.insert(0, "/app/backend")
 load_dotenv("/app/backend/.env")
@@ -62,7 +63,7 @@ def _signup(role: str = "horse_owner") -> dict:
     r = requests.post(
         f"{API}/auth/signup",
         json={"email": email, "password": "securepass1",
-              "full_name": "Adm6 Test", "role": role},
+              "full_name": "Adm6 Test", "role": role, **signup_fields(role)},
         timeout=15,
     )
     r.raise_for_status()
@@ -407,7 +408,7 @@ def test_support_assign_audits_before_and_after_user_id(db):
     assignee_email = f"assign_{uuid.uuid4().hex[:6]}@example.com"
     rs = requests.post(f"{API}/auth/signup", json={
         "email": assignee_email, "password": "securepass1",
-        "full_name": "Assignee", "role": "horse_owner",
+        "full_name": "Assignee", "role": "horse_owner", **signup_fields("horse_owner"),
     }, timeout=15)
     assignee = rs.json()["user"]
     db.users.update_one({"id": assignee["id"]},
@@ -441,7 +442,7 @@ def test_support_assign_rejects_non_platform_user(db):
     rs = requests.post(f"{API}/auth/signup", json={
         "email": f"reg_{uuid.uuid4().hex[:6]}@example.com",
         "password": "securepass1",
-        "full_name": "Regular", "role": "horse_owner",
+        "full_name": "Regular", "role": "horse_owner", **signup_fields("horse_owner"),
     }, timeout=15)
     regular = rs.json()["user"]
     try:
@@ -468,7 +469,7 @@ def test_support_assign_rejects_non_support_platform_roles(db, disallowed_role):
     rs = requests.post(f"{API}/auth/signup", json={
         "email": f"disallowed_{uuid.uuid4().hex[:6]}@example.com",
         "password": "securepass1",
-        "full_name": "Disallowed", "role": "horse_owner",
+        "full_name": "Disallowed", "role": "horse_owner", **signup_fields("horse_owner"),
     }, timeout=15)
     blocked = rs.json()["user"]
     db.users.update_one({"id": blocked["id"]},

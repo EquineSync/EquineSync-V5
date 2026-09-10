@@ -53,6 +53,7 @@ from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id, facility_status_for
 from core.dunning import dunning_status_for
 from core import audit
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
+from core import signup_requirements as signup_rules
 
 logger = logging.getLogger(__name__)
 
@@ -257,6 +258,15 @@ class MarketplaceSignupBody(BaseModel):
     # roles (owner/trainer/barn_owner/service_provider) are adult-only roles
     # by definition and don't need this.
     birthdate: Optional[str] = None
+    # FD-2026-09-09-06: the four decided enrollment paths must collect
+    # phone, country/state, the per-path profile fields, and consent to the
+    # terms and privacy policy (core/signup_requirements.py). Riders keep the
+    # birthdate gate only.
+    country: Optional[str] = None
+    state: Optional[str] = None
+    accept_terms: Optional[bool] = None
+    accept_privacy: Optional[bool] = None
+    enrollment_path: Optional[str] = None
 
 
 # ---------------- transactional email helpers ----------------
@@ -405,6 +415,23 @@ def build_router(db) -> APIRouter:
         existing = await db.users.find_one({"email": body.email.lower()})
         if existing:
             raise HTTPException(400, "Email already registered")
+        # FD-2026-09-09-06: required fields per decided path, enforced here
+        # so no client can create a thinner account than the sign-up page.
+        missing, invalid = signup_rules.validate_marketplace_signup(role, body.model_dump(), body.profile)
+        if missing or invalid:
+            await audit.record(
+                action="auth.signup_rejected", actor_email=body.email.lower(), request=request,
+                resource_type="user", outcome="denied", status_code=422,
+                metadata={"role": role, "missing": missing, "invalid": sorted(invalid)},
+            )
+            raise HTTPException(422, {
+                "code": "signup_fields_required",
+                "role": role,
+                "missing": missing,
+                "invalid": invalid,
+                "message": "Required sign-up fields are missing: " + signup_rules.describe_missing(missing)
+                if missing else "Some sign-up fields have values outside the allowed choices.",
+            })
         # Founder decision, 6 Sep 2026: a rider is the one marketplace role a
         # minor could plausibly be signing up as. Require a birthdate and run
         # the age gate before this path can ever create a login for one.
@@ -452,7 +479,12 @@ def build_router(db) -> APIRouter:
             "email_verified": False,
             "phone": body.phone,
             "location": body.location,
-            "profile": body.profile or {},
+            "country": (body.country or "").strip() or None,
+            "state": (body.state or "").strip() or None,
+            "profile": signup_rules.stored_profile(role, body.profile),
+            "enrollment_path": (body.enrollment_path or "").strip() or None,
+            "signup_consent": signup_rules.consent_record(
+                body.model_dump(), now_iso=now_iso(), ip=(await client_meta(request))[1]),
             "birthdate": body.birthdate if role == "rider" else None,
             "minor_status": minor_status if role == "rider" else None,
             "membership_tier": chosen_tier,

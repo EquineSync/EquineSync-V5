@@ -18,6 +18,7 @@ import pytest
 import requests
 from dotenv import load_dotenv
 from pymongo import MongoClient
+from _signup_fixtures import signup_fields  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
@@ -59,7 +60,7 @@ def _signup(role: str = "horse_owner") -> dict:
     r = requests.post(
         f"{API}/auth/signup",
         json={"email": email, "password": "securepass1",
-              "full_name": "HL1G Test", "role": role},
+              "full_name": "HL1G Test", "role": role, **signup_fields(role)},
         timeout=15,
     )
     r.raise_for_status()
