@@ -18,6 +18,7 @@ from core.provider_access import (
     grant_horse_filter,
     is_provider_user,
     provider_grants,
+    redact_for_grants,
     require_provider_horse_access,
 )
 
@@ -114,7 +115,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     async def operating_center(user=Depends(get_current_user)):
         _require_provider(user)
         grants = await provider_grants(db, user)
-        horses = await db.horses.find(grant_horse_filter(grants), {"_id": 0}).sort("name", 1).to_list(500)
+        horses = [redact_for_grants(h, grants) for h in  # FD-27 identity redactions
+                  await db.horses.find(grant_horse_filter(grants), {"_id": 0}).sort("name", 1).to_list(500)]
         vet_records = await db.vet_records.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
         farrier = await db.farrier_history.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
         notes = await db.provider_visit_notes.find(grant_care_filter(grants), {"_id": 0}).sort("created_at", -1).to_list(50)

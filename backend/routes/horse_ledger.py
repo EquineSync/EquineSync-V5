@@ -438,6 +438,27 @@ async def build_owner_safe_transfer_care_summary(db, horse: Dict[str, Any]) -> D
     })
 
 
+async def build_owner_full_care_summary(db, horse: Dict[str, Any]) -> Dict[str, Any]:
+    """FD-2026-09-09-28: the owner's care summary is the full care profile,
+    not the owner-safe projection (which ``build_owner_safe_transfer_care_summary``
+    keeps for the passport-transfer snapshot handed to a new owner)."""
+    horse_id = horse.get("id")
+    profile = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0})
+    equipment = await db.horse_equipment.find(
+        {"horse_id": horse_id, "barn_id": horse.get("barn_id"), "status": {"$ne": "retired"}},
+        {"_id": 0},
+    ).to_list(50)
+    return _scrub_strings({
+        "feeding": _build_feeding(horse, profile, False),
+        "hay_access": _build_hay_access(profile, False),
+        "stall_bedding": _build_stall_bedding(profile, False),
+        "turnout": _build_turnout(horse, profile, False),
+        "handling_behavior": _build_handling_behavior(horse, profile, False),
+        "riding_training": _build_riding_training(horse, profile, False),
+        "equipment": list(equipment),
+    })
+
+
 def _build_health(meds: List[Dict[str, Any]],
                   med_logs: List[Dict[str, Any]],
                   vet_records: List[Dict[str, Any]],
@@ -518,11 +539,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not horse:
             raise HTTPException(404, "Horse not found")
 
+        # A custodian the owner removed (FD-2026-09-09-27) has no forward
+        # access to this horse; the miss reads like any other.
+        if user.get("id") in (horse.get("removed_custodian_user_ids") or []):
+            raise HTTPException(404, "Horse not found")
+
         # ---- Role branch (fail-closed) ----
-        # If user.role == "horse_owner", the response MUST be the
-        # owner-filtered shape regardless of any query string the
-        # client may have sent. A horse_owner who is not in the
-        # ownership set 404s — never a 403 (which would leak existence).
+        # A horse_owner who is not in the ownership set 404s — never a 403
+        # (which would leak existence). An owner in the set gets the owner
+        # view, and under FD-2026-09-09-28 the owner view is the FULL
+        # ledger: every document, event, and item about the horse. The
+        # earlier owner-side filtering (identity-private fields, staff-only
+        # sections, hard-hidden daily checks and alerts, the per-horse
+        # owner-visibility policy) no longer applies to the owner; the only
+        # things withheld are platform internals (Stripe-shaped strings are
+        # scrubbed below) and other people's private data, of which this
+        # response carries none.
         owner_view = False
         if (user.get("role") or "").strip().lower() == "horse_owner":
             primary = horse.get("primary_owner_id") or horse.get("owner_id")
@@ -536,16 +568,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         profile = await db.horse_care_profiles.find_one(
             {"horse_id": horse_id}, {"_id": 0},
         )
-        # Owner-visibility policy doc is loaded ONCE on every read so
-        # the response always reflects the current policy state. Used
-        # only to compute owner-visible key sets — staff reads bypass.
-        policy_doc = None
-        if owner_view:
-            policy_doc = await db.horse_owner_visibility_policy.find_one(
-                {"horse_id": horse_id}, {"_id": 0},
-            )
-        # Pre-compute effective owner key sets per section.
-        eff = (lambda s: _effective_owner_keys(s, policy_doc)) if owner_view else (lambda s: None)
+        # FD-28: no owner-side filtering. The builders take ``owner_filter``
+        # (always False here); ``owner_view`` only labels the response.
+        owner_filter = False
+        eff = lambda s: None  # noqa: E731 — no policy key sets apply to the owner any more
         # In 1-A, horse_equipment, service_providers, daily_check_logs,
         # alerts, and audit are queryable but empty by definition (no
         # 1-A writer exists). We still issue the reads so the response
@@ -595,37 +621,40 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "view":         "owner" if owner_view else "staff",
             "section_capabilities_version": "1a",
 
-            "identity":         _build_identity(horse, owner_view),
-            "feeding":          _build_feeding(horse, profile, owner_view, eff("feeding")),
-            "hay_access":       _build_hay_access(profile, owner_view, eff("hay_access")),
-            "stall_bedding":    _build_stall_bedding(profile, owner_view),
-            "turnout":          _build_turnout(horse, profile, owner_view, eff("turnout")),
-            "handling_behavior": _build_handling_behavior(horse, profile, owner_view),
-            "riding_training":  _build_riding_training(horse, profile, owner_view, eff("riding_training")),
+            # FD-2026-09-09-28: the owner view carries the full ledger.
+            "owner_visibility": "full" if owner_view else None,
+            "owner_visibility_decision": "FD-2026-09-09-28" if owner_view else None,
+            "listing": (horse.get("listing") or {}).get("state") or "not_listed",
 
-            "equipment":        _build_equipment_summary(equipment_rows, owner_view),
-            "service_providers": [] if owner_view else list(provider_rows),
+            "identity":         _build_identity(horse, owner_filter),
+            "feeding":          _build_feeding(horse, profile, owner_filter, eff("feeding")),
+            "hay_access":       _build_hay_access(profile, owner_filter, eff("hay_access")),
+            "stall_bedding":    _build_stall_bedding(profile, owner_filter),
+            "turnout":          _build_turnout(horse, profile, owner_filter, eff("turnout")),
+            "handling_behavior": _build_handling_behavior(horse, profile, owner_filter),
+            "riding_training":  _build_riding_training(horse, profile, owner_filter, eff("riding_training")),
+
+            "equipment":        _build_equipment_summary(equipment_rows, owner_filter),
+            "service_providers": list(provider_rows),
 
             "health":           _build_health(
                                     meds, med_logs, vet_records,
                                     injuries, wellness,
                                     horse.get("allergies"),
-                                    owner_view,
+                                    owner_filter,
                                 ),
 
-            # Staff/manager view loads the 20 most recent daily check
-            # logs in descending `checked_at` order. Owners ALWAYS get
-            # an empty array — daily checks are hard-hidden in 1-C.
-            "daily_checks_recent": [] if owner_view else (
+            # The 20 most recent daily check logs, newest first, for staff
+            # and (FD-28) for the owner.
+            "daily_checks_recent": (
                 await db.horse_daily_check_logs.find(
                     {"horse_id": horse_id, "barn_id": horse["barn_id"]},
                     {"_id": 0},
                 ).sort("checked_at", -1).to_list(20)
             ),
-            # Phase 1-D: staff/manager view loads top 20 active (open +
-            # acknowledged) alerts, severity desc then last_seen desc.
-            # Owners ALWAYS get [] — alerts are hard-hidden in 1-D.
-            "alerts_open": [] if owner_view else (
+            # Top 20 active (open + acknowledged) alerts, severity desc then
+            # last_seen desc, for staff and (FD-28) for the owner.
+            "alerts_open": (
                 await db.horse_ledger_alerts.find(
                     {"horse_id": horse_id, "barn_id": horse["barn_id"],
                      "status": {"$in": ["open", "acknowledged"]}},
@@ -857,7 +886,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         if not horse:
             raise HTTPException(404, "Horse not found")
+        # FD-2026-09-09-27: a custodian the owner removed from this horse has
+        # no forward access to its ledger.
+        if user.get("id") in (horse.get("removed_custodian_user_ids") or []):
+            raise HTTPException(404, "Horse not found")
         return horse
+
+    def _owner_of(user, horse) -> bool:
+        """FD-2026-09-09-28: the horse's owner reads everything about the
+        horse, including history, daily checks, and alerts."""
+        uid = user.get("id")
+        if not uid or (user.get("role") or "").strip().lower() != "horse_owner":
+            return False
+        if horse.get("primary_owner_id") == uid or horse.get("owner_id") == uid:
+            return True
+        return uid in (horse.get("secondary_owner_ids") or [])
 
     # ---------------- PATCH care-profile (section-scoped) ----------------
     @router.patch("/horse-ledger/{horse_id}/care-profile")
@@ -919,6 +962,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "sections_updated": sorted(updates.keys())}
 
     # ---------------- PUT owner-visibility-policy ----------------
+    # FD-2026-09-09-28 (10 Sep 2026): the owner reads the full ledger, so
+    # this per-horse policy and the barn template no longer narrow what the
+    # OWNER sees. The routes stay (the policy still shapes the passport-
+    # transfer care snapshot handed to a new owner) and say so in their
+    # response.
     _POLICY_SECTIONS = frozenset({
         "identity", "feeding", "hay_access", "stall_bedding", "turnout",
         "handling_behavior", "riding_training", "equipment",
@@ -1006,7 +1054,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             sensitivity="operational",
         )
         return {"ok": True, "horse_id": horse_id,
-                "sections": sorted(sections.keys())}
+                "sections": sorted(sections.keys()),
+                "applies_to_owner": False, "owner_visibility_decision": "FD-2026-09-09-28"}
 
     # ---------------- Phase 1-F: barn-wide owner visibility template ----------------
     @router.get("/horse-ledger/templates/owner-visibility")
@@ -1741,11 +1790,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                 check_type: Optional[str] = None,
                                 user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
-        # Hard-hidden from owners.
+        # FD-28: the horse's owner reads daily checks; staff need an in-barn role.
         role = (user.get("role") or "").strip().lower()
         if role == "horse_owner":
-            raise HTTPException(403, "Daily checks are staff-only.")
-        _require_check_creator(user, horse)  # any in-barn staff role
+            if not _owner_of(user, horse):
+                raise HTTPException(404, "Horse not found")
+        else:
+            _require_check_creator(user, horse)  # any in-barn staff role
         q: Dict[str, Any] = {"horse_id": horse_id, "barn_id": horse["barn_id"]}
         if check_type is not None:
             if check_type not in _CHECK_TYPES:
@@ -1838,10 +1889,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                           limit: int = 20,
                           user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
+        # FD-28: the horse's owner reads alerts; staff need an in-barn role.
         role = (user.get("role") or "").strip().lower()
         if role == "horse_owner":
-            raise HTTPException(403, "Alerts are staff-only.")
-        _require_check_creator(user, horse)  # any in-barn staff role
+            if not _owner_of(user, horse):
+                raise HTTPException(404, "Horse not found")
+        else:
+            _require_check_creator(user, horse)  # any in-barn staff role
         if status is not None and status not in _ALERT_STATUS_FILTERS:
             raise HTTPException(422, "status filter invalid.")
         q = {"horse_id": horse_id, "barn_id": horse["barn_id"], **_alert_status_q(status)}
@@ -1958,8 +2012,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse = await _load_horse_or_404(horse_id, user)
         role = (user.get("role") or "").strip().lower()
         if role == "horse_owner":
-            raise HTTPException(403, "History is staff-only.")
-        _require_check_creator(user, horse)
+            if not _owner_of(user, horse):
+                raise HTTPException(404, "Horse not found")
+        else:
+            _require_check_creator(user, horse)
         limit = max(1, min(int(limit or 50), 200))
         cap = limit * 3  # over-fetch each source so the merged window covers `limit`.
         barn_id = horse["barn_id"]
@@ -2146,11 +2202,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def owner_portal_horses(user=Depends(get_current_user)):
         return await _list_owner_safe_horses(user)
 
-    def _strip_staff_note(row: Dict[str, Any]) -> Dict[str, Any]:
-        """Owner-safe projection of a service_requests row — drops the
-        manager-only staff_note field unconditionally."""
-        cleaned = {k: v for k, v in (row or {}).items() if k != "staff_note"}
-        return cleaned
+    def _owner_request_projection(row: Dict[str, Any]) -> Dict[str, Any]:
+        """The owner's own request row, whole. FD-2026-09-09-28: the owner
+        sees every item about their horse, the manager's note on the
+        owner's request included (it was withheld as ``staff_note`` before
+        10 Sep 2026)."""
+        return dict(row or {})
 
     def _owner_visible_work_filter(horse: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -2205,14 +2262,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horse-ledger/{horse_id}/owner-summary")
     async def owner_summary(horse_id: str, user=Depends(get_current_user)):
         horse = await _load_horse_for_owner_or_404(horse_id, user)
-        care_sections = await build_owner_safe_transfer_care_summary(db, horse)
+        # FD-2026-09-09-28: the owner sees everything about their horse, so
+        # the summary carries the full care profile and the full health
+        # sections, not the owner-safe projection.
+        care_sections = await build_owner_full_care_summary(db, horse)
+        meds = await db.medications.find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
+        med_logs = await db.medication_logs.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(50)
+        vet_records = await db.vet_records.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1).to_list(20)
+        injuries = await db.injuries.find({"horse_id": horse_id, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50)
+        wellness = await db.wellness.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(10)
         visible_sections = {
-            "identity": _build_identity(horse, True),
+            "identity": _build_identity(horse, False),
             **care_sections,
-            # Owner-safe health placeholder. The full owner health
-            # projection lives in the main GET ledger; for the summary
-            # endpoint we surface a single non-leaking signal.
-            "health":          {"status": "up_to_date"},
+            "health": _build_health(meds, med_logs, vet_records, injuries, wellness, horse.get("allergies"), False),
         }
         # Compute owner-safe care_status (strict precedence: alerts > requests > all_clear).
         # The active-alert lookup returns only "is there any?" — zero
@@ -2240,16 +2302,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 care_status = "follow_up_available"
         # Calm summary cards — server-side derived labels only.
         def _card(key, label, struct):
+            # FD-28: nothing is hidden from the owner; an empty section
+            # means nothing has been recorded yet.
             if struct is None:
-                return {"key": key, "label": label, "status": "hidden",
-                        "message": "Operational — staff only."}
+                return {"key": key, "label": label, "status": "not_recorded",
+                        "message": "Nothing recorded yet."}
             return {"key": key, "label": label, "status": "up_to_date",
                     "message": "Up to date."}
         cards = [
             _card("identity",        "Identity",         visible_sections["identity"]),
             _card("feeding",         "Feeding",          visible_sections["feeding"]),
             _card("hay_access",      "Hay & access",     visible_sections["hay_access"]),
+            _card("stall_bedding",   "Stall & bedding",  visible_sections["stall_bedding"]),
             _card("turnout",         "Turnout",          visible_sections["turnout"]),
+            _card("handling_behavior", "Handling & behavior", visible_sections["handling_behavior"]),
             _card("riding_training", "Riding & training", visible_sections["riding_training"]),
             _card("equipment",       "Equipment",        visible_sections["equipment"]),
             _card("health",          "Health",           visible_sections["health"]),
@@ -2262,7 +2328,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                  "source": "owner_care_ledger", "owner_user_id": owner_uid},
                 {"_id": 0},
             ).sort("created_at", -1).to_list(10)
-            recent_requests = [_strip_staff_note(r) for r in rows]
+            recent_requests = [_owner_request_projection(r) for r in rows]
         owner_lessons = await db.lessons.find(
             _owner_visible_work_filter(horse, {"horse_id": horse_id}),
             {"_id": 0},
@@ -2278,6 +2344,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         payload = {
             "horse_id":             horse_id,
             "generated_at":         datetime.now(timezone.utc).isoformat(),
+            "owner_visibility":     "full",
+            "owner_visibility_decision": "FD-2026-09-09-28",
+            "listing":              (horse.get("listing") or {}).get("state") or "not_listed",
             "care_status":          care_status,
             "summary_cards":        cards,
             "visible_sections":     visible_sections,
@@ -2379,7 +2448,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.service_requests.find(q, {"_id": 0}) \
             .sort("created_at", -1).to_list(50)
         if owner_response:
-            rows = [_strip_staff_note(r) for r in rows]
+            rows = [_owner_request_projection(r) for r in rows]
         return _scrub_strings({"items": rows})
 
     @router.patch("/horse-ledger/{horse_id}/owner-service-requests/{rid}")

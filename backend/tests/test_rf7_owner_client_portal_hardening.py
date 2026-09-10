@@ -72,7 +72,7 @@ def test_rf7_backend_owner_safe_contracts_remain_present():
     assert rows["backend_owner_summary_and_request_contract_remains_safe"].status == "ready"
     assert '@router.get("/horse-ledger/{horse_id}/owner-summary")' in horse_ledger
     assert '@router.post("/horse-ledger/{horse_id}/owner-service-requests")' in horse_ledger
-    assert "_strip_staff_note" in horse_ledger
+    assert "_owner_request_projection" in horse_ledger  # FD-2026-09-09-28: the owner reads the whole row
     assert "_OWNER_RATE_CAP" in horse_ledger
     assert "_is_horse_guardian_for" in horse_ledger
     assert "_can_use_owner_request_contract" in horse_ledger

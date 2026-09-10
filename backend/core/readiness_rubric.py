@@ -249,34 +249,51 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         "horse_ledger_access_grants_fd27", A_ACCESS,
         "Owners, trainers, barn owners, and barn managers grant horse-ledger access to providers and, when the horse "
         "is listed, to prospective trainers, facilities, buyers, and lessees, with identity-only redaction, a no-hide "
-        "rule for material care records, non-retroactive revocation, and owner-approved transfer of care.",
+        "rule for material care records, non-retroactive revocation, and reasoned, standing-checked, owner-approved "
+        "custodian removal.",
+        STATUS_LAUNCH_READY,
+        (T("backend/tests/test_horse_ledger_grants.py::"
+           "test_owner_trainer_barn_owner_and_manager_may_grant_providers_and_nobody_else"),
+         T("backend/tests/test_horse_ledger_grants.py::test_listing_gates_prospective_parties_and_never_providers"),
+         T("backend/tests/test_horse_ledger_grants.py::"
+           "test_redaction_is_identity_only_and_material_records_cannot_be_hidden"),
+         T("backend/tests/test_horse_ledger_grants.py::test_provider_grants_reach_the_provider_reads_with_their_redactions"),
+         T("backend/tests/test_horse_ledger_grants.py::test_owner_ends_any_access_and_revocation_is_not_retroactive"),
+         T("backend/tests/test_horse_ledger_grants.py::"
+           "test_owner_removes_a_trainer_with_a_reason_and_approves_the_transfer_of_care"),
+         T("backend/tests/test_horse_ledger_grants.py::test_another_custodian_may_initiate_but_only_the_owner_finalises"),
+         T("backend/tests/test_horse_ledger_grants.py::test_a_facility_dependent_owner_must_fix_account_standing_first"),
+         M("backend/core/horse_ledger_grants.py"), M("backend/routes/horse_ledger_grants.py"),
+         D("docs/HORSE_LEDGER_ACCESS.md"), FD("FD-2026-09-09-27")),
+    ),
+    LineItem(
+        "removed_custodian_barn_wide_reads", A_ACCESS,
+        "A barn owner or manager the horse owner removed from a horse (FD-27) is fenced from the horse-ledger routes, "
+        "the owner surfaces, and the grant routes; the barn-scoped roster and legacy list routes outside the ledger "
+        "still show the horse to them.",
         STATUS_NOT_READY,
-        (FD("FD-2026-09-09-27"), M("backend/core/leasee_grants.py", "the FD-08 model this generalises")),
-        ("Generalise horse_access_grants with grant categories (provider, prospective trainer, boarding facility, "
-         "prospective buyer, prospective lessee) and grantor authority for owner, trainer, barn owner, barn manager.",
-         "Add a listing state (for sale, for lease) on the horse that gates buyer and lessee grants.",
-         "Define the redaction allowlist (owner-identifying and billing-identity fields only) and enforce that no "
-         "care, farrier, vet, or incident record can be excluded from a granted view.",
-         "Make revocation non-retroactive: the removed party keeps records they authored and invoices and payments "
-         "already made or due.",
-         "Build the custodian-removal request: required reason, account-standing check for a facility-dependent "
-         "owner, initiation by another barn owner, manager, or trainer, and finalisation only on the owner's "
-         "approval of the transfer of care.",
-         "Owner, trainer, and barn surfaces for granting, redacting, revoking, and approving; audit every step.",
-         "Tests for every rule above; retire the barn-only Care Ledger provider path once covered."),
+        (T("backend/tests/test_owner_sees_everything.py::test_a_removed_custodian_gets_404_on_every_ledger_read",
+           "the ledger fence that exists"),
+         FD("FD-2026-09-09-27")),
+        ("Add the removed_custodian_user_ids exclusion to core/tenancy.barn_filter's horse and care reads (or a "
+         "shared horse-scope helper used by routes/horses.py, routes/care.py, and the roster feeds).",
+         "Pin it with a test that a removed barn manager gets 404 on GET /horses/{id} and no rows for the horse "
+         "in the care and roster lists.",
+         "Re-evaluate this item to launch_ready and fold its claim into horse_ledger_access_grants_fd27."),
     ),
     LineItem(
         "owner_sees_everything_fd28", A_ACCESS,
-        "The horse's owner has access to every document, event, and item about their horse and controls who "
-        "receives what.",
-        STATUS_NOT_READY,
-        (FD("FD-2026-09-09-28"),),
-        ("Make provider documents, visit notes, and other provider-authored items owner-visible on the owner-safe "
-         "surfaces.",
-         "Review the owner-safe clause lists and RF7 pins that withhold staff-internal fields; keep withholding only "
-         "other people's private data, and record that boundary.",
-         "Put outward sharing under the FD-27 grant model with the owner as grantor and approver.",
-         "Tests for owner visibility of each item type and for the retained boundary."),
+        "The horse's owner reads the full ledger (identity, every care section, providers, health, daily checks, "
+        "alerts, history, the manager's note on their own requests); the owner-visibility policy no longer narrows "
+        "the owner; the retained boundary is platform internals only.",
+        STATUS_LAUNCH_READY,
+        (T("backend/tests/test_owner_sees_everything.py::test_owner_ledger_is_the_full_ledger_despite_a_restrictive_policy"),
+         T("backend/tests/test_owner_sees_everything.py::test_owner_reads_history_daily_checks_and_alerts"),
+         T("backend/tests/test_owner_sees_everything.py::"
+           "test_owner_summary_carries_full_sections_and_the_manager_note_on_the_owners_request"),
+         T("backend/tests/test_owner_sees_everything.py::"
+           "test_visibility_policy_writes_say_they_no_longer_apply_to_the_owner"),
+         M("backend/routes/horse_ledger.py"), D("docs/HORSE_LEDGER_ACCESS.md"), FD("FD-2026-09-09-28")),
     ),
     # ---- Billing, payments, and payouts ------------------------------------------------------
     LineItem(

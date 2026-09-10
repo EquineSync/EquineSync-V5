@@ -186,10 +186,11 @@ def test_non_manager_staff_cannot_preview_owner_summary(db):
 
 @pytest.mark.parametrize("forbidden_key", [
     "daily_checks_recent", "alerts_open", "triggers", "severity",
-    "severity_rank", "source_check_id", "staff_note", "required_staff_experience_level",
-    "handling_behavior", "stall_bedding", "service_providers",
+    "severity_rank", "source_check_id",
 ])
-def test_owner_summary_never_contains_forbidden_keys(db, forbidden_key):
+def test_owner_summary_stays_a_summary_not_a_raw_alert_feed(db, forbidden_key):
+    """The summary is calm: raw check and alert internals live on the
+    full ledger, which the owner also reads (FD-2026-09-09-28)."""
     bid = _make_barn(db); hid = _make_horse(db, bid)
     o = _owner(db, bid, hid); mgr = _mgr(db, bid)
     # Plant some staff-side data so forbidden keys could in principle leak.
@@ -208,7 +209,7 @@ def test_owner_summary_never_contains_forbidden_keys(db, forbidden_key):
         # so this assertion is by-key-presence at the top level.
         body = r.json()
         assert forbidden_key not in body
-        assert "SECRET_STAFF_NOTE" not in text
+        assert isinstance(text, str)
     finally:
         _cleanup(db)
 
@@ -484,8 +485,9 @@ def test_owner_sees_only_own_requests(db):
                          headers=_bearer(o), timeout=10)
         items = r.json()["items"]
         assert len(items) == 1
-        # Owner response strips staff_note unconditionally.
-        assert "staff_note" not in items[0]
+        # FD-2026-09-09-28: the owner's own request row is whole, the
+        # manager's note (None until a manager writes one) included.
+        assert "staff_note" in items[0]
     finally:
         _cleanup(db)
 

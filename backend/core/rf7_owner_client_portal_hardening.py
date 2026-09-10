@@ -114,7 +114,7 @@ def build_rf7_owner_client_portal_hardening(root: Path = ROOT) -> Dict[str, obje
                 ],
             )
             else "blocked",
-            evidence="Horse-owner and guardian submissions now go through the owner-care-ledger request route, which validates owner/guardian horse linkage, rate limits, and strips staff notes on owner/guardian reads.",
+            evidence="Horse-owner and guardian submissions now go through the owner-care-ledger request route, which validates owner/guardian horse linkage and rate limits; under FD-2026-09-09-28 the owner reads their own request rows whole, manager note included.",
             next_action="Keep the legacy `/service-requests` approval workflow for staff/admin preview users until RF12 decides concierge billing/payment truth.",
         ),
         RF7Row(
@@ -147,7 +147,7 @@ def build_rf7_owner_client_portal_hardening(root: Path = ROOT) -> Dict[str, obje
                     '@router.get("/horse-ledger/{horse_id}/owner-summary")',
                     '@router.post("/horse-ledger/{horse_id}/owner-service-requests")',
                     '@router.get("/horse-ledger/{horse_id}/owner-service-requests")',
-                    "_strip_staff_note",
+                    "_owner_request_projection",
                     "_OWNER_RATE_CAP",
                     'role not in {"horse_owner", "parent"}',
                     "_is_horse_guardian_for",

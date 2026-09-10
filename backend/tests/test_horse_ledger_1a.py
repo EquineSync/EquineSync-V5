@@ -289,7 +289,8 @@ def test_get_ledger_returns_404_for_nonexistent_horse_id(db):
 # ---------------------------------------------------------------------
 # 10-14  Owner-filtered shape — fail-closed semantics
 # ---------------------------------------------------------------------
-def test_owner_view_hides_staff_only_and_behavior_section(db):
+def test_owner_view_carries_the_behavior_section(db):
+    """FD-2026-09-09-28 (10 Sep 2026): the owner sees everything about their horse."""
     barn_id = _make_barn(db)
     s = _signup(role="horse_owner")
     horse_id = _make_horse(
@@ -302,14 +303,14 @@ def test_owner_view_hides_staff_only_and_behavior_section(db):
                          headers=_bearer(s), timeout=10)
         assert r.status_code == 200
         body = r.json()
-        # Handling/behavior section is entirely hidden in owner view.
-        assert body["handling_behavior"] is None, body["handling_behavior"]
+        assert body["view"] == "owner" and body["owner_visibility"] == "full"
+        assert body["handling_behavior"]["legacy"] == ["kicks", "food_aggression"]
     finally:
         _cleanup(db)
 
 
-def test_owner_view_hides_stall_bedding_section(db):
-    """Stall bedding is operations-only — always hidden in owner view."""
+def test_owner_view_carries_stall_bedding_section(db):
+    """FD-2026-09-09-28 (10 Sep 2026): the owner sees everything about their horse."""
     barn_id = _make_barn(db)
     s = _signup(role="horse_owner")
     horse_id = _make_horse(db, barn_id, owner_id=s["user"]["id"])
@@ -326,15 +327,15 @@ def test_owner_view_hides_stall_bedding_section(db):
         r = requests.get(f"{API}/horse-ledger/{horse_id}",
                          headers=_bearer(s), timeout=10)
         body = r.json()
-        assert body["stall_bedding"] is None
+        assert body["stall_bedding"]["structured"]["bedding_type"] == "shavings"
     finally:
         db.horse_care_profiles.delete_many({"_hl1a_test": True})
         _cleanup(db)
 
 
-def test_owner_view_hides_identity_private_fields(db):
-    """microchip / tattoo / registry / required_staff_experience hidden
-    in owner view; visible in staff view."""
+def test_owner_view_carries_identity_private_fields(db):
+    """FD-2026-09-09-28 (10 Sep 2026): the owner sees everything about their horse. Microchip, tattoo, and required staff experience are the owner's to see, as
+    they are staff's."""
     barn_id = _make_barn(db)
     owner = _signup(role="horse_owner")
     horse_id = _make_horse(
@@ -347,13 +348,12 @@ def test_owner_view_hides_identity_private_fields(db):
     staff = _signup()
     _put_user_in_barn(db, staff["user"]["id"], barn_id, role="barn_manager")
     try:
-        # Owner can NOT see microchip / tattoo / required_staff_experience.
         r1 = requests.get(f"{API}/horse-ledger/{horse_id}",
                           headers=_bearer(owner), timeout=10)
         identity = r1.json()["identity"]
-        assert "microchip_number" not in identity, identity
-        assert "tattoo_number" not in identity, identity
-        assert "required_staff_experience_level" not in identity, identity
+        assert identity.get("microchip_number") == "985112004444"
+        assert identity.get("tattoo_number") == "X9-AB-12"
+        assert identity.get("required_staff_experience_level") == "advanced"
 
         # Staff CAN.
         r2 = requests.get(f"{API}/horse-ledger/{horse_id}",

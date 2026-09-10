@@ -2,6 +2,8 @@
 
 Status: `BUILT` — founder decision, 9 Sep 2026: the leasee grant and revocation model is launch scope for any leasee-access claim. Owner or trainer invites remain allowed, owner oversight is retained, and revocation/audit history must be built before leasee access is marketed or piloted. RF5 and RF7 recorded the rule ("leasee access is invite-only from the horse owner or the horse's assigned trainer, while the owner keeps oversight access") without a data model. The model is `core/leasee_grants.py`; the surfaces are `routes/leasee_grants.py`; the tests are `backend/tests/test_leasee_grants.py`.
 
+Since 10 Sep 2026 the FD-08 lessee grant is one category beside the generalised horse-ledger access grants of FD-2026-09-09-27 (`docs/HORSE_LEDGER_ACCESS.md`): providers, prospective trainers, boarding facilities, and prospective buyers or lessees, with identity-only redaction and owner-approved custodian removal. The rules below are unchanged for the lessee category.
+
 ## The rule
 
 - **Who may grant.** The horse's owner (any owner field on the horse), the horse's assigned trainer (`trainer_id` / `trainer_user_id`), or a barn admin or manager acting with oversight. Nobody else, and never the lessee themselves.

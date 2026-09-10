@@ -1,0 +1,61 @@
+# Horse-ledger access: grants, redaction, revocation, and transfer of care (FD-2026-09-09-27 and FD-2026-09-09-28)
+
+Status: `BUILT` — founder decisions, 10 Sep 2026. FD-27 generalises the FD-08 leasee grant (`docs/LEASEE_ACCESS.md`) into a horse-ledger access model with grant categories, a listing state, identity-only redaction, a no-hide rule for material records, non-retroactive revocation, and a reasoned, owner-approved custodian removal. FD-28 makes the horse's owner the party who sees everything about the horse and decides who else does. The model is `core/horse_ledger_grants.py`; the surfaces are `routes/horse_ledger_grants.py`; the owner view is `routes/horse_ledger.py`; the tests are `backend/tests/test_horse_ledger_grants.py` and `backend/tests/test_owner_sees_everything.py`.
+
+## FD-28: the owner sees everything
+
+The horse's owner (any owner field on the horse) reads the full ledger: identity including microchip, tattoo, and registry numbers; every care-profile section including stall and bedding, handling and behavior, and the staff-facing keys; equipment; service providers; medications with their logs; vet records; injuries; wellness; daily checks; alerts; and the ledger history. The owner-summary and the owner's own care requests carry the manager's note. The per-horse owner-visibility policy and the barn template still exist and still shape the passport-transfer care snapshot handed to a new owner, but they no longer narrow what the owner sees; their write responses say `applies_to_owner: false`.
+
+The retained boundary is platform internals only: Stripe-shaped identifiers are scrubbed from every string on the way out, for the owner as for staff. The owner ledger carries no other person's private data, so nothing else is withheld.
+
+## FD-27: who else may read the ledger
+
+| Category | Granted to | Needs the horse listed |
+| --- | --- | --- |
+| `provider` | `veterinarian`, `farrier`, `service_provider` accounts | no |
+| `prospective_trainer` | `trainer` accounts | for sale or lease |
+| `boarding_facility` | `admin` (barn owner) or `barn_manager` accounts | for sale or lease |
+| `prospective_buyer` | any client or facility account | for sale |
+| `prospective_lessee` | any client or facility account | for lease |
+
+- **Who may grant.** The horse's owner, its assigned trainer, the barn owner (`admin`), or a barn manager. Nobody else, and never a custodian the owner has removed from the horse.
+- **Listing.** `horses.listing.state` is one of `not_listed`, `for_sale`, `for_lease`, `for_sale_or_lease`, set by the owner or a barn owner or manager (`PUT /horses/{id}/listing`, audited as `horse_listing.updated`). The prospective categories are refused until the horse is listed accordingly. Providers never need a listing.
+- **Cross-barn.** Prospective parties are usually outside the barn, so FD-27 grants are not barn-bound; a pending email grant activates when an account with that email and a role the category admits is created, in any barn.
+- **Redaction: identity only.** A grantor may redact `owner_identity` (owner ids, ownership structure, owner contact), `billing_identity` (insurance, purchase price, billing identifiers), and `emergency_contacts`. That is the whole allowlist.
+- **The no-hide rule.** No owner, trainer, or other user may remove or hide information material to a buyer, lessee, or trainer. A grant request naming anything outside the allowlist (`health`, `farrier_history`, `daily_checks`, a field name, anything) is refused with the rule's text, and the granted view always carries every material record section: the care profile, medications, vet records, injuries, wellness, farrier history, provider visit notes, daily checks, alerts, equipment, and service providers. A farrier record of foundering or repeated abscesses reaches a prospective buyer whatever the seller would prefer.
+- **The granted read.** `GET /horses/{id}/ledger-view` composes the view for a grantee from the grant row (the least-redacted grant wins when there are several); a grantor previews exactly what a grantee sees with `?grant_id=`. Provider grants also fold into the RF10 provider reads (`core/provider_access.py`): the provider centre, care routes, and horse reads follow them, with the grant's identity redactions applied to the horse document.
+- **Revocation is owner-controlled and not retroactive.** The owner may end any grant at any time; a trainer only the grants they issued; barn owners and managers any. Ending access stops forward reads only: nothing the removed party authored (visit notes, records) and nothing they are owed or have paid (provider invoices and payments) is touched. The grant row says so (`retained_after_revocation`), the audit entry carries `retroactive: false`, and the grantee's notice says what stays with them.
+
+## FD-27: removing a barn owner, barn manager, or trainer
+
+Removing a *custodian* is a request, not a click:
+
+1. **A stated reason.** The owner, or another barn owner, barn manager, or assigned trainer of the horse, opens `POST /horses/{id}/custodian-removals` naming the target and the reason (required). A custodian cannot open a request against themselves.
+2. **Account standing.** If the owner's platform access rests on the horse's attachment to the facility (no individual Horse Owner account or membership, and no membership in another account), the request is recorded as `blocked_account_standing` with the remedy: the owner must first sign up for a Horse Owner account or be added to another barn admin's, manager's, or trainer's subscription. Standing is re-checked at approval.
+3. **Owner approval of the transfer of care.** Only the owner finalises, by naming the new authorized party (a trainer, barn owner, or manager account other than the target). Until then nothing changes; the owner is notified when someone else opened the request.
+4. **What approval does.** The target goes onto the horse's `removed_custodian_user_ids`, which every horse-ledger read refuses (404); a removed trainer's assignment passes to a trainer successor. Nothing is undone: the grants the removed custodian issued stay until the owner revokes them, and everything the custodian holds stays with them. Both parties are notified; every step is audited (`custodian_removal.requested`, `.blocked`, `.approved`, `.cancelled`).
+
+The owner or the initiator may cancel an open request.
+
+## Surfaces
+
+| Route | Who | What |
+| --- | --- | --- |
+| `GET /horses/{id}/ledger-access` | owner, assigned trainer, barn owner, manager | grants with history, listing state, categories and what they need, the redaction allowlist, the no-hide rule, removal requests |
+| `POST /horses/{id}/ledger-access` | the same | grant by `category` and `user_id` or `email`, with `redactions`, optional `ends_at` and `note` |
+| `POST /horses/{id}/ledger-access/{grant}/revoke` | owner (any), trainer (own), barn owner, manager | end access with a reason; idempotent; not retroactive |
+| `PUT /horses/{id}/listing` | owner, barn owner, manager | `state` |
+| `GET /horses/{id}/ledger-view` | grantee; grantor with `?grant_id=` | the granted view |
+| `GET /me/ledger-access` | grantee | own active grants |
+| `POST /horses/{id}/custodian-removals` | owner or another custodian | `target_user_id`, `reason`, optional `successor_user_id` |
+| `POST /horses/{id}/custodian-removals/{r}/approve` | owner | `successor_user_id` |
+| `POST /horses/{id}/custodian-removals/{r}/cancel` | owner or initiator | cancel |
+
+In the app, `frontend/src/components/HorseLedgerAccessPanel.jsx` is the one panel behind the owner's horse view (`/owner/horses/{id}`, a "Ledger access" section) and the staff horse profile (`/horses/{id}`, a "Ledger access" tab): listing control, the grant form with category, redaction checkboxes, and the no-hide rule, live and ended grants with preview and history, and the transfer-of-care requests with owner approval. The owner portal lists the horses the signed-in person may read under a grant. The care ledger tab (`CareLedgerTab.jsx`) no longer shows the owner "staff only" placeholders.
+
+## What this does not do
+
+- It does not delete or rewrite anything on revocation or removal; the ledger is append-only for the removed party's records.
+- It does not fence a removed barn owner's or manager's barn-wide reads outside the horse ledger (the roster and legacy list routes still scope by barn). The horse-ledger routes, the owner surfaces, and the FD-27 routes are fenced; the rest is recorded as an open item in the readiness rubric.
+- It does not move a horse between barns; a transfer of care to a custodian in another barn is completed with the passport transfer flow.
+- It does not retire the barn-side provider assignment path (`POST /horse-ledger/{id}/provider-assignments`); both reach the same provider reads.

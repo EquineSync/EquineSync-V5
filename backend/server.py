@@ -73,6 +73,7 @@ from routes.onboarding import build_router as build_onboarding_router, ONBOARDIN
 from routes.care import build_router as build_care_router
 from routes.horses import build_router as build_horses_router
 from routes.leasee_grants import build_router as build_leasee_grants_router
+from routes.horse_ledger_grants import build_router as build_horse_ledger_grants_router
 from routes.operations import build_router as build_operations_router
 from routes.billing import build_router as build_billing_router
 from routes.membership import build_router as build_membership_router
@@ -366,6 +367,15 @@ api_router.include_router(build_care_router(
 # owner, the assigned trainer, or a barn admin/manager grants; the owner keeps
 # oversight and may revoke any grant; every write carries audit history.
 api_router.include_router(build_leasee_grants_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FD-27 / FD-28 — horse-ledger access grants (routes/horse_ledger_grants.py):
+# owners, trainers, barn owners, and managers grant providers and, when the
+# horse is listed, prospective parties; identity-only redaction; the no-hide
+# rule; non-retroactive revocation; reasoned, owner-approved custodian removal.
+api_router.include_router(build_horse_ledger_grants_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)

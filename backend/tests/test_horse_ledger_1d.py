@@ -499,13 +499,14 @@ def test_list_alerts_invalid_filter_422(db):
         _cleanup(db)
 
 
-def test_owner_cannot_list_alerts(db):
+def test_owner_lists_alerts(db):
+    """FD-2026-09-09-28 (10 Sep 2026): the owner sees everything about their horse."""
     bid = _make_barn(db); hid = _make_horse(db, bid)
     o = _owner(db, bid, hid)
     try:
         r = requests.get(f"{API}/horse-ledger/{hid}/alerts",
                          headers=_bearer(o), timeout=10)
-        assert r.status_code == 403
+        assert r.status_code == 200 and r.json()["items"] == []
     finally:
         _cleanup(db)
 
@@ -522,9 +523,10 @@ def test_cross_barn_list_alerts_404(db):
 
 
 # =====================================================================
-# E. Owner hard-hide invariants.
+# E. Owner sees alerts (FD-2026-09-09-28).
 # =====================================================================
-def test_owner_ledger_alerts_open_is_empty_even_with_active_alerts(db):
+def test_owner_ledger_alerts_open_carries_active_alerts(db):
+    """FD-2026-09-09-28 (10 Sep 2026): the owner sees everything about their horse."""
     bid = _make_barn(db); hid = _make_horse(db, bid)
     mgr = _mgr(db, bid); o = _owner(db, bid, hid)
     try:
@@ -537,8 +539,7 @@ def test_owner_ledger_alerts_open_is_empty_even_with_active_alerts(db):
         r = requests.get(f"{API}/horse-ledger/{hid}",
                          headers=_bearer(o), timeout=10)
         body = r.json()
-        assert body["alerts_open"] == []
-        assert "SECRET_ALERT_NOTE" not in r.text
+        assert len(body["alerts_open"]) == 1 and body["alerts_open"][0]["alert_type"] == "feed"
     finally:
         _cleanup(db)
 
@@ -561,7 +562,7 @@ def test_staff_ledger_alerts_open_populated(db):
         _cleanup(db)
 
 
-def test_owner_cannot_reveal_alerts_via_view_query(db):
+def test_view_query_does_not_change_the_owner_alerts(db):
     bid = _make_barn(db); hid = _make_horse(db, bid)
     mgr = _mgr(db, bid); o = _owner(db, bid, hid)
     try:
@@ -573,7 +574,7 @@ def test_owner_cannot_reveal_alerts_via_view_query(db):
         for q in ("?view=staff", "?view=full"):
             r = requests.get(f"{API}/horse-ledger/{hid}{q}",
                              headers=_bearer(o), timeout=10)
-            assert r.json()["alerts_open"] == []
+            assert r.json()["view"] == "owner" and len(r.json()["alerts_open"]) == 1
     finally:
         _cleanup(db)
 
@@ -592,7 +593,8 @@ def test_policy_put_rejects_alerts_open_section(db):
         _cleanup(db)
 
 
-def test_owner_cannot_reveal_alerts_via_tampered_policy(db):
+def test_tampered_policy_does_not_change_the_owner_alerts(db):
+    """FD-2026-09-09-28 (10 Sep 2026): the owner sees everything about their horse. The policy doc is inert for the owner either way."""
     bid = _make_barn(db); hid = _make_horse(db, bid)
     mgr = _mgr(db, bid); o = _owner(db, bid, hid)
     try:
@@ -610,8 +612,7 @@ def test_owner_cannot_reveal_alerts_via_tampered_policy(db):
         })
         r = requests.get(f"{API}/horse-ledger/{hid}",
                          headers=_bearer(o), timeout=10)
-        assert r.json()["alerts_open"] == []
-        assert "TAMPER_ALERTS_PROBE" not in r.text
+        assert len(r.json()["alerts_open"]) == 1
     finally:
         _cleanup(db)
 
@@ -807,12 +808,13 @@ def test_history_merges_checks_alerts_and_audit(db):
         _cleanup(db)
 
 
-def test_history_owner_403(db):
+def test_history_owner_200(db):
+    """%s"""
     bid = _make_barn(db); hid = _make_horse(db, bid); o = _owner(db, bid, hid)
     try:
         r = requests.get(f"{API}/horse-ledger/{hid}/history",
                          headers=_bearer(o), timeout=10)
-        assert r.status_code == 403
+        assert r.status_code == 200
     finally:
         _cleanup(db)
 

@@ -7,11 +7,11 @@ Launch ready overall: **not yet**.
 
 | Status | Items |
 | --- | --- |
-| Launch ready | 34 |
+| Launch ready | 36 |
 | Gated | 15 |
-| Not ready | 15 |
+| Not ready | 14 |
 | Deferred | 3 |
-| Total | 67 |
+| Total | 68 |
 
 ## Enrollment and identity
 
@@ -35,8 +35,9 @@ Launch ready overall: **not yet**.
 | `data_fences_rf1` | Launch ready | Owner-portal, billing, forms, and horse reads use stable identity relationships and barn scope, never display-name fallbacks. | `backend/tests/test_rf1_data_fences_capability_gates.py::test_rf1_owner_portal_access_does_not_use_display_name_fallbacks`<br>`backend/tests/test_rf1_data_fences_capability_gates.py::test_rf1_owner_safe_horse_endpoint_uses_stable_relationships`<br>`backend/core/rf1_data_fences_capability_gates_proof.py` | engineering |
 | `stable_staff_identity_rf2` | Launch ready | Staff access, time clock, and payroll use stable user ids; the legacy payroll name filter retires on the recorded backfill signal. | `backend/tests/test_rf2_identity_access_migration.py::test_rf2_time_clock_uses_staff_user_id_for_ownership`<br>`backend/tests/test_payroll_name_filter_retirement.py::test_name_filter_is_refused_after_verification_and_staff_user_id_is_the_selector`<br>`backend/core/rf2_identity_access_migration_proof.py`<br>`backend/core/launch_migrations.py`<br>FD-2026-09-09-25 | engineering |
 | `provider_grant_scoping_rf10` | Launch ready | A service provider sees only horses and care records under an explicit grant; Premium never widens it. | `backend/tests/test_rf10_service_provider_care_partner.py::test_provider_operating_center_is_explicit_grant_scoped`<br>`backend/tests/test_rf10_service_provider_care_partner.py::test_provider_direct_horse_and_care_reads_are_grant_scoped`<br>`backend/core/rf10_service_provider_care_partner.py`<br>`backend/core/provider_access.py` | engineering |
-| `horse_ledger_access_grants_fd27` | Not ready | Owners, trainers, barn owners, and barn managers grant horse-ledger access to providers and, when the horse is listed, to prospective trainers, facilities, buyers, and lessees, with identity-only redaction, a no-hide rule for material care records, non-retroactive revocation, and owner-approved transfer of care. | FD-2026-09-09-27<br>`backend/core/leasee_grants.py` (the FD-08 model this generalises) | engineering |
-| `owner_sees_everything_fd28` | Not ready | The horse's owner has access to every document, event, and item about their horse and controls who receives what. | FD-2026-09-09-28 | engineering |
+| `horse_ledger_access_grants_fd27` | Launch ready | Owners, trainers, barn owners, and barn managers grant horse-ledger access to providers and, when the horse is listed, to prospective trainers, facilities, buyers, and lessees, with identity-only redaction, a no-hide rule for material care records, non-retroactive revocation, and reasoned, standing-checked, owner-approved custodian removal. | `backend/tests/test_horse_ledger_grants.py::test_owner_trainer_barn_owner_and_manager_may_grant_providers_and_nobody_else`<br>`backend/tests/test_horse_ledger_grants.py::test_listing_gates_prospective_parties_and_never_providers`<br>`backend/tests/test_horse_ledger_grants.py::test_redaction_is_identity_only_and_material_records_cannot_be_hidden`<br>`backend/tests/test_horse_ledger_grants.py::test_provider_grants_reach_the_provider_reads_with_their_redactions`<br>`backend/tests/test_horse_ledger_grants.py::test_owner_ends_any_access_and_revocation_is_not_retroactive`<br>`backend/tests/test_horse_ledger_grants.py::test_owner_removes_a_trainer_with_a_reason_and_approves_the_transfer_of_care`<br>`backend/tests/test_horse_ledger_grants.py::test_another_custodian_may_initiate_but_only_the_owner_finalises`<br>`backend/tests/test_horse_ledger_grants.py::test_a_facility_dependent_owner_must_fix_account_standing_first`<br>`backend/core/horse_ledger_grants.py`<br>`backend/routes/horse_ledger_grants.py`<br>`docs/HORSE_LEDGER_ACCESS.md`<br>FD-2026-09-09-27 | engineering |
+| `removed_custodian_barn_wide_reads` | Not ready | A barn owner or manager the horse owner removed from a horse (FD-27) is fenced from the horse-ledger routes, the owner surfaces, and the grant routes; the barn-scoped roster and legacy list routes outside the ledger still show the horse to them. | `backend/tests/test_owner_sees_everything.py::test_a_removed_custodian_gets_404_on_every_ledger_read` (the ledger fence that exists)<br>FD-2026-09-09-27 | engineering |
+| `owner_sees_everything_fd28` | Launch ready | The horse's owner reads the full ledger (identity, every care section, providers, health, daily checks, alerts, history, the manager's note on their own requests); the owner-visibility policy no longer narrows the owner; the retained boundary is platform internals only. | `backend/tests/test_owner_sees_everything.py::test_owner_ledger_is_the_full_ledger_despite_a_restrictive_policy`<br>`backend/tests/test_owner_sees_everything.py::test_owner_reads_history_daily_checks_and_alerts`<br>`backend/tests/test_owner_sees_everything.py::test_owner_summary_carries_full_sections_and_the_manager_note_on_the_owners_request`<br>`backend/tests/test_owner_sees_everything.py::test_visibility_policy_writes_say_they_no_longer_apply_to_the_owner`<br>`backend/routes/horse_ledger.py`<br>`docs/HORSE_LEDGER_ACCESS.md`<br>FD-2026-09-09-28 | engineering |
 
 ## Billing, payments, and payouts
 
@@ -143,20 +144,10 @@ Every item that is not launch ready, with its outline. Gated items are built and
 4. Extend core/signup_requirements.py required fields per path and the sign-up page; update the RF5 pins that assert four public paths.
 5. Tests for every path's required fields, the role mapping, and the limited-trial posture.
 
-**`horse_ledger_access_grants_fd27`** (Access fences and tenancy, owner: engineering)
-1. Generalise horse_access_grants with grant categories (provider, prospective trainer, boarding facility, prospective buyer, prospective lessee) and grantor authority for owner, trainer, barn owner, barn manager.
-2. Add a listing state (for sale, for lease) on the horse that gates buyer and lessee grants.
-3. Define the redaction allowlist (owner-identifying and billing-identity fields only) and enforce that no care, farrier, vet, or incident record can be excluded from a granted view.
-4. Make revocation non-retroactive: the removed party keeps records they authored and invoices and payments already made or due.
-5. Build the custodian-removal request: required reason, account-standing check for a facility-dependent owner, initiation by another barn owner, manager, or trainer, and finalisation only on the owner's approval of the transfer of care.
-6. Owner, trainer, and barn surfaces for granting, redacting, revoking, and approving; audit every step.
-7. Tests for every rule above; retire the barn-only Care Ledger provider path once covered.
-
-**`owner_sees_everything_fd28`** (Access fences and tenancy, owner: engineering)
-1. Make provider documents, visit notes, and other provider-authored items owner-visible on the owner-safe surfaces.
-2. Review the owner-safe clause lists and RF7 pins that withhold staff-internal fields; keep withholding only other people's private data, and record that boundary.
-3. Put outward sharing under the FD-27 grant model with the owner as grantor and approver.
-4. Tests for owner visibility of each item type and for the retained boundary.
+**`removed_custodian_barn_wide_reads`** (Access fences and tenancy, owner: engineering)
+1. Add the removed_custodian_user_ids exclusion to core/tenancy.barn_filter's horse and care reads (or a shared horse-scope helper used by routes/horses.py, routes/care.py, and the roster feeds).
+2. Pin it with a test that a removed barn manager gets 404 on GET /horses/{id} and no rows for the horse in the care and roster lists.
+3. Re-evaluate this item to launch_ready and fold its claim into horse_ledger_access_grants_fd27.
 
 **`premium_advanced_reporting`** (Provider and Premium, owner: engineering)
 1. Merge PR #61 (native exports) and PR #70 (advanced reporting), whose tests are backend/tests/test_report_exports.py and backend/tests/test_service_provider_advanced_reporting.py.

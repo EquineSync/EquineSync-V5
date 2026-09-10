@@ -1,0 +1,394 @@
+"""routes/horse_ledger_grants.py — horse-ledger access grants, listing state,
+and custodian removal (FD-2026-09-09-27; owner control per FD-2026-09-09-28).
+
+The model is core/horse_ledger_grants.py. Surfaces:
+
+* ``GET  /horses/{horse_id}/ledger-access``            grantor roles: every FD-27 grant on the horse,
+                                                       the listing state, the removal requests, and
+                                                       the categories and redactions available.
+* ``POST /horses/{horse_id}/ledger-access``            grant: ``category``, ``user_id`` | ``email``,
+                                                       ``redactions`` (identity-only allowlist),
+                                                       optional ``ends_at`` and ``note``.
+* ``POST /horses/{horse_id}/ledger-access/{id}/revoke`` owner (any), trainer (own), admin, manager;
+                                                       non-retroactive.
+* ``PUT  /horses/{horse_id}/listing``                  owner, admin, manager: ``state``.
+* ``GET  /horses/{horse_id}/ledger-view``              a grantee reads the granted view; a grantor
+                                                       previews it with ``?grant_id=``.
+* ``GET  /me/ledger-access``                           a grantee's own active grants.
+* ``POST /horses/{horse_id}/custodian-removals``       owner or another custodian: ``target_user_id``,
+                                                       ``reason``, optional ``successor_user_id``.
+* ``POST /horses/{horse_id}/custodian-removals/{id}/approve``  the owner: ``successor_user_id``.
+* ``POST /horses/{horse_id}/custodian-removals/{id}/cancel``   the owner or the initiator.
+
+Every write is audited and appended to the row's own history.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from core import horse_ledger_grants as hlg
+from core import provider_kyc as kyc
+
+
+def _now() -> datetime:
+    return hlg.now_utc()
+
+
+class LedgerGrantIn(BaseModel):
+    category: str = Field(..., min_length=1, max_length=40)
+    user_id: Optional[str] = Field(None, min_length=1, max_length=128)
+    email: Optional[str] = Field(None, min_length=3, max_length=254)
+    redactions: List[str] = Field(default_factory=list, max_length=20)
+    ends_at: Optional[str] = Field(None, max_length=64, description="ISO-8601; open-ended when omitted")
+    note: Optional[str] = Field(None, max_length=500)
+
+
+class RevokeIn(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
+class ListingIn(BaseModel):
+    state: str = Field(..., min_length=1, max_length=40)
+
+
+class RemovalIn(BaseModel):
+    target_user_id: str = Field(..., min_length=1, max_length=128)
+    reason: str = Field(..., min_length=hlg.REMOVAL_REASON_MIN, max_length=1000)
+    successor_user_id: Optional[str] = Field(None, min_length=1, max_length=128)
+
+
+class ApproveRemovalIn(BaseModel):
+    successor_user_id: str = Field(..., min_length=1, max_length=128)
+
+
+class CancelRemovalIn(BaseModel):
+    reason: Optional[str] = Field(None, max_length=500)
+
+
+USER_PROJECTION = {"_id": 0, "id": 1, "email": 1, "role": 1, "barn_id": 1, "full_name": 1}
+
+
+def build_router(*, db, get_current_user) -> APIRouter:
+    router = APIRouter(tags=["horse-ledger-access"])
+
+    async def _load_horse(horse_id: str) -> Dict[str, Any]:
+        # No barn filter: a prospective trainer, facility, buyer, or lessee is
+        # usually outside the barn. Authority comes from the grant rows and
+        # the grantor roles below; every miss is a 404.
+        horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+        if not horse:
+            raise HTTPException(404, "Horse not found")
+        return horse
+
+    async def _load_horse_for_grantor(horse_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+        horse = await _load_horse(horse_id)
+        if horse.get("barn_id") != user.get("barn_id") and not hlg.is_owner_of(user, horse):
+            raise HTTPException(404, "Horse not found")
+        return horse
+
+    def _parse_ends_at(value: Optional[str]) -> Optional[str]:
+        if not value:
+            return None
+        parsed = hlg.parse_iso(value)
+        if not parsed:
+            raise HTTPException(422, "ends_at must be an ISO-8601 timestamp")
+        if parsed <= _now():
+            raise HTTPException(422, "ends_at must be in the future")
+        return hlg.iso(parsed)
+
+    async def _grants_for_horse(horse_id: str) -> List[Dict[str, Any]]:
+        return await db[hlg.COLLECTION].find(
+            {"horse_id": horse_id, "grant_type": hlg.GRANT_TYPE}, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+    async def _removals_for_horse(horse_id: str) -> List[Dict[str, Any]]:
+        return await db[hlg.REMOVAL_COLLECTION].find(
+            {"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(200)
+
+    async def _named(user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        if not user_id:
+            return None
+        who = await db.users.find_one({"id": user_id}, {"_id": 0, "full_name": 1, "role": 1, "barn_id": 1})
+        return {"full_name": (who or {}).get("full_name"), "role": (who or {}).get("role"),
+                "barn_id": (who or {}).get("barn_id")} if who else None
+
+    # ---- read for grantors -------------------------------------------------------------------
+
+    @router.get("/horses/{horse_id}/ledger-access")
+    async def list_ledger_access(horse_id: str, user=Depends(get_current_user)):
+        horse = await _load_horse_for_grantor(horse_id, user)
+        viewer_role = hlg.grantor_role(user, horse)
+        if not viewer_role:
+            raise HTTPException(403, "Only the horse's owner, its assigned trainer, or a barn owner or manager "
+                                     "may view ledger access.")
+        now = _now()
+        items = []
+        for row in await _grants_for_horse(horse_id):
+            item = hlg.view(row, now)
+            item["grantee"] = await _named(row.get("grantee_user_id"))
+            items.append(item)
+        removals = []
+        for row in await _removals_for_horse(horse_id):
+            item = hlg.removal_view(row)
+            item["target"] = await _named(row.get("target_user_id"))
+            item["successor"] = await _named(row.get("successor_user_id"))
+            removals.append(item)
+        state = hlg.listing_state(horse)
+        return {
+            "horse_id": horse_id,
+            "decision": hlg.DECISION,
+            "viewer_role": viewer_role,
+            "listing": {"state": state, **{k: v for k, v in (horse.get(hlg.LISTING_FIELD) or {}).items()
+                                            if k != "state"}},
+            "listing_states": list(hlg.LISTING_STATES),
+            "categories": [
+                {"key": c, "label": hlg.CATEGORY_LABELS[c], "requires": hlg.listing_requirement(c),
+                 "allowed_now": hlg.listing_allows(c, state), "grantee_roles": sorted(hlg.GRANTEE_ROLES[c])}
+                for c in hlg.CATEGORIES],
+            "redactions": [{"key": k, "label": v["label"], "fields": list(v["fields"])}
+                           for k, v in hlg.REDACTIONS.items()],
+            "material_records": list(hlg.MATERIAL_RECORDS),
+            "no_hide_rule": hlg.NO_HIDE_RULE,
+            "items": items,
+            "count": len(items),
+            "active_viewer_user_ids": list(horse.get(hlg.HORSE_FIELD) or []),
+            "removed_custodian_user_ids": list(horse.get(hlg.REMOVED_FIELD) or []),
+            "custodian_removals": removals,
+            "owner_controls": hlg.is_owner_of(user, horse),
+        }
+
+    # ---- grant -----------------------------------------------------------------------------
+
+    @router.post("/horses/{horse_id}/ledger-access")
+    async def create_ledger_grant(horse_id: str, body: LedgerGrantIn, request: Request,
+                                  user=Depends(get_current_user)):
+        horse = await _load_horse_for_grantor(horse_id, user)
+        kind = hlg.grantor_role(user, horse)
+        if not kind:
+            raise HTTPException(403, "Only the horse's owner, its assigned trainer, or a barn owner or manager "
+                                     "may grant ledger access.")
+        if body.category not in hlg.CATEGORIES:
+            raise HTTPException(422, f"category must be one of {', '.join(hlg.CATEGORIES)}")
+        state = hlg.listing_state(horse)
+        if not hlg.listing_allows(body.category, state):
+            raise HTTPException(409, f"This horse is not {hlg.listing_requirement(body.category)}; "
+                                     f"set the listing first.")
+        try:
+            redactions = hlg.validate_redactions(body.redactions)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        if not body.user_id and not body.email:
+            raise HTTPException(422, "user_id or email is required")
+        ends_at = _parse_ends_at(body.ends_at)
+        query: Dict[str, Any] = {"id": body.user_id} if body.user_id else {"email": body.email.strip().lower()}
+        grantee = await db.users.find_one(query, USER_PROJECTION)
+        if body.user_id and not grantee:
+            raise HTTPException(404, "No account matches that user id")
+        allowed_roles = hlg.GRANTEE_ROLES[body.category]
+        if grantee:
+            if (grantee.get("role") or "").strip().lower() not in allowed_roles:
+                raise HTTPException(409, f"{hlg.CATEGORY_LABELS[body.category]} access is for "
+                                         f"{', '.join(sorted(allowed_roles))} accounts.")
+            if hlg.is_owner_of(grantee, horse):
+                raise HTTPException(409, "That account already owns this horse.")
+            dup = await db[hlg.COLLECTION].find_one(
+                {"horse_id": horse_id, "grant_type": hlg.GRANT_TYPE, "category": body.category,
+                 "grantee_user_id": grantee["id"], "status": hlg.STATUS_ACTIVE}, {"_id": 0, "id": 1, "ends_at": 1,
+                                                                                  "status": 1})
+            if dup and hlg.effective_status(dup) == hlg.STATUS_ACTIVE:
+                raise HTTPException(409, "That account already holds an active grant of this category on this horse.")
+        else:
+            dup = await db[hlg.COLLECTION].find_one(
+                {"horse_id": horse_id, "grant_type": hlg.GRANT_TYPE, "category": body.category,
+                 "grantee_email": body.email.strip().lower(), "status": hlg.STATUS_PENDING}, {"_id": 0, "id": 1})
+            if dup:
+                raise HTTPException(409, "A pending grant of this category already exists for that email.")
+        doc = await hlg.grant(db, horse=horse, grantor=user, grantor_kind=kind, category=body.category,
+                              grantee=grantee, grantee_email=body.email, redactions=redactions, ends_at=ends_at,
+                              note=body.note, request=request)
+        if grantee:
+            await kyc.notify_inbox(
+                db, grantee["id"], event_type="ledger_grant.granted", category="ledger_access",
+                title=f"Ledger access to {horse.get('name') or 'a horse'}",
+                summary=(f"{user.get('full_name') or 'The horse owner'} granted you "
+                         f"{hlg.CATEGORY_LABELS[body.category].lower()} access to the ledger of "
+                         f"{horse.get('name') or 'a horse'}."),
+                resource_id=doc["id"], now=_now(),
+            )
+        return {"ok": True, "grant": hlg.view(doc)}
+
+    @router.post("/horses/{horse_id}/ledger-access/{grant_id}/revoke")
+    async def revoke_ledger_grant(horse_id: str, grant_id: str, body: RevokeIn, request: Request,
+                                  user=Depends(get_current_user)):
+        horse = await _load_horse_for_grantor(horse_id, user)
+        row = await db[hlg.COLLECTION].find_one(
+            {"id": grant_id, "horse_id": horse_id, "grant_type": hlg.GRANT_TYPE}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Grant not found")
+        if not hlg.may_revoke(user, horse, row):
+            raise HTTPException(403, "Only the horse's owner, the trainer who issued this grant, or a barn owner "
+                                     "or manager may revoke it.")
+        if row.get("status") in (hlg.STATUS_REVOKED, hlg.STATUS_EXPIRED):
+            return {"ok": True, "noop": True, "grant": hlg.view(row)}
+        updated = await hlg.revoke(db, grant_row=row, actor=user, reason=body.reason, request=request)
+        if row.get("grantee_user_id"):
+            await kyc.notify_inbox(
+                db, row["grantee_user_id"], event_type="ledger_grant.revoked", category="ledger_access",
+                title=f"Ledger access to {horse.get('name') or 'a horse'} ended",
+                summary="Your access to this horse's ledger has ended. Records you authored and any invoices or "
+                        "payments made or due stay with you.",
+                resource_id=grant_id, now=_now(),
+            )
+        return {"ok": True, "grant": hlg.view(updated)}
+
+    # ---- listing -------------------------------------------------------------------------------
+
+    @router.put("/horses/{horse_id}/listing")
+    async def put_listing(horse_id: str, body: ListingIn, request: Request, user=Depends(get_current_user)):
+        horse = await _load_horse_for_grantor(horse_id, user)
+        if not (hlg.is_owner_of(user, horse) or (hlg.has_oversight(user) and not hlg.is_removed_custodian(user, horse))):
+            raise HTTPException(403, "Only the horse's owner or a barn owner or manager may set the listing.")
+        if body.state not in hlg.LISTING_STATES:
+            raise HTTPException(422, f"state must be one of {', '.join(hlg.LISTING_STATES)}")
+        listing = await hlg.set_listing(db, horse=horse, actor=user, state=body.state, request=request)
+        return {"ok": True, "horse_id": horse_id, "listing": listing}
+
+    # ---- the granted read ------------------------------------------------------------------------
+
+    @router.get("/horses/{horse_id}/ledger-view")
+    async def granted_view(horse_id: str, grant_id: Optional[str] = None, user=Depends(get_current_user)):
+        horse = await _load_horse(horse_id)
+        if grant_id:
+            row = await db[hlg.COLLECTION].find_one(
+                {"id": grant_id, "horse_id": horse_id, "grant_type": hlg.GRANT_TYPE}, {"_id": 0})
+            if not row:
+                raise HTTPException(404, "Horse not found")
+            is_grantee = row.get("grantee_user_id") == user.get("id")
+            if not is_grantee and not hlg.may_view(user, horse):
+                raise HTTPException(404, "Horse not found")
+            if is_grantee and hlg.effective_status(row, _now()) != hlg.STATUS_ACTIVE:
+                raise HTTPException(404, "Horse not found")
+            return {**(await hlg.compose_granted_view(db, horse, row)), "preview": not is_grantee}
+        rows = await hlg.active_grants_for_user(db, user, _now(), horse_id=horse_id)
+        if not rows:
+            raise HTTPException(404, "Horse not found")
+        # Several active grants on one horse: the least-redacted view wins.
+        row = min(rows, key=lambda r: len(r.get("redactions") or []))
+        return {**(await hlg.compose_granted_view(db, horse, row)), "preview": False}
+
+    @router.get("/me/ledger-access")
+    async def my_ledger_access(user=Depends(get_current_user)):
+        items = []
+        for row in await hlg.active_grants_for_user(db, user, _now()):
+            horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0, "id": 1, "name": 1, "barn_id": 1})
+            items.append({**hlg.view(row), "horse": horse})
+        return {"items": items, "count": len(items)}
+
+    # ---- custodian removal -----------------------------------------------------------------------
+
+    async def _load_removal(horse_id: str, removal_id: str) -> Dict[str, Any]:
+        row = await db[hlg.REMOVAL_COLLECTION].find_one({"id": removal_id, "horse_id": horse_id}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Removal request not found")
+        return row
+
+    async def _custodian_user(horse: Dict[str, Any], user_id: str, what: str) -> Dict[str, Any]:
+        who = await db.users.find_one({"id": user_id}, USER_PROJECTION)
+        if not who:
+            raise HTTPException(404, f"No account matches the {what} user id")
+        return who
+
+    @router.post("/horses/{horse_id}/custodian-removals")
+    async def request_custodian_removal(horse_id: str, body: RemovalIn, request: Request,
+                                        user=Depends(get_current_user)):
+        horse = await _load_horse_for_grantor(horse_id, user)
+        if hlg.is_owner_of(user, horse):
+            initiator_role = "owner"
+        else:
+            initiator_role = hlg.custodian_role_of(user, horse)
+            if not initiator_role or hlg.is_removed_custodian(user, horse):
+                raise HTTPException(403, "Only the horse's owner, or another barn owner, barn manager, or trainer "
+                                         "of this horse, may request a custodian's removal.")
+        if body.target_user_id == user.get("id"):
+            raise HTTPException(422, "A custodian cannot request their own removal here; ask the owner.")
+        target = await _custodian_user(horse, body.target_user_id, "target")
+        target_role = hlg.custodian_role_of(target, horse)
+        if not target_role:
+            raise HTTPException(409, "That account is not a barn owner, barn manager, or assigned trainer of "
+                                     "this horse.")
+        if not body.reason.strip() or len(body.reason.strip()) < hlg.REMOVAL_REASON_MIN:
+            raise HTTPException(422, "State why this custodian is being removed.")
+        open_row = await db[hlg.REMOVAL_COLLECTION].find_one(
+            {"horse_id": horse_id, "target_user_id": target["id"],
+             "status": {"$in": [hlg.REMOVAL_PENDING, hlg.REMOVAL_BLOCKED]}}, {"_id": 0, "id": 1})
+        if open_row:
+            raise HTTPException(409, "A removal request for that custodian is already open on this horse.")
+        successor = None
+        if body.successor_user_id:
+            successor = await _custodian_user(horse, body.successor_user_id, "successor")
+            if (successor.get("role") or "").strip().lower() not in hlg.CUSTODIAN_ROLES \
+                    or successor["id"] == target["id"]:
+                raise HTTPException(422, "The successor must be a barn owner, barn manager, or trainer account "
+                                         "other than the custodian being removed.")
+        doc = await hlg.request_removal(db, horse=horse, initiator=user, initiator_role=initiator_role,
+                                        target=target, target_role=target_role, reason=body.reason,
+                                        successor=successor, request=request)
+        owner_id = doc.get("owner_user_id")
+        if owner_id and owner_id != user.get("id"):
+            await kyc.notify_inbox(
+                db, owner_id, event_type="custodian_removal.requested", category="ledger_access",
+                title=f"Transfer of care requested for {horse.get('name') or 'your horse'}",
+                summary=(f"{user.get('full_name') or 'A custodian'} asked to remove a "
+                         f"{target_role.replace('_', ' ')} from this horse. Nothing changes until you approve "
+                         f"the transfer of care to the new authorized party."),
+                resource_id=doc["id"], now=_now(),
+            )
+        return {"ok": True, "removal": hlg.removal_view(doc)}
+
+    @router.post("/horses/{horse_id}/custodian-removals/{removal_id}/approve")
+    async def approve_custodian_removal(horse_id: str, removal_id: str, body: ApproveRemovalIn, request: Request,
+                                        user=Depends(get_current_user)):
+        horse = await _load_horse_for_grantor(horse_id, user)
+        if not hlg.is_owner_of(user, horse):
+            raise HTTPException(403, "Only the horse's owner may approve the transfer of care.")
+        row = await _load_removal(horse_id, removal_id)
+        if row.get("status") not in (hlg.REMOVAL_PENDING, hlg.REMOVAL_BLOCKED):
+            raise HTTPException(409, f"This request is {row.get('status')}.")
+        successor = await _custodian_user(horse, body.successor_user_id, "successor")
+        if (successor.get("role") or "").strip().lower() not in hlg.CUSTODIAN_ROLES \
+                or successor["id"] == row.get("target_user_id"):
+            raise HTTPException(422, "The new authorized party must be a barn owner, barn manager, or trainer "
+                                     "account other than the custodian being removed.")
+        try:
+            updated = await hlg.approve_removal(db, row=row, owner=user, horse=horse, successor=successor,
+                                                request=request)
+        except PermissionError as exc:
+            raise HTTPException(409, str(exc)) from None
+        for uid, title, summary in (
+            (row.get("target_user_id"), f"Care of {horse.get('name') or 'a horse'} has been transferred",
+             "The horse's owner approved a transfer of care. Records you authored and any invoices or payments "
+             "made or due stay with you; forward access to this horse's ledger has ended."),
+            (successor["id"], f"You are now the authorized party for {horse.get('name') or 'a horse'}",
+             "The horse's owner approved the transfer of care to you."),
+        ):
+            if uid:
+                await kyc.notify_inbox(db, uid, event_type="custodian_removal.approved", category="ledger_access",
+                                       title=title, summary=summary, resource_id=removal_id, now=_now())
+        return {"ok": True, "removal": hlg.removal_view(updated)}
+
+    @router.post("/horses/{horse_id}/custodian-removals/{removal_id}/cancel")
+    async def cancel_custodian_removal(horse_id: str, removal_id: str, body: CancelRemovalIn, request: Request,
+                                       user=Depends(get_current_user)):
+        horse = await _load_horse_for_grantor(horse_id, user)
+        row = await _load_removal(horse_id, removal_id)
+        if not (hlg.is_owner_of(user, horse) or row.get("initiated_by_user_id") == user.get("id")):
+            raise HTTPException(403, "Only the horse's owner or the person who opened this request may cancel it.")
+        if row.get("status") not in (hlg.REMOVAL_PENDING, hlg.REMOVAL_BLOCKED):
+            raise HTTPException(409, f"This request is {row.get('status')}.")
+        updated = await hlg.cancel_removal(db, row=row, actor=user, reason=body.reason, request=request)
+        return {"ok": True, "removal": hlg.removal_view(updated)}
+
+    return router
