@@ -61,7 +61,7 @@ def test_seven_rows_are_decided_and_cite_their_fd_ids():
 def test_revised_decisions_carry_their_substance():
     ledger = _row(rf10.FOUNDER_DECISIONS, "Decide provider grant authority.")["notes"]
     for needle in ("owners and trainers grant", "listed for sale or lease", "redact", "no user may remove or hide",
-                   "foundering"):
+                   "foundering", "Barn owners and barn managers may also grant", "remove any party"):
         assert needle in ledger, needle
     owner = _row(rf14.FOUNDER_DECISIONS, "Confirm provider/trainer document scope.")["notes"]
     assert "owner always has access to every document, event, and item" in owner

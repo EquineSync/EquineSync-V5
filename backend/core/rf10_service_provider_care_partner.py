@@ -43,8 +43,9 @@ FOUNDER_DECISIONS = [
                  "buyers or lessees when the horse is listed for sale or lease. The granting party may redact "
                  "owner-identifying and similar non-material information; no user may remove or hide information "
                  "material to a buyer, lessee, or trainer (for example farrier records of foundering or repeated "
-                 "abscesses). Today's path (barn admin or manager through Care Ledger rows) stays until the grant "
-                 "model ships. "
+                 "abscesses). Barn owners and barn managers may also grant access to the care ledger. The horse "
+                 "owner may remove any party from viewing the horse's care records at any time. Today's path "
+                 "(barn admin or manager through Care Ledger rows) stays until the grant model ships. "
                  "Founder decision, 10 Sep 2026, replacing the 9 Sep default.",
     },
     {
