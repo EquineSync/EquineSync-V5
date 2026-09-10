@@ -132,9 +132,12 @@ def build_rf2_proof(root: Path = ROOT) -> Dict[str, object]:
             if "staff_user_id: Optional[str] = None" in payroll_export
             and 'q["data.staff_user_id"] = body.staff_user_id' in payroll_export
             and '"staff_user_id": body.staff_user_id' in payroll_export
+            and "launch_migrations.payroll_name_filter_retired(db)" in payroll_export
             else "blocked",
-            evidence="Payroll export supports `staff_user_id` as the stable staff filter while retaining `staff_name` as an admin legacy/display filter.",
-            next_action="RF8/RF12 should make `staff_user_id` the canonical payroll export selector and deprecate name filtering.",
+            evidence="Payroll export supports `staff_user_id` as the stable staff filter; the legacy `staff_name` "
+                     "filter is gated on the FD-25 backfill-verification signal and refused (410) once it reads true.",
+            next_action="Apply the staff-identity backfill on production; the runner records the signal and the "
+                        "name filter retires itself.",
         ),
         ProofRow(
             key="document_signature_identity_scope",
@@ -197,7 +200,7 @@ def render_rf2_report(report: Dict[str, object]) -> str:
         "| Decision | Status | RF Phase | Notes |",
         "| --- | --- | --- | --- |",
         "| Accept strict staff self-service matching for stable user-ID records only. | accepted in RF2 lock | RF2, RF8 | RF2 intentionally does not expose staff self-service records that only match a display/free-text staff name. Legacy records need RF8 migration/backfill. |",
-        "| Decide when to retire admin payroll `staff_name` filtering. | deferred by RF2 lock | RF8, RF12 | RF2 keeps the legacy name filter for admin reporting compatibility, but `staff_user_id` is now the preferred filter. |",
+        "| Decide when to retire admin payroll `staff_name` filtering. | decided by FD-2026-09-09-25 | RF8, RF12 | Retired after backfill verification: `core/launch_migrations.py` records `payroll_name_filter_retirement_ready` on an applied run and the payroll export refuses `staff_name` (410) once it reads true; `staff_user_id` is then the only selector. |",
         "| Keep provider grants, message recipients, and full workforce membership deferred. | accepted deferral in RF2 lock | RF8, RF10, RF13 | RF2 records those as model-dependent follow-on work; no provider or messaging expansion is included here. |",
         "",
         "## Acceptance Boundary",
