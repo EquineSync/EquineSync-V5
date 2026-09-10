@@ -6,6 +6,7 @@ import { Card, PageHeader, SectionEyebrow, Stat, StatusPill } from "../../compon
 import LastSyncedBadge from "../../components/today/LastSyncedBadge";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import ProviderAccessPanel from "../../components/ProviderAccessPanel";
+import ConnectStatusPanel from "../../components/ConnectStatusPanel";
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
@@ -85,6 +86,8 @@ export default function ServiceProviderDashboard() {
           <TrustWorkflowPanel roleKey="serviceProvider" testid="provider-north-star" />
 
           <ProviderAccessPanel />
+
+          <ConnectStatusPanel surface="provider" testid="provider-connect-status" />
 
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-5 mb-10">
             <Stat label="Active Grants" value={counts.active_grants || 0} caption="Explicit horse access" icon={Stethoscope} testid="provider-stat-grants" />
