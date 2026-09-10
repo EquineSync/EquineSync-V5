@@ -1,0 +1,59 @@
+# Retention and deletion job (FD-2026-09-09-20)
+
+Status: `BUILT` — the job the retention table in `docs/SERVICE_PROVIDER_REGISTER.md` section 2 specifies. Code: `backend/core/retention.py` (the job and legal holds), `backend/routes/retention.py` (the platform-admin surface), the daily loop in `backend/core/lifespan.py`. Tests: `backend/tests/test_retention_job.py`.
+
+## 1. What the job does
+
+One bounded pass, three windows, each measured from the record's own timestamp against the run's clock:
+
+| Pass | Candidates | Window | What happens in apply mode |
+| --- | --- | --- | --- |
+| Soft-delete recovery expired | rows in the feature-module collections and owner updates carrying `archived_at` | 30 days after `archived_at` | the row is removed; a row with a `storage_key` has its object removed from the storage provider (Cloudflare R2 in production) first, and stays if that fails |
+| Deleted accounts | user rows with `account_status: deleted` and no `retention_purged_at` | 90 days after `deleted_at` | refresh tokens, notifications, and notification preferences keyed by that `user_id` are removed; the tombstoned user row is stamped `retention_purged_at` and kept, because horses, invoices, and the audit trail reference its id |
+| Legal records expired | the audit log (`ts`), `billing_actions`, `provider_billing_actions`, signed `digital_forms`, `expenses`, `payment_profiles`, `recurring_billing_rules`, `time_clock_entries` (`created_at`) | 7 years | the row is removed |
+
+The collection lists are the constants `SOFT_DELETE_COLLECTIONS`, `DELETED_ACCOUNT_COLLECTIONS`, and `LEGAL_RECORD_COLLECTIONS` in `core/retention.py`. Every soft-delete collection is one the feature-module archive route (`DELETE /feature-modules/{module}/records/{id}`) or the owner-update archive writes `archived_at` on; the financial and signed collections from the same registry are legal records and sit in the seven-year list instead. A test pins both facts against `routes/backlog.py`.
+
+Each pass reads at most `RETENTION_JOB_BATCH_SIZE` rows per collection per run (default 500), so a run is bounded and a backlog drains over successive runs.
+
+## 2. Dry run is the default
+
+`run_retention_job(db)` reports what each pass would remove and removes nothing. Only `apply=True` removes anything. The two callers:
+
+| Caller | Mode |
+| --- | --- |
+| Daily loop in `core/lifespan.py` | dry run unless `RETENTION_JOB_APPLY=true`; off entirely when `DISABLE_RETENTION_JOB=true` |
+| `POST /admin/retention/run` with `{"apply": false}` | dry run; any platform role |
+| `POST /admin/retention/run` with `{"apply": true}` | apply; `super_admin` or `platform_admin` only; does not depend on `RETENTION_JOB_APPLY` |
+
+Every run, either mode, writes a `retention_runs` record with per-collection counts (`candidates`, `held`, `purged`, `objects_deleted`, `object_failures`) and one audit entry (`retention.dry_run_completed` or `retention.run_completed`). Apply mode additionally records `retention.purged` per collection with the removed record ids and `retention.account_purged` per account. Ids and counts only; content is never written back to the audit log.
+
+## 3. Legal holds
+
+A legal hold suspends every pass for the records it names. It is placed on written notice and recorded with the notice reference, and the register says it is lifted only by the founder, so lifting is the `super_admin` platform role alone.
+
+| Route | Who |
+| --- | --- |
+| `GET /admin/retention/legal-holds?status=active` | any platform role |
+| `POST /admin/retention/legal-holds` `{reference, reason, scope}` | `super_admin`, `platform_admin`, `support_admin` |
+| `POST /admin/retention/legal-holds/{id}/lift` `{note}` | `super_admin` |
+
+`scope` names at least one of `record_id`, `user_id`, or `barn_id`, optionally narrowed with `collection`. A user-id hold matches a row's `user_id`, `owner_user_id`, `uploaded_by_user_id`, `created_by`, or `author_user_id`, and the user row itself. Held rows are counted under `held` in every run report, with their ids, and are never touched. Placing and lifting are audited (`retention.legal_hold.placed`, `retention.legal_hold.lifted`).
+
+## 4. Staged automation at cutover
+
+`render.yaml` sets `DISABLE_RETENTION_JOB=false` and `RETENTION_JOB_APPLY=false`: the loop runs daily in dry run from cutover, so the first weeks of run records show exactly what the policy would remove against real data. Flipping `RETENTION_JOB_APPLY` to `true` is the founder's activation, recorded in the decisions log like every other row in the cutover plan's section 4.5 table. Until then the SLAs in the register's section 3 are met by `POST /admin/retention/run {"apply": true}` on request.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DISABLE_RETENTION_JOB` | unset (loop on) | `true` keeps the loop off; the admin route still works |
+| `RETENTION_JOB_APPLY` | unset (dry run) | `true` lets the loop remove records |
+| `RETENTION_JOB_INTERVAL_SECONDS` | `86400` | loop period, floored at one hour |
+| `RETENTION_JOB_BATCH_SIZE` | `500` | rows per collection per run |
+
+## 5. What this does not do
+
+- It does not delete the tombstoned user row, horses, invoices, or anything the audit trail references by id; the account-deletion path in `core/account_lifecycle.py` already scrubs the identifiers at deletion time.
+- It does not touch backups; Atlas continuous backup and snapshots age out on the cluster's own policy (register section 2).
+- It does not archive legal records to cold storage at the seven-year mark; the register's annual review decides that export, and the job only removes rows past the window.
+- It does not implement the member-facing full-account export; that remains a support action through `docs/REPORT_EXPORTS.md` until a self-serve surface ships.

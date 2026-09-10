@@ -48,7 +48,7 @@ Adding a provider to this list is a founder decision; adding an integration to t
 ## 4. Where the code stands today
 
 - `backend/storage.py` is provider-neutral and targets Cloudflare R2 through the S3-compatible variables above; document-scan preparation returns an upload-intent manifest and does not mutate external storage (RF14).
-- No automated deletion or archival job exists yet. The SLAs above are operated by hand through the support runbook until a retention job is built; the retention table is the specification for that job.
+- The retention job the table specifies is built: `backend/core/retention.py`, run daily from `backend/core/lifespan.py` and on demand through `POST /admin/retention/run`, with legal holds through `/admin/retention/legal-holds` (`docs/DATA_RETENTION_JOB.md`). The loop runs in dry run until the founder sets `RETENTION_JOB_APPLY=true`; until then the irreversible-deletion SLA is met by an admin apply run on request. No archival-to-cold-storage job exists; the seven-year export is the annual review's decision.
 - The retention table and this register are part of the PIA v0.4 ratification package (FD-2026-09-09-05).
 
 ## What this register does not do
