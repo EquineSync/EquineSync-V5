@@ -104,6 +104,12 @@ class StorageProvider:
     async def delete(self, key: str) -> None:
         raise NotImplementedError
 
+    def prepare_read(self, *, key: str, ttl_minutes: int = 15) -> str:
+        """A short-lived URL the caller may GET the object from. Provider
+        documents are read this way rather than through ``public_url_for``,
+        so a document URL is never a durable public link."""
+        raise NotImplementedError
+
 
 # ---------- LocalDev (no-op) provider — used when no env credentials set ----
 
@@ -131,6 +137,9 @@ class LocalDevStorage(StorageProvider):
 
     async def delete(self, key: str) -> None:
         logger.info("LocalDevStorage: pretending to delete %s", key)
+
+    def prepare_read(self, *, key: str, ttl_minutes: int = 15) -> str:
+        return f"/api/uploads/_stub_/{key}/read"
 
 
 # ---------- R2 / S3-compatible provider (lazily imports boto3) --------------
@@ -184,6 +193,13 @@ class S3CompatibleStorage(StorageProvider):
     async def delete(self, key: str) -> None:
         # boto3 client.delete_object is sync; wrap if it becomes a bottleneck.
         self._client.delete_object(Bucket=self.bucket, Key=key)
+
+    def prepare_read(self, *, key: str, ttl_minutes: int = 15) -> str:
+        return self._client.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": self.bucket, "Key": key},
+            ExpiresIn=ttl_minutes * 60,
+        )
 
 
 # ---------- Factory ---------------------------------------------------------

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, CalendarDays, Download, FileSpreadsheet, FileText, HeartPulse, RefreshCw, Stethoscope } from "lucide-react";
+import axios from "axios";
 import { toast } from "sonner";
 import { api, fmtDate } from "../../lib/api";
 import { Card, PageHeader, SectionEyebrow, Stat, StatusPill } from "../../components/Primitives";
@@ -62,6 +63,7 @@ export default function ServiceProviderDashboard() {
   const capabilities = entitlements.capabilities || {};
   const notesGranted = capabilities.client_notes === "granted";
   const reportingState = capabilities.advanced_reporting || "locked";
+  const documentsState = capabilities.document_uploads || "locked";
   const isPremium = Boolean(entitlements.premium);
 
   return (
@@ -159,6 +161,8 @@ export default function ServiceProviderDashboard() {
             </div>
           )}
           <ProviderReportsCard state={reportingState} />
+
+          <ProviderDocumentsCard state={documentsState} horses={data.shared_horses || []} />
 
           <Panel
             title="Recent Visit Notes"
@@ -279,6 +283,158 @@ const ProviderReportsCard = ({ state }) => {
           ))}
           {families.length === 0 && <div className="text-[13px] text-equine-inkSoft">Loading report families...</div>}
         </div>
+      )}
+    </Card>
+  );
+};
+
+// Document uploads: built behind the document_uploads capability. Until the
+// founder records the Gate D storage proof the API reports it as
+// disabled_pending_verification and this card only says so; once granted,
+// the browser PUTs the file to the storage URL the backend minted and then
+// confirms, so no file bytes ever pass through the API.
+const DOCUMENTS_COPY = {
+  granted: null,
+  locked: "Provider document uploads are a Service Provider Premium capability. Upgrade from Billing to attach reports and results to the horses you hold grants for.",
+  disabled_pending_verification: "Provider document uploads are not yet available.",
+};
+
+const DOCUMENT_KIND_LABEL = {
+  vet_report: "Vet report", farrier_report: "Farrier report", lab_result: "Lab result",
+  treatment_plan: "Treatment plan", invoice_attachment: "Invoice attachment", other: "Other",
+};
+
+const sha256Hex = async (file) => {
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+    return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  } catch (_) {
+    return null;
+  }
+};
+
+const ProviderDocumentsCard = ({ state, horses }) => {
+  const granted = state === "granted";
+  const [items, setItems] = useState([]);
+  const [kinds, setKinds] = useState([]);
+  const [horseId, setHorseId] = useState("");
+  const [kind, setKind] = useState("vet_report");
+  const [title, setTitle] = useState("");
+  const [file, setFile] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    if (!granted) return;
+    api.get("/service-provider/documents")
+      .then((r) => { setItems(r.data?.items || []); setKinds(r.data?.kinds || []); })
+      .catch(() => setItems([]));
+  }, [granted]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const upload = async (event) => {
+    event.preventDefault();
+    if (!file || !horseId) { toast.error("Choose a horse and a file."); return; }
+    setBusy(true);
+    try {
+      const intent = await api.post("/service-provider/documents/upload-intent", {
+        horse_id: horseId, kind, filename: file.name, mime_type: file.type || "application/pdf",
+        byte_size: file.size, title: title || undefined,
+      });
+      const { upload: target, document: doc } = intent.data;
+      if (target.upload_method !== "STUB") {
+        // A bare axios call, not the api client: the storage URL is presigned
+        // and must not carry the EquineSync bearer token.
+        await axios.request({ url: target.upload_url, method: target.upload_method || "PUT", data: file, headers: { "Content-Type": target.mime_type } });
+      }
+      const sha256 = await sha256Hex(file);
+      await api.post(`/service-provider/documents/${doc.id}/confirm`, { sha256: sha256 || undefined, byte_size: file.size });
+      toast.success(`${file.name} uploaded`);
+      setFile(null); setTitle("");
+      load();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error((detail && (detail.message || detail)) || err?.message || "Could not upload the document.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const open = async (doc) => {
+    try {
+      const r = await api.get(`/service-provider/documents/${doc.id}/download`);
+      window.open(r.data.url, "_blank", "noopener");
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not open the document.");
+    }
+  };
+
+  const archive = async (doc) => {
+    try {
+      await api.delete(`/service-provider/documents/${doc.id}`);
+      toast.success("Document archived");
+      load();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not archive the document.");
+    }
+  };
+
+  return (
+    <Card hover={false} className="mb-10" data-testid="provider-documents" data-documents-state={state}>
+      <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
+        <div className="flex items-center gap-2">
+          <FileText className="w-4 h-4 text-equine-lilac" />
+          <h2 className="font-display text-2xl text-equine-ink">Provider Documents</h2>
+        </div>
+        <StatusPill tone={granted ? "success" : "neutral"} testid="provider-documents-pill">
+          {granted ? "Included in Premium" : labelFor(state)}
+        </StatusPill>
+      </div>
+      {!granted && (
+        <div
+          className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted"
+          data-testid="provider-documents-locked"
+        >
+          {DOCUMENTS_COPY[state] || DOCUMENTS_COPY.locked}
+        </div>
+      )}
+      {granted && (
+        <>
+          <form onSubmit={upload} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="provider-document-form">
+            <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-document-horse">
+              <option value="">Horse</option>
+              {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+            </select>
+            <select value={kind} onChange={(e) => setKind(e.target.value)} className="input-luxe" data-testid="provider-document-kind">
+              {(kinds.length ? kinds : Object.keys(DOCUMENT_KIND_LABEL)).map((k) => <option key={k} value={k}>{DOCUMENT_KIND_LABEL[k] || labelFor(k)}</option>)}
+            </select>
+            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title (optional)" className="input-luxe" data-testid="provider-document-title" />
+            <div className="flex items-center gap-2">
+              <input type="file" accept="application/pdf,image/jpeg,image/png" onChange={(e) => setFile(e.target.files?.[0] || null)} className="text-[12px]" data-testid="provider-document-file" />
+              <button type="submit" disabled={busy} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-document-upload">
+                {busy ? "Uploading" : "Upload"}
+              </button>
+            </div>
+          </form>
+          {items.length === 0 ? (
+            <div className="text-[13px] text-equine-inkSoft">No documents yet. PDF, JPEG, or PNG up to 20 MB, on the horses you hold grants for.</div>
+          ) : (
+            <div className="space-y-2">
+              {items.map((doc) => (
+                <div key={doc.id} className="flex items-center justify-between gap-3 rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-3" data-testid={`provider-document-${doc.id}`}>
+                  <div className="min-w-0">
+                    <div className="text-equine-ink text-[14px] truncate">{doc.title || doc.filename}</div>
+                    <div className="text-[12px] text-equine-inkMuted">{doc.horse_name} · {DOCUMENT_KIND_LABEL[doc.kind] || labelFor(doc.kind)} · {fmtDate(doc.uploaded_at || doc.created_at)} · {labelFor(doc.status)}</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {doc.status === "uploaded" && <button type="button" onClick={() => open(doc)} className="btn-secondary text-[12px]">Open</button>}
+                    <button type="button" onClick={() => archive(doc)} className="btn-secondary text-[12px]">Archive</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
       )}
     </Card>
   );

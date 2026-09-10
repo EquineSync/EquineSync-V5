@@ -108,6 +108,7 @@ from routes.barn_owner_intake import build_router as build_barn_owner_intake_rou
 from routes.trainer_intake import build_router as build_trainer_intake_router
 from routes.trainer_operating_center import build_router as build_trainer_operating_center_router
 from routes.service_provider_center import build_router as build_service_provider_center_router
+from routes.provider_documents import build_router as build_provider_documents_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
@@ -187,6 +188,16 @@ api_router.include_router(build_service_provider_center_router(
     db=db,
     get_current_user=get_current_user,
     new_id=new_id,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# Service Provider Premium document uploads (core/provider_documents.py):
+# provider upload intents, confirmation, and reads on granted horses, plus
+# the facility's per-horse view. The capability gate refuses every plan
+# until document_uploads joins VERIFIED_CAPABILITIES after the Gate D
+# storage proof (docs/SERVICE_PROVIDER_PREMIUM_READINESS.md).
+api_router.include_router(build_provider_documents_router(
+    db=db,
+    get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Build-Next-13C — rider first-login profile/intake shell.
