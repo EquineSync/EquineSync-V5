@@ -207,12 +207,14 @@ def build_rf12_billing_payments_exports_financial_truth(root: Path = ROOT) -> Di
                     '@router.post("/staff-portal/payroll-export")',
                     '"staff_user_id": body.staff_user_id',
                     '"staff_name": body.staff_name',
+                    '"staff_name_filter": "retired" if staff_name_filter_retired else "legacy_until_backfill_verified"',
                     '"status": "payroll_export_ready"',
                 ],
             )
             else "blocked",
-            evidence="Payroll export keeps stable `staff_user_id` filtering while preserving legacy staff-name filter as admin compatibility.",
-            next_action="Founder should decide when to retire the legacy staff-name export filter.",
+            evidence="Payroll export keeps stable `staff_user_id` filtering; the legacy staff-name filter is gated on "
+                     "the FD-25 backfill-verification signal and the manifest reports which state applied.",
+            next_action="Decided by FD-2026-09-09-25: the filter retires when the applied backfill records the signal.",
         ),
         RF12Row(
             key="advanced_report_export_manifest",

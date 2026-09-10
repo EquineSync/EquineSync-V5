@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import requests
+from _signup_fixtures import signup_fields  # noqa: E402
 
 
 def _base_url():
@@ -44,6 +45,7 @@ def _signup(role: str = "horse_owner", pwd: str = "phase15apass"):
         "password": pwd,
         "full_name": f"P15A {role}",
         "role": role,
+        **signup_fields(role),
     }
     r = requests.post(f"{API}/auth/signup", json=payload, timeout=15)
     assert r.status_code == 200, r.text

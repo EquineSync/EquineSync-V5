@@ -169,11 +169,13 @@ def build_rf8_staff_workforce_model(root: Path = ROOT) -> Dict[str, object]:
                     'q["data.staff_user_id"] = body.staff_user_id',
                     '"staff_user_id": body.staff_user_id',
                     'q["data.staff_name"] = _exact_name_query(body.staff_name)',
+                    "launch_migrations.payroll_name_filter_retired(db)",
                 ],
             )
             else "blocked",
-            evidence="Payroll export keeps the stable `staff_user_id` filter; legacy `staff_name` remains an admin compatibility filter, not self-service authorization.",
-            next_action="RF12 should decide when the admin name filter can be retired from payroll/export tooling.",
+            evidence="Payroll export keeps the stable `staff_user_id` filter; the legacy `staff_name` filter "
+                     "stays only until the FD-25 backfill-verification signal reads true, then is refused (410).",
+            next_action="Apply the staff-identity backfill on production so the runner records the signal.",
         ),
         RF8Row(
             key="staff_tasks_task_engine_decision_deferred",

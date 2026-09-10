@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from pathlib import Path
 
 from core.rf5_web_enrollment_account_health import (
@@ -132,12 +134,20 @@ def test_rf5_admin_account_health_inventory_is_present():
         assert f'path="{route}"' in app
 
 
-def test_rf5_does_not_expand_signup_backend_contract():
+def test_rf5_signup_backend_contract_carries_only_the_decided_fields():
+    """RF5 itself added nothing to the sign-up contract. FD-2026-09-09-06
+    later decided the required fields per path, so the body now carries
+    country/state, consent, and the enrollment path, and the route enforces
+    them through core/signup_requirements.py. Nothing else was added."""
     auth = _read("backend/routes/auth.py")
 
     assert "class MarketplaceSignupBody(BaseModel)" in auth
     assert "profile: Optional[dict]" in auth
-    assert "enrollment_path:" not in auth
+    body = auth.split("class MarketplaceSignupBody(BaseModel)", 1)[1].split("\nclass ", 1)[0].split("\ndef ", 1)[0]
+    declared = re.findall(r"^    ([a-z_]+): ", body, flags=re.M)
+    assert declared == ["email", "password", "full_name", "role", "phone", "location", "tier", "profile",
+                        "birthdate", "country", "state", "accept_terms", "accept_privacy", "enrollment_path"]
+    assert "signup_rules.validate_marketplace_signup(role, body.model_dump(), body.profile)" in auth
 
 
 def test_rf5_report_renders_ready_without_blockers():

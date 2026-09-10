@@ -55,6 +55,11 @@ Rehearsal pass criteria:
 
 If unique-index creation fails on the copy, the duplicates in the production data must be resolved (a documented, founder-approved data fix) before cutover. That is a real possibility and the main reason the rehearsal exists.
 
+### Launch migrations on the restored copy (FD-2026-09-09-02)
+
+With the rehearsal service booted against the restored copy of production data, size and apply the launch migrations there first: `python scripts/launch_migrations.py --json launch-migrations-dry-run.json`, review every unresolved row (a horse name that matches nothing, a staff name that matches two people) and fix the source data or accept that the row stays in its legacy collection, then `--apply` and re-run the dry run until it reports zero pending rows. The production sizing comes from the read-only `scripts/launch_migration_sizing_audit.js` (founder-run, like the `barn_id` audit). Details in `docs/LAUNCH_MIGRATIONS.md`.
+
+
 ## 4. Production prerequisites (founder-side)
 
 ### 4.1 GitHub
@@ -124,7 +129,7 @@ Expanded launch uses staged automation, not blanket activation. Revenue-impactin
 | Subscription email dispatcher (billing lifecycle and dunning emails) | `DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER` | **off** — billing-retry communications | founder enables |
 | Automatic hourly dunning tick | `DISABLE_DUNNING_TICK` | **off** — manual via `POST /admin/billing/dunning/tick` | founder enables |
 | Externally visible provider notifications (KYC step-up and deadline reminder email, `core/provider_kyc.py`) | `PROVIDER_KYC_EXTERNAL_NOTIFICATIONS_ENABLED` (default off; in-app inbox delivery is always on) | **off** — leave unset | founder enables |
-| Practice-level Connected Accounts (KYC-2, `core/provider_practices.py`, `routes/provider_practices.py`) | `PROVIDER_PRACTICE_ACCOUNTS_ENABLED` (default off; every practice route is 404, the admin KYC roster lists individuals only, and payee resolution is unchanged) | **on** if any first-cohort provider is a clinic, farrier group, or multi-practitioner business, in which case KYC-3 is launch scope; otherwise leave unset (FD-2026-09-09-09) | founder confirms the cohort; the Gate D test-mode proof in `docs/PROVIDER_KYC_PRACTICE_ARCHITECTURE.md` §5 precedes production |
+| Practice-level Connected Accounts and practice as payee (KYC-2 and KYC-3, `core/provider_practices.py`, `core/provider_payee.py`, `routes/provider_practices.py`) | `PROVIDER_PRACTICE_ACCOUNTS_ENABLED` (default off; every practice route is 404, the admin KYC roster lists individuals only, and payee resolution is unchanged: every provider invoice is billed by the individual practitioner. On: a practice member's invoice may be billed by an eligible practice, the choice captured per invoice and visible under `GET /admin/billing/provider-invoices`) | **on** if any first-cohort provider is a clinic, farrier group, or multi-practitioner business, in which case KYC-3 is launch scope; otherwise leave unset (FD-2026-09-09-09) | founder confirms the cohort; the Gate D test-mode proof in `docs/PROVIDER_KYC_PRACTICE_ARCHITECTURE.md` §5 precedes production |
 | Community-help alert escalations (24-hour) | `DISABLE_COMMUNITY_HELP_ESCALATION` (loop in `core/lifespan.py`, `core/community_help.py`) | **off** — set the flag to `true`; staff escalate manually via `POST /community-help/escalations/run` (barn admin/manager) for the first two weeks. Community help itself is a per-barn switch (facility-wide by the barn admin/manager, per roster by a trainer), off until a barn turns it on. | founder enables |
 | SMS and push workflows | `TWILIO_SMS_ENABLED`, push configuration | **off** (SMS also waits on A2P approval) | founder enables |
 | Every `STRIPE_LIVE_*` money-movement flag | per-surface flags | **off** | one surface at a time, each with its own founder proof |
@@ -140,9 +145,10 @@ Set the `DISABLE_*` variables explicitly on the production service rather than r
 5. Dispatch the Deploy workflow with `target=production` on `release/production`. It triggers the Render deploy on that exact commit, waits for `live`, then requires a 200 from `/api/health/ready` whose `started_at` is newer than the trigger.
 6. Read the boot log: `env=production db_ok=True indexes_ensured=True index_blocks_failed=none`, plus the Stripe catalog validation line.
 7. Run the `barn_id` audit against production; confirm the standalone owner's null is intact and `audit_log` missing is 0.
-8. Smoke: login, `/auth/me`, one horse ledger read, one invoice list, admin portal `/api/admin/portal/me`.
-9. Frontend: confirm the production frontend build points at the same API URL and is built from the V5 frontend (to confirm, section 1).
-10. Leave all `STRIPE_LIVE_*` flags off. Enable per surface in later, separate founder-approved steps.
+8. Run the launch migrations on production, exactly as rehearsed: `cd backend && python scripts/launch_migrations.py --json launch-migrations-dry-run.json`, compare the pending counts and unresolved list with the rehearsal, then `python scripts/launch_migrations.py --apply --json launch-migrations-applied.json` (FD-2026-09-09-02, `docs/LAUNCH_MIGRATIONS.md`). Every applied category writes a `launch_migration.<category>` audit entry.
+9. Smoke: login, `/auth/me`, one horse ledger read, one invoice list, admin portal `/api/admin/portal/me`.
+10. Frontend: confirm the production frontend build points at the same API URL and is built from the V5 frontend (to confirm, section 1).
+11. Leave all `STRIPE_LIVE_*` flags off. Enable per surface in later, separate founder-approved steps.
 
 ## 6. Rollback
 

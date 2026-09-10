@@ -337,6 +337,14 @@ def register_lifecycle(app, *, send_nudges):
                 [("practice_id", 1), ("user_id", 1)], unique=True
             )
             await db.provider_practice_memberships.create_index("user_id")
+            # KYC-3 — the payee stored on each provider invoice (core/provider_payee.py).
+            await db.provider_invoices.create_index([("payee_kind", 1), ("payee_id", 1)])
+
+            # FD-08 — leasee access grants (core/leasee_grants.py).
+            await db.horse_access_grants.create_index("id", unique=True)
+            await db.horse_access_grants.create_index([("horse_id", 1), ("status", 1)])
+            await db.horse_access_grants.create_index([("grantee_user_id", 1), ("status", 1)])
+            await db.horse_access_grants.create_index([("grantee_email", 1), ("status", 1)])
 
             await db.horse_provider_assignments.create_index("horse_id")
             await db.horse_provider_assignments.create_index(

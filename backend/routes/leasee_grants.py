@@ -1,0 +1,180 @@
+"""routes/leasee_grants.py — leasee access grants on a horse (FD-08).
+
+Founder decision FD-2026-09-09-08: the leasee grant and revocation model is
+launch scope for any leasee-access claim. Owner or trainer invites remain
+allowed, owner oversight is retained, and revocation/audit history must be
+built before leasee access is marketed or piloted. The model is
+core/leasee_grants.py; these are the surfaces:
+
+* ``POST /horses/{horse_id}/leasee-grants`` — the horse's owner, its
+  assigned trainer, or a barn admin/manager grants a lessee (an existing
+  same-barn client account by user id or email, or an email that has no
+  account yet, in which case the grant waits as ``pending``).
+* ``GET /horses/{horse_id}/leasee-grants`` — the same people see every
+  grant on the horse with its history (owner oversight).
+* ``POST /horses/{horse_id}/leasee-grants/{grant_id}/revoke`` — the owner
+  may revoke any grant on their horse, a trainer only the ones they
+  issued, admins and managers any.
+* ``GET /me/leasee-grants`` — a lessee's own active grants.
+* ``POST /leasee-grants/expire-run`` — barn admin/manager: make expiry
+  durable for grants past ``ends_at``.
+
+Every write is audited and appended to the grant's own history.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from core import leasee_grants as grants
+from core import provider_kyc as kyc
+from core.tenancy import barn_filter
+
+
+def _now() -> datetime:
+    # One clock with the model, so lazy expiry on reads and the durable expiry
+    # pass agree.
+    return grants.now_utc()
+
+
+class LeaseeGrantIn(BaseModel):
+    user_id: Optional[str] = Field(None, min_length=1, max_length=128)
+    email: Optional[str] = Field(None, min_length=3, max_length=254)
+    ends_at: Optional[str] = Field(None, max_length=64, description="ISO-8601; open-ended when omitted")
+    note: Optional[str] = Field(None, max_length=500)
+
+
+class RevokeIn(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
+def build_router(*, db, get_current_user) -> APIRouter:
+    router = APIRouter(tags=["leasee-grants"])
+
+    async def _load_horse(horse_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+        horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0})
+        if not horse:
+            raise HTTPException(404, "Horse not found")
+        return horse
+
+    async def _grants_for_horse(horse_id: str) -> List[Dict[str, Any]]:
+        return await db[grants.COLLECTION].find(
+            {"horse_id": horse_id, "grant_type": grants.GRANT_TYPE}, {"_id": 0}).sort("created_at", -1).to_list(200)
+
+    def _parse_ends_at(value: Optional[str]) -> Optional[str]:
+        if not value:
+            return None
+        parsed = grants.parse_iso(value)
+        if not parsed:
+            raise HTTPException(422, "ends_at must be an ISO-8601 timestamp")
+        if parsed <= _now():
+            raise HTTPException(422, "ends_at must be in the future")
+        return grants.iso(parsed)
+
+    @router.post("/horses/{horse_id}/leasee-grants")
+    async def create_leasee_grant(horse_id: str, body: LeaseeGrantIn, request: Request,
+                                  user=Depends(get_current_user)):
+        horse = await _load_horse(horse_id, user)
+        kind = grants.grantor_role(user, horse)
+        if not kind:
+            raise HTTPException(403, "Only the horse's owner, its assigned trainer, or a barn admin or manager "
+                                     "may grant leasee access.")
+        if not body.user_id and not body.email:
+            raise HTTPException(422, "user_id or email is required")
+        ends_at = _parse_ends_at(body.ends_at)
+        query: Dict[str, Any] = {"id": body.user_id} if body.user_id else {"email": body.email.strip().lower()}
+        projection = {"_id": 0, "id": 1, "email": 1, "role": 1, "barn_id": 1, "full_name": 1}
+        grantee = await db.users.find_one(query, projection)
+        if body.user_id and not grantee:
+            raise HTTPException(404, "No account matches that user id")
+        if grantee:
+            if not grants.is_lessee_role(grantee):
+                raise HTTPException(409, "Leasee access is for owner, guardian, or rider accounts.")
+            if grantee.get("barn_id") != horse.get("barn_id"):
+                raise HTTPException(409, "The lessee must be a member of this horse's barn; invite them first.")
+            if grants.is_owner_of(grantee, horse):
+                raise HTTPException(409, "That account already owns this horse.")
+            dup = await db[grants.COLLECTION].find_one(
+                {"horse_id": horse_id, "grantee_user_id": grantee["id"], "status": grants.STATUS_ACTIVE},
+                {"_id": 0, "id": 1})
+            if dup and grants.effective_status(dup) == grants.STATUS_ACTIVE:
+                raise HTTPException(409, "That account already holds an active leasee grant on this horse.")
+        else:
+            dup = await db[grants.COLLECTION].find_one(
+                {"horse_id": horse_id, "grantee_email": body.email.strip().lower(), "status": grants.STATUS_PENDING},
+                {"_id": 0, "id": 1})
+            if dup:
+                raise HTTPException(409, "A pending leasee grant already exists for that email.")
+        doc = await grants.grant(db, horse=horse, grantor=user, grantor_kind=kind, grantee=grantee,
+                                 grantee_email=body.email, ends_at=ends_at, note=body.note, request=request)
+        if grantee:
+            await kyc.notify_inbox(
+                db, grantee["id"], event_type="leasee_grant.granted", category="leasee_access",
+                title=f"Leasee access to {horse.get('name') or 'a horse'}",
+                summary=(f"{user.get('full_name') or 'The owner'} granted you leasee access to "
+                         f"{horse.get('name') or 'a horse'}. Open your owner portal to see it."),
+                resource_id=doc["id"], now=_now(),
+            )
+        return {"ok": True, "grant": grants.view(doc)}
+
+    @router.get("/horses/{horse_id}/leasee-grants")
+    async def list_leasee_grants(horse_id: str, user=Depends(get_current_user)):
+        horse = await _load_horse(horse_id, user)
+        if not grants.may_view(user, horse):
+            raise HTTPException(403, "Only the horse's owner, its assigned trainer, or a barn admin or manager "
+                                     "may view leasee grants.")
+        rows = await _grants_for_horse(horse_id)
+        now = _now()
+        items = []
+        for row in rows:
+            item = grants.view(row, now)
+            if row.get("grantee_user_id"):
+                who = await db.users.find_one({"id": row["grantee_user_id"]}, {"_id": 0, "full_name": 1, "role": 1})
+                item["grantee"] = {"full_name": (who or {}).get("full_name"), "role": (who or {}).get("role")}
+            items.append(item)
+        return {"horse_id": horse_id, "items": items, "count": len(items),
+                "active_lessee_user_ids": list(horse.get(grants.HORSE_FIELD) or []),
+                "viewer_role": grants.grantor_role(user, horse)}
+
+    @router.post("/horses/{horse_id}/leasee-grants/{grant_id}/revoke")
+    async def revoke_leasee_grant(horse_id: str, grant_id: str, body: RevokeIn, request: Request,
+                                  user=Depends(get_current_user)):
+        horse = await _load_horse(horse_id, user)
+        row = await db[grants.COLLECTION].find_one({"id": grant_id, "horse_id": horse_id}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Grant not found")
+        if not grants.may_revoke(user, horse, row):
+            raise HTTPException(403, "Only the horse's owner, the trainer who issued this grant, or a barn admin "
+                                     "or manager may revoke it.")
+        if row.get("status") in (grants.STATUS_REVOKED, grants.STATUS_EXPIRED):
+            return {"ok": True, "noop": True, "grant": grants.view(row)}
+        updated = await grants.revoke(db, grant_row=row, actor=user, reason=body.reason, request=request)
+        if row.get("grantee_user_id"):
+            await kyc.notify_inbox(
+                db, row["grantee_user_id"], event_type="leasee_grant.revoked", category="leasee_access",
+                title=f"Leasee access to {horse.get('name') or 'a horse'} ended",
+                summary="Your leasee access to this horse has been revoked.",
+                resource_id=grant_id, now=_now(),
+            )
+        return {"ok": True, "grant": grants.view(updated)}
+
+    @router.get("/me/leasee-grants")
+    async def my_leasee_grants(user=Depends(get_current_user)):
+        rows = await grants.active_grants_for_user(db, user)
+        items = []
+        for row in rows:
+            horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0, "id": 1, "name": 1, "barn_id": 1})
+            items.append({**grants.view(row), "horse": horse})
+        return {"items": items, "count": len(items)}
+
+    @router.post("/leasee-grants/expire-run")
+    async def expire_leasee_grants(request: Request, user=Depends(get_current_user)):
+        if not grants.has_oversight(user):
+            raise HTTPException(403, "Barn admin or manager required")
+        result = await grants.run_expiry_pass(db, barn_id=user.get("barn_id"))
+        return {"ok": True, **result}
+
+    return router

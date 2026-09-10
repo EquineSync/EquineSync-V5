@@ -72,6 +72,7 @@ from routes.invites import build_router as build_invites_router
 from routes.onboarding import build_router as build_onboarding_router, ONBOARDING_STEPS
 from routes.care import build_router as build_care_router
 from routes.horses import build_router as build_horses_router
+from routes.leasee_grants import build_router as build_leasee_grants_router
 from routes.operations import build_router as build_operations_router
 from routes.billing import build_router as build_billing_router
 from routes.membership import build_router as build_membership_router
@@ -358,6 +359,14 @@ api_router.include_router(build_care_router(
     list_collection=list_collection,
     clean=clean,
     new_id=new_id,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FD-08 — leasee access grants on a horse (routes/leasee_grants.py): the
+# owner, the assigned trainer, or a barn admin/manager grants; the owner keeps
+# oversight and may revoke any grant; every write carries audit history.
+api_router.include_router(build_leasee_grants_router(
+    db=db,
+    get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Operations (routes/operations.py)
