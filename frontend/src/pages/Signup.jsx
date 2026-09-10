@@ -7,7 +7,9 @@ import { Check, ArrowRight, ArrowLeft } from "lucide-react";
 import {
   PLAN_ORDER, sortPlans, formatCents, annualSavingsPct, isPlanCheckoutable,
 } from "../lib/subscriptionBilling";
-import { ENROLLMENT_CONTEXT_BY_ID, ENROLLMENT_PATH_BY_ROLE } from "../lib/enrollmentPaths";
+import {
+  ENROLLMENT_CONTEXT_BY_ID, ENROLLMENT_PATH_BY_ROLE, FACILITY_CONTACT_FIELDS, FACILITY_SERVICES, PROFILE_TYPE_BY_ID,
+} from "../lib/enrollmentPaths";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 
 // Phase 15.C — these recommendations map the marketplace role pick (Step 0)
@@ -16,6 +18,7 @@ import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 const ROLE_TO_PLAN = {
   horse_owner: "individual_owner",
   rider: "free",
+  parent: "free",
   trainer: "trainer_no_lesson",
   service_provider: "service_provider_free",
   barn_owner: "starter_barn",
@@ -38,6 +41,7 @@ const PLAN_TIER_TO_ROLE = {
 const ROLE_OPTIONS = [
   { id: "horse_owner", label: "Horse Owner", blurb: "Track your horse's care, billing, progress.", recommendedTier: "individual_owner" },
   { id: "rider", label: "Rider", blurb: "Log sessions, follow your training plan.", recommendedTier: "free" },
+  { id: "parent", label: "Parent / Guardian", blurb: "Follow your rider's lessons and care.", recommendedTier: "free" },
   { id: "trainer", label: "Trainer", blurb: "Start with profile review, trainer intake, and approved assigned-work visibility.", recommendedTier: "trainer_no_lesson", pending: true },
   { id: "barn_owner", label: "Barn Owner / Manager", blurb: "Run a full operation under one roof.", recommendedTier: "starter_barn", pending: true },
   { id: "service_provider", label: "Service Provider", blurb: "Connect with barns that need your craft.", recommendedTier: "service_provider_free", pending: true },
@@ -129,6 +133,73 @@ const LIMITED_TRIAL_PROFILE_FIELDS = [
 
 // The four decided paths; riders keep the lighter invite-first fallback.
 const REQUIRED_PATH_ROLES = new Set(["horse_owner", "trainer", "barn_owner", "service_provider"]);
+
+// FD-2026-09-09-30 — the profile fields per public profile type. The server
+// (core/signup_profile_types.py) fixes the type's own values (a farrier's
+// provider type, a facility owner's facility role) and enforces the same
+// required fields; `kind: "services"` renders the facility service
+// checkboxes with a disciplines list under each lesson option.
+const TRAINER_COMMON_FIELDS = ROLE_PROFILE_FIELDS.trainer;
+const PROVIDER_COMMON_FIELDS = [
+  { name: "billing_identity", label: "Billing identity", options: BILLING_IDENTITY_OPTIONS, required: true },
+  { name: "service_area", label: "Service area", placeholder: "City, region, or radius", required: true },
+  { name: "service_radius_miles", label: "Service radius (miles)", placeholder: "Optional" },
+  { name: "bio", label: "Short bio", placeholder: "Optional", textarea: true },
+];
+const FACILITY_COMMON_FIELDS = [
+  { name: "facility_name", label: "Facility legal or display name", placeholder: "", required: true },
+  { name: "facility_address", label: "Facility physical address", placeholder: "Street, city, state, postal code", required: true },
+  { name: "facility_services", label: "Services offered (select all that apply)", kind: "services", required: true },
+  { name: "stall_capacity", label: "Stall capacity", placeholder: "Approx. number of stalls" },
+  { name: "boarding_options", label: "Boarding options", placeholder: "Full / Pasture / Self-care…", textarea: true },
+];
+const LICENSE_REQUIRED = { name: "credential_license", label: "License / credential number", placeholder: "Required", required: true };
+const LICENSE_OPTIONAL = { name: "credential_license", label: "License / credential number", placeholder: "Optional" };
+const PROFILE_TYPE_PROFILE_FIELDS = {
+  horse_owner: ROLE_PROFILE_FIELDS.horse_owner,
+  horse_trainer: TRAINER_COMMON_FIELDS,
+  horse_trainer_lesson_program: [
+    ...TRAINER_COMMON_FIELDS,
+    { name: "lesson_disciplines_taught", label: "Disciplines taught in your lesson program", placeholder: "Comma-separated, e.g. Hunter/Jumper, Dressage", required: true },
+  ],
+  equine_facility_owner: FACILITY_COMMON_FIELDS,
+  equine_facility_manager: FACILITY_COMMON_FIELDS,
+  veterinarian_equine_health_professional: [LICENSE_REQUIRED, ...PROVIDER_COMMON_FIELDS],
+  farrier: [LICENSE_REQUIRED, ...PROVIDER_COMMON_FIELDS],
+  bodyworker: [LICENSE_OPTIONAL, ...PROVIDER_COMMON_FIELDS],
+  other_equine_service_provider: [
+    { name: "provider_type_detail", label: "The type of service you provide", placeholder: "Hauling, dentistry, saddle fitting…", required: true },
+    LICENSE_OPTIONAL,
+    ...PROVIDER_COMMON_FIELDS,
+  ],
+  rider_lesson_participant: [
+    ...FACILITY_CONTACT_FIELDS,
+    { name: "discipline", label: "Discipline", placeholder: "Dressage, jumping, trail…" },
+    { name: "skill_level", label: "Skill level", placeholder: "Beginner / Intermediate / Advanced" },
+  ],
+  parent_guardian_of_rider: [
+    ...FACILITY_CONTACT_FIELDS,
+    { name: "rider_name", label: "Your rider's name", placeholder: "Optional" },
+  ],
+  prospective_horse_owner: [
+    { name: "ownership_interest", label: "What you are looking for", placeholder: "Breed, discipline, budget, timing…", textarea: true, required: true },
+    { name: "facility_association", label: "Facility or trainer helping you (if any)", placeholder: "Optional" },
+  ],
+  other: [
+    { name: "connection_description", label: "How you are connected to horses", placeholder: "", textarea: true, required: true },
+  ],
+};
+const LESSON_SUFFIX = (key) => key.split("_").pop();
+const profileFieldMissing = (f, profileValues) => {
+  if (f.kind === "services") {
+    const chosen = profileValues.facility_services || [];
+    if (!chosen.length) return true;
+    if (FACILITY_SERVICES.some((o) => o.asksDisciplines && chosen.includes(o.key) && !String(profileValues[`lesson_disciplines_${LESSON_SUFFIX(o.key)}`] || "").trim())) return true;
+    if (chosen.includes("other") && !String(profileValues.facility_services_other || "").trim()) return true;
+    return false;
+  }
+  return isFieldRequired(f, profileValues) && !String(profileValues[f.name] || "").trim();
+};
 const SIGNUP_FIELD_LABELS = {
   phone: "Phone", country: "Country", state: "State or province",
   accept_terms: "consent to the Terms of Service", accept_privacy: "consent to the Privacy Policy",
@@ -159,8 +230,11 @@ export default function Signup() {
 
   const initialRole = params.get("role");
   const initialEnrollment = params.get("enrollment");
+  const initialProfileType = params.get("profile_type");
   const requestedTier = params.get("tier");
-  const selectedEnrollment = ENROLLMENT_CONTEXT_BY_ID[initialEnrollment] || ENROLLMENT_PATH_BY_ROLE[initialRole];
+  const selectedEnrollment = ENROLLMENT_CONTEXT_BY_ID[initialProfileType]
+    || ENROLLMENT_CONTEXT_BY_ID[initialEnrollment]
+    || ENROLLMENT_PATH_BY_ROLE[initialRole];
   const initialIsRole = ROLE_OPTIONS.some((r) => r.id === initialRole);
   const initialEnrollmentRole = selectedEnrollment?.role;
   const initialEnrollmentIsRole = ROLE_OPTIONS.some((r) => r.id === initialEnrollmentRole);
@@ -192,6 +266,7 @@ export default function Signup() {
     state: "",
     accept_terms: false,
     accept_privacy: false,
+    birthdate: "",
     role: resolvedInitialRole,
   });
   const [profile, setProfile] = useState({});
@@ -207,9 +282,14 @@ export default function Signup() {
   const role = ROLE_OPTIONS.find((r) => r.id === form.role);
   const enrollmentContext = selectedEnrollment && selectedEnrollment.role === form.role ? selectedEnrollment : null;
   const limitedAccess = !!enrollmentContext?.limitedAccess;
+  // FD-30: a profile type decides the fields; the legacy enrollment ids keep theirs.
+  const profileType = enrollmentContext && PROFILE_TYPE_BY_ID[enrollmentContext.id] ? enrollmentContext : null;
+  const needsBirthdate = !!profileType?.requiresBirthdate || form.role === "rider";
   const profileFields = useMemo(
-    () => (limitedAccess ? LIMITED_TRIAL_PROFILE_FIELDS : ROLE_PROFILE_FIELDS[form.role] || []),
-    [limitedAccess, form.role],
+    () => (profileType
+      ? PROFILE_TYPE_PROFILE_FIELDS[profileType.id] || []
+      : limitedAccess ? LIMITED_TRIAL_PROFILE_FIELDS : ROLE_PROFILE_FIELDS[form.role] || []),
+    [profileType, limitedAccess, form.role],
   );
   const selectedPlanForTier = plans.find((p) => p.tier_code === tier);
 
@@ -228,7 +308,9 @@ export default function Signup() {
   const updateForm = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const updateProfile = (k, v) => setProfile((p) => ({ ...p, [k]: v }));
 
-  const requiresDecidedFields = REQUIRED_PATH_ROLES.has(form.role);
+  // Every FD-30 profile type collects phone, country, state, and consent; the
+  // four FD-06 roles did already.
+  const requiresDecidedFields = REQUIRED_PATH_ROLES.has(form.role) || !!profileType;
 
   const canProceedStep0 = useMemo(() => {
     const basics =
@@ -237,12 +319,13 @@ export default function Signup() {
       form.password.length >= 8 &&
       !!form.role;
     if (!basics) return false;
-    if (!REQUIRED_PATH_ROLES.has(form.role)) return true;
+    if (needsBirthdate && !form.birthdate) return false;
+    if (!requiresDecidedFields) return true;
     return form.phone.trim().length >= 7 && form.country.trim().length >= 2 && form.state.trim().length >= 2;
-  }, [form]);
+  }, [form, needsBirthdate, requiresDecidedFields]);
 
   const missingProfileFields = useMemo(
-    () => profileFields.filter((f) => isFieldRequired(f, profile) && !String(profile[f.name] || "").trim()),
+    () => profileFields.filter((f) => profileFieldMissing(f, profile)),
     [profileFields, profile],
   );
   const consentComplete = form.accept_terms && form.accept_privacy;
@@ -267,7 +350,9 @@ export default function Signup() {
         // into a completed-service state before Stripe Checkout.
         tier: tier || "free",
         profile,
-        enrollment_path: enrollmentContext?.id || null,
+        enrollment_path: profileType ? profileType.enrollmentPath : enrollmentContext?.id || null,
+        profile_type: profileType?.id || null,
+        birthdate: form.birthdate || null,
       };
       const { data } = await api.post("/auth/signup", payload);
       if (data.pending_verification) {
@@ -540,6 +625,18 @@ export default function Signup() {
                     placeholder="Kentucky"
                   />
                 </Field>
+                {needsBirthdate && (
+                  <Field label="Date of birth" required full>
+                    <input
+                      type="date"
+                      value={form.birthdate}
+                      onChange={(e) => updateForm("birthdate", e.target.value)}
+                      className={inputCls}
+                      data-testid="signup-birthdate"
+                    />
+                    <div className="mt-1 text-[11.5px] text-white/45">Riders sign up directly only when over 18; younger riders join through a parent or guardian.</div>
+                  </Field>
+                )}
                 <Field label="Password" required full>
                   <input
                     type="password"
@@ -627,7 +724,42 @@ export default function Signup() {
               <div className="space-y-4">
                 {profileFields.map((f) => (
                   <Field key={f.name} label={f.label} required={isFieldRequired(f, profile)} full>
-                    {f.options ? (
+                    {f.kind === "services" ? (
+                      <div className="space-y-2" data-testid="signup-facility-services">
+                        {FACILITY_SERVICES.map((o) => {
+                          const chosen = profile.facility_services || [];
+                          const on = chosen.includes(o.key);
+                          const toggle = () => updateProfile("facility_services", on ? chosen.filter((k) => k !== o.key) : [...chosen, o.key]);
+                          const disciplinesKey = `lesson_disciplines_${LESSON_SUFFIX(o.key)}`;
+                          return (
+                            <div key={o.key}>
+                              <label className="flex items-center gap-3 text-[13px] text-white/80 cursor-pointer">
+                                <input type="checkbox" checked={on} onChange={toggle} data-testid={`signup-facility-service-${o.key}`} />
+                                {o.label}
+                              </label>
+                              {on && o.asksDisciplines && (
+                                <input
+                                  value={profile[disciplinesKey] || ""}
+                                  onChange={(e) => updateProfile(disciplinesKey, e.target.value)}
+                                  className={`${inputCls} mt-1`}
+                                  placeholder="List the disciplines taught, comma-separated"
+                                  data-testid={`signup-profile-${disciplinesKey}`}
+                                />
+                              )}
+                              {on && o.asksDetail && (
+                                <input
+                                  value={profile.facility_services_other || ""}
+                                  onChange={(e) => updateProfile("facility_services_other", e.target.value)}
+                                  className={`${inputCls} mt-1`}
+                                  placeholder="Describe the other service"
+                                  data-testid="signup-profile-facility_services_other"
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : f.options ? (
                       <select
                         value={profile[f.name] || ""}
                         onChange={(e) => updateProfile(f.name, e.target.value)}
@@ -723,7 +855,7 @@ export default function Signup() {
               </h2>
               <p className="text-white/60 text-[14px] mb-8 leading-relaxed">
                 We&apos;ll use your facility, trainer, or provider contact details to verify the right
-                workspace connection. Invite-based rider, guardian, and staff access remains separate.
+                workspace connection. Invite-based staff access remains separate.
               </p>
 
               <div className="rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 p-4">
@@ -731,8 +863,8 @@ export default function Signup() {
                   Limited trial posture
                 </div>
                 <div className="text-[13px] text-white/65 leading-relaxed">
-                  This starts as a modified individual-owner account, not a barn owner, manager,
-                  trainer, or service-provider workspace.
+                  This starts as a limited seven-day account with a one-horse cap, not a barn owner,
+                  manager, trainer, or service-provider workspace. Your records stay readable after it ends.
                 </div>
               </div>
 

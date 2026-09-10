@@ -210,7 +210,7 @@ def build_rf7_owner_client_portal_hardening(root: Path = ROOT) -> Dict[str, obje
                 [
                     "limited_individual_owner_trial",
                     "leasee_invite_rule",
-                    "Riders, guardians, and staff without an invite",
+                    "Staff without an invite",
                     "invite-only from the horse owner or the horse's assigned trainer",
                 ],
             )

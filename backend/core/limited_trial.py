@@ -7,7 +7,9 @@ no invite yet, but nothing enforced it server-side (RF7 recorded the gap).
 This module is the rule:
 
 * A limited-trial account is a ``horse_owner`` created through the
-  ``limited_individual_owner_trial`` enrollment path (stored by FD-06).
+  ``limited_individual_owner_trial`` enrollment path (stored by FD-06), or,
+  since FD-2026-09-09-30, a rider, parent/guardian, prospective owner, or
+  "other" account created through that profile type's limited path.
 * The window is seven days from account creation
   (``limited_trial_expires_at``), stamped at sign-up and backfilled by the
   launch migrations for accounts created before this rule.
@@ -28,6 +30,16 @@ from typing import Any, Dict, Optional
 from fastapi import HTTPException
 
 LIMITED_TRIAL_ENROLLMENT_PATH = "limited_individual_owner_trial"
+# FD-2026-09-09-30: the rider, guardian, prospective-owner, and other profile
+# types also enter the limited-trial posture, each on its own enrollment
+# path and for its own role (core/signup_profile_types.py is the source).
+LIMITED_TRIAL_PATHS = {
+    LIMITED_TRIAL_ENROLLMENT_PATH: ("horse_owner",),
+    "limited_trial_rider": ("rider",),
+    "limited_trial_guardian": ("parent",),
+    "limited_trial_prospective_owner": ("horse_owner",),
+    "limited_trial_other": ("horse_owner",),
+}
 LIMITED_TRIAL_DAYS = 7
 LIMITED_TRIAL_HORSE_CAP = 1
 # Subscription states that end the limitation because a real plan is in force.
@@ -48,9 +60,14 @@ def _parse(value: Any) -> Optional[datetime]:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+def is_limited_trial_path(enrollment_path: Optional[str], role: Optional[str]) -> bool:
+    """A limited-trial account is one created on a limited enrollment path
+    for the role that path serves."""
+    return (role or "").strip().lower() in LIMITED_TRIAL_PATHS.get((enrollment_path or "").strip(), ())
+
+
 def is_limited_trial_account(user: Optional[Dict[str, Any]]) -> bool:
-    return bool(user) and (user.get("enrollment_path") == LIMITED_TRIAL_ENROLLMENT_PATH) \
-        and (user.get("role") or "").strip().lower() == "horse_owner"
+    return bool(user) and is_limited_trial_path(user.get("enrollment_path"), user.get("role"))
 
 
 def expires_at_for(created_at: Any, now: Optional[datetime] = None) -> str:

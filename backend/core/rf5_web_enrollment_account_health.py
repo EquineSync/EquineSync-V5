@@ -7,37 +7,34 @@ from typing import Dict, Iterable, List
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# FD-2026-09-09-30: the public selector lists the thirteen profile types in
+# the founder's order (core/signup_profile_types.py is the source; the
+# frontend mirrors it in frontend/src/lib/enrollmentPaths.js).
 REQUIRED_ENROLLMENT_PATHS = {
-    "individual_horse_owner": {
-        "role": "horse_owner",
-        "phase": "RF7",
-        "terms": ["private land", "family", "informal care"],
-    },
-    "barn_facility_owner": {
-        "role": "barn_owner",
-        "phase": "RF5/RF12",
-        "terms": ["barn managers", "Facility name", "Approximate capacity"],
-    },
-    "service_provider": {
-        "role": "service_provider",
-        "phase": "RF10",
-        "terms": ["Service type", "Service area"],
-    },
-    "trainer": {
-        "role": "trainer",
-        "phase": "RF9",
-        "terms": ["Specialties", "Service area"],
-    },
+    "horse_owner": {"role": "horse_owner", "phase": "RF7", "terms": ["private land", "family", "informal care"]},
+    "horse_trainer": {"role": "trainer", "phase": "RF9", "terms": ["Specialties", "Service area"]},
+    "horse_trainer_lesson_program": {"role": "trainer", "phase": "RF9", "terms": ["Disciplines taught"]},
+    "equine_facility_owner": {"role": "barn_owner", "phase": "RF5/RF12",
+                              "terms": ["Facility name", "Services offered", "Approximate capacity"]},
+    "equine_facility_manager": {"role": "barn_owner", "phase": "RF5/RF12", "terms": ["Facility name", "Services offered"]},
+    "veterinarian_equine_health_professional": {"role": "service_provider", "phase": "RF10", "terms": ["License", "Service area"]},
+    "farrier": {"role": "service_provider", "phase": "RF10", "terms": ["License", "Service area"]},
+    "bodyworker": {"role": "service_provider", "phase": "RF10", "terms": ["Service area"]},
+    "other_equine_service_provider": {"role": "service_provider", "phase": "RF10", "terms": ["Service type", "Service area"]},
+    "rider_lesson_participant": {"role": "rider", "phase": "RF7",
+                                 "terms": ["Date of birth", "Facility name and point of contact", "Facility or trainer phone",
+                                           "Facility city and state"]},
+    "parent_guardian_of_rider": {"role": "parent", "phase": "RF7",
+                                 "terms": ["Facility name and point of contact", "Facility or trainer phone",
+                                           "Facility city and state"]},
+    "prospective_horse_owner": {"role": "horse_owner", "phase": "RF7", "terms": ["What you are looking for"]},
+    "other": {"role": "horse_owner", "phase": "RF7", "terms": ["Your connection to horses"]},
 }
 
-MAIN_ENROLLMENT_ORDER = [
-    "individual_horse_owner",
-    "barn_facility_owner",
-    "service_provider",
-    "trainer",
-]
+MAIN_ENROLLMENT_ORDER = list(REQUIRED_ENROLLMENT_PATHS)
 
-INVITE_ONLY_PUBLIC_ROLES = ["rider", "parent", "guardian", "staff", "barn_staff"]
+# Staff stay invite-first (FD-30 ruling); riders over 18 and guardians now have public types.
+INVITE_ONLY_PUBLIC_ROLES = ["groom", "working_student", "staff", "barn_staff"]
 
 REQUIRED_ADMIN_PORTAL_ROUTES = [
     "users",
@@ -66,8 +63,9 @@ FOUNDER_DECISIONS = [
                  "Provider (specify); Rider / Lesson Program Participant (over 18); Parent / Guardian of Rider; "
                  "Prospective Horse Owner; Other. Riders over 18 and guardians sign up publicly into the "
                  "limited-trial posture and must give the facility name, the facility point of contact, the "
-                 "facility or trainer phone, and the facility's city and state. The current four-path selector "
-                 "stays until that ships. "
+                 "facility or trainer phone, and the facility's city and state. Built 10 Sep 2026: "
+                 "core/signup_profile_types.py, routes/auth.py profile_type, enrollmentPaths.js, Enrollment.jsx, "
+                 "Signup.jsx, docs/SIGNUP_PROFILE_TYPES.md. "
                  "Founder decision, 10 Sep 2026, replacing the 9 Sep default.",
     },
     {
@@ -182,10 +180,10 @@ def build_rf5_readiness(root: Path = ROOT) -> Dict[str, object]:
             status="ready"
             if "goToEnrollment" in landing
             and "LANDING_ROLE_SIGNUP_PATHS" in landing
-            and "/signup?enrollment=individual_horse_owner&role=horse_owner" in landing
-            and "/signup?enrollment=barn_facility_owner&role=barn_owner" in landing
-            and "/signup?enrollment=service_provider&role=service_provider" in landing
-            and "/signup?enrollment=trainer&role=trainer" in landing
+            and "/signup?profile_type=horse_owner&role=horse_owner" in landing
+            and "/signup?profile_type=equine_facility_owner&role=barn_owner" in landing
+            and "/signup?profile_type=veterinarian_equine_health_professional&role=service_provider" in landing
+            and "/signup?profile_type=horse_trainer&role=trainer" in landing
             and "signupPathForTier" in landing
             and "tier=${encodedTier}" in landing
             and "`?path=${roleId}`" not in landing
@@ -210,10 +208,12 @@ def build_rf5_readiness(root: Path = ROOT) -> Dict[str, object]:
         ProofRow(
             key="invite_only_roles_excluded_from_public_enrollment",
             status="ready"
-            if "Rider, Guardian, Or Staff?" in enrollment
+            if "Barn staff without an invite?" in enrollment
             and "limited seven-day" in enrollment + enrollment_paths
-            and "Rider, guardian, and staff accounts remain invitation-based" in landing
+            and "Staff accounts remain invitation-based" in landing
             and 'id: "rider"' not in landing
+            and 'id: "rider_lesson_participant"' in enrollment_paths
+            and 'id: "parent_guardian_of_rider"' in enrollment_paths
             and "facility_or_provider_contact" in signup
             and "signup-step-limited-trial" in signup
             and "signup-finish-limited-trial" in signup
@@ -221,7 +221,7 @@ def build_rf5_readiness(root: Path = ROOT) -> Dict[str, object]:
             and "14-day free trial" in signup.split('!enrollmentContext?.limitedAccess', 1)[-1]
             and all(f'role: "{role}"' not in enrollment_paths for role in INVITE_ONLY_PUBLIC_ROLES)
             else "blocked",
-            evidence="Rider, guardian, and staff accounts are not public main enrollment paths; RF5 offers invite guidance and a separate limited individual-owner signup branch.",
+            evidence="Staff accounts are not public main enrollment paths; RF5 offers invite guidance and the limited individual-owner branch for staff, while riders over 18 and guardians have their own public limited-trial profile types (FD-2026-09-09-30).",
             next_action="RF7/RF18 must implement and test the limited-trial/access-cap semantics before stronger claims.",
         ),
         ProofRow(
@@ -351,7 +351,7 @@ def render_rf5_report(report: Dict[str, object]) -> str:
         "",
         "## Invite-Only / Limited Trial Caveats",
         "",
-        "- Rider, guardian, and staff accounts are not public main enrollment paths.",
+        "- Staff accounts are not public main enrollment paths; riders over 18 and guardians enroll publicly into the limited trial.",
         "- Those users should normally enroll from a trainer, barn owner, barn manager, or boss invite.",
         "- RF5 records a limited seven-day individual-owner trial option when contact information for a facility, trainer, or provider is supplied.",
         "- Leasee access must be invite-only from the horse owner or assigned trainer while owner oversight remains intact.",
@@ -381,7 +381,7 @@ def render_rf5_report(report: Dict[str, object]) -> str:
         "## Boundaries",
         "",
         "- RF5 adds the public web enrollment selector and routes home/login Join actions to it.",
-        "- RF5 limits the main selector to four public paths: Individual Horse Owner, Barn Owner / Manager, Service Provider, and Trainer.",
+        "- RF5 lists the thirteen FD-2026-09-09-30 profile types in the founder's order, from Horse Owner to Other.",
         "- RF5 records account-health/admin surfaces as inventory evidence only.",
         "- RF5 does not add backend enrollment schemas, limited-trial enforcement, leasee grants, billing intervention mutations, provider grants, trainer operating workflows, owner-portal depth, or RF18 UAT acceptance.",
         "- Trainer and service-provider marketplace signup remain review-gated under the existing signup posture.",
