@@ -65,10 +65,14 @@ DIRECT_SURFACE_CLASSIFICATIONS = {
 FOUNDER_DECISIONS = [
     {
         "decision": "Accept RF4 classifications as the current feature truth for review.",
-        "status": "decided 2026-09-09",
+        "status": "decided 2026-09-10",
         "phase": "RF4",
-        "notes": "FD-2026-09-09-29: the RF4 classifications are the feature truth for review; later completion claims "
-                 "still need their own evidence. Accepted by proceeding with the recommended default on 9 Sep 2026.",
+        "notes": "FD-2026-09-09-29 (revised): RF4 is retired. A new readiness evaluation rubric and guide supersedes "
+                 "it, with RF4 as its predecessor; the new rubric is at least as strict, every readiness claim is "
+                 "backed by tests, evaluations, or other proof, and any item not launch-ready carries a "
+                 "straightforward outline of what must be done to reach launch-ready. RF4's classifications remain "
+                 "the reference only until the new rubric lands. "
+                 "Founder decision, 10 Sep 2026, replacing the 9 Sep default.",
     },
     {
         "decision": "Choose which readiness/scaffold pages remain visible before RF17.",

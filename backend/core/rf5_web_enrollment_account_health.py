@@ -56,10 +56,16 @@ REQUIRED_ADMIN_PORTAL_ROUTES = [
 FOUNDER_DECISIONS = [
     {
         "decision": "Accept the first public enrollment path order and labels.",
-        "status": "decided 2026-09-09",
+        "status": "decided 2026-09-10",
         "phase": "RF5, RF7, RF9, RF10",
-        "notes": "FD-2026-09-09-30: the order and labels are Individual Horse Owner, Barn Owner / Manager, Service "
-                 "Provider, Trainer. Accepted by proceeding with the recommended default on 9 Sep 2026.",
+        "notes": "FD-2026-09-09-30 (revised): sign-up profile types, in order: Horse Owner; Horse Trainer; Horse "
+                 "Trainer with Rider Lesson Program; Equine Facility Owner and Equine Facility Manager (each with "
+                 "select-all-that-apply services: Boarding, Training, Breeding, Riding Lesson Provider Western, "
+                 "English, or Combination, each lesson option asking for disciplines; Other; Combination for the "
+                 "owner); Veterinarian / Equine Health Professional; Farrier; Bodyworker; Other Equine Service "
+                 "Provider (specify); Rider / Lesson Program Participant (over 18); Parent / Guardian of Rider; "
+                 "Prospective Horse Owner; Other. The current four-path selector stays until that ships. "
+                 "Founder decision, 10 Sep 2026, replacing the 9 Sep default.",
     },
     {
         "decision": "Decide which critical signup fields become required by path.",
@@ -94,11 +100,15 @@ FOUNDER_DECISIONS = [
     },
     {
         "decision": "Accept admin account-health inventory as RF5 opening evidence only.",
-        "status": "decided 2026-09-09",
+        "status": "decided 2026-09-10",
         "phase": "RF5",
-        "notes": "FD-2026-09-09-31: the inventory is opening evidence only; RF5 adds no admin analytics, billing "
-                 "intervention mutations, or content inspection. Accepted by proceeding with the recommended default "
-                 "on 9 Sep 2026.",
+        "notes": "FD-2026-09-09-31 (revised): the EquineSync admin surface exists so EquineSync employees and the "
+                 "founder can manage the platform, assist clients and users, gain detailed insight into each "
+                 "feature's function and usability, and resolve users' issues, with the backend access needed to "
+                 "reach any account and any information on the platform, audited. 'Admin' means an EquineSync "
+                 "employee (platform role); 'Barn Admin' means a client facility administrator; the two are to be "
+                 "named distinctly everywhere. The RF5 inventory is the opening slice of that surface. "
+                 "Founder decision, 10 Sep 2026, replacing the 9 Sep default.",
     },
 ]
 

@@ -37,12 +37,14 @@ FOUNDER_DECISIONS = [
     },
     {
         "decision": "Confirm provider/trainer document scope.",
-        "status": "decided 2026-09-09",
+        "status": "decided 2026-09-10",
         "phase": "RF10, RF14, RF18",
-        "notes": "FD-2026-09-09-28: a provider uploads and reads their own documents on horses they hold a grant for; "
-                 "facility staff see them under health:read; no owner, guardian, or other-provider visibility and "
-                 "no signer grants. Built as the Premium document_uploads capability, disabled until the Gate D "
-                 "storage proof. Accepted by proceeding with the recommended default on 9 Sep 2026.",
+        "notes": "FD-2026-09-09-28 (revised): the horse's owner always has access to every document, event, and "
+                 "item related to their horse, and the owner holds the power over who receives what information. "
+                 "Provider uploads (the Premium document_uploads capability, disabled until the Gate D storage "
+                 "proof) become owner-visible; facility staff keep health:read visibility; sharing beyond that is "
+                 "the owner's grant under FD-27. No signer grants yet. "
+                 "Founder decision, 10 Sep 2026, replacing the 9 Sep default.",
     },
     {
         "decision": "Confirm production storage provider and retention.",
@@ -299,8 +301,9 @@ def build_rf14_documents_signatures_storage_consolidation(root: Path = ROOT) -> 
             )
             else "blocked",
             evidence="RF14 records provider/trainer document scope as founder-decision work instead of broadening access.",
-            next_action="Scope decided (FD-2026-09-09-28); the surface ships disabled until the Gate D storage proof "
-                        "(docs/SERVICE_PROVIDER_PREMIUM_READINESS.md).",
+            next_action="FD-2026-09-09-28 (revised 10 Sep): make provider documents and provider-authored items "
+                        "owner-visible and put sharing control with the owner; the upload surface stays disabled "
+                        "until the Gate D storage proof (docs/SERVICE_PROVIDER_PREMIUM_READINESS.md).",
         ),
         RF14Row(
             key="live_provider_boundary_preserved",
