@@ -62,6 +62,12 @@ DIRECT_SURFACE_CLASSIFICATIONS = {
     "/supply-inventory": "pilot beta",
 }
 
+# FD-2026-09-09-29: RF4 is retired as the readiness truth. The readiness
+# evaluation rubric supersedes it; RF4 remains its predecessor and the source
+# of the feature-module classifications the rubric inherits.
+SUPERSEDED_BY = "backend/core/readiness_rubric.py"
+SUPERSESSION_DECISION = "FD-2026-09-09-29"
+
 FOUNDER_DECISIONS = [
     {
         "decision": "Accept RF4 classifications as the current feature truth for review.",
@@ -341,6 +347,8 @@ def build_rf4_certification(root: Path = ROOT) -> Dict[str, object]:
             for route, classification in sorted(DIRECT_SURFACE_CLASSIFICATIONS.items())
         ],
         "founder_decisions": FOUNDER_DECISIONS,
+        "superseded_by": SUPERSEDED_BY,
+        "supersession_decision": SUPERSESSION_DECISION,
         "coverage": {
             "module_count": len(module_keys),
             "missing_classifications": missing_classifications,
@@ -358,6 +366,9 @@ def render_rf4_report(report: Dict[str, object]) -> str:
         f"Phase: `{report['phase']}`",
         "",
         f"Overall status: `{report['overall_status']}`",
+        "",
+        f"Superseded by `{report['superseded_by']}` under {report['supersession_decision']}; this report remains "
+        "the feature inventory the readiness rubric inherits, not the readiness truth.",
         "",
         "## Certification Rows",
         "",
