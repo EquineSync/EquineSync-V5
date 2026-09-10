@@ -51,8 +51,9 @@ FOUNDER_DECISIONS = [
                  "attachment to an enrolled facility, the owner must first hold a Horse Owner account or be added "
                  "to a barn admin's, manager's, or trainer's subscription. Such a removal may also be initiated by "
                  "another barn owner, manager, or trainer, and is not final until the horse owner approves the "
-                 "transfer of care to the new authorized party. Today's path (barn admin or manager through Care "
-                 "Ledger rows) stays until the grant model ships. "
+                 "transfer of care to the new authorized party. Built 10 Sep 2026: core/horse_ledger_grants.py, "
+                 "routes/horse_ledger_grants.py, docs/HORSE_LEDGER_ACCESS.md; the barn-side provider assignment path "
+                 "stays beside it. "
                  "Founder decision, 10 Sep 2026, replacing the 9 Sep default.",
     },
     {

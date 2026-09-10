@@ -1,0 +1,413 @@
+"""FD-2026-09-09-27 — horse-ledger access grants: categories, listing state,
+identity-only redaction and the no-hide rule, non-retroactive revocation,
+and reasoned, standing-checked, owner-approved custodian removal.
+
+Pins core/horse_ledger_grants.py and routes/horse_ledger_grants.py through
+the real router, and core/provider_access.py folding provider grants (with
+their redactions) into the provider reads. Fake DB (the launch-migrations
+harness), no Mongo, no network.
+"""
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+from typing import Any, Dict
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+if str(BACKEND / "tests") not in sys.path:
+    sys.path.insert(0, str(BACKEND / "tests"))
+
+from test_launch_migrations import _DB  # noqa: E402
+
+from core import horse_ledger_grants as hlg  # noqa: E402
+from core import provider_access  # noqa: E402
+from routes.horse_ledger_grants import build_router  # noqa: E402
+
+OWNER = {"id": "owner-1", "role": "horse_owner", "barn_id": "barn-1", "email": "olive@x.test", "full_name": "Olive"}
+DEP_OWNER = {"id": "owner-dep", "role": "horse_owner", "barn_id": "barn-1", "email": "dep@x.test", "full_name": "Dee"}
+TRAINER = {"id": "trainer-1", "role": "trainer", "barn_id": "barn-1", "email": "t@x.test", "full_name": "Tess"}
+TRAINER_2 = {"id": "trainer-2", "role": "trainer", "barn_id": "barn-1", "email": "t2@x.test", "full_name": "Theo"}
+ADMIN = {"id": "admin-1", "role": "admin", "barn_id": "barn-1", "email": "a@x.test", "full_name": "Ada"}
+MANAGER = {"id": "mgr-1", "role": "barn_manager", "barn_id": "barn-1", "email": "m@x.test", "full_name": "Mo"}
+GROOM = {"id": "groom-1", "role": "groom", "barn_id": "barn-1", "email": "g@x.test"}
+VET = {"id": "vet-1", "role": "veterinarian", "barn_id": "barn-2", "email": "vet@x.test", "full_name": "Vic"}
+FARRIER = {"id": "farrier-1", "role": "farrier", "barn_id": None, "email": "f@x.test", "full_name": "Fay"}
+SP1 = {"id": "sp-1", "role": "service_provider", "barn_id": "barn-4", "email": "sp1@x.test", "full_name": "Sam"}
+SP2 = {"id": "sp-2", "role": "service_provider", "barn_id": None, "email": "sp2@x.test", "full_name": "Sid"}
+BUYER = {"id": "buyer-1", "role": "horse_owner", "barn_id": "barn-3", "email": "b@x.test", "full_name": "Bea"}
+PRO_TRAINER = {"id": "pt-1", "role": "trainer", "barn_id": "barn-3", "email": "pt@x.test", "full_name": "Pat"}
+FACILITY = {"id": "fac-1", "role": "admin", "barn_id": "barn-3", "email": "fac@x.test", "full_name": "Fern"}
+BELLA = {"id": "h-bella", "barn_id": "barn-1", "name": "Bella", "primary_owner_id": "owner-1",
+         "trainer_id": "trainer-1", "insurance": "Acme 123", "microchip_number": "985112004444",
+         "emergency_contact_ids": ["ec-1"], "ownership_structure": "sole", "purchase_price": 12000}
+DUKE = {"id": "h-duke", "barn_id": "barn-1", "name": "Duke", "owner_id": "owner-dep", "trainer_id": "trainer-1"}
+
+
+@pytest.fixture(autouse=True)
+def _quiet_audit(monkeypatch):
+    captured = []
+
+    async def record(**kwargs):
+        captured.append(kwargs)
+
+    monkeypatch.setattr("core.audit.record", record)
+    return captured
+
+
+def _db() -> _DB:
+    db = _DB()
+    db.users.rows += [dict(u) for u in (OWNER, DEP_OWNER, TRAINER, TRAINER_2, ADMIN, MANAGER, GROOM, VET, FARRIER,
+                                          SP1, SP2, BUYER, PRO_TRAINER, FACILITY)]
+    db.horses.rows += [dict(BELLA), dict(DUKE)]
+    # Olive holds her own Horse Owner account; Dee's access rests on the facility.
+    db.account_memberships.rows.append({"id": "am-1", "user_id": "owner-1", "account_type": "individual_owner",
+                                        "barn_id": None, "membership_status": "active"})
+    db.vet_records.rows.append({"id": "vr-1", "horse_id": "h-bella", "barn_id": "barn-1", "title": "Spring vaccines",
+                                "date": "2026-04-01", "vet_name": "Vic", "notes": "all clear"})
+    db.farrier_history.rows.append({"id": "fh-1", "horse_id": "h-bella", "barn_id": "barn-1", "date": "2026-08-01",
+                                    "notes": "Repeated abscess, left fore; foundering history noted"})
+    db.horse_daily_check_logs.rows.append({"id": "dc-1", "horse_id": "h-bella", "barn_id": "barn-1",
+                                           "checked_at": "2026-09-09T08:00:00+00:00", "status": "watch"})
+    db.horse_ledger_alerts.rows.append({"id": "al-1", "horse_id": "h-bella", "barn_id": "barn-1", "status": "open",
+                                        "severity_rank": 2})
+    db.horse_care_profiles.rows.append({"horse_id": "h-bella", "feeding": {"grain_feed_type": "oats"},
+                                        "handling_behavior": {"notes": "bites when girthed"}})
+    return db
+
+
+def _client(db: _DB, user: Dict[str, Any]) -> TestClient:
+    async def get_current_user():
+        return dict(user)
+
+    app = FastAPI()
+    app.include_router(build_router(db=db, get_current_user=get_current_user), prefix="/api")
+    return TestClient(app)
+
+
+def _grant(db, by, horse="h-bella", **body):
+    body.setdefault("category", "provider")
+    return _client(db, by).post(f"/api/horses/{horse}/ledger-access", json=body)
+
+
+def _horse(db, horse_id="h-bella"):
+    return next(h for h in db.horses.rows if h["id"] == horse_id)
+
+
+def _listing(db, by, state, horse="h-bella"):
+    return _client(db, by).put(f"/api/horses/{horse}/listing", json={"state": state})
+
+
+# ---------------------------------------------------------------------------
+# Who may grant
+# ---------------------------------------------------------------------------
+
+def test_owner_trainer_barn_owner_and_manager_may_grant_providers_and_nobody_else(_quiet_audit):
+    db = _db()
+    for who, kind, grantee in ((OWNER, "owner", "vet-1"), (TRAINER, "trainer", "farrier-1"),
+                               (ADMIN, "admin", "sp-1"), (MANAGER, "barn_manager", "sp-2")):
+        r = _grant(db, who, user_id=grantee)
+        assert r.status_code == 200, (kind, r.text)
+        g = r.json()["grant"]
+        assert g["grant_type"] == "ledger_view" and g["category"] == "provider" and g["status"] == "active"
+        assert g["granted_by_role"] == kind and g["scope"] == ["read"] and g["redactions"] == []
+        assert g["retained_after_revocation"]["invoices_and_payments_made_or_due"] is True
+    assert sorted(_horse(db)["ledger_viewer_user_ids"]) == ["farrier-1", "sp-1", "sp-2", "vet-1"]
+    # The same provider twice on one horse is a duplicate, not a second grant.
+    assert _grant(db, MANAGER, user_id="vet-1").status_code == 409
+    assert _quiet_audit[0]["action"] == "ledger_grant.created" and _quiet_audit[0]["metadata"]["category"] == "provider"
+    assert "vet@x.test" not in str(_quiet_audit[0]["metadata"])
+    assert _grant(db, GROOM, user_id="vet-1").status_code == 403
+    # An unassigned trainer in another barn cannot even see the horse.
+    assert _grant(db, PRO_TRAINER, user_id="vet-1").status_code == 404
+    listing = _client(db, OWNER).get("/api/horses/h-bella/ledger-access").json()
+    assert listing["viewer_role"] == "owner" and listing["owner_controls"] is True and listing["count"] == 4
+    assert [c["key"] for c in listing["categories"]] == list(hlg.CATEGORIES)
+    assert listing["no_hide_rule"] == hlg.NO_HIDE_RULE
+    assert _client(db, GROOM).get("/api/horses/h-bella/ledger-access").status_code == 403
+
+
+def test_grantee_accounts_match_the_category():
+    db = _db()
+    assert _grant(db, OWNER, user_id="buyer-1").status_code == 409  # an owner account is not a provider
+    _listing(db, OWNER, "for_sale_or_lease")
+    assert _grant(db, OWNER, category="prospective_trainer", user_id="vet-1").status_code == 409
+    assert _grant(db, OWNER, category="boarding_facility", user_id="pt-1").status_code == 409
+    assert _grant(db, OWNER, category="prospective_buyer", user_id="owner-1").status_code == 409  # already owns
+    assert _grant(db, OWNER, category="prospective_trainer", user_id="pt-1").status_code == 200
+    assert _grant(db, OWNER, category="boarding_facility", user_id="fac-1").status_code == 200
+    assert _grant(db, OWNER, category="prospective_buyer", user_id="buyer-1").status_code == 200
+    assert _grant(db, OWNER, category="not_a_category", user_id="buyer-1").status_code == 422
+    assert _grant(db, OWNER, user_id="nobody").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Listing state gates the prospective categories
+# ---------------------------------------------------------------------------
+
+def test_listing_gates_prospective_parties_and_never_providers(_quiet_audit):
+    db = _db()
+    for category in ("prospective_trainer", "boarding_facility", "prospective_buyer", "prospective_lessee"):
+        r = _grant(db, OWNER, category=category, user_id="buyer-1")
+        assert r.status_code == 409 and "listing" in r.json()["detail"], (category, r.text)
+    assert _grant(db, OWNER, user_id="vet-1").status_code == 200  # providers never need a listing
+
+    assert _listing(db, TRAINER, "for_lease").status_code == 403  # the trainer does not list the horse
+    assert _listing(db, OWNER, "sideways").status_code == 422
+    r = _listing(db, OWNER, "for_lease")
+    assert r.status_code == 200 and r.json()["listing"]["state"] == "for_lease"
+    assert _horse(db)["listing"]["set_by_user_id"] == "owner-1"
+    assert any(a["action"] == "horse_listing.updated" and a["metadata"]["state"] == "for_lease" for a in _quiet_audit)
+
+    assert _grant(db, OWNER, category="prospective_buyer", user_id="buyer-1").status_code == 409  # lease, not sale
+    r = _grant(db, OWNER, category="prospective_lessee", user_id="buyer-1")
+    assert r.status_code == 200 and r.json()["grant"]["listing_state_at_grant"] == "for_lease"
+    assert _grant(db, OWNER, category="prospective_trainer", user_id="pt-1").status_code == 200
+    assert _listing(db, MANAGER, "for_sale").status_code == 200  # a barn manager may list too
+    assert _grant(db, OWNER, category="prospective_buyer", user_id="buyer-1").status_code == 200
+    cats = {c["key"]: c for c in _client(db, OWNER).get("/api/horses/h-bella/ledger-access").json()["categories"]}
+    assert cats["prospective_buyer"]["allowed_now"] and not cats["prospective_lessee"]["allowed_now"]
+    assert cats["provider"]["requires"] is None and cats["prospective_lessee"]["requires"] == "listed for lease"
+
+
+# ---------------------------------------------------------------------------
+# Redaction: identity only; the no-hide rule
+# ---------------------------------------------------------------------------
+
+def test_redaction_is_identity_only_and_material_records_cannot_be_hidden():
+    db = _db()
+    for bad in (["health"], ["care_profile"], ["farrier_history"], ["owner_identity", "daily_checks"], ["notes"]):
+        r = _grant(db, OWNER, user_id="vet-1", redactions=bad)
+        assert r.status_code == 422 and r.json()["detail"] == hlg.NO_HIDE_RULE, (bad, r.text)
+    assert hlg.validate_redactions(["owner_identity", "owner_identity", ""]) == ["owner_identity"]
+    with pytest.raises(ValueError):
+        hlg.validate_redactions(["vet_records"])
+
+    r = _grant(db, OWNER, user_id="vet-1", redactions=["owner_identity", "billing_identity"])
+    assert r.status_code == 200, r.text
+    g = r.json()["grant"]
+    assert g["redactions"] == ["owner_identity", "billing_identity"]
+    assert "primary_owner_id" in g["redacted_fields"] and "insurance" in g["redacted_fields"]
+
+    view = _client(db, VET).get("/api/horses/h-bella/ledger-view")
+    assert view.status_code == 200, view.text
+    body = view.json()
+    assert body["view"] == "granted" and body["preview"] is False and body["redactions_applied"] == g["redactions"]
+    ident = body["identity"]
+    assert ident["name"] == "Bella" and ident["microchip_number"] == "985112004444"
+    for hidden in ("primary_owner_id", "ownership_structure", "insurance", "purchase_price"):
+        assert hidden not in ident, hidden
+    assert ident["emergency_contact_ids"] == ["ec-1"]  # not redacted: the grantor did not ask
+    # Material records are always present, whatever the grantor would prefer.
+    assert body["health"]["vet_records"][0]["title"] == "Spring vaccines"
+    assert "foundering" in body["farrier_history"][0]["notes"]
+    assert body["daily_checks"][0]["id"] == "dc-1" and body["alerts"][0]["id"] == "al-1"
+    assert body["care_profile"]["handling_behavior"]["notes"] == "bites when girthed"
+    assert body["material_records_notice"] == hlg.NO_HIDE_RULE
+    assert set(hlg.MATERIAL_RECORDS) >= {"health", "farrier_history", "daily_checks", "alerts", "care_profile"}
+
+    # The grantor previews exactly what the grantee sees; a stranger cannot.
+    prev = _client(db, OWNER).get(f"/api/horses/h-bella/ledger-view?grant_id={g['id']}")
+    assert prev.status_code == 200 and prev.json()["preview"] is True and "insurance" not in prev.json()["identity"]
+    assert _client(db, BUYER).get(f"/api/horses/h-bella/ledger-view?grant_id={g['id']}").status_code == 404
+    assert _client(db, FARRIER).get("/api/horses/h-bella/ledger-view").status_code == 404
+
+
+def test_provider_grants_reach_the_provider_reads_with_their_redactions():
+    db = _db()
+    assert _grant(db, TRAINER, user_id="vet-1", redactions=["owner_identity"]).status_code == 200
+
+    async def run():
+        grants = await provider_access.provider_grants(db, VET)
+        assert [g["horse_id"] for g in grants] == ["h-bella"]
+        assert grants[0]["source"] == "fd27_grant" and grants[0]["category"] == "vet"
+        assert provider_access.grant_care_filter(grants) == {"horse_id": "h-bella", "barn_id": "barn-1"}
+        horse = await provider_access.require_provider_horse_access(db, VET, "h-bella")
+        assert horse["name"] == "Bella" and "primary_owner_id" not in horse and horse["insurance"] == "Acme 123"
+        assert await provider_access.provider_grants(db, FARRIER) == []
+        with pytest.raises(Exception):
+            await provider_access.require_provider_horse_access(db, FARRIER, "h-bella")
+        # A second, unredacted grant on the same horse lifts the redaction.
+        assert _grant(db, OWNER, user_id="vet-1").status_code == 409  # duplicate category+grantee
+        assert provider_access.grant_redactions(grants + [{"horse_id": "h-bella", "redactions": []}], "h-bella") == []
+
+    asyncio.run(run())
+
+
+# ---------------------------------------------------------------------------
+# Pending email grants activate on account creation, across barns
+# ---------------------------------------------------------------------------
+
+def test_pending_email_grant_activates_for_a_matching_role_in_any_barn(_quiet_audit):
+    db = _db()
+    _listing(db, OWNER, "for_sale")
+    r = _grant(db, OWNER, category="prospective_trainer", email="New.Trainer@x.test")
+    assert r.status_code == 200 and r.json()["grant"]["status"] == "pending"
+    assert _grant(db, OWNER, category="prospective_trainer", email="new.trainer@x.test").status_code == 409
+
+    async def run():
+        wrong_role = {"id": "u-owner", "role": "horse_owner", "barn_id": "barn-9", "email": "new.trainer@x.test"}
+        assert await hlg.activate_pending_grants(db, wrong_role) == 0
+        trainer = {"id": "u-trainer", "role": "trainer", "barn_id": "barn-9", "email": "new.trainer@x.test"}
+        assert await hlg.activate_pending_grants(db, trainer) == 1
+        assert _horse(db)["ledger_viewer_user_ids"] == ["u-trainer"]
+        assert (await hlg.active_grants_for_user(db, trainer))[0]["category"] == "prospective_trainer"
+
+    asyncio.run(run())
+    assert _client(db, {"id": "u-trainer", "role": "trainer", "barn_id": "barn-9"}).get(
+        "/api/horses/h-bella/ledger-view").status_code == 200
+    mine = _client(db, {"id": "u-trainer", "role": "trainer", "barn_id": "barn-9"}).get("/api/me/ledger-access").json()
+    assert mine["count"] == 1 and mine["items"][0]["horse"]["name"] == "Bella"
+    assert any(a["action"] == "ledger_grant.activated" for a in _quiet_audit)
+
+
+# ---------------------------------------------------------------------------
+# The owner may end any access; ending it is not retroactive
+# ---------------------------------------------------------------------------
+
+def test_owner_ends_any_access_and_revocation_is_not_retroactive(_quiet_audit):
+    db = _db()
+    gid = _grant(db, TRAINER, user_id="vet-1").json()["grant"]["id"]
+    db.provider_visit_notes.rows.append({"id": "pvn-1", "horse_id": "h-bella", "barn_id": "barn-1",
+                                         "provider_user_id": "vet-1", "note": "hoof abscess drained"})
+    db.provider_invoices.rows.append({"id": "inv-1", "horse_id": "h-bella", "provider_user_id": "vet-1",
+                                      "status": "due", "amount_cents": 18000})
+    assert _client(db, TRAINER_2).post(f"/api/horses/h-bella/ledger-access/{gid}/revoke",
+                                       json={"reason": "not mine"}).status_code == 403
+    r = _client(db, OWNER).post(f"/api/horses/h-bella/ledger-access/{gid}/revoke", json={"reason": "Changed vets"})
+    assert r.status_code == 200, r.text
+    g = r.json()["grant"]
+    assert g["status"] == "revoked" and g["revoked_by_user_id"] == "owner-1" and g["revoke_reason"] == "Changed vets"
+    assert g["history"][-1]["event"] == "revoked" and g["history"][-1]["retained"]["authored_records"] is True
+    assert _horse(db)["ledger_viewer_user_ids"] == []
+    # Forward access ends; what the vet holds stays exactly as it was.
+    assert _client(db, VET).get("/api/horses/h-bella/ledger-view").status_code == 404
+    assert db.provider_visit_notes.rows[0]["note"] == "hoof abscess drained"
+    assert db.provider_invoices.rows[0]["status"] == "due" and db.provider_invoices.rows[0]["amount_cents"] == 18000
+    assert "provider_visit_notes" not in db.written and "provider_invoices" not in db.written
+    audit = next(a for a in _quiet_audit if a["action"] == "ledger_grant.revoked")
+    assert audit["metadata"]["retroactive"] is False
+    note = next(n for n in db.notifications.rows if n["event_type"] == "ledger_grant.revoked")
+    assert "stay with you" in note["summary"]
+    # Idempotent; and the trainer may still revoke their own live grants.
+    assert _client(db, OWNER).post(f"/api/horses/h-bella/ledger-access/{gid}/revoke",
+                                   json={"reason": "again"}).json()["noop"] is True
+    gid2 = _grant(db, TRAINER, user_id="farrier-1").json()["grant"]["id"]
+    assert _client(db, TRAINER).post(f"/api/horses/h-bella/ledger-access/{gid2}/revoke",
+                                     json={"reason": "done"}).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Custodian removal: reason, standing, initiation, owner approval
+# ---------------------------------------------------------------------------
+
+def _removal(db, by, horse="h-bella", **body):
+    return _client(db, by).post(f"/api/horses/{horse}/custodian-removals", json=body)
+
+
+def test_owner_removes_a_trainer_with_a_reason_and_approves_the_transfer_of_care(_quiet_audit):
+    db = _db()
+    issued = _grant(db, TRAINER, user_id="vet-1").json()["grant"]["id"]
+    assert _removal(db, OWNER, target_user_id="trainer-1").status_code == 422  # reason is required
+    assert _removal(db, OWNER, target_user_id="trainer-1", reason="").status_code == 422
+    assert _removal(db, OWNER, target_user_id="groom-1", reason="not a custodian").status_code == 409
+    assert _removal(db, OWNER, target_user_id="trainer-1", reason="Moving to a dressage program",
+                    successor_user_id="groom-1").status_code == 422  # a groom cannot take custody
+    r = _removal(db, OWNER, target_user_id="trainer-1", reason="Moving to a dressage program")
+    assert r.status_code == 200, r.text
+    row = r.json()["removal"]
+    assert row["status"] == "pending_owner_approval" and row["initiated_by_role"] == "owner"
+    assert row["target_role"] == "trainer" and row["account_standing"]["dependent_on_facility"] is False
+    assert _removal(db, OWNER, target_user_id="trainer-1", reason="again").status_code == 409  # one open request
+
+    assert _client(db, TRAINER_2).post(f"/api/horses/h-bella/custodian-removals/{row['id']}/approve",
+                                       json={"successor_user_id": "trainer-2"}).status_code == 403
+    assert _client(db, OWNER).post(f"/api/horses/h-bella/custodian-removals/{row['id']}/approve",
+                                   json={"successor_user_id": "trainer-1"}).status_code == 422
+    r = _client(db, OWNER).post(f"/api/horses/h-bella/custodian-removals/{row['id']}/approve",
+                                json={"successor_user_id": "trainer-2"})
+    assert r.status_code == 200, r.text
+    done = r.json()["removal"]
+    assert done["status"] == "approved" and done["successor_user_id"] == "trainer-2" and done["approved_by_user_id"] == "owner-1"
+    horse = _horse(db)
+    assert horse["trainer_id"] == "trainer-2" and horse["removed_custodian_user_ids"] == ["trainer-1"]
+    # The removed trainer has no forward authority on the horse ...
+    assert _grant(db, TRAINER, user_id="farrier-1").status_code == 403
+    assert _client(db, TRAINER).get("/api/horses/h-bella/ledger-access").status_code == 403
+    assert hlg.grantor_role(TRAINER, horse) is None and hlg.grantor_role(TRAINER_2, horse) == "trainer"
+    # ... and nothing is undone: the grant they issued stays until the owner says otherwise.
+    assert next(g for g in db.horse_access_grants.rows if g["id"] == issued)["status"] == "active"
+    audit = next(a for a in _quiet_audit if a["action"] == "custodian_removal.approved")
+    assert audit["metadata"]["retroactive"] is False and audit["metadata"]["successor_role"] == "trainer"
+    kinds = {n["user_id"]: n["summary"] for n in db.notifications.rows if n["event_type"] == "custodian_removal.approved"}
+    assert "stay with you" in kinds["trainer-1"] and "transfer of care to you" in kinds["trainer-2"]
+    assert _client(db, OWNER).post(f"/api/horses/h-bella/custodian-removals/{row['id']}/cancel",
+                                   json={}).status_code == 409
+
+
+def test_another_custodian_may_initiate_but_only_the_owner_finalises(_quiet_audit):
+    db = _db()
+    assert _removal(db, TRAINER, target_user_id="trainer-1", reason="myself").status_code == 422
+    assert _removal(db, GROOM, target_user_id="trainer-1", reason="not a custodian").status_code == 403
+    r = _removal(db, MANAGER, target_user_id="trainer-1", reason="Trainer left the facility",
+                 successor_user_id="trainer-2")
+    assert r.status_code == 200, r.text
+    row = r.json()["removal"]
+    assert row["status"] == "pending_owner_approval" and row["initiated_by_role"] == "barn_manager"
+    assert row["successor_user_id"] == "trainer-2"
+    note = next(n for n in db.notifications.rows if n["event_type"] == "custodian_removal.requested")
+    assert note["user_id"] == "owner-1" and "until you approve" in note["summary"]
+    assert _horse(db)["trainer_id"] == "trainer-1"  # nothing changes before the owner approves
+    assert _client(db, MANAGER).post(f"/api/horses/h-bella/custodian-removals/{row['id']}/approve",
+                                     json={"successor_user_id": "trainer-2"}).status_code == 403
+    assert _client(db, TRAINER).post(f"/api/horses/h-bella/custodian-removals/{row['id']}/cancel",
+                                     json={}).status_code == 403
+    listing = _client(db, OWNER).get("/api/horses/h-bella/ledger-access").json()
+    assert listing["custodian_removals"][0]["target"]["full_name"] == "Tess"
+    assert listing["custodian_removals"][0]["successor"]["full_name"] == "Theo"
+    r = _client(db, MANAGER).post(f"/api/horses/h-bella/custodian-removals/{row['id']}/cancel",
+                                  json={"reason": "resolved in person"})
+    assert r.status_code == 200 and r.json()["removal"]["status"] == "cancelled"
+    assert any(a["action"] == "custodian_removal.cancelled" for a in _quiet_audit)
+    # Barn owners and managers can be the target too.
+    r = _removal(db, OWNER, target_user_id="mgr-1", reason="Facility change")
+    assert r.status_code == 200 and r.json()["removal"]["target_role"] == "barn_manager"
+
+
+def test_a_facility_dependent_owner_must_fix_account_standing_first(_quiet_audit):
+    db = _db()
+    r = _removal(db, DEP_OWNER, horse="h-duke", target_user_id="trainer-1", reason="Leaving the barn")
+    assert r.status_code == 200, r.text
+    row = r.json()["removal"]
+    assert row["status"] == "blocked_account_standing"
+    assert row["account_standing"]["dependent_on_facility"] is True
+    assert row["account_standing"]["remedy"] == hlg.ACCOUNT_STANDING_REMEDY
+    r = _client(db, DEP_OWNER).post(f"/api/horses/h-duke/custodian-removals/{row['id']}/approve",
+                                    json={"successor_user_id": "trainer-2"})
+    assert r.status_code == 409 and r.json()["detail"] == hlg.ACCOUNT_STANDING_REMEDY
+    assert any(a["action"] == "custodian_removal.blocked" for a in _quiet_audit)
+    assert _horse(db, "h-duke")["trainer_id"] == "trainer-1"
+
+    # Dee is added to another trainer's subscription (a membership outside this facility).
+    db.account_memberships.rows.append({"id": "am-2", "user_id": "owner-dep", "account_type": "facility",
+                                        "barn_id": "barn-7", "membership_status": "active"})
+    r = _client(db, DEP_OWNER).post(f"/api/horses/h-duke/custodian-removals/{row['id']}/approve",
+                                    json={"successor_user_id": "trainer-2"})
+    assert r.status_code == 200, r.text
+    assert r.json()["removal"]["status"] == "approved"
+    assert r.json()["removal"]["account_standing"]["dependent_on_facility"] is False
+    assert _horse(db, "h-duke")["trainer_id"] == "trainer-2"
+
+    async def standing():
+        assert (await hlg.owner_account_standing(db, {"id": "x", "role": "horse_owner", "barn_id": None}, "barn-1"))[
+            "dependent_on_facility"] is False  # a standalone owner stands on their own
+        assert (await hlg.owner_account_standing(db, None, "barn-1"))["dependent_on_facility"] is True
+
+    asyncio.run(standing())

@@ -1,0 +1,716 @@
+"""core/horse_ledger_grants.py — horse-ledger access grants (FD-2026-09-09-27)
+and the owner's control over who receives what (FD-2026-09-09-28).
+
+Founder decision FD-2026-09-09-27 (docs/FOUNDER_DECISIONS_2026-09-09.md,
+10 Sep 2026), generalising the FD-08 leasee grant (core/leasee_grants.py):
+
+* Horse owners and trainers, and barn owners (``admin``) and barn managers,
+  may grant vets, farriers, and other providers access to the horse's
+  ledger, and prospective trainers, boarding facilities, and prospective
+  buyers or lessees when the horse is listed for sale or lease.
+* The granting party may redact owner-identifying and similar non-material
+  information. No user may remove or hide information material to a buyer,
+  lessee, or trainer (farrier records of foundering or repeated abscesses,
+  vet records, injuries, daily checks, alerts, the care profile).
+* The horse owner may remove any party at any time. Removal is not
+  retroactive: the removed user keeps what they already hold (records they
+  authored, invoices and payments made or due). Nothing is deleted.
+* Removing a barn owner, barn manager, or trainer (a *custodian*) requires
+  the horse owner to state why; if the owner's platform access rests on the
+  horse's attachment to the facility, the owner must first hold a Horse
+  Owner account or be added to another custodian's subscription; another
+  custodian may initiate the removal; it is final only when the owner
+  approves the transfer of care to the new authorized party.
+
+Shape
+-----
+``horse_access_grants`` rows with ``grant_type: "ledger_view"`` sit beside the
+FD-08 ``lessee`` rows:
+
+    id, barn_id, horse_id, grant_type, category, grantee_user_id | grantee_email,
+    granted_by_user_id, granted_by_role, status, scope ["read"], redactions[],
+    listing_state_at_grant, starts_at, ends_at, note, history[],
+    retained_after_revocation, created_at, updated_at, activated_at,
+    revoked_at, revoked_by_user_id, revoke_reason
+
+An active grant puts the grantee's user id into the horse's
+``ledger_viewer_user_ids`` list; the granted read (``compose_granted_view``)
+and the provider reads (core/provider_access.py, which folds ``provider``
+grants into the RF10 grant rows) key on the grant rows themselves.
+
+``custodian_removal_requests`` rows carry the FD-27 removal workflow; an
+approved removal puts the removed user into the horse's
+``removed_custodian_user_ids`` list, which the ledger reads refuse.
+
+The horse's ``listing`` field (``{"state", "set_by_user_id", "set_at"}``)
+gates the prospective categories.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any, Dict, Iterable, List, Optional
+
+from core import audit
+from core import leasee_grants as fd08
+from core.account_memberships import ACCOUNT_TYPE_INDIVIDUAL_OWNER, MEMBERSHIP_COLLECTION
+from core.provider_access import PROVIDER_ROLES
+
+DECISION = "FD-2026-09-09-27"
+OWNER_DECISION = "FD-2026-09-09-28"
+
+COLLECTION = fd08.COLLECTION
+GRANT_TYPE = "ledger_view"
+HORSE_FIELD = "ledger_viewer_user_ids"
+REMOVED_FIELD = "removed_custodian_user_ids"
+LISTING_FIELD = "listing"
+REMOVAL_COLLECTION = "custodian_removal_requests"
+
+STATUS_PENDING = fd08.STATUS_PENDING
+STATUS_ACTIVE = fd08.STATUS_ACTIVE
+STATUS_REVOKED = fd08.STATUS_REVOKED
+STATUS_EXPIRED = fd08.STATUS_EXPIRED
+
+SCOPE = ["read"]
+
+# --- categories -----------------------------------------------------------------------
+
+CATEGORY_PROVIDER = "provider"
+CATEGORY_PROSPECTIVE_TRAINER = "prospective_trainer"
+CATEGORY_BOARDING_FACILITY = "boarding_facility"
+CATEGORY_PROSPECTIVE_BUYER = "prospective_buyer"
+CATEGORY_PROSPECTIVE_LESSEE = "prospective_lessee"
+CATEGORIES = (CATEGORY_PROVIDER, CATEGORY_PROSPECTIVE_TRAINER, CATEGORY_BOARDING_FACILITY,
+              CATEGORY_PROSPECTIVE_BUYER, CATEGORY_PROSPECTIVE_LESSEE)
+
+CATEGORY_LABELS = {
+    CATEGORY_PROVIDER: "Vet, farrier, or other provider",
+    CATEGORY_PROSPECTIVE_TRAINER: "Prospective trainer",
+    CATEGORY_BOARDING_FACILITY: "Boarding facility",
+    CATEGORY_PROSPECTIVE_BUYER: "Prospective buyer",
+    CATEGORY_PROSPECTIVE_LESSEE: "Prospective lessee",
+}
+
+# Accounts a category may be granted to.
+GRANTEE_ROLES = {
+    CATEGORY_PROVIDER: frozenset(PROVIDER_ROLES),
+    CATEGORY_PROSPECTIVE_TRAINER: frozenset({"trainer"}),
+    CATEGORY_BOARDING_FACILITY: frozenset({"admin", "barn_manager"}),
+    CATEGORY_PROSPECTIVE_BUYER: frozenset({"horse_owner", "parent", "rider", "trainer", "admin", "barn_manager"}),
+    CATEGORY_PROSPECTIVE_LESSEE: frozenset({"horse_owner", "parent", "rider", "trainer", "admin", "barn_manager"}),
+}
+
+# --- listing state ----------------------------------------------------------------------
+
+LISTING_NOT_LISTED = "not_listed"
+LISTING_FOR_SALE = "for_sale"
+LISTING_FOR_LEASE = "for_lease"
+LISTING_FOR_SALE_OR_LEASE = "for_sale_or_lease"
+LISTING_STATES = (LISTING_NOT_LISTED, LISTING_FOR_SALE, LISTING_FOR_LEASE, LISTING_FOR_SALE_OR_LEASE)
+LISTED_STATES = frozenset({LISTING_FOR_SALE, LISTING_FOR_LEASE, LISTING_FOR_SALE_OR_LEASE})
+
+# The prospective categories need the horse listed; buyers need a sale listing,
+# lessees a lease listing. Providers never need a listing.
+LISTING_REQUIRED = {
+    CATEGORY_PROSPECTIVE_TRAINER: LISTED_STATES,
+    CATEGORY_BOARDING_FACILITY: LISTED_STATES,
+    CATEGORY_PROSPECTIVE_BUYER: frozenset({LISTING_FOR_SALE, LISTING_FOR_SALE_OR_LEASE}),
+    CATEGORY_PROSPECTIVE_LESSEE: frozenset({LISTING_FOR_LEASE, LISTING_FOR_SALE_OR_LEASE}),
+}
+
+# --- redaction: identity-only allowlist ---------------------------------------------------
+
+# What a grantor may withhold: who owns and pays for the horse, and how to
+# reach them. Nothing about the horse itself.
+REDACTIONS: Dict[str, Dict[str, Any]] = {
+    "owner_identity": {
+        "label": "Owner identity",
+        "fields": ("owner_id", "primary_owner_id", "secondary_owner_ids", "owner_user_id", "owner_user_ids",
+                   "ownership_structure", "owner_name", "owner_email", "owner_phone", "owner_contact",
+                   "guardian_user_id", "guardian_user_ids"),
+    },
+    "billing_identity": {
+        "label": "Billing and insurance identity",
+        "fields": ("insurance", "purchase_price", "billing_account_id", "payment_profile_id", "billing_notes"),
+    },
+    "emergency_contacts": {
+        "label": "Emergency contacts",
+        "fields": ("emergency_contact_ids", "emergency_contacts"),
+    },
+}
+REDACTION_KEYS = tuple(REDACTIONS)
+
+# What can never be withheld from a granted view (FD-27 no-hide rule). These
+# names are the sections of ``compose_granted_view``; a redaction request that
+# names any of them, or anything outside ``REDACTIONS``, is refused.
+MATERIAL_RECORDS = ("care_profile", "health", "farrier_history", "provider_visit_notes", "daily_checks",
+                    "alerts", "equipment", "service_providers", "injuries", "vet_records", "medications")
+NO_HIDE_RULE = ("Information material to a buyer, lessee, or trainer cannot be hidden: care, farrier, vet, "
+                "injury, daily-check, and alert records are always part of a granted view. Only owner identity, "
+                "billing identity, and emergency contacts may be redacted.")
+
+# --- custodian removal ----------------------------------------------------------------------
+
+CUSTODIAN_ROLES = ("trainer", "admin", "barn_manager")
+REMOVAL_PENDING = "pending_owner_approval"
+REMOVAL_BLOCKED = "blocked_account_standing"
+REMOVAL_APPROVED = "approved"
+REMOVAL_CANCELLED = "cancelled"
+REMOVAL_STATUSES = (REMOVAL_PENDING, REMOVAL_BLOCKED, REMOVAL_APPROVED, REMOVAL_CANCELLED)
+REMOVAL_REASON_MIN = 5
+ACCOUNT_STANDING_REMEDY = (
+    "This horse owner's platform access rests on the horse's attachment to this facility. Before the removal "
+    "can be approved the owner must sign up for a Horse Owner account, or be added to another barn admin's, "
+    "barn manager's, or trainer's subscription."
+)
+
+now_utc = fd08.now_utc
+iso = fd08.iso
+parse_iso = fd08.parse_iso
+effective_status = fd08.effective_status
+is_owner_of = fd08.is_owner_of
+is_assigned_trainer = fd08.is_assigned_trainer
+has_oversight = fd08.has_oversight
+
+
+def new_id() -> str:
+    return f"hlg_{uuid.uuid4().hex}"
+
+
+def _role(user: Dict[str, Any]) -> str:
+    return (user.get("role") or "").strip().lower()
+
+
+def _history(event: str, actor_id: Optional[str], now: datetime, **extra) -> Dict[str, Any]:
+    return {"at": iso(now), "event": event, "actor_user_id": actor_id, **extra}
+
+
+# --- who may do what ------------------------------------------------------------------------
+
+def is_removed_custodian(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    return bool(user.get("id")) and user.get("id") in (horse.get(REMOVED_FIELD) or [])
+
+
+def grantor_role(user: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
+    """``owner``, ``trainer``, ``admin`` (the barn owner), or ``barn_manager``
+    when the user may grant on this horse; None otherwise. A custodian the
+    owner has removed from the horse may not grant."""
+    if is_removed_custodian(user, horse):
+        return None
+    return fd08.grantor_role(user, horse)
+
+
+def may_revoke(user: Dict[str, Any], horse: Dict[str, Any], grant: Dict[str, Any]) -> bool:
+    """The owner may remove any party at any time; a trainer only the grants
+    they issued; barn owners and managers any."""
+    if is_removed_custodian(user, horse):
+        return False
+    return fd08.may_revoke(user, horse, grant)
+
+
+def may_view(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    return grantor_role(user, horse) is not None
+
+
+def custodian_role_of(user: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
+    """The custody this user holds over the horse: ``trainer`` when assigned,
+    ``admin`` or ``barn_manager`` when a facility role in the horse's barn."""
+    role = _role(user)
+    if role == "trainer" and is_assigned_trainer(user, horse):
+        return "trainer"
+    if role in ("admin", "barn_manager") and user.get("barn_id") == horse.get("barn_id"):
+        return role
+    return None
+
+
+# --- listing --------------------------------------------------------------------------------
+
+def listing_state(horse: Dict[str, Any]) -> str:
+    listing = horse.get(LISTING_FIELD) if isinstance(horse.get(LISTING_FIELD), dict) else {}
+    state = (listing or {}).get("state") or LISTING_NOT_LISTED
+    return state if state in LISTING_STATES else LISTING_NOT_LISTED
+
+
+def listing_allows(category: str, state: str) -> bool:
+    required = LISTING_REQUIRED.get(category)
+    return True if required is None else state in required
+
+
+def listing_requirement(category: str) -> Optional[str]:
+    if category == CATEGORY_PROSPECTIVE_BUYER:
+        return "listed for sale"
+    if category == CATEGORY_PROSPECTIVE_LESSEE:
+        return "listed for lease"
+    if category in LISTING_REQUIRED:
+        return "listed for sale or lease"
+    return None
+
+
+async def set_listing(db, *, horse: Dict[str, Any], actor: Dict[str, Any], state: str, request=None,
+                      now: Optional[datetime] = None) -> Dict[str, Any]:
+    if state not in LISTING_STATES:
+        raise ValueError(f"listing state must be one of {', '.join(LISTING_STATES)}")
+    current = now or now_utc()
+    listing = {"state": state, "set_by_user_id": actor.get("id"), "set_by_role": grantor_role(actor, horse),
+               "set_at": iso(current)}
+    await db.horses.update_one({"id": horse["id"]}, {"$set": {LISTING_FIELD: listing}})
+    await audit.record(
+        action="horse_listing.updated", user=actor, request=request, barn_id=horse.get("barn_id"),
+        resource_type="horse", resource_id=horse.get("id"),
+        metadata={"state": state, "previous_state": listing_state(horse)},
+    )
+    return listing
+
+
+# --- redaction ------------------------------------------------------------------------------
+
+def validate_redactions(redactions: Optional[Iterable[str]]) -> List[str]:
+    """The identity-only allowlist. Anything else, and any attempt to name a
+    material record, is refused with the no-hide rule."""
+    out: List[str] = []
+    for key in redactions or []:
+        key = (key or "").strip()
+        if not key:
+            continue
+        if key not in REDACTIONS:
+            raise ValueError(NO_HIDE_RULE)
+        if key not in out:
+            out.append(key)
+    return out
+
+
+def redacted_fields(redactions: Iterable[str]) -> List[str]:
+    fields: List[str] = []
+    for key in redactions or []:
+        for f in REDACTIONS.get(key, {}).get("fields", ()):
+            if f not in fields:
+                fields.append(f)
+    return fields
+
+
+def redact_horse(horse: Dict[str, Any], redactions: Iterable[str]) -> Dict[str, Any]:
+    drop = set(redacted_fields(redactions))
+    return {k: v for k, v in (horse or {}).items() if k not in drop}
+
+
+# --- documents --------------------------------------------------------------------------------
+
+RETAINED_AFTER_REVOCATION = {
+    "authored_records": True,
+    "invoices_and_payments_made_or_due": True,
+    "note": "Revocation ends forward access only; nothing the removed party authored or is owed is removed.",
+}
+
+
+def new_grant(*, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: str, category: str,
+              grantee_user_id: Optional[str], grantee_email: Optional[str], redactions: List[str],
+              ends_at: Optional[str], note: Optional[str], now: datetime) -> Dict[str, Any]:
+    ts = iso(now)
+    status = STATUS_ACTIVE if grantee_user_id else STATUS_PENDING
+    return {
+        "id": new_id(),
+        "barn_id": horse.get("barn_id"),
+        "horse_id": horse.get("id"),
+        "grant_type": GRANT_TYPE,
+        "category": category,
+        "grantee_user_id": grantee_user_id,
+        "grantee_email": (grantee_email or "").strip().lower() or None,
+        "granted_by_user_id": grantor.get("id"),
+        "granted_by_role": grantor_kind,
+        "status": status,
+        "scope": list(SCOPE),
+        "redactions": list(redactions),
+        "listing_state_at_grant": listing_state(horse),
+        "starts_at": ts,
+        "ends_at": ends_at,
+        "note": (note or "").strip() or None,
+        "history": [_history("granted", grantor.get("id"), now, granted_by_role=grantor_kind, category=category,
+                             status=status, redactions=list(redactions), ends_at=ends_at)],
+        "retained_after_revocation": dict(RETAINED_AFTER_REVOCATION),
+        "created_at": ts,
+        "updated_at": ts,
+        "activated_at": ts if status == STATUS_ACTIVE else None,
+        "revoked_at": None,
+        "revoked_by_user_id": None,
+        "revoke_reason": None,
+    }
+
+
+VIEW_KEYS = ("id", "barn_id", "horse_id", "grant_type", "category", "grantee_user_id", "grantee_email",
+             "granted_by_user_id", "granted_by_role", "scope", "redactions", "listing_state_at_grant", "starts_at",
+             "ends_at", "note", "retained_after_revocation", "created_at", "updated_at", "activated_at",
+             "revoked_at", "revoked_by_user_id", "revoke_reason", "history")
+
+
+def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+    out = {k: grant.get(k) for k in VIEW_KEYS}
+    out["status"] = effective_status(grant, now)
+    out["category_label"] = CATEGORY_LABELS.get(grant.get("category"), grant.get("category"))
+    out["redacted_fields"] = redacted_fields(grant.get("redactions") or [])
+    return out
+
+
+# --- writes -------------------------------------------------------------------------------------
+
+async def _add_viewer(db, horse_id: str, user_id: str) -> None:
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, HORSE_FIELD: 1})
+    current = list((horse or {}).get(HORSE_FIELD) or [])
+    if user_id not in current:
+        current.append(user_id)
+        await db.horses.update_one({"id": horse_id}, {"$set": {HORSE_FIELD: current}})
+
+
+async def _remove_viewer(db, horse_id: str, user_id: Optional[str]) -> None:
+    if not user_id:
+        return
+    other = await db[COLLECTION].find_one(
+        {"horse_id": horse_id, "grant_type": GRANT_TYPE, "grantee_user_id": user_id, "status": STATUS_ACTIVE},
+        {"_id": 0, "id": 1})
+    if other:
+        return
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, HORSE_FIELD: 1})
+    current = [u for u in ((horse or {}).get(HORSE_FIELD) or []) if u != user_id]
+    await db.horses.update_one({"id": horse_id}, {"$set": {HORSE_FIELD: current}})
+
+
+async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: str, category: str,
+                grantee: Optional[Dict[str, Any]], grantee_email: Optional[str], redactions: Iterable[str],
+                ends_at: Optional[str], note: Optional[str], request=None,
+                now: Optional[datetime] = None) -> Dict[str, Any]:
+    current = now or now_utc()
+    doc = new_grant(horse=horse, grantor=grantor, grantor_kind=grantor_kind, category=category,
+                    grantee_user_id=(grantee or {}).get("id"),
+                    grantee_email=grantee_email or (grantee or {}).get("email"),
+                    redactions=validate_redactions(redactions), ends_at=ends_at, note=note, now=current)
+    await db[COLLECTION].insert_one(dict(doc))
+    if doc["status"] == STATUS_ACTIVE:
+        await _add_viewer(db, horse["id"], doc["grantee_user_id"])
+    await audit.record(
+        action="ledger_grant.created", user=grantor, request=request, barn_id=horse.get("barn_id"),
+        resource_type="horse_access_grant", resource_id=doc["id"],
+        metadata={"horse_id": horse.get("id"), "category": category, "grantee_user_id": doc["grantee_user_id"],
+                  "grantee_email_domain": (doc["grantee_email"].split("@")[-1] if doc["grantee_email"] else None),
+                  "granted_by_role": grantor_kind, "status": doc["status"], "redactions": doc["redactions"],
+                  "listing_state": doc["listing_state_at_grant"], "ends_at": ends_at},
+    )
+    return doc
+
+
+async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason: str, request=None,
+                 now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Non-retroactive: forward access ends; nothing the grantee authored or
+    is owed is touched (``retained_after_revocation`` says so on the row)."""
+    current = now or now_utc()
+    history = list(grant_row.get("history") or []) + [
+        _history("revoked", actor.get("id"), current, reason=reason, previous_status=grant_row.get("status"),
+                 retained=dict(RETAINED_AFTER_REVOCATION))]
+    await db[COLLECTION].update_one(
+        {"id": grant_row["id"]},
+        {"$set": {"status": STATUS_REVOKED, "revoked_at": iso(current), "revoked_by_user_id": actor.get("id"),
+                  "revoke_reason": reason, "history": history, "updated_at": iso(current),
+                  "retained_after_revocation": dict(RETAINED_AFTER_REVOCATION)}},
+    )
+    await _remove_viewer(db, grant_row["horse_id"], grant_row.get("grantee_user_id"))
+    await audit.record(
+        action="ledger_grant.revoked", user=actor, request=request, barn_id=grant_row.get("barn_id"),
+        resource_type="horse_access_grant", resource_id=grant_row["id"],
+        metadata={"horse_id": grant_row.get("horse_id"), "category": grant_row.get("category"),
+                  "grantee_user_id": grant_row.get("grantee_user_id"), "reason": reason,
+                  "previous_status": grant_row.get("status"), "retroactive": False},
+    )
+    return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
+
+
+async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[datetime] = None) -> int:
+    """When an account is created: every pending FD-27 grant addressed to this
+    email whose category admits the account's role becomes active. Cross-barn
+    is allowed; prospective parties are usually outside the barn."""
+    email = (user.get("email") or "").strip().lower()
+    if not email or not user.get("id"):
+        return 0
+    current = now or now_utc()
+    rows = await db[COLLECTION].find(
+        {"grant_type": GRANT_TYPE, "status": STATUS_PENDING, "grantee_email": email}, {"_id": 0}).to_list(200)
+    activated = 0
+    for row in rows:
+        if _role(user) not in GRANTEE_ROLES.get(row.get("category"), frozenset()):
+            continue
+        history = list(row.get("history") or []) + [_history("activated", user.get("id"), current, via="account")]
+        await db[COLLECTION].update_one(
+            {"id": row["id"]},
+            {"$set": {"status": STATUS_ACTIVE, "grantee_user_id": user.get("id"), "activated_at": iso(current),
+                      "history": history, "updated_at": iso(current)}},
+        )
+        await _add_viewer(db, row["horse_id"], user["id"])
+        await audit.record(
+            action="ledger_grant.activated", actor_role="system", barn_id=row.get("barn_id"),
+            resource_type="horse_access_grant", resource_id=row["id"],
+            metadata={"horse_id": row.get("horse_id"), "category": row.get("category"),
+                      "grantee_user_id": user.get("id")},
+        )
+        activated += 1
+    return activated
+
+
+async def active_grants_for_user(db, user: Dict[str, Any], now: Optional[datetime] = None,
+                                 horse_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    query: Dict[str, Any] = {"grant_type": GRANT_TYPE, "grantee_user_id": user.get("id"), "status": STATUS_ACTIVE}
+    if horse_id:
+        query["horse_id"] = horse_id
+    rows = await db[COLLECTION].find(query, {"_id": 0}).to_list(500)
+    current = now or now_utc()
+    return [row for row in rows if effective_status(row, current) == STATUS_ACTIVE]
+
+
+async def provider_grant_rows(db, user: Dict[str, Any], now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """FD-27 ``provider`` grants shaped like RF10 ``horse_provider_assignments``
+    rows so core/provider_access.py folds them into every provider read."""
+    if _role(user) not in PROVIDER_ROLES:
+        return []
+    if getattr(db, COLLECTION, None) is None:  # a store without the grants collection has no FD-27 grants
+        return []
+    category_by_role = {"veterinarian": "vet", "farrier": "farrier"}
+    rows = []
+    for row in await active_grants_for_user(db, user, now):
+        if row.get("category") != CATEGORY_PROVIDER:
+            continue
+        rows.append({
+            "id": row["id"], "horse_id": row.get("horse_id"), "barn_id": row.get("barn_id"),
+            "provider_user_id": row.get("grantee_user_id"), "status": STATUS_ACTIVE,
+            "category": category_by_role.get(_role(user), "other"),
+            "source": "fd27_grant", "redactions": list(row.get("redactions") or []),
+        })
+    return rows
+
+
+# --- the granted read ----------------------------------------------------------------------------
+
+def _identity(horse: Dict[str, Any]) -> Dict[str, Any]:
+    keys = ("id", "barn_id", "name", "barn_name", "breed", "age", "dob", "color", "height_hands", "discipline",
+            "sex", "markings", "photo_url", "registered_name", "show_name", "stall", "status", "microchip_number",
+            "tattoo_number", "registry_numbers", "ownership_structure", "primary_owner_id", "owner_id",
+            "secondary_owner_ids", "owner_user_ids", "emergency_contact_ids", "insurance", "purchase_price",
+            "allergies", "emergency_notes", "behavior_flags", "trainer_id", "listing")
+    return {k: horse.get(k) for k in keys if k in horse}
+
+
+async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, Any]) -> Dict[str, Any]:
+    """What a grantee sees: the horse's ledger with only the grant's identity
+    redactions applied. Every material record section is always present
+    (empty when nothing is recorded), which is how the no-hide rule reads."""
+    horse_id = horse.get("id")
+    redactions = list(grant_row.get("redactions") or [])
+    identity = redact_horse(_identity(horse), redactions)
+    profile = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
+    care_profile = {k: profile.get(k) for k in ("feeding", "hay_access", "stall_bedding", "turnout",
+                                                 "handling_behavior", "riding_training") if profile.get(k)}
+    meds = await db.medications.find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
+    vet_records = await db.vet_records.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1).to_list(100)
+    injuries = await db.injuries.find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
+    wellness = await db.wellness.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(20)
+    farrier = await db.farrier_history.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1).to_list(100)
+    notes = await db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(100)
+    checks = await db.horse_daily_check_logs.find({"horse_id": horse_id}, {"_id": 0}).sort("checked_at", -1).to_list(20)
+    alerts = await db.horse_ledger_alerts.find(
+        {"horse_id": horse_id, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0}).to_list(50)
+    equipment = await db.horse_equipment.find({"horse_id": horse_id, "status": {"$ne": "retired"}}, {"_id": 0}).to_list(100)
+    providers = await db.horse_provider_assignments.find({"horse_id": horse_id}, {"_id": 0}).to_list(100)
+    return {
+        "horse_id": horse_id,
+        "grant_id": grant_row.get("id"),
+        "category": grant_row.get("category"),
+        "view": "granted",
+        "decision": DECISION,
+        "listing": listing_state(horse),
+        "redactions_applied": redactions,
+        "redacted_fields": redacted_fields(redactions),
+        "material_records_notice": NO_HIDE_RULE,
+        "identity": identity,
+        "care_profile": care_profile,
+        "health": {"medications": meds, "vet_records": vet_records, "injuries": injuries, "wellness": wellness,
+                   "allergies": horse.get("allergies") or []},
+        "farrier_history": farrier,
+        "provider_visit_notes": notes,
+        "daily_checks": checks,
+        "alerts": alerts,
+        "equipment": equipment,
+        "service_providers": providers,
+    }
+
+
+# --- custodian removal (reasoned, standing-checked, owner-approved transfer of care) ---------------
+
+async def owner_account_standing(db, owner: Optional[Dict[str, Any]], facility_barn_id: Optional[str]) -> Dict[str, Any]:
+    """Does this owner's platform access rest on the horse's attachment to
+    the facility? Not dependent when the owner holds an individual Horse
+    Owner account (a standalone owner, or an ``individual_owner`` membership)
+    or a membership in another account. Dependent otherwise."""
+    if not owner:
+        return {"dependent_on_facility": True, "basis": "owner account not found", "remedy": ACCOUNT_STANDING_REMEDY}
+    if _role(owner) == "horse_owner" and not owner.get("barn_id"):
+        return {"dependent_on_facility": False, "basis": "standalone horse owner account", "remedy": None}
+    rows = await db[MEMBERSHIP_COLLECTION].find({"user_id": owner.get("id")}, {"_id": 0}).to_list(100)
+    for row in rows:
+        if row.get("account_type") == ACCOUNT_TYPE_INDIVIDUAL_OWNER:
+            return {"dependent_on_facility": False, "basis": "individual owner membership", "remedy": None}
+    for row in rows:
+        if row.get("barn_id") and row.get("barn_id") != facility_barn_id \
+                and (row.get("membership_status") or "active") == "active":
+            return {"dependent_on_facility": False, "basis": f"membership in another account ({row.get('barn_id')})",
+                    "remedy": None}
+    return {"dependent_on_facility": True, "basis": "only membership is the horse's facility",
+            "remedy": ACCOUNT_STANDING_REMEDY}
+
+
+def _horse_owner_id(horse: Dict[str, Any]) -> Optional[str]:
+    for f in fd08.OWNER_FIELDS:
+        if horse.get(f):
+            return horse.get(f)
+    for f in fd08.OWNER_LIST_FIELDS:
+        if horse.get(f):
+            return (horse.get(f) or [None])[0]
+    return None
+
+
+async def horse_owner_user(db, horse: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    owner_id = _horse_owner_id(horse)
+    if not owner_id:
+        return None
+    return await db.users.find_one({"id": owner_id}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1, "email": 1,
+                                                       "full_name": 1})
+
+
+def new_removal_request(*, horse: Dict[str, Any], initiator: Dict[str, Any], initiator_role: str,
+                        target: Dict[str, Any], target_role: str, reason: str,
+                        successor: Optional[Dict[str, Any]], standing: Dict[str, Any], now: datetime) -> Dict[str, Any]:
+    ts = iso(now)
+    status = REMOVAL_BLOCKED if standing.get("dependent_on_facility") else REMOVAL_PENDING
+    return {
+        "id": f"hcr_{uuid.uuid4().hex}",
+        "barn_id": horse.get("barn_id"),
+        "horse_id": horse.get("id"),
+        "owner_user_id": _horse_owner_id(horse),
+        "target_user_id": target.get("id"),
+        "target_role": target_role,
+        "initiated_by_user_id": initiator.get("id"),
+        "initiated_by_role": initiator_role,
+        "reason": reason.strip(),
+        "successor_user_id": (successor or {}).get("id"),
+        "successor_role": _role(successor) if successor else None,
+        "status": status,
+        "account_standing": dict(standing),
+        "history": [_history("requested", initiator.get("id"), now, initiated_by_role=initiator_role,
+                             target_role=target_role, status=status)],
+        "created_at": ts,
+        "updated_at": ts,
+        "approved_at": None,
+        "approved_by_user_id": None,
+        "cancelled_at": None,
+    }
+
+
+REMOVAL_VIEW_KEYS = ("id", "barn_id", "horse_id", "owner_user_id", "target_user_id", "target_role",
+                     "initiated_by_user_id", "initiated_by_role", "reason", "successor_user_id", "successor_role",
+                     "status", "account_standing", "history", "created_at", "updated_at", "approved_at",
+                     "approved_by_user_id", "cancelled_at")
+
+
+def removal_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: row.get(k) for k in REMOVAL_VIEW_KEYS}
+
+
+async def request_removal(db, *, horse: Dict[str, Any], initiator: Dict[str, Any], initiator_role: str,
+                          target: Dict[str, Any], target_role: str, reason: str,
+                          successor: Optional[Dict[str, Any]], request=None,
+                          now: Optional[datetime] = None) -> Dict[str, Any]:
+    current = now or now_utc()
+    owner = await horse_owner_user(db, horse)
+    standing = await owner_account_standing(db, owner, horse.get("barn_id"))
+    doc = new_removal_request(horse=horse, initiator=initiator, initiator_role=initiator_role, target=target,
+                              target_role=target_role, reason=reason, successor=successor, standing=standing,
+                              now=current)
+    await db[REMOVAL_COLLECTION].insert_one(dict(doc))
+    await audit.record(
+        action="custodian_removal.requested", user=initiator, request=request, barn_id=horse.get("barn_id"),
+        resource_type="custodian_removal_request", resource_id=doc["id"],
+        metadata={"horse_id": horse.get("id"), "target_user_id": target.get("id"), "target_role": target_role,
+                  "initiated_by_role": initiator_role, "status": doc["status"],
+                  "dependent_on_facility": standing.get("dependent_on_facility"),
+                  "successor_user_id": doc["successor_user_id"]},
+    )
+    return doc
+
+
+async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse: Dict[str, Any],
+                          successor: Dict[str, Any], request=None,
+                          now: Optional[datetime] = None) -> Dict[str, Any]:
+    """The owner approves the transfer of care to the successor. Re-checks
+    account standing (the owner may have fixed it since the request), then:
+    the target loses forward ledger access on this horse, a removed trainer's
+    assignment passes to a trainer successor, and the grants the target issued
+    stay (the owner may revoke them separately). Nothing is deleted."""
+    current = now or now_utc()
+    standing = await owner_account_standing(db, owner, horse.get("barn_id"))
+    if standing.get("dependent_on_facility"):
+        history = list(row.get("history") or []) + [_history("blocked", owner.get("id"), current,
+                                                              basis=standing.get("basis"))]
+        await db[REMOVAL_COLLECTION].update_one(
+            {"id": row["id"]},
+            {"$set": {"status": REMOVAL_BLOCKED, "account_standing": standing, "history": history,
+                      "updated_at": iso(current)}})
+        await audit.record(
+            action="custodian_removal.blocked", user=owner, request=request, barn_id=horse.get("barn_id"),
+            resource_type="custodian_removal_request", resource_id=row["id"],
+            metadata={"horse_id": horse.get("id"), "basis": standing.get("basis")},
+        )
+        raise PermissionError(ACCOUNT_STANDING_REMEDY)
+    removed = list(horse.get(REMOVED_FIELD) or [])
+    if row["target_user_id"] not in removed:
+        removed.append(row["target_user_id"])
+    horse_set: Dict[str, Any] = {REMOVED_FIELD: removed}
+    if row.get("target_role") == "trainer" and _role(successor) == "trainer":
+        for f in fd08.TRAINER_FIELDS:
+            if horse.get(f) == row["target_user_id"]:
+                horse_set[f] = successor.get("id")
+        if not any(horse.get(f) for f in fd08.TRAINER_FIELDS):
+            horse_set["trainer_id"] = successor.get("id")
+    await db.horses.update_one({"id": horse["id"]}, {"$set": horse_set})
+    history = list(row.get("history") or []) + [_history("approved", owner.get("id"), current,
+                                                          successor_user_id=successor.get("id"),
+                                                          successor_role=_role(successor))]
+    await db[REMOVAL_COLLECTION].update_one(
+        {"id": row["id"]},
+        {"$set": {"status": REMOVAL_APPROVED, "approved_at": iso(current), "approved_by_user_id": owner.get("id"),
+                  "successor_user_id": successor.get("id"), "successor_role": _role(successor),
+                  "account_standing": standing, "history": history, "updated_at": iso(current)}})
+    await audit.record(
+        action="custodian_removal.approved", user=owner, request=request, barn_id=horse.get("barn_id"),
+        resource_type="custodian_removal_request", resource_id=row["id"],
+        metadata={"horse_id": horse.get("id"), "target_user_id": row.get("target_user_id"),
+                  "target_role": row.get("target_role"), "successor_user_id": successor.get("id"),
+                  "successor_role": _role(successor), "retroactive": False},
+    )
+    return await db[REMOVAL_COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+
+
+async def cancel_removal(db, *, row: Dict[str, Any], actor: Dict[str, Any], reason: Optional[str], request=None,
+                         now: Optional[datetime] = None) -> Dict[str, Any]:
+    current = now or now_utc()
+    history = list(row.get("history") or []) + [_history("cancelled", actor.get("id"), current, reason=reason)]
+    await db[REMOVAL_COLLECTION].update_one(
+        {"id": row["id"]},
+        {"$set": {"status": REMOVAL_CANCELLED, "cancelled_at": iso(current), "history": history,
+                  "updated_at": iso(current)}})
+    await audit.record(
+        action="custodian_removal.cancelled", user=actor, request=request, barn_id=row.get("barn_id"),
+        resource_type="custodian_removal_request", resource_id=row["id"],
+        metadata={"horse_id": row.get("horse_id"), "reason": reason},
+    )
+    return await db[REMOVAL_COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+
+
+async def ensure_horse_ledger_grant_indexes(db) -> None:
+    await db[COLLECTION].create_index([("grant_type", 1), ("category", 1), ("status", 1)])
+    await db[REMOVAL_COLLECTION].create_index("id", unique=True)
+    await db[REMOVAL_COLLECTION].create_index([("horse_id", 1), ("status", 1)])
+    await db[REMOVAL_COLLECTION].create_index([("target_user_id", 1), ("status", 1)])
