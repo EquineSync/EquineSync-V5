@@ -89,4 +89,6 @@ These `FOUNDER_DECISIONS` rows were not on the 9 Sep register. On 9 Sep engineer
 
 **Still open by design: RF19** (accept, fail, defer, or rerun each UAT row). Trainer UAT scenario decision is made, but acceptance depends on staging rehearsal evidence capture and Founder review; the row stays "requires founder review" with that reason.
 
-**Open question for the founder (FD-30):** the 10 Sep list places Rider / Lesson Program Participant (Over 18) and Parent / Guardian of Rider in public sign-up, while the 9 Sep set accepted rider, guardian, and staff access as invite-first with a limited-trial fallback. Engineering's assumption until told otherwise: those two public paths create the account in the limited-trial posture and wait for a facility connection, which keeps both decisions true.
+**Rider and guardian public sign-up (FD-30, founder ruling 10 Sep):** Rider / Lesson Program Participant (Over 18) and Parent / Guardian of Rider may sign up publicly into the limited-trial posture, and must provide the facility name, the name of the point of contact at the facility, the facility or trainer phone number, and the facility's city and state. Those fields let the facility connection be made; the 9 Sep invite-first rule stands for staff.
+
+**Build order (founder approval 10 Sep):** FD-29 readiness rubric first; then FD-28 and FD-27 together; then FD-30; then FD-31.

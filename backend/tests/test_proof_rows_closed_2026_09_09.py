@@ -70,7 +70,8 @@ def test_revised_decisions_carry_their_substance():
     assert "RF4 is retired" in rubric and "straightforward outline" in rubric
     signup = _row(rf5.FOUNDER_DECISIONS, "Accept the first public enrollment path order and labels.")["notes"]
     for needle in ("Horse Trainer with Rider Lesson Program", "Equine Facility Owner", "Bodyworker",
-                   "Prospective Horse Owner", "Parent / Guardian of Rider"):
+                   "Prospective Horse Owner", "Parent / Guardian of Rider", "limited-trial posture",
+                   "facility point of contact"):
         assert needle in signup, needle
     admin = _row(rf5.FOUNDER_DECISIONS, "Accept admin account-health inventory as RF5 opening evidence only.")["notes"]
     assert "'Admin' means an EquineSync employee" in admin and "'Barn Admin' means a client" in admin
@@ -113,7 +114,8 @@ def test_decisions_doc_records_the_closures_and_the_open_row():
     for needle in ("Horse-ledger access grants", "foundering", "Owner always sees everything about their horse",
                    "RF4 retired", "Horse Trainer with Rider Lesson Program", "Equine Facility Manager",
                    "\"Barn Admin\" means a client facility administrator", "four required scenarios",
-                   "Open question for the founder (FD-30)", "docs/STAGING_REHEARSAL_RUNBOOK.md"):
+                   "Rider and guardian public sign-up (FD-30, founder ruling 10 Sep)", "Build order (founder approval 10 Sep)",
+                   "docs/STAGING_REHEARSAL_RUNBOOK.md"):
         assert needle in text, needle
 
 

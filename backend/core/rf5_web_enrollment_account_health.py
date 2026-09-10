@@ -64,7 +64,10 @@ FOUNDER_DECISIONS = [
                  "English, or Combination, each lesson option asking for disciplines; Other; Combination for the "
                  "owner); Veterinarian / Equine Health Professional; Farrier; Bodyworker; Other Equine Service "
                  "Provider (specify); Rider / Lesson Program Participant (over 18); Parent / Guardian of Rider; "
-                 "Prospective Horse Owner; Other. The current four-path selector stays until that ships. "
+                 "Prospective Horse Owner; Other. Riders over 18 and guardians sign up publicly into the "
+                 "limited-trial posture and must give the facility name, the facility point of contact, the "
+                 "facility or trainer phone, and the facility's city and state. The current four-path selector "
+                 "stays until that ships. "
                  "Founder decision, 10 Sep 2026, replacing the 9 Sep default.",
     },
     {
