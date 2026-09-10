@@ -45,10 +45,10 @@ FOUNDER_DECISIONS = [
         "decision": "Confirm production storage provider and retention.",
         "status": "decided 2026-09-09",
         "phase": "RF14, RF18",
-        "notes": "FD-2026-09-09-20: Cloudflare R2 objects; retention table recorded in "
-                 "docs/FOUNDER_DECISIONS_2026-09-09.md. Previously: RF14 records scan upload intents only; "
-                 "production storage, retention, signed-document archival, and deletion SLAs need owner "
-                 "acceptance.",
+        "notes": "FD-2026-09-09-20: Cloudflare R2 objects; Supabase approved but not used; the retention "
+                 "table and the archival and deletion SLAs are recorded in docs/SERVICE_PROVIDER_REGISTER.md "
+                 "(the service register). Previously: RF14 records scan upload intents only; production "
+                 "storage, retention, signed-document archival, and deletion SLAs need owner acceptance.",
     },
     {
         "decision": "Confirm live DocuSign timing.",
@@ -87,6 +87,8 @@ def build_rf14_documents_signatures_storage_consolidation(root: Path = ROOT) -> 
     rf10_doc = _read(root, "docs/RF10_SERVICE_PROVIDER_CARE_PARTNER.md")
     rf14_plan = _read(root, "docs/RF14_DOCUMENTS_SIGNATURES_STORAGE_CONSOLIDATION_PLAN.md")
     rf14_tests = _read(root, "backend/tests/test_rf14_documents_signatures_storage_consolidation.py")
+    service_register = _read(root, "docs/SERVICE_PROVIDER_REGISTER.md")
+    storage_module = _read(root, "backend/storage.py")
 
     rows = [
         RF14Row(
@@ -220,7 +222,33 @@ def build_rf14_documents_signatures_storage_consolidation(root: Path = ROOT) -> 
             )
             else "blocked",
             evidence="Document scan preparation returns an upload-intent manifest and explicitly does not claim an external file mutation by RF14.",
-            next_action="Founder should accept production storage provider, retention, deletion, and signed-document archival requirements before launch claims.",
+            next_action="Accepted by FD-2026-09-09-20: Cloudflare R2, the retention table, and the archival and "
+                        "deletion SLAs are recorded in docs/SERVICE_PROVIDER_REGISTER.md (the row below).",
+        ),
+        RF14Row(
+            key="storage_retention_register_recorded",
+            area="Storage provider, retention, and deletion SLAs (FD-2026-09-09-20)",
+            status="ready"
+            if _contains_all(
+                service_register,
+                [
+                    "FD-2026-09-09-20",
+                    "Cloudflare R2",
+                    "Supabase",
+                    "approved, not used",
+                    "Deleted-user export window | 30 days",
+                    "Soft-delete recovery | 30 days",
+                    "7 years",
+                    "within 90 days of the request",
+                    "## 3. Archival and deletion SLAs",
+                ],
+            )
+            and "STORAGE_PROVIDER" in storage_module
+            else "blocked",
+            evidence="docs/SERVICE_PROVIDER_REGISTER.md records every approved provider (Supabase approved but "
+                     "unused), the decided retention table, and the archival and deletion SLAs; backend/storage.py "
+                     "targets R2 through the S3-compatible variables.",
+            next_action="Build the retention job the table specifies; until then the SLAs are operated by hand.",
         ),
         RF14Row(
             key="owner_document_visibility_boundary",

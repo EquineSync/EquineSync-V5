@@ -1,0 +1,182 @@
+"""FD-2026-09-09-20 and FD-2026-09-09-04 — the service provider register with
+the retention table and deletion SLAs, and the Stead decision note with
+accession by exact bytes.
+
+Founder decisions, 9 Sep 2026 (with the same-day clarification that
+Supabase is not used and is only an approved provider for later): these
+tests pin the register's content against the decision text, the RF14 proof
+row that reads it, the Stead note's supersession rule, and the accession
+script's byte-exact record.
+
+No database, no network.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from scripts import stead_accession  # noqa: E402
+
+REGISTER = ROOT / "docs" / "SERVICE_PROVIDER_REGISTER.md"
+STEAD = ROOT / "docs" / "STEAD_DECISION_NOTE.md"
+DECISIONS = ROOT / "docs" / "FOUNDER_DECISIONS_2026-09-09.md"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# FD-20: the register
+# ---------------------------------------------------------------------------
+
+def test_register_records_r2_atlas_and_supabase_as_approved_but_unused():
+    text = _read(REGISTER)
+    assert "FD-2026-09-09-20" in text
+    assert "Cloudflare R2" in text and "MongoDB Atlas" in text
+    supabase_row = next(line for line in text.splitlines() if line.startswith("| **Supabase**"))
+    assert "approved, not used" in supabase_row and "no data is held" in supabase_row
+    assert "STORAGE_PROVIDER=r2" in text and "backend/storage.py" in text
+    # Every provider the runtime is configured for has a row.
+    for provider in ("Stripe", "Resend", "Twilio", "DocuSign", "OpenAI", "Render", "Vercel", "Sentry", "GitHub"):
+        assert f"| {provider} |" in text, provider
+    assert "Twilio" in text and "TWILIO_SMS_ENABLED=false" in text  # SMS stays off (FD-18)
+    assert "FD-OPS-036" in text  # vault policy: secrets never in the repo
+
+
+def test_register_carries_the_decided_retention_table_and_slas():
+    text = _read(REGISTER)
+    for needle in (
+        "| Active customer records", "while the account is active",
+        "| Deleted-user export window | 30 days",
+        "| Soft-delete recovery | 30 days",
+        "| Routine backups | 30 days, unless the provider's default is longer",
+        "| Legal and audit records", "| 7 years |",
+        "| Irreversible deletion | completed within 90 days of the request, unless a legal hold applies",
+        "## 3. Archival and deletion SLAs",
+        "Irreversible deletion complete | within 90 days of the request (legal hold excepted)",
+        "Legal hold |",
+        "Provider offboarding |",
+    ):
+        assert needle in text, needle
+    # Honest about what is built: no automated retention job yet.
+    assert "No automated deletion or archival job exists yet" in text
+    assert "PIA v0.4" in text
+
+
+def test_rf14_reads_the_register_and_the_decision_docs_point_to_it():
+    rf14 = _read(BACKEND / "core" / "rf14_documents_signatures_storage_consolidation.py")
+    assert 'service_register = _read(root, "docs/SERVICE_PROVIDER_REGISTER.md")' in rf14
+    assert 'key="storage_retention_register_recorded"' in rf14
+    assert "Accepted by FD-2026-09-09-20" in rf14
+    cutover = _read(ROOT / "docs" / "V5_PRODUCTION_CUTOVER_PLAN.md")
+    assert "docs/SERVICE_PROVIDER_REGISTER.md" in cutover
+    decisions = _read(DECISIONS)
+    fd20 = next(line for line in decisions.splitlines() if line.startswith("| FD-2026-09-09-20 |"))
+    assert "docs/SERVICE_PROVIDER_REGISTER.md" in fd20 and "Recorded" in fd20
+
+
+# ---------------------------------------------------------------------------
+# FD-04: Stead
+# ---------------------------------------------------------------------------
+
+def test_stead_note_records_supersession_until_an_accession_exists():
+    text = _read(STEAD)
+    assert "FD-2026-09-09-04" in text
+    assert "SUPERSESSION IN EFFECT" in text
+    assert "explicitly superseded by the V5 implementation record" in text
+    assert "no launch claim may reference Stead by name" in text
+    assert "backend/scripts/stead_accession.py" in text
+    row = next(line for line in text.splitlines() if line.startswith("| 0.3.1 |"))
+    assert "none yet" in row and "superseded by the V5 implementation record" in row
+    decisions = _read(DECISIONS)
+    fd04 = next(line for line in decisions.splitlines() if line.startswith("| FD-2026-09-09-04 |"))
+    assert "docs/STEAD_DECISION_NOTE.md" in fd04
+
+
+def test_repository_holds_no_stead_component():
+    """The note's factual claim: the only occurrences of the name are the
+    note and the decision register (and this test)."""
+    hits = []
+    # Source and docs only: CI logs and build outputs in the working tree
+    # (collection logs list this test file's own name) are not the product.
+    roots = [ROOT / "backend", ROOT / "frontend" / "src", ROOT / "docs", ROOT / "scripts"]
+    candidates = [p for root in roots if root.exists() for p in root.rglob("*")] + list(ROOT.glob("*.md"))
+    ordinary = ("instead", "steady", "steadi", "homestead", "steadfast", "bedstead",
+                # references to the note, the script, and this test by name
+                "stead_decision_note", "stead_accession", "register_and_stead")
+    for path in candidates:
+        if not path.is_file() or "node_modules" in path.parts or "__pycache__" in path.parts:
+            continue
+        if path.suffix not in {".py", ".md", ".js", ".jsx", ".json", ".txt", ".yml", ".yaml", ".html"}:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        for line in text.splitlines():
+            lowered = line.lower()
+            if "stead" in lowered and not any(w in lowered for w in ordinary):
+                hits.append(path.relative_to(ROOT).as_posix())
+                break
+    allowed = {"docs/STEAD_DECISION_NOTE.md", "docs/FOUNDER_DECISIONS_2026-09-09.md",
+               "backend/scripts/stead_accession.py", "backend/tests/test_service_register_and_stead.py"}
+    assert set(hits) <= allowed, sorted(set(hits) - allowed)
+
+
+def test_accession_record_is_byte_exact_and_stable(tmp_path):
+    artifact = tmp_path / "stead-v0.3.1"
+    (artifact / "lib").mkdir(parents=True)
+    (artifact / "README.md").write_bytes(b"Stead V0.3.1\n")
+    (artifact / "lib" / "core.js").write_bytes(b"export const stead = 1;\n")
+    record = stead_accession.build_record(artifact, version="0.3.1")
+    assert record["component"] == "Stead" and record["version"] == "0.3.1"
+    assert record["decision"] == "FD-2026-09-09-04" and record["supersession"] == "lifted"
+    assert [f["path"] for f in record["files"]] == ["README.md", "lib/core.js"]
+    assert record["files"][0]["bytes"] == 13
+    assert record["files"][0]["sha256"] == hashlib.sha256(b"Stead V0.3.1\n").hexdigest()
+    assert record["file_count"] == 2 and record["total_bytes"] == 13 + 24
+    first = record["manifest_sha256"]
+    # Same bytes, same names: the same accession id. One byte changed: a different one.
+    assert stead_accession.build_record(artifact, version="0.3.1")["manifest_sha256"] == first
+    (artifact / "lib" / "core.js").write_bytes(b"export const stead = 2;\n")
+    assert stead_accession.build_record(artifact, version="0.3.1")["manifest_sha256"] != first
+    # A single file accessions too; an empty or missing artifact is refused.
+    single = stead_accession.build_record(artifact / "README.md", version="0.3.1")
+    assert single["file_count"] == 1 and single["files"][0]["path"] == "README.md"
+    (tmp_path / "empty").mkdir()
+    for bad in (tmp_path / "empty", tmp_path / "missing"):
+        try:
+            stead_accession.build_record(bad, version="0.3.1")
+        except (FileNotFoundError, ValueError):
+            continue
+        raise AssertionError(f"expected a refusal for {bad}")
+
+
+def test_accession_cli_writes_the_record_and_touches_nothing_else(tmp_path):
+    artifact = tmp_path / "stead"
+    artifact.mkdir()
+    (artifact / "a.bin").write_bytes(b"\x00\x01\x02")
+    out = tmp_path / "out" / "STEAD_V0.3.1_ACCESSION.json"
+    result = subprocess.run(
+        [sys.executable, str(BACKEND / "scripts" / "stead_accession.py"), "--artifact", str(artifact),
+         "--version", "0.3.1", "--output", str(out)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "accession record written" in result.stdout and "manifest_sha256=" in result.stdout
+    record = json.loads(out.read_text(encoding="utf-8"))
+    assert record["files"] == [{"path": "a.bin", "bytes": 3, "sha256": hashlib.sha256(b"\x00\x01\x02").hexdigest()}]
+    assert sorted(p.name for p in artifact.iterdir()) == ["a.bin"]  # the artifact is untouched
+    missing = subprocess.run(
+        [sys.executable, str(BACKEND / "scripts" / "stead_accession.py"), "--artifact", str(tmp_path / "nope"),
+         "--version", "0.3.1"], capture_output=True, text=True, check=False)
+    assert missing.returncode == 2 and "artifact not found" in missing.stderr
