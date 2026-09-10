@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from core.permissions import ADMIN_ROLES, STAFF_ROLES, can, require_capability, require_permission
+from core import launch_migrations
 from storage import build_key, get_provider, validate_upload
 
 
@@ -2680,6 +2681,17 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         q: Dict[str, Any] = {"barn_id": barn_id, "archived_at": {"$exists": False}}
         if body.staff_user_id:
             q["data.staff_user_id"] = body.staff_user_id
+        # FD-25: the legacy staff-name filter is retired once the applied
+        # staff-identity backfill verified that no time-clock row is name-only
+        # (core/launch_migrations.py records that signal). Until then it stays
+        # for admin reporting compatibility; after, staff_user_id is the only
+        # selector and a name filter is refused rather than silently ignored.
+        staff_name_filter_retired = await launch_migrations.payroll_name_filter_retired(db)
+        if body.staff_name and staff_name_filter_retired:
+            raise HTTPException(
+                410,
+                "The payroll staff-name filter is retired (FD-2026-09-09-25); filter by staff_user_id.",
+            )
         if body.staff_name:
             q["data.staff_name"] = _exact_name_query(body.staff_name)
 
@@ -2715,6 +2727,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "end_date": body.end_date,
                 "staff_user_id": body.staff_user_id,
                 "staff_name": body.staff_name,
+                "staff_name_filter": "retired" if staff_name_filter_retired else "legacy_until_backfill_verified",
             },
             "columns": ["staff_name", "clock_in", "clock_out", "break_minutes", "hours", "notes", "entry_id"],
             "row_count": len(rows),
