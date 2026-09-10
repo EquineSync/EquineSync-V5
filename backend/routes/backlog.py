@@ -1169,6 +1169,7 @@ async def _owned_horse_ids_for_user(db, user: Dict[str, Any], barn_id: str) -> L
             {"guardian_user_ids": user_id},
             {"rider_user_id": user_id},
             {"rider_user_ids": user_id},
+            {"lessee_user_ids": user_id},  # FD-08 leasee grants
         ])
     horse_docs = await db.horses.find(
         {"barn_id": barn_id, "$or": clauses},
