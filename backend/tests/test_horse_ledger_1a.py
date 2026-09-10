@@ -622,12 +622,13 @@ def test_phase_15_collections_not_touched_by_ledger_read(db):
 
 
 def test_admin_portal_routes_unchanged(db):
-    """Route-lock regression - Admin-portal surface is locked at 39
-    endpoints after HorseOps-1G added the platform inspection reads."""
+    """Route-lock regression - Admin-portal surface is locked at 46
+    endpoints: 39 after HorseOps-1G added the platform inspection reads,
+    40 with the G1 dunning view, 46 with the FD-2026-09-09-31 assist reads."""
     from tests.test_admin_portal_admin7a import (
         LOCKED_GET_ROUTES, LOCKED_POST_ROUTES, LOCKED_PATCH_ROUTES,
     )
-    assert len(LOCKED_GET_ROUTES) == 29
+    assert len(LOCKED_GET_ROUTES) == 35  # 29 + 6 FD-2026-09-09-31 assist reads
     assert len(LOCKED_POST_ROUTES) == 10
     assert len(LOCKED_PATCH_ROUTES) == 1
 

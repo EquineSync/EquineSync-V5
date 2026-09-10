@@ -26,6 +26,8 @@ Assist reads are for support work and are open to `super_admin`, `platform_admin
 
 **Every read requires a reason** (`reason`, at least five characters; `422 assist_reason_required` otherwise) and writes one audit entry `admin.assist.read.<scope>` carrying the operator and their platform role, the reason, the decision id, the target kind and id, and whether the record holds a minor's data. Search reads are audited with the query length and result count, never the query itself. Assist reads are excluded from the curated activity feed so support work does not flood it; the full trail is on the Audit Logs surface.
 
+**The six routes are in the admin-portal route lock** (`LOCKED_GET_ROUTES` in `backend/tests/test_admin_portal_admin7a.py`, 35 GET after this decision; the static guard in `test_admin_portal_route_lock_guard.py` refuses any portal route outside the lock).
+
 **Nothing mutates.** The assist surface is read-only; account, facility, subscription, and support actions stay on their existing portal surfaces with their existing audit shapes.
 
 **What never crosses.** Secret-bearing keys are stripped from every document, recursively (`password_hash`, tokens, refresh tokens, API keys, webhook secrets, MFA secrets, `subscription_id` per the Admin-4 invariant), and Stripe-shaped identifiers are redacted in every string.

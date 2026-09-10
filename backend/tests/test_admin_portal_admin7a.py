@@ -120,12 +120,13 @@ def test_build_router_importable_from_package():
 # Route-map preservation — every locked Admin-1..7B endpoint must still
 # be registered under the same path + same allowed HTTP methods.
 #
-# Total locked surface: 40 Admin Portal endpoints
+# Total locked surface: 46 Admin Portal endpoints
 #   = 27 legacy Admin-1..6 routes (19 GET + 8 POST)
 #   + 7 Admin-7B read-only routes (7 GET; no POST)
 #   + 3 Admin-4b facility mutations (1 PATCH + 2 POST)
 #   + 2 HorseOps-1G read-only routes (2 GET; no POST)
 #   + 1 G1 (second slice) dunning view (1 GET; no POST)
+#   + 6 FD-2026-09-09-31 EquineSync Admin assist reads (6 GET; no POST)
 # ---------------------------------------------------------------------
 LOCKED_GET_ROUTES = [
     # Admin-1
@@ -172,6 +173,16 @@ LOCKED_GET_ROUTES = [
     "/api/admin/portal/integrations",
     "/api/admin/portal/integrations/{slug}",
     "/api/admin/portal/settings",
+    # FD-2026-09-09-31 — EquineSync Admin assist surface
+    # (routes/admin_portal/assist.py): reason-required, audited,
+    # read-only reach into any account, horse, or facility, plus the
+    # feature usability report and the Admin / Barn Admin naming rule.
+    "/api/admin/portal/assist/search",
+    "/api/admin/portal/assist/accounts/{user_id}",
+    "/api/admin/portal/assist/horses/{horse_id}",
+    "/api/admin/portal/assist/facilities/{barn_id}",
+    "/api/admin/portal/assist/features",
+    "/api/admin/portal/assist/naming",
 ]
 LOCKED_POST_ROUTES = [
     # Admin-3

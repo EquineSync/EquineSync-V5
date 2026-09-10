@@ -259,7 +259,7 @@ def test_admin_portal_route_lock_includes_1g_horse_routes():
     from tests.test_admin_portal_admin7a import (
         LOCKED_GET_ROUTES, LOCKED_POST_ROUTES, LOCKED_PATCH_ROUTES,
     )
-    assert len(LOCKED_GET_ROUTES) == 29
+    assert len(LOCKED_GET_ROUTES) == 35  # 29 + 6 FD-2026-09-09-31 assist reads
     assert len(LOCKED_POST_ROUTES) == 10
     assert len(LOCKED_PATCH_ROUTES) == 1
     assert "/api/admin/portal/horses" in LOCKED_GET_ROUTES
