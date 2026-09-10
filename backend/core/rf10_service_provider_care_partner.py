@@ -44,8 +44,15 @@ FOUNDER_DECISIONS = [
                  "owner-identifying and similar non-material information; no user may remove or hide information "
                  "material to a buyer, lessee, or trainer (for example farrier records of foundering or repeated "
                  "abscesses). Barn owners and barn managers may also grant access to the care ledger. The horse "
-                 "owner may remove any party from viewing the horse's care records at any time. Today's path "
-                 "(barn admin or manager through Care Ledger rows) stays until the grant model ships. "
+                 "owner may remove any party from viewing the horse's care records at any time; removal is not "
+                 "retroactive, so the removed user keeps what they already hold about the horse (payments made or "
+                 "due, records they authored). Removing a barn owner, barn manager, or trainer requires the horse "
+                 "owner to state the reason, and if the horse owner's own platform access rests on the horse's "
+                 "attachment to an enrolled facility, the owner must first hold a Horse Owner account or be added "
+                 "to a barn admin's, manager's, or trainer's subscription. Such a removal may also be initiated by "
+                 "another barn owner, manager, or trainer, and is not final until the horse owner approves the "
+                 "transfer of care to the new authorized party. Today's path (barn admin or manager through Care "
+                 "Ledger rows) stays until the grant model ships. "
                  "Founder decision, 10 Sep 2026, replacing the 9 Sep default.",
     },
     {
