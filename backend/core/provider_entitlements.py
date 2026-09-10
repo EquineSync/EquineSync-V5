@@ -56,16 +56,16 @@ PROVIDER_PREMIUM_PLAN = "service_provider_premium"
 # feature_limits), with the surface it maps to today.
 PREMIUM_CAPABILITIES: Dict[str, str] = {
     "client_notes": "Provider visit notes and client notes (POST /service-provider/visit-notes)",
-    "advanced_reporting": "Advanced provider reporting (not built)",
+    "advanced_reporting": "Provider reporting (POST /service-provider/reports/{family}/export)",
     "premium_provider_features": "Premium provider workspace features (not built)",
-    "document_uploads": "Provider-specific document uploads (not built; needs verified storage and access controls)",
+    "document_uploads": "Provider document uploads (routes/provider_documents.py; storage proof on Gate D pending)",
     "messaging": "Provider messaging (not built; needs verified permissions, notification rules, safeguarding boundaries)",
 }
 
 # The launch constraint, as code: only capabilities with a route gate, a UI
 # gate, audit coverage, and tests may ever be granted. Add a capability here
 # in the same PR that adds all four for it.
-VERIFIED_CAPABILITIES: frozenset = frozenset({"client_notes"})
+VERIFIED_CAPABILITIES: frozenset = frozenset({"client_notes", "advanced_reporting"})
 
 STATE_GRANTED = "granted"
 STATE_LOCKED = "locked"                       # verified capability, plan does not include it

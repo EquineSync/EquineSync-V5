@@ -203,9 +203,8 @@ def test_unverified_capabilities_are_granted_to_nobody_premium_included(monkeypa
             assert ent["capabilities"][flag] == "granted", flag
         else:
             assert ent["capabilities"][flag] == "disabled_pending_verification", flag
-    assert ent["verified_capabilities"] == ["client_notes"]
-    assert set(ent["unverified_capabilities"]) == {
-        "advanced_reporting", "document_uploads", "messaging", "premium_provider_features"}
+    assert ent["verified_capabilities"] == ["advanced_reporting", "client_notes"]
+    assert set(ent["unverified_capabilities"]) == {"document_uploads", "messaging", "premium_provider_features"}
 
     with pytest.raises(HTTPException) as ex:
         asyncio.run(pe.require_provider_capability(db, premium_user, "document_uploads"))
@@ -224,7 +223,9 @@ def test_every_verified_capability_has_a_route_gate_and_a_ui_gate():
     for capability in pe.VERIFIED_CAPABILITIES:
         assert re.search(rf'require_provider_capability\([^)]*"{capability}"', route_src), capability
         assert f"capabilities.{capability}" in ui_src, capability
-    assert pe.VERIFIED_CAPABILITIES == frozenset({"client_notes"})
+    # client_notes: visit notes. advanced_reporting: provider reports
+    # (core/provider_reports.py, test_service_provider_advanced_reporting.py).
+    assert pe.VERIFIED_CAPABILITIES == frozenset({"client_notes", "advanced_reporting"})
     # The catalog flags the founder approved for Premium, all accounted for.
     assert set(pe.PREMIUM_CAPABILITIES) == {
         "client_notes", "advanced_reporting", "premium_provider_features", "document_uploads", "messaging"}
