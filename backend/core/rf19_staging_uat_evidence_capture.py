@@ -153,7 +153,11 @@ FOUNDER_DECISION_ROWS: tuple[Dict[str, str], ...] = (
     {
         "decision": "Accept, fail, defer, or rerun each RF19 UAT row after evidence is captured.",
         "status": "requires founder review",
-        "notes": "RF19 may mark rows ready for founder review, but does not mark founder acceptance by itself.",
+        "notes": "Trainer UAT scenario decision is made (FD-2026-09-09-33), but acceptance depends on staging "
+                 "rehearsal evidence capture and Founder review. These rows cannot be accepted, failed, deferred, "
+                 "or rerun until the rehearsal captures evidence for each scenario "
+                 "(docs/STAGING_REHEARSAL_RUNBOOK.md). RF19 may mark rows ready for founder review, but does not "
+                 "mark founder acceptance by itself.",
     },
 )
 

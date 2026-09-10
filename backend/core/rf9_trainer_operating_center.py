@@ -42,9 +42,15 @@ FOUNDER_DECISIONS = [
     },
     {
         "decision": "Decide first-client trainer UAT scenarios.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-10",
         "phase": "RF9, RF18",
-        "notes": "Recommended scenarios: assigned-horse training update, lesson schedule, owner-visible training summary, and unrelated-horse denial.",
+        "notes": "FD-2026-09-09-33: the trainer UAT for the staging rehearsal must cover four required scenarios: "
+                 "submitting a training update for an assigned horse; viewing or managing a lesson schedule; "
+                 "producing an owner-visible training summary; confirming access is denied for an unrelated horse. "
+                 "They are the minimum acceptance bar for the trainer journey and a required manual UAT step in "
+                 "docs/STAGING_REHEARSAL_RUNBOOK.md. Scenarios may be added by updating this row and the runbook "
+                 "step; the four stay required unless this decision is formally revised. Founder decision, "
+                 "10 Sep 2026 (confirming the 9 Sep default).",
     },
 ]
 

@@ -62,12 +62,23 @@ DIRECT_SURFACE_CLASSIFICATIONS = {
     "/supply-inventory": "pilot beta",
 }
 
+# FD-2026-09-09-29: RF4 is retired as the readiness truth. The readiness
+# evaluation rubric supersedes it; RF4 remains its predecessor and the source
+# of the feature-module classifications the rubric inherits.
+SUPERSEDED_BY = "backend/core/readiness_rubric.py"
+SUPERSESSION_DECISION = "FD-2026-09-09-29"
+
 FOUNDER_DECISIONS = [
     {
         "decision": "Accept RF4 classifications as the current feature truth for review.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-10",
         "phase": "RF4",
-        "notes": "RF4 certifies labels and inventory; it does not approve later feature completion claims.",
+        "notes": "FD-2026-09-09-29 (revised): RF4 is retired. A new readiness evaluation rubric and guide supersedes "
+                 "it, with RF4 as its predecessor; the new rubric is at least as strict, every readiness claim is "
+                 "backed by tests, evaluations, or other proof, and any item not launch-ready carries a "
+                 "straightforward outline of what must be done to reach launch-ready. RF4's classifications remain "
+                 "the reference only until the new rubric lands. "
+                 "Founder decision, 10 Sep 2026, replacing the 9 Sep default.",
     },
     {
         "decision": "Choose which readiness/scaffold pages remain visible before RF17.",
@@ -336,6 +347,8 @@ def build_rf4_certification(root: Path = ROOT) -> Dict[str, object]:
             for route, classification in sorted(DIRECT_SURFACE_CLASSIFICATIONS.items())
         ],
         "founder_decisions": FOUNDER_DECISIONS,
+        "superseded_by": SUPERSEDED_BY,
+        "supersession_decision": SUPERSESSION_DECISION,
         "coverage": {
             "module_count": len(module_keys),
             "missing_classifications": missing_classifications,
@@ -353,6 +366,9 @@ def render_rf4_report(report: Dict[str, object]) -> str:
         f"Phase: `{report['phase']}`",
         "",
         f"Overall status: `{report['overall_status']}`",
+        "",
+        f"Superseded by `{report['superseded_by']}` under {report['supersession_decision']}; this report remains "
+        "the feature inventory the readiness rubric inherits, not the readiness truth.",
         "",
         "## Certification Rows",
         "",
