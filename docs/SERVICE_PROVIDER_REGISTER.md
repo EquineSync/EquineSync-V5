@@ -17,7 +17,8 @@ Status: `RECORDED` — founder decision, 9 Sep 2026, with the founder's clarific
 | Vercel | web hosting | in use | Vercel project | request logs |
 | Sentry | error monitoring | in use | `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE` | stack traces and request context, scrubbed |
 | GitHub | source, CI, deploy workflow | in use | repository settings | source code, CI logs |
-| Apple App Store, Google Play | native shell distribution (TestFlight, Play internal testing) | when RF16 ships; no store billing (FD-2026-09-09-13) | store consoles | store account data only |
+| Apple App Store, Google Play | native shell distribution (TestFlight, Play internal testing) and, under FD-2026-09-11-03, subscription billing inside the apps (Apple In-App Purchase, Google Play Billing) | when RF16 ships; store billing in sandbox during the pilot (FD-2026-09-11-04), live at the public release | store consoles; subscription products per priced tier and period | store account data; purchase history and subscription state held by the store under its own terms |
+| RevenueCat | store-billing layer for the shell (FD-2026-09-11-03): purchase API on both platforms, receipt validation, renewal tracking, one webhook to the backend | when the store-subscriptions slice lands; sandbox during the pilot | RevenueCat project `EquineSync`; `REVENUECAT_WEBHOOK_SECRET` and the public SDK key in the vault | app user id (the account id), store product ids, purchase and renewal events; no names, emails, or card data |
 | **Supabase** | **approved, not used** | authorized as an approved service provider for later use; no integration is built or configured, no data is held | none | none |
 
 Adding a provider to this list is a founder decision; adding an integration to the code without a row here is a vault-policy breach (FD-OPS-036). Secrets for every row live only in the runtime environment, never in the repository (`backend/.env.example` carries placeholders only).
