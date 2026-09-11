@@ -89,6 +89,15 @@ jobs:
             echo
             sed -n '1,12p' outputs/rf16_pwa_native_app_store_readiness_report.md
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Print the RF16 report
+        # The full report in the job log, so it can be read and committed from
+        # a session that cannot download artifacts (the zip is 20 MB of app
+        # binaries; the report is a few KB of text).
+        working-directory: .
+        run: |
+          echo "::group::RF16 report"
+          cat outputs/rf16_pwa_native_app_store_readiness_report.md
+          echo "::endgroup::"
 
       - name: Collect the simulator app
         working-directory: .
