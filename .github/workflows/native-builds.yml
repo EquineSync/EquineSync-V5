@@ -45,7 +45,9 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          # Capacitor 8's Android library compiles for Java 21 ("invalid source
+          # release: 21" on a 17 JDK); Android Gradle Plugin 8.13 accepts 21.
+          java-version: '21'
 
       - uses: actions/setup-python@v7
         with:
