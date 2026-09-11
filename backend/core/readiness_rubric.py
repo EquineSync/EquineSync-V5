@@ -402,19 +402,26 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         "source, the selling source managing it. Slice 1, the entitlement source model, is built: providers apple "
         "and google beside stripe, one store product per priced tier and cycle at web parity, the provider-neutral "
         "row a purchase produces (no raw transaction id), and the one-active-subscription rule answering 409 on "
-        "Stripe checkout and the Stripe portal. The webhook, the shell purchase flow, the admin surfaces, and the "
-        "pins remain.",
+        "Stripe checkout and the Stripe portal. Slice 2, the RevenueCat webhook receiver, is built: "
+        "POST /api/webhook/store-subscriptions verifies the shared secret in constant time, claims each event once "
+        "by RevenueCat's event id, maps purchase, renewal, product change, cancellation, refund, billing issue, "
+        "pause, expiration, and transfer onto the states the Stripe webhook produces, drops out-of-order events, "
+        "records a source conflict instead of displacing an active Stripe subscription, and audits every change. "
+        "The dunning posture, the shell purchase flow, the admin surfaces, and the pins remain.",
         STATUS_NOT_READY,
         (T("backend/tests/test_store_subscription_source_model.py::test_every_priced_tier_has_one_product_per_cycle_and_contract_and_free_tiers_have_none"),
          T("backend/tests/test_store_subscription_source_model.py::test_a_store_purchase_row_is_provider_neutral_and_never_carries_the_raw_transaction_id"),
          T("backend/tests/test_store_subscription_source_model.py::test_one_active_subscription_per_account_from_one_source"),
          T("backend/tests/test_store_subscription_source_model.py::test_checkout_answers_409_while_a_store_subscription_is_active_and_the_free_path_is_untouched"),
+         T("backend/tests/test_store_subscriptions_webhook.py::test_the_authorization_header_is_compared_with_the_configured_secret"),
+         T("backend/tests/test_store_subscriptions_webhook.py::test_an_initial_purchase_creates_the_store_row_points_the_barn_and_projects_the_account"),
+         T("backend/tests/test_store_subscriptions_webhook.py::test_the_same_event_id_is_processed_once"),
+         T("backend/tests/test_store_subscriptions_webhook.py::test_the_lifecycle_maps_onto_the_states_the_stripe_webhook_produces"),
+         T("backend/tests/test_store_subscriptions_webhook.py::test_a_store_purchase_over_an_active_stripe_subscription_is_recorded_as_a_source_conflict"),
          M("backend/core/store_subscriptions.py"), M("backend/core/entitlements.py"),
+         M("backend/core/store_subscription_events.py"), M("backend/routes/store_subscriptions_webhook.py"),
          FD("FD-2026-09-11-03"), FD("FD-2026-09-11-04"), D("docs/SERVICE_PROVIDER_REGISTER.md", "RevenueCat and store rows")),
-        ("RevenueCat webhook receiver (POST /api/webhook/store-subscriptions): signature-verified, idempotent by event "
-         "id, mapping purchase, renewal, expiration, grace period, billing issue, refund, and product change to the "
-         "subscription states the Stripe webhook produces; audit entries; fake-transport tests.",
-         "Dunning and account lifecycle treat store subscriptions as store-managed (no Stripe invoice items or "
+        ("Dunning and account lifecycle treat store subscriptions as store-managed (no Stripe invoice items or "
          "retries; access follows the store's grace period); export and deletion include store history.",
          "Shell purchase flow: plan picker for the priced tiers, purchase and restore through "
          "@revenuecat/purchases-capacitor, manage action opening the store's subscription page; web-side posture for "

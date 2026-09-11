@@ -62,7 +62,7 @@ Where the sensitive text lives: Free-text ticket bodies and internal notes may l
 
 ## 6. Pilot conditions and activation stop rules
 
-Under FD-2026-09-11-01 the pilot runs on production with live web Stripe billing; store subscriptions (FD-2026-09-11-03) run in sandbox during the pilot (FD-2026-09-11-04), and a store-sourced subscription is cancelled or refunded through the store that sold it, never through Stripe. Support never turns a surface on to satisfy a ticket; a ticket asking for one of these is `waiting` on the founder.
+Under FD-2026-09-11-01 the pilot runs on production with live web Stripe billing; store subscriptions (FD-2026-09-11-03) run in sandbox during the pilot (FD-2026-09-11-04), and a store-sourced subscription is cancelled or refunded through the store that sold it, never through Stripe. One account holds one active subscription from one source: when the store webhook records a `store_subscription.source_conflict` audit entry (a store purchase landed on an account with an active Stripe subscription), the Stripe subscription stays in force, the store purchase grants nothing, and support asks the participant to request the refund from the store that sold it, then closes the ticket with the store's refund reference, never a transaction identifier. Support never turns a surface on to satisfy a ticket; a ticket asking for one of these is `waiting` on the founder.
 
 Pilot conditions, each enabled one at a time with the founder's proof and reversible by flag:
 

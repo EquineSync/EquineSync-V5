@@ -81,6 +81,7 @@ from routes.admin_review import build_router as build_admin_review_router
 from routes.community_help import build_router as build_community_help_router
 from routes.subscriptions import build_router as build_subscriptions_router
 from routes.subscription_emails import build_router as build_subscription_emails_router
+from routes.store_subscriptions_webhook import build_router as build_store_subscriptions_webhook_router
 from routes.admin_billing import build_router as build_admin_billing_router
 from routes.admin_billing_actions import build_router as build_admin_billing_actions_router
 from routes.retention import build_router as build_retention_router
@@ -446,6 +447,13 @@ api_router.include_router(build_subscriptions_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
+
+# FD-2026-09-11-03 slice 2 — the RevenueCat webhook receiver for store
+# subscriptions (routes/store_subscriptions_webhook.py). Anonymous like the
+# Stripe webhooks: same optional-auth variant, verified by the shared secret
+# in the Authorization header.
+api_router.include_router(build_store_subscriptions_webhook_router(db=db),
+                          dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
 
 # G1 — provider payments: Stripe Connect onboarding, provider-created
 # invoices, and owner-facing checkout (routes/service_provider_payments.py).
