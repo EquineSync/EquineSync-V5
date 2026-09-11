@@ -8,6 +8,11 @@ SDK. The Expo application is a proof harness, not a product. These are
 static pins over the frontend sources, the shell dependencies, and the
 retirement note; the behaviour behind them is exercised by
 test_fcm_push_notifications.py and by the founder's device runs.
+
+FD-2026-09-11-03 (11 Sep 2026) supersedes the no-purchase posture: the shell
+will sell subscriptions through store billing (RevenueCat). The no-purchase
+pins below stay true of the source until the store-subscriptions slice lands
+and rewrites them; they are not a claim about the decided product.
 """
 from __future__ import annotations
 

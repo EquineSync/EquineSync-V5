@@ -184,8 +184,11 @@ FOUNDER_DECISIONS: tuple[Dict[str, str], ...] = (
         "decision": "Approve native billing and subscriber-access posture.",
         "status": "decided 2026-09-09",
         "phase": "RF16, RF18",
-        "notes": "FD-2026-09-09-13: web Stripe only; no in-app purchase for launch. Previously: RF16 does not "
-                 "implement Apple/Google in-app purchase or native billing compliance.",
+        "notes": "FD-2026-09-09-13 (web Stripe only, no in-app purchase) was superseded on 11 Sep 2026 by "
+                 "FD-2026-09-11-03: subscriptions are sold inside the apps through RevenueCat (Apple In-App Purchase, "
+                 "Google Play Billing), every priced tier, at web parity. The native_billing_absent check stays until the "
+                 "store-subscriptions slice lands and flips it. Previously: RF16 does not implement Apple/Google in-app "
+                 "purchase or native billing compliance.",
     },
     {
         "decision": "Approve TestFlight and Play internal-test timing.",
