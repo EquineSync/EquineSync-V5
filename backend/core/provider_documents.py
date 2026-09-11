@@ -24,8 +24,8 @@ founder records that proof; flipping it is one line in
 core/provider_entitlements.py.
 
 An archived document carries ``archived_at`` and a ``storage_key``, so the
-retention job removes the object and the row thirty days later once
-``provider_documents`` is on its soft-delete list.
+retention job (core/retention.py, ``provider_documents`` in its soft-delete
+list) removes the object first and the row thirty days later.
 """
 from __future__ import annotations
 

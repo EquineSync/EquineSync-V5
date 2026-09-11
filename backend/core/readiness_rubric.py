@@ -436,7 +436,8 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
          "Run the Gate D storage proof: one real upload intent, PUT to R2, confirm, signed read as a provider, "
          "listed and read as facility staff, with the audit entries.",
          "Add document_uploads to VERIFIED_CAPABILITIES with the readiness pin.",
-         "Make uploads owner-visible under FD-28 and add provider_documents to the retention soft-delete list."),
+         "Make uploads owner-visible under FD-28 (provider_documents is already on the retention soft-delete list, "
+         "test_retention_job.py::test_provider_documents_are_purged_object_first_thirty_days_after_archive)."),
     ),
     LineItem(
         "premium_messaging_and_workspace", A_PROVIDER,
@@ -624,10 +625,10 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         (T("backend/tests/test_retention_job.py::test_dry_run_reports_every_window_and_removes_nothing"),
          T("backend/tests/test_retention_job.py::test_apply_removes_expired_rows_objects_first_and_audits_ids_not_content"),
          T("backend/tests/test_retention_job.py::test_legal_hold_blocks_every_pass_by_record_user_or_barn_and_lifts_only_once"),
+         T("backend/tests/test_retention_job.py::test_provider_documents_are_purged_object_first_thirty_days_after_archive"),
          M("backend/core/retention.py"), D("docs/DATA_RETENTION_JOB.md")),
         ("Review the dry-run records from the rehearsal and the first weeks of production.",
-         "Founder sets RETENTION_JOB_APPLY=true and records the activation.",
-         "Add provider_documents to the soft-delete list once the upload surface merges."),
+         "Founder sets RETENTION_JOB_APPLY=true and records the activation."),
         "founder",
     ),
     LineItem(

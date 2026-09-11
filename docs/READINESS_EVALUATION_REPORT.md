@@ -92,7 +92,7 @@ Launch ready overall: **not yet**.
 | Item | Status | Claim | Proof | Owner |
 | --- | --- | --- | --- | --- |
 | `service_register_and_retention_policy` | Launch ready | Every approved service provider, the decided retention table, and the archival and deletion SLAs are recorded; Supabase approved but unused. | `backend/tests/test_service_register_and_stead.py::test_register_records_r2_atlas_and_supabase_as_approved_but_unused`<br>`backend/tests/test_service_register_and_stead.py::test_register_carries_the_decided_retention_table_and_slas`<br>`docs/SERVICE_PROVIDER_REGISTER.md`<br>FD-2026-09-09-20 | engineering |
-| `retention_and_deletion_job` | Gated | The three retention windows run as a bounded, audited job with legal holds; dry run by default, the loop on in dry run at cutover. | `backend/tests/test_retention_job.py::test_dry_run_reports_every_window_and_removes_nothing`<br>`backend/tests/test_retention_job.py::test_apply_removes_expired_rows_objects_first_and_audits_ids_not_content`<br>`backend/tests/test_retention_job.py::test_legal_hold_blocks_every_pass_by_record_user_or_barn_and_lifts_only_once`<br>`backend/core/retention.py`<br>`docs/DATA_RETENTION_JOB.md` | founder |
+| `retention_and_deletion_job` | Gated | The three retention windows run as a bounded, audited job with legal holds; dry run by default, the loop on in dry run at cutover. | `backend/tests/test_retention_job.py::test_dry_run_reports_every_window_and_removes_nothing`<br>`backend/tests/test_retention_job.py::test_apply_removes_expired_rows_objects_first_and_audits_ids_not_content`<br>`backend/tests/test_retention_job.py::test_legal_hold_blocks_every_pass_by_record_user_or_barn_and_lifts_only_once`<br>`backend/tests/test_retention_job.py::test_provider_documents_are_purged_object_first_thirty_days_after_archive`<br>`backend/core/retention.py`<br>`docs/DATA_RETENTION_JOB.md` | founder |
 | `native_report_exports` | Not ready | The six report families and the custom builder as native Excel and PDF files beside the manifests. | `backend/core/rf12_billing_payments_exports_financial_truth.py`<br>FD-2026-09-09-14 | engineering |
 | `object_storage_r2` | Gated | Cloudflare R2 through the S3-compatible provider; document scan preparation is upload-intent only until a real upload and read are proved. | `backend/tests/test_rf14_documents_signatures_storage_consolidation.py::test_document_scan_prepare_upload_is_upload_intent_only`<br>`backend/core/rf14_documents_signatures_storage_consolidation.py`<br>`backend/storage.py` | founder |
 | `docusign_legal_signatures` | Gated | DocuSign envelope creation and webhook status sync are built, disabled by default, and fail closed. | `backend/tests/test_build_next_6f_docusign_webhook_status_sync.py::test_bn6f_webhook_processing_disabled_by_default`<br>`backend/tests/test_build_next_6f_docusign_webhook_status_sync.py::test_bn6f_webhook_requires_secret_even_when_enabled`<br>`backend/tests/test_build_next_6e_docusign_sandbox_envelope.py::test_bn6e_sandbox_envelope_creation_is_disabled_by_default`<br>FD-2026-09-09-21 | founder |
@@ -145,7 +145,7 @@ Every item that is not launch ready, with its outline. Gated items are built and
 1. Merge PR #70, which carries the surface and backend/tests/test_service_provider_document_uploads.py.
 2. Run the Gate D storage proof: one real upload intent, PUT to R2, confirm, signed read as a provider, listed and read as facility staff, with the audit entries.
 3. Add document_uploads to VERIFIED_CAPABILITIES with the readiness pin.
-4. Make uploads owner-visible under FD-28 and add provider_documents to the retention soft-delete list.
+4. Make uploads owner-visible under FD-28 (provider_documents is already on the retention soft-delete list, test_retention_job.py::test_provider_documents_are_purged_object_first_thirty_days_after_archive).
 
 **`role_intake_and_first_login_journeys`** (Owner, trainer, and staff surfaces, owner: engineering)
 1. Close the known-failure baseline nodes in test_build_next_13g (trainer intake), test_build_next_17a (dashboard shells), and test_build_next_17c (role journey evidence).
@@ -228,7 +228,6 @@ Every item that is not launch ready, with its outline. Gated items are built and
 **`retention_and_deletion_job`** (Documents, storage, and retention, owner: founder)
 1. Review the dry-run records from the rehearsal and the first weeks of production.
 2. Founder sets RETENTION_JOB_APPLY=true and records the activation.
-3. Add provider_documents to the soft-delete list once the upload surface merges.
 
 **`object_storage_r2`** (Documents, storage, and retention, owner: founder)
 1. Founder runs one real upload and signed read against R2 on Gate D and records it.
