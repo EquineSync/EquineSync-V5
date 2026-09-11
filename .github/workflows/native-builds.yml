@@ -18,7 +18,10 @@ on:
         default: "https://staging.invalid"
 
 env:
-  NODE_VERSION: '20'
+  # Capacitor CLI 8 refuses to run on Node below 22 (`cap sync` is the first
+  # step that fails). The web bundle builds on 22 as it does on 20; the web CI
+  # jobs stay on 20 per ci.yml.
+  NODE_VERSION: '22'
   PYTHON_VERSION: '3.11'
 
 jobs:
