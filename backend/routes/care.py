@@ -24,6 +24,7 @@ from core.provider_access import (
     require_provider_horse_access,
 )
 from core.schedule_conflict import classify_schedule_conflict
+from core.horse_scope import care_read_filter, horse_read_filter
 from core.tenancy import barn_filter, stamp_barn
 
 
@@ -160,12 +161,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def _care_scope(user, horse_id: Optional[str] = None) -> Dict:
         if is_provider_user(user):
             return await _provider_care_scope(user, horse_id)
-        return barn_filter(user, {"horse_id": horse_id} if horse_id else None)
+        # FD-27 fence: a custodian the owner removed sees no rows for that horse.
+        return await care_read_filter(db, user, horse_id=horse_id)
 
     async def _require_horse(user, horse_id: str) -> Dict:
         if is_provider_user(user):
             return await require_provider_horse_access(db, user, horse_id)
-        horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0, "id": 1, "barn_id": 1, "name": 1})
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0, "id": 1, "barn_id": 1, "name": 1})
         if not horse:
             raise HTTPException(404, "Horse not found")
         return horse
@@ -338,9 +340,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def list_meds(horse_id: Optional[str] = None, user=Depends(get_current_user)):
         if is_provider_user(user):
             return await list_collection("medications", await _care_scope(user, horse_id), sort_field="created_at")
-        extra = {"horse_id": horse_id} if horse_id else {}
         # Phase 6C: deterministic newest-first ordering (created_at desc).
-        return await list_collection("medications", barn_filter(user, extra), sort_field="created_at")
+        # FD-27 fence: fenced horses drop out; a fenced horse_id asked for is 404.
+        return await list_collection("medications", await care_read_filter(db, user, horse_id=horse_id), sort_field="created_at")
 
     @router.post("/medications")
     async def create_med(body: MedicationIn, user=Depends(get_current_user)):
@@ -368,7 +370,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # returns an empty array (barn_filter scopes it) — no 404, no leak.
         extra = {"medication_id": medication_id} if medication_id else {}
         return await list_collection(
-            "medication_logs", barn_filter(user, extra), sort_field="scheduled_time"
+            "medication_logs", await care_read_filter(db, user, extra), sort_field="scheduled_time"
         )
 
     @router.post("/medication-logs")
@@ -496,7 +498,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return []
         extra = {"date": date_str} if date_str else {}
         # Phase 6C: deterministic newest-first ordering (created_at desc).
-        return await list_collection("feed_tasks", barn_filter(user, extra), sort_field="created_at")
+        return await list_collection("feed_tasks", await care_read_filter(db, user, extra), sort_field="created_at")
 
     @router.post("/feed-tasks/{task_id}/complete")
     async def complete_feed(task_id: str, user=Depends(get_current_user)):
@@ -523,7 +525,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # stamp barn_id on engine-written vet_records (and the startup backfill
         # covers legacy rows), so barn_filter no longer hides engine-projected rows.
         extra = {"horse_id": horse_id} if horse_id else None
-        return await list_collection("vet_records", barn_filter(user, extra), sort_field="date")
+        return await list_collection("vet_records", await care_read_filter(db, user, extra), sort_field="date")
 
     @router.post("/vet-records")
     async def create_vet(body: VetRecordIn, user=Depends(get_current_user)):
@@ -546,7 +548,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # Phase 6C: harmonized to route through list_collection (date desc) — same
         # behavior as the bespoke .find().sort().to_list(500) it replaced.
         extra = {"horse_id": horse_id} if horse_id else None
-        return await list_collection("farrier_history", barn_filter(user, extra), sort_field="date")
+        return await list_collection("farrier_history", await care_read_filter(db, user, extra), sort_field="date")
 
     # ---------------- Injuries ----------------
 
@@ -556,7 +558,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return await list_collection("injuries", await _care_scope(user, horse_id), sort_field="created_at")
         extra = {"horse_id": horse_id} if horse_id else {}
         # Phase 6C: deterministic newest-first ordering (created_at desc).
-        return await list_collection("injuries", barn_filter(user, extra), sort_field="created_at")
+        return await list_collection("injuries", await care_read_filter(db, user, extra), sort_field="created_at")
 
     @router.post("/injuries")
     async def create_injury(body: InjuryIn, user=Depends(get_current_user)):
@@ -575,7 +577,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if is_provider_user(user):
             return await list_collection("wellness", await _care_scope(user, horse_id), sort_field="created_at")
         extra = {"horse_id": horse_id} if horse_id else {}
-        return await list_collection("wellness", barn_filter(user, extra), sort_field="created_at")
+        return await list_collection("wellness", await care_read_filter(db, user, extra), sort_field="created_at")
 
     @router.post("/wellness")
     async def create_wellness(body: WellnessIn, user=Depends(get_current_user)):

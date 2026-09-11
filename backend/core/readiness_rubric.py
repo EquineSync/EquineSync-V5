@@ -256,7 +256,8 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         "Owners, trainers, barn owners, and barn managers grant horse-ledger access to providers and, when the horse "
         "is listed, to prospective trainers, facilities, buyers, and lessees, with identity-only redaction, a no-hide "
         "rule for material care records, non-retroactive revocation, and reasoned, standing-checked, owner-approved "
-        "custodian removal.",
+        "custodian removal; a removed custodian is fenced from every barn-scoped read of the horse "
+        "(removed_custodian_barn_wide_reads).",
         STATUS_LAUNCH_READY,
         (T("backend/tests/test_horse_ledger_grants.py::"
            "test_owner_trainer_barn_owner_and_manager_may_grant_providers_and_nobody_else"),
@@ -274,18 +275,20 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "removed_custodian_barn_wide_reads", A_ACCESS,
-        "A barn owner or manager the horse owner removed from a horse (FD-27) is fenced from the horse-ledger routes, "
-        "the owner surfaces, and the grant routes; the barn-scoped roster and legacy list routes outside the ledger "
-        "still show the horse to them.",
-        STATUS_NOT_READY,
-        (T("backend/tests/test_owner_sees_everything.py::test_a_removed_custodian_gets_404_on_every_ledger_read",
-           "the ledger fence that exists"),
-         FD("FD-2026-09-09-27")),
-        ("Add the removed_custodian_user_ids exclusion to core/tenancy.barn_filter's horse and care reads (or a "
-         "shared horse-scope helper used by routes/horses.py, routes/care.py, and the roster feeds).",
-         "Pin it with a test that a removed barn manager gets 404 on GET /horses/{id} and no rows for the horse "
-         "in the care and roster lists.",
-         "Re-evaluate this item to launch_ready and fold its claim into horse_ledger_access_grants_fd27."),
+        "A barn owner, manager, or trainer the horse owner removed from a horse (FD-27) is fenced everywhere the "
+        "barn scope reaches: the horse-ledger routes and grant routes (the original fence) and, through "
+        "core/horse_scope.py, the horse list and detail, the horse writes by id, the passport, the care lists "
+        "keyed by horse, the onboarding name lists, and the operations horse lookups; the 404 is the one a horse "
+        "in another barn gives.",
+        STATUS_LAUNCH_READY,
+        (T("backend/tests/test_removed_custodian_fence.py::test_a_removed_manager_gets_404_on_the_horse_and_never_sees_it_in_the_list"),
+         T("backend/tests/test_removed_custodian_fence.py::test_the_care_lists_drop_the_fenced_horse_and_a_fenced_horse_id_is_404"),
+         T("backend/tests/test_removed_custodian_fence.py::test_everyone_else_in_the_barn_and_the_owner_still_see_the_horse"),
+         T("backend/tests/test_removed_custodian_fence.py::test_the_fence_reaches_the_onboarding_and_operations_reads_and_the_care_scope_helper"),
+         T("backend/tests/test_owner_sees_everything.py::test_a_removed_custodian_gets_404_on_every_ledger_read",
+           "the ledger fence"),
+         M("backend/core/horse_scope.py"), FD("FD-2026-09-09-27")),
+        (),
     ),
     LineItem(
         "owner_sees_everything_fd28", A_ACCESS,
