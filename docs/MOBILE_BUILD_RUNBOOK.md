@@ -74,7 +74,7 @@ python backend/scripts/build_rf16_pwa_native_app_store_readiness.py \
   --fail-on-source-blockers
 ```
 
-The report's overall status should read `ready` on the Mac (every build row present). Commit the report through a pull request; the zip is an artifact, not a commit. The same script runs on the GitHub Actions macOS workflow (`.github/workflows/native-builds.yml`, manual dispatch) so the evidence is reproducible without this machine.
+The report's overall status should read `ready` on the Mac (every build row present). Commit the report as `docs/mobile/rf16_pwa_native_app_store_readiness_report.md` through a pull request (`outputs/` is git-ignored); the zip is an artifact, not a commit. The committed copy from 11 Sep 2026 came from the workflow's run 34637819822. The same script runs on the GitHub Actions macOS workflow (`.github/workflows/native-builds.yml`, manual dispatch) so the evidence is reproducible without this machine.
 
 ## 6. Run on the founder's devices
 
