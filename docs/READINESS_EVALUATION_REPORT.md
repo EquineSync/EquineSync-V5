@@ -104,7 +104,7 @@ Launch ready overall: **not yet**.
 | Item | Status | Claim | Proof | Owner |
 | --- | --- | --- | --- | --- |
 | `offline_narrow_core_rf15` | Launch ready | Narrow field core: sensitive and provider workflows stay online-only; the registry classifies every workflow. | `backend/tests/test_rf15_offline_lock_screen_field_reliability.py::test_rf15_registry_classifies_every_workflow_with_allowed_capability`<br>`backend/tests/test_rf15_offline_lock_screen_field_reliability.py::test_rf15_sensitive_and_provider_workflows_stay_online_only`<br>`backend/core/rf15_offline_lock_screen_field_reliability.py`<br>`docs/OFFLINE_SECURITY_MODEL.md`<br>FD-2026-09-09-22 | engineering |
-| `native_shell_rf16` | Not ready | Capacitor shell with the decided identity, TestFlight first, Play internal testing after. | `backend/core/rf16_pwa_native_app_store_readiness.py`<br>FD-2026-09-09-23 | engineering |
+| `native_shell_rf16` | Not ready | Capacitor shell with the decided identity, TestFlight first, Play internal testing after. The shell source evidence, the evidence package, and the CI-measured web build row are in place; the simulator and Android build rows come from the mobile build runbook or the manual native-builds workflow; the store uploads are the founder's. | `backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_source_shell_evidence_is_present`<br>`backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers`<br>`backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report`<br>`backend/core/rf16_pwa_native_app_store_readiness.py`<br>`docs/MOBILE_BUILD_RUNBOOK.md`<br>FD-2026-09-09-23 | engineering |
 | `mobile_screenshot_evidence` | Not ready | Mobile readiness matrix and screenshot evidence for the launch mobile surfaces. | none | engineering |
 
 ## Platform administration, audit, and security
@@ -162,8 +162,8 @@ Every item that is not launch ready, with its outline. Gated items are built and
 2. Re-evaluate: on merge this item becomes launch_ready with those tests as proof.
 
 **`native_shell_rf16`** (Field, mobile, and offline, owner: engineering)
-1. Close the RF16 known-failure baseline nodes in test_rf16_pwa_native_app_store_readiness.py.
-2. Founder builds and submits the TestFlight build, then Play internal testing.
+1. Run docs/MOBILE_BUILD_RUNBOOK.md sections 1 to 5 on the founder's Mac (or dispatch the native-builds workflow) and commit the RF16 report with every build row ready.
+2. Founder builds and submits the TestFlight build, then Play internal testing (runbook sections 7 and 8).
 3. Re-evaluate with the RF16 tests and the store evidence as proof.
 
 **`mobile_screenshot_evidence`** (Field, mobile, and offline, owner: engineering)

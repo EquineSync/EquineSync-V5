@@ -104,7 +104,7 @@ Read the numbers as: *baseline* = nodes recorded on 1 Sep; *failing now* = nodes
 | `test_build_next_2b_mobile_screenshot_gate.py` | 4 | 4 | Native / mobile readiness evidence not carried into V5 | Regenerate during the G4 native pilot. |
 | `test_horse_ledger_1k.py` | 3 | 3 | Native / mobile readiness evidence not carried into V5 | Regenerate during the G4 native pilot. |
 | `test_horse_ledger_1j.py` | 2 | 2 | Native / mobile readiness evidence not carried into V5 | Regenerate during the G4 native pilot. |
-| `test_rf16_pwa_native_app_store_readiness.py` | 2 | 2 | Native / mobile readiness evidence not carried into V5 | Regenerate during the G4 native pilot. |
+| `test_rf16_pwa_native_app_store_readiness.py` | 2 | 0 | Native / mobile readiness evidence not carried into V5 | Closed 2026-09-11 (baseline adjustment `rf16_native_readiness_baseline_reduction`): the evidence package manifest points at V5 files and the backend CI job builds the frontend bundle before the suite, so the RF16 build rows are measured. The iOS simulator and Android debug rows are produced by `docs/MOBILE_BUILD_RUNBOOK.md` on the founder's Mac or by the manual `native-builds` workflow. |
 
 ## G5
 
