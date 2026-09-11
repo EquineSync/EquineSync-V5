@@ -685,11 +685,19 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "native_shell_rf16", A_FIELD,
-        "Capacitor shell with the decided identity, TestFlight first, Play internal testing after.",
+        "Capacitor shell with the decided identity, TestFlight first, Play internal testing after. The shell "
+        "source evidence, the evidence package, and the CI-measured web build row are in place; the simulator "
+        "and Android build rows come from the mobile build runbook or the manual native-builds workflow; the "
+        "store uploads are the founder's.",
         STATUS_NOT_READY,
-        (M("backend/core/rf16_pwa_native_app_store_readiness.py"), FD("FD-2026-09-09-23")),
-        ("Close the RF16 known-failure baseline nodes in test_rf16_pwa_native_app_store_readiness.py.",
-         "Founder builds and submits the TestFlight build, then Play internal testing.",
+        (T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_source_shell_evidence_is_present"),
+         T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers"),
+         T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report"),
+         M("backend/core/rf16_pwa_native_app_store_readiness.py"), D("docs/MOBILE_BUILD_RUNBOOK.md"),
+         FD("FD-2026-09-09-23")),
+        ("Run docs/MOBILE_BUILD_RUNBOOK.md sections 1 to 5 on the founder's Mac (or dispatch the native-builds "
+         "workflow) and commit the RF16 report with every build row ready.",
+         "Founder builds and submits the TestFlight build, then Play internal testing (runbook sections 7 and 8).",
          "Re-evaluate with the RF16 tests and the store evidence as proof."),
     ),
     LineItem(

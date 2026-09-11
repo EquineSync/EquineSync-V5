@@ -1,0 +1,105 @@
+name: Native builds (RF16 evidence)
+
+# Manual dispatch only. macOS runner minutes are billed at a multiple of
+# Linux minutes on private repositories, and the native shells change
+# rarely, so this workflow runs when a person asks for it (or from the
+# mobile build runbook) rather than on every push. It reproduces what
+# docs/MOBILE_BUILD_RUNBOOK.md sections 1 to 5 do on the founder's Mac:
+# the web build, `cap sync`, an iOS simulator build, an Android debug
+# build, and the RF16 readiness report and package, and uploads them as
+# artifacts. It signs nothing and uploads nothing to a store.
+
+on:
+  workflow_dispatch:
+    inputs:
+      backend_url:
+        description: "REACT_APP_BACKEND_URL baked into the web bundle"
+        required: false
+        default: "https://staging.invalid"
+
+env:
+  NODE_VERSION: '20'
+  PYTHON_VERSION: '3.11'
+
+jobs:
+  native-builds:
+    name: iOS simulator, Android debug, RF16 report
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install web dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Web build
+        env:
+          REACT_APP_BACKEND_URL: ${{ github.event.inputs.backend_url }}
+        run: npm run build
+
+      - name: Sync the Capacitor shells
+        run: |
+          npx cap sync ios
+          npx cap sync android
+
+      - name: iOS simulator build
+        run: |
+          xcodebuild -version
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build | tail -n 40
+
+      - name: Android debug build
+        working-directory: frontend/android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: RF16 readiness report and package
+        working-directory: .
+        run: |
+          python backend/scripts/build_rf16_pwa_native_app_store_readiness.py \
+            --output outputs/rf16_pwa_native_app_store_readiness_report.md \
+            --zip-output outputs/rf16_pwa_native_app_store_readiness_package.zip \
+            --fail-on-source-blockers
+          {
+            echo "## RF16 readiness"
+            echo
+            sed -n '1,12p' outputs/rf16_pwa_native_app_store_readiness_report.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Collect the simulator app
+        working-directory: .
+        run: |
+          APP=$(ls -d "$HOME"/Library/Developer/Xcode/DerivedData/App-*/Build/Products/Debug-iphonesimulator/App.app | head -n 1)
+          mkdir -p outputs/native
+          ditto -c -k --sequesterRsrc --keepParent "$APP" outputs/native/App-iphonesimulator.zip
+          cp frontend/android/app/build/outputs/apk/debug/app-debug.apk outputs/native/app-debug.apk
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rf16-native-evidence
+          path: |
+            outputs/rf16_pwa_native_app_store_readiness_report.md
+            outputs/rf16_pwa_native_app_store_readiness_package.zip
+            outputs/native/
+          if-no-files-found: warn
+          retention-days: 30

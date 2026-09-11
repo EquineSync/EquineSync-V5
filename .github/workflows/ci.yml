@@ -131,6 +131,23 @@ jobs:
       - name: Install backend dependencies
         run: pip install -r backend/requirements-dev.txt
 
+      # RF16 (native shell readiness) grades the frontend production build as
+      # one of its build rows, and test_rf16_pwa_native_app_store_readiness.py
+      # expects that row to be ready. The frontend-build job proves the bundle
+      # builds; this step gives the backend suite the same bundle so the RF16
+      # rows are measured, not assumed. Same install flag as frontend-build.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build the frontend for the RF16 build rows
+        working-directory: frontend
+        run: |
+          npm ci --legacy-peer-deps
+          npm run build
+
       # The service health check already gates on this, but a clear failure here
       # beats 900 confusing connection errors downstream.
       - name: Wait for MongoDB
