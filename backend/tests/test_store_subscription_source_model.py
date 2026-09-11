@@ -264,7 +264,8 @@ def test_checkout_answers_409_while_a_store_subscription_is_active_and_the_free_
     # the same guard is silent when the active row is Stripe's own (no conflict) and when nothing is active;
     # both then continue into the Stripe client, which this fake environment cannot reach, so we stop at
     # the guard by checking the free path instead: a free tier still writes locally with no source check.
-    r2 = client.post("/api/subscriptions/checkout", json={"plan_tier_code": "free", "billing_cycle": "monthly"})
+    r2 = client.post("/api/subscriptions/checkout",
+                     json={"plan_tier_code": "free", "billing_cycle": "monthly", "origin_url": "http://localhost:3000"})
     assert r2.status_code == 200 and r2.json()["url"] is None
 
 
