@@ -92,7 +92,10 @@ def _provider_for_subscription(doc: Mapping[str, Any]) -> str | None:
         return str(provider)
     if doc.get("stripe_subscription_id") or doc.get("stripe_customer_id"):
         return "stripe"
-    if doc.get("apple_original_transaction_id") or doc.get("apple_product_id"):
+    store = str(doc.get("store") or "").strip().lower()
+    if store == "play":
+        return "google"
+    if store == "app_store" or doc.get("apple_original_transaction_id") or doc.get("apple_product_id"):
         return "apple"
     return None
 
@@ -238,7 +241,7 @@ def analyze_subscriptions(
                 message="Free invited-owner access must not carry Stripe billing IDs/provider.",
             ))
 
-        if provider in {"apple", "manual", "comped"} and (
+        if provider in {"apple", "google", "manual", "comped"} and (
             sub.get("stripe_customer_id") or sub.get("stripe_subscription_id") or sub.get("stripe_price_id")
         ):
             issues.append(_issue(
