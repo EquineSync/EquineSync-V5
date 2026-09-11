@@ -407,7 +407,10 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         "by RevenueCat's event id, maps purchase, renewal, product change, cancellation, refund, billing issue, "
         "pause, expiration, and transfer onto the states the Stripe webhook produces, drops out-of-order events, "
         "records a source conflict instead of displacing an active Stripe subscription, and audits every change. "
-        "The dunning posture, the shell purchase flow, the admin surfaces, and the pins remain.",
+        "Slice 3 is built: the dunning clock, the reinstatement fee, the Stripe invoice item, the access restriction, "
+        "and the dunning emails never apply to a store row (the store runs its own grace period and reports the "
+        "outcome), and the account export and deletion carry subscription history from both sources, redacted. "
+        "The shell purchase flow, the admin surfaces, and the pins remain.",
         STATUS_NOT_READY,
         (T("backend/tests/test_store_subscription_source_model.py::test_every_priced_tier_has_one_product_per_cycle_and_contract_and_free_tiers_have_none"),
          T("backend/tests/test_store_subscription_source_model.py::test_a_store_purchase_row_is_provider_neutral_and_never_carries_the_raw_transaction_id"),
@@ -419,11 +422,12 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
          T("backend/tests/test_store_subscriptions_webhook.py::test_the_lifecycle_maps_onto_the_states_the_stripe_webhook_produces"),
          T("backend/tests/test_store_subscriptions_webhook.py::test_a_store_purchase_over_an_active_stripe_subscription_is_recorded_as_a_source_conflict"),
          M("backend/core/store_subscriptions.py"), M("backend/core/entitlements.py"),
+         T("backend/tests/test_store_subscriptions_lifecycle.py::test_the_dunning_engine_never_touches_a_store_subscription"),
+         T("backend/tests/test_store_subscriptions_lifecycle.py::test_the_export_carries_both_sources_redacted_and_deletion_marks_the_rows"),
          M("backend/core/store_subscription_events.py"), M("backend/routes/store_subscriptions_webhook.py"),
+         M("backend/core/dunning.py"), M("backend/core/account_lifecycle.py"),
          FD("FD-2026-09-11-03"), FD("FD-2026-09-11-04"), D("docs/SERVICE_PROVIDER_REGISTER.md", "RevenueCat and store rows")),
-        ("Dunning and account lifecycle treat store subscriptions as store-managed (no Stripe invoice items or "
-         "retries; access follows the store's grace period); export and deletion include store history.",
-         "Shell purchase flow: plan picker for the priced tiers, purchase and restore through "
+        ("Shell purchase flow: plan picker for the priced tiers, purchase and restore through "
          "@revenuecat/purchases-capacitor, manage action opening the store's subscription page; web-side posture for "
          "store-sourced subscriptions (managed through the store, no Stripe portal); no web pricing stated in the app.",
          "Admin portal: subscription source visible, Stripe-only actions hidden for store subscriptions; route lock "
