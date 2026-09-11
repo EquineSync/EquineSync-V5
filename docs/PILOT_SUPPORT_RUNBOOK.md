@@ -1,0 +1,111 @@
+# Pilot Support Runbook
+
+Status: `IN FORCE` — written 11 September 2026 for the EquineSync pilot. Owner: Founder / Rian Ray. Pinned by `backend/tests/test_gate7_pilot_support_runbook.py`; rubric item `pilot_support_runbook` in `backend/core/readiness_rubric.py`. Privacy rules for anything a ticket touches are in `docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md`.
+
+## 1. Who owns support
+
+- The support owner is the Founder / Rian Ray. The founder is the escalation point for every `urgent` ticket and for any ticket that touches safety, privacy, payment, legal sends, or an access boundary.
+- Tickets may be owned by the EquineSync platform roles `super_admin`, `platform_admin`, and `support_admin`. "Admin" means an EquineSync employee; a client's Barn Admin owns nothing on this surface.
+- `billing_admin` and `read_only_auditor` may not own support tickets. `billing_admin` may be consulted on a billing ticket; `read_only_auditor` reads the audit trail only.
+- Ownership is recorded by assignment on the portal (`POST /admin/portal/support/{ticket_ref}/assign`); an unassigned ticket belongs to the founder.
+
+## 2. Channels
+
+- The supported in-app channel is `/support`. A participant opens a ticket there with a category (`bug`, `billing`, `access`, `data`, `workflow`, `feedback`, `other`), a severity, a subject, a message, and optionally the page and device context. They see their own tickets and nothing else.
+- Platform roles work tickets on `/admin/portal/support` and `/admin/portal/support/{ticket_ref}`: status changes, assignment, and internal notes, each audited.
+- Email to the founder is a fallback for participants who cannot log in. The founder or an owner creates the ticket on the participant's behalf and notes the source.
+- No support is given over social media, text message, or a participant's own messaging channels. A request that arrives there is acknowledged with a pointer to `/support`.
+- The EquineSync Admin assist surface (`/admin/portal/assist`) is the tool for looking into an account, horse, or facility while working a ticket. Every read requires the ticket as its stated reason and is audited.
+
+## 3. Severity ladder
+
+| Severity | Meaning | First response | Founder told |
+| --- | --- | --- | --- |
+| `urgent` | Safety, privacy, payment, legal-send, access-boundary, or data-loss impact; a participant cannot use the platform at all; a minor's or guardian's data may be exposed | within 1 hour during the pilot day; the same evening otherwise | immediately |
+| `high` | A core workflow (sign-in, horse ledger, tasks, invoices, roster) fails for a facility or role with no workaround | within 4 hours | same day |
+| `medium` | A workflow fails with a workaround, or a non-core feature fails | within 1 business day | in the weekly report |
+| `low` | Cosmetic, copy, or a feature request | within 3 business days | in the weekly report |
+
+When in doubt, classify up to the safer severity. A participant's chosen severity is a starting point; the owner re-classifies on triage and notes why. Safety, privacy, payment, legal-send, access-boundary, and minors' data are always `urgent` regardless of how the participant filed them.
+
+## 4. Triage and status transitions
+
+Ticket statuses are `new`, `in_progress`, `waiting`, and `resolved` (`routes/admin_portal/support.py`).
+
+1. **Read and classify.** Confirm the category and severity; assign an owner. If the ticket touches safety, privacy, payment, a legal send, or an access boundary, tell the founder before doing anything else.
+2. **Change status to `in_progress`** when work starts. Add an internal note with what was checked and what the assist surface showed, in routing-only terms.
+3. **Reproduce** on a test account where possible. Capture evidence per the privacy protocol (redacted screenshots, status codes, sanitized shapes, console text).
+4. **Hand off to engineering** with the issue record in section 8. Engineering fixes ship through a pull request; the ticket stays open until the participant confirms.
+5. **Mark `waiting`** when the next step is with the participant (a question, a retry after a fix) or with the founder (a decision). Say in the note who the ticket is waiting on.
+6. **Mark `resolved`** when the participant confirms, or after two unanswered follow-ups seven days apart. The resolution note says what changed. `resolved_at` is set by the portal.
+7. A resolved ticket that comes back is reopened as `in_progress`, not duplicated.
+
+## 5. What may and may not go into a ticket or its evidence
+
+Allowed in a ticket, an internal note, or an engineering hand-off:
+
+- Redacted screenshots and recordings.
+- HTTP status codes and sanitized response shapes.
+- Console error text and log lines with identifiers replaced.
+- The participant's role, facility, device, and platform.
+- Steps to reproduce on a test account.
+
+Never in a ticket note, an engineering hand-off, an issue title, a PR description, or audit metadata:
+
+- Passwords, refresh tokens, access tokens, API keys, webhook secrets, connection strings.
+- Full card numbers, bank details, tax identifiers, or Stripe identifiers.
+- Unredacted DocuSign or Adobe Sign envelope identifiers or signed documents.
+- Minor/guardian private details: names, birthdates, addresses, schools, photographs, medical or behavioural notes, household relationships.
+- Horse medical details tied to an identifiable horse or owner, owner-hidden barn notes, staff performance details, private schedules, facility security patterns.
+
+Where the sensitive text lives: Free-text ticket bodies and internal notes may live in `support_tickets`, because a participant describing a problem will name people and horses. That is the one place. Support audit metadata should remain routing-only: ticket reference, category, severity, status transition, assignee role, timestamps. Reads of accounts, horses, and facilities made while working the ticket are audited as `admin.assist.read.<scope>` with the ticket reference as the reason.
+
+## 6. Activation stop rules during the pilot
+
+Support never turns these on to satisfy a ticket. A ticket asking for one of them is `waiting` on the founder.
+
+- Customer-facing live Checkout stays off (`STRIPE_LIVE_CHECKOUT_ENABLED` unset).
+- Live payment collection stays off; no live charge, collection, or payout.
+- Stripe Customer Portal stays off (`STRIPE_LIVE_PORTAL_ENABLED` unset).
+- Live `automatic_tax` stays off (`STRIPE_LIVE_AUTOMATIC_TAX_ENABLED` unset).
+- DocuSign production envelopes are not sent; sandbox only.
+- Adobe Sign remains deferred and inactive.
+- No official AI save authority for pilot users (`AI_OFFICIAL_SAVE_ALLOWED_ROLES` empty); every draft job carries `official_records_written=false`.
+- No AI autonomous mutation; a person saves.
+- Do not expand provider-live activation beyond the verified capability set, and do not change public provider directory behavior.
+
+See the transition section of the privacy protocol for which of these change when FD-2026-09-11-01 is recorded. Until then, they hold.
+
+## 7. Suspension, revocation, and rollback
+
+**Suspending a participant or access path** (a compromised account, a boundary crossed, a safeguarding concern):
+
+1. Suspend or revoke the smallest affected access path: one grant, one membership, one session, one account, in that order of preference. Use the existing portal actions (`suspend`, `reject`, custodian removal, ledger-grant revoke) so the action is audited.
+2. Keep read-only support/admin visibility available so the ticket can still be worked and the participant can still be helped.
+3. Tell the participant what was suspended and why, in the ticket, without revealing another person's data.
+4. Restore access only after the founder has reviewed the cause and the fix is confirmed; record the restoration in the ticket.
+
+**Rolling back a change that is causing harm** (a release, a flag, a migration):
+
+1. Stop the smallest unsafe action path first. Prefer a flag over a redeploy, a redeploy over a data change.
+2. Disable live payment/signature/AI/provider entry points by flag if the harm touches them; they are all flag-controlled and default off.
+3. Keep pilot users on free/manual access while the rollback is in progress so no one is charged for a broken workflow.
+4. Record the rollback action in the ticket and audit trail: what was disabled, when, by whom, and the participant impact.
+5. Reverse a migration only with the founder's approval and only through the migration runner's documented reverse path; never by hand in the database.
+
+## 8. Engineering hand-off record
+
+Every hand-off carries exactly these fields, nothing more:
+
+- Ticket reference and severity.
+- Reporter's role and facility (placeholder names).
+- Device, platform, app version or web build.
+- What they did, what happened, what they expected.
+- Redacted evidence references.
+- Suspected area (page, route, or feature module).
+
+Engineering reports back on the ticket with the PR link and what changed; support tells the participant.
+
+## 9. Weekly review
+
+Each Friday the support owner gives the founder: tickets opened and resolved by severity, the oldest open ticket and why, the tickets waiting on the founder, any privacy incident, and the feature requests gathered. The feature usability report on the EquineSync Admin portal supplies the activity and failure counts per module.

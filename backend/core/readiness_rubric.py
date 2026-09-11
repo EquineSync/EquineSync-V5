@@ -819,35 +819,32 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "pilot_evidence_privacy_protocol", A_LAUNCH,
-        "The pilot evidence privacy protocol exists with its operator sections and stop rules. The pins exist but "
-        "the document they read (docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md) has never been committed, which is why "
-        "every test in the file is a known failure.",
-        STATUS_NOT_READY,
-        (T("backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_pilot_evidence_privacy_protocol_exists",
-           "pin exists; listed in the known-failure baseline because the document is missing"),
-         T("backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_carries_required_operator_sections",
-           "pin exists; listed in the known-failure baseline because the document is missing")),
-        ("Write docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md with the fifteen sections the test names (evidence owner and "
-         "access, allowed and prohibited evidence, redaction rules, storage, retention, support, owner documents, "
-         "payment and tax, minors and safety, horse health, AI evidence, incident escalation, retained activation "
-         "stop rules) and the exact decision sentences test_protocol_front_loads_gate7_privacy_decisions pins.",
-         "Run backend/tests/test_gate7_pilot_evidence_privacy_protocol.py; all five tests must pass.",
-         "In a reviewed change, remove the five nodes from backend/tests/ci_known_failure_baseline.json.",
-         "Re-evaluate this item to launch_ready citing the now-unlisted tests."),
+        "The pilot evidence privacy protocol (docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md) carries its fifteen operator "
+        "sections, the front-loaded Gate 7 privacy decisions, the retained activation stop rules, no secret shapes, "
+        "and a transition section for the closed production pilot (FD-2026-09-11-01, pending the founder's record).",
+        STATUS_LAUNCH_READY,
+        (T("backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_pilot_evidence_privacy_protocol_exists"),
+         T("backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_carries_required_operator_sections"),
+         T("backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_front_loads_gate7_privacy_decisions"),
+         T("backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_preserves_retained_activation_stop_rules"),
+         T("backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_does_not_contain_secret_shapes"),
+         D("docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md")),
+        (),
     ),
     LineItem(
         "pilot_support_runbook", A_LAUNCH,
-        "The pilot support runbook names the owner, the channels, the severity ladder, and the evidence limits. "
-        "The pins exist but docs/PILOT_SUPPORT_RUNBOOK.md has never been committed.",
-        STATUS_NOT_READY,
-        (T("backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_exists_and_names_owner_and_channels",
-           "pin exists; listed in the known-failure baseline because the document is missing"),),
-        ("Write docs/PILOT_SUPPORT_RUNBOOK.md carrying the owner, the platform roles that may own tickets, the "
-         "/support and /admin/portal/support channels, the urgent/high/medium/low ladder, the status transitions, "
-         "and the privacy evidence limits the five tests pin.",
-         "Run backend/tests/test_gate7_pilot_support_runbook.py; all five tests must pass.",
-         "In a reviewed change, remove the five nodes from backend/tests/ci_known_failure_baseline.json.",
-         "Re-evaluate this item to launch_ready citing the now-unlisted tests."),
+        "The pilot support runbook (docs/PILOT_SUPPORT_RUNBOOK.md) names the owner and the platform roles that may "
+        "own tickets, the /support and /admin/portal/support channels, the urgent/high/medium/low ladder with the "
+        "safer-severity rule, the status transitions, the evidence limits, the activation stop rules, and the "
+        "suspension and rollback steps.",
+        STATUS_LAUNCH_READY,
+        (T("backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_exists_and_names_owner_and_channels"),
+         T("backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_defines_severity_escalation_and_triage"),
+         T("backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_covers_privacy_evidence_and_audit_limits"),
+         T("backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_carries_activation_stop_rules"),
+         T("backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_covers_suspension_and_rollback"),
+         D("docs/PILOT_SUPPORT_RUNBOOK.md")),
+        (),
     ),
     LineItem(
         "readiness_rubric_supersedes_rf4", A_LAUNCH,
