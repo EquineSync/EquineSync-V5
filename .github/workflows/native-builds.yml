@@ -18,7 +18,10 @@ on:
         default: "https://staging.invalid"
 
 env:
-  NODE_VERSION: '20'
+  # Capacitor CLI 8 refuses to run on Node below 22 (`cap sync` is the first
+  # step that fails). The web bundle builds on 22 as it does on 20; the web CI
+  # jobs stay on 20 per ci.yml.
+  NODE_VERSION: '22'
   PYTHON_VERSION: '3.11'
 
 jobs:
@@ -42,7 +45,9 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          # Capacitor 8's Android library compiles for Java 21 ("invalid source
+          # release: 21" on a 17 JDK); Android Gradle Plugin 8.13 accepts 21.
+          java-version: '21'
 
       - uses: actions/setup-python@v7
         with:
@@ -84,6 +89,15 @@ jobs:
             echo
             sed -n '1,12p' outputs/rf16_pwa_native_app_store_readiness_report.md
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Print the RF16 report
+        # The full report in the job log, so it can be read and committed from
+        # a session that cannot download artifacts (the zip is 20 MB of app
+        # binaries; the report is a few KB of text).
+        working-directory: .
+        run: |
+          echo "::group::RF16 report"
+          cat outputs/rf16_pwa_native_app_store_readiness_report.md
+          echo "::endgroup::"
 
       - name: Collect the simulator app
         working-directory: .
