@@ -759,7 +759,7 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         "native_shell_rf16", A_FIELD,
         "Capacitor shell with the decided identity, TestFlight first, Play internal testing after. The shell "
         "source evidence and every RF16 build row (web bundle, iOS simulator, Android debug) are measured green "
-        "by the manual native-builds workflow on a hosted macOS runner (run 34637819822, Node 22, JDK 21) and the "
+        "by the manual native-builds workflow on a hosted macOS runner (run 34659097047, Node 22, JDK 21) and the "
         "report is committed under docs/mobile; what remains is the founder's: the device proofs on the Mac, "
         "the TestFlight build, and Play internal testing.",
         STATUS_GATED,
@@ -770,7 +770,7 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
          T("backend/tests/test_native_shell_store_posture.py::test_native_crashes_reach_sentry_through_the_capacitor_sdk"),
          M("backend/core/rf16_pwa_native_app_store_readiness.py"), D("docs/MOBILE_BUILD_RUNBOOK.md"),
          D("docs/mobile/rf16_pwa_native_app_store_readiness_report.md",
-           "native-builds run 34637819822 on 3fc99fa: overall ready, every source and build row ready, no issues"),
+           "native-builds run 34659097047 on a2e88f8: overall ready, every source and build row ready, no issues"),
          FD("FD-2026-09-09-23"), FD("FD-2026-09-11-02")),
         ("Mac session: place the Firebase files, enable the Xcode push capability, run the shell on an iPhone and "
          "an Android, and record the push and Sentry proofs (runbook sections 6 and 9).",
