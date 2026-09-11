@@ -81,6 +81,9 @@ class _Collection:
     def find(self, query=None, projection=None):
         return _Cursor([row for row in self.rows if _matches(row, query or {})], projection)
 
+    async def count_documents(self, query=None):
+        return len([row for row in self.rows if _matches(row, query or {})])
+
     async def insert_one(self, doc):
         self.rows.append(dict(doc))
 
@@ -115,6 +118,8 @@ class _FakeDB:
         self.horse_provider_assignments = _Collection([])
         self.audit_log = _Collection([])
         self.refresh_tokens = _Collection([])
+        self.subscriptions = _Collection([])
+        self.store_billing_events = _Collection([])
 
     def __getitem__(self, name):
         return getattr(self, name)
