@@ -13,8 +13,8 @@
     "total_collected": 2571,
     "selected_non_live": 1358,
     "live_deselected": 1213,
-    "passed": 1070,
-    "failed": 288,
+    "passed": 1072,
+    "failed": 286,
     "errors": 0,
     "skipped": 0
   },
@@ -103,6 +103,16 @@
         "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_covers_suspension_and_rollback",
         "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_defines_severity_escalation_and_triage",
         "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_exists_and_names_owner_and_channels"
+      ]
+    },
+    {
+      "timestamp_utc": "2026-09-11T00:00:00Z",
+      "pull_request": null,
+      "type": "rf16_native_readiness_baseline_reduction",
+      "rationale": "The two RF16 nodes below failed for two V5 reasons, both fixed in this change: the RF16 evidence package manifest named V4 planning documents never carried into V5 (the script now packages the V5 files: the RF16 module, script, and test, the shell configuration, docs/MOBILE_BUILD_RUNBOOK.md, the founder decisions, and the readiness report), and the backend CI job never built the frontend, so the RF16 web_build_output row was always blocked (the job now builds the bundle before the suite, the same install and build the frontend-build job runs). Both nodes pass with the bundle present. Per the resolved_failure_policy they are removed so the gate catches a regression in the shell evidence. Counts move 2 from failed to passed. No launch, store, pilot, or native release approval is implied.",
+      "resolved_known_failure_or_error_nodes": [
+        "backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers",
+        "backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report"
       ]
     }
   ],
@@ -1510,18 +1520,6 @@
       "outcome": "failure",
       "junit_classname": "backend.tests.test_rf15_offline_lock_screen_field_reliability",
       "junit_name": "test_rf15_source_evidence_and_overclaim_guards_are_clean"
-    },
-    {
-      "nodeid": "backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_rf16_pwa_native_app_store_readiness",
-      "junit_name": "test_rf16_records_local_native_toolchain_blockers_without_source_blockers"
-    },
-    {
-      "nodeid": "backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_rf16_pwa_native_app_store_readiness",
-      "junit_name": "test_rf16_script_writes_report"
     },
     {
       "nodeid": "backend/tests/test_rf17_feature_shell_ux_truth.py::test_rf17_script_generates_report_and_zip",
