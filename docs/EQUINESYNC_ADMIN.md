@@ -38,7 +38,7 @@ Assist reads are for support work and are open to `super_admin`, `platform_admin
 
 ## Privacy note (PIA implications)
 
-Assist reads reach private notes, health records, and minors' data by design, because support cannot resolve a guardian's or a facility's issue without them. The controls are: platform-role gating; a stated reason on every read; a full audit entry per read with the minor-data flag; secret stripping; read-only access; and the Audit Logs surface, where every assist read is reviewable by any platform role including the read-only auditor. Operators follow the minimum-necessary rule: open the record the ticket needs, state the ticket, close it when done. The pilot evidence privacy protocol (rubric item `pilot_evidence_privacy_protocol`, still to be written) will carry the operator-facing rules for handling what is seen here.
+Assist reads reach private notes, health records, and minors' data by design, because support cannot resolve a guardian's or a facility's issue without them. The controls are: platform-role gating; a stated reason on every read; a full audit entry per read with the minor-data flag; secret stripping; read-only access; and the Audit Logs surface, where every assist read is reviewable by any platform role including the read-only auditor. Operators follow the minimum-necessary rule: open the record the ticket needs, state the ticket, close it when done. The pilot evidence privacy protocol (`docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md`) carries the operator-facing rules for handling what is seen here; the support runbook (`docs/PILOT_SUPPORT_RUNBOOK.md`) says how a ticket is worked.
 
 ## What this does not do
 

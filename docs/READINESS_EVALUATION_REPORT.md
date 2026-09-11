@@ -7,9 +7,9 @@ Launch ready overall: **not yet**.
 
 | Status | Items |
 | --- | --- |
-| Launch ready | 38 |
+| Launch ready | 40 |
 | Gated | 15 |
-| Not ready | 12 |
+| Not ready | 10 |
 | Deferred | 3 |
 | Total | 68 |
 
@@ -127,8 +127,8 @@ Launch ready overall: **not yet**.
 | `uat_evidence_rf18_rf19` | Not ready | QA and UAT public-launch readiness and staging UAT evidence capture, with founder acceptance per row. | `backend/core/rf18_qa_uat_public_launch_readiness.py`<br>`backend/core/rf19_staging_uat_evidence_capture.py` | founder |
 | `production_cutover_prerequisites` | Gated | GitHub production secrets, live Stripe configuration, the production environment set, and the Render service, per the cutover plan. | `docs/V5_PRODUCTION_CUTOVER_PLAN.md` (section 4) | founder |
 | `proof_rows_and_decisions_log` | Not ready | Every proof-module founder-decision row is decided or carries the reason it stays open, and the decisions log matches the modules. | `docs/FOUNDER_DECISIONS_2026-09-09.md` | engineering |
-| `pilot_evidence_privacy_protocol` | Not ready | The pilot evidence privacy protocol exists with its operator sections and stop rules. The pins exist but the document they read (docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md) has never been committed, which is why every test in the file is a known failure. | `backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_pilot_evidence_privacy_protocol_exists` (known failing) (pin exists; listed in the known-failure baseline because the document is missing)<br>`backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_carries_required_operator_sections` (known failing) (pin exists; listed in the known-failure baseline because the document is missing) | engineering |
-| `pilot_support_runbook` | Not ready | The pilot support runbook names the owner, the channels, the severity ladder, and the evidence limits. The pins exist but docs/PILOT_SUPPORT_RUNBOOK.md has never been committed. | `backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_exists_and_names_owner_and_channels` (known failing) (pin exists; listed in the known-failure baseline because the document is missing) | engineering |
+| `pilot_evidence_privacy_protocol` | Launch ready | The pilot evidence privacy protocol (docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md) carries its fifteen operator sections, the front-loaded Gate 7 privacy decisions, the retained activation stop rules, no secret shapes, and a transition section for the closed production pilot (FD-2026-09-11-01, pending the founder's record). | `backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_pilot_evidence_privacy_protocol_exists`<br>`backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_carries_required_operator_sections`<br>`backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_front_loads_gate7_privacy_decisions`<br>`backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_preserves_retained_activation_stop_rules`<br>`backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_does_not_contain_secret_shapes`<br>`docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md` | engineering |
+| `pilot_support_runbook` | Launch ready | The pilot support runbook (docs/PILOT_SUPPORT_RUNBOOK.md) names the owner and the platform roles that may own tickets, the /support and /admin/portal/support channels, the urgent/high/medium/low ladder with the safer-severity rule, the status transitions, the evidence limits, the activation stop rules, and the suspension and rollback steps. | `backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_exists_and_names_owner_and_channels`<br>`backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_defines_severity_escalation_and_triage`<br>`backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_covers_privacy_evidence_and_audit_limits`<br>`backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_carries_activation_stop_rules`<br>`backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_covers_suspension_and_rollback`<br>`docs/PILOT_SUPPORT_RUNBOOK.md` | engineering |
 | `readiness_rubric_supersedes_rf4` | Launch ready | This rubric is the readiness truth: every launch-ready claim cites an existing, non-baseline test; every gap carries an outline; RF4 is its predecessor. | `backend/tests/test_readiness_rubric.py::test_rubric_has_no_findings_against_the_working_tree`<br>`backend/tests/test_readiness_rubric.py::test_rubric_covers_every_area_and_every_rf_module`<br>`backend/tests/test_rf4_feature_completion_certification.py::test_rf4_classifies_every_feature_module_key` (RF4's classifications remain the feature inventory the rubric inherits)<br>`backend/core/rf4_feature_completion_certification.py` (predecessor)<br>`docs/READINESS_EVALUATION_RUBRIC.md`<br>FD-2026-09-09-29 | engineering |
 
 ## What reaches launch-ready
@@ -186,18 +186,6 @@ Every item that is not launch ready, with its outline. Gated items are built and
 **`proof_rows_and_decisions_log`** (Launch operations and evidence, owner: engineering)
 1. Merge PR #72, whose test is backend/tests/test_proof_rows_closed_2026_09_09.py.
 2. Re-evaluate: on merge this item becomes launch_ready with that test as proof.
-
-**`pilot_evidence_privacy_protocol`** (Launch operations and evidence, owner: engineering)
-1. Write docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md with the fifteen sections the test names (evidence owner and access, allowed and prohibited evidence, redaction rules, storage, retention, support, owner documents, payment and tax, minors and safety, horse health, AI evidence, incident escalation, retained activation stop rules) and the exact decision sentences test_protocol_front_loads_gate7_privacy_decisions pins.
-2. Run backend/tests/test_gate7_pilot_evidence_privacy_protocol.py; all five tests must pass.
-3. In a reviewed change, remove the five nodes from backend/tests/ci_known_failure_baseline.json.
-4. Re-evaluate this item to launch_ready citing the now-unlisted tests.
-
-**`pilot_support_runbook`** (Launch operations and evidence, owner: engineering)
-1. Write docs/PILOT_SUPPORT_RUNBOOK.md carrying the owner, the platform roles that may own tickets, the /support and /admin/portal/support channels, the urgent/high/medium/low ladder, the status transitions, and the privacy evidence limits the five tests pin.
-2. Run backend/tests/test_gate7_pilot_support_runbook.py; all five tests must pass.
-3. In a reviewed change, remove the five nodes from backend/tests/ci_known_failure_baseline.json.
-4. Re-evaluate this item to launch_ready citing the now-unlisted tests.
 
 ### Gated
 
