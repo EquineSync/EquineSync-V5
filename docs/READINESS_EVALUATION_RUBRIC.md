@@ -47,6 +47,6 @@ RF4 certified feature labels and inventory (`live`, `pilot beta`, `readiness`, `
 
 ## 6. What the rubric does not do
 
-- It does not approve launch. The founder's go decision (FD-2026-09-09-01) stands on the rehearsal, the UAT evidence, and the founder's own review of this report.
+- It does not approve launch. The founder's go decision (FD-2026-09-09-01, re-shaped by FD-2026-09-11-01 into a closed production pilot and a hard launch) stands on the rehearsal, the pilot evidence and close-of-pilot review, and the founder's own review of this report.
 - It does not run tests. CI runs them; the rubric checks that the cited tests exist and are not known failures, and the report says which are cited.
 - It does not replace the founder-decisions log. It cites it.

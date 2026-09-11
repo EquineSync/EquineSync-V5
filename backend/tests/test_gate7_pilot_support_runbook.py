@@ -65,10 +65,15 @@ def test_gate7_pilot_support_runbook_covers_privacy_evidence_and_audit_limits():
 def test_gate7_pilot_support_runbook_carries_activation_stop_rules():
     text = _text()
 
+    # FD-2026-09-11-01: live Checkout, collection, and the Customer Portal are
+    # pilot conditions enabled one at a time with the founder's proof; the
+    # rest stay stop rules for the whole pilot.
     for required in (
-        "Customer-facing live Checkout",
-        "Live payment collection",
-        "Stripe Customer Portal",
+        "## 6. Pilot conditions and activation stop rules",
+        "Customer-facing live Checkout (`STRIPE_LIVE_CHECKOUT_ENABLED`)",
+        "Live payment collection through the enabled surfaces",
+        "Stripe Customer Portal (`STRIPE_LIVE_PORTAL_ENABLED`)",
+        "each enabled one at a time with the founder's proof",
         "Live `automatic_tax`",
         "DocuSign production envelopes",
         "Adobe Sign remains deferred and inactive",
@@ -89,7 +94,8 @@ def test_gate7_pilot_support_runbook_covers_suspension_and_rollback():
         "Restore access only after",
         "Stop the smallest unsafe action path first",
         "Disable live payment/signature/AI/provider entry points by flag",
-        "Keep pilot users on free/manual access",
+        "Pause new charges",
+        "keep affected pilot users on manual access",
         "Record the rollback action in the ticket and audit trail",
     ):
         assert required in text

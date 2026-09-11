@@ -1,6 +1,6 @@
 # Pilot Evidence Privacy Protocol
 
-Status: `IN FORCE` — written 11 September 2026 for the EquineSync pilot. Owner: Founder / Rian Ray. Pinned by `backend/tests/test_gate7_pilot_evidence_privacy_protocol.py`; rubric item `pilot_evidence_privacy_protocol` in `backend/core/readiness_rubric.py`.
+Status: `IN FORCE` — written 11 September 2026 for the EquineSync closed production pilot (FD-2026-09-11-01). Owner: Founder / Rian Ray. Pinned by `backend/tests/test_gate7_pilot_evidence_privacy_protocol.py`; rubric item `pilot_evidence_privacy_protocol` in `backend/core/readiness_rubric.py`.
 
 This protocol says who may see pilot evidence, what evidence may be captured, how it is redacted, where it lives, how long it is kept, and what stays switched off while the pilot runs. "Pilot evidence" means anything captured to prove that the platform works for real people: screenshots, screen recordings, exported rows, API responses, logs, support tickets, audit extracts, and the notes people write about them. The companion operator document is `docs/PILOT_SUPPORT_RUNBOOK.md`. The data inventory it relies on is `docs/SERVICE_PROVIDER_REGISTER.md`; the retention windows are in `docs/DATA_RETENTION_JOB.md`.
 
@@ -13,7 +13,7 @@ This protocol says who may see pilot evidence, what evidence may be captured, ho
 - Support ticket descriptions and internal notes may contain sensitive free text. That text stays in `support_tickets`; audit metadata, PR descriptions, issue titles, and public-facing evidence must stay routing-only and redacted.
 - Owner document evidence must prove owner-safe status projection without copying document contents.
 - DocuSign sandbox proof does not authorize production envelope sending. Adobe Sign remains deferred.
-- Pilot billing evidence must show founder-granted free/manual access and no payment collection. (See "Transition on FD-2026-09-11-01" below for what changes when the closed production pilot is recorded.)
+- Pilot billing evidence shows amounts, states, and audit outcomes for live web Stripe subscriptions and invoices, never Stripe identifiers (FD-2026-09-11-01 with FD-2026-09-09-13). Live billing surfaces are enabled one at a time with the founder's proof; the evidence for each activation is the proof, not a screenshot of a customer.
 - Evidence involving minors, guardians, riders, emergency contacts, household relationships, custody, safeguarding, or location patterns must use the minimum necessary proof.
 - Do not include real horse medical details, owner-hidden barn notes, staff performance details, private schedules, or facility security patterns in shared evidence.
 - AI evidence must show `official_records_written=false` for every draft job captured during the pilot.
@@ -106,10 +106,11 @@ Support ticket descriptions and internal notes may contain sensitive free text. 
 
 ## Payment And Tax Evidence
 
-- Pilot billing evidence must show founder-granted free/manual access and no payment collection. The proof is the subscription state (`manual` or free tier), the absence of a Checkout session, and the absence of a Stripe customer portal link.
-- Where a test-mode Checkout is exercised on staging, the evidence is labelled test mode and carries amounts and states only.
-- No live automatic tax evidence exists because live automatic tax is not enabled.
+- Pilot billing evidence shows amounts, states, and audit outcomes for live web Stripe subscriptions and invoices, never Stripe identifiers. The proof of a live surface is the founder's activation proof for that surface (cutover plan section 4.5), the subscription or invoice state, and the audit entry, never a customer's Checkout page or portal.
+- Each live billing surface (Checkout, collection, the Customer Portal) is enabled one at a time during the pilot with its own founder proof; an activation without its proof is a privacy incident and a rollback.
+- No live automatic tax evidence exists because `STRIPE_LIVE_AUTOMATIC_TAX_ENABLED` stays unset until the founder enables it.
 - Barn invoice and provider payout evidence follows the same rule: amounts, states, and audit outcomes, never Stripe identifiers.
+- Where a test-mode Checkout is exercised on staging during the rehearsal, the evidence is labelled test mode.
 
 ## Minors, Guardians, Riders, And Safety
 
@@ -141,14 +142,19 @@ A privacy incident is any evidence, ticket, or share that crosses a rule above, 
 3. The incident, the records touched, and the fix are recorded in the audit trail and the pilot tracker; the incident record itself follows this protocol.
 4. The workflow stays frozen until the founder lifts the freeze.
 
+## Pilot Conditions (lifted by FD-2026-09-11-01)
+
+These were Gate 7 stop rules. Under the closed production pilot they are conditions of the pilot, each enabled one surface at a time with the founder's proof, and each reversible by flag (the support runbook's rollback):
+
+- Production deployment: the pilot runs on the production service, deployed by the founder through the release workflow after the staging rehearsal passes.
+- Customer-facing live Checkout: `STRIPE_LIVE_CHECKOUT_ENABLED`, on with the founder's proof.
+- Live payment collection: live charges, invoice collection, and payouts through the surfaces the founder has enabled.
+- Stripe Customer Portal activation: `STRIPE_LIVE_PORTAL_ENABLED`, on with the founder's proof.
+
 ## Retained Activation Stop Rules
 
-These stay off for the duration of the Gate 7 posture. Each is a flag or a founder action, and none may be turned on as part of capturing evidence:
+These stay off for the duration of the pilot. Each is a flag or a founder action, and none may be turned on as part of capturing evidence:
 
-- Production deployment. The rehearsal runs on the staging service against a restored copy; production deploys are triggered only by the founder through the release workflow.
-- Customer-facing live Checkout. `STRIPE_LIVE_CHECKOUT_ENABLED` stays unset.
-- Live payment collection. No live charge, invoice collection, or payout.
-- Stripe Customer Portal activation. `STRIPE_LIVE_PORTAL_ENABLED` stays unset.
 - Live automatic tax activation. `STRIPE_LIVE_AUTOMATIC_TAX_ENABLED` stays unset.
 - Legal signature sends. No envelope leaves the platform.
 - DocuSign production envelopes. Sandbox only, and only with the sandbox flag on.
@@ -157,12 +163,6 @@ These stay off for the duration of the Gate 7 posture. Each is a flag or a found
 - Official AI save authority. `AI_OFFICIAL_SAVE_ALLOWED_ROLES` stays empty for pilot users.
 - AI autonomous mutation. Drafts only; a person saves.
 
-## Transition on FD-2026-09-11-01
+## Decision applied
 
-The founder has directed a closed production pilot (invited facilities, production data, web Stripe billing live per FD-2026-09-09-13, native apps through TestFlight and Google Play internal testing). When that decision is recorded in the decisions log, the following rows change and this document, `docs/PILOT_SUPPORT_RUNBOOK.md`, and their test pins are updated in the same reviewed change:
-
-- "Production deployment", "Customer-facing live Checkout", "Live payment collection", and "Stripe Customer Portal activation" move from stop rules to pilot conditions, each enabled one surface at a time with its own founder proof, as the cutover plan's staged-automation table already provides.
-- "Pilot billing evidence must show founder-granted free/manual access and no payment collection" becomes: pilot billing evidence shows amounts, states, and audit outcomes for live subscriptions, never Stripe identifiers.
-- Every other rule in this protocol stays as written. Real customers make the redaction, minors, horse-health, and incident rules more important, not less.
-
-Until the decision is recorded, the rules above are the rules.
+FD-2026-09-11-01 (recorded 11 September 2026 in `docs/FOUNDER_DECISIONS_2026-09-09.md`) re-shaped the pilot from a rehearsal-plus-UAT gate into a closed production pilot. The pilot conditions above are the rows that changed; every other rule in this protocol is unchanged. Real customers make the redaction, minors, horse-health, and incident rules more important, not less.

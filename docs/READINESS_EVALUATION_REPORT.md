@@ -7,11 +7,11 @@ Launch ready overall: **not yet**.
 
 | Status | Items |
 | --- | --- |
-| Launch ready | 41 |
-| Gated | 15 |
-| Not ready | 9 |
+| Launch ready | 42 |
+| Gated | 16 |
+| Not ready | 8 |
 | Deferred | 3 |
-| Total | 68 |
+| Total | 69 |
 
 ## Enrollment and identity
 
@@ -104,7 +104,7 @@ Launch ready overall: **not yet**.
 | Item | Status | Claim | Proof | Owner |
 | --- | --- | --- | --- | --- |
 | `offline_narrow_core_rf15` | Launch ready | Narrow field core: sensitive and provider workflows stay online-only; the registry classifies every workflow. | `backend/tests/test_rf15_offline_lock_screen_field_reliability.py::test_rf15_registry_classifies_every_workflow_with_allowed_capability`<br>`backend/tests/test_rf15_offline_lock_screen_field_reliability.py::test_rf15_sensitive_and_provider_workflows_stay_online_only`<br>`backend/core/rf15_offline_lock_screen_field_reliability.py`<br>`docs/OFFLINE_SECURITY_MODEL.md`<br>FD-2026-09-09-22 | engineering |
-| `native_shell_rf16` | Not ready | Capacitor shell with the decided identity, TestFlight first, Play internal testing after. The shell source evidence, the evidence package, and the CI-measured web build row are in place; the simulator and Android build rows come from the mobile build runbook or the manual native-builds workflow; the store uploads are the founder's. | `backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_source_shell_evidence_is_present`<br>`backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers`<br>`backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report`<br>`backend/core/rf16_pwa_native_app_store_readiness.py`<br>`docs/MOBILE_BUILD_RUNBOOK.md`<br>FD-2026-09-09-23 | engineering |
+| `native_shell_rf16` | Not ready | Capacitor shell with the decided identity, TestFlight first, Play internal testing after. The shell source evidence, the evidence package, and the CI-measured web build row are in place; the simulator and Android build rows come from the mobile build runbook or the manual native-builds workflow; the store uploads are the founder's. | `backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_source_shell_evidence_is_present`<br>`backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers`<br>`backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report`<br>`backend/core/rf16_pwa_native_app_store_readiness.py`<br>`docs/MOBILE_BUILD_RUNBOOK.md`<br>FD-2026-09-09-23<br>FD-2026-09-11-02 | engineering |
 | `mobile_screenshot_evidence` | Not ready | Mobile readiness matrix and screenshot evidence for the launch mobile surfaces. | none | engineering |
 
 ## Platform administration, audit, and security
@@ -123,11 +123,12 @@ Launch ready overall: **not yet**.
 | --- | --- | --- | --- | --- |
 | `ci_known_failure_gate` | Launch ready | CI fails on any new failing node against the reviewed baseline; live tests are classified explicitly; the test database is isolated. | `backend/tests/test_ci_marker_classification.py::test_live_allowlist_covers_every_audited_network_candidate`<br>`backend/tests/test_ci_database_isolation.py::test_application_database_handle_matches_configured_db_name`<br>`backend/tests/ci_known_failure_gate.py`<br>`docs/KNOWN_FAILURE_BASELINE_GATE_MAP.md` | engineering |
 | `launch_migrations_and_backfills` | Gated | Six idempotent, additive migration categories with a dry-run runner and production sizing. | `backend/tests/test_launch_migrations.py::test_runner_orders_identity_before_tasks_and_reports_the_payroll_signal`<br>`backend/tests/test_launch_migrations.py::test_supply_inventory_migrates_to_inventory_with_canonical_categories`<br>`backend/core/launch_migrations.py`<br>`docs/LAUNCH_MIGRATIONS.md`<br>FD-2026-09-09-02 | founder |
-| `staging_rehearsal` | Not ready | The production-shaped rehearsal against a restored copy of production data, with the evidence record. | `docs/V5_PRODUCTION_CUTOVER_PLAN.md` (section 3)<br>FD-2026-09-09-01 | founder |
-| `uat_evidence_rf18_rf19` | Not ready | QA and UAT public-launch readiness and staging UAT evidence capture, with founder acceptance per row. | `backend/core/rf18_qa_uat_public_launch_readiness.py`<br>`backend/core/rf19_staging_uat_evidence_capture.py` | founder |
+| `staging_rehearsal` | Not ready | The production-shaped rehearsal against a restored copy of production data, with the evidence record; the prerequisite of the closed production pilot (FD-2026-09-11-01). | `docs/STAGING_REHEARSAL_RUNBOOK.md`<br>`docs/V5_PRODUCTION_CUTOVER_PLAN.md` (section 3)<br>`backend/core/rehearsal_evidence.py`<br>FD-2026-09-09-01<br>FD-2026-09-11-01 | founder |
+| `uat_evidence_rf18_rf19` | Not ready | RF18 and RF19 evidence rows, re-scoped by FD-2026-09-11-01 from scripted UAT to pilot evidence: the rehearsal captures the four FD-33 trainer scenarios, the closed production pilot supplies the rest, and the founder accepts, fails, defers, or reruns each row at the close-of-pilot review. | `backend/core/rf18_qa_uat_public_launch_readiness.py`<br>`backend/core/rf19_staging_uat_evidence_capture.py`<br>FD-2026-09-11-01 | founder |
+| `closed_production_pilot` | Gated | Launch proceeds as a closed production pilot (FD-2026-09-11-01): invited facilities and users on production data, web Stripe billing live per FD-2026-09-09-13 with each live surface enabled one at a time with the founder's proof, native apps through TestFlight and Google Play internal testing, two to three weeks, a close-of-pilot review, then the hard launch (public store release and open sign-up). The pilot documents carry the posture; the rehearsal is its prerequisite. | `docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md`<br>`docs/PILOT_SUPPORT_RUNBOOK.md`<br>`docs/V5_PRODUCTION_CUTOVER_PLAN.md` (section 2 and 4.5)<br>`backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_preserves_retained_activation_stop_rules`<br>`backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_carries_activation_stop_rules`<br>FD-2026-09-11-01<br>FD-2026-09-09-13 | founder |
 | `production_cutover_prerequisites` | Gated | GitHub production secrets, live Stripe configuration, the production environment set, and the Render service, per the cutover plan. | `docs/V5_PRODUCTION_CUTOVER_PLAN.md` (section 4) | founder |
-| `proof_rows_and_decisions_log` | Not ready | Every proof-module founder-decision row is decided or carries the reason it stays open, and the decisions log matches the modules. | `docs/FOUNDER_DECISIONS_2026-09-09.md` | engineering |
-| `pilot_evidence_privacy_protocol` | Launch ready | The pilot evidence privacy protocol (docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md) carries its fifteen operator sections, the front-loaded Gate 7 privacy decisions, the retained activation stop rules, no secret shapes, and a transition section for the closed production pilot (FD-2026-09-11-01, pending the founder's record). | `backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_pilot_evidence_privacy_protocol_exists`<br>`backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_carries_required_operator_sections`<br>`backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_front_loads_gate7_privacy_decisions`<br>`backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_preserves_retained_activation_stop_rules`<br>`backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_does_not_contain_secret_shapes`<br>`docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md` | engineering |
+| `proof_rows_and_decisions_log` | Launch ready | Every proof-module founder-decision row is decided or carries the reason it stays open (RF19 acceptance, now at the close-of-pilot review), and the decisions log matches the modules, including the 11 Sep decisions FD-2026-09-11-01 and FD-2026-09-11-02. | `backend/tests/test_proof_rows_closed_2026_09_09.py::test_seven_rows_are_decided_and_cite_their_fd_ids`<br>`backend/tests/test_proof_rows_closed_2026_09_09.py::test_rf19_acceptance_stays_open_until_the_rehearsal_captures_evidence`<br>`backend/tests/test_proof_rows_closed_2026_09_09.py::test_no_other_founder_review_rows_remain_in_the_seven_modules`<br>`backend/tests/test_proof_rows_closed_2026_09_09.py::test_decisions_doc_records_the_closures_and_the_open_row`<br>`docs/FOUNDER_DECISIONS_2026-09-09.md`<br>FD-2026-09-11-01<br>FD-2026-09-11-02 | engineering |
+| `pilot_evidence_privacy_protocol` | Launch ready | The pilot evidence privacy protocol (docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md) carries its fifteen operator sections, the front-loaded Gate 7 privacy decisions, the pilot conditions FD-2026-09-11-01 lifted (production deployment, live Checkout, live collection, the Customer Portal) and the retained activation stop rules, and no secret shapes. | `backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_pilot_evidence_privacy_protocol_exists`<br>`backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_carries_required_operator_sections`<br>`backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_front_loads_gate7_privacy_decisions`<br>`backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_preserves_retained_activation_stop_rules`<br>`backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_does_not_contain_secret_shapes`<br>`docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md` | engineering |
 | `pilot_support_runbook` | Launch ready | The pilot support runbook (docs/PILOT_SUPPORT_RUNBOOK.md) names the owner and the platform roles that may own tickets, the /support and /admin/portal/support channels, the urgent/high/medium/low ladder with the safer-severity rule, the status transitions, the evidence limits, the activation stop rules, and the suspension and rollback steps. | `backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_exists_and_names_owner_and_channels`<br>`backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_defines_severity_escalation_and_triage`<br>`backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_covers_privacy_evidence_and_audit_limits`<br>`backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_carries_activation_stop_rules`<br>`backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_covers_suspension_and_rollback`<br>`docs/PILOT_SUPPORT_RUNBOOK.md` | engineering |
 | `readiness_rubric_supersedes_rf4` | Launch ready | This rubric is the readiness truth: every launch-ready claim cites an existing, non-baseline test; every gap carries an outline; RF4 is its predecessor. | `backend/tests/test_readiness_rubric.py::test_rubric_has_no_findings_against_the_working_tree`<br>`backend/tests/test_readiness_rubric.py::test_rubric_covers_every_area_and_every_rf_module`<br>`backend/tests/test_rf4_feature_completion_certification.py::test_rf4_classifies_every_feature_module_key` (RF4's classifications remain the feature inventory the rubric inherits)<br>`backend/core/rf4_feature_completion_certification.py` (predecessor)<br>`docs/READINESS_EVALUATION_RUBRIC.md`<br>FD-2026-09-09-29 | engineering |
 
@@ -167,20 +168,15 @@ Every item that is not launch ready, with its outline. Gated items are built and
 3. Re-evaluate with those tests as proof.
 
 **`staging_rehearsal`** (Launch operations and evidence, owner: founder)
-1. Merge PR #73, which carries docs/STAGING_REHEARSAL_RUNBOOK.md and the read-only evidence collector.
-2. Founder completes the runbook's F1 to F5: Atlas restore into the Financial Assurance project, the scoped database user, the staging environment, the release deploy, the UAT roster.
-3. Engineering runs E1 to E8 and closes the evidence record.
-4. Re-evaluate with the closed record as proof.
+1. Founder completes the runbook's F1 to F5: Atlas restore into the Financial Assurance project, the scoped database user, the staging environment, the release deploy, the pilot roster.
+2. Engineering runs E1 to E8 and closes the evidence record.
+3. Re-evaluate with the closed record as proof.
 
 **`uat_evidence_rf18_rf19`** (Launch operations and evidence, owner: founder)
 1. Close the RF18 and RF19 known-failure baseline nodes.
-2. Capture evidence per UAT row during the rehearsal, including the four FD-33 trainer scenarios.
-3. Founder accepts, fails, defers, or reruns each row (the one proof row open by design).
+2. Capture evidence per row during the rehearsal (the four FD-33 trainer scenarios) and the pilot.
+3. Founder accepts, fails, defers, or reruns each row at the close-of-pilot review (the one proof row open by design).
 4. Re-evaluate with the RF18 and RF19 tests and the accepted rows as proof.
-
-**`proof_rows_and_decisions_log`** (Launch operations and evidence, owner: engineering)
-1. Merge PR #72, whose test is backend/tests/test_proof_rows_closed_2026_09_09.py.
-2. Re-evaluate: on merge this item becomes launch_ready with that test as proof.
 
 ### Gated
 
@@ -238,6 +234,13 @@ Every item that is not launch ready, with its outline. Gated items are built and
 **`launch_migrations_and_backfills`** (Launch operations and evidence, owner: founder)
 1. Dry run against the restored copy in the rehearsal and save the report.
 2. Apply at cutover and record the applied report.
+
+**`closed_production_pilot`** (Launch operations and evidence, owner: founder)
+1. Staging rehearsal passes (staging_rehearsal) and production prerequisites are in place (production_cutover_prerequisites).
+2. Founder names the pilot cohort and the Cowork workstreams deliver the store readiness, legal review, and invitations (the founder's Cowork launch directive, kept outside this repository).
+3. Native builds reach TestFlight and Play internal testing (native_shell_rf16).
+4. Founder enables each live billing surface with its proof; the pilot runs two to three weeks.
+5. Close-of-pilot review: usage, defects, support load; findings fixed; RF18 and RF19 rows accepted; then the hard launch.
 
 **`production_cutover_prerequisites`** (Launch operations and evidence, owner: founder)
 1. Founder completes cutover plan sections 4.1 to 4.4.

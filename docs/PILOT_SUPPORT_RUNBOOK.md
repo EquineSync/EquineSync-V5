@@ -1,6 +1,6 @@
 # Pilot Support Runbook
 
-Status: `IN FORCE` — written 11 September 2026 for the EquineSync pilot. Owner: Founder / Rian Ray. Pinned by `backend/tests/test_gate7_pilot_support_runbook.py`; rubric item `pilot_support_runbook` in `backend/core/readiness_rubric.py`. Privacy rules for anything a ticket touches are in `docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md`.
+Status: `IN FORCE` — written 11 September 2026 for the EquineSync closed production pilot (FD-2026-09-11-01). Owner: Founder / Rian Ray. Pinned by `backend/tests/test_gate7_pilot_support_runbook.py`; rubric item `pilot_support_runbook` in `backend/core/readiness_rubric.py`. Privacy rules for anything a ticket touches are in `docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md`.
 
 ## 1. Who owns support
 
@@ -60,21 +60,24 @@ Never in a ticket note, an engineering hand-off, an issue title, a PR descriptio
 
 Where the sensitive text lives: Free-text ticket bodies and internal notes may live in `support_tickets`, because a participant describing a problem will name people and horses. That is the one place. Support audit metadata should remain routing-only: ticket reference, category, severity, status transition, assignee role, timestamps. Reads of accounts, horses, and facilities made while working the ticket are audited as `admin.assist.read.<scope>` with the ticket reference as the reason.
 
-## 6. Activation stop rules during the pilot
+## 6. Pilot conditions and activation stop rules
 
-Support never turns these on to satisfy a ticket. A ticket asking for one of them is `waiting` on the founder.
+Under FD-2026-09-11-01 the pilot runs on production with live web Stripe billing. Support never turns a surface on to satisfy a ticket; a ticket asking for one of these is `waiting` on the founder.
 
-- Customer-facing live Checkout stays off (`STRIPE_LIVE_CHECKOUT_ENABLED` unset).
-- Live payment collection stays off; no live charge, collection, or payout.
-- Stripe Customer Portal stays off (`STRIPE_LIVE_PORTAL_ENABLED` unset).
+Pilot conditions, each enabled one at a time with the founder's proof and reversible by flag:
+
+- Customer-facing live Checkout (`STRIPE_LIVE_CHECKOUT_ENABLED`).
+- Live payment collection through the enabled surfaces.
+- Stripe Customer Portal (`STRIPE_LIVE_PORTAL_ENABLED`).
+
+Stop rules that hold for the whole pilot:
+
 - Live `automatic_tax` stays off (`STRIPE_LIVE_AUTOMATIC_TAX_ENABLED` unset).
 - DocuSign production envelopes are not sent; sandbox only.
 - Adobe Sign remains deferred and inactive.
 - No official AI save authority for pilot users (`AI_OFFICIAL_SAVE_ALLOWED_ROLES` empty); every draft job carries `official_records_written=false`.
 - No AI autonomous mutation; a person saves.
 - Do not expand provider-live activation beyond the verified capability set, and do not change public provider directory behavior.
-
-See the transition section of the privacy protocol for which of these change when FD-2026-09-11-01 is recorded. Until then, they hold.
 
 ## 7. Suspension, revocation, and rollback
 
@@ -89,7 +92,7 @@ See the transition section of the privacy protocol for which of these change whe
 
 1. Stop the smallest unsafe action path first. Prefer a flag over a redeploy, a redeploy over a data change.
 2. Disable live payment/signature/AI/provider entry points by flag if the harm touches them; they are all flag-controlled and default off.
-3. Keep pilot users on free/manual access while the rollback is in progress so no one is charged for a broken workflow.
+3. Pause new charges: turn the affected live billing surface off by flag and keep affected pilot users on manual access while the rollback is in progress so no one is charged for a broken workflow.
 4. Record the rollback action in the ticket and audit trail: what was disabled, when, by whom, and the participant impact.
 5. Reverse a migration only with the founder's approval and only through the migration runner's documented reverse path; never by hand in the database.
 
