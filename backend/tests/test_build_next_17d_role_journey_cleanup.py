@@ -12,8 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend" / "src"
-REPORT = ROOT / "outputs" / "bn17d_role_journey_cleanup_evidence.md"
-README = ROOT / "BUILD_NEXT_17D_ROLE_JOURNEY_CLEANUP_README.md"
+REPORT = ROOT / "docs" / "role-intake" / "build_next_17d_role_journey_cleanup_evidence.md"
+README = ROOT / "docs" / "role-intake" / "BUILD_NEXT_17D_ROLE_JOURNEY_CLEANUP_README.md"
 
 
 def _read(path: Path) -> str:

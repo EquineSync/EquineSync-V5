@@ -44,9 +44,9 @@ def test_rules_reject_unproven_claims_and_outline_less_gaps(tmp_path):
                         (rubric.D("docs/READINESS_EVALUATION_RUBRIC.md"),)),
         rubric.LineItem("missing_test", rubric.AREAS[0], "claim", rubric.STATUS_LAUNCH_READY,
                         (rubric.T("backend/tests/test_readiness_rubric.py::test_that_does_not_exist"),)),
+        # any node still listed in the known-failure baseline; the baseline only shrinks
         rubric.LineItem("baseline_test", rubric.AREAS[0], "claim", rubric.STATUS_LAUNCH_READY,
-                        (rubric.T("backend/tests/test_rf17_feature_shell_ux_truth.py::"
-                                  "test_rf17_script_generates_report_and_zip"),)),
+                        (rubric.T(sorted(rubric.load_baseline_nodes(ROOT))[0]),)),
         rubric.LineItem("gap_without_outline", rubric.AREAS[0], "claim", rubric.STATUS_NOT_READY, ()),
         rubric.LineItem("ready_with_outline", rubric.AREAS[0], "claim", rubric.STATUS_LAUNCH_READY,
                         (rubric.T("backend/tests/test_readiness_rubric.py::"

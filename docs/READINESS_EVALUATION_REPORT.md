@@ -7,9 +7,9 @@ Launch ready overall: **not yet**.
 
 | Status | Items |
 | --- | --- |
-| Launch ready | 42 |
-| Gated | 16 |
-| Not ready | 8 |
+| Launch ready | 47 |
+| Gated | 14 |
+| Not ready | 5 |
 | Deferred | 3 |
 | Total | 69 |
 
@@ -58,8 +58,8 @@ Launch ready overall: **not yet**.
 | Item | Status | Claim | Proof | Owner |
 | --- | --- | --- | --- | --- |
 | `premium_client_notes` | Launch ready | Service Provider Premium is structural: only a verified capability is ever granted; client notes are verified with a route gate, UI gate, audit, and tests. | `backend/tests/test_service_provider_premium_entitlements.py::test_free_provider_cannot_author_visit_notes_and_the_denial_is_audited`<br>`backend/tests/test_service_provider_premium_entitlements.py::test_premium_signup_that_never_completed_checkout_is_not_premium`<br>`backend/core/provider_entitlements.py`<br>`docs/SERVICE_PROVIDER_PREMIUM_READINESS.md` | engineering |
-| `premium_advanced_reporting` | Not ready | Provider reports (invoices, visit notes, care, horses and grants) as Excel, PDF, or manifest, gated and audited, scoped by grant. | none | engineering |
-| `premium_document_uploads` | Not ready | Provider document uploads through presigned R2 PUTs with signed reads, grant-scoped, audited; owner visibility per FD-28. | none | engineering |
+| `premium_advanced_reporting` | Launch ready | Provider reports (invoices, visit notes, care, horses and grants) as Excel, PDF, or manifest, gated by the verified advanced_reporting capability, audited without rows, scoped to the provider's grants. | `backend/tests/test_service_provider_advanced_reporting.py::test_premium_export_is_scoped_to_the_provider_and_audited_without_rows`<br>`backend/tests/test_service_provider_advanced_reporting.py::test_notes_care_and_horses_never_exceed_the_grants`<br>`backend/tests/test_service_provider_advanced_reporting.py::test_free_provider_sees_the_locked_family_list_and_is_refused_on_export`<br>`backend/tests/test_service_provider_advanced_reporting.py::test_advanced_reporting_is_verified_with_route_ui_and_audit_gates`<br>`backend/core/provider_reports.py`<br>`backend/core/provider_entitlements.py`<br>`docs/SERVICE_PROVIDER_PREMIUM_READINESS.md`<br>FD-2026-09-09-14 | engineering |
+| `premium_document_uploads` | Not ready | Provider document uploads through presigned R2 PUTs with signed reads, grant-scoped and audited, are built and pinned; the capability stays outside VERIFIED_CAPABILITIES (locked for every plan) until the Gate D storage proof runs against the real bucket, and owner visibility per FD-28 is not built. | `backend/tests/test_service_provider_document_uploads.py::test_capability_is_refused_for_every_plan_until_the_storage_proof`<br>`backend/tests/test_service_provider_document_uploads.py::test_upload_intent_confirm_read_and_archive_are_grant_scoped_and_audited`<br>`backend/tests/test_service_provider_document_uploads.py::test_document_uploads_stays_unverified_with_its_gate_ui_and_proof_steps_recorded`<br>`backend/tests/test_retention_job.py::test_provider_documents_are_purged_object_first_thirty_days_after_archive`<br>`backend/routes/provider_documents.py`<br>`backend/core/provider_documents.py`<br>`backend/storage.py`<br>`docs/SERVICE_PROVIDER_PREMIUM_READINESS.md`<br>FD-2026-09-09-20<br>FD-2026-09-09-28 | engineering |
 | `premium_messaging_and_workspace` | Deferred | Provider messaging and premium workspace features. | `backend/core/provider_entitlements.py` (reported as disabled_pending_verification for every plan) | founder |
 | `provider_invoicing_and_connect_ui` | Launch ready | Providers issue invoices with the payee choice and see their Connect status and next action on the provider, trainer, and barn surfaces. | `backend/tests/test_provider_practice_payee.py::test_provider_invoice_page_offers_the_payee_choice_and_shows_billed_by`<br>`backend/tests/test_provider_kyc_eligibility.py::test_connect_status_panel_reads_the_three_status_routes_and_the_eligibility_view` | engineering |
 
@@ -67,15 +67,15 @@ Launch ready overall: **not yet**.
 
 | Item | Status | Claim | Proof | Owner |
 | --- | --- | --- | --- | --- |
-| `owner_portal_hardening_rf7` | Gated | Owner and guardian portal reads use the owner-safe horse inventory and the owner-care-ledger request contract. Built and pinned; the pins sit in the stale CI known-failure baseline, so the claim is gated on a reviewed baseline refresh. | `backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_owner_portal_uses_owner_safe_horse_inventory_for_owner_roles` (known failing) (pin exists; listed in the known-failure baseline)<br>`backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_owner_and_guardian_service_submission_uses_owner_care_ledger_contract` (known failing) (pin exists; listed in the known-failure baseline)<br>`backend/core/rf7_owner_client_portal_hardening.py` | engineering |
+| `owner_portal_hardening_rf7` | Launch ready | Owner and guardian portal reads use the owner-safe horse inventory and the owner-care-ledger request contract; the RF7 proof reads ready with its deferred policy rows explicit. | `backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_owner_portal_uses_owner_safe_horse_inventory_for_owner_roles`<br>`backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_owner_and_guardian_service_submission_uses_owner_care_ledger_contract`<br>`backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_report_ready_with_deferred_policy_rows`<br>`backend/core/rf7_owner_client_portal_hardening.py` | engineering |
 | `trainer_operating_center_rf9` | Launch ready | Trainer lessons and training records are stable-id scoped to the trainer and the barn; the operating center projects only trainer-owned context. | `backend/tests/test_rf9_trainer_operating_center.py::test_trainer_create_lesson_stamps_current_trainer_id_and_rejects_other_trainer`<br>`backend/tests/test_rf9_trainer_operating_center.py::test_trainer_operating_center_projects_only_trainer_owned_context`<br>`backend/core/rf9_trainer_operating_center.py`<br>`docs/RF9_TRAINER_OPERATING_CENTER_PLAN.md` | engineering |
 | `trainer_packages_billing_truth` | Deferred | Trainer package and lesson billing truth beyond Connect checkout. | `backend/core/rf9_trainer_operating_center.py` (row trainer_packages_billing_deferred)<br>FD-2026-09-09-26 | founder |
-| `staff_workforce_rf8` | Gated | Staff directory, forms, self-service, and payroll are id-based; legacy name-only rows are backfilled by the launch migrations. The backfill pin is clean; the RF8 id-based pin sits in the stale CI known-failure baseline, so the full claim is gated on a reviewed baseline refresh. | `backend/tests/test_rf8_staff_workforce_model.py::test_rf8_self_service_and_payroll_stay_id_based` (known failing) (pin exists; listed in the known-failure baseline)<br>`backend/tests/test_launch_migrations.py::test_staff_identity_backfill_resolves_unique_names_and_lists_the_rest`<br>`backend/core/rf8_staff_workforce_model.py`<br>`docs/RF8_STAFF_WORKFORCE_MODEL_PLAN.md` | engineering |
+| `staff_workforce_rf8` | Launch ready | Staff directory, forms, self-service, and payroll are id-based; legacy name-only rows are backfilled by the launch migrations; the RF8 proof reads ready with its deferred migration rows explicit. | `backend/tests/test_rf8_staff_workforce_model.py::test_rf8_self_service_and_payroll_stay_id_based`<br>`backend/tests/test_rf8_staff_workforce_model.py::test_rf8_frontend_staff_forms_submit_stable_user_ids`<br>`backend/tests/test_rf8_staff_workforce_model.py::test_rf8_report_ready_with_deferred_migration_rows`<br>`backend/tests/test_launch_migrations.py::test_staff_identity_backfill_resolves_unique_names_and_lists_the_rest`<br>`backend/core/rf8_staff_workforce_model.py`<br>`docs/RF8_STAFF_WORKFORCE_MODEL_PLAN.md` | engineering |
 | `canonical_systems_rf6` | Launch ready | Task Engine, Inventory, and Owner Updates are canonical; the superseded feature modules migrate into them idempotently. | `backend/tests/test_rf6_canonical_systems_consolidation.py::test_rf6_task_engine_is_canonical_over_staff_tasks`<br>`backend/tests/test_launch_migrations.py::test_staff_tasks_migrate_to_task_engine_once_and_archive_the_legacy_row`<br>`backend/tests/test_launch_migrations.py::test_owner_media_updates_migrate_when_the_horse_resolves_uniquely`<br>`backend/core/rf6_canonical_systems_consolidation.py`<br>`docs/RF6_CANONICAL_SYSTEMS_CONSOLIDATION.md` | engineering |
 | `horse_ledger_and_transfers` | Launch ready | The horse care ledger, task engine completion, and owner-approved horse transfers. | `backend/tests/test_task_engine.py::test_complete_idempotent`<br>`backend/tests/test_horse_transfers.py::test_barn_manager_cannot_start_transfer_without_owner_approval`<br>`backend/tests/test_horse_ledger_1k.py::test_owner_frontend_surface_still_avoids_private_ledger_terms` | engineering |
 | `community_help` | Gated | Community help with the three switches, routine-husbandry eligibility, reviewer approval, and alerts; the 24-hour escalation loop is staged automation. | `backend/tests/test_community_help.py::test_nothing_is_visible_until_a_program_switch_and_the_member_opt_in_are_both_on`<br>`backend/tests/test_community_help.py::test_only_routine_husbandry_is_community_eligible`<br>`backend/core/rf11_property_location_map_community_help.py`<br>`docs/COMMUNITY_HELP.md` | founder |
 | `onboarding_import_rf3` | Launch ready | CSV import is review-first and non-mutating until the review marker; deferred import kinds are explicit. | `backend/tests/test_rf3_onboarding_import_setup.py::test_rf3_csv_commit_requires_review_marker_before_mutation`<br>`backend/tests/test_rf3_onboarding_import_setup.py::test_rf3_deferred_import_kinds_are_explicit_not_fake_live`<br>`backend/core/rf3_onboarding_import_setup_proof.py` | engineering |
-| `role_intake_and_first_login_journeys` | Not ready | Every role's intake shell, first-login routing, and launch-trust journey evidence. | `backend/core/rf17_feature_shell_ux_truth.py` | engineering |
+| `role_intake_and_first_login_journeys` | Launch ready | Every role's intake shell, first-login routing, role-gated dashboard and legacy routes, and the launch-trust journey evidence, pinned at source; live role sessions are captured by the staging rehearsal and the pilot. | `backend/tests/test_build_next_13g_trainer_intake_shell.py::test_role_landing_routes_trainer_to_intake_home_without_breaking_manager`<br>`backend/tests/test_build_next_13g_trainer_intake_shell.py::test_tp1_tp2_trainer_review_posture_and_operating_summary_are_truthful`<br>`backend/tests/test_build_next_17a_launch_trust_route_taxonomy.py::test_dashboard_shells_are_wrappers_not_new_workflow_engines`<br>`backend/tests/test_build_next_17c_role_journey_launch_trust_evidence.py::test_locked_dashboard_routes_remain_role_gated`<br>`backend/tests/test_build_next_17c_role_journey_launch_trust_evidence.py::test_bn17c_report_records_known_direct_route_and_copy_followups`<br>`backend/tests/test_build_next_17d_role_journey_cleanup.py::test_bn17d_direct_legacy_product_routes_are_role_gated`<br>`backend/tests/test_rf17_feature_shell_ux_truth.py::test_rf17_report_is_ready_without_blockers`<br>`backend/core/rf17_feature_shell_ux_truth.py`<br>`docs/role-intake/build_next_17c_role_journey_launch_trust_evidence.md`<br>`docs/GATE_2_TRAINER_PROVIDER_PROMISE_PLAN.md` | engineering |
 
 ## Messaging, notifications, and safeguarding
 
@@ -93,7 +93,7 @@ Launch ready overall: **not yet**.
 | --- | --- | --- | --- | --- |
 | `service_register_and_retention_policy` | Launch ready | Every approved service provider, the decided retention table, and the archival and deletion SLAs are recorded; Supabase approved but unused. | `backend/tests/test_service_register_and_stead.py::test_register_records_r2_atlas_and_supabase_as_approved_but_unused`<br>`backend/tests/test_service_register_and_stead.py::test_register_carries_the_decided_retention_table_and_slas`<br>`docs/SERVICE_PROVIDER_REGISTER.md`<br>FD-2026-09-09-20 | engineering |
 | `retention_and_deletion_job` | Gated | The three retention windows run as a bounded, audited job with legal holds; dry run by default, the loop on in dry run at cutover. | `backend/tests/test_retention_job.py::test_dry_run_reports_every_window_and_removes_nothing`<br>`backend/tests/test_retention_job.py::test_apply_removes_expired_rows_objects_first_and_audits_ids_not_content`<br>`backend/tests/test_retention_job.py::test_legal_hold_blocks_every_pass_by_record_user_or_barn_and_lifts_only_once`<br>`backend/tests/test_retention_job.py::test_provider_documents_are_purged_object_first_thirty_days_after_archive`<br>`backend/core/retention.py`<br>`docs/DATA_RETENTION_JOB.md` | founder |
-| `native_report_exports` | Not ready | The six report families and the custom builder as native Excel and PDF files beside the manifests. | `backend/core/rf12_billing_payments_exports_financial_truth.py`<br>FD-2026-09-09-14 | engineering |
+| `native_report_exports` | Launch ready | The six report families and the custom builder download as native Excel and PDF files beside the manifests, barn-scoped, without archived rows, behind the facility gate. | `backend/tests/test_report_exports.py::test_family_export_downloads_a_real_xlsx_scoped_to_the_barn_without_archived_rows`<br>`backend/tests/test_report_exports.py::test_family_export_pdf_and_manifest_carry_the_same_rows`<br>`backend/tests/test_report_exports.py::test_custom_builder_selection_downloads_as_a_real_file`<br>`backend/tests/test_report_exports.py::test_server_registers_the_router_behind_the_facility_gate_and_the_manifest_endpoint_stays`<br>`backend/core/report_exports.py`<br>`backend/core/rf12_billing_payments_exports_financial_truth.py`<br>`docs/REPORT_EXPORTS.md`<br>FD-2026-09-09-14 | engineering |
 | `object_storage_r2` | Gated | Cloudflare R2 through the S3-compatible provider; document scan preparation is upload-intent only until a real upload and read are proved. | `backend/tests/test_rf14_documents_signatures_storage_consolidation.py::test_document_scan_prepare_upload_is_upload_intent_only`<br>`backend/core/rf14_documents_signatures_storage_consolidation.py`<br>`backend/storage.py` | founder |
 | `docusign_legal_signatures` | Gated | DocuSign envelope creation and webhook status sync are built, disabled by default, and fail closed. | `backend/tests/test_build_next_6f_docusign_webhook_status_sync.py::test_bn6f_webhook_processing_disabled_by_default`<br>`backend/tests/test_build_next_6f_docusign_webhook_status_sync.py::test_bn6f_webhook_requires_secret_even_when_enabled`<br>`backend/tests/test_build_next_6e_docusign_sandbox_envelope.py::test_bn6e_sandbox_envelope_creation_is_disabled_by_default`<br>FD-2026-09-09-21 | founder |
 | `predecessor_component_supersession_fd04` | Launch ready | No component of the V0.3.1 predecessor exists in the repository (its decision note is the only mention); supersession by the V5 implementation record is in effect until a byte-exact accession record is committed. | `backend/tests/test_service_register_and_stead.py::test_stead_note_records_supersession_until_an_accession_exists`<br>`docs/STEAD_DECISION_NOTE.md`<br>FD-2026-09-09-04 | engineering |
@@ -105,7 +105,7 @@ Launch ready overall: **not yet**.
 | --- | --- | --- | --- | --- |
 | `offline_narrow_core_rf15` | Launch ready | Narrow field core: sensitive and provider workflows stay online-only; the registry classifies every workflow. | `backend/tests/test_rf15_offline_lock_screen_field_reliability.py::test_rf15_registry_classifies_every_workflow_with_allowed_capability`<br>`backend/tests/test_rf15_offline_lock_screen_field_reliability.py::test_rf15_sensitive_and_provider_workflows_stay_online_only`<br>`backend/core/rf15_offline_lock_screen_field_reliability.py`<br>`docs/OFFLINE_SECURITY_MODEL.md`<br>FD-2026-09-09-22 | engineering |
 | `native_shell_rf16` | Not ready | Capacitor shell with the decided identity, TestFlight first, Play internal testing after. The shell source evidence, the evidence package, and the CI-measured web build row are in place; the simulator and Android build rows come from the mobile build runbook or the manual native-builds workflow; the store uploads are the founder's. | `backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_source_shell_evidence_is_present`<br>`backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers`<br>`backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report`<br>`backend/tests/test_native_shell_store_posture.py::test_the_billing_page_offers_no_purchase_or_portal_action_inside_the_shell`<br>`backend/tests/test_native_shell_store_posture.py::test_native_crashes_reach_sentry_through_the_capacitor_sdk`<br>`backend/core/rf16_pwa_native_app_store_readiness.py`<br>`docs/MOBILE_BUILD_RUNBOOK.md`<br>FD-2026-09-09-23<br>FD-2026-09-11-02 | engineering |
-| `mobile_screenshot_evidence` | Not ready | Mobile readiness matrix and screenshot evidence for the launch mobile surfaces. | none | engineering |
+| `mobile_screenshot_evidence` | Not ready | Mobile readiness matrix for the launch mobile surfaces, pinned at source; the six 390x844 HorseOps screenshots (Build-Next-2B) are not captured yet. | `backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2a_matrix_covers_launch_mobile_surfaces_and_2b_gate`<br>`backend/tests/test_build_next_2_mobile_readiness.py::test_mobile_readiness_page_is_field_only_and_mobile_routed`<br>`backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2_scope_does_not_expand_runtime_features`<br>`docs/mobile/build_next_2_mobile_readiness_matrix.md` | engineering |
 
 ## Platform administration, audit, and security
 
@@ -138,24 +138,12 @@ Every item that is not launch ready, with its outline. Gated items are built and
 
 ### Not ready
 
-**`premium_advanced_reporting`** (Provider and Premium, owner: engineering)
-1. Merge PR #61 (native exports) and PR #70 (advanced reporting), whose tests are backend/tests/test_report_exports.py and backend/tests/test_service_provider_advanced_reporting.py.
-2. Re-evaluate: on merge this item becomes launch_ready with those tests as proof.
-
 **`premium_document_uploads`** (Provider and Premium, owner: engineering)
-1. Merge PR #70, which carries the surface and backend/tests/test_service_provider_document_uploads.py.
-2. Run the Gate D storage proof: one real upload intent, PUT to R2, confirm, signed read as a provider, listed and read as facility staff, with the audit entries.
-3. Add document_uploads to VERIFIED_CAPABILITIES with the readiness pin.
-4. Make uploads owner-visible under FD-28 (provider_documents is already on the retention soft-delete list, test_retention_job.py::test_provider_documents_are_purged_object_first_thirty_days_after_archive).
-
-**`role_intake_and_first_login_journeys`** (Owner, trainer, and staff surfaces, owner: engineering)
-1. Close the known-failure baseline nodes in test_build_next_13g (trainer intake), test_build_next_17a (dashboard shells), and test_build_next_17c (role journey evidence).
-2. Regenerate the BN17C evidence report and the RF17 report and zip so their script tests pass.
-3. Re-evaluate with those tests as proof.
-
-**`native_report_exports`** (Documents, storage, and retention, owner: engineering)
-1. Merge PR #61, whose tests are backend/tests/test_report_exports.py.
-2. Re-evaluate: on merge this item becomes launch_ready with those tests as proof.
+1. Founder side: the Cloudflare R2 bucket and its credentials in the vault (cutover plan section 4; the Cowork prerequisites checklist). Nothing below can run without them.
+2. Run the Gate D storage proof against that bucket: one real upload intent, PUT to R2, confirm, signed read as a provider, listed and read as facility staff, with the audit entries; record it with the object_storage_r2 item.
+3. In the same change, add document_uploads to VERIFIED_CAPABILITIES and move the two pins that hold it outside (test_service_provider_premium_entitlements.py, test_service_provider_document_uploads.py) to the verified posture.
+4. Build owner visibility under FD-28: a horse owner lists and reads the provider documents about their horse through the owner ledger; test it beside the retention pin.
+5. Re-evaluate with those tests as proof.
 
 **`native_shell_rf16`** (Field, mobile, and offline, owner: engineering)
 1. Run docs/MOBILE_BUILD_RUNBOOK.md sections 1 to 5 on the founder's Mac (or dispatch the native-builds workflow) and commit the RF16 report with every build row ready.
@@ -163,9 +151,9 @@ Every item that is not launch ready, with its outline. Gated items are built and
 3. Re-evaluate with the RF16 tests and the store evidence as proof.
 
 **`mobile_screenshot_evidence`** (Field, mobile, and offline, owner: engineering)
-1. Close the known-failure baseline nodes in test_build_next_2_mobile_readiness.py.
-2. Capture the screenshot pass on the Gate D build and commit the evidence.
-3. Re-evaluate with those tests as proof.
+1. Run the Build-Next-2B screenshot pass on the founder's Mac against the local web build at a 390x844 viewport, signed in as staff, owner, and admin UAT accounts on a seeded local database (no production data); commit the six JPEGs under docs/mobile/horseops_1j_screenshots/.
+2. That pass also closes the baseline nodes in test_horse_ledger_1j.py and test_horse_ledger_1k.py, which read the same six files; point their paths at docs/mobile in the same change.
+3. Re-evaluate with test_build_next_2_reuses_locked_horseops_mobile_evidence as proof.
 
 **`staging_rehearsal`** (Launch operations and evidence, owner: founder)
 1. Founder completes the runbook's F1 to F5: Atlas restore into the Financial Assurance project, the scoped database user, the staging environment, the release deploy, the pilot roster.
@@ -196,16 +184,6 @@ Every item that is not launch ready, with its outline. Gated items are built and
 
 **`stripe_live_readiness`** (Billing, payments, and payouts, owner: founder)
 1. Founder completes cutover plan section 4.2 and 4.3 and runs the live-config readiness script on the production environment.
-
-**`owner_portal_hardening_rf7`** (Owner, trainer, and staff surfaces, owner: engineering)
-1. Run the cited tests against current main (all ten rf7 and rf8 tests passed locally on 10 Sep 2026); the CI known-failure baseline (generated at commit eebcc2d, 1 Sep 2026) still lists every test in the file as failing, so they cannot prove a launch-ready claim.
-2. In a reviewed change, remove the nodes that pass from backend/tests/ci_known_failure_baseline.json (the baseline shrinks; it is never expanded automatically).
-3. Re-evaluate this item to launch_ready in the same change, citing the now-unlisted tests.
-
-**`staff_workforce_rf8`** (Owner, trainer, and staff surfaces, owner: engineering)
-1. Run the cited tests against current main (all ten rf7 and rf8 tests passed locally on 10 Sep 2026); the CI known-failure baseline (generated at commit eebcc2d, 1 Sep 2026) still lists every test in the file as failing, so they cannot prove a launch-ready claim.
-2. In a reviewed change, remove the nodes that pass from backend/tests/ci_known_failure_baseline.json (the baseline shrinks; it is never expanded automatically).
-3. Re-evaluate this item to launch_ready in the same change, citing the now-unlisted tests.
 
 **`community_help`** (Owner, trainer, and staff surfaces, owner: founder)
 1. Staff run the manual escalation pass during the launch window.

@@ -13,8 +13,8 @@
     "total_collected": 2571,
     "selected_non_live": 1358,
     "live_deselected": 1213,
-    "passed": 1072,
-    "failed": 286,
+    "passed": 1094,
+    "failed": 264,
     "errors": 0,
     "skipped": 0
   },
@@ -113,6 +113,36 @@
       "resolved_known_failure_or_error_nodes": [
         "backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers",
         "backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report"
+      ]
+    },
+    {
+      "timestamp_utc": "2026-09-11T18:00:00Z",
+      "pull_request": null,
+      "type": "readiness_items_1_to_3_baseline_reduction",
+      "rationale": "Three groups, all verified passing under pytest on main at 399460f before removal. (1) RF7 and RF8, ten nodes: the V5 reference documents were written on 8 Sep and the CI gate on run 34578352083 lists every node in both files under RESOLVED SINCE BASELINE; the readiness rubric promotes owner_portal_hardening_rf7 and staff_workforce_rf8 to launch_ready on them. (2) Role intake and launch trust, eight nodes: BN13G's README and the Gate 2 promise plan were ported to V5 (docs/role-intake, docs/GATE_2_TRAINER_PROVIDER_PROMISE_PLAN.md); the BN17C and BN17D evidence reports were regenerated from the V5 source under docs/role-intake because outputs/ is gitignored; the 17a provider-dashboard pin was updated to the decided provider workspace (reads /service-provider/* only; FD-2026-09-09-09 to -12, -14, -17); the RF17 package manifest names V5 files and carries the generated report. (3) Mobile readiness, four of five nodes: the Build-Next-2 README and matrix were regenerated under docs/mobile, the routing pin follows the V5 navigation source, and the scope pin follows FD-2026-09-11-02 and FD-2026-09-09-22. The screenshot node test_build_next_2_reuses_locked_horseops_mobile_evidence stays: the six 390x844 JPEGs need the Build-Next-2B pass on the founder's Mac. Counts move 22 from failed to passed. No launch, store, pilot, or native release approval is implied.",
+      "resolved_known_failure_or_error_nodes": [
+        "backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_backend_owner_safe_contracts_remain_present",
+        "backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_deferred_items_are_explicit_not_overclaimed",
+        "backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_owner_and_guardian_service_submission_uses_owner_care_ledger_contract",
+        "backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_owner_portal_uses_owner_safe_horse_inventory_for_owner_roles",
+        "backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_report_ready_with_deferred_policy_rows",
+        "backend/tests/test_rf8_staff_workforce_model.py::test_rf8_backend_staff_directory_and_normalization_exist",
+        "backend/tests/test_rf8_staff_workforce_model.py::test_rf8_frontend_staff_forms_submit_stable_user_ids",
+        "backend/tests/test_rf8_staff_workforce_model.py::test_rf8_report_ready_with_deferred_migration_rows",
+        "backend/tests/test_rf8_staff_workforce_model.py::test_rf8_self_service_and_payroll_stay_id_based",
+        "backend/tests/test_rf8_staff_workforce_model.py::test_rf8_staff_tasks_and_legacy_backfill_are_explicitly_deferred",
+        "backend/tests/test_build_next_13g_trainer_intake_shell.py::test_bn13g_artifacts_exist",
+        "backend/tests/test_build_next_13g_trainer_intake_shell.py::test_tp1_tp2_trainer_review_posture_and_operating_summary_are_truthful",
+        "backend/tests/test_build_next_17a_launch_trust_route_taxonomy.py::test_dashboard_shells_are_wrappers_not_new_workflow_engines",
+        "backend/tests/test_build_next_17c_role_journey_launch_trust_evidence.py::test_bn17c_evidence_report_is_executed_and_non_expansionary",
+        "backend/tests/test_build_next_17c_role_journey_launch_trust_evidence.py::test_bn17c_report_records_known_direct_route_and_copy_followups",
+        "backend/tests/test_build_next_17c_role_journey_launch_trust_evidence.py::test_bn17c_report_records_required_role_journey_sections",
+        "backend/tests/test_build_next_17d_role_journey_cleanup.py::test_bn17d_evidence_and_readme_record_non_expansionary_scope",
+        "backend/tests/test_rf17_feature_shell_ux_truth.py::test_rf17_script_generates_report_and_zip",
+        "backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2_scope_does_not_expand_runtime_features",
+        "backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2a_matrix_covers_launch_mobile_surfaces_and_2b_gate",
+        "backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2a_readme_does_not_claim_final_screenshot_closure",
+        "backend/tests/test_build_next_2_mobile_readiness.py::test_mobile_readiness_page_is_field_only_and_mobile_routed"
       ]
     }
   ],
@@ -622,18 +652,6 @@
       "junit_name": "test_server_registers_barn_owner_router_without_product_facility_gate"
     },
     {
-      "nodeid": "backend/tests/test_build_next_13g_trainer_intake_shell.py::test_bn13g_artifacts_exist",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_13g_trainer_intake_shell",
-      "junit_name": "test_bn13g_artifacts_exist"
-    },
-    {
-      "nodeid": "backend/tests/test_build_next_13g_trainer_intake_shell.py::test_tp1_tp2_trainer_review_posture_and_operating_summary_are_truthful",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_13g_trainer_intake_shell",
-      "junit_name": "test_tp1_tp2_trainer_review_posture_and_operating_summary_are_truthful"
-    },
-    {
       "nodeid": "backend/tests/test_build_next_13h_manager_intake_shell.py::test_bn13h_artifacts_exist",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_13h_manager_intake_shell",
@@ -1072,36 +1090,6 @@
       "junit_name": "test_bn15f_secret_safety_terms_are_absent_as_values"
     },
     {
-      "nodeid": "backend/tests/test_build_next_17a_launch_trust_route_taxonomy.py::test_dashboard_shells_are_wrappers_not_new_workflow_engines",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_17a_launch_trust_route_taxonomy",
-      "junit_name": "test_dashboard_shells_are_wrappers_not_new_workflow_engines"
-    },
-    {
-      "nodeid": "backend/tests/test_build_next_17c_role_journey_launch_trust_evidence.py::test_bn17c_evidence_report_is_executed_and_non_expansionary",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_17c_role_journey_launch_trust_evidence",
-      "junit_name": "test_bn17c_evidence_report_is_executed_and_non_expansionary"
-    },
-    {
-      "nodeid": "backend/tests/test_build_next_17c_role_journey_launch_trust_evidence.py::test_bn17c_report_records_known_direct_route_and_copy_followups",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_17c_role_journey_launch_trust_evidence",
-      "junit_name": "test_bn17c_report_records_known_direct_route_and_copy_followups"
-    },
-    {
-      "nodeid": "backend/tests/test_build_next_17c_role_journey_launch_trust_evidence.py::test_bn17c_report_records_required_role_journey_sections",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_17c_role_journey_launch_trust_evidence",
-      "junit_name": "test_bn17c_report_records_required_role_journey_sections"
-    },
-    {
-      "nodeid": "backend/tests/test_build_next_17d_role_journey_cleanup.py::test_bn17d_evidence_and_readme_record_non_expansionary_scope",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_17d_role_journey_cleanup",
-      "junit_name": "test_bn17d_evidence_and_readme_record_non_expansionary_scope"
-    },
-    {
       "nodeid": "backend/tests/test_build_next_18e_app_store_readiness_proof.py::test_bn18e_current_repo_is_blocked_for_native_store_launch",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_18e_app_store_readiness_proof",
@@ -1172,30 +1160,6 @@
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_2_mobile_readiness",
       "junit_name": "test_build_next_2_reuses_locked_horseops_mobile_evidence"
-    },
-    {
-      "nodeid": "backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2_scope_does_not_expand_runtime_features",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_2_mobile_readiness",
-      "junit_name": "test_build_next_2_scope_does_not_expand_runtime_features"
-    },
-    {
-      "nodeid": "backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2a_matrix_covers_launch_mobile_surfaces_and_2b_gate",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_2_mobile_readiness",
-      "junit_name": "test_build_next_2a_matrix_covers_launch_mobile_surfaces_and_2b_gate"
-    },
-    {
-      "nodeid": "backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2a_readme_does_not_claim_final_screenshot_closure",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_2_mobile_readiness",
-      "junit_name": "test_build_next_2a_readme_does_not_claim_final_screenshot_closure"
-    },
-    {
-      "nodeid": "backend/tests/test_build_next_2_mobile_readiness.py::test_mobile_readiness_page_is_field_only_and_mobile_routed",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_2_mobile_readiness",
-      "junit_name": "test_mobile_readiness_page_is_field_only_and_mobile_routed"
     },
     {
       "nodeid": "backend/tests/test_build_next_2b_mobile_screenshot_gate.py::test_build_next_2b_privacy_and_scope_boundaries_are_locked",
@@ -1522,12 +1486,6 @@
       "junit_name": "test_rf15_source_evidence_and_overclaim_guards_are_clean"
     },
     {
-      "nodeid": "backend/tests/test_rf17_feature_shell_ux_truth.py::test_rf17_script_generates_report_and_zip",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_rf17_feature_shell_ux_truth",
-      "junit_name": "test_rf17_script_generates_report_and_zip"
-    },
-    {
       "nodeid": "backend/tests/test_rf18_qa_uat_public_launch_readiness.py::test_rf18_launch_evidence_and_overclaim_guards_are_ready",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_rf18_qa_uat_public_launch_readiness",
@@ -1562,66 +1520,6 @@
       "outcome": "failure",
       "junit_classname": "backend.tests.test_rf19_staging_uat_evidence_capture",
       "junit_name": "test_rf19_script_generates_report_and_zip_without_fail_on_blockers"
-    },
-    {
-      "nodeid": "backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_backend_owner_safe_contracts_remain_present",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_rf7_owner_client_portal_hardening",
-      "junit_name": "test_rf7_backend_owner_safe_contracts_remain_present"
-    },
-    {
-      "nodeid": "backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_deferred_items_are_explicit_not_overclaimed",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_rf7_owner_client_portal_hardening",
-      "junit_name": "test_rf7_deferred_items_are_explicit_not_overclaimed"
-    },
-    {
-      "nodeid": "backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_owner_and_guardian_service_submission_uses_owner_care_ledger_contract",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_rf7_owner_client_portal_hardening",
-      "junit_name": "test_rf7_owner_and_guardian_service_submission_uses_owner_care_ledger_contract"
-    },
-    {
-      "nodeid": "backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_owner_portal_uses_owner_safe_horse_inventory_for_owner_roles",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_rf7_owner_client_portal_hardening",
-      "junit_name": "test_rf7_owner_portal_uses_owner_safe_horse_inventory_for_owner_roles"
-    },
-    {
-      "nodeid": "backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_report_ready_with_deferred_policy_rows",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_rf7_owner_client_portal_hardening",
-      "junit_name": "test_rf7_report_ready_with_deferred_policy_rows"
-    },
-    {
-      "nodeid": "backend/tests/test_rf8_staff_workforce_model.py::test_rf8_backend_staff_directory_and_normalization_exist",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_rf8_staff_workforce_model",
-      "junit_name": "test_rf8_backend_staff_directory_and_normalization_exist"
-    },
-    {
-      "nodeid": "backend/tests/test_rf8_staff_workforce_model.py::test_rf8_frontend_staff_forms_submit_stable_user_ids",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_rf8_staff_workforce_model",
-      "junit_name": "test_rf8_frontend_staff_forms_submit_stable_user_ids"
-    },
-    {
-      "nodeid": "backend/tests/test_rf8_staff_workforce_model.py::test_rf8_report_ready_with_deferred_migration_rows",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_rf8_staff_workforce_model",
-      "junit_name": "test_rf8_report_ready_with_deferred_migration_rows"
-    },
-    {
-      "nodeid": "backend/tests/test_rf8_staff_workforce_model.py::test_rf8_self_service_and_payroll_stay_id_based",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_rf8_staff_workforce_model",
-      "junit_name": "test_rf8_self_service_and_payroll_stay_id_based"
-    },
-    {
-      "nodeid": "backend/tests/test_rf8_staff_workforce_model.py::test_rf8_staff_tasks_and_legacy_backfill_are_explicitly_deferred",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_rf8_staff_workforce_model",
-      "junit_name": "test_rf8_staff_tasks_and_legacy_backfill_are_explicitly_deferred"
     },
     {
       "nodeid": "backend/tests/test_rf9_trainer_operating_center.py::test_rf9_report_ready_with_deferred_business_rows",

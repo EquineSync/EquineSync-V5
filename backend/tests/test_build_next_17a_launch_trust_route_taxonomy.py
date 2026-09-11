@@ -7,6 +7,7 @@ backend schema or product behavior changes are in scope.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 
@@ -98,7 +99,12 @@ def test_dashboard_shells_are_wrappers_not_new_workflow_engines():
 
     service_provider = _read(dashboard_dir / "ServiceProviderDashboard.jsx")
     assert 'data-testid="dashboard-service-provider"' in service_provider
-    assert "api." not in service_provider
+    # The provider dashboard is the provider workspace (FD-2026-09-09-09 to -12, -14, -17):
+    # it may read and export through provider-scoped endpoints only, never a facility,
+    # billing, or admin route, and never a raw fetch.
+    calls = re.findall(r'api\.(?:get|post|put|patch|delete)\(\s*[`"\']([^`"\',)]+)', service_provider)
+    assert calls, "provider dashboard reads its operating center through the api client"
+    assert all(call.startswith("/service-provider/") for call in calls), calls
     assert "fetch(" not in service_provider
 
 
