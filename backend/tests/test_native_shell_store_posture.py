@@ -32,6 +32,12 @@ def test_the_shell_depends_on_the_firebase_messaging_and_sentry_capacitor_packag
     lock = json.loads(_read("frontend/package-lock.json"))
     for name in ("node_modules/@capacitor-firebase/messaging", "node_modules/@sentry/capacitor", "node_modules/firebase"):
         assert name in lock["packages"], name
+    # The Capacitor SDK's install-time sibling check requires @sentry/react at
+    # exactly the version it was built against; a caret range drifts past it and
+    # fails `npm ci`. package.json pins the exact version the lockfile resolves.
+    capacitor_pin = lock["packages"]["node_modules/@sentry/capacitor"]["peerDependencies"]["@sentry/react"]
+    assert deps["@sentry/react"] == capacitor_pin, (deps["@sentry/react"], capacitor_pin)
+    assert lock["packages"]["node_modules/@sentry/react"]["version"] == capacitor_pin
 
 
 def test_native_shell_helpers_read_the_bridge_and_carry_a_neutral_billing_note():

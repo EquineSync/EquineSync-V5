@@ -37,7 +37,7 @@
     "@radix-ui/react-toggle-group": "^1.1.7",
     "@radix-ui/react-tooltip": "^1.2.4",
     "@sentry/capacitor": "^4.3.0",
-    "@sentry/react": "^10.70.0",
+    "@sentry/react": "10.69.0",
     "axios": "^1.8.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
