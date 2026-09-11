@@ -62,7 +62,7 @@ Where the sensitive text lives: Free-text ticket bodies and internal notes may l
 
 ## 6. Pilot conditions and activation stop rules
 
-Under FD-2026-09-11-01 the pilot runs on production with live web Stripe billing. Support never turns a surface on to satisfy a ticket; a ticket asking for one of these is `waiting` on the founder.
+Under FD-2026-09-11-01 the pilot runs on production with live web Stripe billing; store subscriptions (FD-2026-09-11-03) run in sandbox during the pilot (FD-2026-09-11-04), and a store-sourced subscription is cancelled or refunded through the store that sold it, never through Stripe. Support never turns a surface on to satisfy a ticket; a ticket asking for one of these is `waiting` on the founder.
 
 Pilot conditions, each enabled one at a time with the founder's proof and reversible by flag:
 

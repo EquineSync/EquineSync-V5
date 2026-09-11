@@ -396,6 +396,34 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         "founder",
     ),
     LineItem(
+        "store_subscriptions", A_BILLING,
+        "Subscriptions sold inside the iOS and Android apps through store billing (FD-2026-09-11-03): every priced "
+        "tier at web parity, RevenueCat as the store-billing layer, one active subscription per account from one "
+        "source, the selling source managing it. Decided and recorded; nothing is built yet.",
+        STATUS_NOT_READY,
+        (FD("FD-2026-09-11-03"), FD("FD-2026-09-11-04"), D("docs/SERVICE_PROVIDER_REGISTER.md", "RevenueCat and store rows")),
+        ("Entitlement source model: billing_source (stripe, app_store, play, manual), store product mapping to plan "
+         "codes, one active subscription per account across sources; tests.",
+         "RevenueCat webhook receiver (POST /api/webhook/store-subscriptions): signature-verified, idempotent by event "
+         "id, mapping purchase, renewal, expiration, grace period, billing issue, refund, and product change to the "
+         "subscription states the Stripe webhook produces; audit entries; fake-transport tests.",
+         "Dunning and account lifecycle treat store subscriptions as store-managed (no Stripe invoice items or "
+         "retries; access follows the store's grace period); export and deletion include store history.",
+         "Shell purchase flow: plan picker for the priced tiers, purchase and restore through "
+         "@revenuecat/purchases-capacitor, manage action opening the store's subscription page; web-side posture for "
+         "store-sourced subscriptions (managed through the store, no Stripe portal); no web pricing stated in the app.",
+         "Admin portal: subscription source visible, Stripe-only actions hidden for store subscriptions; route lock "
+         "and count pins updated.",
+         "Flip the RF16 native_billing_absent check, rewrite test_native_shell_store_posture.py to the new posture, "
+         "update the Gate 7 billing pins; runbook section 11 (products, sandbox testers, sandbox purchase proof); "
+         "backend/.env.example and the cutover plan env rows.",
+         "Founder side (Cowork): Paid Applications Agreement, Google merchant profile, products per tier and period on "
+         "both stores, sandbox and license testers, small-business enrolments, RevenueCat project and webhook secret "
+         "in the vault, privacy labels and review notes, Terms and Privacy updates.",
+         "Founder's sandbox purchase proof on an iPhone and an Android (FD-2026-09-11-04); re-evaluate to gated on "
+         "the tests and that proof, launch_ready after the live activation proof at the public release."),
+    ),
+    LineItem(
         "stripe_live_readiness", A_BILLING,
         "Live Stripe configuration is validated without enabling live money, and the report never carries raw "
         "secrets.",
@@ -846,8 +874,9 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     LineItem(
         "closed_production_pilot", A_LAUNCH,
         "Launch proceeds as a closed production pilot (FD-2026-09-11-01): invited facilities and users on "
-        "production data, web Stripe billing live per FD-2026-09-09-13 with each live surface enabled one at a time "
-        "with the founder's proof, native apps through TestFlight and Google Play internal testing, two to three "
+        "production data, web Stripe billing live with each live surface enabled one at a time with the founder's "
+        "proof, store subscriptions in sandbox until the public release (FD-2026-09-11-04), native apps through "
+        "TestFlight and Google Play internal testing, two to three "
         "weeks, a close-of-pilot review, then the hard launch (public store release and open sign-up). The pilot "
         "documents carry the posture; the rehearsal is its prerequisite.",
         STATUS_GATED,
@@ -855,7 +884,7 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
          D("docs/V5_PRODUCTION_CUTOVER_PLAN.md", "section 2 and 4.5"),
          T("backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_preserves_retained_activation_stop_rules"),
          T("backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_carries_activation_stop_rules"),
-         FD("FD-2026-09-11-01"), FD("FD-2026-09-09-13")),
+         FD("FD-2026-09-11-01"), FD("FD-2026-09-11-04")),
         ("Staging rehearsal passes (staging_rehearsal) and production prerequisites are in place "
          "(production_cutover_prerequisites).",
          "Founder names the pilot cohort and the Cowork workstreams deliver the store readiness, legal review, "
