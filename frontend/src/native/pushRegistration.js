@@ -1,0 +1,83 @@
+// FD-2026-09-11-02 — push registration for the Capacitor shell through
+// Firebase Cloud Messaging on both platforms.
+//
+// The plugin returns an FCM registration token on iOS and Android once the
+// Firebase configuration files are in the native projects (mobile build
+// runbook section 9). The token is posted to the backend with provider
+// "fcm"; the backend stores a hash beside it and never echoes it. Nothing here
+// runs in a plain browser, and a shell without the plugin degrades to a
+// no-op so the web build never depends on native availability at runtime.
+
+import { api } from "../lib/api";
+import { isNativeShell, nativePlatform } from "../lib/nativeShell";
+
+const DEVICE_ID_KEY = "equinesync.push.device_id";
+const PROVIDER = "fcm";
+
+const deviceId = () => {
+  try {
+    const existing = localStorage.getItem(DEVICE_ID_KEY);
+    if (existing) return existing;
+    const fresh = (typeof crypto !== "undefined" && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : `dev-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    localStorage.setItem(DEVICE_ID_KEY, fresh);
+    return fresh;
+  } catch {
+    return null;
+  }
+};
+
+const loadMessaging = async () => {
+  if (!isNativeShell()) return null;
+  try {
+    const mod = await import("@capacitor-firebase/messaging");
+    return mod.FirebaseMessaging || null;
+  } catch (err) {
+    console.warn("[push] Firebase messaging plugin unavailable in this shell", err);
+    return null;
+  }
+};
+
+export const registerNativePush = async () => {
+  const messaging = await loadMessaging();
+  if (!messaging) return { registered: false, reason: "not_native" };
+  try {
+    let { receive } = await messaging.checkPermissions();
+    if (receive !== "granted") {
+      ({ receive } = await messaging.requestPermissions());
+    }
+    if (receive !== "granted") {
+      return { registered: false, reason: `permission_${receive}` };
+    }
+    const { token } = await messaging.getToken();
+    if (!token) return { registered: false, reason: "no_token" };
+    const { data } = await api.post("/notifications/push-token", {
+      provider: PROVIDER,
+      push_token: token,
+      platform: nativePlatform(),
+      device_id: deviceId(),
+      permission_status: receive,
+      enabled: true,
+    });
+    return { registered: true, tokenHash: data?.token_hash || null };
+  } catch (err) {
+    console.warn("[push] registration failed", err?.response?.status || err?.message || err);
+    return { registered: false, reason: "failed" };
+  }
+};
+
+export const disableNativePush = async () => {
+  if (!isNativeShell()) return { disabled: false, reason: "not_native" };
+  try {
+    const { data } = await api.post("/notifications/push-token/disable");
+    const messaging = await loadMessaging();
+    if (messaging && typeof messaging.deleteToken === "function") {
+      try { await messaging.deleteToken(); } catch { /* token already gone */ }
+    }
+    return { disabled: true, count: data?.disabled_count ?? 0 };
+  } catch (err) {
+    console.warn("[push] disable failed", err?.response?.status || err?.message || err);
+    return { disabled: false, reason: "failed" };
+  }
+};
