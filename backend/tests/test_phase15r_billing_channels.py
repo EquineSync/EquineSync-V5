@@ -21,8 +21,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 def test_vocabulary_matches_existing_15r_provider_channel_contract():
-    assert BILLING_PROVIDERS == ("stripe", "apple", "manual", "comped")
-    assert PURCHASE_CHANNELS == ("web", "ios", "admin")
+    assert BILLING_PROVIDERS == ("stripe", "apple", "google", "manual", "comped")
+    assert PURCHASE_CHANNELS == ("web", "ios", "android", "admin")
 
 
 def test_stripe_web_subscription_projects_to_cross_platform_access_without_ids():
@@ -43,7 +43,7 @@ def test_stripe_web_subscription_projects_to_cross_platform_access_without_ids()
 
     assert projected["billing_provider"] == "stripe"
     assert projected["purchase_channel"] == "web"
-    assert projected["platform_access"] == {"web_app": True, "ios_app": True}
+    assert projected["platform_access"] == {"web_app": True, "ios_app": True, "android_app": True}
     assert projected["app_access_policy"] == "subscription_is_cross_platform"
     assert projected["issues"] == []
     assert "stripe_customer_id" not in public
@@ -68,7 +68,7 @@ def test_future_apple_ios_subscription_projects_to_same_cross_platform_access():
 
     assert projected["billing_provider"] == "apple"
     assert projected["purchase_channel"] == "ios"
-    assert projected["platform_access"] == {"web_app": True, "ios_app": True}
+    assert projected["platform_access"] == {"web_app": True, "ios_app": True, "android_app": True}
     assert projected["issues"] == []
     assert "apple_original_transaction_id" not in public
     assert "apple_product_id" not in public
@@ -115,7 +115,7 @@ def test_unknown_provider_and_channel_are_warning_only_in_15r_g_dry_run():
         "unknown_purchase_channel",
     }
     assert not any(issue["severity"] == "blocker" for issue in report["issues"])
-    assert report["preview_rows"][0]["platform_access"] == {"web_app": True, "ios_app": True}
+    assert report["preview_rows"][0]["platform_access"] == {"web_app": True, "ios_app": True, "android_app": True}
 
 
 def test_15r_g_does_not_touch_checkout_webhooks_or_payment_sdks():

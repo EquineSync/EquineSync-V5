@@ -399,12 +399,19 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         "store_subscriptions", A_BILLING,
         "Subscriptions sold inside the iOS and Android apps through store billing (FD-2026-09-11-03): every priced "
         "tier at web parity, RevenueCat as the store-billing layer, one active subscription per account from one "
-        "source, the selling source managing it. Decided and recorded; nothing is built yet.",
+        "source, the selling source managing it. Slice 1, the entitlement source model, is built: providers apple "
+        "and google beside stripe, one store product per priced tier and cycle at web parity, the provider-neutral "
+        "row a purchase produces (no raw transaction id), and the one-active-subscription rule answering 409 on "
+        "Stripe checkout and the Stripe portal. The webhook, the shell purchase flow, the admin surfaces, and the "
+        "pins remain.",
         STATUS_NOT_READY,
-        (FD("FD-2026-09-11-03"), FD("FD-2026-09-11-04"), D("docs/SERVICE_PROVIDER_REGISTER.md", "RevenueCat and store rows")),
-        ("Entitlement source model: billing_source (stripe, app_store, play, manual), store product mapping to plan "
-         "codes, one active subscription per account across sources; tests.",
-         "RevenueCat webhook receiver (POST /api/webhook/store-subscriptions): signature-verified, idempotent by event "
+        (T("backend/tests/test_store_subscription_source_model.py::test_every_priced_tier_has_one_product_per_cycle_and_contract_and_free_tiers_have_none"),
+         T("backend/tests/test_store_subscription_source_model.py::test_a_store_purchase_row_is_provider_neutral_and_never_carries_the_raw_transaction_id"),
+         T("backend/tests/test_store_subscription_source_model.py::test_one_active_subscription_per_account_from_one_source"),
+         T("backend/tests/test_store_subscription_source_model.py::test_checkout_answers_409_while_a_store_subscription_is_active_and_the_free_path_is_untouched"),
+         M("backend/core/store_subscriptions.py"), M("backend/core/entitlements.py"),
+         FD("FD-2026-09-11-03"), FD("FD-2026-09-11-04"), D("docs/SERVICE_PROVIDER_REGISTER.md", "RevenueCat and store rows")),
+        ("RevenueCat webhook receiver (POST /api/webhook/store-subscriptions): signature-verified, idempotent by event "
          "id, mapping purchase, renewal, expiration, grace period, billing issue, refund, and product change to the "
          "subscription states the Stripe webhook produces; audit entries; fake-transport tests.",
          "Dunning and account lifecycle treat store subscriptions as store-managed (no Stripe invoice items or "
