@@ -590,11 +590,20 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "push_notifications", A_MESSAGING,
-        "Expo push tokens are validated and redacted; diagnostics keep only safe fields; delivery stays gated.",
+        "The Capacitor shell registers Firebase Cloud Messaging tokens on both platforms (provider fcm) beside the "
+        "retired Expo harness's tokens; tokens are hashed and never echoed; the founder's push proof dispatches by "
+        "provider through the FCM HTTP v1 transport with safe diagnostics only; delivery beyond the proof stays "
+        "gated until the founder runs the proof on a device and enables push.",
         STATUS_GATED,
-        (T("backend/tests/test_expo_push_notifications.py::test_expo_push_token_accepts_expo_token_and_redacts_hash"),
-         T("backend/tests/test_expo_push_notifications.py::test_expo_ticket_diagnostics_keeps_only_safe_error_fields")),
-        ("Native shell reaches TestFlight (RF16), then the founder runs the push proof and enables push.",),
+        (T("backend/tests/test_fcm_push_notifications.py::test_registration_stores_the_fcm_token_under_its_own_key_and_echoes_only_the_hash"),
+         T("backend/tests/test_fcm_push_notifications.py::test_the_token_model_accepts_fcm_tokens_and_keeps_the_expo_contract"),
+         T("backend/tests/test_fcm_push_notifications.py::test_the_proof_route_dispatches_fcm_tokens_through_the_transport_and_records_no_token"),
+         T("backend/tests/test_native_shell_store_posture.py::test_push_registration_uses_firebase_messaging_and_the_fcm_provider"),
+         T("backend/tests/test_expo_push_notifications.py::test_expo_push_token_accepts_expo_token_and_redacts_hash"),
+         M("backend/core/fcm_push.py"), FD("FD-2026-09-11-02")),
+        ("Founder places the Firebase files and the FCM service account (mobile build runbook section 9).",
+         "Native shell reaches TestFlight and Play internal testing (native_shell_rf16); the founder runs the push "
+         "proof on an iPhone and an Android and enables push."),
         "founder",
     ),
     LineItem(
@@ -697,6 +706,8 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         (T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_source_shell_evidence_is_present"),
          T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers"),
          T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report"),
+         T("backend/tests/test_native_shell_store_posture.py::test_the_billing_page_offers_no_purchase_or_portal_action_inside_the_shell"),
+         T("backend/tests/test_native_shell_store_posture.py::test_native_crashes_reach_sentry_through_the_capacitor_sdk"),
          M("backend/core/rf16_pwa_native_app_store_readiness.py"), D("docs/MOBILE_BUILD_RUNBOOK.md"),
          FD("FD-2026-09-09-23"), FD("FD-2026-09-11-02")),
         ("Run docs/MOBILE_BUILD_RUNBOOK.md sections 1 to 5 on the founder's Mac (or dispatch the native-builds "

@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 
 import { api } from "../lib/api";
+import { isNativeShell, NATIVE_BILLING_NOTE } from "../lib/nativeShell";
 import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
@@ -85,7 +86,12 @@ export default function SubscriptionBilling() {
     setRefreshing(false);
   }, [load]);
 
+  // FD-2026-09-11-02 / FD-2026-09-09-13: inside the native shell no purchase,
+  // upgrade, or Stripe portal action is offered (store-review posture).
+  const nativeShell = isNativeShell();
+
   const openPortal = useCallback(async () => {
+    if (nativeShell) return;
     setBusyAction("portal");
     try {
       const { data } = await api.post("/subscriptions/customer-portal", {
@@ -96,9 +102,10 @@ export default function SubscriptionBilling() {
       toast.error(e?.response?.data?.detail || "Could not open the Stripe portal.");
       setBusyAction("");
     }
-  }, []);
+  }, [nativeShell]);
 
   const launchCheckout = useCallback(async (tier, cycle) => {
+    if (nativeShell) return;
     const key = `checkout:${tier}:${cycle}`;
     setBusyAction(key);
     try {
@@ -112,7 +119,7 @@ export default function SubscriptionBilling() {
       toast.error(e?.response?.data?.detail || "Could not start checkout.");
       setBusyAction("");
     }
-  }, []);
+  }, [nativeShell]);
 
   // Phase 15.C — guard against a 500 from /subscriptions/checkout when the
   // backend `plans` row is missing its STRIPE_PRICE_* IDs. Surface a
@@ -204,7 +211,12 @@ export default function SubscriptionBilling() {
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
-              {SUBSCRIBABLE_TIERS.has(planTier) && !resumePending && (
+              {nativeShell && (
+                <div data-testid="subscription-native-billing-note" className="text-[12px] text-equine-inkSoft">
+                  {NATIVE_BILLING_NOTE}
+                </div>
+              )}
+              {!nativeShell && SUBSCRIBABLE_TIERS.has(planTier) && !resumePending && (
                 <>
                   <button
                     onClick={() => launchCheckout(planTier, "monthly")}
@@ -264,7 +276,14 @@ export default function SubscriptionBilling() {
               </div>
             </div>
             <div className="flex flex-col items-end gap-2">
-              {canManageStripe ? (
+              {nativeShell ? (
+                <div
+                  data-testid="subscription-native-portal-note"
+                  className="text-[11.5px] text-equine-inkSoft text-right max-w-[220px] leading-relaxed"
+                >
+                  {NATIVE_BILLING_NOTE}
+                </div>
+              ) : canManageStripe ? (
                 <button
                   onClick={openPortal}
                   disabled={busyAction === "portal"}
@@ -358,7 +377,13 @@ export default function SubscriptionBilling() {
         />
       </div>
 
-      {/* CHANGE PLAN */}
+      {/* CHANGE PLAN — hidden in the native shell (no purchase call to action). */}
+      {nativeShell ? (
+        <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-native-plan-note">
+          {NATIVE_BILLING_NOTE}
+        </p>
+      ) : (
+      <>
       <SectionEyebrow>Change plan</SectionEyebrow>
       <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed">
         Switching plans starts a new Stripe Checkout. Annual cycles use the
@@ -378,6 +403,8 @@ export default function SubscriptionBilling() {
             />
           ))}
       </div>
+      </>
+      )}
     </div>
   );
 }
