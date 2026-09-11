@@ -8,7 +8,7 @@ One bounded pass, three windows, each measured from the record's own timestamp a
 
 | Pass | Candidates | Window | What happens in apply mode |
 | --- | --- | --- | --- |
-| Soft-delete recovery expired | rows in the feature-module collections and owner updates carrying `archived_at` | 30 days after `archived_at` | the row is removed; a row with a `storage_key` has its object removed from the storage provider (Cloudflare R2 in production) first, and stays if that fails |
+| Soft-delete recovery expired | rows in the feature-module collections, owner updates, and provider document uploads (`provider_documents`) carrying `archived_at` | 30 days after `archived_at` | the row is removed; a row with a `storage_key` has its object removed from the storage provider (Cloudflare R2 in production) first, and stays if that fails |
 | Deleted accounts | user rows with `account_status: deleted` and no `retention_purged_at` | 90 days after `deleted_at` | refresh tokens, notifications, and notification preferences keyed by that `user_id` are removed; the tombstoned user row is stamped `retention_purged_at` and kept, because horses, invoices, and the audit trail reference its id |
 | Legal records expired | the audit log (`ts`), `billing_actions`, `provider_billing_actions`, signed `digital_forms`, `expenses`, `payment_profiles`, `recurring_billing_rules`, `time_clock_entries` (`created_at`) | 7 years | the row is removed |
 

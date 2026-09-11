@@ -60,8 +60,8 @@ HOLD_LIFTED = "lifted"
 MODE_DRY_RUN = "dry_run"
 MODE_APPLY = "apply"
 
-# Feature-module collections (routes/backlog.py MODULES) plus owner updates,
-# every one of which archives with ``archived_at``. The financial and signed
+# Feature-module collections (routes/backlog.py MODULES) plus owner updates
+# and provider document uploads, every one of which archives with ``archived_at``. The financial and signed
 # collections from the same registry are deliberately absent here: they are
 # legal records (retention table row 5) and sit in LEGAL_RECORD_COLLECTIONS
 # with the seven-year window instead.
@@ -94,6 +94,10 @@ SOFT_DELETE_COLLECTIONS: tuple = (
     "document_scan_jobs",
     "qr_horse_ids",
     "owner_updates",
+    # Service Provider Premium document uploads (core/provider_documents.py,
+    # PR #70): archived rows carry ``archived_at`` and a ``storage_key``, so
+    # the object is removed from R2 first and the row thirty days later.
+    "provider_documents",
 )
 
 # Legal and audit records: collection -> timestamp field the seven-year

@@ -124,9 +124,11 @@ def test_collection_lists_match_the_feature_module_registry_and_keep_legal_recor
     assert registry, "feature-module registry not found"
     soft = set(retention.SOFT_DELETE_COLLECTIONS)
     legal = set(retention.LEGAL_RECORD_COLLECTIONS)
-    # Every soft-delete collection is a registry collection or owner updates,
-    # and every registry collection lands in exactly one of the two lists.
-    assert soft - registry == {"owner_updates"}
+    # Every soft-delete collection is a registry collection, owner updates, or
+    # the provider document uploads (core/provider_documents.py, outside the
+    # backlog registry), and every registry collection lands in exactly one of
+    # the two lists.
+    assert soft - registry == {"owner_updates", "provider_documents"}
     assert registry <= (soft | legal), sorted(registry - soft - legal)
     assert not (soft & legal)
     # The legal list carries the financial and signed registry collections
@@ -221,6 +223,43 @@ def test_apply_removes_expired_rows_objects_first_and_audits_ids_not_content(mon
     # A second run finds nothing: the job is idempotent.
     again = _run(db, apply=True, actor=SUPER)
     assert again["totals"]["purged"] == 0 and again["totals"]["candidates"] == 0
+
+
+def test_provider_documents_are_purged_object_first_thirty_days_after_archive(monkeypatch, storage):
+    """PR #70 follow-up: an archived provider document (core/provider_documents.py)
+    is on the soft-delete list, so its R2 object goes first and the row thirty
+    days after ``archived_at``; a fresh archive and a live document are untouched."""
+    captured = _capture_audit(monkeypatch)
+    db = _seeded()
+    db.seed("provider_documents", [
+        {"id": "pd-old", "barn_id": "barn-1", "horse_id": "h-1", "provider_user_id": "u-vet",
+         "archived_at": _ago(31), "storage_key": "barn-1/document/h-1/old-report.pdf", "kind": "vet_report"},
+        {"id": "pd-fresh", "barn_id": "barn-1", "horse_id": "h-1", "provider_user_id": "u-vet",
+         "archived_at": _ago(2), "storage_key": "barn-1/document/h-1/fresh-report.pdf", "kind": "vet_report"},
+        {"id": "pd-live", "barn_id": "barn-1", "horse_id": "h-1", "provider_user_id": "u-vet",
+         "storage_key": "barn-1/document/h-1/live-report.pdf", "kind": "lab_result"},
+    ])
+    assert "provider_documents" in retention.SOFT_DELETE_COLLECTIONS
+
+    dry = _run(db)
+    docs = dry["phases"]["soft_delete_recovery_expired"]["collections"]["provider_documents"]
+    assert (docs["candidates"], docs["purged"], docs["objects_deleted"]) == (1, 1, 1)
+    assert _ids(db, "provider_documents") == ["pd-fresh", "pd-live", "pd-old"]
+    assert storage.deleted == []
+
+    run = _run(db, apply=True)
+    docs = run["phases"]["soft_delete_recovery_expired"]["collections"]["provider_documents"]
+    assert (docs["purged"], docs["objects_deleted"], docs["object_failures"]) == (1, 1, 0)
+    assert "barn-1/document/h-1/old-report.pdf" in storage.deleted
+    assert "barn-1/document/h-1/fresh-report.pdf" not in storage.deleted
+    assert "barn-1/document/h-1/live-report.pdf" not in storage.deleted
+    assert _ids(db, "provider_documents") == ["pd-fresh", "pd-live"]
+    purged = [e for e in captured if e.get("action") == "retention.purged"
+              and e.get("resource_id") == "provider_documents"]
+    assert len(purged) == 1
+    meta = purged[0]["metadata"]
+    assert meta["record_ids"] == ["pd-old"] and meta["objects_deleted"] == 1
+    assert "old-report" not in str(meta) and "vet_report" not in str(meta)
 
 
 def test_object_delete_failure_keeps_the_row_for_the_next_run(monkeypatch):
