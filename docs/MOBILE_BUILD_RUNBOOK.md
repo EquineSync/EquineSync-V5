@@ -12,8 +12,8 @@ Secrets never enter the repository or this document. The vault policy (FD-OPS-03
 | --- | --- |
 | Xcode 16 or later with the iOS simulator runtime | Mac App Store, then `xcodebuild -version` and `xcrun simctl list runtimes` |
 | Apple Developer Program team on this Mac | Xcode › Settings › Accounts, signed in with the founder's Apple ID |
-| Android Studio with SDK Platform 35 and build tools, and a JDK 17 | `java -version` prints 17; `ANDROID_HOME` set |
-| Node 20 | `node -v`; use `nvm use 20` if needed |
+| Android Studio with SDK Platform 36 and build tools, and a JDK 21 | `java -version` prints 21 (Capacitor 8's Android library compiles for Java 21; a 17 JDK fails with "invalid source release: 21"); `ANDROID_HOME` set |
+| Node 22 | `node -v`; use `nvm use 22` if needed. The Capacitor CLI (`cap sync`) refuses Node below 22; the web CI jobs still run on 20 |
 | Python 3.11 with the backend dev requirements | `python3.11 -m venv .venv && source .venv/bin/activate && pip install -r backend/requirements-dev.txt` (see `CLAUDE.md`) |
 | Maestro, for screenshot and Sentry-proof flows | `curl -Ls "https://get.maestro.mobile.dev" \| bash` |
 | Devices | iPhones and iPads in Developer Mode and trusted by this Mac; Android devices with USB debugging on |
@@ -74,7 +74,7 @@ python backend/scripts/build_rf16_pwa_native_app_store_readiness.py \
   --fail-on-source-blockers
 ```
 
-The report's overall status should read `ready` on the Mac (every build row present). Commit the report through a pull request; the zip is an artifact, not a commit. The same script runs on the GitHub Actions macOS workflow (`.github/workflows/native-builds.yml`, manual dispatch) so the evidence is reproducible without this machine.
+The report's overall status should read `ready` on the Mac (every build row present). Commit the report as `docs/mobile/rf16_pwa_native_app_store_readiness_report.md` through a pull request (`outputs/` is git-ignored); the zip is an artifact, not a commit. The committed copy from 11 Sep 2026 came from the workflow's run 34637819822. The same script runs on the GitHub Actions macOS workflow (`.github/workflows/native-builds.yml`, manual dispatch) so the evidence is reproducible without this machine.
 
 ## 6. Run on the founder's devices
 

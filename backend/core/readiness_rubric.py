@@ -751,21 +751,25 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     LineItem(
         "native_shell_rf16", A_FIELD,
         "Capacitor shell with the decided identity, TestFlight first, Play internal testing after. The shell "
-        "source evidence, the evidence package, and the CI-measured web build row are in place; the simulator "
-        "and Android build rows come from the mobile build runbook or the manual native-builds workflow; the "
-        "store uploads are the founder's.",
-        STATUS_NOT_READY,
+        "source evidence and every RF16 build row (web bundle, iOS simulator, Android debug) are measured green "
+        "by the manual native-builds workflow on a hosted macOS runner (run 34637819822, Node 22, JDK 21) and the "
+        "report is committed under docs/mobile; what remains is the founder's: the device proofs on the Mac, "
+        "the TestFlight build, and Play internal testing.",
+        STATUS_GATED,
         (T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_source_shell_evidence_is_present"),
          T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers"),
          T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report"),
          T("backend/tests/test_native_shell_store_posture.py::test_the_billing_page_offers_no_purchase_or_portal_action_inside_the_shell"),
          T("backend/tests/test_native_shell_store_posture.py::test_native_crashes_reach_sentry_through_the_capacitor_sdk"),
          M("backend/core/rf16_pwa_native_app_store_readiness.py"), D("docs/MOBILE_BUILD_RUNBOOK.md"),
+         D("docs/mobile/rf16_pwa_native_app_store_readiness_report.md",
+           "native-builds run 34637819822 on 3fc99fa: overall ready, every source and build row ready, no issues"),
          FD("FD-2026-09-09-23"), FD("FD-2026-09-11-02")),
-        ("Run docs/MOBILE_BUILD_RUNBOOK.md sections 1 to 5 on the founder's Mac (or dispatch the native-builds "
-         "workflow) and commit the RF16 report with every build row ready.",
+        ("Mac session: place the Firebase files, enable the Xcode push capability, run the shell on an iPhone and "
+         "an Android, and record the push and Sentry proofs (runbook sections 6 and 9).",
          "Founder builds and submits the TestFlight build, then Play internal testing (runbook sections 7 and 8).",
-         "Re-evaluate with the RF16 tests and the store evidence as proof."),
+         "Re-evaluate with the RF16 tests, the committed report, and the store evidence as proof."),
+        "founder",
     ),
     LineItem(
         "mobile_screenshot_evidence", A_FIELD,

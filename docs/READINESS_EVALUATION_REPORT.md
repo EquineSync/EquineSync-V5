@@ -8,8 +8,8 @@ Launch ready overall: **not yet**.
 | Status | Items |
 | --- | --- |
 | Launch ready | 47 |
-| Gated | 14 |
-| Not ready | 6 |
+| Gated | 15 |
+| Not ready | 5 |
 | Deferred | 3 |
 | Total | 70 |
 
@@ -105,7 +105,7 @@ Launch ready overall: **not yet**.
 | Item | Status | Claim | Proof | Owner |
 | --- | --- | --- | --- | --- |
 | `offline_narrow_core_rf15` | Launch ready | Narrow field core: sensitive and provider workflows stay online-only; the registry classifies every workflow. | `backend/tests/test_rf15_offline_lock_screen_field_reliability.py::test_rf15_registry_classifies_every_workflow_with_allowed_capability`<br>`backend/tests/test_rf15_offline_lock_screen_field_reliability.py::test_rf15_sensitive_and_provider_workflows_stay_online_only`<br>`backend/core/rf15_offline_lock_screen_field_reliability.py`<br>`docs/OFFLINE_SECURITY_MODEL.md`<br>FD-2026-09-09-22 | engineering |
-| `native_shell_rf16` | Not ready | Capacitor shell with the decided identity, TestFlight first, Play internal testing after. The shell source evidence, the evidence package, and the CI-measured web build row are in place; the simulator and Android build rows come from the mobile build runbook or the manual native-builds workflow; the store uploads are the founder's. | `backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_source_shell_evidence_is_present`<br>`backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers`<br>`backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report`<br>`backend/tests/test_native_shell_store_posture.py::test_the_billing_page_offers_no_purchase_or_portal_action_inside_the_shell`<br>`backend/tests/test_native_shell_store_posture.py::test_native_crashes_reach_sentry_through_the_capacitor_sdk`<br>`backend/core/rf16_pwa_native_app_store_readiness.py`<br>`docs/MOBILE_BUILD_RUNBOOK.md`<br>FD-2026-09-09-23<br>FD-2026-09-11-02 | engineering |
+| `native_shell_rf16` | Gated | Capacitor shell with the decided identity, TestFlight first, Play internal testing after. The shell source evidence and every RF16 build row (web bundle, iOS simulator, Android debug) are measured green by the manual native-builds workflow on a hosted macOS runner (run 34637819822, Node 22, JDK 21) and the report is committed under docs/mobile; what remains is the founder's: the device proofs on the Mac, the TestFlight build, and Play internal testing. | `backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_source_shell_evidence_is_present`<br>`backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers`<br>`backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report`<br>`backend/tests/test_native_shell_store_posture.py::test_the_billing_page_offers_no_purchase_or_portal_action_inside_the_shell`<br>`backend/tests/test_native_shell_store_posture.py::test_native_crashes_reach_sentry_through_the_capacitor_sdk`<br>`backend/core/rf16_pwa_native_app_store_readiness.py`<br>`docs/MOBILE_BUILD_RUNBOOK.md`<br>`docs/mobile/rf16_pwa_native_app_store_readiness_report.md` (native-builds run 34637819822 on 3fc99fa: overall ready, every source and build row ready, no issues)<br>FD-2026-09-09-23<br>FD-2026-09-11-02 | founder |
 | `mobile_screenshot_evidence` | Not ready | Mobile readiness matrix for the launch mobile surfaces, pinned at source; the six 390x844 HorseOps screenshots (Build-Next-2B) are not captured yet. | `backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2a_matrix_covers_launch_mobile_surfaces_and_2b_gate`<br>`backend/tests/test_build_next_2_mobile_readiness.py::test_mobile_readiness_page_is_field_only_and_mobile_routed`<br>`backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2_scope_does_not_expand_runtime_features`<br>`docs/mobile/build_next_2_mobile_readiness_matrix.md` | engineering |
 
 ## Platform administration, audit, and security
@@ -153,11 +153,6 @@ Every item that is not launch ready, with its outline. Gated items are built and
 3. In the same change, add document_uploads to VERIFIED_CAPABILITIES and move the two pins that hold it outside (test_service_provider_premium_entitlements.py, test_service_provider_document_uploads.py) to the verified posture.
 4. Build owner visibility under FD-28: a horse owner lists and reads the provider documents about their horse through the owner ledger; test it beside the retention pin.
 5. Re-evaluate with those tests as proof.
-
-**`native_shell_rf16`** (Field, mobile, and offline, owner: engineering)
-1. Run docs/MOBILE_BUILD_RUNBOOK.md sections 1 to 5 on the founder's Mac (or dispatch the native-builds workflow) and commit the RF16 report with every build row ready.
-2. Founder builds and submits the TestFlight build, then Play internal testing (runbook sections 7 and 8).
-3. Re-evaluate with the RF16 tests and the store evidence as proof.
 
 **`mobile_screenshot_evidence`** (Field, mobile, and offline, owner: engineering)
 1. Run the Build-Next-2B screenshot pass on the founder's Mac against the local web build at a 390x844 viewport, signed in as staff, owner, and admin UAT accounts on a seeded local database (no production data); commit the six JPEGs under docs/mobile/horseops_1j_screenshots/.
@@ -218,6 +213,11 @@ Every item that is not launch ready, with its outline. Gated items are built and
 
 **`docusign_legal_signatures`** (Documents, storage, and retention, owner: founder)
 1. Founder closes the DocuSign production gate: production credentials, legal approval, signer policy, and native or web posture verified.
+
+**`native_shell_rf16`** (Field, mobile, and offline, owner: founder)
+1. Mac session: place the Firebase files, enable the Xcode push capability, run the shell on an iPhone and an Android, and record the push and Sentry proofs (runbook sections 6 and 9).
+2. Founder builds and submits the TestFlight build, then Play internal testing (runbook sections 7 and 8).
+3. Re-evaluate with the RF16 tests, the committed report, and the store evidence as proof.
 
 **`launch_migrations_and_backfills`** (Launch operations and evidence, owner: founder)
 1. Dry run against the restored copy in the rehearsal and save the report.
