@@ -410,7 +410,12 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         "Slice 3 is built: the dunning clock, the reinstatement fee, the Stripe invoice item, the access restriction, "
         "and the dunning emails never apply to a store row (the store runs its own grace period and reports the "
         "outcome), and the account export and deletion carry subscription history from both sources, redacted. "
-        "The shell purchase flow, the admin surfaces, and the pins remain.",
+        "Slices 4 and 6 are built: inside the shell the membership page sells the priced tiers through "
+        "RevenueCat (paywall per tier, restore, Customer Center as the manage action, app user id = EquineSync "
+        "user id, the backend confirmed through the webhook), sign-up in the shell hands the chosen tier to it, a "
+        "web-bought subscription shows a neutral note in the shell and a store-bought one shows the store note on "
+        "the web with no Stripe portal, and the RF16 and store-posture pins now guard the purchase flow's "
+        "presence and the absence of any link-out. The admin surfaces remain, then the founder's sandbox proof.",
         STATUS_NOT_READY,
         (T("backend/tests/test_store_subscription_source_model.py::test_every_priced_tier_has_one_product_per_cycle_and_contract_and_free_tiers_have_none"),
          T("backend/tests/test_store_subscription_source_model.py::test_a_store_purchase_row_is_provider_neutral_and_never_carries_the_raw_transaction_id"),
@@ -426,15 +431,13 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
          T("backend/tests/test_store_subscriptions_lifecycle.py::test_the_export_carries_both_sources_redacted_and_deletion_marks_the_rows"),
          M("backend/core/store_subscription_events.py"), M("backend/routes/store_subscriptions_webhook.py"),
          M("backend/core/dunning.py"), M("backend/core/account_lifecycle.py"),
+         T("backend/tests/test_native_shell_store_posture.py::test_the_shell_sells_through_revenuecat_and_identifies_the_user"),
+         T("backend/tests/test_native_shell_store_posture.py::test_the_billing_page_sells_manages_and_restores_in_the_shell_and_keeps_one_source"),
+         T("backend/tests/test_native_shell_store_posture.py::test_the_shell_never_links_out_to_web_checkout_and_rf16_guards_it"),
+         M("frontend/src/native/storeBilling.js"),
          FD("FD-2026-09-11-03"), FD("FD-2026-09-11-04"), D("docs/SERVICE_PROVIDER_REGISTER.md", "RevenueCat and store rows")),
-        ("Shell purchase flow: plan picker for the priced tiers, purchase and restore through "
-         "@revenuecat/purchases-capacitor, manage action opening the store's subscription page; web-side posture for "
-         "store-sourced subscriptions (managed through the store, no Stripe portal); no web pricing stated in the app.",
-         "Admin portal: subscription source visible, Stripe-only actions hidden for store subscriptions; route lock "
+        ("Admin portal: subscription source visible, Stripe-only actions hidden for store subscriptions; route lock "
          "and count pins updated.",
-         "Flip the RF16 native_billing_absent check, rewrite test_native_shell_store_posture.py to the new posture, "
-         "update the Gate 7 billing pins; runbook section 11 (products, sandbox testers, sandbox purchase proof); "
-         "backend/.env.example and the cutover plan env rows.",
          "Founder side (Cowork): Paid Applications Agreement, Google merchant profile, products per tier and period on "
          "both stores, sandbox and license testers, small-business enrolments, RevenueCat project and webhook secret "
          "in the vault, privacy labels and review notes, Terms and Privacy updates.",
@@ -763,7 +766,7 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         (T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_source_shell_evidence_is_present"),
          T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers"),
          T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report"),
-         T("backend/tests/test_native_shell_store_posture.py::test_the_billing_page_offers_no_purchase_or_portal_action_inside_the_shell"),
+         T("backend/tests/test_native_shell_store_posture.py::test_the_billing_page_sells_manages_and_restores_in_the_shell_and_keeps_one_source"),
          T("backend/tests/test_native_shell_store_posture.py::test_native_crashes_reach_sentry_through_the_capacitor_sdk"),
          M("backend/core/rf16_pwa_native_app_store_readiness.py"), D("docs/MOBILE_BUILD_RUNBOOK.md"),
          D("docs/mobile/rf16_pwa_native_app_store_readiness_report.md",
