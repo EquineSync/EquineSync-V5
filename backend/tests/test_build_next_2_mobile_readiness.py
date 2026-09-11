@@ -9,9 +9,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-README = ROOT / "BUILD_NEXT_2_MOBILE_READINESS_README.md"
-MATRIX = ROOT / "outputs" / "build_next_2_mobile_readiness_matrix.md"
-SCREENSHOT_DIR = ROOT / "outputs" / "horseops_1j_screenshots"
+README = ROOT / "docs" / "mobile" / "BUILD_NEXT_2_MOBILE_READINESS_README.md"
+MATRIX = ROOT / "docs" / "mobile" / "build_next_2_mobile_readiness_matrix.md"
+SCREENSHOT_DIR = ROOT / "docs" / "mobile" / "horseops_1j_screenshots"
 
 EXPECTED_HORSEOPS_SCREENSHOTS = [
     "staff-care-ledger-mobile.jpg",
@@ -148,7 +148,7 @@ def test_dashboard_mobile_contract_is_pinned():
 
 def test_mobile_readiness_page_is_field_only_and_mobile_routed():
     page_src = _read("frontend/src/pages/MobileReadiness.jsx")
-    sidebar_src = _read("frontend/src/components/Sidebar.jsx")
+    navigation_src = _read("frontend/src/lib/roleNavigation.js")
     app_src = _read("frontend/src/App.js")
 
     for token in [
@@ -166,20 +166,26 @@ def test_mobile_readiness_page_is_field_only_and_mobile_routed():
     for forbidden in ("authorization", "password", "stripe_price", "stripe_product"):
         assert forbidden not in lowered
 
-    assert 'to: "/mobile-readiness"' in sidebar_src
-    assert 'path="/mobile-readiness"' in app_src
+    # Routed for platform roles only and kept out of every daily navigation (RF17: readiness
+    # surfaces are hidden from daily navigation; the V5 sidebar renders roleNavigation.js).
+    assert 'path="/mobile-readiness" element={permit(<MobileReadiness />, ROLE_GROUPS.integrations)}' in app_src
+    assert "/mobile-readiness" not in navigation_src
 
 
 def test_build_next_2_scope_does_not_expand_runtime_features():
+    """The matrix is evidence only. The native shell, push, and crash monitoring are
+    delivered under FD-2026-09-11-02 and measured by RF16 and the FCM tests, not claimed
+    here; offline stays the narrow field core of FD-2026-09-09-22."""
     combined = README.read_text(encoding="utf-8") + "\n" + MATRIX.read_text(encoding="utf-8")
-    required_deferrals = [
-        "no native app",
-        "push notifications",
-        "offline sync",
-        "Apple receipt validation",
-        "Stripe subscription-item mutation",
-        "Phase 16 cleanup",
-    ]
     lowered = combined.lower()
-    for phrase in required_deferrals:
-        assert phrase.lower() in lowered
+    for phrase in [
+        "evidence-only",
+        "no product behavior changes",
+        "fd-2026-09-11-02",
+        "rf16",
+        "fd-2026-09-09-22",
+        "not the final",
+    ]:
+        assert phrase in lowered, phrase
+    for overclaim in ("app store release", "store submission approved", "launch approved"):
+        assert overclaim not in lowered, overclaim

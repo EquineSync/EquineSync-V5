@@ -11,7 +11,7 @@ from routes.trainer_intake import build_router
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend" / "src"
-README = ROOT / "BUILD_NEXT_13G_TRAINER_INTAKE_README.md"
+README = ROOT / "docs" / "role-intake" / "BUILD_NEXT_13G_TRAINER_INTAKE_README.md"
 
 
 def _read(path: Path) -> str:

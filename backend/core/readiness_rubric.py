@@ -418,26 +418,39 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "premium_advanced_reporting", A_PROVIDER,
-        "Provider reports (invoices, visit notes, care, horses and grants) as Excel, PDF, or manifest, gated and "
-        "audited, scoped by grant.",
-        STATUS_NOT_READY,
-        (),
-        ("Merge PR #61 (native exports) and PR #70 (advanced reporting), whose tests are "
-         "backend/tests/test_report_exports.py and backend/tests/test_service_provider_advanced_reporting.py.",
-         "Re-evaluate: on merge this item becomes launch_ready with those tests as proof."),
+        "Provider reports (invoices, visit notes, care, horses and grants) as Excel, PDF, or manifest, gated by the "
+        "verified advanced_reporting capability, audited without rows, scoped to the provider's grants.",
+        STATUS_LAUNCH_READY,
+        (T("backend/tests/test_service_provider_advanced_reporting.py::test_premium_export_is_scoped_to_the_provider_and_audited_without_rows"),
+         T("backend/tests/test_service_provider_advanced_reporting.py::test_notes_care_and_horses_never_exceed_the_grants"),
+         T("backend/tests/test_service_provider_advanced_reporting.py::test_free_provider_sees_the_locked_family_list_and_is_refused_on_export"),
+         T("backend/tests/test_service_provider_advanced_reporting.py::test_advanced_reporting_is_verified_with_route_ui_and_audit_gates"),
+         M("backend/core/provider_reports.py"), M("backend/core/provider_entitlements.py"),
+         D("docs/SERVICE_PROVIDER_PREMIUM_READINESS.md"), FD("FD-2026-09-09-14")),
     ),
     LineItem(
         "premium_document_uploads", A_PROVIDER,
-        "Provider document uploads through presigned R2 PUTs with signed reads, grant-scoped, audited; owner "
-        "visibility per FD-28.",
+        "Provider document uploads through presigned R2 PUTs with signed reads, grant-scoped and audited, are built "
+        "and pinned; the capability stays outside VERIFIED_CAPABILITIES (locked for every plan) until the Gate D "
+        "storage proof runs against the real bucket, and owner visibility per FD-28 is not built.",
         STATUS_NOT_READY,
-        (),
-        ("Merge PR #70, which carries the surface and backend/tests/test_service_provider_document_uploads.py.",
-         "Run the Gate D storage proof: one real upload intent, PUT to R2, confirm, signed read as a provider, "
-         "listed and read as facility staff, with the audit entries.",
-         "Add document_uploads to VERIFIED_CAPABILITIES with the readiness pin.",
-         "Make uploads owner-visible under FD-28 (provider_documents is already on the retention soft-delete list, "
-         "test_retention_job.py::test_provider_documents_are_purged_object_first_thirty_days_after_archive)."),
+        (T("backend/tests/test_service_provider_document_uploads.py::test_capability_is_refused_for_every_plan_until_the_storage_proof"),
+         T("backend/tests/test_service_provider_document_uploads.py::test_upload_intent_confirm_read_and_archive_are_grant_scoped_and_audited"),
+         T("backend/tests/test_service_provider_document_uploads.py::test_document_uploads_stays_unverified_with_its_gate_ui_and_proof_steps_recorded"),
+         T("backend/tests/test_retention_job.py::test_provider_documents_are_purged_object_first_thirty_days_after_archive"),
+         M("backend/routes/provider_documents.py"), M("backend/core/provider_documents.py"), M("backend/storage.py"),
+         D("docs/SERVICE_PROVIDER_PREMIUM_READINESS.md"), FD("FD-2026-09-09-20"), FD("FD-2026-09-09-28")),
+        ("Founder side: the Cloudflare R2 bucket and its credentials in the vault (cutover plan section 4; the "
+         "Cowork prerequisites checklist). Nothing below can run without them.",
+         "Run the Gate D storage proof against that bucket: one real upload intent, PUT to R2, confirm, signed read "
+         "as a provider, listed and read as facility staff, with the audit entries; record it with the "
+         "object_storage_r2 item.",
+         "In the same change, add document_uploads to VERIFIED_CAPABILITIES and move the two pins that hold it "
+         "outside (test_service_provider_premium_entitlements.py, test_service_provider_document_uploads.py) to the "
+         "verified posture.",
+         "Build owner visibility under FD-28: a horse owner lists and reads the provider documents about their "
+         "horse through the owner ledger; test it beside the retention pin.",
+         "Re-evaluate with those tests as proof."),
     ),
     LineItem(
         "premium_messaging_and_workspace", A_PROVIDER,
@@ -461,20 +474,12 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     LineItem(
         "owner_portal_hardening_rf7", A_SURFACES,
         "Owner and guardian portal reads use the owner-safe horse inventory and the owner-care-ledger request "
-        "contract. Built and pinned; the pins sit in the stale CI known-failure baseline, so the claim is gated on "
-        "a reviewed baseline refresh.",
-        STATUS_GATED,
-        (T("backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_owner_portal_uses_owner_safe_horse_inventory_for_owner_roles",
-           "pin exists; listed in the known-failure baseline"),
-         T("backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_owner_and_guardian_service_submission_uses_owner_care_ledger_contract",
-           "pin exists; listed in the known-failure baseline"),
+        "contract; the RF7 proof reads ready with its deferred policy rows explicit.",
+        STATUS_LAUNCH_READY,
+        (T("backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_owner_portal_uses_owner_safe_horse_inventory_for_owner_roles"),
+         T("backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_owner_and_guardian_service_submission_uses_owner_care_ledger_contract"),
+         T("backend/tests/test_rf7_owner_client_portal_hardening.py::test_rf7_report_ready_with_deferred_policy_rows"),
          M("backend/core/rf7_owner_client_portal_hardening.py")),
-        ("Run the cited tests against current main (all ten rf7 and rf8 tests passed locally on 10 Sep 2026); the CI "
-         "known-failure baseline (generated at commit eebcc2d, 1 Sep 2026) still lists every test in the file as "
-         "failing, so they cannot prove a launch-ready claim.",
-         "In a reviewed change, remove the nodes that pass from backend/tests/ci_known_failure_baseline.json (the "
-         "baseline shrinks; it is never expanded automatically).",
-         "Re-evaluate this item to launch_ready in the same change, citing the now-unlisted tests."),
     ),
     LineItem(
         "trainer_operating_center_rf9", A_SURFACES,
@@ -497,19 +502,13 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     LineItem(
         "staff_workforce_rf8", A_SURFACES,
         "Staff directory, forms, self-service, and payroll are id-based; legacy name-only rows are backfilled by "
-        "the launch migrations. The backfill pin is clean; the RF8 id-based pin sits in the stale CI known-failure "
-        "baseline, so the full claim is gated on a reviewed baseline refresh.",
-        STATUS_GATED,
-        (T("backend/tests/test_rf8_staff_workforce_model.py::test_rf8_self_service_and_payroll_stay_id_based",
-           "pin exists; listed in the known-failure baseline"),
+        "the launch migrations; the RF8 proof reads ready with its deferred migration rows explicit.",
+        STATUS_LAUNCH_READY,
+        (T("backend/tests/test_rf8_staff_workforce_model.py::test_rf8_self_service_and_payroll_stay_id_based"),
+         T("backend/tests/test_rf8_staff_workforce_model.py::test_rf8_frontend_staff_forms_submit_stable_user_ids"),
+         T("backend/tests/test_rf8_staff_workforce_model.py::test_rf8_report_ready_with_deferred_migration_rows"),
          T("backend/tests/test_launch_migrations.py::test_staff_identity_backfill_resolves_unique_names_and_lists_the_rest"),
          M("backend/core/rf8_staff_workforce_model.py"), D("docs/RF8_STAFF_WORKFORCE_MODEL_PLAN.md")),
-        ("Run the cited tests against current main (all ten rf7 and rf8 tests passed locally on 10 Sep 2026); the CI "
-         "known-failure baseline (generated at commit eebcc2d, 1 Sep 2026) still lists every test in the file as "
-         "failing, so they cannot prove a launch-ready claim.",
-         "In a reviewed change, remove the nodes that pass from backend/tests/ci_known_failure_baseline.json (the "
-         "baseline shrinks; it is never expanded automatically).",
-         "Re-evaluate this item to launch_ready in the same change, citing the now-unlisted tests."),
     ),
     LineItem(
         "canonical_systems_rf6", A_SURFACES,
@@ -551,13 +550,20 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "role_intake_and_first_login_journeys", A_SURFACES,
-        "Every role's intake shell, first-login routing, and launch-trust journey evidence.",
-        STATUS_NOT_READY,
-        (M("backend/core/rf17_feature_shell_ux_truth.py"),),
-        ("Close the known-failure baseline nodes in test_build_next_13g (trainer intake), test_build_next_17a "
-         "(dashboard shells), and test_build_next_17c (role journey evidence).",
-         "Regenerate the BN17C evidence report and the RF17 report and zip so their script tests pass.",
-         "Re-evaluate with those tests as proof."),
+        "Every role's intake shell, first-login routing, role-gated dashboard and legacy routes, and the "
+        "launch-trust journey evidence, pinned at source; live role sessions are captured by the staging "
+        "rehearsal and the pilot.",
+        STATUS_LAUNCH_READY,
+        (T("backend/tests/test_build_next_13g_trainer_intake_shell.py::test_role_landing_routes_trainer_to_intake_home_without_breaking_manager"),
+         T("backend/tests/test_build_next_13g_trainer_intake_shell.py::test_tp1_tp2_trainer_review_posture_and_operating_summary_are_truthful"),
+         T("backend/tests/test_build_next_17a_launch_trust_route_taxonomy.py::test_dashboard_shells_are_wrappers_not_new_workflow_engines"),
+         T("backend/tests/test_build_next_17c_role_journey_launch_trust_evidence.py::test_locked_dashboard_routes_remain_role_gated"),
+         T("backend/tests/test_build_next_17c_role_journey_launch_trust_evidence.py::test_bn17c_report_records_known_direct_route_and_copy_followups"),
+         T("backend/tests/test_build_next_17d_role_journey_cleanup.py::test_bn17d_direct_legacy_product_routes_are_role_gated"),
+         T("backend/tests/test_rf17_feature_shell_ux_truth.py::test_rf17_report_is_ready_without_blockers"),
+         M("backend/core/rf17_feature_shell_ux_truth.py"),
+         D("docs/role-intake/build_next_17c_role_journey_launch_trust_evidence.md"),
+         D("docs/GATE_2_TRAINER_PROVIDER_PROMISE_PLAN.md")),
     ),
     # ---- Messaging, notifications, and safeguarding -----------------------------------------
     LineItem(
@@ -642,11 +648,15 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "native_report_exports", A_DOCS,
-        "The six report families and the custom builder as native Excel and PDF files beside the manifests.",
-        STATUS_NOT_READY,
-        (M("backend/core/rf12_billing_payments_exports_financial_truth.py"), FD("FD-2026-09-09-14")),
-        ("Merge PR #61, whose tests are backend/tests/test_report_exports.py.",
-         "Re-evaluate: on merge this item becomes launch_ready with those tests as proof."),
+        "The six report families and the custom builder download as native Excel and PDF files beside the "
+        "manifests, barn-scoped, without archived rows, behind the facility gate.",
+        STATUS_LAUNCH_READY,
+        (T("backend/tests/test_report_exports.py::test_family_export_downloads_a_real_xlsx_scoped_to_the_barn_without_archived_rows"),
+         T("backend/tests/test_report_exports.py::test_family_export_pdf_and_manifest_carry_the_same_rows"),
+         T("backend/tests/test_report_exports.py::test_custom_builder_selection_downloads_as_a_real_file"),
+         T("backend/tests/test_report_exports.py::test_server_registers_the_router_behind_the_facility_gate_and_the_manifest_endpoint_stays"),
+         M("backend/core/report_exports.py"), M("backend/core/rf12_billing_payments_exports_financial_truth.py"),
+         D("docs/REPORT_EXPORTS.md"), FD("FD-2026-09-09-14")),
     ),
     LineItem(
         "object_storage_r2", A_DOCS,
@@ -717,12 +727,19 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "mobile_screenshot_evidence", A_FIELD,
-        "Mobile readiness matrix and screenshot evidence for the launch mobile surfaces.",
+        "Mobile readiness matrix for the launch mobile surfaces, pinned at source; the six 390x844 HorseOps "
+        "screenshots (Build-Next-2B) are not captured yet.",
         STATUS_NOT_READY,
-        (),
-        ("Close the known-failure baseline nodes in test_build_next_2_mobile_readiness.py.",
-         "Capture the screenshot pass on the Gate D build and commit the evidence.",
-         "Re-evaluate with those tests as proof."),
+        (T("backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2a_matrix_covers_launch_mobile_surfaces_and_2b_gate"),
+         T("backend/tests/test_build_next_2_mobile_readiness.py::test_mobile_readiness_page_is_field_only_and_mobile_routed"),
+         T("backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2_scope_does_not_expand_runtime_features"),
+         D("docs/mobile/build_next_2_mobile_readiness_matrix.md")),
+        ("Run the Build-Next-2B screenshot pass on the founder's Mac against the local web build at a 390x844 "
+         "viewport, signed in as staff, owner, and admin UAT accounts on a seeded local database (no production "
+         "data); commit the six JPEGs under docs/mobile/horseops_1j_screenshots/.",
+         "That pass also closes the baseline nodes in test_horse_ledger_1j.py and test_horse_ledger_1k.py, which "
+         "read the same six files; point their paths at docs/mobile in the same change.",
+         "Re-evaluate with test_build_next_2_reuses_locked_horseops_mobile_evidence as proof."),
     ),
     # ---- Platform administration, audit, and security ---------------------------------------
     LineItem(

@@ -18,14 +18,13 @@ from core.rf17_feature_shell_ux_truth import (  # noqa: E402
 )
 
 
+# V5 package: the RF17 module, script, and test, the sources the report reads, and the
+# V5 references that replaced the V4 planning documents. The generated report is added
+# under REPORT_PACKAGE_NAME when the package is written.
 PACKAGE_FILES = [
-    "BUILD_NEXT_RF17_FEATURE_SHELL_UX_TRUTH_README.md",
-    "docs/RF17_FEATURE_SHELL_UX_TRUTH.md",
-    "docs/RF17_FEATURE_SHELL_UX_TRUTH_PLAN.md",
     "backend/core/rf17_feature_shell_ux_truth.py",
     "backend/scripts/build_rf17_feature_shell_ux_truth.py",
     "backend/tests/test_rf17_feature_shell_ux_truth.py",
-    "outputs/rf17_feature_shell_ux_truth_report.md",
     "frontend/src/App.js",
     "frontend/src/lib/roleNavigation.js",
     "frontend/src/pages/AdvancedReports.jsx",
@@ -33,10 +32,14 @@ PACKAGE_FILES = [
     "frontend/src/pages/Integrations.jsx",
     "frontend/src/pages/MobileReadiness.jsx",
     "frontend/src/pages/FormsSignatures.jsx",
-    "docs/REFINEMENT_ROADMAP.md",
-    "docs/REFINEMENT_MASTER_FIX_LIST.md",
-    "memory/PRD.md",
+    "docs/RF6_CANONICAL_SYSTEMS_CONSOLIDATION.md",
+    "docs/role-intake/build_next_17c_role_journey_launch_trust_evidence.md",
+    "docs/role-intake/build_next_17d_role_journey_cleanup_evidence.md",
+    "docs/FOUNDER_DECISIONS_2026-09-09.md",
+    "docs/READINESS_EVALUATION_REPORT.md",
 ]
+
+REPORT_PACKAGE_NAME = "outputs/rf17_feature_shell_ux_truth_report.md"
 
 
 def main() -> int:
@@ -65,7 +68,7 @@ def main() -> int:
         zip_path = Path(args.zip_output)
         if not zip_path.is_absolute():
             zip_path = ROOT / zip_path
-        _write_package(zip_path)
+        _write_package(zip_path, report_path=output_path)
         print(f"RF17 package written: {zip_path}")
 
     blockers = report["issue_counts"].get("blocker", 0)
@@ -80,7 +83,7 @@ def _package_manifest() -> list[str]:
     return sorted(dict.fromkeys(PACKAGE_FILES))
 
 
-def _write_package(zip_path: Path) -> None:
+def _write_package(zip_path: Path, report_path: Path | None = None) -> None:
     manifest = _package_manifest()
     missing = [item for item in manifest if not (ROOT / item).is_file()]
     if missing:
@@ -91,6 +94,8 @@ def _write_package(zip_path: Path) -> None:
     with ZipFile(zip_path, "w", ZIP_DEFLATED) as zf:
         for item in manifest:
             zf.write(ROOT / item, item)
+        if report_path is not None and report_path.is_file():
+            zf.write(report_path, REPORT_PACKAGE_NAME)
 
 
 if __name__ == "__main__":
