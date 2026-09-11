@@ -40,6 +40,11 @@ def _record_ref(row: Mapping[str, Any]) -> str:
 def _infer_provider(row: Mapping[str, Any]) -> str:
     if row.get("stripe_subscription_id") or row.get("stripe_customer_id") or row.get("stripe_price_id"):
         return "stripe"
+    store = _clean(row.get("store"))
+    if store == "app_store":
+        return "apple"
+    if store == "play":
+        return "google"
     if row.get("apple_original_transaction_id") or row.get("apple_product_id"):
         return "apple"
     if row.get("comped_by") or _clean(row.get("subscription_status") or row.get("status")) == "comped":
@@ -52,6 +57,8 @@ def _infer_channel(provider: str) -> str:
         return "web"
     if provider == "apple":
         return "ios"
+    if provider == "google":
+        return "android"
     return "admin"
 
 
@@ -96,6 +103,7 @@ def normalize_billing_channel(row: Mapping[str, Any]) -> dict[str, Any]:
         "platform_access": {
             "web_app": True,
             "ios_app": True,
+            "android_app": True,
         },
         "app_access_policy": "subscription_is_cross_platform",
         "issues": issues,

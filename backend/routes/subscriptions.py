@@ -35,6 +35,13 @@ from core.stripe_client import (
 from core.account_context import standalone_owner_membership_from_user
 from core.entitlements import normalize_plan_code
 from core.permissions import has_capability, has_platform_role, require
+from core.store_subscriptions import (
+    SubscriptionSourceConflict,
+    assert_no_active_source_conflict,
+    is_store_subscription,
+    manage_through_for,
+    subscription_provider,
+)
 from core.subscription_records import sync_account_subscription_records
 from core.subscription_usage import (
     build_addon_suggestions,
@@ -569,6 +576,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(400, f"Tier '{tier}' is not subscribable. Choose one of {sorted(SUBSCRIBABLE_TIERS)}.")
         if cycle not in ("monthly", "annual"):
             raise HTTPException(400, "billing_cycle must be 'monthly' or 'annual'.")
+        # FD-2026-09-11-03: one active subscription per account from one source.
+        # An account whose active subscription was sold by the App Store or
+        # Google Play changes or cancels it there, never through a second
+        # Stripe checkout. Read-only lookup, before any Stripe call.
+        try:
+            await assert_no_active_source_conflict(db, await _resolve_barn(db, user, tier=tier), "stripe")
+        except SubscriptionSourceConflict as conflict:
+            raise HTTPException(409, conflict.detail)
         origin = (body.origin_url or "").rstrip("/")
         normalized_origin = _validate_origin_or_400(origin)
 
@@ -665,6 +680,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             )
             if not owns_individual_subscription:
                 require(user, "barn:manage")
+        # FD-2026-09-11-03: a store-sourced subscription is managed by the
+        # store that sold it; the Stripe portal has nothing to show for it.
+        if is_store_subscription(sub):
+            raise HTTPException(409, {
+                "code": "subscription_source_conflict",
+                "active_provider": sub.get("billing_provider"),
+                "manage_through": manage_through_for(sub),
+                "message": f"This subscription is managed through {manage_through_for(sub)}.",
+            })
         customer_id = barn.get("stripe_customer_id")
         if not customer_id:
             raise HTTPException(400, "No Stripe customer on file. Subscribe to a plan first.")
@@ -711,6 +735,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "stripe_price_id",
         }
         safe = {k: v for k, v in sub.items() if k not in STRIPE_FIELDS}
+        # FD-2026-09-11-03: tell the UI which source manages this subscription
+        # so the web app shows "managed through the App Store / Google Play"
+        # instead of the Stripe portal for store-sourced rows.
+        safe["billing_provider"] = subscription_provider(sub)
+        safe["manage_through"] = manage_through_for(sub)
         return {"barn_id": barn["id"], "subscription": safe}
 
     # ------------------------------------------------------------------
