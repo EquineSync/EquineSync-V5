@@ -25,8 +25,9 @@ Nothing built in V5 since 1 Sep runs in production. Production is V4 code.
 1. **Promotion PR** — open `main` → `release/production` in this repository, merge with a merge commit (no history rewrite). This makes `release/production` the exact code the rehearsal will run. It deploys nowhere by itself: the production Render service still watches the V4 repository.
 2. **Staging rehearsal** — section 3. Must pass before anything in section 5 starts.
 3. **Production prerequisites** — section 4. Founder-side configuration work; can run in parallel with the rehearsal.
-4. **Cutover day** — section 5.
-5. **Rollback** — section 6, read before cutover day, not during it.
+4. **Cutover day** — section 5. Under FD-2026-09-11-01 cutover opens the **closed production pilot**: invited facilities and users on production data, web Stripe billing live per FD-2026-09-09-13 with each live surface enabled one at a time with its own founder proof, native apps through TestFlight and Google Play internal testing, for two to three weeks.
+5. **Close-of-pilot review and hard launch** — the founder reviews usage, defects, and support load; findings are fixed; the hard launch is the public store release and open sign-up. The RF18 and RF19 rows are accepted, failed, deferred, or rerun at that review.
+6. **Rollback** — section 6, read before cutover day, not during it.
 
 ## 3. Staging rehearsal (production-shaped boot)
 
@@ -99,6 +100,7 @@ Copy from the V4 service what is unchanged and add what V5 introduced. Values ne
 | Documents | `DOCUSIGN_*` | Only when the DocuSign production gate (G1) closes. |
 | Storage | `STORAGE_*`, `AI_STORAGE_*` | Object storage is Cloudflare R2 through the S3-compatible endpoint variables (FD-2026-09-09-20). Supabase is not used at this time and is authorized only as an approved service provider for later use (founder clarification, 9 Sep); the system of record stays MongoDB Atlas. Retention: active records while the account is active; 30-day deleted-user export window; 30-day soft-delete recovery; 30-day routine backups unless provider defaults are longer; 7-year legal/audit retention; irreversible deletion within 90 days unless legal hold. The service register with the retention table and the archival and deletion SLAs is `docs/SERVICE_PROVIDER_REGISTER.md`. |
 | Monitoring | `SENTRY_DSN`, `SENTRY_ENVIRONMENT=production`, `SENTRY_RELEASE` | |
+| Push (Capacitor shell) | `FCM_PROJECT_ID`, `FCM_SERVICE_ACCOUNT_FILE` | Firebase Cloud Messaging for both platforms (FD-2026-09-11-02); the service-account JSON is a secret file, never an env value. |
 | Safety | `ALLOW_SEED_ROUTE=false`, `ALLOW_AUTO_SEED=false`, `RATE_LIMIT_ENABLED=true`, `ENFORCE_EMAIL_VERIFICATION=true` | Email verification is enforced in production at cutover (FD-2026-09-09-03, `docs/FOUNDER_DECISIONS_2026-09-09.md`). |
 | Fees | `BARN_INVOICE_PLATFORM_FEE_BPS` is superseded by the barn platform-fee config decided 8 Sep (0.75%, $25 cap); set the new variables once that lands. | |
 | Loops | staged per §4.5: required, maintenance, and readiness loops on at cutover; revenue-impacting or externally visible automation manual or gated for the first two weeks. | Founder decision 8 Sep 2026 (expanded launch scope, item 6). |
@@ -115,7 +117,7 @@ Changing a service's repository is not available through the Render API this ses
 
 ### 4.5 Staged automation (founder decision, 8 Sep 2026)
 
-Expanded launch uses staged automation, not blanket activation. Revenue-impacting or externally visible automation turns on only after **two weeks of clean launch evidence**, unless the founder explicitly approves earlier activation.
+Expanded launch uses staged automation, not blanket activation. Under FD-2026-09-11-01 the pilot's live billing surfaces (`STRIPE_LIVE_CHECKOUT_ENABLED`, live collection, `STRIPE_LIVE_PORTAL_ENABLED`) are enabled during the pilot one surface at a time, each with the founder's proof; `STRIPE_LIVE_AUTOMATIC_TAX_ENABLED` stays unset until the founder enables it. Revenue-impacting or externally visible automation turns on only after **two weeks of clean launch evidence**, unless the founder explicitly approves earlier activation.
 
 | Loop or workflow | Controlled by | At cutover | After two weeks of clean evidence |
 | --- | --- | --- | --- |

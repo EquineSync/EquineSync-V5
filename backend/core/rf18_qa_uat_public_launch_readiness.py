@@ -192,15 +192,17 @@ FOUNDER_DECISION_ROWS: tuple[Dict[str, str], ...] = (
     {
         "decision": "Accept RF18 as an evidence/UAT gate, not public launch approval.",
         "status": "decided 2026-09-09",
-        "notes": "FD-2026-09-09-01: launch is no-go today; RF18 is an evidence gate. Previously: RF18 can "
-                 "prepare the launch-readiness ledger, but founder approval is still required before "
-                 "first-client or public launch claims.",
+        "notes": "FD-2026-09-11-01: RF18 rows are fed by the closed production pilot and accepted at the "
+                 "close-of-pilot review; RF18 stays an evidence gate, never launch approval. FD-2026-09-09-01: "
+                 "launch was no-go on 9 Sep. Previously: RF18 can prepare the launch-readiness ledger, but "
+                 "founder approval is still required before first-client or public launch claims.",
     },
     {
         "decision": "Choose official UAT environment and accounts.",
         "status": "decided 2026-09-09",
-        "notes": "FD-2026-09-09-01: production-shaped staging/UAT on a restored copy of production data, with "
-                 "a reset UAT roster. Previously: Localhost/source proof is reference evidence; "
+        "notes": "FD-2026-09-11-01: the official environment is the closed production pilot (invited facilities, "
+                 "production data), with the production-shaped staging rehearsal on a restored copy as its "
+                 "prerequisite (FD-2026-09-09-01). Previously: Localhost/source proof is reference evidence; "
                  "launch-clearing UAT should use production-like staging with safe seeded role accounts.",
     },
     {
@@ -214,9 +216,11 @@ FOUNDER_DECISION_ROWS: tuple[Dict[str, str], ...] = (
     {
         "decision": "Approve public launch or keep launch no-go.",
         "status": "decided 2026-09-09",
-        "notes": "FD-2026-09-09-01: no-go until the rehearsal, roster, redaction and evidence conditions are "
-                 "met. Previously: Default RF18 recommendation remains no-go for broad public launch until "
-                 "UAT evidence is executed and accepted.",
+        "notes": "FD-2026-09-11-01: public launch (store release and open sign-up) is the hard launch after the "
+                 "close-of-pilot review; until then the closed production pilot runs on invited facilities. "
+                 "FD-2026-09-09-01: no-go on 9 Sep until the rehearsal, roster, redaction and evidence "
+                 "conditions are met. Previously: Default RF18 recommendation remains no-go for broad public "
+                 "launch until UAT evidence is executed and accepted.",
     },
 )
 

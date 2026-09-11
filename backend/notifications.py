@@ -25,7 +25,9 @@ from typing import Optional
 
 import httpx
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from core import fcm_push
 
 logger = logging.getLogger(__name__)
 
@@ -95,15 +97,34 @@ class NotificationPrefsIn(BaseModel):
 
 
 class PushTokenIn(BaseModel):
-    expo_push_token: str = Field(..., min_length=20, max_length=256)
+    """A device push registration.
+
+    ``provider`` is ``expo`` (the retired proof harness; ``expo_push_token``
+    must be Expo-shaped) or ``fcm`` (the Capacitor shell, FD-2026-09-11-02;
+    ``push_token`` is a Firebase Cloud Messaging registration token). The
+    server stores a hash beside the token and never echoes the token.
+    """
+    provider: str = Field(default="expo", max_length=16)
+    expo_push_token: Optional[str] = Field(default=None, min_length=20, max_length=256)
+    push_token: Optional[str] = Field(default=None, min_length=1, max_length=4096)
     platform: str = Field(..., min_length=2, max_length=32)
     device_id: Optional[str] = Field(default=None, max_length=128)
     permission_status: Optional[str] = Field(default=None, max_length=64)
     enabled: bool = True
 
+    @field_validator("provider")
+    @classmethod
+    def valid_provider(cls, value):  # noqa: N805
+        provider = value.strip().lower()
+        if provider not in {"expo", "fcm"}:
+            raise ValueError("Unsupported push provider")
+        return provider
+
     @field_validator("expo_push_token")
     @classmethod
     def valid_expo_token(cls, value):  # noqa: N805
+        if value is None:
+            return None
         token = value.strip()
         if not (
             token.startswith("ExponentPushToken[")
@@ -120,13 +141,21 @@ class PushTokenIn(BaseModel):
             raise ValueError("Unsupported push platform")
         return platform
 
-    @field_validator("device_id", "permission_status")
-    @classmethod
-    def clean_optional_text(cls, value):  # noqa: N805
-        if value is None:
-            return None
-        cleaned = value.strip()
-        return cleaned or None
+    @model_validator(mode="after")
+    def token_matches_provider(self):
+        if self.provider == "expo":
+            if not self.expo_push_token:
+                raise ValueError("expo_push_token is required for the expo provider")
+        else:
+            token = (self.push_token or "").strip()
+            if not fcm_push.valid_fcm_token(token):
+                raise ValueError("Invalid Firebase Cloud Messaging token")
+            self.push_token = token
+        return self
+
+    @property
+    def token(self) -> str:
+        return self.expo_push_token if self.provider == "expo" else (self.push_token or "")
 
 
 class SmsConsentIn(BaseModel):
@@ -824,20 +853,61 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             "status": payload.get("status"),
         }
 
+    async def _send_fcm_proof(user: dict, token_doc: dict) -> dict:
+        """The founder's push proof through Firebase Cloud Messaging (FD-2026-09-11-02).
+        Same generic body, same record shape, no token in the record."""
+        if not fcm_push.fcm_configured():
+            raise HTTPException(503, "fcm_not_configured")
+        now = _iso(_now())
+        record = {
+            "id": _new_id(),
+            "user_id": user["id"],
+            "token_hash": token_doc.get("token_hash"),
+            "provider": fcm_push.PROVIDER,
+            "purpose": "founder_push_proof",
+            "privacy_policy": "generic_previews_only",
+            "created_at": now,
+        }
+        try:
+            result = await fcm_push.send_message(
+                token_doc["push_token"], title=PUSH_PROOF_TITLE, body=PUSH_PROOF_BODY, data=PUSH_PROOF_DATA,
+            )
+        except Exception:
+            logger.exception(
+                "FCM push proof failed for user=%s token_hash=%s", user.get("id"), token_doc.get("token_hash_short"),
+            )
+            record.update({"provider_ok": False, "error": "send_failed"})
+            await db[PUSH_SEND_COLLECTION].insert_one(record)
+            raise HTTPException(502, "FCM push proof failed")
+        record.update({k: v for k, v in result.items() if k != "provider"})
+        await db[PUSH_SEND_COLLECTION].insert_one(record)
+        if not result.get("provider_ok"):
+            raise HTTPException(502, "FCM push provider rejected proof send")
+        return {
+            "ok": True,
+            "provider": fcm_push.PROVIDER,
+            "purpose": "founder_push_proof",
+            "token_hash": token_doc.get("token_hash_short"),
+            "message": PUSH_PROOF_BODY,
+        }
+
     @router.post("/notifications/push-token")
     async def register_push_token(body: PushTokenIn, user=Depends(get_current_user)):
         await ensure_indexes(db)
         now = _iso(_now())
-        token_hash = _token_hash(body.expo_push_token)
+        token_hash = _token_hash(body.token)
         doc = {
             "user_id": user["id"],
             "barn_id": user.get("barn_id"),
             "role": user.get("role"),
-            "provider": "expo",
+            "provider": body.provider,
             "platform": body.platform,
             "device_id": body.device_id,
             "permission_status": body.permission_status,
-            "expo_push_token": body.expo_push_token,
+            # The token is stored under the provider's own key so the two
+            # transports never read each other's tokens.
+            "expo_push_token": body.expo_push_token if body.provider == "expo" else None,
+            "push_token": body.push_token if body.provider == "fcm" else None,
             "token_hash": token_hash,
             "token_hash_short": token_hash[:12],
             "enabled": body.enabled,
@@ -851,7 +921,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         )
         return {
             "ok": True,
-            "provider": "expo",
+            "provider": body.provider,
             "platform": body.platform,
             "enabled": body.enabled,
             "token_hash": token_hash[:12],
@@ -871,11 +941,13 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         if user.get("role") not in ("admin", "barn_manager"):
             raise HTTPException(403, "Admin/Manager only")
         token_doc = await db[PUSH_TOKEN_COLLECTION].find_one(
-            {"user_id": user["id"], "provider": "expo", "enabled": True},
+            {"user_id": user["id"], "enabled": True},
             sort=[("updated_at", -1)],
         )
         if not token_doc:
-            raise HTTPException(404, "No enabled Expo push token registered")
+            raise HTTPException(404, "No enabled push token registered")
+        if token_doc.get("provider") == fcm_push.PROVIDER:
+            return await _send_fcm_proof(user, token_doc)
 
         payload = {
             "to": token_doc["expo_push_token"],

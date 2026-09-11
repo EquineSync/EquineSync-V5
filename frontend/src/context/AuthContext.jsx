@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, tokens } from "../lib/api";
+import { disableNativePush, registerNativePush } from "../native/pushRegistration";
 
 const AuthContext = createContext(null);
 
@@ -11,7 +12,12 @@ export const AuthProvider = ({ children }) => {
     const access = tokens.getAccess();
     if (!access) { setLoading(false); return; }
     api.get("/auth/me")
-      .then((r) => setUser(r.data))
+      .then((r) => {
+        setUser(r.data);
+        // FD-2026-09-11-02: the Capacitor shell registers its push token
+        // whenever a session is live; a plain browser is a no-op.
+        registerNativePush();
+      })
       .catch(() => tokens.clear())
       .finally(() => setLoading(false));
   }, []);
@@ -20,11 +26,14 @@ export const AuthProvider = ({ children }) => {
     const { data } = await api.post("/auth/login", { email, password });
     tokens.set({ token: data.token, refresh_token: data.refresh_token });
     setUser(data.user);
+    registerNativePush();
     return data.user;
   }, []);
 
   const logout = useCallback(async () => {
     const refresh_token = tokens.getRefresh();
+    // Disable this device's push tokens before the session ends (no-op on the web).
+    await disableNativePush();
     if (refresh_token) {
       try {
         await api.post("/auth/logout", { refresh_token });

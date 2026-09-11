@@ -590,11 +590,20 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "push_notifications", A_MESSAGING,
-        "Expo push tokens are validated and redacted; diagnostics keep only safe fields; delivery stays gated.",
+        "The Capacitor shell registers Firebase Cloud Messaging tokens on both platforms (provider fcm) beside the "
+        "retired Expo harness's tokens; tokens are hashed and never echoed; the founder's push proof dispatches by "
+        "provider through the FCM HTTP v1 transport with safe diagnostics only; delivery beyond the proof stays "
+        "gated until the founder runs the proof on a device and enables push.",
         STATUS_GATED,
-        (T("backend/tests/test_expo_push_notifications.py::test_expo_push_token_accepts_expo_token_and_redacts_hash"),
-         T("backend/tests/test_expo_push_notifications.py::test_expo_ticket_diagnostics_keeps_only_safe_error_fields")),
-        ("Native shell reaches TestFlight (RF16), then the founder runs the push proof and enables push.",),
+        (T("backend/tests/test_fcm_push_notifications.py::test_registration_stores_the_fcm_token_under_its_own_key_and_echoes_only_the_hash"),
+         T("backend/tests/test_fcm_push_notifications.py::test_the_token_model_accepts_fcm_tokens_and_keeps_the_expo_contract"),
+         T("backend/tests/test_fcm_push_notifications.py::test_the_proof_route_dispatches_fcm_tokens_through_the_transport_and_records_no_token"),
+         T("backend/tests/test_native_shell_store_posture.py::test_push_registration_uses_firebase_messaging_and_the_fcm_provider"),
+         T("backend/tests/test_expo_push_notifications.py::test_expo_push_token_accepts_expo_token_and_redacts_hash"),
+         M("backend/core/fcm_push.py"), FD("FD-2026-09-11-02")),
+        ("Founder places the Firebase files and the FCM service account (mobile build runbook section 9).",
+         "Native shell reaches TestFlight and Play internal testing (native_shell_rf16); the founder runs the push "
+         "proof on an iPhone and an Android and enables push."),
         "founder",
     ),
     LineItem(
@@ -697,8 +706,10 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         (T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_source_shell_evidence_is_present"),
          T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers"),
          T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report"),
+         T("backend/tests/test_native_shell_store_posture.py::test_the_billing_page_offers_no_purchase_or_portal_action_inside_the_shell"),
+         T("backend/tests/test_native_shell_store_posture.py::test_native_crashes_reach_sentry_through_the_capacitor_sdk"),
          M("backend/core/rf16_pwa_native_app_store_readiness.py"), D("docs/MOBILE_BUILD_RUNBOOK.md"),
-         FD("FD-2026-09-09-23")),
+         FD("FD-2026-09-09-23"), FD("FD-2026-09-11-02")),
         ("Run docs/MOBILE_BUILD_RUNBOOK.md sections 1 to 5 on the founder's Mac (or dispatch the native-builds "
          "workflow) and commit the RF16 report with every build row ready.",
          "Founder builds and submits the TestFlight build, then Play internal testing (runbook sections 7 and 8).",
@@ -789,25 +800,53 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "staging_rehearsal", A_LAUNCH,
-        "The production-shaped rehearsal against a restored copy of production data, with the evidence record.",
+        "The production-shaped rehearsal against a restored copy of production data, with the evidence record; "
+        "the prerequisite of the closed production pilot (FD-2026-09-11-01).",
         STATUS_NOT_READY,
-        (D("docs/V5_PRODUCTION_CUTOVER_PLAN.md", "section 3"), FD("FD-2026-09-09-01")),
-        ("Merge PR #73, which carries docs/STAGING_REHEARSAL_RUNBOOK.md and the read-only evidence collector.",
-         "Founder completes the runbook's F1 to F5: Atlas restore into the Financial Assurance project, the "
-         "scoped database user, the staging environment, the release deploy, the UAT roster.",
+        (D("docs/STAGING_REHEARSAL_RUNBOOK.md"), D("docs/V5_PRODUCTION_CUTOVER_PLAN.md", "section 3"),
+         M("backend/core/rehearsal_evidence.py"), FD("FD-2026-09-09-01"), FD("FD-2026-09-11-01")),
+        ("Founder completes the runbook's F1 to F5: Atlas restore into the Financial Assurance project, the "
+         "scoped database user, the staging environment, the release deploy, the pilot roster.",
          "Engineering runs E1 to E8 and closes the evidence record.",
          "Re-evaluate with the closed record as proof."),
         "founder",
     ),
     LineItem(
         "uat_evidence_rf18_rf19", A_LAUNCH,
-        "QA and UAT public-launch readiness and staging UAT evidence capture, with founder acceptance per row.",
+        "RF18 and RF19 evidence rows, re-scoped by FD-2026-09-11-01 from scripted UAT to pilot evidence: the "
+        "rehearsal captures the four FD-33 trainer scenarios, the closed production pilot supplies the rest, and "
+        "the founder accepts, fails, defers, or reruns each row at the close-of-pilot review.",
         STATUS_NOT_READY,
-        (M("backend/core/rf18_qa_uat_public_launch_readiness.py"), M("backend/core/rf19_staging_uat_evidence_capture.py")),
+        (M("backend/core/rf18_qa_uat_public_launch_readiness.py"), M("backend/core/rf19_staging_uat_evidence_capture.py"),
+         FD("FD-2026-09-11-01")),
         ("Close the RF18 and RF19 known-failure baseline nodes.",
-         "Capture evidence per UAT row during the rehearsal, including the four FD-33 trainer scenarios.",
-         "Founder accepts, fails, defers, or reruns each row (the one proof row open by design).",
+         "Capture evidence per row during the rehearsal (the four FD-33 trainer scenarios) and the pilot.",
+         "Founder accepts, fails, defers, or reruns each row at the close-of-pilot review (the one proof row open "
+         "by design).",
          "Re-evaluate with the RF18 and RF19 tests and the accepted rows as proof."),
+        "founder",
+    ),
+    LineItem(
+        "closed_production_pilot", A_LAUNCH,
+        "Launch proceeds as a closed production pilot (FD-2026-09-11-01): invited facilities and users on "
+        "production data, web Stripe billing live per FD-2026-09-09-13 with each live surface enabled one at a time "
+        "with the founder's proof, native apps through TestFlight and Google Play internal testing, two to three "
+        "weeks, a close-of-pilot review, then the hard launch (public store release and open sign-up). The pilot "
+        "documents carry the posture; the rehearsal is its prerequisite.",
+        STATUS_GATED,
+        (D("docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md"), D("docs/PILOT_SUPPORT_RUNBOOK.md"),
+         D("docs/V5_PRODUCTION_CUTOVER_PLAN.md", "section 2 and 4.5"),
+         T("backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_preserves_retained_activation_stop_rules"),
+         T("backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_carries_activation_stop_rules"),
+         FD("FD-2026-09-11-01"), FD("FD-2026-09-09-13")),
+        ("Staging rehearsal passes (staging_rehearsal) and production prerequisites are in place "
+         "(production_cutover_prerequisites).",
+         "Founder names the pilot cohort and the Cowork workstreams deliver the store readiness, legal review, "
+         "and invitations (the founder's Cowork launch directive, kept outside this repository).",
+         "Native builds reach TestFlight and Play internal testing (native_shell_rf16).",
+         "Founder enables each live billing surface with its proof; the pilot runs two to three weeks.",
+         "Close-of-pilot review: usage, defects, support load; findings fixed; RF18 and RF19 rows accepted; "
+         "then the hard launch."),
         "founder",
     ),
     LineItem(
@@ -822,18 +861,23 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "proof_rows_and_decisions_log", A_LAUNCH,
-        "Every proof-module founder-decision row is decided or carries the reason it stays open, and the decisions "
-        "log matches the modules.",
-        STATUS_NOT_READY,
-        (D("docs/FOUNDER_DECISIONS_2026-09-09.md"),),
-        ("Merge PR #72, whose test is backend/tests/test_proof_rows_closed_2026_09_09.py.",
-         "Re-evaluate: on merge this item becomes launch_ready with that test as proof."),
+        "Every proof-module founder-decision row is decided or carries the reason it stays open (RF19 acceptance, "
+        "now at the close-of-pilot review), and the decisions log matches the modules, including the 11 Sep "
+        "decisions FD-2026-09-11-01 and FD-2026-09-11-02.",
+        STATUS_LAUNCH_READY,
+        (T("backend/tests/test_proof_rows_closed_2026_09_09.py::test_seven_rows_are_decided_and_cite_their_fd_ids"),
+         T("backend/tests/test_proof_rows_closed_2026_09_09.py::test_rf19_acceptance_stays_open_until_the_rehearsal_captures_evidence"),
+         T("backend/tests/test_proof_rows_closed_2026_09_09.py::test_no_other_founder_review_rows_remain_in_the_seven_modules"),
+         T("backend/tests/test_proof_rows_closed_2026_09_09.py::test_decisions_doc_records_the_closures_and_the_open_row"),
+         D("docs/FOUNDER_DECISIONS_2026-09-09.md"), FD("FD-2026-09-11-01"), FD("FD-2026-09-11-02")),
+        (),
     ),
     LineItem(
         "pilot_evidence_privacy_protocol", A_LAUNCH,
         "The pilot evidence privacy protocol (docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md) carries its fifteen operator "
-        "sections, the front-loaded Gate 7 privacy decisions, the retained activation stop rules, no secret shapes, "
-        "and a transition section for the closed production pilot (FD-2026-09-11-01, pending the founder's record).",
+        "sections, the front-loaded Gate 7 privacy decisions, the pilot conditions FD-2026-09-11-01 lifted (production "
+        "deployment, live Checkout, live collection, the Customer Portal) and the retained activation stop rules, and "
+        "no secret shapes.",
         STATUS_LAUNCH_READY,
         (T("backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_pilot_evidence_privacy_protocol_exists"),
          T("backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_carries_required_operator_sections"),

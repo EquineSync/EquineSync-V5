@@ -1,4 +1,6 @@
 import * as Sentry from "@sentry/react";
+import * as SentryCapacitor from "@sentry/capacitor";
+import { isNativeShell, nativePlatform } from "./lib/nativeShell";
 
 const dsn = process.env.REACT_APP_SENTRY_DSN;
 const environment = process.env.REACT_APP_SENTRY_ENVIRONMENT || process.env.NODE_ENV || "production";
@@ -28,8 +30,13 @@ const sampleTrace = (context) => {
   return Number(process.env.REACT_APP_SENTRY_TRACES_SAMPLE_RATE || 0.2);
 };
 
+// FD-2026-09-11-02: inside the Capacitor shell the Sentry Capacitor SDK wraps
+// the React SDK so native crashes (iOS and Android) reach the same project
+// as the web errors; in a plain browser the React SDK initialises alone.
+const initSentry = (config) => (isNativeShell() ? SentryCapacitor.init(config, Sentry.init) : Sentry.init(config));
+
 if (sentryEnabled) {
-  Sentry.init({
+  initSentry({
     dsn,
     environment,
     release,
@@ -54,7 +61,8 @@ if (sentryEnabled) {
       return event;
     },
   });
-  Sentry.setTag("service", "equinesync-web");
+  Sentry.setTag("service", isNativeShell() ? "equinesync-shell" : "equinesync-web");
+  if (isNativeShell()) Sentry.setTag("platform", nativePlatform());
 }
 
 export const reactRootErrorHandler = sentryEnabled ? Sentry.reactErrorHandler() : undefined;
@@ -66,12 +74,15 @@ export const captureWebMonitoringProof = ({ proofHash, triggeredBy = "platform-a
 
   const safeProofHash = String(proofHash || "missing-proof-hash").slice(0, 64);
 
+  const native = isNativeShell();
   Sentry.withScope((scope) => {
-    scope.setTag("service", "equinesync-web");
+    scope.setTag("service", native ? "equinesync-shell" : "equinesync-web");
     scope.setTag("proof_hash", safeProofHash);
     scope.setTag("triggered_by", triggeredBy);
+    if (native) scope.setTag("platform", nativePlatform());
     scope.setLevel("info");
-    Sentry.captureMessage("EquineSync web Sentry proof event");
+    // The same proof the retired Expo harness sent, now from the shell.
+    Sentry.captureMessage(native ? "EquineSync native Sentry proof event" : "EquineSync web Sentry proof event");
   });
 
   return { sent: true, proofHash: safeProofHash };

@@ -124,9 +124,24 @@ ls app/build/outputs/bundle/release/app-release.aab
 
 3. Upload the AAB to the internal testing track in the Play Console (or with `fastlane supply` using the service-account JSON from the vault) and add the pilot testers' Google accounts.
 
-## 9. Push notifications and crash monitoring (after FD-2026-09-11-02)
+## 9. Push notifications and crash monitoring (FD-2026-09-11-02)
 
-When the founder records FD-2026-09-11-02, the shell gains the Capacitor push-notifications plugin (Firebase Cloud Messaging on both platforms) and the Sentry Capacitor SDK. That change adds `google-services.json` to `android/app/` and `GoogleService-Info.plist` to `ios/App/App/`, both from the vault and both ignored by git, and an APNs key uploaded to the Firebase project. Until then the shell builds and runs without push; the backend's push delivery stays gated.
+The shell delivers push through **Firebase Cloud Messaging on both platforms** (`@capacitor-firebase/messaging`, which returns an FCM token on iOS and Android) and reports native crashes through the **Sentry Capacitor SDK**. Both packages are in `frontend/package.json`; `npm ci --legacy-peer-deps` installs them and `npx cap sync` adds the native code.
+
+Firebase files, from the vault, never committed (both paths are ignored by git):
+
+- `frontend/android/app/google-services.json`
+- `frontend/ios/App/App/GoogleService-Info.plist` (add it to the App target in Xcode once: File › Add Files to "App", copy if needed, target App)
+
+One-time native steps:
+
+- Firebase console: the Android app `com.equinesync.app` and the iOS app `com.equinesync.app` exist, and the APNs authentication key is uploaded to the iOS app (Cowork workstream A).
+- Xcode: enable the **Push Notifications** capability and **Background Modes › Remote notifications** on the App target; this writes the entitlement file, which is committed.
+- Android: nothing beyond the file; `android/app/build.gradle` applies the Google services plugin when `google-services.json` is present.
+
+Backend, on the pilot service (vault values): `FCM_PROJECT_ID` (the Firebase project id) and `FCM_SERVICE_ACCOUNT_FILE` (path to the service-account JSON placed on the service as a secret file). Until both are set, the founder's push proof answers 503 `fcm_not_configured`; delivery beyond the proof stays gated by the notification flags.
+
+Proof on a device: sign in on an iPhone and an Android as a barn manager, confirm the notification permission prompt, then run the founder's push proof (`POST /api/notifications/push-proof/send-me`, the same generic body the Expo harness used) and confirm the banner arrives on both. The Sentry proof is the web monitoring-proof page opened inside the shell; the event carries `service=equinesync-shell` and the platform tag.
 
 ## 10. What to commit and what never to
 
