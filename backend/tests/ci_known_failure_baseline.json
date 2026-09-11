@@ -13,8 +13,8 @@
     "total_collected": 2571,
     "selected_non_live": 1358,
     "live_deselected": 1213,
-    "passed": 1060,
-    "failed": 298,
+    "passed": 1070,
+    "failed": 288,
     "errors": 0,
     "skipped": 0
   },
@@ -85,6 +85,24 @@
         "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_checkout_requires_platform_billing_authority_even_when_flags_enabled",
         "backend/tests/test_stripe_test_mode_activation_proof.py::test_live_customer_portal_is_blocked_by_default_before_stripe_session_creation",
         "backend/tests/test_stripe_test_mode_activation_proof.py::test_stripe_test_mode_checkout_webhook_and_owner_safe_subscription_projection"
+      ]
+    },
+    {
+      "timestamp_utc": "2026-09-11T00:00:00Z",
+      "pull_request": null,
+      "type": "pilot_documents_baseline_reduction",
+      "rationale": "docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md and docs/PILOT_SUPPORT_RUNBOOK.md are now committed (rubric items pilot_evidence_privacy_protocol and pilot_support_runbook). The ten nodes below were known failures only because the documents they read did not exist in V5; all ten pass against the committed documents in the same change. Per the resolved_failure_policy, they are removed here so the gate catches a regression in either document. Counts move 10 from failed to passed. No accepted behaviour, launch, production, or pilot approval is implied by this reduction.",
+      "resolved_known_failure_or_error_nodes": [
+        "backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_pilot_evidence_privacy_protocol_exists",
+        "backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_carries_required_operator_sections",
+        "backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_does_not_contain_secret_shapes",
+        "backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_front_loads_gate7_privacy_decisions",
+        "backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_preserves_retained_activation_stop_rules",
+        "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_carries_activation_stop_rules",
+        "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_covers_privacy_evidence_and_audit_limits",
+        "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_covers_suspension_and_rollback",
+        "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_defines_severity_escalation_and_triage",
+        "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_exists_and_names_owner_and_channels"
       ]
     }
   ],
@@ -1402,66 +1420,6 @@
       "outcome": "failure",
       "junit_classname": "backend.tests.test_gate7_no_payment_entitlement_projection",
       "junit_name": "test_subscription_billing_ui_projects_manual_free_access_as_non_stripe"
-    },
-    {
-      "nodeid": "backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_pilot_evidence_privacy_protocol_exists",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_gate7_pilot_evidence_privacy_protocol",
-      "junit_name": "test_pilot_evidence_privacy_protocol_exists"
-    },
-    {
-      "nodeid": "backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_carries_required_operator_sections",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_gate7_pilot_evidence_privacy_protocol",
-      "junit_name": "test_protocol_carries_required_operator_sections"
-    },
-    {
-      "nodeid": "backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_does_not_contain_secret_shapes",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_gate7_pilot_evidence_privacy_protocol",
-      "junit_name": "test_protocol_does_not_contain_secret_shapes"
-    },
-    {
-      "nodeid": "backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_front_loads_gate7_privacy_decisions",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_gate7_pilot_evidence_privacy_protocol",
-      "junit_name": "test_protocol_front_loads_gate7_privacy_decisions"
-    },
-    {
-      "nodeid": "backend/tests/test_gate7_pilot_evidence_privacy_protocol.py::test_protocol_preserves_retained_activation_stop_rules",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_gate7_pilot_evidence_privacy_protocol",
-      "junit_name": "test_protocol_preserves_retained_activation_stop_rules"
-    },
-    {
-      "nodeid": "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_carries_activation_stop_rules",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_gate7_pilot_support_runbook",
-      "junit_name": "test_gate7_pilot_support_runbook_carries_activation_stop_rules"
-    },
-    {
-      "nodeid": "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_covers_privacy_evidence_and_audit_limits",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_gate7_pilot_support_runbook",
-      "junit_name": "test_gate7_pilot_support_runbook_covers_privacy_evidence_and_audit_limits"
-    },
-    {
-      "nodeid": "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_covers_suspension_and_rollback",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_gate7_pilot_support_runbook",
-      "junit_name": "test_gate7_pilot_support_runbook_covers_suspension_and_rollback"
-    },
-    {
-      "nodeid": "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_defines_severity_escalation_and_triage",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_gate7_pilot_support_runbook",
-      "junit_name": "test_gate7_pilot_support_runbook_defines_severity_escalation_and_triage"
-    },
-    {
-      "nodeid": "backend/tests/test_gate7_pilot_support_runbook.py::test_gate7_pilot_support_runbook_exists_and_names_owner_and_channels",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_gate7_pilot_support_runbook",
-      "junit_name": "test_gate7_pilot_support_runbook_exists_and_names_owner_and_channels"
     },
     {
       "nodeid": "backend/tests/test_gate7_pr70_stripe_catalog_static_supersession.py::test_existing_static_guardrails_remain_source_visible",
