@@ -147,3 +147,24 @@ Proof on a device: sign in on an iPhone and an Android as a barn manager, confir
 
 - Commit: the RF16 report under `outputs/`, `ios/ExportOptions.plist`, version bumps, and any shell change made through `cap sync`.
 - Never commit: `frontend/build`, `frontend/android/local.properties`, `frontend/android/app/build`, DerivedData, `.ipa`, `.aab`, `.apk`, keystores, `.p8` keys, Firebase config files, or screenshots that show a real account.
+
+## 11. Store subscriptions (FD-2026-09-11-03)
+
+Subscriptions are sold inside the shell through Apple In-App Purchase and Google Play Billing with RevenueCat as the store-billing layer; every priced tier at web parity, product ids `com.equinesync.app.<tier>.<monthly|annual>` identical on both stores (`backend/core/store_subscriptions.py` lists them: `python -c "from core.store_subscriptions import store_product_catalog; print(store_product_catalog())"` from `backend/`). Sandbox during the pilot (FD-2026-09-11-04).
+
+### 11.1 The webhook (built, slice 2)
+
+The backend receives RevenueCat events at `POST /api/webhook/store-subscriptions` (`backend/routes/store_subscriptions_webhook.py`). Configure it once in the RevenueCat dashboard, Integrations › Webhooks:
+
+- URL: `https://<api host>/api/webhook/store-subscriptions`.
+- Authorization header value: the vault entry `REVENUECAT_WEBHOOK_SECRET`, set on the same service as an environment variable. Production refuses the webhook without it; a wrong header answers 401.
+- Send all event types; the receiver acknowledges and ignores the ones it does not act on.
+
+The app user id RevenueCat carries must be the EquineSync user id: the shell calls `Purchases.logIn(user.id)` after sign-in and before any purchase (slice 4). A purchase that started anonymously resolves through RevenueCat's aliases. An event for a user the backend does not know answers 503 and RevenueCat retries.
+
+What the receiver does with each event is documented at the top of the route module; the states it writes are the ones the Stripe webhook writes (`active`, `trialing`, `past_due`, `paused`, `canceled` with `cancel_at_period_end`), so nothing downstream learns which source sold the subscription. A store event that would activate an account already holding an active Stripe subscription does not displace it: the store row is written with `source_conflict`, the audit entry `store_subscription.source_conflict` is recorded, and support refunds through the store (`docs/PILOT_SUPPORT_RUNBOOK.md`). Raw store transaction identifiers are hashed before they land anywhere.
+
+### 11.2 Products, testers, and the sandbox purchase proof (slice 7, founder side)
+
+To be written with slice 7: the product list per store, sandbox and license testers, and the founder's sandbox purchase proof on an iPhone and an Android.
+

@@ -294,6 +294,9 @@ def register_lifecycle(app, *, send_nudges):
         # for the status-gated idempotency model in routes/subscriptions_webhook_handlers.
         try:
             await db.billing_events.create_index("stripe_event_id", unique=True)
+            # FD-2026-09-11-03 slice 2: the RevenueCat receiver claims its events
+            # by RevenueCat's event id (routes/store_subscriptions_webhook.py).
+            await db.store_billing_events.create_index("event_id", unique=True)
             await db.subscription_invoices.create_index("stripe_invoice_id", unique=True)
             await db.payments.create_index("stripe_payment_intent_id", unique=True)
             # Partial, not sparse: a sparse unique index still indexes an
