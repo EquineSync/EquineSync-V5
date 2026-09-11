@@ -1,0 +1,99 @@
+"""core/horse_scope.py — the removed-custodian read fence outside the ledger
+(FD-2026-09-09-27 follow-up; rubric item ``removed_custodian_barn_wide_reads``).
+
+FD-27 lets a horse's owner remove a barn owner, barn manager, or trainer from
+the horse. ``routes/horse_ledger.py`` already refuses a removed custodian on
+every ledger read (``removed_custodian_user_ids`` on the horse). Until this
+module, the barn-scoped reads outside the ledger (the horse list and detail,
+passports, the care lists keyed by horse, the onboarding name lists, the
+operations horse lookups) still showed the horse to that person because they
+scope by ``barn_id`` alone.
+
+These helpers add the exclusion to that scope:
+
+* ``horse_read_filter(user, extra)``: ``tenancy.barn_filter`` plus
+  ``removed_custodian_user_ids: {"$nin": [user id]}`` for the ``horses``
+  collection. A removed custodian gets the same 404 as a horse in another
+  barn; nothing reveals that the horse exists.
+* ``account_horse_read_filter(db, user, ...)``: the same over the BN3C
+  account-context filter used by the horse list and detail routes.
+* ``fenced_horse_ids(db, user)``: the ids of the horses in the caller's barn
+  that removed the caller, for collections keyed by ``horse_id``.
+* ``care_read_filter(db, user, extra, horse_id=...)``: ``barn_filter`` plus
+  ``horse_id: {"$nin": fenced ids}`` for the care lists; a fenced ``horse_id``
+  asked for by name is a 404.
+
+Owners are never removed from their own horse (FD-28); providers read
+through their grants (``core/provider_access.py``), which the FD-27
+revocation already ends; platform roles reach any record through the
+EquineSync Admin assist surface (FD-31), which does not use these helpers.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+
+from core.account_route_context import account_barn_filter
+from core.horse_ledger_grants import REMOVED_FIELD
+from core.tenancy import barn_filter, resolve_barn_id
+
+HORSE_NOT_FOUND = "Horse not found"
+
+
+def removed_custodian_exclusion(user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The ``horses`` clause that hides a horse from a custodian its owner removed."""
+    user_id = (user or {}).get("id")
+    if not user_id:
+        return {}
+    return {REMOVED_FIELD: {"$nin": [user_id]}}
+
+
+def horse_read_filter(user: Optional[Dict[str, Any]], extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """``barn_filter`` for the ``horses`` collection with the removed-custodian exclusion."""
+    query = barn_filter(user, extra)
+    query.update(removed_custodian_exclusion(user))
+    return query
+
+
+async def account_horse_read_filter(
+    db, user: Dict[str, Any], *, account_id: Optional[str] = None, extra: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """``account_barn_filter`` for the ``horses`` collection with the exclusion."""
+    query = await account_barn_filter(db, user, account_id=account_id, extra=extra)
+    query.update(removed_custodian_exclusion(user))
+    return query
+
+
+async def fenced_horse_ids(db, user: Optional[Dict[str, Any]]) -> List[str]:
+    """Ids of the horses in the caller's barn whose owner removed the caller."""
+    user_id = (user or {}).get("id")
+    if not user_id:
+        return []
+    rows = await db.horses.find(
+        {"barn_id": resolve_barn_id(user), REMOVED_FIELD: user_id}, {"_id": 0, "id": 1},
+    ).to_list(1000)
+    return [row["id"] for row in rows if row.get("id")]
+
+
+async def care_read_filter(
+    db, user: Optional[Dict[str, Any]], extra: Optional[Dict[str, Any]] = None, *, horse_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """``barn_filter`` for a collection keyed by ``horse_id`` with the fenced horses excluded.
+
+    ``horse_id`` (or ``extra["horse_id"]``) naming a fenced horse raises the
+    same 404 the horse routes give, so a list filtered to that horse cannot
+    confirm it exists.
+    """
+    query = barn_filter(user, extra)
+    if horse_id is not None:
+        query["horse_id"] = horse_id
+    fenced = await fenced_horse_ids(db, user)
+    if not fenced:
+        return query
+    requested = query.get("horse_id")
+    if requested is None:
+        query["horse_id"] = {"$nin": fenced}
+    elif isinstance(requested, str) and requested in fenced:
+        raise HTTPException(404, HORSE_NOT_FOUND)
+    return query

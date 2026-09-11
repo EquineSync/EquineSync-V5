@@ -56,6 +56,6 @@ In the app, `frontend/src/components/HorseLedgerAccessPanel.jsx` is the one pane
 ## What this does not do
 
 - It does not delete or rewrite anything on revocation or removal; the ledger is append-only for the removed party's records.
-- It does not fence a removed barn owner's or manager's barn-wide reads outside the horse ledger (the roster and legacy list routes still scope by barn). The horse-ledger routes, the owner surfaces, and the FD-27 routes are fenced; the rest is recorded as an open item in the readiness rubric.
+- A removed custodian is also fenced outside the ledger: `core/horse_scope.py` adds the `removed_custodian_user_ids` exclusion to the horse list and detail, the horse writes by id, the passport, the care lists keyed by horse, the onboarding name lists, and the operations horse lookups (`backend/tests/test_removed_custodian_fence.py`). Aggregate dashboard counts (wellness averages, stall-rest counts) are not per-horse reads and are unchanged.
 - It does not move a horse between barns; a transfer of care to a custodian in another barn is completed with the passport transfer flow.
 - It does not retire the barn-side provider assignment path (`POST /horse-ledger/{id}/provider-assignments`); both reach the same provider reads.
