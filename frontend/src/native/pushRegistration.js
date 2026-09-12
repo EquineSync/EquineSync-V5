@@ -28,11 +28,16 @@ const deviceId = () => {
   }
 };
 
+// Resolve with the module namespace, never with the plugin object itself: a
+// Capacitor plugin is a Proxy whose catch-all getter answers every property,
+// so resolving a promise with it makes the promise machinery treat it as a
+// thenable and call a native method literally named "then". Native answers
+// "not implemented", the callbacks never fire, and every caller hangs.
 const loadMessaging = async () => {
   if (!isNativeShell()) return null;
   try {
     const mod = await import("@capacitor-firebase/messaging");
-    return mod.FirebaseMessaging || null;
+    return mod.FirebaseMessaging ? mod : null;
   } catch (err) {
     console.warn("[push] Firebase messaging plugin unavailable in this shell", err);
     return null;
@@ -40,7 +45,8 @@ const loadMessaging = async () => {
 };
 
 export const registerNativePush = async () => {
-  const messaging = await loadMessaging();
+  const messagingModule = await loadMessaging();
+  const messaging = messagingModule ? messagingModule.FirebaseMessaging : null;
   if (!messaging) return { registered: false, reason: "not_native" };
   try {
     let { receive } = await messaging.checkPermissions();
