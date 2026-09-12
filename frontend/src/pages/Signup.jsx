@@ -11,6 +11,7 @@ import {
   ENROLLMENT_CONTEXT_BY_ID, ENROLLMENT_PATH_BY_ROLE, FACILITY_CONTACT_FIELDS, FACILITY_SERVICES, PROFILE_TYPE_BY_ID,
 } from "../lib/enrollmentPaths";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
+import { isNativeShell } from "../lib/nativeShell";
 
 // Phase 15.C — these recommendations map the marketplace role pick (Step 0)
 // to a default tier from the pricing addendum. Invited owner-portal access is
@@ -227,6 +228,8 @@ export default function Signup() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const { setSession, refreshMe } = useAuth();
+  // FD-2026-09-11-03: inside the native shell paid tiers are bought through store billing.
+  const nativeShell = isNativeShell();
 
   const initialRole = params.get("role");
   const initialEnrollment = params.get("enrollment");
@@ -377,6 +380,14 @@ export default function Signup() {
     const selected = plans.find((p) => p.tier_code === tier);
     if (selected?.contact_sales) {
       window.location.assign("mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry");
+      return;
+    }
+    // FD-2026-09-11-03: inside the native shell a priced tier is bought
+    // through store billing on the membership page, never through a web
+    // checkout. Free tiers finalize locally on both surfaces.
+    if (nativeShell && !LOCAL_FREE_TIERS.has(tier)) {
+      await refreshMe();
+      navigate(`/billing/subscription?store_tier=${encodeURIComponent(tier)}`);
       return;
     }
     // Phase 15.G — all catalog tiers now flow
@@ -1015,8 +1026,9 @@ export default function Signup() {
                   // pending" message instead. When only one cycle is available
                   // we silently force that cycle.
                   const selectedPlan = plans.find((p) => p.tier_code === tier);
-                  const cycleOk = isPlanCheckoutable(selectedPlan, signupCycle);
-                  const noCycles = selectedPlan && !selectedPlan.contact_sales && !selectedPlan.has_monthly && !selectedPlan.has_annual;
+                  // In the shell the store sells the tier; Stripe price ids do not gate it.
+                  const cycleOk = nativeShell || isPlanCheckoutable(selectedPlan, signupCycle);
+                  const noCycles = !nativeShell && selectedPlan && !selectedPlan.contact_sales && !selectedPlan.has_monthly && !selectedPlan.has_annual;
                   const otherCycle = signupCycle === "monthly" ? "annual" : "monthly";
                   const otherOk = isPlanCheckoutable(selectedPlan, otherCycle);
                   return (
@@ -1027,7 +1039,7 @@ export default function Signup() {
                         className="bg-brand-lilac text-brand-graphite hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed transition-all px-7 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
                         data-testid="signup-start-trial"
                       >
-                        {submitting ? "Starting…" : noCycles ? "Billing setup pending" : "Start 14-day free trial"}
+                        {submitting ? "Starting…" : noCycles ? "Billing setup pending" : nativeShell ? "Choose your plan" : "Start 14-day free trial"}
                         {!noCycles && <ArrowRight className="w-4 h-4" />}
                       </button>
                       {noCycles && (
