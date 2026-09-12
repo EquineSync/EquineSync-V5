@@ -706,11 +706,13 @@ async def _provision_dev_catalog(db, client) -> None:
 
 
 async def _validate_prod_catalog(db, client) -> None:
-    """Production only — Price IDs must exist and be valid in Stripe.
+    """Production only — Price IDs must exist in Stripe and match the catalog.
 
     Env vars override the founder-approved static map. Startup aborts with a
-    clear error if a self-service tier has no monthly/annual Price ID or if
-    Stripe cannot retrieve a configured Price.
+    clear error if a self-service tier has no monthly/annual Price ID, if
+    Stripe cannot retrieve a configured Price, or if a retrieved Price's
+    amount, currency, interval, or active flag disagrees with PLAN_CATALOG
+    (``_price_catalog_mismatch``).
     """
     missing = []
     configured: dict[str, tuple[str, str]] = {}
@@ -735,21 +737,52 @@ async def _validate_prod_catalog(db, client) -> None:
             await _upsert_plan(db, tier, _configured_product_id(tier["tier_code"]), None, None)
             continue
         monthly_id, annual_id = configured[tier["tier_code"]]
+        product_id = None
         for label, price_id in (("monthly", monthly_id), ("annual", annual_id)):
             try:
-                client.v1.prices.retrieve(price_id)
+                price = client.v1.prices.retrieve(price_id)
             except stripe.error.StripeError as ex:
                 raise RuntimeError(
                     f"Production startup: {tier['tier_code']} {label} Price {price_id} "
                     f"is not a valid Stripe Price: {ex}"
                 ) from ex
-        # Resolve product_id from one of the prices for consistency.
-        try:
-            pr = client.v1.prices.retrieve(monthly_id)
-            product_id = pr.get("product") or _configured_product_id(tier["tier_code"])
-        except Exception:
-            product_id = _configured_product_id(tier["tier_code"])
-        await _upsert_plan(db, tier, product_id, monthly_id, annual_id)
+            mismatch = _price_catalog_mismatch(tier, label, price)
+            if mismatch:
+                raise RuntimeError(
+                    f"Production startup: {tier['tier_code']} {label} Price {price_id} "
+                    f"does not match the catalog: {mismatch}. Store and web prices are equal "
+                    f"(FD-2026-09-11-03); fix the Stripe Price or the catalog, then restart."
+                )
+            if label == "monthly":
+                product_id = price.get("product")
+        await _upsert_plan(db, tier, product_id or _configured_product_id(tier["tier_code"]), monthly_id, annual_id)
+
+
+def _price_catalog_mismatch(tier: dict, label: str, price) -> Optional[str]:
+    """Why a retrieved Stripe Price is not the catalog's price for ``tier`` and
+    ``label`` (``monthly`` / ``annual``), or None when it is.
+
+    The catalog is the source of truth for every priced tier on the web and in
+    the stores (FD-2026-09-11-03), so a configured Price must carry exactly the
+    catalog amount in USD, recur once per month or once per year, and be
+    active. Anything else would show one price on the page and charge another.
+    """
+    expected_amount = tier["monthly_price_cents"] if label == "monthly" else tier["annual_price_cents"]
+    expected_interval = "month" if label == "monthly" else "year"
+    recurring = price.get("recurring") or {}
+    interval_count = recurring.get("interval_count") or 1
+    problems = []
+    if price.get("unit_amount") != expected_amount:
+        problems.append(f"amount {price.get('unit_amount')} (catalog {expected_amount})")
+    if (price.get("currency") or "").lower() != "usd":
+        problems.append(f"currency {price.get('currency')} (catalog usd)")
+    if recurring.get("interval") != expected_interval or interval_count != 1:
+        problems.append(
+            f"interval {interval_count} {recurring.get('interval')} (catalog 1 {expected_interval})"
+        )
+    if price.get("active") is False:
+        problems.append("inactive")
+    return "; ".join(problems) or None
 
 
 async def _upsert_plan(db, tier, product_id, monthly_price_id, annual_price_id):

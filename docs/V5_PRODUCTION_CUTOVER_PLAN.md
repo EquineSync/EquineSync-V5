@@ -38,7 +38,7 @@ Rehearsal configuration on the staging service:
 | Variable | Rehearsal value | Why |
 | --- | --- | --- |
 | `APP_ENV` | `production` | Turns on every fail-fast path: `core/config.py` (`JWT_SECRET` strength, `CORS_ORIGINS` set and not wildcard), `core/billing_provisioning.py` (`STRIPE_API_KEY` required, every Stripe-provisioned tier must resolve monthly and annual Price IDs, each retrieved from Stripe), and the billing-dedup index block that raises instead of logging. |
-| `STRIPE_API_KEY` | a **test-mode** key | `_validate_prod_catalog` retrieves each configured Price with this key, so test-mode price IDs must be supplied for every provisioned tier (below). Do not use the live key on staging. |
+| `STRIPE_API_KEY` | a **test-mode** key | `_validate_prod_catalog` retrieves each configured Price with this key and checks its amount, currency, interval, and active flag against `PLAN_CATALOG`, so test-mode price IDs at the catalog's exact amounts must be supplied for every provisioned tier (below). Do not use the live key on staging. |
 | `STRIPE_PRICE_<TIER>_MONTHLY` / `_ANNUAL` | test-mode Price IDs for: `individual_owner`, `private_owner_plus`, `starter_barn`, `advanced_barn`, `elite_barn`, `trainer_no_lesson`, `trainer_lesson_15`, `trainer_lesson_50`, **`service_provider_premium`** | The env vars override the live map in `LIVE_STRIPE_PRICE_IDS`. Premium has no live map entry at all (a test pins that), so it needs the env vars in every production-shaped environment. |
 | `MONGO_URL` / `DB_NAME` | a **restored copy** of `equinesync_production` in the Financial Assurance Atlas project | The first V5 boot creates unique indexes on Stripe-keyed collections and the recurring-invoice dedup index, and runs the `barn_id` backfill. Unique-index creation fails on existing duplicate data, and in production that failure aborts startup. Only a real copy of the data proves this. Never point staging at the production cluster itself. |
 | `JWT_SECRET` | a strong random value | Weak or placeholder values fail production config validation. |
@@ -71,7 +71,7 @@ With the rehearsal service booted against the restored copy of production data, 
 ### 4.2 Stripe (live mode)
 
 - Confirm every Product/Price in `LIVE_STRIPE_PRICE_IDS` still exists and is active in the live account (the map was reconciled against the founder's exported catalog PDF in Phase 15R-H).
-- Create the live **Service Provider Premium** product with a `$15/month` and `$180/year` price; set `STRIPE_PRICE_SERVICE_PROVIDER_PREMIUM_MONTHLY` and `_ANNUAL` on the production service. Without them the V5 production boot aborts (`_validate_prod_catalog`).
+- Create the live **Service Provider Premium** product with a `$15/month` and `$180/year` price; set `STRIPE_PRICE_SERVICE_PROVIDER_PREMIUM_MONTHLY` and `_ANNUAL` on the production service. Without them the V5 production boot aborts (`_validate_prod_catalog`), and since 12 September 2026 it also aborts when a configured Price's amount, currency, interval, or active flag disagrees with `PLAN_CATALOG` (D-07 of the store-billing rework note): the annual Price must be exactly `$180/year`, not the `$150` "two months free" Price found live on 12 September, which is archived once the `$180` Price is created and `STRIPE_PRICE_SERVICE_PROVIDER_PREMIUM_ANNUAL` points at it (D-06, option b). Store and web prices are equal (FD-2026-09-11-03).
 - Create four live webhook endpoints pointing at the production API and store each signing secret:
 
 | Endpoint path | Secret env var | Router |

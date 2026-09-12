@@ -7,7 +7,9 @@ founder's outline asked engineering to prove:
 
   * production catalog validation BLOCKS when the Premium price IDs are
     missing and PASSES when they are present (and blocks again when a
-    configured ID is not a real Stripe Price);
+    configured ID is not a real Stripe Price, or when a configured Price's
+    amount, currency, interval, or active flag disagrees with the catalog:
+    D-07 of the store-billing rework note, 12 Sep 2026);
   * signup and checkout eligibility for the two provider tiers;
   * the Premium-only entitlement flags versus Free -- and the honest
     finding that no route enforces any of them yet;
@@ -85,8 +87,16 @@ class _ProvisioningDB:
         self.subscription_addons = _RecordingCollection()
 
 
+def _price(amount_cents: int, interval: str, **overrides) -> Dict[str, Any]:
+    """A flat recurring Stripe Price as ``prices.retrieve`` returns it."""
+    row = {"object": "price", "active": True, "currency": "usd", "unit_amount": amount_cents,
+           "recurring": {"interval": interval, "interval_count": 1}, "product": "prod_fake"}
+    row.update(overrides)
+    return row
+
+
 class _FakePrices:
-    def __init__(self, known: set, calls: List[str]):
+    def __init__(self, known: Dict[str, Dict[str, Any]], calls: List[str]):
         self.known = known
         self.calls = calls
 
@@ -94,11 +104,11 @@ class _FakePrices:
         self.calls.append(price_id)
         if price_id not in self.known:
             raise stripe.error.InvalidRequestError(f"No such price: {price_id}", "id")
-        return {"id": price_id, "object": "price", "active": True}
+        return {"id": price_id, **self.known[price_id]}
 
 
 class _FakeStripe:
-    def __init__(self, known: set):
+    def __init__(self, known: Dict[str, Dict[str, Any]]):
         self.calls: List[str] = []
         self.v1 = type("V1", (), {})()
         self.v1.prices = _FakePrices(known, self.calls)
@@ -106,6 +116,21 @@ class _FakeStripe:
 
 def _live_map_price_ids() -> set:
     return {pid for pair in bp.LIVE_STRIPE_PRICE_IDS.values() for pid in pair.values()}
+
+
+def _live_map_prices() -> Dict[str, Dict[str, Any]]:
+    """Every live-map Price at exactly the catalog's amount and interval."""
+    cents = {t["tier_code"]: t for t in bp.PLAN_CATALOG}
+    prices = {}
+    for tier_code, pair in bp.LIVE_STRIPE_PRICE_IDS.items():
+        prices[pair["monthly"]] = _price(cents[tier_code]["monthly_price_cents"], "month",
+                                         product=bp.LIVE_STRIPE_PRODUCT_IDS.get(tier_code, "prod_fake"))
+        prices[pair["annual"]] = _price(cents[tier_code]["annual_price_cents"], "year",
+                                        product=bp.LIVE_STRIPE_PRODUCT_IDS.get(tier_code, "prod_fake"))
+    return prices
+
+
+PREMIUM_PRICES = {"price_test_premium_monthly": _price(1500, "month"), "price_test_premium_annual": _price(18000, "year")}
 
 
 def _clear_price_env(monkeypatch):
@@ -138,7 +163,7 @@ def test_production_boot_blocks_when_premium_price_ids_are_missing(monkeypatch):
     Every other provisioned tier resolves from the live map, so Premium is
     the ONLY tier the error may name."""
     _production_env(monkeypatch)
-    fake = _FakeStripe(_live_map_price_ids())
+    fake = _FakeStripe(_live_map_prices())
     monkeypatch.setattr(bp, "stripe_client", lambda api_key=None: fake)
     db = _ProvisioningDB()
 
@@ -160,7 +185,7 @@ def test_production_catalog_validates_with_premium_price_ids_present(monkeypatch
     _production_env(monkeypatch)
     monkeypatch.setenv(PREMIUM_MONTHLY_ENV, "price_test_premium_monthly")
     monkeypatch.setenv(PREMIUM_ANNUAL_ENV, "price_test_premium_annual")
-    fake = _FakeStripe(_live_map_price_ids() | {"price_test_premium_monthly", "price_test_premium_annual"})
+    fake = _FakeStripe({**_live_map_prices(), **PREMIUM_PRICES})
     monkeypatch.setattr(bp, "stripe_client", lambda api_key=None: fake)
     db = _ProvisioningDB()
 
@@ -183,13 +208,73 @@ def test_production_boot_blocks_when_a_premium_price_id_is_not_a_real_stripe_pri
     _production_env(monkeypatch)
     monkeypatch.setenv(PREMIUM_MONTHLY_ENV, "price_typo")
     monkeypatch.setenv(PREMIUM_ANNUAL_ENV, "price_test_premium_annual")
-    fake = _FakeStripe(_live_map_price_ids() | {"price_test_premium_annual"})
+    fake = _FakeStripe({**_live_map_prices(), "price_test_premium_annual": PREMIUM_PRICES["price_test_premium_annual"]})
     monkeypatch.setattr(bp, "stripe_client", lambda api_key=None: fake)
 
     with pytest.raises(RuntimeError) as ex:
         asyncio.run(bp.ensure_stripe_catalog(_ProvisioningDB()))
 
     assert f"{PREMIUM} monthly Price price_typo is not a valid Stripe Price" in str(ex.value)
+
+
+def test_production_boot_blocks_when_a_configured_price_amount_disagrees_with_the_catalog(monkeypatch):
+    """D-07 (store-billing rework note, 12 Sep 2026): the live Premium annual
+    Price was found at $150 ("two months free") while the catalog, the web
+    page, and the RevenueCat product say $180. Existence alone let that boot;
+    the amount check refuses it and names both numbers."""
+    _production_env(monkeypatch)
+    monkeypatch.setenv(PREMIUM_MONTHLY_ENV, "price_test_premium_monthly")
+    monkeypatch.setenv(PREMIUM_ANNUAL_ENV, "price_test_premium_annual")
+    fake = _FakeStripe({**_live_map_prices(), "price_test_premium_monthly": _price(1500, "month"),
+                        "price_test_premium_annual": _price(15000, "year")})
+    monkeypatch.setattr(bp, "stripe_client", lambda api_key=None: fake)
+    db = _ProvisioningDB()
+
+    with pytest.raises(RuntimeError) as ex:
+        asyncio.run(bp.ensure_stripe_catalog(db))
+
+    message = str(ex.value)
+    assert f"{PREMIUM} annual Price price_test_premium_annual does not match the catalog" in message
+    assert "amount 15000 (catalog 18000)" in message and "FD-2026-09-11-03" in message
+    assert not [u for u in db.plans.updates if u["query"] == {"tier_code": PREMIUM}]
+
+
+@pytest.mark.parametrize("bad_price, expected", [
+    (_price(18000, "month"), "interval 1 month (catalog 1 year)"),
+    (_price(18000, "year", recurring={"interval": "year", "interval_count": 2}), "interval 2 year (catalog 1 year)"),
+    (_price(18000, "year", currency="eur"), "currency eur (catalog usd)"),
+    (_price(18000, "year", active=False), "inactive"),
+])
+def test_production_boot_blocks_when_a_configured_price_is_the_right_amount_but_the_wrong_price(monkeypatch, bad_price, expected):
+    _production_env(monkeypatch)
+    monkeypatch.setenv(PREMIUM_MONTHLY_ENV, "price_test_premium_monthly")
+    monkeypatch.setenv(PREMIUM_ANNUAL_ENV, "price_test_premium_annual")
+    fake = _FakeStripe({**_live_map_prices(), "price_test_premium_monthly": _price(1500, "month"),
+                        "price_test_premium_annual": bad_price})
+    monkeypatch.setattr(bp, "stripe_client", lambda api_key=None: fake)
+
+    with pytest.raises(RuntimeError) as ex:
+        asyncio.run(bp.ensure_stripe_catalog(_ProvisioningDB()))
+
+    assert expected in str(ex.value)
+
+
+def test_the_live_map_prices_are_held_to_the_catalog_amount_too(monkeypatch):
+    """The check is not Premium-specific: a live-map tier whose Stripe Price
+    drifted from PLAN_CATALOG blocks the boot the same way."""
+    _production_env(monkeypatch)
+    monkeypatch.setenv(PREMIUM_MONTHLY_ENV, "price_test_premium_monthly")
+    monkeypatch.setenv(PREMIUM_ANNUAL_ENV, "price_test_premium_annual")
+    prices = {**_live_map_prices(), **PREMIUM_PRICES}
+    starter_monthly = bp.LIVE_STRIPE_PRICE_IDS["starter_barn"]["monthly"]
+    prices[starter_monthly] = {**prices[starter_monthly], "unit_amount": prices[starter_monthly]["unit_amount"] + 100}
+    fake = _FakeStripe(prices)
+    monkeypatch.setattr(bp, "stripe_client", lambda api_key=None: fake)
+
+    with pytest.raises(RuntimeError) as ex:
+        asyncio.run(bp.ensure_stripe_catalog(_ProvisioningDB()))
+
+    assert f"starter_barn monthly Price {starter_monthly} does not match the catalog: amount" in str(ex.value)
 
 
 def test_development_boot_does_not_block_on_premium(monkeypatch):
