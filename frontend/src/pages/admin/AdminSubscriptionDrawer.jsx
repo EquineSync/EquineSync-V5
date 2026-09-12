@@ -66,7 +66,7 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
   const entitlements = sub?.entitlements_snapshot || {};
 
   return (
-    <div className="fixed inset-0 z-40 flex" data-testid="admin-subscription-drawer">
+    <div className="fixed inset-0 z-50 flex" data-testid="admin-subscription-drawer">
       <div className="flex-1 bg-equinesync-graphite/40" onClick={onClose} />
       <aside className="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto">
         <header className="sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
