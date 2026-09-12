@@ -1,7 +1,7 @@
 # RF16 PWA, Native App, App Store, and Google Play Readiness Report
 
 Phase: `RF16`
-Generated at: `2026-09-11T23:54:26.492363+00:00`
+Generated at: `2026-09-12T14:42:22.744667+00:00`
 Overall status: `ready`
 
 ## Source Evidence
@@ -30,9 +30,9 @@ Overall status: `ready`
 | Key | Label | Status | Evidence |
 | --- | --- | --- | --- |
 | web_build_output | Frontend production build output | ready | frontend/build/index.html exists after RF16 web build. |
-| ios_local_build_toolchain | iOS local build toolchain | ready | Xcode 16.4 |
-| ios_simulator_build_output | iOS simulator build output | ready | /Users/runner/Library/Developer/Xcode/DerivedData/App-bpfxwzbtgspfycdygtjbrmwmuyql/Build/Products/Debug-iphonesimulator/App.app exists after RF16 iOS simulator build. |
-| android_local_build_toolchain | Android local build toolchain | ready | openjdk version "21.0.12.1" 2026-08-18 LTS |
+| ios_local_build_toolchain | iOS local build toolchain | ready | Xcode 26.6 |
+| ios_simulator_build_output | iOS simulator build output | ready | /Users/rianray/Library/Developer/Xcode/DerivedData/App-cfkqtmmibksvorhftiiqspfisnyk/Build/Products/Debug-iphonesimulator/App.app exists after RF16 iOS simulator build. |
+| android_local_build_toolchain | Android local build toolchain | ready | openjdk version "21.0.11" 2026-04-21 LTS |
 | android_debug_build_output | Android debug build output | ready | frontend/android/app/build/outputs/apk/debug/app-debug.apk exists after RF16 Android debug build. |
 
 ## Overclaim Guards
