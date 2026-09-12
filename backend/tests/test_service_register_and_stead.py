@@ -46,7 +46,8 @@ def test_register_records_r2_atlas_and_supabase_as_approved_but_unused():
     assert "approved, not used" in supabase_row and "no data is held" in supabase_row
     assert "STORAGE_PROVIDER=r2" in text and "backend/storage.py" in text
     # Every provider the runtime is configured for has a row.
-    for provider in ("Stripe", "Resend", "Twilio", "DocuSign", "OpenAI", "Render", "Vercel", "Sentry", "GitHub"):
+    for provider in ("Stripe", "Resend", "Twilio", "DocuSign", "OpenAI", "Render", "Vercel", "Sentry", "GitHub",
+                     "Firebase Cloud Messaging", "RevenueCat"):
         assert f"| {provider} |" in text, provider
     assert "Twilio" in text and "TWILIO_SMS_ENABLED=false" in text  # SMS stays off (FD-18)
     assert "FD-OPS-036" in text  # vault policy: secrets never in the repo
