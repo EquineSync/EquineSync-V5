@@ -7,9 +7,9 @@ Launch ready overall: **not yet**.
 
 | Status | Items |
 | --- | --- |
-| Launch ready | 47 |
+| Launch ready | 48 |
 | Gated | 15 |
-| Not ready | 5 |
+| Not ready | 4 |
 | Deferred | 3 |
 | Total | 70 |
 
@@ -106,7 +106,7 @@ Launch ready overall: **not yet**.
 | --- | --- | --- | --- | --- |
 | `offline_narrow_core_rf15` | Launch ready | Narrow field core: sensitive and provider workflows stay online-only; the registry classifies every workflow. | `backend/tests/test_rf15_offline_lock_screen_field_reliability.py::test_rf15_registry_classifies_every_workflow_with_allowed_capability`<br>`backend/tests/test_rf15_offline_lock_screen_field_reliability.py::test_rf15_sensitive_and_provider_workflows_stay_online_only`<br>`backend/core/rf15_offline_lock_screen_field_reliability.py`<br>`docs/OFFLINE_SECURITY_MODEL.md`<br>FD-2026-09-09-22 | engineering |
 | `native_shell_rf16` | Gated | Capacitor shell with the decided identity, TestFlight first, Play internal testing after. The shell source evidence and every RF16 build row (web bundle, iOS simulator, Android debug) are measured green by the manual native-builds workflow on a hosted macOS runner (run 34659097047, Node 22, JDK 21) and the report is committed under docs/mobile; what remains is the founder's: the device proofs on the Mac, the TestFlight build, and Play internal testing. | `backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_source_shell_evidence_is_present`<br>`backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers`<br>`backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report`<br>`backend/tests/test_native_shell_store_posture.py::test_the_billing_page_sells_manages_and_restores_in_the_shell_and_keeps_one_source`<br>`backend/tests/test_native_shell_store_posture.py::test_native_crashes_reach_sentry_through_the_capacitor_sdk`<br>`backend/core/rf16_pwa_native_app_store_readiness.py`<br>`docs/MOBILE_BUILD_RUNBOOK.md`<br>`docs/mobile/rf16_pwa_native_app_store_readiness_report.md` (native-builds run 34659097047 on a2e88f8: overall ready, every source and build row ready, no issues)<br>FD-2026-09-09-23<br>FD-2026-09-11-02 | founder |
-| `mobile_screenshot_evidence` | Not ready | Mobile readiness matrix for the launch mobile surfaces, pinned at source; the six 390x844 HorseOps screenshots (Build-Next-2B) are not captured yet. | `backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2a_matrix_covers_launch_mobile_surfaces_and_2b_gate`<br>`backend/tests/test_build_next_2_mobile_readiness.py::test_mobile_readiness_page_is_field_only_and_mobile_routed`<br>`backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2_scope_does_not_expand_runtime_features`<br>`docs/mobile/build_next_2_mobile_readiness_matrix.md` | engineering |
+| `mobile_screenshot_evidence` | Launch ready | Mobile readiness matrix for the launch mobile surfaces, pinned at source; the six 390x844 HorseOps screenshots (Build-Next-2B) were captured on 12 Sep 2026 from the V5 build with seeded test accounts and are committed under docs/mobile/horseops_1j_screenshots/. | `backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2_reuses_locked_horseops_mobile_evidence`<br>`backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2a_matrix_covers_launch_mobile_surfaces_and_2b_gate`<br>`backend/tests/test_build_next_2_mobile_readiness.py::test_mobile_readiness_page_is_field_only_and_mobile_routed`<br>`backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2_scope_does_not_expand_runtime_features`<br>`backend/tests/test_horse_ledger_1j.py::test_horseops_1j_screenshots_exist_as_mobile_jpegs`<br>`docs/mobile/build_next_2_mobile_readiness_matrix.md`<br>`docs/mobile/PHASE_HORSEOPS_1J_README.md` (capture record, accounts used, and the two layout findings ticketed) | engineering |
 
 ## Platform administration, audit, and security
 
@@ -149,11 +149,6 @@ Every item that is not launch ready, with its outline. Gated items are built and
 3. In the same change, add document_uploads to VERIFIED_CAPABILITIES and move the two pins that hold it outside (test_service_provider_premium_entitlements.py, test_service_provider_document_uploads.py) to the verified posture.
 4. Build owner visibility under FD-28: a horse owner lists and reads the provider documents about their horse through the owner ledger; test it beside the retention pin.
 5. Re-evaluate with those tests as proof.
-
-**`mobile_screenshot_evidence`** (Field, mobile, and offline, owner: engineering)
-1. Run the Build-Next-2B screenshot pass on the founder's Mac against the local web build at a 390x844 viewport, signed in as staff, owner, and admin UAT accounts on a seeded local database (no production data); commit the six JPEGs under docs/mobile/horseops_1j_screenshots/.
-2. That pass also closes the baseline nodes in test_horse_ledger_1j.py and test_horse_ledger_1k.py, which read the same six files; point their paths at docs/mobile in the same change.
-3. Re-evaluate with test_build_next_2_reuses_locked_horseops_mobile_evidence as proof.
 
 **`staging_rehearsal`** (Launch operations and evidence, owner: founder)
 1. Founder completes the runbook's F1 to F5: Atlas restore into the Financial Assurance project, the scoped database user, the staging environment, the release deploy, the pilot roster.

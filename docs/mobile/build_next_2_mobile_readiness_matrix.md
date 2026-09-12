@@ -9,12 +9,12 @@ current build, name it as in the Screenshot column, and commit it under
 
 | Surface | Route | Source pin | Screenshot | Status |
 | --- | --- | --- | --- | --- |
-| Staff Care Ledger | `/horses/:id` care ledger tab (staff) | `frontend/src/pages/CareLedgerTab.jsx` | `staff-care-ledger-mobile.jpg` | screenshot pending (2B) |
-| Staff Daily Check Drawer | care ledger daily check | `frontend/src/pages/CareLedgerTab.jsx` | `staff-daily-check-drawer-mobile.jpg` | screenshot pending (2B) |
-| Owner Care Ledger | `/owner-portal` care ledger | `frontend/src/pages/OwnerCareLedger.jsx` | `owner-care-ledger-mobile.jpg` | screenshot pending (2B) |
-| Owner Request Drawer | owner care request | `frontend/src/pages/OwnerCareLedger.jsx` | `owner-request-drawer-mobile.jpg` | screenshot pending (2B) |
-| Admin Horse Directory | `/horses` | `frontend/src/pages/Horses.jsx` | `admin-horses-mobile.jpg` | screenshot pending (2B) |
-| Admin Horse Summary Drawer | `/horses/:id` summary | `frontend/src/pages/HorseProfile.jsx` | `admin-horse-drawer-mobile.jpg` | screenshot pending (2B) |
+| Staff Care Ledger | `/horses/:id` care ledger tab (staff) | `frontend/src/pages/CareLedgerTab.jsx` | `staff-care-ledger-mobile.jpg` | captured 12 Sep 2026 (2B) |
+| Staff Daily Check Drawer | care ledger daily check | `frontend/src/pages/CareLedgerTab.jsx` | `staff-daily-check-drawer-mobile.jpg` | captured 12 Sep 2026 (2B) |
+| Owner Care Ledger | `/owner/horses/:horseId` | `frontend/src/pages/OwnerCareLedger.jsx` | `owner-care-ledger-mobile.jpg` | captured 12 Sep 2026 (2B) |
+| Owner Request Drawer | `/owner/horses/:horseId` "Ask the barn" drawer | `frontend/src/pages/OwnerCareLedger.jsx` | `owner-request-drawer-mobile.jpg` | captured 12 Sep 2026 (2B) |
+| Admin Horse Directory | `/horses` | `frontend/src/pages/Horses.jsx` | `admin-horses-mobile.jpg` | captured 12 Sep 2026 (2B) |
+| Admin Horse Summary Drawer | `/admin/portal/horses` horse card, ledger summary drawer (platform admin) | `frontend/src/pages/admin/AdminHorses.jsx` | `admin-horse-drawer-mobile.jpg` | captured 12 Sep 2026 (2B) |
 | Billing Subscription | `/subscription-billing` | `frontend/src/pages/SubscriptionBilling.jsx` (mobile contract pinned) | Build-Next-4 | source-pinned; screenshot under Build-Next-4 |
 | Signup Step 3 | `/signup` step 3 | `frontend/src/pages/Signup.jsx` (mobile contract pinned) | Build-Next-5 | source-pinned; screenshot under Build-Next-5 |
 | Dashboard | `/dashboard/*` | `frontend/src/pages/Dashboard.jsx` (mobile contract pinned) | Build-Next-6 | source-pinned; screenshot under Build-Next-6 |
@@ -25,7 +25,11 @@ current build, name it as in the Screenshot column, and commit it under
 
 ## Screenshot pass (Build-Next-2B)
 
-The six HorseOps screenshots are captured on the founder's Mac with the web build served at
+Ran 12 Sep 2026: the six HorseOps screenshots were captured on the founder's Mac from the local V5 web
+build at a 390x844 Chromium viewport (Playwright, device scale factor 1), signed in as the seeded groom,
+horse owner, facility admin, and platform admin test accounts; the capture record and the two layout
+findings it surfaced are in `PHASE_HORSEOPS_1J_README.md`. The rule for a repeat pass:
+the six HorseOps screenshots are captured on the founder's Mac with the web build served at
 390x844 (`docs/MOBILE_BUILD_RUNBOOK.md` section 6 for the device path, or a 390x844 browser
 viewport against the local web build), signed in as a staff, owner, and admin UAT account on
 a seeded local database. Nothing from production data appears in a screenshot

@@ -14,6 +14,9 @@ V5 reference for the mobile readiness matrix (Build-Next-2A) and the screenshot 
   build and commit the JPEGs under `docs/mobile/horseops_1j_screenshots/`. Until that pass
   runs, this README no longer claims full launch-mobile screenshot coverage; the matrix says
   which rows are pending.
+  The HorseOps pass ran on 12 Sep 2026 (six rows captured; see `PHASE_HORSEOPS_1J_README.md`);
+  the Billing Subscription, Signup Step 3, and Dashboard rows still carry their own gates
+  (Build-Next-4, -5, -6), so this README still does not claim full launch-mobile screenshot coverage.
 
 ## Scope
 

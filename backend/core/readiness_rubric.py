@@ -785,18 +785,16 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     LineItem(
         "mobile_screenshot_evidence", A_FIELD,
         "Mobile readiness matrix for the launch mobile surfaces, pinned at source; the six 390x844 HorseOps "
-        "screenshots (Build-Next-2B) are not captured yet.",
-        STATUS_NOT_READY,
-        (T("backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2a_matrix_covers_launch_mobile_surfaces_and_2b_gate"),
+        "screenshots (Build-Next-2B) were captured on 12 Sep 2026 from the V5 build with seeded test accounts and "
+        "are committed under docs/mobile/horseops_1j_screenshots/.",
+        STATUS_LAUNCH_READY,
+        (T("backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2_reuses_locked_horseops_mobile_evidence"),
+         T("backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2a_matrix_covers_launch_mobile_surfaces_and_2b_gate"),
          T("backend/tests/test_build_next_2_mobile_readiness.py::test_mobile_readiness_page_is_field_only_and_mobile_routed"),
          T("backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2_scope_does_not_expand_runtime_features"),
-         D("docs/mobile/build_next_2_mobile_readiness_matrix.md")),
-        ("Run the Build-Next-2B screenshot pass on the founder's Mac against the local web build at a 390x844 "
-         "viewport, signed in as staff, owner, and admin UAT accounts on a seeded local database (no production "
-         "data); commit the six JPEGs under docs/mobile/horseops_1j_screenshots/.",
-         "That pass also closes the baseline nodes in test_horse_ledger_1j.py and test_horse_ledger_1k.py, which "
-         "read the same six files; point their paths at docs/mobile in the same change.",
-         "Re-evaluate with test_build_next_2_reuses_locked_horseops_mobile_evidence as proof."),
+         T("backend/tests/test_horse_ledger_1j.py::test_horseops_1j_screenshots_exist_as_mobile_jpegs"),
+         D("docs/mobile/build_next_2_mobile_readiness_matrix.md"),
+         D("docs/mobile/PHASE_HORSEOPS_1J_README.md", "capture record, accounts used, and the two layout findings ticketed")),
     ),
     # ---- Platform administration, audit, and security ---------------------------------------
     LineItem(

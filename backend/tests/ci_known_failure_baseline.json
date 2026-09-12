@@ -13,8 +13,8 @@
     "total_collected": 2571,
     "selected_non_live": 1358,
     "live_deselected": 1213,
-    "passed": 1094,
-    "failed": 264,
+    "passed": 1100,
+    "failed": 258,
     "errors": 0,
     "skipped": 0
   },
@@ -143,6 +143,20 @@
         "backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2a_matrix_covers_launch_mobile_surfaces_and_2b_gate",
         "backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2a_readme_does_not_claim_final_screenshot_closure",
         "backend/tests/test_build_next_2_mobile_readiness.py::test_mobile_readiness_page_is_field_only_and_mobile_routed"
+      ]
+    },
+    {
+      "timestamp_utc": "2026-09-12T12:00:00Z",
+      "pull_request": null,
+      "type": "build_next_2b_mobile_screenshot_evidence_baseline_reduction",
+      "rationale": "One group, six nodes, all verified passing under pytest on claude/mac-native-proofs-fo49gx from 8c76f09 before removal: the Build-Next-2B screenshot pass ran on the founder's Mac on 12 Sep 2026 against the local V5 web build at a 390x844 Chromium viewport, signed in as seeded local test accounts only, and the six HorseOps JPEGs are committed under docs/mobile/horseops_1j_screenshots/. test_horse_ledger_1j.py and test_horse_ledger_1k.py now read that directory and the V5 README and matrix under docs/mobile/ (PHASE_HORSEOPS_1J_README.md, PHASE_HORSEOPS_1K_README.md, horseops_1k_release_readiness_matrix.md) instead of the git-ignored outputs/ tree; the readiness rubric promotes mobile_screenshot_evidence to launch_ready on test_build_next_2_reuses_locked_horseops_mobile_evidence. Counts move 6 from failed to passed. No launch, store, pilot, or native release approval is implied.",
+      "resolved_known_failure_or_error_nodes": [
+        "backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2_reuses_locked_horseops_mobile_evidence",
+        "backend/tests/test_horse_ledger_1j.py::test_horseops_1j_readme_is_evidence_closure_not_feature_scope",
+        "backend/tests/test_horse_ledger_1j.py::test_horseops_1j_screenshots_exist_as_mobile_jpegs",
+        "backend/tests/test_horse_ledger_1k.py::test_horseops_1j_mobile_evidence_still_exists_and_is_valid",
+        "backend/tests/test_horse_ledger_1k.py::test_horseops_1k_matrix_covers_every_locked_phase",
+        "backend/tests/test_horse_ledger_1k.py::test_horseops_1k_readme_is_release_readiness_not_feature_scope"
       ]
     }
   ],
@@ -1156,12 +1170,6 @@
       "junit_name": "test_bn21_script_writes_report"
     },
     {
-      "nodeid": "backend/tests/test_build_next_2_mobile_readiness.py::test_build_next_2_reuses_locked_horseops_mobile_evidence",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_2_mobile_readiness",
-      "junit_name": "test_build_next_2_reuses_locked_horseops_mobile_evidence"
-    },
-    {
       "nodeid": "backend/tests/test_build_next_2b_mobile_screenshot_gate.py::test_build_next_2b_privacy_and_scope_boundaries_are_locked",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_2b_mobile_screenshot_gate",
@@ -1406,36 +1414,6 @@
       "outcome": "failure",
       "junit_classname": "backend.tests.test_gate7_pr70_stripe_catalog_static_supersession",
       "junit_name": "test_pr70_static_supersession_note_preserves_current_base_boundary"
-    },
-    {
-      "nodeid": "backend/tests/test_horse_ledger_1j.py::test_horseops_1j_readme_is_evidence_closure_not_feature_scope",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_horse_ledger_1j",
-      "junit_name": "test_horseops_1j_readme_is_evidence_closure_not_feature_scope"
-    },
-    {
-      "nodeid": "backend/tests/test_horse_ledger_1j.py::test_horseops_1j_screenshots_exist_as_mobile_jpegs",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_horse_ledger_1j",
-      "junit_name": "test_horseops_1j_screenshots_exist_as_mobile_jpegs"
-    },
-    {
-      "nodeid": "backend/tests/test_horse_ledger_1k.py::test_horseops_1j_mobile_evidence_still_exists_and_is_valid",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_horse_ledger_1k",
-      "junit_name": "test_horseops_1j_mobile_evidence_still_exists_and_is_valid"
-    },
-    {
-      "nodeid": "backend/tests/test_horse_ledger_1k.py::test_horseops_1k_matrix_covers_every_locked_phase",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_horse_ledger_1k",
-      "junit_name": "test_horseops_1k_matrix_covers_every_locked_phase"
-    },
-    {
-      "nodeid": "backend/tests/test_horse_ledger_1k.py::test_horseops_1k_readme_is_release_readiness_not_feature_scope",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_horse_ledger_1k",
-      "junit_name": "test_horseops_1k_readme_is_release_readiness_not_feature_scope"
     },
     {
       "nodeid": "backend/tests/test_landing_horse_passport_copy.py::test_landing_keeps_passport_message_inside_existing_signup_boundaries",
