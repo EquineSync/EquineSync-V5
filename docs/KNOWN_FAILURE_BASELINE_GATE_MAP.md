@@ -4,7 +4,7 @@ Generated 2026-09-08 from `backend/tests/ci_known_failure_baseline.json` (298 no
 
 Read the numbers as: *baseline* = nodes recorded on 1 Sep; *failing now* = nodes red on the 8 Sep run. The difference is what merged work has already resolved.
 
-**Baseline reductions since this map was generated** (each a logged `baseline_count_adjustments` entry in the JSON): 10 gate7 pilot-document nodes (#83), 2 RF16 nodes (#86), and on 11 Sep 2026 the 22 nodes of `readiness_items_1_to_3_baseline_reduction` (RF7 and RF8, 10; BN13G, BN17A, BN17C, BN17D, RF17, 8; BN2 mobile readiness, 4). The baseline now holds 264 nodes. Rows below carry a dated note where a reduction touched them.
+**Baseline reductions since this map was generated** (each a logged `baseline_count_adjustments` entry in the JSON): 10 gate7 pilot-document nodes (#83), 2 RF16 nodes (#86), and on 11 Sep 2026 the 22 nodes of `readiness_items_1_to_3_baseline_reduction` (RF7 and RF8, 10; BN13G, BN17A, BN17C, BN17D, RF17, 8; BN2 mobile readiness, 4), and on 12 Sep 2026 the 6 nodes of `build_next_2b_mobile_screenshot_evidence_baseline_reduction` (the Build-Next-2B screenshot pass: `test_build_next_2_mobile_readiness.py` 1, `test_horse_ledger_1j.py` 2, `test_horse_ledger_1k.py` 3). The baseline now holds 258 nodes. Rows below carry a dated note where a reduction touched them.
 
 ## Totals by gate
 
@@ -102,10 +102,10 @@ Read the numbers as: *baseline* = nodes recorded on 1 Sep; *failing now* = nodes
 
 | Test file | Baseline | Failing now | Cause | Action |
 |---|---:|---:|---|---|
-| `test_build_next_2_mobile_readiness.py` | 5 | 1 | Native / mobile readiness evidence not carried into V5 | 11 Sep 2026: README and matrix regenerated under `docs/mobile/`, routing pin follows the V5 navigation source, scope pin follows FD-2026-09-11-02 and FD-2026-09-09-22; four nodes removed from the baseline. `test_build_next_2_reuses_locked_horseops_mobile_evidence` stays: the six 390x844 JPEGs need the Build-Next-2B pass on the founder's Mac (`docs/mobile/build_next_2_mobile_readiness_matrix.md`), which also closes `test_horse_ledger_1j.py` and `test_horse_ledger_1k.py`. |
+| `test_build_next_2_mobile_readiness.py` | 5 | 0 | Native / mobile readiness evidence not carried into V5 | 11 Sep 2026: README and matrix regenerated under `docs/mobile/`, routing pin follows the V5 navigation source, scope pin follows FD-2026-09-11-02 and FD-2026-09-09-22; four nodes removed from the baseline. 12 Sep 2026: the Build-Next-2B screenshot pass ran on the founder's Mac against the local V5 build (390x844, seeded test accounts only); the six JPEGs are committed under `docs/mobile/horseops_1j_screenshots/` and `test_build_next_2_reuses_locked_horseops_mobile_evidence` is removed from the baseline. |
 | `test_build_next_2b_mobile_screenshot_gate.py` | 4 | 4 | Native / mobile readiness evidence not carried into V5 | Regenerate during the G4 native pilot. |
-| `test_horse_ledger_1k.py` | 3 | 3 | Native / mobile readiness evidence not carried into V5 | Regenerate during the G4 native pilot. |
-| `test_horse_ledger_1j.py` | 2 | 2 | Native / mobile readiness evidence not carried into V5 | Regenerate during the G4 native pilot. |
+| `test_horse_ledger_1k.py` | 3 | 0 | Native / mobile readiness evidence not carried into V5 | Closed 12 Sep 2026: the V5 1K README and release-readiness matrix were written under `docs/mobile/`, the test reads the committed screenshot directory, and the three nodes are removed from the baseline. |
+| `test_horse_ledger_1j.py` | 2 | 0 | Native / mobile readiness evidence not carried into V5 | Closed 12 Sep 2026: the six 390x844 screenshots were captured on the V5 build and committed under `docs/mobile/horseops_1j_screenshots/`, the V5 1J README written under `docs/mobile/`, and both nodes removed from the baseline. |
 | `test_rf16_pwa_native_app_store_readiness.py` | 2 | 0 | Native / mobile readiness evidence not carried into V5 | Closed 2026-09-11 (baseline adjustment `rf16_native_readiness_baseline_reduction`): the evidence package manifest points at V5 files and the backend CI job builds the frontend bundle before the suite, so the RF16 build rows are measured. The iOS simulator and Android debug rows are produced by `docs/MOBILE_BUILD_RUNBOOK.md` on the founder's Mac or by the manual `native-builds` workflow. |
 
 ## G5
