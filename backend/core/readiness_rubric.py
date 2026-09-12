@@ -415,7 +415,10 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         "user id, the backend confirmed through the webhook), sign-up in the shell hands the chosen tier to it, a "
         "web-bought subscription shows a neutral note in the shell and a store-bought one shows the store note on "
         "the web with no Stripe portal, and the RF16 and store-posture pins now guard the purchase flow's "
-        "presence and the absence of any link-out. The admin surfaces remain, then the founder's sandbox proof.",
+        "presence and the absence of any link-out. Slice 5 is built: every admin subscription surface names the "
+        "source (roster, detail, dunning, health counts, the legacy billing dashboard, the assist facility view) "
+        "and the platform's refund, void, and credit actions refuse a store-bought subscription with 409 "
+        "store_managed. Engineering is complete; what remains is the founder's sandbox purchase proof.",
         STATUS_NOT_READY,
         (T("backend/tests/test_store_subscription_source_model.py::test_every_priced_tier_has_one_product_per_cycle_and_contract_and_free_tiers_have_none"),
          T("backend/tests/test_store_subscription_source_model.py::test_a_store_purchase_row_is_provider_neutral_and_never_carries_the_raw_transaction_id"),
@@ -435,10 +438,11 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
          T("backend/tests/test_native_shell_store_posture.py::test_the_billing_page_sells_manages_and_restores_in_the_shell_and_keeps_one_source"),
          T("backend/tests/test_native_shell_store_posture.py::test_the_shell_never_links_out_to_web_checkout_and_rf16_guards_it"),
          M("frontend/src/native/storeBilling.js"),
+         T("backend/tests/test_store_subscriptions_admin.py::test_the_portal_roster_and_detail_name_the_source_and_leak_no_identifier"),
+         T("backend/tests/test_store_subscriptions_admin.py::test_refund_void_and_credit_refuse_a_store_bought_subscription"),
+         M("backend/routes/admin_portal/subscriptions.py"), M("backend/routes/admin_billing_actions.py"),
          FD("FD-2026-09-11-03"), FD("FD-2026-09-11-04"), D("docs/SERVICE_PROVIDER_REGISTER.md", "RevenueCat and store rows")),
-        ("Admin portal: subscription source visible, Stripe-only actions hidden for store subscriptions; route lock "
-         "and count pins updated.",
-         "Founder side (Cowork): Paid Applications Agreement, Google merchant profile, products per tier and period on "
+        ("Founder side (Cowork): Paid Applications Agreement, Google merchant profile, products per tier and period on "
          "both stores, sandbox and license testers, small-business enrolments, RevenueCat project and webhook secret "
          "in the vault, privacy labels and review notes, Terms and Privacy updates.",
          "Founder's sandbox purchase proof on an iPhone and an Android (FD-2026-09-11-04); re-evaluate to gated on "

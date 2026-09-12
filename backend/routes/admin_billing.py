@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core.audit import record as audit_record
+from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 from core.permissions import require, require_capability
 
 # Statuses that imply revenue-committed subscriptions (committed MRR).
@@ -140,9 +141,24 @@ def _public_sub(sub: Dict[str, Any], *, owner_email: Optional[str] = None,
                 barn_name: Optional[str] = None,
                 plans_by_tier: Optional[Dict[str, Dict[str, Any]]] = None,
                 ) -> Dict[str, Any]:
-    """Projection of a `subscriptions` row safe to return to admins."""
+    """Projection of a `subscriptions` row safe to return to admins.
+
+    FD-2026-09-11-03: names the source that sold the subscription. A store
+    row's ``subscription_id`` is its own row id (``store_<account>``); its
+    store product id and environment are shown, never a store transaction
+    identifier.
+    """
+    provider = subscription_provider(sub)
     return {
         "subscription_id": sub.get("stripe_subscription_id") or sub.get("id"),
+        "billing_provider": provider,
+        "purchase_platform": sub.get("purchase_platform"),
+        "store": sub.get("store"),
+        "store_product_id": sub.get("store_product_id"),
+        "store_environment": sub.get("store_environment"),
+        "manage_through": manage_through_for(sub),
+        "store_managed": is_store_subscription(sub),
+        "stripe_actions_available": provider == "stripe",
         "barn_id": sub.get("barn_id"),
         "barn_name": barn_name,
         "owner_user_id": sub.get("owner_user_id"),
@@ -340,6 +356,10 @@ def build_router(*, db, get_current_user):
         plans_by_tier = await _load_plans_by_tier(db)
         sub = await db.subscriptions.find_one(
             {"stripe_subscription_id": subscription_id}, {"_id": 0})
+        if not sub:
+            # FD-2026-09-11-03: store rows have no Stripe id; they are
+            # addressed by their own row id.
+            sub = await db.subscriptions.find_one({"id": subscription_id}, {"_id": 0})
         if not sub:
             raise HTTPException(404, "Subscription not found")
 

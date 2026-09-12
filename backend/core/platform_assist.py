@@ -229,6 +229,21 @@ async def facility_view(db, barn_id: str) -> Optional[Dict[str, Any]]:
     tickets = await db.support_tickets.find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
     open_tickets = [t for t in tickets if (t.get("status") or "") not in ("resolved", "closed")]
     subscription = await db.subscriptions.find_one({"barn_id": barn_id}, {"_id": 0}) if hasattr(db, "subscriptions") else None
+    # FD-2026-09-11-03: the source that sold the subscription, so support
+    # sends a store-bought subscription's cancellation or refund to the store.
+    subscription_source = None
+    if subscription:
+        from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
+        subscription_source = {
+            "billing_provider": subscription_provider(subscription),
+            "purchase_platform": subscription.get("purchase_platform"),
+            "store": subscription.get("store"),
+            "store_environment": subscription.get("store_environment"),
+            "manage_through": manage_through_for(subscription),
+            "store_managed": is_store_subscription(subscription),
+            "status": subscription.get("status"),
+            "plan_tier_code": subscription.get("plan_tier_code"),
+        }
     return scrub({
         "decision": DECISION,
         "facility": barn,
@@ -239,6 +254,7 @@ async def facility_view(db, barn_id: str) -> Optional[Dict[str, Any]]:
                     "primary_owner_id": h.get("primary_owner_id") or h.get("owner_id")} for h in horses],
         "horse_count": len(horses),
         "subscription": subscription,
+        "subscription_source": subscription_source,
         "support_tickets_open": open_tickets,
         "includes_minor_data": any(_is_minor_data(m) for m in members),
         "barn_admin_label": BARN_ADMIN_LABEL,
