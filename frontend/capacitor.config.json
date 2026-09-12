@@ -3,6 +3,7 @@
   "appName": "EquineSync",
   "webDir": "build",
   "server": {
+    "hostname": "app.equine-sync.com",
     "androidScheme": "https"
   }
 }

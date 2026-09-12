@@ -143,6 +143,17 @@ Backend, on the pilot service (vault values): `FCM_PROJECT_ID` (the Firebase pro
 
 Proof on a device: sign in on an iPhone and an Android as a barn manager, confirm the notification permission prompt, then run the founder's push proof (`POST /api/notifications/push-proof/send-me`, the same generic body the Expo harness used) and confirm the banner arrives on both. The Sentry proof is the web monitoring-proof page opened inside the shell; the event carries `service=equinesync-shell` and the platform tag.
 
+### 9.1 The shells' origin (founder decision, 12 Sep 2026)
+
+`frontend/capacitor.config.json` sets `server.hostname` to `app.equine-sync.com`, so the shells serve the
+bundled web app as the canonical web host instead of `localhost`. The Android shell's origin is therefore
+`https://app.equine-sync.com`, already in `CANONICAL_PRODUCTION_CORS_ORIGINS`. iOS cannot use `http` or
+`https` as its local scheme (WKWebView reserves them), so the iOS shell's origin is
+`capacitor://app.equine-sync.com`, which is now also canonical; only a Capacitor iOS app can present that
+scheme. No per-service `CORS_ORIGINS` edit is needed, and no generic `localhost` origin is allowed. A side
+effect worth knowing: `window.location.origin` inside the shell is now the real web host, so return and
+share URLs the app builds from it are valid. Links to the web host open inside the shell.
+
 ## 10. What to commit and what never to
 
 - Commit: the RF16 report under `outputs/`, `ios/ExportOptions.plist`, version bumps, and any shell change made through `cap sync`.

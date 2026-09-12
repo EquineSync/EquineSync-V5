@@ -114,6 +114,12 @@ def validate_config(env: Optional[Mapping[str, str]] = None) -> None:
 CANONICAL_PRODUCTION_CORS_ORIGINS = (
     "https://app.equine-sync.com",
     "https://app.equinesync.com",
+    # The Capacitor shells serve the bundle as app.equine-sync.com
+    # (frontend/capacitor.config.json, server.hostname). Android uses the https
+    # scheme, so its origin is the first entry. iOS cannot use http or https as
+    # its local scheme (WKWebView reserves them), so its origin keeps the
+    # capacitor scheme; only a Capacitor iOS app can present it.
+    "capacitor://app.equine-sync.com",
 )
 
 
