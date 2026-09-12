@@ -31,7 +31,8 @@ directory; `test_build_next_2_mobile_readiness.py` reads the same six files for 
   scrolled content rather than in the viewport. The screenshot was taken with the drawer scrolled into
   view. Ticket per `docs/PILOT_SUPPORT_RUNBOOK.md`; no change on this branch.
 - In the admin portal the sidebar toggle overlaps the drawer title at 390 wide (drawer `z-40` sits
-  under the navigation control).
+  under the navigation control). Fixed later the same day: the six admin drawers now stack at `z-50`,
+  above the toggle; the screenshot here is the capture from before the fix.
 
 ## Out of scope
 
