@@ -79,6 +79,10 @@ Access to raw evidence follows the ticket: when the ticket is resolved, the oper
 
 Nothing in the raw class is uploaded to a shared drive, a chat channel, an issue tracker, or an AI session.
 
+The public shell loads no script from a third-party host. The Emergent builder's preview logger, which wrapped
+every request and captured response bodies for a preview panel, left `frontend/public/index.html` on 12 September 2026;
+`backend/tests/test_public_shell_third_party_scripts.py` keeps it out.
+
 ## Retention And Disposition
 
 - Raw captures: deleted when the ticket or evidence row closes, and in any case within 30 days of the end of the pilot.
