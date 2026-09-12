@@ -74,6 +74,7 @@ from core import provider_kyc as kyc
 from core import provider_payee as payee_rules
 from core import provider_practices as practices
 from core.dunning import run_dunning_tick
+from core.store_subscriptions import is_store_subscription, manage_through_for
 from core.permissions import has_platform_role
 from core.provider_access import PROVIDER_ROLES
 from core.provider_payments import (
@@ -242,8 +243,27 @@ def build_router(*, db, get_current_user) -> APIRouter:
         sub = await db.subscriptions.find_one(
             {"stripe_subscription_id": subscription_id}, {"_id": 0})
         if not sub:
+            # FD-2026-09-11-03: store rows have no Stripe id; they are
+            # addressed by their own row id so the refusal below can name
+            # the store instead of answering "not found".
+            sub = await db.subscriptions.find_one({"id": subscription_id}, {"_id": 0})
+        if not sub:
             raise HTTPException(404, "Subscription not found")
         return sub
+
+    def _refuse_store_managed(sub: Dict[str, Any], action: str) -> None:
+        """FD-2026-09-11-03: refund, void, and credit act on Stripe. A
+        subscription sold through the App Store or Google Play is managed
+        by that store; the platform never moves its money."""
+        if not is_store_subscription(sub):
+            return
+        manage_through = manage_through_for(sub)
+        raise HTTPException(409, {
+            "code": "store_managed",
+            "action": action,
+            "manage_through": manage_through,
+            "message": f"This subscription is managed through {manage_through}; {action} it there, not through Stripe.",
+        })
 
     async def _latest_succeeded_payment(subscription_id: str) -> Optional[Dict[str, Any]]:
         rows = await db.payments.find(
@@ -255,7 +275,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def refund_subscription(subscription_id: str, body: RefundBody,
                                   request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
-        await _load_subscription(subscription_id)
+        _refuse_store_managed(await _load_subscription(subscription_id), "refund")
 
         payment = await _latest_succeeded_payment(subscription_id)
         if not payment or not payment.get("stripe_payment_intent_id"):
@@ -311,6 +331,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                 request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
         sub = await _load_subscription(subscription_id)
+        _refuse_store_managed(sub, "void")
 
         if sub.get("status") in _VOIDED_STATUSES:
             return {"ok": True, "noop": True, "status": sub.get("status")}
@@ -340,6 +361,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                   request: Request, user=Depends(get_current_user)):
         _require_platform_billing_authority(user)
         sub = await _load_subscription(subscription_id)
+        _refuse_store_managed(sub, "credit")
         customer_id = sub.get("stripe_customer_id")
         if not customer_id:
             raise HTTPException(409, "Subscription has no Stripe customer to credit.")

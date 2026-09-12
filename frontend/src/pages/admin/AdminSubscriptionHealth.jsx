@@ -80,6 +80,13 @@ export default function AdminSubscriptionHealth({ data, loading, error }) {
             <StatusPill label="Incomplete" value={data.status_counts?.incomplete} tone="muted" />
           </div>
 
+          {/* FD-2026-09-11-03: counts by the source that sold the subscription. */}
+          <div className="mt-4 grid grid-cols-3 gap-3" data-testid="admin-subscription-health-sources">
+            <StatusPill label="Web (Stripe)" value={data.provider_counts?.stripe} tone="muted" />
+            <StatusPill label="App Store" value={data.provider_counts?.apple} tone="muted" />
+            <StatusPill label="Google Play" value={data.provider_counts?.google} tone="muted" />
+          </div>
+
           <div className="mt-5 pt-5 border-t border-equinesync-graphite/10">
             <div className="flex items-center gap-2 mb-3">
               <AlertTriangle className="w-3.5 h-3.5 text-equinesync-graphite/55" strokeWidth={1.6} />

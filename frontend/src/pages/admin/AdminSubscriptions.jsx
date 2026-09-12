@@ -12,6 +12,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { PLAN_ORDER } from "../../lib/subscriptionBilling";
+import { sourceLabel } from "../../lib/subscriptionSource";
 import UserStatusBadge from "./UserStatusBadge";
 import AdminSubscriptionDrawer from "./AdminSubscriptionDrawer";
 
@@ -170,6 +171,7 @@ export default function AdminSubscriptions() {
                 <th className="px-4 py-3 font-medium">Facility</th>
                 <th className="px-4 py-3 font-medium">Plan</th>
                 <th className="px-4 py-3 font-medium">Status</th>
+                <th className="px-4 py-3 font-medium hidden md:table-cell">Source</th>
                 <th className="px-4 py-3 font-medium hidden md:table-cell">Cycle</th>
                 <th className="px-4 py-3 font-medium">Recurring</th>
                 <th className="px-4 py-3 font-medium hidden lg:table-cell">Period ends</th>
@@ -191,6 +193,9 @@ export default function AdminSubscriptions() {
                   <td className="px-4 py-3 text-equinesync-graphite/75">{s.plan_tier_code || "—"}</td>
                   <td className="px-4 py-3">
                     {s.status ? <UserStatusBadge value={s.status} /> : <span className="text-equinesync-graphite/35">—</span>}
+                  </td>
+                  <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell" data-testid={`admin-subscriptions-source-${s.admin_ref}`}>
+                    {sourceLabel(s)}
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell">{s.billing_cycle || "—"}</td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{formatMoney(s.amount_cents)}</td>
