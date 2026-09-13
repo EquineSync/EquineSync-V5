@@ -27,6 +27,7 @@ jest.mock(
       checkPermissions: async () => ({ receive: "prompt" }),
       requestPermissions: async () => ({ receive: "granted" }),
       getToken: async () => ({ token: "fcm-token" }),
+      addListener: async () => ({ remove: async () => {} }),
     }),
   }),
   { virtual: true }
@@ -64,5 +65,32 @@ describe("native plugin loaders never resolve with the plugin proxy", () => {
     const { configureStoreBilling } = require("./storeBilling");
     const result = await configureStoreBilling("user-1");
     expect(result.configured).toBe(true);
+  }, 5000);
+});
+
+describe("push registration on a device where the FCM token arrives after permission", () => {
+  test("posts the token from the tokenReceived event when getToken is not ready yet", async () => {
+    jest.resetModules();
+    const listeners = {};
+    jest.doMock(
+      "@capacitor-firebase/messaging",
+      () => ({
+        FirebaseMessaging: capacitorPluginProxy({
+          checkPermissions: async () => ({ receive: "prompt" }),
+          requestPermissions: async () => ({ receive: "granted" }),
+          getToken: async () => { throw new Error("No APNS token specified before fetching FCM Token"); },
+          addListener: async (name, fn) => { listeners[name] = fn; return { remove: async () => {} }; },
+        }),
+      }),
+      { virtual: true }
+    );
+    const { registerNativePush } = require("./pushRegistration");
+    const { api } = require("../lib/api");
+    api.post.mockClear();
+    const result = await registerNativePush();
+    expect(result).toEqual({ registered: false, reason: "awaiting_token" });
+    expect(api.post).not.toHaveBeenCalled();
+    await listeners.tokenReceived({ token: "late-fcm-token" });
+    expect(api.post).toHaveBeenCalledWith("/notifications/push-token", expect.objectContaining({ push_token: "late-fcm-token", permission_status: "granted" }));
   }, 5000);
 });
