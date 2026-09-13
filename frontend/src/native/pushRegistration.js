@@ -56,21 +56,53 @@ export const registerNativePush = async () => {
     if (receive !== "granted") {
       return { registered: false, reason: `permission_${receive}` };
     }
-    const { token } = await messaging.getToken();
-    if (!token) return { registered: false, reason: "no_token" };
-    const { data } = await api.post("/notifications/push-token", {
-      provider: PROVIDER,
-      push_token: token,
-      platform: nativePlatform(),
-      device_id: deviceId(),
-      permission_status: receive,
-      enabled: true,
-    });
-    return { registered: true, tokenHash: data?.token_hash || null };
+    // On a real iPhone the FCM token exists only after Apple has delivered the
+    // APNs token, which happens asynchronously after the permission is granted,
+    // so the first getToken can fail. Subscribe to the plugin's tokenReceived
+    // event first: whenever a token arrives (or rotates), it is posted; the
+    // direct getToken below is the fast path when the token is already there.
+    await ensureTokenListener(messaging);
+    let token = null;
+    try {
+      ({ token } = await messaging.getToken());
+    } catch (err) {
+      console.warn("[push] token not available yet; waiting for tokenReceived", err?.message || err);
+    }
+    if (!token) return { registered: false, reason: "awaiting_token" };
+    const tokenHash = await postPushToken(token, receive);
+    return { registered: true, tokenHash };
   } catch (err) {
     console.warn("[push] registration failed", err?.response?.status || err?.message || err);
     return { registered: false, reason: "failed" };
   }
+};
+
+const postPushToken = async (token, permissionStatus) => {
+  const { data } = await api.post("/notifications/push-token", {
+    provider: PROVIDER,
+    push_token: token,
+    platform: nativePlatform(),
+    device_id: deviceId(),
+    permission_status: permissionStatus,
+    enabled: true,
+  });
+  return data?.token_hash || null;
+};
+
+let tokenListenerHandle = null;
+let lastPostedToken = null;
+const ensureTokenListener = async (messaging) => {
+  if (tokenListenerHandle) return;
+  tokenListenerHandle = await messaging.addListener("tokenReceived", async (event) => {
+    const token = event?.token;
+    if (!token || token === lastPostedToken) return;
+    try {
+      await postPushToken(token, "granted");
+      lastPostedToken = token;
+    } catch (err) {
+      console.warn("[push] posting received token failed", err?.response?.status || err?.message || err);
+    }
+  });
 };
 
 export const disableNativePush = async () => {
