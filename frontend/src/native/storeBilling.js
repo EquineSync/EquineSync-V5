@@ -45,11 +45,15 @@ export const storeBillingKey = () => {
 
 export const storeBillingAvailable = () => isNativeShell() && Boolean(storeBillingKey());
 
+// Both loaders resolve with the module namespace, never with the plugin object:
+// a Capacitor plugin is a Proxy whose catch-all getter answers every property,
+// so resolving a promise with it makes the promise machinery call a native
+// method literally named "then", which never answers, and the caller hangs.
 const loadPurchases = async () => {
   if (!isNativeShell()) return null;
   try {
     const mod = await import("@revenuecat/purchases-capacitor");
-    return mod.Purchases || null;
+    return mod.Purchases ? mod : null;
   } catch (err) {
     console.warn("[store-billing] RevenueCat plugin unavailable in this shell", err);
     return null;
@@ -60,7 +64,7 @@ const loadUI = async () => {
   if (!isNativeShell()) return null;
   try {
     const mod = await import("@revenuecat/purchases-capacitor-ui");
-    return mod.RevenueCatUI || null;
+    return mod.RevenueCatUI ? mod : null;
   } catch (err) {
     console.warn("[store-billing] RevenueCat UI plugin unavailable in this shell", err);
     return null;
@@ -71,7 +75,8 @@ const loadUI = async () => {
 // session start: a repeated call with the same user is a no-op.
 export const configureStoreBilling = async (userId) => {
   if (!storeBillingAvailable()) return { configured: false, reason: "not_native_or_no_key" };
-  const purchases = await loadPurchases();
+  const purchasesModule = await loadPurchases();
+  const purchases = purchasesModule ? purchasesModule.Purchases : null;
   if (!purchases) return { configured: false, reason: "plugin_unavailable" };
   try {
     if (!state.configured) {
@@ -93,7 +98,8 @@ export const configureStoreBilling = async (userId) => {
 // starts anonymous until the next logIn.
 export const logOutStoreBilling = async () => {
   if (!state.configured || !state.appUserId) return { loggedOut: false };
-  const purchases = await loadPurchases();
+  const purchasesModule = await loadPurchases();
+  const purchases = purchasesModule ? purchasesModule.Purchases : null;
   if (!purchases) return { loggedOut: false };
   try {
     await purchases.logOut();
@@ -106,7 +112,8 @@ export const logOutStoreBilling = async () => {
 
 // The offering for a priced tier: identifier = plan code (directive 4).
 export const offeringForPlan = async (planCode) => {
-  const purchases = await loadPurchases();
+  const purchasesModule = await loadPurchases();
+  const purchases = purchasesModule ? purchasesModule.Purchases : null;
   if (!purchases || !state.configured) return null;
   try {
     const offerings = await purchases.getOfferings();
@@ -134,7 +141,8 @@ export const presentStorePaywall = async (planCode) => {
   if (!storeBillingAvailable()) return { outcome: "unavailable", reason: "not_native_or_no_key" };
   const offering = await offeringForPlan(planCode);
   if (!offering) return { outcome: "unavailable", reason: "no_offering" };
-  const ui = await loadUI();
+  const uiModule = await loadUI();
+  const ui = uiModule ? uiModule.RevenueCatUI : null;
   if (!ui) return { outcome: "unavailable", reason: "plugin_unavailable" };
   try {
     const { result } = await ui.presentPaywall({ offering, displayCloseButton: true });
@@ -150,7 +158,8 @@ export const presentStorePaywall = async (planCode) => {
 // hears the result through the webhook (TRANSFER or the next event).
 export const restoreStorePurchases = async () => {
   if (!storeBillingAvailable()) return { restored: false, reason: "not_native_or_no_key" };
-  const purchases = await loadPurchases();
+  const purchasesModule = await loadPurchases();
+  const purchases = purchasesModule ? purchasesModule.Purchases : null;
   if (!purchases || !state.configured) return { restored: false, reason: "plugin_unavailable" };
   try {
     const { customerInfo } = await purchases.restorePurchases();
@@ -167,7 +176,8 @@ export const restoreStorePurchases = async () => {
 // The source that sold the subscription manages it (FD-2026-09-11-03).
 export const openStoreCustomerCenter = async () => {
   if (!storeBillingAvailable()) return { opened: false, reason: "not_native_or_no_key" };
-  const ui = await loadUI();
+  const uiModule = await loadUI();
+  const ui = uiModule ? uiModule.RevenueCatUI : null;
   if (!ui) return { opened: false, reason: "plugin_unavailable" };
   try {
     await ui.presentCustomerCenter();
