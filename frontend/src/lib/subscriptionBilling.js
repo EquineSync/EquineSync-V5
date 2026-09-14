@@ -52,16 +52,66 @@ export const formatCents = (cents) => {
   })}`;
 };
 
+// Billing cycles — mirrors backend BILLING_CYCLES in core/billing_provisioning.py.
+// Monthly and annual are priced on every paid tier; six-month exists only on
+// the tiers whose annual price exceeds Apple's $1,000 subscription ceiling
+// (D-14, 14 Sep 2026: Advanced Barn, Trainer + Lesson Program 50), sold at the
+// same price on the web and in the stores. A plan prices a cycle when
+// `<cycle>_price_cents` is non-null; `has_<cycle>` says a Stripe Price is wired.
+export const BILLING_CYCLES = ["monthly", "six_month", "annual"];
+export const CYCLE_MONTHS = { monthly: 1, six_month: 6, annual: 12 };
+export const CYCLE_LABEL = { monthly: "Monthly", six_month: "6 months", annual: "Annual" };
+// Sentence-start form: "Six-month cycle", "Annual unavailable".
+export const CYCLE_TITLE = { monthly: "Monthly", six_month: "Six-month", annual: "Annual" };
+// Short suffix after a price: "$149.99 / mo", "$749.99 / 6 mo", "$1,499 / yr".
+export const CYCLE_SUFFIX = { monthly: "/ mo", six_month: "/ 6 mo", annual: "/ yr" };
+export const CYCLE_SENTENCE = { monthly: "monthly", six_month: "six-month", annual: "annual" };
+
+export const priceCentsForCycle = (plan, cycle) => {
+  const v = plan?.[`${cycle}_price_cents`];
+  return v == null ? null : v;
+};
+
+// Whether the catalog prices this cycle for the plan at all (independent of
+// whether Stripe is wired — see isPlanCheckoutable for that).
+export const planOffersCycle = (plan, cycle) =>
+  BILLING_CYCLES.includes(cycle) && priceCentsForCycle(plan, cycle) != null;
+
+// The cycles a plan prices, in catalog order.
+export const planCycles = (plan) => BILLING_CYCLES.filter((c) => planOffersCycle(plan, c));
+
+// The cycles the stores sell for a plan (from /api/billing/plans
+// `store_billing_cycles`; D-14 narrows it for three tiers). Falls back to the
+// priced cycles when the field is absent.
+export const storeCycles = (plan) => {
+  const list = Array.isArray(plan?.store_billing_cycles) ? plan.store_billing_cycles : null;
+  return list && list.length ? BILLING_CYCLES.filter((c) => list.includes(c)) : planCycles(plan);
+};
+
+// The cycles any plan in a catalog prices — what a page-level toggle offers.
+export const availableCycles = (plans) =>
+  BILLING_CYCLES.filter((c) => (plans || []).some((p) => !p?.contact_sales && planOffersCycle(p, c)));
+
+// The cycle a card shows when the page-level toggle picks one the plan does
+// not price: fall back to monthly (every paid plan prices it).
+export const effectiveCycle = (plan, cycle) => (planOffersCycle(plan, cycle) ? cycle : "monthly");
+
+// Savings of a longer cycle against paying monthly for the same months:
+// rounded whole percent, or null when the cycle is monthly, unpriced, or
+// not actually a discount.
+export const cycleSavingsPct = (plan, cycle) => {
+  const m = plan?.monthly_price_cents;
+  const total = priceCentsForCycle(plan, cycle);
+  const months = CYCLE_MONTHS[cycle];
+  if (!months || months === 1 || m == null || total == null || m <= 0 || total <= 0) return null;
+  const full = m * months;
+  if (total >= full) return null;
+  return Math.round(((full - total) / full) * 100);
+};
+
 // Annual-vs-monthly savings: rounded whole percent. Returns null when one of
 // the prices is missing or the annual price isn't actually a discount.
-export const annualSavingsPct = (plan) => {
-  const m = plan?.monthly_price_cents;
-  const a = plan?.annual_price_cents;
-  if (m == null || a == null || m <= 0 || a <= 0) return null;
-  const fullYear = m * 12;
-  if (a >= fullYear) return null;
-  return Math.round(((fullYear - a) / fullYear) * 100);
-};
+export const annualSavingsPct = (plan) => cycleSavingsPct(plan, "annual");
 
 // Friendly label for a subscription status returned by /api/subscriptions/me.
 export const STATUS_LABEL = {
@@ -106,23 +156,21 @@ export const daysUntil = (iso) => {
 };
 
 // Phase 15.C — Stripe price-ID readiness gate. `/api/billing/plans` returns
-// `has_monthly` / `has_annual` based on the presence of STRIPE_PRICE_*
-// environment variables on the backend. When false, `/api/subscriptions/
+// `has_monthly` / `has_six_month` / `has_annual` based on the presence of a
+// Stripe Price ID for the cycle on the backend. When false, `/api/subscriptions/
 // checkout` raises HTTP 500 ("missing a Stripe Price for cycle=…"). The UI
 // must disable any CTA that would otherwise hit that 500 and surface a
 // "Billing setup pending" message instead. Contact-sales plans
-// are always considered un-checkoutable here — those use mailto.
+// are always considered un-checkoutable here — those use mailto. With no
+// cycle given: whether any cycle is checkoutable.
 export const isPlanCheckoutable = (plan, cycle) => {
   if (!plan || plan.contact_sales) return false;
-  if (cycle === "annual") return !!plan.has_annual;
-  if (cycle === "monthly") return !!plan.has_monthly;
-  return !!(plan.has_monthly || plan.has_annual);
+  if (BILLING_CYCLES.includes(cycle)) return !!plan[`has_${cycle}`];
+  return BILLING_CYCLES.some((c) => !!plan[`has_${c}`]);
 };
 
+// The checkoutable cycles for a plan, in catalog order.
+export const checkoutableCycles = (plan) => BILLING_CYCLES.filter((c) => isPlanCheckoutable(plan, c));
+
 // Returns the first available cycle for a plan, or null if none.
-export const firstAvailableCycle = (plan) => {
-  if (!plan || plan.contact_sales) return null;
-  if (plan.has_monthly) return "monthly";
-  if (plan.has_annual) return "annual";
-  return null;
-};
+export const firstAvailableCycle = (plan) => checkoutableCycles(plan)[0] || null;

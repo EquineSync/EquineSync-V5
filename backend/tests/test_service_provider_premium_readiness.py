@@ -118,8 +118,29 @@ def _live_map_price_ids() -> set:
     return {pid for pair in bp.LIVE_STRIPE_PRICE_IDS.values() for pid in pair.values()}
 
 
+# The six-month Prices (D-14) are env-configured like Premium until the
+# founder records them in the live map; every production-shaped test sets
+# them so Premium stays the only tier whose IDs are genuinely missing.
+SIX_MONTH_ENV = {
+    tier_code: bp._price_env_var(tier_code, "six_month")
+    for tier_code in ("advanced_barn", "trainer_lesson_50")
+}
+SIX_MONTH_PRICE_IDS = {tier_code: f"price_test_{tier_code}_six_month" for tier_code in SIX_MONTH_ENV}
+
+
+def _six_month_prices() -> Dict[str, Dict[str, Any]]:
+    cents = {t["tier_code"]: t for t in bp.PLAN_CATALOG}
+    return {
+        price_id: _price(cents[tier_code]["six_month_price_cents"], "month",
+                         recurring={"interval": "month", "interval_count": 6},
+                         product=bp.LIVE_STRIPE_PRODUCT_IDS.get(tier_code, "prod_fake"))
+        for tier_code, price_id in SIX_MONTH_PRICE_IDS.items()
+    }
+
+
 def _live_map_prices() -> Dict[str, Dict[str, Any]]:
-    """Every live-map Price at exactly the catalog's amount and interval."""
+    """Every live-map Price at exactly the catalog's amount and interval, plus
+    the env-configured six-month Prices at theirs."""
     cents = {t["tier_code"]: t for t in bp.PLAN_CATALOG}
     prices = {}
     for tier_code, pair in bp.LIVE_STRIPE_PRICE_IDS.items():
@@ -127,6 +148,7 @@ def _live_map_prices() -> Dict[str, Dict[str, Any]]:
                                          product=bp.LIVE_STRIPE_PRODUCT_IDS.get(tier_code, "prod_fake"))
         prices[pair["annual"]] = _price(cents[tier_code]["annual_price_cents"], "year",
                                         product=bp.LIVE_STRIPE_PRODUCT_IDS.get(tier_code, "prod_fake"))
+    prices.update(_six_month_prices())
     return prices
 
 
@@ -143,6 +165,8 @@ def _production_env(monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("STRIPE_API_KEY", "stripe_test_key_placeholder")
     _clear_price_env(monkeypatch)
+    for tier_code, env_name in SIX_MONTH_ENV.items():
+        monkeypatch.setenv(env_name, SIX_MONTH_PRICE_IDS[tier_code])
 
 
 # ---------------------------------------------------------------------------
@@ -193,7 +217,8 @@ def test_production_catalog_validates_with_premium_price_ids_present(monkeypatch
 
     # Every provisioned tier's two prices were retrieved, Premium's included
     # (the validator retrieves each ID at least once; some more than once).
-    expected_ids = _live_map_price_ids() | {"price_test_premium_monthly", "price_test_premium_annual"}
+    expected_ids = (_live_map_price_ids() | set(SIX_MONTH_PRICE_IDS.values())
+                    | {"price_test_premium_monthly", "price_test_premium_annual"})
     assert set(fake.calls) == expected_ids
     # And the local plan row for Premium carries the validated IDs.
     premium_rows = [u for u in db.plans.updates if u["query"] == {"tier_code": PREMIUM}]

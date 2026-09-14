@@ -28,12 +28,61 @@ from core.stripe_client import stripe_client
 logger = logging.getLogger(__name__)
 
 
+# ---------- Billing periods ----------
+# Three billing periods. Monthly and annual are priced on every self-service
+# tier; the six-month period exists for the tiers whose annual price exceeds
+# Apple's default $1,000 subscription ceiling (D-14, 14 Sep 2026): the stores
+# sell a six-month term there instead of annual, and the web sells the same
+# six-month term at the same price so parity holds (FD-2026-09-11-03). A
+# tier prices a period by carrying ``<cycle>_price_cents``; a missing or
+# None slot means the period is not sold anywhere for that tier.
+BILLING_CYCLES = ("monthly", "six_month", "annual")
+CYCLE_PRICE_FIELD = {cycle: f"{cycle}_price_cents" for cycle in BILLING_CYCLES}
+# What a Stripe Price for each period must look like: (interval, interval_count).
+CYCLE_STRIPE_RECURRING = {
+    "monthly": ("month", 1),
+    "six_month": ("month", 6),
+    "annual": ("year", 1),
+}
+# Months per period, for monthly-equivalent maths (admin MRR, savings copy).
+CYCLE_MONTHS = {"monthly": 1, "six_month": 6, "annual": 12}
+
+
+def plan_price_cents(tier: dict[str, Any], cycle: str) -> Optional[int]:
+    """The catalog price for a tier and period, or None when the tier does
+    not sell that period."""
+    if cycle not in BILLING_CYCLES:
+        raise ValueError(f"unknown billing cycle {cycle!r}")
+    return tier.get(CYCLE_PRICE_FIELD[cycle])
+
+
+def plan_billing_cycles(tier: dict[str, Any]) -> tuple[str, ...]:
+    """The periods a tier prices, in catalog order (monthly, six_month, annual)."""
+    return tuple(cycle for cycle in BILLING_CYCLES if plan_price_cents(tier, cycle) is not None)
+
+
+def plan_store_billing_cycles(tier: dict[str, Any]) -> tuple[str, ...]:
+    """The periods the stores sell for a tier: every priced period unless the
+    catalog narrows it with ``store_billing_cycles`` (a tier whose annual
+    price cannot be entered in App Store Connect sells monthly and, where one
+    fits under the ceiling, six-month in the stores; annual stays web-only)."""
+    priced = plan_billing_cycles(tier)
+    narrowed = tier.get("store_billing_cycles")
+    if narrowed is None:
+        return priced
+    return tuple(cycle for cycle in BILLING_CYCLES if cycle in narrowed and cycle in priced)
+
+
 # Phase 15R-H — live Stripe Product/Price IDs reconciled against the founder's
 # exported Stripe catalog PDF. These are object identifiers, not secret API
 # keys. Env vars with the legacy
-# STRIPE_PRICE_<PLAN>_<MONTHLY|ANNUAL> names still override this map for staged
-# rollouts, but the source catalog no longer depends on hand-entering every
-# Price ID into .env.
+# STRIPE_PRICE_<PLAN>_<MONTHLY|SIX_MONTH|ANNUAL> names still override this map
+# for staged rollouts, but the source catalog no longer depends on
+# hand-entering every Price ID into .env. The six-month Prices (D-14) are not
+# in the map yet: until the founder records them here they come from
+# STRIPE_PRICE_ADVANCED_BARN_SIX_MONTH and
+# STRIPE_PRICE_TRAINER_LESSON_50_SIX_MONTH, and production refuses to boot
+# without them because the catalog prices the period.
 LIVE_STRIPE_PRODUCT_IDS = {
     "individual_owner": "prod_UjVm4KzSjDgEYG",
     "private_owner_plus": "prod_UjVoQZFGN8I0dF",
@@ -166,7 +215,15 @@ ADDON_PRICE_CATALOG = {
 
 # ---------- Static plan catalog ----------
 # Prices mirror docs/PRICING_PLAN_ADDENDUM.md. Annual prices are explicit
-# founder-approved values, not computed discounts.
+# founder-approved values, not computed discounts. Six-month prices (D-14,
+# 14 Sep 2026, Rule A: five times monthly, rounded up to the nearest Apple
+# price point so the store never undercuts the web) exist only on the tiers
+# whose annual price exceeds Apple's $1,000 ceiling and fits a six-month
+# term: Advanced Barn and Trainer + Lesson Program (50). Elite Barn fits no
+# six-month price under the ceiling (5 x $299.99 = $1,499.95), so it sells
+# monthly only in the stores and keeps its annual price on the web (E1).
+# ``store_billing_cycles`` narrows what the stores sell; absent, every priced
+# period is sold in both stores.
 PLAN_CATALOG = [
     {
         "tier_code": "free",
@@ -329,7 +386,9 @@ PLAN_CATALOG = [
         "name": "Advanced Barn",
         "description": "For professional boarding barns, training barns, and mid-size operations.",
         "monthly_price_cents": 14999,
+        "six_month_price_cents": 74999,       # D-14 Rule A: 5 x $149.99 -> $749.99
         "annual_price_cents": 149900,
+        "store_billing_cycles": ("monthly", "six_month"),   # annual is web-only
         "feature_limits": {
             "horses": 30,
             "users": 10,
@@ -359,6 +418,7 @@ PLAN_CATALOG = [
         "description": "For larger premium, high-service barns and show facilities.",
         "monthly_price_cents": 29999,
         "annual_price_cents": 299900,
+        "store_billing_cycles": ("monthly",),               # D-14 E1: annual is web-only
         "feature_limits": {
             "horses": 50,
             "users": 16,
@@ -441,7 +501,9 @@ PLAN_CATALOG = [
         "name": "Trainer + Lesson Program - 50 Participants",
         "description": "For established lesson programs, riding schools, and larger student bases.",
         "monthly_price_cents": 17999,
+        "six_month_price_cents": 89999,       # D-14 Rule A: 5 x $179.99 -> $899.99
         "annual_price_cents": 179900,
+        "store_billing_cycles": ("monthly", "six_month"),   # annual is web-only
         "feature_limits": {
             "horses": 25,
             "users": 9,
@@ -525,9 +587,21 @@ def _price_env_prefix(tier_code: str) -> str:
     return f"STRIPE_PRICE_{tier_code.upper()}"
 
 
-def _price_env_vars(tier_code: str) -> tuple[str, str]:
-    prefix = _price_env_prefix(tier_code)
-    return f"{prefix}_MONTHLY", f"{prefix}_ANNUAL"
+def _tier(tier_code: str) -> dict[str, Any]:
+    for tier in PLAN_CATALOG:
+        if tier["tier_code"] == tier_code:
+            return tier
+    raise KeyError(tier_code)
+
+
+def _price_env_var(tier_code: str, cycle: str) -> str:
+    """``STRIPE_PRICE_<TIER>_<MONTHLY|SIX_MONTH|ANNUAL>``."""
+    return f"{_price_env_prefix(tier_code)}_{cycle.upper()}"
+
+
+def _price_env_vars(tier_code: str) -> tuple[str, ...]:
+    """The env var names for every period the tier prices, in catalog order."""
+    return tuple(_price_env_var(tier_code, cycle) for cycle in plan_billing_cycles(_tier(tier_code)))
 
 
 def normalize_stripe_plan_code(value: str | None) -> str:
@@ -535,14 +609,18 @@ def normalize_stripe_plan_code(value: str | None) -> str:
     return FOUNDER_STRIPE_PLAN_CODE_ALIASES.get(raw, raw)
 
 
-def _configured_price_ids(tier_code: str) -> tuple[Optional[str], Optional[str]]:
-    """Return monthly/annual Price IDs from env overrides or live catalog map."""
-    monthly_env, annual_env = _price_env_vars(tier_code)
+def _configured_price_ids(tier_code: str) -> dict[str, Optional[str]]:
+    """Price IDs per priced period, from env overrides or the live catalog map.
+
+    A period the tier prices but that neither source configures maps to None;
+    dev tolerates that (the checkout for that period is hidden), production
+    refuses to boot (``_validate_prod_catalog``).
+    """
     mapped = LIVE_STRIPE_PRICE_IDS.get(tier_code) or {}
-    return (
-        os.environ.get(monthly_env) or mapped.get("monthly"),
-        os.environ.get(annual_env) or mapped.get("annual"),
-    )
+    return {
+        cycle: os.environ.get(_price_env_var(tier_code, cycle)) or mapped.get(cycle)
+        for cycle in plan_billing_cycles(_tier(tier_code))
+    }
 
 
 def _configured_product_id(tier_code: str) -> Optional[str]:
@@ -607,16 +685,18 @@ async def _find_managed_product(client, tier_code: str):
     return None
 
 
-async def _find_managed_price(client, product_id: str, tier_code: str, interval: str):
-    """Find a managed Price for (tier_code, interval) under a product."""
+async def _find_managed_price(client, product_id: str, tier_code: str, cycle: str):
+    """Find a managed Price for (tier_code, cycle) under a product."""
+    interval, interval_count = CYCLE_STRIPE_RECURRING[cycle]
     prices = client.v1.prices.list({"limit": 100, "active": True, "product": product_id})
     for pr in prices.auto_paging_iter():
         meta = pr.get("metadata") or {}
+        recurring = pr.get("recurring") or {}
         if (
             meta.get("equinesync_managed") == "true"
             and meta.get("tier_code") == tier_code
-            and pr["recurring"]
-            and pr["recurring"]["interval"] == interval
+            and recurring.get("interval") == interval
+            and (recurring.get("interval_count") or 1) == interval_count
         ):
             return pr
     return None
@@ -634,21 +714,14 @@ async def _provision_dev_catalog(db, client) -> None:
     for tier in PLAN_CATALOG:
         if not tier["stripe_provisioned"]:
             # Free + custom-contract tiers: upsert local row only, no Stripe.
-            await _upsert_plan(db, tier, _configured_product_id(tier["tier_code"]), None, None)
+            await _upsert_plan(db, tier, _configured_product_id(tier["tier_code"]), {})
             continue
-        configured_monthly, configured_annual = _configured_price_ids(tier["tier_code"])
-        if configured_monthly and configured_annual:
-            await _upsert_plan(
-                db,
-                tier,
-                _configured_product_id(tier["tier_code"]),
-                configured_monthly,
-                configured_annual,
-            )
+        configured = _configured_price_ids(tier["tier_code"])
+        if all(configured.values()):
+            await _upsert_plan(db, tier, _configured_product_id(tier["tier_code"]), configured)
             continue
         product_id = None
-        monthly_id = None
-        annual_id = None
+        price_ids: dict[str, Optional[str]] = {}
         try:
             product = await _find_managed_product(client, tier["tier_code"])
             if not product:
@@ -663,38 +736,25 @@ async def _provision_dev_catalog(db, client) -> None:
                 logger.info("stripe.Product created tier=%s id=%s",
                             tier["tier_code"], product["id"])
             product_id = product["id"]
-            monthly = await _find_managed_price(client, product_id, tier["tier_code"], "month")
-            if not monthly:
-                monthly = client.v1.prices.create({
-                    "product": product_id,
-                    "unit_amount": tier["monthly_price_cents"],
-                    "currency": "usd",
-                    "recurring": {"interval": "month"},
-                    "metadata": {
-                        "equinesync_managed": "true",
-                        "tier_code": tier["tier_code"],
-                        "interval": "month",
-                    },
-                })
-                logger.info("stripe.Price created tier=%s interval=month id=%s",
-                            tier["tier_code"], monthly["id"])
-            monthly_id = monthly["id"]
-            annual = await _find_managed_price(client, product_id, tier["tier_code"], "year")
-            if not annual:
-                annual = client.v1.prices.create({
-                    "product": product_id,
-                    "unit_amount": tier["annual_price_cents"],
-                    "currency": "usd",
-                    "recurring": {"interval": "year"},
-                    "metadata": {
-                        "equinesync_managed": "true",
-                        "tier_code": tier["tier_code"],
-                        "interval": "year",
-                    },
-                })
-                logger.info("stripe.Price created tier=%s interval=year id=%s",
-                            tier["tier_code"], annual["id"])
-            annual_id = annual["id"]
+            for cycle in plan_billing_cycles(tier):
+                interval, interval_count = CYCLE_STRIPE_RECURRING[cycle]
+                price = await _find_managed_price(client, product_id, tier["tier_code"], cycle)
+                if not price:
+                    price = client.v1.prices.create({
+                        "product": product_id,
+                        "unit_amount": plan_price_cents(tier, cycle),
+                        "currency": "usd",
+                        "recurring": {"interval": interval, "interval_count": interval_count},
+                        "metadata": {
+                            "equinesync_managed": "true",
+                            "tier_code": tier["tier_code"],
+                            "interval": interval,
+                            "billing_cycle": cycle,
+                        },
+                    })
+                    logger.info("stripe.Price created tier=%s cycle=%s id=%s",
+                                tier["tier_code"], cycle, price["id"])
+                price_ids[cycle] = price["id"]
         except Exception as ex:
             logger.warning(
                 "Dev Stripe catalog: could not provision tier=%s — "
@@ -702,30 +762,33 @@ async def _provision_dev_catalog(db, client) -> None:
                 "configured. Reason: %s",
                 tier["tier_code"], ex,
             )
-        await _upsert_plan(db, tier, product_id, monthly_id, annual_id)
+        await _upsert_plan(db, tier, product_id, price_ids)
 
 
 async def _validate_prod_catalog(db, client) -> None:
     """Production only — Price IDs must exist in Stripe and match the catalog.
 
     Env vars override the founder-approved static map. Startup aborts with a
-    clear error if a self-service tier has no monthly/annual Price ID, if
-    Stripe cannot retrieve a configured Price, or if a retrieved Price's
-    amount, currency, interval, or active flag disagrees with PLAN_CATALOG
-    (``_price_catalog_mismatch``).
+    clear error if a self-service tier has no Price ID for a period it prices
+    (monthly, annual, and six-month where the catalog carries one), if Stripe
+    cannot retrieve a configured Price, or if a retrieved Price's amount,
+    currency, interval, interval count, or active flag disagrees with
+    PLAN_CATALOG (``_price_catalog_mismatch``).
     """
     missing = []
-    configured: dict[str, tuple[str, str]] = {}
+    configured: dict[str, dict[str, str]] = {}
     for tier in PLAN_CATALOG:
         if not tier["stripe_provisioned"]:
             continue
-        monthly_id, annual_id = _configured_price_ids(tier["tier_code"])
-        if not monthly_id:
-            missing.append(f"{_price_env_vars(tier['tier_code'])[0]} or LIVE_STRIPE_PRICE_IDS[{tier['tier_code']}].monthly")
-        if not annual_id:
-            missing.append(f"{_price_env_vars(tier['tier_code'])[1]} or LIVE_STRIPE_PRICE_IDS[{tier['tier_code']}].annual")
-        if monthly_id and annual_id:
-            configured[tier["tier_code"]] = (monthly_id, annual_id)
+        price_ids = _configured_price_ids(tier["tier_code"])
+        for cycle, price_id in price_ids.items():
+            if not price_id:
+                missing.append(
+                    f"{_price_env_var(tier['tier_code'], cycle)} or "
+                    f"LIVE_STRIPE_PRICE_IDS[{tier['tier_code']}].{cycle}"
+                )
+        if all(price_ids.values()):
+            configured[tier["tier_code"]] = price_ids
     if missing:
         raise RuntimeError(
             f"Production startup: required Stripe Price IDs missing: {missing}"
@@ -734,41 +797,42 @@ async def _validate_prod_catalog(db, client) -> None:
     # Upsert local plans with the validated price IDs (no Stripe product creation in prod).
     for tier in PLAN_CATALOG:
         if not tier["stripe_provisioned"]:
-            await _upsert_plan(db, tier, _configured_product_id(tier["tier_code"]), None, None)
+            await _upsert_plan(db, tier, _configured_product_id(tier["tier_code"]), {})
             continue
-        monthly_id, annual_id = configured[tier["tier_code"]]
+        price_ids = configured[tier["tier_code"]]
         product_id = None
-        for label, price_id in (("monthly", monthly_id), ("annual", annual_id)):
+        for cycle, price_id in price_ids.items():
             try:
                 price = client.v1.prices.retrieve(price_id)
             except stripe.error.StripeError as ex:
                 raise RuntimeError(
-                    f"Production startup: {tier['tier_code']} {label} Price {price_id} "
+                    f"Production startup: {tier['tier_code']} {cycle} Price {price_id} "
                     f"is not a valid Stripe Price: {ex}"
                 ) from ex
-            mismatch = _price_catalog_mismatch(tier, label, price)
+            mismatch = _price_catalog_mismatch(tier, cycle, price)
             if mismatch:
                 raise RuntimeError(
-                    f"Production startup: {tier['tier_code']} {label} Price {price_id} "
+                    f"Production startup: {tier['tier_code']} {cycle} Price {price_id} "
                     f"does not match the catalog: {mismatch}. Store and web prices are equal "
                     f"(FD-2026-09-11-03); fix the Stripe Price or the catalog, then restart."
                 )
-            if label == "monthly":
+            if cycle == "monthly":
                 product_id = price.get("product")
-        await _upsert_plan(db, tier, product_id or _configured_product_id(tier["tier_code"]), monthly_id, annual_id)
+        await _upsert_plan(db, tier, product_id or _configured_product_id(tier["tier_code"]), price_ids)
 
 
-def _price_catalog_mismatch(tier: dict, label: str, price) -> Optional[str]:
+def _price_catalog_mismatch(tier: dict, cycle: str, price) -> Optional[str]:
     """Why a retrieved Stripe Price is not the catalog's price for ``tier`` and
-    ``label`` (``monthly`` / ``annual``), or None when it is.
+    ``cycle`` (``monthly`` / ``six_month`` / ``annual``), or None when it is.
 
     The catalog is the source of truth for every priced tier on the web and in
     the stores (FD-2026-09-11-03), so a configured Price must carry exactly the
-    catalog amount in USD, recur once per month or once per year, and be
-    active. Anything else would show one price on the page and charge another.
+    catalog amount in USD, recur the way the period says (once a month, every
+    six months, once a year), and be active. Anything else would show one
+    price on the page and charge another.
     """
-    expected_amount = tier["monthly_price_cents"] if label == "monthly" else tier["annual_price_cents"]
-    expected_interval = "month" if label == "monthly" else "year"
+    expected_amount = plan_price_cents(tier, cycle)
+    expected_interval, expected_count = CYCLE_STRIPE_RECURRING[cycle]
     recurring = price.get("recurring") or {}
     interval_count = recurring.get("interval_count") or 1
     problems = []
@@ -776,35 +840,48 @@ def _price_catalog_mismatch(tier: dict, label: str, price) -> Optional[str]:
         problems.append(f"amount {price.get('unit_amount')} (catalog {expected_amount})")
     if (price.get("currency") or "").lower() != "usd":
         problems.append(f"currency {price.get('currency')} (catalog usd)")
-    if recurring.get("interval") != expected_interval or interval_count != 1:
+    if recurring.get("interval") != expected_interval or interval_count != expected_count:
         problems.append(
-            f"interval {interval_count} {recurring.get('interval')} (catalog 1 {expected_interval})"
+            f"interval {interval_count} {recurring.get('interval')} "
+            f"(catalog {expected_count} {expected_interval})"
         )
     if price.get("active") is False:
         problems.append("inactive")
     return "; ".join(problems) or None
 
 
-async def _upsert_plan(db, tier, product_id, monthly_price_id, annual_price_id):
+async def _upsert_plan(db, tier, product_id, price_ids: Optional[dict[str, Optional[str]]] = None):
+    """Upsert the ``plans`` row (and the ``subscription_plans`` projection).
+
+    ``price_ids`` maps a billing cycle to its Stripe Price ID; a cycle the
+    tier prices but the caller did not supply falls back to the configured
+    ID (env or live map), and an unpriced cycle is stored as None.
+    """
     product_id = product_id or _configured_product_id(tier["tier_code"])
+    resolved: dict[str, Optional[str]] = {cycle: None for cycle in BILLING_CYCLES}
+    supplied = price_ids or {}
     if tier["stripe_provisioned"]:
-        fallback_monthly, fallback_annual = _configured_price_ids(tier["tier_code"])
-        monthly_price_id = monthly_price_id or fallback_monthly
-        annual_price_id = annual_price_id or fallback_annual
+        fallback = _configured_price_ids(tier["tier_code"])
+        for cycle in plan_billing_cycles(tier):
+            resolved[cycle] = supplied.get(cycle) or fallback.get(cycle)
     update = {
         "tier_code": tier["tier_code"],
         "plan_code": tier["tier_code"],
         "name": tier["name"],
         "description": tier["description"],
         "monthly_price_cents": tier["monthly_price_cents"],
+        "six_month_price_cents": plan_price_cents(tier, "six_month"),
         "annual_price_cents": tier["annual_price_cents"],
+        "billing_cycles": list(plan_billing_cycles(tier)),
+        "store_billing_cycles": list(plan_store_billing_cycles(tier)),
         "feature_limits": tier["feature_limits"],
         "overage": tier.get("overage") or {},
         "contact_sales": tier["contact_sales"],
         "display_order": PLAN_ORDER.get(tier["tier_code"], 999),
         "stripe_product_id": product_id,
-        "stripe_price_id_monthly": monthly_price_id,
-        "stripe_price_id_annual": annual_price_id,
+        "stripe_price_id_monthly": resolved["monthly"],
+        "stripe_price_id_six_month": resolved["six_month"],
+        "stripe_price_id_annual": resolved["annual"],
         "active": True,
     }
     await db.plans.update_one(
@@ -812,10 +889,10 @@ async def _upsert_plan(db, tier, product_id, monthly_price_id, annual_price_id):
         {"$set": update, "$setOnInsert": {"id": tier["tier_code"]}},
         upsert=True,
     )
-    await _upsert_subscription_plan(db, tier, product_id, monthly_price_id, annual_price_id)
+    await _upsert_subscription_plan(db, tier, product_id, resolved)
 
 
-async def _upsert_subscription_plan(db, tier, product_id, monthly_price_id, annual_price_id):
+async def _upsert_subscription_plan(db, tier, product_id, price_ids: dict[str, Optional[str]]):
     plan_code = tier["tier_code"]
     update = {
         "plan_code": plan_code,
@@ -825,11 +902,14 @@ async def _upsert_subscription_plan(db, tier, product_id, monthly_price_id, annu
         "customer_type": _customer_type_for_tier(plan_code),
         "billing_channels": _billing_channels_for_tier(tier),
         "stripe_product_id": product_id,
-        "stripe_monthly_price_id": monthly_price_id,
-        "stripe_annual_price_id": annual_price_id,
+        "stripe_monthly_price_id": price_ids.get("monthly"),
+        "stripe_six_month_price_id": price_ids.get("six_month"),
+        "stripe_annual_price_id": price_ids.get("annual"),
         "apple_monthly_product_id": None,
+        "apple_six_month_product_id": None,
         "apple_annual_product_id": None,
         "monthly_amount": tier["monthly_price_cents"],
+        "six_month_amount": plan_price_cents(tier, "six_month"),
         "annual_amount": tier["annual_price_cents"],
         **_included_limits(tier),
         "contact_sales": bool(tier.get("contact_sales")),
@@ -887,8 +967,7 @@ async def ensure_stripe_catalog(db) -> None:
         # Professional with null Stripe IDs) so /billing/plans returns a
         # consistent catalog in dev when the key is missing.
         for tier in PLAN_CATALOG:
-            monthly_id, annual_id = _configured_price_ids(tier["tier_code"])
-            await _upsert_plan(db, tier, None, monthly_id, annual_id)
+            await _upsert_plan(db, tier, None, _configured_price_ids(tier["tier_code"]))
         await _upsert_addon_catalog(db)
         return
 
@@ -910,6 +989,5 @@ async def ensure_stripe_catalog(db) -> None:
         for tier in PLAN_CATALOG:
             existing = await db.plans.find_one({"tier_code": tier["tier_code"]})
             if not existing:
-                monthly_id, annual_id = _configured_price_ids(tier["tier_code"])
-                await _upsert_plan(db, tier, None, monthly_id, annual_id)
+                await _upsert_plan(db, tier, None, _configured_price_ids(tier["tier_code"]))
         await _upsert_addon_catalog(db)

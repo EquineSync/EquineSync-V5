@@ -10,7 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, Mapping
 
-from core.billing_provisioning import PLAN_CATALOG, PLAN_ORDER
+from core.billing_provisioning import PLAN_CATALOG, PLAN_ORDER, plan_billing_cycles, plan_store_billing_cycles
 
 
 CANONICAL_PLAN_CODES = tuple(tier["tier_code"] for tier in PLAN_CATALOG)
@@ -164,14 +164,22 @@ def plan_to_subscription_plan_shape(plan: Mapping[str, Any]) -> dict[str, Any]:
         "billing_channels": billing_channels_for_plan(plan),
         "stripe_product_id": plan.get("stripe_product_id"),
         "stripe_monthly_price_id": plan.get("stripe_price_id_monthly"),
+        "stripe_six_month_price_id": plan.get("stripe_price_id_six_month"),
         "stripe_annual_price_id": plan.get("stripe_price_id_annual"),
-        # One product id per cycle, identical on both stores (core/store_subscriptions.py).
+        # One product id per cycle the stores sell, identical on both stores
+        # (core/store_subscriptions.py); None for a cycle the stores do not
+        # sell for this tier (D-14: Elite Barn annual, most tiers' six-month).
         "store_monthly_product_id": _store_product_id_or_none(code, "monthly"),
+        "store_six_month_product_id": _store_product_id_or_none(code, "six_month"),
         "store_annual_product_id": _store_product_id_or_none(code, "annual"),
         "apple_monthly_product_id": _store_product_id_or_none(code, "monthly"),
+        "apple_six_month_product_id": _store_product_id_or_none(code, "six_month"),
         "apple_annual_product_id": _store_product_id_or_none(code, "annual"),
         "monthly_amount": plan.get("monthly_price_cents"),
+        "six_month_amount": plan.get("six_month_price_cents"),
         "annual_amount": plan.get("annual_price_cents"),
+        "billing_cycles": list(plan_billing_cycles(plan)),
+        "store_billing_cycles": list(plan_store_billing_cycles(plan)),
         **included,
         "is_active": bool(plan.get("active", True)),
         "contact_sales": bool(plan.get("contact_sales")),
@@ -181,8 +189,8 @@ def plan_to_subscription_plan_shape(plan: Mapping[str, Any]) -> dict[str, Any]:
 
 def _store_product_id_or_none(plan_code: str, cycle: str) -> str | None:
     """Late import: core/store_subscriptions imports this module."""
-    from core.store_subscriptions import STORE_PURCHASABLE_PLAN_CODES, store_product_id
-    if plan_code not in STORE_PURCHASABLE_PLAN_CODES:
+    from core.store_subscriptions import STORE_PURCHASABLE_PLAN_CODES, store_billing_cycles, store_product_id
+    if plan_code not in STORE_PURCHASABLE_PLAN_CODES or cycle not in store_billing_cycles(plan_code):
         return None
     return store_product_id(plan_code, cycle)
 
