@@ -13,8 +13,8 @@
     "total_collected": 3222,
     "selected_non_live": 2033,
     "live_deselected": 1189,
-    "passed": 1877,
-    "failed": 156,
+    "passed": 1892,
+    "failed": 141,
     "errors": 0,
     "skipped": 0
   },
@@ -273,57 +273,32 @@
         "workflow_run_id": 34832627643,
         "artifact_name": "backend-test-report"
       }
+    },
+    {
+      "timestamp_utc": "2026-09-14T13:00:00Z",
+      "pull_request": null,
+      "type": "maintenance_pins_baseline_reduction",
+      "rationale": "Known-failure cleanup plan (14 Sep 2026), PR 2 of 4. Fifteen nodes fixed and verified passing under pytest -m 'not live' before removal. Eight admin7a2/admin7b tests opened files under the Emergent container path /app/ and now resolve from the repo root; one landing pin now reads the FD-2026-09-09-30 sign-up sentence; two BN13a routing pins now describe the readiness-backed SetupProtected guard at /setup/facility and the RoleHome-to-RoleIntake delegation; four BN13b navigation pins now use the renamed dashboardFor helper, the SETUP_ROUTE setup item, the individual owner's Membership item, and a trainer menu without the Reports link, which pointed at the barn:manage-only /reports page and answered 403 for trainers (the one product change in this PR: the dead link is removed, no permission is widened). Counts move 15 from failed to passed. No launch, production, pilot, or unresolved behavior is approved.",
+      "resolved_known_failure_or_error_nodes": [
+        "backend/tests/test_admin_portal_admin7a2.py::test_helpers_module_owns_implementations",
+        "backend/tests/test_admin_portal_admin7a2.py::test_integrations_read_roles_backend_frontend_mirror",
+        "backend/tests/test_admin_portal_admin7a2.py::test_reports_csv_roles_backend_frontend_mirror",
+        "backend/tests/test_admin_portal_admin7a2.py::test_settings_read_roles_backend_frontend_mirror",
+        "backend/tests/test_admin_portal_admin7a2.py::test_subscriptions_uses_ctx_facility_label_map",
+        "backend/tests/test_admin_portal_admin7a2.py::test_users_detail_barn_projection_excludes_subscription_id",
+        "backend/tests/test_admin_portal_admin7b.py::test_frontend_section_caps_mirror_matches_backend",
+        "backend/tests/test_admin_portal_admin7b.py::test_stripe_configured_uses_phase15_env_contract",
+        "backend/tests/test_build_next_13a_role_routing.py::test_app_routes_role_home_and_guards_onboarding",
+        "backend/tests/test_build_next_13a_role_routing.py::test_role_home_is_client_facing_and_not_setup_copy",
+        "backend/tests/test_build_next_13b_role_navigation.py::test_facility_admin_navigation_has_setup_and_business_tools",
+        "backend/tests/test_build_next_13b_role_navigation.py::test_trainer_navigation_avoids_admin_only_routes",
+        "backend/tests/test_build_next_13b_role_navigation.py::test_owner_navigation_is_horse_first_and_uses_safe_placeholders_for_future_tools",
+        "backend/tests/test_build_next_13b_role_navigation.py::test_guardian_and_rider_navigation_do_not_point_to_legacy_lesson_or_admin_pages",
+        "backend/tests/test_landing_horse_passport_copy.py::test_landing_keeps_passport_message_inside_existing_signup_boundaries"
+      ]
     }
   ],
   "known_failure_or_error_nodes": [
-    {
-      "nodeid": "backend/tests/test_admin_portal_admin7a2.py::test_helpers_module_owns_implementations",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_admin_portal_admin7a2",
-      "junit_name": "test_helpers_module_owns_implementations"
-    },
-    {
-      "nodeid": "backend/tests/test_admin_portal_admin7a2.py::test_integrations_read_roles_backend_frontend_mirror",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_admin_portal_admin7a2",
-      "junit_name": "test_integrations_read_roles_backend_frontend_mirror"
-    },
-    {
-      "nodeid": "backend/tests/test_admin_portal_admin7a2.py::test_reports_csv_roles_backend_frontend_mirror",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_admin_portal_admin7a2",
-      "junit_name": "test_reports_csv_roles_backend_frontend_mirror"
-    },
-    {
-      "nodeid": "backend/tests/test_admin_portal_admin7a2.py::test_settings_read_roles_backend_frontend_mirror",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_admin_portal_admin7a2",
-      "junit_name": "test_settings_read_roles_backend_frontend_mirror"
-    },
-    {
-      "nodeid": "backend/tests/test_admin_portal_admin7a2.py::test_subscriptions_uses_ctx_facility_label_map",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_admin_portal_admin7a2",
-      "junit_name": "test_subscriptions_uses_ctx_facility_label_map"
-    },
-    {
-      "nodeid": "backend/tests/test_admin_portal_admin7a2.py::test_users_detail_barn_projection_excludes_subscription_id",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_admin_portal_admin7a2",
-      "junit_name": "test_users_detail_barn_projection_excludes_subscription_id"
-    },
-    {
-      "nodeid": "backend/tests/test_admin_portal_admin7b.py::test_frontend_section_caps_mirror_matches_backend",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_admin_portal_admin7b",
-      "junit_name": "test_frontend_section_caps_mirror_matches_backend"
-    },
-    {
-      "nodeid": "backend/tests/test_admin_portal_admin7b.py::test_stripe_configured_uses_phase15_env_contract",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_admin_portal_admin7b",
-      "junit_name": "test_stripe_configured_uses_phase15_env_contract"
-    },
     {
       "nodeid": "backend/tests/test_build_next_10_staging_uat_closure.py::test_bn10_does_not_claim_launch_or_pilot_approval",
       "outcome": "failure",
@@ -529,12 +504,6 @@
       "junit_name": "test_bn12a_docs_do_not_contain_secret_values_or_launch_approval"
     },
     {
-      "nodeid": "backend/tests/test_build_next_13a_role_routing.py::test_app_routes_role_home_and_guards_onboarding",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_13a_role_routing",
-      "junit_name": "test_app_routes_role_home_and_guards_onboarding"
-    },
-    {
       "nodeid": "backend/tests/test_build_next_13a_role_routing.py::test_bn13a_artifacts_exist",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_13a_role_routing",
@@ -547,12 +516,6 @@
       "junit_name": "test_bn13a_readme_declares_deferred_work_and_no_launch_approval"
     },
     {
-      "nodeid": "backend/tests/test_build_next_13a_role_routing.py::test_role_home_is_client_facing_and_not_setup_copy",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_13a_role_routing",
-      "junit_name": "test_role_home_is_client_facing_and_not_setup_copy"
-    },
-    {
       "nodeid": "backend/tests/test_build_next_13b_role_navigation.py::test_bn13b_artifacts_exist",
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_13b_role_navigation",
@@ -563,30 +526,6 @@
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_13b_role_navigation",
       "junit_name": "test_bn13b_readme_declares_navigation_only_scope"
-    },
-    {
-      "nodeid": "backend/tests/test_build_next_13b_role_navigation.py::test_facility_admin_navigation_has_setup_and_business_tools",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_13b_role_navigation",
-      "junit_name": "test_facility_admin_navigation_has_setup_and_business_tools"
-    },
-    {
-      "nodeid": "backend/tests/test_build_next_13b_role_navigation.py::test_guardian_and_rider_navigation_do_not_point_to_legacy_lesson_or_admin_pages",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_13b_role_navigation",
-      "junit_name": "test_guardian_and_rider_navigation_do_not_point_to_legacy_lesson_or_admin_pages"
-    },
-    {
-      "nodeid": "backend/tests/test_build_next_13b_role_navigation.py::test_owner_navigation_is_horse_first_and_uses_safe_placeholders_for_future_tools",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_13b_role_navigation",
-      "junit_name": "test_owner_navigation_is_horse_first_and_uses_safe_placeholders_for_future_tools"
-    },
-    {
-      "nodeid": "backend/tests/test_build_next_13b_role_navigation.py::test_trainer_navigation_avoids_admin_only_routes",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_build_next_13b_role_navigation",
-      "junit_name": "test_trainer_navigation_avoids_admin_only_routes"
     },
     {
       "nodeid": "backend/tests/test_build_next_13l_role_smoke_prep.py::test_bn13l_artifacts_exist_and_are_prep_only",
@@ -1169,12 +1108,6 @@
       "outcome": "failure",
       "junit_classname": "backend.tests.test_build_next_9_staging_uat_execution",
       "junit_name": "test_bn9_role_by_role_example_uat_covers_all_role_rows_without_overclaiming"
-    },
-    {
-      "nodeid": "backend/tests/test_landing_horse_passport_copy.py::test_landing_keeps_passport_message_inside_existing_signup_boundaries",
-      "outcome": "failure",
-      "junit_classname": "backend.tests.test_landing_horse_passport_copy",
-      "junit_name": "test_landing_keeps_passport_message_inside_existing_signup_boundaries"
     },
     {
       "nodeid": "backend/tests/test_rf18_qa_uat_public_launch_readiness.py::test_rf18_launch_evidence_and_overclaim_guards_are_ready",

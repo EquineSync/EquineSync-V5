@@ -25,9 +25,12 @@ def test_landing_names_horse_ledger_and_passport_as_hero_item():
 def test_landing_keeps_passport_message_inside_existing_signup_boundaries():
     text = " ".join(LANDING.read_text(encoding="utf-8").split())
 
+    # FD-2026-09-09-30 (#81): public sign-up covers the thirteen profile types;
+    # only staff stay invitation-based.
     for phrase in [
-        "Public signup supports owners, barn operators, trainers, and service providers.",
-        "Rider, guardian, and staff accounts remain invitation-based.",
+        "Public signup supports owners, trainers, facility owners and managers, service providers, "
+        "riders over 18, parents and guardians, and prospective owners.",
+        "Staff accounts remain invitation-based.",
     ]:
         assert phrase in text
 
