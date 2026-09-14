@@ -5,8 +5,8 @@ different governance meanings.
 
 | Job | Status role | Meaning |
 | --- | --- | --- |
-| Backend suite is collectable | Required-check candidate | Every intended backend test module imports and collection completes. |
-| Frontend build | Required-check candidate | The frontend dependency install and bundle build complete. |
+| Backend suite is collectable | Required check on `main` (branch protection, strict) | Every intended backend test module imports and collection completes. |
+| Frontend build | Required check on `main` (branch protection, strict) | The frontend dependency install and bundle build complete. |
 | Backend known-failure non-regression gate | Required check on `main` (branch protection, strict; with the baseline at zero since FD-2026-09-14-02 it fails on any failing test) | Runs the full non-live backend set, compares current failures/errors to the reviewed baseline, and fails on new regressions or inventory-control failures. |
 
 No job uses blanket skips, blanket `xfail`, weakened assertions, or
