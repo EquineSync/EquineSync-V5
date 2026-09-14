@@ -42,8 +42,8 @@ from core import signup_profile_types as profile_types
 
 DECIDED_PATH_ROLES = ("horse_owner", "trainer", "barn_owner", "service_provider")
 
-TERMS_VERSION = "2026-09-09"
-PRIVACY_VERSION = "2026-09-09"
+TERMS_VERSION = "2026-09-14"
+PRIVACY_VERSION = "2026-09-14"
 
 HORSE_RELATIONSHIPS = ("owner", "co_owner", "lessee", "authorized_agent", "rider", "guardian", "staff")
 TRAINER_ROLE_TYPES = ("independent", "facility_trainer", "clinician")
