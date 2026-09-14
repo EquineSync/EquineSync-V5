@@ -18,7 +18,7 @@ The 8 Sep founder decision keeps these apart: payment fee tiers stay admin-assig
 
 ## What is true today (verified from source, 8 Sep 2026)
 
-- **Catalog.** Both tiers are in `PLAN_CATALOG`. Free: `stripe_provisioned: false`, manual access. Premium: `stripe_provisioned: true`, 1500 / 18000 cents.
+- **Catalog.** Both tiers are in `PLAN_CATALOG`. Free: `stripe_provisioned: false`, manual access. Premium: `stripe_provisioned: true`, 1500 / 17999 cents (annual $179.99 since FD-2026-09-14-01, D-13).
 - **No live Stripe objects for Premium.** `LIVE_STRIPE_PRODUCT_IDS` and `LIVE_STRIPE_PRICE_IDS` deliberately exclude both provider tiers, and `test_phase15r_stripe_catalog.py` pins that exclusion. Premium therefore depends entirely on `STRIPE_PRICE_SERVICE_PROVIDER_PREMIUM_MONTHLY` / `_ANNUAL` being set.
 - **Production boot.** `ensure_stripe_catalog` → `_validate_prod_catalog` raises `RuntimeError` for any provisioned tier without both price IDs, and `core/lifespan.py` re-raises in production. `test_service_provider_premium_readiness.py` proves both directions: blocked without the Premium IDs, passing with them, blocked again when a configured ID is not a real Stripe Price, and blocked (since 12 September 2026, D-07) when a configured Price's amount, currency, interval, or active flag disagrees with `PLAN_CATALOG`, the case the live `$150` annual Price would have slipped through.
 - **Signup.** A `service_provider` signup defaults to the Free tier, is unpaid, and lands in `pending_review` like trainers and barn owners. Premium is accepted as a signup tier and treated as a modern Stripe plan (`pending_payment` until Checkout completes).
@@ -33,7 +33,7 @@ The 8 Sep founder decision keeps these apart: payment fee tiers stay admin-assig
 | --- | --- | --- | --- |
 | 1 | Confirm what Premium grants beyond Free | Founder | decided 8 Sep: visit notes, client notes, advanced reporting, premium workspace features, document uploads (where storage and access controls are verified), messaging (where permissions, notification rules, and safeguarding boundaries are verified); each enforced only once verified |
 | 1 | Confirm Premium buyers | Founder | decided 8 Sep: service_provider, veterinarian, farrier, admin, barn_manager. Trainers never buy Premium; a trainer upgrade is a trainer-specific plan |
-| 2 | Create the live Stripe product and prices ($15/month, $180/year); set the two `STRIPE_PRICE_SERVICE_PROVIDER_PREMIUM_*` variables on production and the rehearsal environment | Founder | open |
+| 2 | Create the live Stripe product and prices ($15/month, $179.99/year; D-13); set the two `STRIPE_PRICE_SERVICE_PROVIDER_PREMIUM_*` variables on production and the rehearsal environment | Founder | open |
 | 2 | Webhook coverage for checkout, subscription updates, cancellation, dunning, portal changes | Engineering | already handled by the subscriptions webhook (see cutover plan §4.2 for the exact event list) |
 | 3 | Production catalog validation with Premium IDs present / absent | Engineering | done: `test_service_provider_premium_readiness.py` |
 | 3 | Add Premium to the cutover checklist as a blocker | Engineering | done: cutover plan §4.2 |

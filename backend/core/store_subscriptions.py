@@ -6,7 +6,11 @@ layer. This module is the vocabulary and the rules; it talks to no store, no
 RevenueCat, and no Stripe:
 
 - the store product catalogue: one product id per priced tier and billing
-  cycle, identical on both stores, at web parity (``com.equinesync.app.<tier>.<cycle>``);
+  cycle the stores sell, identical on both stores, at web parity
+  (``com.equinesync.app.<tier>.<monthly|six_month|annual>``). A tier whose
+  annual price exceeds Apple's $1,000 ceiling sells a six-month term in the
+  stores instead of annual, at the web's six-month price (D-14); Elite Barn
+  fits no six-month price and sells monthly only in the stores;
 - the mapping from a store product id back to a plan code and cycle;
 - the ``subscriptions`` row a store purchase produces, provider-neutral in the
   Phase 15R sense (``billing_provider`` apple or google, ``purchase_platform``
@@ -28,7 +32,13 @@ import hashlib
 from datetime import datetime, timezone
 from typing import Any, Dict, Mapping, Optional
 
-from core.billing_provisioning import PLAN_CATALOG
+from core.billing_provisioning import (
+    BILLING_CYCLES,
+    PLAN_CATALOG,
+    plan_billing_cycles,
+    plan_price_cents,
+    plan_store_billing_cycles,
+)
 from core.entitlements import (
     ENTITLEMENT_ACTIVE_STATUSES,
     normalize_plan_code,
@@ -54,7 +64,9 @@ STORE_ENV_SANDBOX = "sandbox"
 STORE_ENV_PRODUCTION = "production"
 STORE_ENVIRONMENTS = (STORE_ENV_SANDBOX, STORE_ENV_PRODUCTION)
 
-BILLING_CYCLES = ("monthly", "annual")
+# BILLING_CYCLES is the catalog's ("monthly", "six_month", "annual"); the
+# product id suffix is the cycle name, so RevenueCat's ``$rc_six_month``
+# package attaches ``com.equinesync.app.<tier>.six_month``.
 STORE_PRODUCT_PREFIX = "com.equinesync.app"
 
 # Enterprise and Community Program have no fixed price; a store product needs
@@ -79,18 +91,41 @@ SOURCE_CONFLICT_CODE = "subscription_source_conflict"
 TRANSACTION_HASH_LENGTH = 16
 
 
+def priced_billing_cycles(plan_code: str) -> tuple[str, ...]:
+    """The cycles a tier prices on the web (the cycles a store product id may carry)."""
+    return plan_billing_cycles(plan_by_code(plan_code))
+
+
+def store_billing_cycles(plan_code: str) -> tuple[str, ...]:
+    """The cycles the stores sell for a tier (the products the founder creates)."""
+    return plan_store_billing_cycles(plan_by_code(plan_code))
+
+
 def store_product_id(plan_code: str, cycle: str) -> str:
-    """The store product id for a priced tier and cycle; the same on both stores."""
+    """The store product id for a priced tier and cycle; the same on both stores.
+
+    Any cycle the tier prices on the web has an id, including a cycle the
+    stores do not currently sell (Elite Barn annual exists in App Store
+    Connect unpriced; if Apple later enables the price point the id is
+    already the right one). ``store_product_catalog`` lists only what is sold.
+    """
     code = normalize_plan_code(plan_code)
     if code not in STORE_PURCHASABLE_PLAN_CODES:
         raise ValueError(f"{plan_code!r} is not sold in the stores")
     if cycle not in BILLING_CYCLES:
         raise ValueError(f"unknown billing cycle {cycle!r}")
+    if cycle not in priced_billing_cycles(code):
+        raise ValueError(f"{plan_code!r} has no {cycle} price")
     return f"{STORE_PRODUCT_PREFIX}.{code}.{cycle}"
 
 
 def parse_store_product_id(product_id: str) -> tuple[str, str]:
-    """Return ``(plan_code, cycle)`` for a store product id, or raise ValueError."""
+    """Return ``(plan_code, cycle)`` for a store product id, or raise ValueError.
+
+    Tolerant on the inbound side: a product for any cycle the tier prices on
+    the web resolves, whether or not the stores list it today, so a paid
+    purchase is never dropped as ``unknown_product``.
+    """
     raw = (product_id or "").strip()
     prefix = STORE_PRODUCT_PREFIX + "."
     if not raw.startswith(prefix):
@@ -102,21 +137,27 @@ def parse_store_product_id(product_id: str) -> tuple[str, str]:
     code = normalize_plan_code(code)
     if code not in STORE_PURCHASABLE_PLAN_CODES:
         raise ValueError(f"store product for a tier that is not sold in the stores: {product_id!r}")
+    if cycle not in priced_billing_cycles(code):
+        raise ValueError(f"store product for a cycle the tier does not price: {product_id!r}")
     return code, cycle
 
 
 def store_amount_cents(plan_code: str, cycle: str) -> Optional[int]:
     """Web parity: the store price is the catalogue price for the cycle."""
-    plan = plan_by_code(plan_code)
-    return plan.get("monthly_price_cents") if cycle == "monthly" else plan.get("annual_price_cents")
+    return plan_price_cents(plan_by_code(plan_code), cycle)
 
 
 def store_product_catalog() -> list[Dict[str, Any]]:
-    """Every store product: what the founder creates on both consoles."""
+    """Every store product: what the founder creates on both consoles.
+
+    One row per priced tier and cycle the stores sell: monthly and annual
+    for most tiers; monthly and six-month for Advanced Barn and Trainer +
+    Lesson Program (50); monthly only for Elite Barn (D-14).
+    """
     rows = []
     for code in STORE_PURCHASABLE_PLAN_CODES:
         plan = plan_by_code(code)
-        for cycle in BILLING_CYCLES:
+        for cycle in store_billing_cycles(code):
             rows.append({
                 "plan_code": code,
                 "display_name": plan.get("name"),

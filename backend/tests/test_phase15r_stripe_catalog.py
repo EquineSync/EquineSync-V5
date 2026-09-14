@@ -114,7 +114,7 @@ def test_latest_founder_limits_are_in_plan_catalog():
     assert plans["service_provider_free"]["feature_limits"]["calendar_visibility"] is True
     assert plans["service_provider_free"]["feature_limits"]["appointment_scheduling"] is True
     assert plans["service_provider_premium"]["monthly_price_cents"] == 1500
-    assert plans["service_provider_premium"]["annual_price_cents"] == 18000
+    assert plans["service_provider_premium"]["annual_price_cents"] == 17999
     assert plans["service_provider_premium"]["stripe_provisioned"] is True
     assert plans["service_provider_premium"]["feature_limits"]["premium_provider_features"] is True
     assert plans["private_owner_plus"]["feature_limits"]["horses"] == 5

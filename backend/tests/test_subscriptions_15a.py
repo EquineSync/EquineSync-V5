@@ -104,7 +104,7 @@ def test_plans_catalog_returns_updated_pricing_tiers():
     assert plans["individual_owner"]["annual_price_cents"] == 14900
     assert plans["service_provider_free"]["monthly_price_cents"] == 0
     assert plans["service_provider_premium"]["monthly_price_cents"] == 1500
-    assert plans["service_provider_premium"]["annual_price_cents"] == 18000
+    assert plans["service_provider_premium"]["annual_price_cents"] == 17999
     assert plans["starter_barn"]["monthly_price_cents"] == 6999
     assert plans["starter_barn"]["annual_price_cents"] == 69900
     assert plans["advanced_barn"]["monthly_price_cents"] == 14999

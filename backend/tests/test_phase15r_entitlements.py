@@ -93,7 +93,7 @@ def test_service_provider_premium_is_paid_provider_plan():
     assert provider_premium["customer_type"] == "service_provider"
     assert provider_premium["billing_channels"] == ["stripe", "apple", "google"]
     assert provider_premium["monthly_amount"] == 1500
-    assert provider_premium["annual_amount"] == 18000
+    assert provider_premium["annual_amount"] == 17999
 
 
 def test_self_service_paid_plans_are_provider_neutral_for_web_and_ios():

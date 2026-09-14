@@ -204,6 +204,28 @@ def test_an_initial_purchase_creates_the_store_row_points_the_barn_and_projects_
     assert RAW_TRANSACTION not in flat and RAW_ORIGINAL not in flat
 
 
+def test_a_six_month_app_store_purchase_maps_from_the_product_id_suffix(secret):
+    """FD-2026-09-14-01: the six-month period the stores sell where Apple's
+    ceiling blocks annual. The receiver reads the product id, never the
+    RevenueCat package identifier, so ``$rc_six_month`` needs no change here;
+    the row carries the cycle and the parity amount, and the store's own
+    charged price (D-13 variances) is not what the row records."""
+    db = _DB()
+    _seed(db, USER)
+    client = _client(db)
+    r = _post(client, _event("INITIAL_PURCHASE", event_id="e-6m", at=T0, store="APP_STORE",
+                             product="com.equinesync.app.advanced_barn.six_month", price=749.99,
+                             expiration_ms=T0 + 182 * 86_400_000, entitlement_ids=["advanced_barn"]))
+    assert r.status_code == 200, r.text
+    assert r.json()["handled"] is True
+    row = db.subscriptions.rows[0]
+    assert row["billing_provider"] == "apple" and row["purchase_platform"] == "ios"
+    assert row["plan_tier_code"] == "advanced_barn" and row["billing_cycle"] == "six_month"
+    assert row["amount_cents"] == plan_by_code("advanced_barn")["six_month_price_cents"] == 74999
+    assert row["store_product_id"] == "com.equinesync.app.advanced_barn.six_month"
+    assert row["entitlements_snapshot"] == plan_by_code("advanced_barn")["feature_limits"]
+
+
 def test_the_same_event_id_is_processed_once(secret):
     db = _DB()
     _seed(db, USER)

@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core.audit import record as audit_record
+from core.billing_provisioning import CYCLE_MONTHS
 from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 from core.permissions import require, require_capability
 
@@ -98,32 +99,29 @@ def _monthly_equivalent_cents(
          `_h_subscription_updated` only stores `stripe_price_id`, not
          the dollar amount.
 
-    Annual cycle → divided by 12. Returns 0 only when both sources are
-    missing or the cycle is unrecognised.
+    Annual cycle → divided by 12, six-month → divided by 6
+    (``core.billing_provisioning.CYCLE_MONTHS``). Returns 0 only when both
+    sources are missing or the cycle is unrecognised.
     """
     amount = sub.get("amount_cents")
     if not isinstance(amount, (int, float)) or amount <= 0:
         amount = None
 
     cycle = (sub.get("billing_cycle") or "").lower()
+    months = CYCLE_MONTHS.get(cycle)
+    if not months:
+        return 0
 
     if amount is None and plans_by_tier:
         plan = plans_by_tier.get(sub.get("plan_tier_code") or "")
         if plan:
-            if cycle == "annual":
-                amount = plan.get("annual_price_cents")
-            elif cycle == "monthly":
-                amount = plan.get("monthly_price_cents")
+            amount = plan.get(f"{cycle}_price_cents")
         if not isinstance(amount, (int, float)) or amount <= 0:
             amount = None
 
     if amount is None:
         return 0
-    if cycle == "annual":
-        return int(round(amount / 12))
-    if cycle == "monthly":
-        return int(amount)
-    return 0
+    return int(round(amount / months))
 
 
 async def _load_plans_by_tier(db) -> Dict[str, Dict[str, Any]]:
@@ -132,7 +130,7 @@ async def _load_plans_by_tier(db) -> Dict[str, Dict[str, Any]]:
     this in hot paths, hoist into a TTL cache."""
     plans = await db.plans.find(
         {}, {"_id": 0, "tier_code": 1,
-             "monthly_price_cents": 1, "annual_price_cents": 1},
+             "monthly_price_cents": 1, "six_month_price_cents": 1, "annual_price_cents": 1},
     ).to_list(length=100)
     return {p["tier_code"]: p for p in plans if p.get("tier_code")}
 

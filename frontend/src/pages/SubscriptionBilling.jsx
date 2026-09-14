@@ -44,8 +44,9 @@ import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Prim
 import { BrandLoader } from "../components/BrandLoader";
 import {
   STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES,
-  SUBSCRIBABLE_TIERS, sortPlans, formatCents, annualSavingsPct, daysUntil,
-  isPlanCheckoutable,
+  SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
+  isPlanCheckoutable, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
+  CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
 } from "../lib/subscriptionBilling";
 
 // Gate 7: manual/free access tiers never go through Stripe. Mirrors the
@@ -249,8 +250,8 @@ export default function SubscriptionBilling() {
   const isTrialing = sub?.status === "trialing";
   const trialDays = isTrialing ? daysUntil(sub?.trial_end) : null;
 
-  const resumeMonthlyOk = isPlanCheckoutable(currentPlan, "monthly");
-  const resumeAnnualOk = isPlanCheckoutable(currentPlan, "annual");
+  // One resume button per cycle the plan prices (monthly first).
+  const resumeCycles = currentPlan ? planCycles(currentPlan) : ["monthly", "annual"];
   const resumePending = isResumable && SUBSCRIBABLE_TIERS.has(planTier) && !resumeMonthlyOk && !resumeAnnualOk;
 
   return (
@@ -328,24 +329,25 @@ export default function SubscriptionBilling() {
               )}
               {!nativeShell && !storeSourced && SUBSCRIBABLE_TIERS.has(planTier) && !resumePending && (
                 <>
-                  <button
-                    onClick={() => launchCheckout(planTier, "monthly")}
-                    disabled={busyAction.startsWith("checkout:") || !resumeMonthlyOk}
-                    data-testid={`subscription-resume-${planTier}-monthly`}
-                    className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
-                    title={resumeMonthlyOk ? "Resume on the monthly cycle" : "Monthly cycle is unavailable for this plan"}
-                  >
-                    Resume monthly <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() => launchCheckout(planTier, "annual")}
-                    disabled={busyAction.startsWith("checkout:") || !resumeAnnualOk}
-                    data-testid={`subscription-resume-${planTier}-annual`}
-                    className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium border border-equine-lavenderDeep/50 text-equine-lavenderDeep hover:bg-equine-lavenderSoft/15 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
-                    title={resumeAnnualOk ? "Resume on the annual cycle" : "Annual cycle is unavailable for this plan"}
-                  >
-                    Resume annual
-                  </button>
+                  {resumeCycles.map((c, i) => {
+                    const ok = isPlanCheckoutable(currentPlan, c);
+                    return (
+                      <button
+                        key={c}
+                        onClick={() => launchCheckout(planTier, c)}
+                        disabled={busyAction.startsWith("checkout:") || !ok}
+                        data-testid={`subscription-resume-${planTier}-${c}`}
+                        className={
+                          i === 0
+                            ? "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
+                            : "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium border border-equine-lavenderDeep/50 text-equine-lavenderDeep hover:bg-equine-lavenderSoft/15 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
+                        }
+                        title={ok ? `Resume on the ${CYCLE_SENTENCE[c]} cycle` : `${CYCLE_TITLE[c]} cycle is unavailable for this plan`}
+                      >
+                        Resume {CYCLE_SENTENCE[c]} {i === 0 && <ArrowRight className="w-3.5 h-3.5" />}
+                      </button>
+                    );
+                  })}
                 </>
               )}
               {!nativeShell && !storeSourced && resumePending && (
@@ -380,7 +382,7 @@ export default function SubscriptionBilling() {
                 )}
                 {sub?.billing_cycle && (
                   <span className="text-[11.5px] uppercase tracking-[0.2em] text-equine-inkSoft">
-                    {sub.billing_cycle === "annual" ? "Annual cycle" : "Monthly cycle"}
+                    {CYCLE_TITLE[sub.billing_cycle] || sub.billing_cycle} cycle
                   </span>
                 )}
               </div>
@@ -532,7 +534,7 @@ export default function SubscriptionBilling() {
           <>
             <SectionEyebrow>Choose a plan</SectionEyebrow>
             <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed">
-              Pick a plan to see monthly and annual options. Plans renew through your device&apos;s subscription settings.
+              Pick a plan to see the billing options offered for it. Plans renew through your device&apos;s subscription settings.
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5" data-testid="subscription-store-plan-grid">
               {plans
@@ -559,7 +561,7 @@ export default function SubscriptionBilling() {
       <>
       <SectionEyebrow>Change plan</SectionEyebrow>
       <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed">
-        Switching plans starts a new Stripe Checkout. Annual cycles use the
+        Switching plans starts a new Stripe Checkout. Six-month and annual cycles use the
         catalog price. Invited owner access stays separate from self-paid individual-owner memberships.
       </p>
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5" data-testid="subscription-plan-grid">
@@ -653,24 +655,21 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
   // Phase 15.C — auto-snap the toggle to whichever cycle is actually
   // checkoutable so the user never lands on a disabled CTA by default. Falls
   // back to "monthly" for contact-sales plans (where the toggle is hidden).
-  const initialCycle = plan.has_monthly
-    ? "monthly"
-    : plan.has_annual
-    ? "annual"
-    : "monthly";
+  const initialCycle = storeMode ? "monthly" : firstAvailableCycle(plan) || "monthly";
   const [cycle, setCycle] = useState(initialCycle);
-  const monthly = plan.monthly_price_cents;
-  const annual = plan.annual_price_cents;
-  const savings = annualSavingsPct(plan);
+  // The cycles this card offers: on the web every cycle the plan prices
+  // (monthly, six-month where D-14 gave the tier one, annual); in the shell
+  // the cycles the stores sell for it (Elite Barn: monthly only).
+  const cardCycles = storeMode ? storeCycles(plan) : planCycles(plan);
   const isCurrent = plan.tier_code === currentTier;
   const isCurrentCycle = isCurrent && currentCycle === cycle;
   const contactSales = !!plan.contact_sales;
   // storeMode (FD-2026-09-11-03): the store sells the tier; Stripe price ids
-  // do not gate the call to action, and the paywall carries both cycles.
+  // do not gate the call to action, and the paywall carries the store's cycles.
   const checkoutKey = storeMode ? `store:${plan.tier_code}` : `checkout:${plan.tier_code}:${cycle}`;
   const busy = busyAction === checkoutKey;
   const checkoutable = storeMode || isPlanCheckoutable(plan, cycle);
-  const noCyclesAvailable = !storeMode && !contactSales && !plan.has_monthly && !plan.has_annual;
+  const noCyclesAvailable = !storeMode && !contactSales && !isPlanCheckoutable(plan);
 
   const handleClick = () => {
     if (contactSales) {
@@ -688,11 +687,11 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
     : noCyclesAvailable
     ? "Billing setup pending"
     : !checkoutable
-    ? `${cycle === "monthly" ? "Monthly" : "Annual"} unavailable`
+    ? `${CYCLE_TITLE[cycle]} unavailable`
     : isCurrentCycle
     ? "Current plan"
     : isCurrent
-    ? `Switch to ${cycle}`
+    ? `Switch to ${CYCLE_SENTENCE[cycle]}`
     : busy
     ? "Opening…"
     : `Switch to ${plan.name || plan.tier_code}`;
@@ -715,54 +714,42 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
         )}
       </div>
 
-      {!contactSales && (storeMode || plan.has_monthly || plan.has_annual) && (
+      {!contactSales && (storeMode || isPlanCheckoutable(plan)) && cardCycles.length > 1 && (
         <div className="inline-flex bg-equine-soft rounded-full p-0.5 mb-4" data-testid={`plan-cycle-toggle-${plan.tier_code}`}>
-          <button
-            type="button"
-            onClick={() => setCycle("monthly")}
-            disabled={!storeMode && !plan.has_monthly}
-            className={`px-3 py-1.5 text-[11.5px] tracking-wide rounded-full transition-colors ${
-              cycle === "monthly"
-                ? "bg-equine-elevated text-equine-ink shadow-sm"
-                : "text-equine-inkMuted hover:text-equine-ink disabled:opacity-40"
-            }`}
-            data-testid={`plan-cycle-monthly-${plan.tier_code}`}
-          >
-            Monthly
-          </button>
-          <button
-            type="button"
-            onClick={() => setCycle("annual")}
-            disabled={!storeMode && !plan.has_annual}
-            className={`px-3 py-1.5 text-[11.5px] tracking-wide rounded-full transition-colors inline-flex items-center gap-1.5 ${
-              cycle === "annual"
-                ? "bg-equine-elevated text-equine-ink shadow-sm"
-                : "text-equine-inkMuted hover:text-equine-ink disabled:opacity-40"
-            }`}
-            data-testid={`plan-cycle-annual-${plan.tier_code}`}
-          >
-            Annual
-            {savings != null && (
-              <span className="text-[10px] tracking-wider uppercase text-equine-lavenderDeep font-medium" data-testid={`plan-savings-${plan.tier_code}`}>
-                Save {savings}%
-              </span>
-            )}
-          </button>
+          {cardCycles.map((c) => {
+            const savings = cycleSavingsPct(plan, c);
+            return (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setCycle(c)}
+                disabled={!storeMode && !isPlanCheckoutable(plan, c)}
+                className={`px-3 py-1.5 text-[11.5px] tracking-wide rounded-full transition-colors inline-flex items-center gap-1.5 ${
+                  cycle === c
+                    ? "bg-equine-elevated text-equine-ink shadow-sm"
+                    : "text-equine-inkMuted hover:text-equine-ink disabled:opacity-40"
+                }`}
+                data-testid={`plan-cycle-${c}-${plan.tier_code}`}
+              >
+                {CYCLE_LABEL[c]}
+                {savings != null && (
+                  <span className="text-[10px] tracking-wider uppercase text-equine-lavenderDeep font-medium" data-testid={`plan-savings-${c}-${plan.tier_code}`}>
+                    Save {savings}%
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
       )}
 
       <div className="mb-4">
         {contactSales ? (
           <div className="font-display text-3xl text-equine-ink">Let&apos;s talk</div>
-        ) : cycle === "monthly" ? (
-          <div className="font-display text-3xl text-equine-ink">
-            {formatCents(monthly)}
-            <span className="text-[12px] text-equine-inkSoft font-sans ml-1">/mo</span>
-          </div>
         ) : (
           <div className="font-display text-3xl text-equine-ink">
-            {formatCents(annual)}
-            <span className="text-[12px] text-equine-inkSoft font-sans ml-1">/yr</span>
+            {formatCents(priceCentsForCycle(plan, cycle))}
+            <span className="text-[12px] text-equine-inkSoft font-sans ml-1">{CYCLE_SUFFIX[cycle]}</span>
           </div>
         )}
         {plan.description && (

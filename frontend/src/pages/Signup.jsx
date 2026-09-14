@@ -5,7 +5,8 @@ import { api, tokens } from "../lib/api";
 import { Logo } from "../components/Logo";
 import { Check, ArrowRight, ArrowLeft } from "lucide-react";
 import {
-  PLAN_ORDER, sortPlans, formatCents, annualSavingsPct, isPlanCheckoutable,
+  CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, PLAN_ORDER, availableCycles, cycleSavingsPct, effectiveCycle,
+  firstAvailableCycle, formatCents, isPlanCheckoutable, priceCentsForCycle, sortPlans,
 } from "../lib/subscriptionBilling";
 import {
   ENROLLMENT_CONTEXT_BY_ID, ENROLLMENT_PATH_BY_ROLE, FACILITY_CONTACT_FIELDS, FACILITY_SERVICES, PROFILE_TYPE_BY_ID,
@@ -413,7 +414,7 @@ export default function Signup() {
       // the time we get here at least one is guaranteed.
       let cycleToUse = signupCycle;
       if (!isPlanCheckoutable(selectedPlan, cycleToUse)) {
-        cycleToUse = signupCycle === "monthly" ? "annual" : "monthly";
+        cycleToUse = firstAvailableCycle(selectedPlan) || cycleToUse;
       }
       const { data } = await api.post("/subscriptions/checkout", {
         plan_tier_code: tier,
@@ -910,7 +911,7 @@ export default function Signup() {
                   role="tablist"
                   aria-label="Billing cycle"
                 >
-                  {["monthly", "annual"].map((c) => (
+                  {(availableCycles(plans).length ? availableCycles(plans) : ["monthly", "annual"]).map((c) => (
                     <button
                       key={c}
                       type="button"
@@ -922,7 +923,7 @@ export default function Signup() {
                           : "text-white/65 hover:text-white"
                       }`}
                     >
-                      {c}
+                      {CYCLE_LABEL[c]}
                     </button>
                   ))}
                 </div>
@@ -943,11 +944,10 @@ export default function Signup() {
                   const isFree = LOCAL_FREE_TIERS.has(p.tier_code) || p.monthly_price_cents === 0;
                   const isContactSales = !!p.contact_sales;
                   const featureRows = buildPlanFeatureRows(p);
-                  const priceCents =
-                    signupCycle === "annual" && p.annual_price_cents != null
-                      ? p.annual_price_cents
-                      : p.monthly_price_cents;
-                  const savings = annualSavingsPct(p);
+                  // A plan that does not price the chosen cycle shows monthly.
+                  const cardCycle = effectiveCycle(p, signupCycle);
+                  const priceCents = priceCentsForCycle(p, cardCycle);
+                  const savings = cycleSavingsPct(p, cardCycle);
                   return (
                     <button
                       key={p.tier_code}
@@ -972,12 +972,12 @@ export default function Signup() {
                           <>
                             {formatCents(priceCents)}
                             <span className="text-[12px] text-white/40 font-sans">
-                              {signupCycle === "annual" ? " /yr" : " /mo"}
+                              {` ${CYCLE_SUFFIX[cardCycle]}`}
                             </span>
                           </>
                         )}
                       </div>
-                      {signupCycle === "annual" && savings != null && !isContactSales && !isFree && (
+                      {cardCycle !== "monthly" && savings != null && !isContactSales && !isFree && (
                         <div className="mt-1 text-[10.5px] tracking-[0.2em] uppercase text-brand-lilac" data-testid={`signup-savings-${p.tier_code}`}>
                           Save {savings}%
                         </div>
@@ -1020,17 +1020,17 @@ export default function Signup() {
                   </a>
                 ) : (() => {
                   // Phase 15.C — gate the paid CTA on Stripe price-ID readiness
-                  // (has_monthly / has_annual from /api/billing/plans). When
-                  // neither cycle has a price ID, the backend would 500 on
-                  // /api/subscriptions/checkout; surface a "Billing setup
-                  // pending" message instead. When only one cycle is available
-                  // we silently force that cycle.
+                  // (has_monthly / has_six_month / has_annual from
+                  // /api/billing/plans). When no cycle has a price ID, the
+                  // backend would 500 on /api/subscriptions/checkout; surface a
+                  // "Billing setup pending" message instead. When the chosen
+                  // cycle is unavailable we fall back to the first that is.
                   const selectedPlan = plans.find((p) => p.tier_code === tier);
                   // In the shell the store sells the tier; Stripe price ids do not gate it.
                   const cycleOk = nativeShell || isPlanCheckoutable(selectedPlan, signupCycle);
-                  const noCycles = !nativeShell && selectedPlan && !selectedPlan.contact_sales && !selectedPlan.has_monthly && !selectedPlan.has_annual;
-                  const otherCycle = signupCycle === "monthly" ? "annual" : "monthly";
-                  const otherOk = isPlanCheckoutable(selectedPlan, otherCycle);
+                  const noCycles = !nativeShell && selectedPlan && !selectedPlan.contact_sales && !isPlanCheckoutable(selectedPlan);
+                  const otherCycle = firstAvailableCycle(selectedPlan);
+                  const otherOk = !!otherCycle && otherCycle !== signupCycle;
                   return (
                     <div className="flex flex-col items-end gap-2">
                       <button
@@ -1056,8 +1056,8 @@ export default function Signup() {
                           data-testid="signup-cycle-fallback-hint"
                           className="text-white/60 text-[12px] text-right max-w-[280px]"
                         >
-                          {signupCycle === "monthly" ? "Monthly" : "Annual"} pricing for {selectedPlan?.name || tier} isn&apos;t available yet —
-                          we&apos;ll start you on {otherCycle} instead.
+                          {CYCLE_LABEL[signupCycle]} pricing for {selectedPlan?.name || tier} isn&apos;t available yet —
+                          we&apos;ll start you on the {CYCLE_SENTENCE[otherCycle]} cycle instead.
                         </div>
                       )}
                     </div>

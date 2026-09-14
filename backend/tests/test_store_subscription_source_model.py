@@ -62,11 +62,15 @@ def test_every_priced_tier_has_one_product_per_cycle_and_contract_and_free_tiers
     }
     assert ss.CONTRACT_ONLY_PLAN_CODES == {"enterprise", "community_program"}
     catalog = ss.store_product_catalog()
-    assert len(catalog) == 2 * len(PRICED)
+    # One product per cycle the stores sell: monthly on every priced tier,
+    # annual on the six whose annual fits Apple's ceiling, six-month on the
+    # two that sell it instead (D-14; test_six_month_billing_cycle.py pins the
+    # per-tier detail).
+    assert len(catalog) == 2 * len(PRICED) - 1
     for row in catalog:
         plan = plan_by_code(row["plan_code"])
-        expected = plan["monthly_price_cents"] if row["billing_cycle"] == "monthly" else plan["annual_price_cents"]
-        assert row["amount_cents"] == expected, row  # web parity
+        assert row["billing_cycle"] in ss.store_billing_cycles(row["plan_code"])
+        assert row["amount_cents"] == plan[f"{row['billing_cycle']}_price_cents"], row  # web parity
         assert row["product_id"] == f"com.equinesync.app.{row['plan_code']}.{row['billing_cycle']}"
         assert row["stores"] == ["app_store", "play"]
         assert ss.parse_store_product_id(row["product_id"]) == (row["plan_code"], row["billing_cycle"])

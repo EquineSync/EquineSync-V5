@@ -8,8 +8,11 @@
 // - the RevenueCat app user id is the EquineSync user id: logIn(user.id)
 //   runs whenever a session is live and before any purchase, so the webhook
 //   receiver (routes/store_subscriptions_webhook.py) can resolve the account;
-// - one RevenueCat offering per priced tier, identifier = plan code, with a
-//   monthly and an annual package; the paywall for that offering is the
+// - one RevenueCat offering per priced tier, identifier = plan code, with one
+//   package per cycle the stores sell for it ($rc_monthly and $rc_annual;
+//   $rc_monthly and $rc_six_month for Advanced Barn and Trainer + Lesson
+//   Program 50, $rc_monthly only for Elite Barn, whose annual prices exceed
+//   Apple's price ceiling, D-14); the paywall for that offering is the
 //   purchase step, Customer Center is the manage step, restorePurchases the
 //   restore step the stores require;
 // - the backend learns every purchase, renewal, and change through the
@@ -134,7 +137,7 @@ export const paywallOutcome = (result) => {
 };
 
 // The purchase step: RevenueCat's paywall for the tier's offering, which
-// shows the monthly and annual packages at the store's own price and runs
+// shows the packages the store sells for it at the store's own price and runs
 // the native purchase sheet. The plan is chosen in EquineSync; the store
 // takes it from there.
 export const presentStorePaywall = async (planCode) => {

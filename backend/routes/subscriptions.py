@@ -24,7 +24,7 @@ import stripe
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
-from core.billing_provisioning import ADDON_PRICE_CATALOG, PLAN_CATALOG, PLAN_ORDER
+from core.billing_provisioning import ADDON_PRICE_CATALOG, BILLING_CYCLES, PLAN_CATALOG, PLAN_ORDER
 from core.stripe_client import (
     construct_webhook_event,
     stripe_client,
@@ -96,7 +96,7 @@ def _is_production() -> bool:
 
 class CheckoutBody(BaseModel):
     plan_tier_code: str
-    billing_cycle: str                # "monthly" | "annual"
+    billing_cycle: str                # "monthly" | "six_month" | "annual" (core.billing_provisioning.BILLING_CYCLES)
     origin_url: str                   # frontend origin for success/cancel URLs
 
 
@@ -111,12 +111,19 @@ def _plan_to_public(plan: dict) -> dict:
         "name": plan["name"],
         "description": plan["description"],
         "monthly_price_cents": plan.get("monthly_price_cents"),
+        # D-14: only the tiers whose annual price exceeds Apple's ceiling
+        # carry a six-month price; every other tier answers None here.
+        "six_month_price_cents": plan.get("six_month_price_cents"),
         "annual_price_cents": plan.get("annual_price_cents"),
+        # The cycles the stores sell for this tier (the shell's picker shows
+        # only these; the web shows every priced cycle with a Stripe Price).
+        "store_billing_cycles": list(plan.get("store_billing_cycles") or []),
         "feature_limits": plan.get("feature_limits") or {},
         "overage": plan.get("overage") or {},
         "contact_sales": bool(plan.get("contact_sales")),
         "display_order": plan.get("display_order", PLAN_ORDER.get(plan["tier_code"], 999)),
         "has_monthly": bool(plan.get("stripe_price_id_monthly")),
+        "has_six_month": bool(plan.get("stripe_price_id_six_month")),
         "has_annual": bool(plan.get("stripe_price_id_annual")),
     }
 
@@ -345,8 +352,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         scrubbed = []
         for p in plans:
             pub = _plan_to_public(p)
-            for k in ("stripe_price_id_monthly", "stripe_price_id_annual",
-                      "stripe_product_id", "has_monthly", "has_annual"):
+            for k in ("stripe_price_id_monthly", "stripe_price_id_six_month", "stripe_price_id_annual",
+                      "stripe_product_id", "has_monthly", "has_six_month", "has_annual"):
                 pub.pop(k, None)
             scrubbed.append(pub)
         response.headers["Cache-Control"] = "public, max-age=300"
@@ -574,8 +581,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _require_checkout_permission(user, tier)
         if tier not in SUBSCRIBABLE_TIERS:
             raise HTTPException(400, f"Tier '{tier}' is not subscribable. Choose one of {sorted(SUBSCRIBABLE_TIERS)}.")
-        if cycle not in ("monthly", "annual"):
-            raise HTTPException(400, "billing_cycle must be 'monthly' or 'annual'.")
+        if cycle not in BILLING_CYCLES:
+            raise HTTPException(400, f"billing_cycle must be one of {', '.join(BILLING_CYCLES)}.")
         # FD-2026-09-11-03: one active subscription per account from one source.
         # An account whose active subscription was sold by the App Store or
         # Google Play changes or cancels it there, never through a second
@@ -590,7 +597,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         plan = await db.plans.find_one({"tier_code": tier, "active": True}, {"_id": 0})
         if not plan:
             raise HTTPException(500, f"Plan '{tier}' not yet provisioned in this environment.")
-        price_id = plan.get("stripe_price_id_monthly") if cycle == "monthly" else plan.get("stripe_price_id_annual")
+        # A cycle the tier does not price (six-month on most tiers) is a client
+        # error, not a provisioning gap; a priced cycle with no Price ID is.
+        if plan.get(f"{cycle}_price_cents") is None:
+            raise HTTPException(400, f"Plan '{tier}' is not sold on the {cycle} cycle.")
+        price_id = plan.get(f"stripe_price_id_{cycle}")
         if not price_id:
             raise HTTPException(500, f"Plan '{tier}' is missing a Stripe Price for cycle={cycle}.")
 

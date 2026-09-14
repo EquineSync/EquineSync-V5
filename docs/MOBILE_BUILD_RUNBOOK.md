@@ -173,7 +173,7 @@ share URLs the app builds from it are valid. Links to the web host open inside t
 
 ## 11. Store subscriptions (FD-2026-09-11-03)
 
-Subscriptions are sold inside the shell through Apple In-App Purchase and Google Play Billing with RevenueCat as the store-billing layer; every priced tier at web parity, product ids `com.equinesync.app.<tier>.<monthly|annual>` identical on both stores (`backend/core/store_subscriptions.py` lists them: `python -c "from core.store_subscriptions import store_product_catalog; print(store_product_catalog())"` from `backend/`). Sandbox during the pilot (FD-2026-09-11-04).
+Subscriptions are sold inside the shell through Apple In-App Purchase and Google Play Billing with RevenueCat as the store-billing layer; every priced tier at web parity, product ids `com.equinesync.app.<tier>.<monthly|six_month|annual>` identical on both stores (`backend/core/store_subscriptions.py` lists them: `python -c "from core.store_subscriptions import store_product_catalog; print(store_product_catalog())"` from `backend/`). Apple's price list ends at $1,000.00, so the three tiers whose annual price exceeds it sell a different term in the stores (FD-2026-09-14-01): Advanced Barn and Trainer + Lesson Program 50 sell monthly and **six-month** (the web sells the same six-month term at the same price), Elite Barn sells monthly only; their annual prices stay web-only. Sandbox during the pilot (FD-2026-09-11-04).
 
 ### 11.1 The webhook (built, slice 2)
 
@@ -193,7 +193,7 @@ What the receiver does with each event is documented at the top of the route mod
 
 - **Keys, at build time from the vault, never on the service and never committed**: `REACT_APP_REVENUECAT_KEY_IOS` and `REACT_APP_REVENUECAT_KEY_ANDROID` (the apps' public SDK keys). For a build against RevenueCat's Test Store (no store agreements needed; simulators and devices), set `REACT_APP_REVENUECAT_KEY_TEST_STORE` and `REACT_APP_REVENUECAT_USE_TEST_STORE=true`. A build without a key shows "In-app subscriptions are not available in this build" and offers nothing to buy.
 - **Identity**: the SDK is configured once per app run and `logIn(user.id)` runs whenever a session is live, before any purchase; logout calls `logOut`. This is the app user id contract the webhook receiver relies on.
-- **Purchase**: the membership page (`/billing/subscription`) lists the priced tiers; choosing one presents RevenueCat's paywall for the offering named after the plan code, which shows the monthly and annual packages and runs the native purchase sheet. Sign-up inside the shell hands the chosen tier to that page (`?store_tier=`). Enterprise and Community Program never appear in the shell.
+- **Purchase**: the membership page (`/billing/subscription`) lists the priced tiers; choosing one presents RevenueCat's paywall for the offering named after the plan code, which shows the packages the store sells for that tier (monthly and annual; monthly and six-month for Advanced Barn and Trainer + Lesson Program 50; monthly only for Elite Barn) and runs the native purchase sheet. The backend maps a six-month purchase from the product id suffix, not from the RevenueCat package identifier, so `$rc_six_month` needs no receiver change. Sign-up inside the shell hands the chosen tier to that page (`?store_tier=`). Enterprise and Community Program never appear in the shell.
 - **After the purchase** the backend is the source of truth: the shell polls `/subscriptions/me` until the webhook has written the store row (usually seconds), then reloads.
 - **Restore** ("Restore purchases", always visible in the shell) calls `restorePurchases`; **manage** ("Manage subscription", on a store-bought row) opens RevenueCat's Customer Center, which hands off to the store's own subscription management.
 - **One source at a time**: a subscription bought on the web shows "This subscription is managed outside the app" inside the shell with no purchase or portal action; a subscription bought in the app shows "managed through the App Store / Google Play" on the web with no Stripe portal, and a web checkout for that account answers 409 (slice 1).
@@ -201,7 +201,27 @@ What the receiver does with each event is documented at the top of the route mod
 
 ### 11.3 Products, testers, and the sandbox purchase proof (founder side)
 
-- **Products**: one auto-renewable subscription per priced tier and cycle on each store, identifiers `com.equinesync.app.<tier>.<monthly|annual>`, prices at web parity; the exact list with cents comes from `python -c "from core.store_subscriptions import store_product_catalog; print(store_product_catalog())"` run in `backend/`. In RevenueCat: one entitlement and one offering per tier, identifier = plan code, packages `$rc_monthly` and `$rc_annual` (Cowork directive 4).
+- **Products**: one auto-renewable subscription per priced tier and cycle the stores sell, identifiers `com.equinesync.app.<tier>.<monthly|six_month|annual>`, prices at web parity; the list below is `python -c "from core.store_subscriptions import store_product_catalog; print(store_product_catalog())"` run in `backend/` on 14 Sep 2026. In RevenueCat: one entitlement and one offering per tier, identifier = plan code, packages `$rc_monthly` and `$rc_annual`, or `$rc_monthly` and `$rc_six_month` for Advanced Barn and Trainer + Lesson Program 50, or `$rc_monthly` only for Elite Barn (Cowork directive 4, FD-2026-09-14-01). Service Provider Premium annual is $179.99 on the web and in the stores ($180.00 is not an Apple price point; D-13, FD-2026-09-14-01). The three annual products created before the ceiling was known (Advanced Barn, Elite Barn, Trainer + Lesson Program 50) stay in App Store Connect unpriced and unattached in RevenueCat: never delete them, a deleted product id can never be reused. App Store Connect requires the first subscription to be submitted together with a new app version, so the first TestFlight build after the products exist carries them through App Review.
+
+  | Tier | Cycle | Product id (both stores) | Price |
+  | --- | --- | --- | --- |
+  | `individual_owner` | monthly | `com.equinesync.app.individual_owner.monthly` | $14.99 |
+  | `individual_owner` | annual | `com.equinesync.app.individual_owner.annual` | $149.00 |
+  | `service_provider_premium` | monthly | `com.equinesync.app.service_provider_premium.monthly` | $15.00 |
+  | `service_provider_premium` | annual | `com.equinesync.app.service_provider_premium.annual` | $179.99 |
+  | `private_owner_plus` | monthly | `com.equinesync.app.private_owner_plus.monthly` | $29.99 |
+  | `private_owner_plus` | annual | `com.equinesync.app.private_owner_plus.annual` | $299.00 |
+  | `starter_barn` | monthly | `com.equinesync.app.starter_barn.monthly` | $69.99 |
+  | `starter_barn` | annual | `com.equinesync.app.starter_barn.annual` | $699.00 |
+  | `advanced_barn` | monthly | `com.equinesync.app.advanced_barn.monthly` | $149.99 |
+  | `advanced_barn` | six_month | `com.equinesync.app.advanced_barn.six_month` | $749.99 |
+  | `elite_barn` | monthly | `com.equinesync.app.elite_barn.monthly` | $299.99 |
+  | `trainer_no_lesson` | monthly | `com.equinesync.app.trainer_no_lesson.monthly` | $59.99 |
+  | `trainer_no_lesson` | annual | `com.equinesync.app.trainer_no_lesson.annual` | $599.00 |
+  | `trainer_lesson_15` | monthly | `com.equinesync.app.trainer_lesson_15.monthly` | $99.99 |
+  | `trainer_lesson_15` | annual | `com.equinesync.app.trainer_lesson_15.annual` | $999.00 |
+  | `trainer_lesson_50` | monthly | `com.equinesync.app.trainer_lesson_50.monthly` | $179.99 |
+  | `trainer_lesson_50` | six_month | `com.equinesync.app.trainer_lesson_50.six_month` | $899.99 |
 - **Testers**: App Store Connect › Users and Access › Sandbox testers for the founder and pilot testers; Play Console › License testing for the same accounts on the `Pilot` internal track. Test Store builds need neither.
 - **The sandbox purchase proof (FD-2026-09-11-04)**: on an iPhone and an Android, signed in as a test account, open Membership, choose a plan, complete the sandbox purchase sheet, and confirm the page shows the plan active with "Manage subscription"; then `GET /api/subscriptions/me` (with the account's token) shows `billing_provider` `apple` or `google`, `store_environment` `sandbox`, and the plan. Record the plan, state, and amount only, never a transaction identifier or a screenshot of the store sheet with account details. Then "Restore purchases" on a second device signed in as the same account shows the plan there too. This proof moves the rubric item `store_subscriptions` to gated; the live activation proof at the public release moves it to launch-ready.
 

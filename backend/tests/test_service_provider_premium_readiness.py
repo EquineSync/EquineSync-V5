@@ -118,8 +118,29 @@ def _live_map_price_ids() -> set:
     return {pid for pair in bp.LIVE_STRIPE_PRICE_IDS.values() for pid in pair.values()}
 
 
+# The six-month Prices (D-14) are env-configured like Premium until the
+# founder records them in the live map; every production-shaped test sets
+# them so Premium stays the only tier whose IDs are genuinely missing.
+SIX_MONTH_ENV = {
+    tier_code: bp._price_env_var(tier_code, "six_month")
+    for tier_code in ("advanced_barn", "trainer_lesson_50")
+}
+SIX_MONTH_PRICE_IDS = {tier_code: f"price_test_{tier_code}_six_month" for tier_code in SIX_MONTH_ENV}
+
+
+def _six_month_prices() -> Dict[str, Dict[str, Any]]:
+    cents = {t["tier_code"]: t for t in bp.PLAN_CATALOG}
+    return {
+        price_id: _price(cents[tier_code]["six_month_price_cents"], "month",
+                         recurring={"interval": "month", "interval_count": 6},
+                         product=bp.LIVE_STRIPE_PRODUCT_IDS.get(tier_code, "prod_fake"))
+        for tier_code, price_id in SIX_MONTH_PRICE_IDS.items()
+    }
+
+
 def _live_map_prices() -> Dict[str, Dict[str, Any]]:
-    """Every live-map Price at exactly the catalog's amount and interval."""
+    """Every live-map Price at exactly the catalog's amount and interval, plus
+    the env-configured six-month Prices at theirs."""
     cents = {t["tier_code"]: t for t in bp.PLAN_CATALOG}
     prices = {}
     for tier_code, pair in bp.LIVE_STRIPE_PRICE_IDS.items():
@@ -127,10 +148,11 @@ def _live_map_prices() -> Dict[str, Dict[str, Any]]:
                                          product=bp.LIVE_STRIPE_PRODUCT_IDS.get(tier_code, "prod_fake"))
         prices[pair["annual"]] = _price(cents[tier_code]["annual_price_cents"], "year",
                                         product=bp.LIVE_STRIPE_PRODUCT_IDS.get(tier_code, "prod_fake"))
+    prices.update(_six_month_prices())
     return prices
 
 
-PREMIUM_PRICES = {"price_test_premium_monthly": _price(1500, "month"), "price_test_premium_annual": _price(18000, "year")}
+PREMIUM_PRICES = {"price_test_premium_monthly": _price(1500, "month"), "price_test_premium_annual": _price(17999, "year")}
 
 
 def _clear_price_env(monkeypatch):
@@ -143,6 +165,8 @@ def _production_env(monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("STRIPE_API_KEY", "stripe_test_key_placeholder")
     _clear_price_env(monkeypatch)
+    for tier_code, env_name in SIX_MONTH_ENV.items():
+        monkeypatch.setenv(env_name, SIX_MONTH_PRICE_IDS[tier_code])
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +176,7 @@ def _production_env(monkeypatch):
 def test_premium_is_provisioned_in_the_catalog_but_absent_from_the_live_map():
     tier = next(t for t in bp.PLAN_CATALOG if t["tier_code"] == PREMIUM)
     assert tier["stripe_provisioned"] is True
-    assert tier["monthly_price_cents"] == 1500 and tier["annual_price_cents"] == 18000
+    assert tier["monthly_price_cents"] == 1500 and tier["annual_price_cents"] == 17999   # D-13: $179.99, an Apple price point
     assert PREMIUM not in bp.LIVE_STRIPE_PRICE_IDS and PREMIUM not in bp.LIVE_STRIPE_PRODUCT_IDS
     assert bp._price_env_vars(PREMIUM) == (PREMIUM_MONTHLY_ENV, PREMIUM_ANNUAL_ENV)
 
@@ -193,7 +217,8 @@ def test_production_catalog_validates_with_premium_price_ids_present(monkeypatch
 
     # Every provisioned tier's two prices were retrieved, Premium's included
     # (the validator retrieves each ID at least once; some more than once).
-    expected_ids = _live_map_price_ids() | {"price_test_premium_monthly", "price_test_premium_annual"}
+    expected_ids = (_live_map_price_ids() | set(SIX_MONTH_PRICE_IDS.values())
+                    | {"price_test_premium_monthly", "price_test_premium_annual"})
     assert set(fake.calls) == expected_ids
     # And the local plan row for Premium carries the validated IDs.
     premium_rows = [u for u in db.plans.updates if u["query"] == {"tier_code": PREMIUM}]
@@ -201,7 +226,7 @@ def test_production_catalog_validates_with_premium_price_ids_present(monkeypatch
     stored = premium_rows[-1]["update"]["$set"]
     assert stored["stripe_price_id_monthly"] == "price_test_premium_monthly"
     assert stored["stripe_price_id_annual"] == "price_test_premium_annual"
-    assert stored["monthly_price_cents"] == 1500 and stored["annual_price_cents"] == 18000
+    assert stored["monthly_price_cents"] == 1500 and stored["annual_price_cents"] == 17999
 
 
 def test_production_boot_blocks_when_a_premium_price_id_is_not_a_real_stripe_price(monkeypatch):
@@ -220,7 +245,7 @@ def test_production_boot_blocks_when_a_premium_price_id_is_not_a_real_stripe_pri
 def test_production_boot_blocks_when_a_configured_price_amount_disagrees_with_the_catalog(monkeypatch):
     """D-07 (store-billing rework note, 12 Sep 2026): the live Premium annual
     Price was found at $150 ("two months free") while the catalog, the web
-    page, and the RevenueCat product say $180. Existence alone let that boot;
+    page, and the RevenueCat product said $180 (now $179.99, D-13). Existence alone let that boot;
     the amount check refuses it and names both numbers."""
     _production_env(monkeypatch)
     monkeypatch.setenv(PREMIUM_MONTHLY_ENV, "price_test_premium_monthly")
@@ -235,15 +260,15 @@ def test_production_boot_blocks_when_a_configured_price_amount_disagrees_with_th
 
     message = str(ex.value)
     assert f"{PREMIUM} annual Price price_test_premium_annual does not match the catalog" in message
-    assert "amount 15000 (catalog 18000)" in message and "FD-2026-09-11-03" in message
+    assert "amount 15000 (catalog 17999)" in message and "FD-2026-09-11-03" in message
     assert not [u for u in db.plans.updates if u["query"] == {"tier_code": PREMIUM}]
 
 
 @pytest.mark.parametrize("bad_price, expected", [
-    (_price(18000, "month"), "interval 1 month (catalog 1 year)"),
-    (_price(18000, "year", recurring={"interval": "year", "interval_count": 2}), "interval 2 year (catalog 1 year)"),
-    (_price(18000, "year", currency="eur"), "currency eur (catalog usd)"),
-    (_price(18000, "year", active=False), "inactive"),
+    (_price(17999, "month"), "interval 1 month (catalog 1 year)"),
+    (_price(17999, "year", recurring={"interval": "year", "interval_count": 2}), "interval 2 year (catalog 1 year)"),
+    (_price(17999, "year", currency="eur"), "currency eur (catalog usd)"),
+    (_price(17999, "year", active=False), "inactive"),
 ])
 def test_production_boot_blocks_when_a_configured_price_is_the_right_amount_but_the_wrong_price(monkeypatch, bad_price, expected):
     _production_env(monkeypatch)
