@@ -58,6 +58,14 @@ follow-up.
 It is assigned from `backend/tests/live_test_allowlist.txt`, a reviewed list of
 repository-relative pytest selectors.
 
+The allowlist also carries an "Archived-evidence suites" section
+(FD-2026-09-14-02): Build-Next, RF18, and RF19 tests that assert a V4 closure
+package exists at the repo root or under `outputs/`. Those packages were not
+imported into V5 (see `docs/BUILD_NEXT_EVIDENCE_ARCHIVE.md`), so the tests are
+deselected the same way live tests are, their scripts still run and report
+`blocked`, and a suite comes back off the list in the PR that repeats its
+evidence capture in V5. The listing approves nothing.
+
 The allowlist uses two selector forms:
 
 | Form | Meaning |
