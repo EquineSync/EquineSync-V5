@@ -233,6 +233,9 @@ def _checkout(client: TestClient, tier: str, cycle: str):
 
 def test_checkout_accepts_six_month_where_priced_and_names_the_price_that_is_missing(monkeypatch):
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_placeholder")
+    # The route allow-lists origin_url from APP_BASE_URL / FRONTEND_URL; pin it
+    # here so the test does not depend on the machine's .env (CI sets neither).
+    monkeypatch.setenv("APP_BASE_URL", "http://localhost:3000")
     db = _DB()
     db.barns.rows.append({"id": "barn-1", "name": "Barn", "account_type": "facility"})
     db.plans.rows.append({**plan_by_code("advanced_barn"), "active": True,
