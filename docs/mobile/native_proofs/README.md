@@ -12,7 +12,13 @@ Full account of the run: PR #99 and `docs/MOBILE_BUILD_RUNBOOK.md` section 9.
 | `android-emulator-test-store-purchase-sheet.jpg` | Android emulator, individual owner | RevenueCat Test Store sheet for `com.equinesync.app.individual_owner.monthly` (simulated, no money moves) |
 | `android-emulator-test-store-purchased.jpg` | same | the shell after the simulated purchase resolved `purchased` |
 
-Not proven here: push delivery to an iOS device. The iOS shell registered an FCM token from the
+Push delivery to the founder's iPhone was proven on 13 Sep 2026: a Debug build signed under team D9UV2ZSFR5,
+signed in as the barn manager, registered an FCM token through the plugin's token event, and the founder's
+push proof was accepted by Firebase (API 200, FCM 200) once the APNs key was present in Firebase's
+Development slot. Earlier that day the same send failed with `THIRD_PARTY_AUTH_ERROR`; see the runbook,
+section 9, for the two-slot rule and the wrong-file failure mode.
+
+Earlier note, kept for the record: push delivery to an iOS device was not proven on 12 Sep. The iOS shell registered an FCM token from the
 simulator, but Firebase answered `401 UNAUTHENTICATED / THIRD_PARTY_AUTH_ERROR` on send, which is
 Firebase failing to authenticate with Apple's push service for this app (the APNs authentication key
 upload in the Firebase console, Cowork workstream A). The iPhone install itself waits on an Apple ID
