@@ -69,6 +69,19 @@ def test_the_catalog_prices_six_months_on_the_two_tiers_under_the_ceiling_and_no
         bp.plan_price_cents(plan_by_code("advanced_barn"), "quarterly")
 
 
+def test_service_provider_premium_annual_is_an_apple_price_point_on_web_and_store_alike():
+    """D-13 (founder, 14 Sep 2026): $180.00 is not an Apple price point, and
+    parity means one price, so the catalog carries $179.99 and the store
+    product, the Stripe Price, and the row all follow it."""
+    premium = plan_by_code("service_provider_premium")
+    assert premium["annual_price_cents"] == 17999 and premium["monthly_price_cents"] == 1500
+    assert ss.store_amount_cents("service_provider_premium", "annual") == 17999
+    stripe_shaped = {"unit_amount": 17999, "currency": "usd", "active": True,
+                     "recurring": {"interval": "year", "interval_count": 1}}
+    assert bp._price_catalog_mismatch(premium, "annual", stripe_shaped) is None
+    assert bp._price_catalog_mismatch(premium, "annual", {**stripe_shaped, "unit_amount": 18000}) == "amount 18000 (catalog 17999)"
+
+
 def test_the_stores_sell_six_month_instead_of_annual_on_those_tiers_and_monthly_only_on_elite():
     by_code = {t["tier_code"]: t for t in bp.PLAN_CATALOG}
     assert bp.plan_store_billing_cycles(by_code["advanced_barn"]) == ("monthly", "six_month")
@@ -296,7 +309,7 @@ def _all_prices() -> Dict[str, Dict[str, Any]]:
         prices[pair["annual"]] = _price(cents[code]["annual_price_cents"], "year",
                                         product=bp.LIVE_STRIPE_PRODUCT_IDS[code])
     prices["price_prem_m"] = _price(1500, "month")
-    prices["price_prem_a"] = _price(18000, "year")
+    prices["price_prem_a"] = _price(17999, "year")
     return prices
 
 

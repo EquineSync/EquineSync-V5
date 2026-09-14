@@ -304,7 +304,9 @@ PLAN_CATALOG = [
         "name": "Service Provider Premium",
         "description": "For independent service providers who need premium scheduling, client notes, documents, and provider visibility.",
         "monthly_price_cents": 1500,
-        "annual_price_cents": 18000,
+        # D-13 (founder, 14 Sep 2026): $180.00 is not an Apple price point, so
+        # the annual price is $179.99 on the web and in both stores alike.
+        "annual_price_cents": 17999,
         "feature_limits": {
             "users": 1,
             "staff_seats": 0,

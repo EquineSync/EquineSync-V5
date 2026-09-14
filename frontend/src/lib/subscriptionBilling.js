@@ -106,7 +106,10 @@ export const cycleSavingsPct = (plan, cycle) => {
   if (!months || months === 1 || m == null || total == null || m <= 0 || total <= 0) return null;
   const full = m * months;
   if (total >= full) return null;
-  return Math.round(((full - total) / full) * 100);
+  const pct = Math.round(((full - total) / full) * 100);
+  // A price-point rounding (Service Provider Premium annual $179.99 against
+  // 12 x $15.00) is not a discount worth a badge.
+  return pct > 0 ? pct : null;
 };
 
 // Annual-vs-monthly savings: rounded whole percent. Returns null when one of
