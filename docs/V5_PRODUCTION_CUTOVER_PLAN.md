@@ -15,7 +15,7 @@ Every fact below marked *verified* was read from the repository or the Render AP
 | Gate D app-development service | `equinesync-api-app-development` (`srv-dac5ttp5efls73flnsgg`), V5 `main`, deployed by `.github/workflows/deploy.yml` on every push to `main`; readiness gate green on current `main` since PR #42. | verified |
 | V5 `release/production` branch | Exists at `e5d3d2a` (1 Sep 2026, merge of PR #5). 47 commits behind `main`, 1 merge commit ahead. Nothing has been promoted since. | verified (`git`) |
 | Deploy workflow, production job | Manual `workflow_dispatch` with `target=production`, refuses any ref other than `refs/heads/release/production`, needs GitHub environment `production` with secret `PRODUCTION_RENDER_SERVICE_ID`, secret `RENDER_API_KEY`, and variable `PRODUCTION_HEALTH_URL`. | verified (`deploy.yml`) |
-| Production frontend | `frontend/vercel.json` exists; the frontend reads `REACT_APP_BACKEND_URL`. Which Vercel project serves `app.equine-sync.com`, and which repo/branch it builds from, was not checked. | to confirm |
+| Production frontend | `frontend/vercel.json` exists; the frontend reads `REACT_APP_BACKEND_URL`. Which Vercel project serves `app.equine-sync.com`, and which repo/branch it builds from, was not checked. | to confirm From cutover the canonical host is `www.equine-sync.com` (4.6). |
 | Production database | Atlas project "Equine Sync", cluster `ESProduction`, database `equinesync_production` (the 8 Sep `barn_id` audit ran against it). | verified (audit run) |
 
 Nothing built in V5 since 1 Sep runs in production. Production is V4 code.
@@ -95,7 +95,7 @@ Copy from the V4 service what is unchanged and add what V5 introduced. Values ne
 | Required in production | `JWT_SECRET` (strong), `CORS_ORIGINS` (exact origins), `STRIPE_API_KEY` (live) | Config validation aborts startup otherwise. |
 | Stripe prices | the nine `STRIPE_PRICE_*` pairs above, or rely on the live map for the eight that have one, plus the two `_SIX_MONTH` Prices | Premium is the one with no map entry; the six-month Prices are env-only until recorded in the map. |
 | Stripe webhooks | the four secrets above | |
-| URLs | `APP_BASE_URL`, `PUBLIC_FRONTEND_URL`, `FRONTEND_URL`, `WEBSITE_URL`, `APP_DOWNLOAD_URL` | Checkout success/cancel URLs are built from `APP_BASE_URL`. |
+| URLs | `APP_BASE_URL`, `PUBLIC_FRONTEND_URL`, `FRONTEND_URL`, `WEBSITE_URL`, `APP_DOWNLOAD_URL`, `ALLOWED_BILLING_ORIGINS` | Checkout success/cancel URLs are built from `APP_BASE_URL`. From cutover the canonical web host is **`https://www.equine-sync.com`** (section 4.6): `APP_BASE_URL`, `PUBLIC_FRONTEND_URL`, `FRONTEND_URL` and `ALLOWED_BILLING_ORIGINS` carry it, `CORS_ORIGINS` lists it beside the shell origins, and `WEBSITE_URL` is `https://www.equine-sync.com` too unless a separate marketing site exists. The production boot check (`core/production_environment_proof.py`) refuses any other frontend host once the code change in 4.6 lands. |
 | Email | `RESEND_API_KEY`, `RESEND_FROM`, `EMAIL_LOGO_URL` | |
 | SMS | `TWILIO_*`, `TWILIO_SMS_ENABLED=false` until A2P approval | G1 task. |
 | Documents | `DOCUSIGN_*` | Only when the DocuSign production gate (G1) closes. |
@@ -141,6 +141,39 @@ Expanded launch uses staged automation, not blanket activation. Under FD-2026-09
 
 Set the `DISABLE_*` variables explicitly on the production service rather than relying on defaults, so the cutover-day state is recorded in the environment itself. Each later activation is a single environment change and a Render redeploy; record the date and the evidence reviewed in the founder decisions log.
 
+### 4.6 Canonical web host: `www.equine-sync.com` (founder direction, 14 Sep 2026)
+
+The public address of the product becomes **`https://www.equine-sync.com/`**, so the privacy policy lands at **`https://www.equine-sync.com/privacy`** and the terms at `https://www.equine-sync.com/terms`. Today `www.equine-sync.com`, `app.equine-sync.com`, and the bare `equine-sync.com` all resolve to the same Vercel deployment and serve identical content, so the address already answers; this step makes it canonical and moves every reference that still says `app.`. The API host `api.equine-sync.com` and the Stripe webhook URL do not change.
+
+Do this as one code PR plus the founder-side settings below, and land the PR on `release/production` **before** cutover-day step 5, because the production boot check refuses a frontend host other than the canonical one and the shells bake the hostname into their origin.
+
+**Code PR (engineering, about a day):**
+
+| Where | Change |
+| --- | --- |
+| `render.yaml` | `PUBLIC_FRONTEND_URL`, `FRONTEND_URL`, `CORS_ORIGINS` → `https://www.equine-sync.com` (the checked-in values are the development service's; production values are set in the dashboard, 4.3). |
+| `backend/core/config.py` | `CANONICAL_PRODUCTION_CORS_ORIGINS`: `https://www.equine-sync.com`, `capacitor://www.equine-sync.com` (iOS shell), keep `https://app.equine-sync.com` and `capacitor://app.equine-sync.com` for one release so an un-updated installed shell keeps working, then remove them. |
+| `backend/core/production_environment_proof.py` | `DEFAULT_FRONTEND_URL` and the canonical-host check → `www.equine-sync.com`. |
+| `backend/mailer.py` | default app URL and `EMAIL_LOGO_URL` fallback → `https://www.equine-sync.com`; verification and reset links follow `PUBLIC_FRONTEND_URL`. |
+| `frontend/capacitor.config.json` and its two synced copies under `ios/` and `android/` | `server.hostname` → `www.equine-sync.com`; run `cap sync`; both shells need a new build (TestFlight and Play internal) because the origin is baked in. |
+| `frontend/public/index.html`, `frontend/public/privacy/index.html`, `frontend/public/terms/index.html` | "Open App" link and footer links → `https://www.equine-sync.com`. |
+| Tests and seeds that pin the host | `test_config.py`, `test_stripe_live_config_readiness.py`, `test_stripe_live_environment_contract.py`, `test_auth_email_templates.py`, `test_native_shell_*`, the BN12a/BN13n seed scripts and their tests. |
+| Docs | `docs/MOBILE_BUILD_RUNBOOK.md` section 9.1 (shell origin), this plan's section 1 row on the production frontend, `docs/LEGAL_PAGES.md` (the public URL of each page). |
+
+**Founder-side settings (no code):**
+
+1. Vercel project → Domains: make `www.equine-sync.com` the primary domain; set `app.equine-sync.com` and `equine-sync.com` to **redirect (308)** to it. Existing bookmarks, emailed links, and the old shell origin keep working through the redirect. Confirm `https://www.equine-sync.com/privacy` and `/terms` answer 200 after the change.
+2. Production service environment (4.3): `APP_BASE_URL`, `PUBLIC_FRONTEND_URL`, `FRONTEND_URL`, `ALLOWED_BILLING_ORIGINS`, `WEBSITE_URL` → `https://www.equine-sync.com`; `CORS_ORIGINS` → `https://www.equine-sync.com` (the shell origins come from the canonical list in code).
+3. App Store Connect and Google Play: privacy policy URL `https://www.equine-sync.com/privacy`, support URL on the same host; the store privacy questionnaires reference the same page.
+4. Stripe dashboard: nothing to change; Checkout return URLs are built from `APP_BASE_URL` at request time. Sentry: update allowed origins if they are restricted.
+5. Firebase / RevenueCat: nothing; neither keys on the web hostname.
+
+**One privacy page, one version.** The repository carries two privacy pages: the versioned React page (`frontend/src/pages/LegalPage.jsx`, `docs/LEGAL_PAGES.md`, the version the backend records at sign-up, still `DRAFT_PENDING_LEGAL_REVIEW`) and a static file from the SMS opt-in work (`frontend/public/privacy/index.html`) that `frontend/vercel.json` rewrites `/privacy` to, so the web serves the static file and the versioned page is shadowed. Before the store listings cite the URL, make `/privacy` one document: fold the SMS consent and data-sharing section into the versioned page, remove the `/privacy` and `/terms` rewrites from `vercel.json`, and keep the static file only if carrier compliance requires a standalone copy, in which case it links to the versioned page as the policy of record. Then finish the legal-review sequence in `docs/LEGAL_PAGES.md` so the page the stores link to is the approved version, not the draft.
+
+**Verification, before cutover-day step 10:** `curl -sI https://app.equine-sync.com/privacy` answers 308 to `https://www.equine-sync.com/privacy`; `https://www.equine-sync.com/privacy` answers 200 with the approved version stamp; the production boot log shows the canonical-host check passing; a fresh shell build signs in and its origin is accepted (no CORS error on `/api/auth/me`); a Stripe test checkout returns to `https://www.equine-sync.com/billing/success`.
+
+Note: the frontend deployment is currently serving an older build than this repository (the served privacy page predates the committed one), consistent with section 1's open question about which repository and branch the Vercel project builds from. Resolve that first; verify the hostname change against the V5 build, not the one live today.
+
 ## 5. Cutover day
 
 1. Rehearsal (section 3) passed within the last 7 days on the current `release/production` head.
@@ -152,7 +185,7 @@ Set the `DISABLE_*` variables explicitly on the production service rather than r
 7. Run the `barn_id` audit against production; confirm the standalone owner's null is intact and `audit_log` missing is 0.
 8. Run the launch migrations on production, exactly as rehearsed: `cd backend && python scripts/launch_migrations.py --json launch-migrations-dry-run.json`, compare the pending counts and unresolved list with the rehearsal, then `python scripts/launch_migrations.py --apply --json launch-migrations-applied.json` (FD-2026-09-09-02, `docs/LAUNCH_MIGRATIONS.md`). Every applied category writes a `launch_migration.<category>` audit entry.
 9. Smoke: login, `/auth/me`, one horse ledger read, one invoice list, admin portal `/api/admin/portal/me`.
-10. Frontend: confirm the production frontend build points at the same API URL and is built from the V5 frontend (to confirm, section 1).
+10. Frontend: confirm the production frontend build points at the same API URL and is built from the V5 frontend (to confirm, section 1), that `www.equine-sync.com` is the Vercel primary domain with `app.` and the bare domain redirecting to it, and that `https://www.equine-sync.com/privacy` and `/terms` answer 200 with the approved version stamp (4.6).
 11. Leave all `STRIPE_LIVE_*` flags off. Enable per surface in later, separate founder-approved steps.
 
 ## 6. Rollback
