@@ -139,6 +139,14 @@ One-time native steps:
 - Xcode: enable the **Push Notifications** capability and **Background Modes › Remote notifications** on the App target; this writes the entitlement file, which is committed.
 - Android: nothing beyond the file; `android/app/build.gradle` applies the Google services plugin when `google-services.json` is present.
 - iOS, beyond the file and the capability: `App/AppDelegate.swift` forwards the two APNs registration callbacks through the Capacitor notification names (`capacitorDidRegisterForRemoteNotifications`, `capacitorDidFailToRegisterForRemoteNotifications`), which `@capacitor-firebase/messaging` needs to pair the APNs token with an FCM token (plugin README, iOS section). Committed on 12 Sep 2026; without it the shell never obtains a token. The README's third callback (silent data-only messages) is deliberately not wired: RF16 adds no native background processing.
+- Firebase keeps two APNs authentication key slots per iOS app, Development and Production, and picks
+  one by the push environment of the build that registered the token. A Debug build installed from Xcode
+  uses a development profile (`aps-environment` = development), so it needs the Development slot; TestFlight
+  and App Store builds use the Production slot. Upload the same `.p8` to both. Firebase does not verify that
+  an uploaded file matches the typed Key ID: on 13 Sep 2026 a wrong file in the Development slot produced
+  `401 UNAUTHENTICATED / THIRD_PARTY_AUTH_ERROR` on every send while Apple accepted the vault key directly;
+  re-uploading the vault file (`APPLE_APNS_KEY_P8`, Key ID LSU9MK656R, Team D9UV2ZSFR5) fixed it at once.
+  Signing out and in does not always mint a new FCM token; a reinstall does.
 - API CORS for the shells: the iOS shell's origin is `capacitor://localhost` and the Android shell's is `https://localhost`. Neither is in `CANONICAL_PRODUCTION_CORS_ORIGINS` (`backend/core/config.py`) or the Render `CORS_ORIGINS` value (`render.yaml`), so the pilot API rejects the shells' requests at the preflight until both origins are added. Found on 12 Sep 2026 against the local API; the local proof set `CORS_ORIGINS` explicitly.
 - Android emulator proofs need a Google APIs system image (`system-images;android-36;google_apis;arm64-v8a`): on the plain AOSP image Firebase Cloud Messaging logs "Google Play services missing" and never returns a token. The emulator may also still carry the retired Expo harness under the same package id `com.equinesync.app`; `adb uninstall com.equinesync.app` before installing the shell, since the debug signatures differ and `adb install -r` fails.
 - The web app has no `appUrlOpen` handler, so no route inside the shell can be reached by URL; the monitoring-proof route is opened for the proof by pointing Capacitor's `server.url` at a local web server for that build only (never committed).
