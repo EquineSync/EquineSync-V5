@@ -38,15 +38,19 @@ def test_rubric_covers_every_area_and_every_rf_module():
     assert set(rubric.RF_MODULES) <= referenced
 
 
-def test_rules_reject_unproven_claims_and_outline_less_gaps(tmp_path):
+def test_rules_reject_unproven_claims_and_outline_less_gaps(tmp_path, monkeypatch):
+    # The known-failure baseline only shrinks and has been empty since
+    # FD-2026-09-14-02, so the test_not_in_baseline rule is proven against a
+    # synthetic baseline that names a real, existing test.
+    known = "backend/tests/test_readiness_rubric.py::test_committed_report_matches_the_rubric_and_names_every_gap"
+    monkeypatch.setattr(rubric, "load_baseline_nodes", lambda root=ROOT: {known})
     items = (
         rubric.LineItem("no_test", rubric.AREAS[0], "claim", rubric.STATUS_LAUNCH_READY,
                         (rubric.D("docs/READINESS_EVALUATION_RUBRIC.md"),)),
         rubric.LineItem("missing_test", rubric.AREAS[0], "claim", rubric.STATUS_LAUNCH_READY,
                         (rubric.T("backend/tests/test_readiness_rubric.py::test_that_does_not_exist"),)),
-        # any node still listed in the known-failure baseline; the baseline only shrinks
         rubric.LineItem("baseline_test", rubric.AREAS[0], "claim", rubric.STATUS_LAUNCH_READY,
-                        (rubric.T(sorted(rubric.load_baseline_nodes(ROOT))[0]),)),
+                        (rubric.T(known),)),
         rubric.LineItem("gap_without_outline", rubric.AREAS[0], "claim", rubric.STATUS_NOT_READY, ()),
         rubric.LineItem("ready_with_outline", rubric.AREAS[0], "claim", rubric.STATUS_LAUNCH_READY,
                         (rubric.T("backend/tests/test_readiness_rubric.py::"
