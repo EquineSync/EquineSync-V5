@@ -7,6 +7,7 @@ text is a draft pending legal review and the pages say so.
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -67,6 +68,62 @@ def test_pages_show_the_version_and_the_draft_status_and_cover_the_register_wind
         assert needle in page, needle
     for forbidden in ("payments are live", "signatures are live", "SMS is live", "certified"):
         assert forbidden not in page, forbidden
+
+
+def test_privacy_policy_answers_the_store_forms_and_keeps_the_carrier_language():
+    """The App Store privacy labels and the Play Data safety form are filled
+    from this page: every category, purpose, processor, the no-tracking
+    statement, the in-app deletion path, and the minors posture must be on it.
+    The SMS sentences carriers require moved here from the static page."""
+    page = PAGE.read_text(encoding="utf-8")
+    for needle in (
+        # scope and identity
+        "www.equine-sync.com", "support@equine-sync.com", "Apple App Store privacy labels", "Google Play Data safety",
+        # categories, linked or not, and what is not collected
+        "Linked to your account", "we do not ask for or collect human health data", "What we do not collect",
+        "advertising identifier",
+        # purposes and tracking
+        "not used to train AI models", "does not ask for App Tracking Transparency permission",
+        # processors and SDKs
+        "MongoDB Atlas", "Cloudflare R2", "Stripe", "Resend", "Twilio", "DocuSign", "OpenAI", "Render", "Vercel", "Sentry",
+        "Google Firebase Cloud Messaging", "RevenueCat",
+        # store billing
+        "hashed transaction reference", "We never see or store your card",
+        # SMS carrier language, verbatim from the registered program page
+        "Message frequency varies. Message and data rates may apply. Reply HELP for help. Reply STOP to opt out.",
+        "Text messaging originator opt-in data and consent will not be shared with third parties.",
+        "does not sell, rent, or share mobile opt-in information, phone numbers, or SMS consent data",
+        # push and permissions
+        "push token", "The apps ask for no other device permission",
+        # minors
+        "does not knowingly create an account for a child under 13", "guardian-only messaging under 13, guardian copy from 13 to 17",
+        # retention and deletion
+        "Routine backups are kept for 30 days", "Crash reports in Sentry are kept for 90 days",
+        "10. Deleting your account", "Settings, Account, Delete account", "acknowledge deletion requests within 5 business days",
+        # rights, security, transfers
+        "data portability", "encrypted in transit", "processed in the United States",
+    ):
+        assert needle in page, needle
+    # The anchor the store listings use.
+    assert "export const sectionId" in page and "id={sectionId(heading)}" in page
+    # Terms carry the SMS program terms from the static page.
+    for needle in ("EquineSync Urgent Alerts", "up to 4 messages per month", "Reply STOP to cancel",
+                   "Consent to receive SMS messages is not required to purchase or use EquineSync",
+                   "Wireless carriers are not liable for delayed or undelivered messages"):
+        assert needle in page, needle
+
+
+def test_the_react_pages_are_the_only_copies():
+    """The static SMS-era pages under frontend/public shadowed the versioned
+    pages through vercel.json rewrites; both are gone so /privacy and /terms
+    serve one document with one version stamp."""
+    frontend = ROOT / "frontend"
+    assert not (frontend / "public" / "privacy").exists()
+    assert not (frontend / "public" / "terms").exists()
+    vercel = json.loads((frontend / "vercel.json").read_text(encoding="utf-8"))
+    sources = [r["source"] for r in vercel.get("rewrites", [])]
+    assert "/privacy" not in sources and "/terms" not in sources and "/privacy/" not in sources
+    assert sources == ["/(.*)"]
 
 
 def test_doc_records_the_versioning_rule_and_the_legal_review_gate():

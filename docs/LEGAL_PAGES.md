@@ -1,6 +1,24 @@
 # Terms of Service and Privacy Policy pages
 
-Status: `DRAFT_PENDING_LEGAL_REVIEW` — the public `/terms` and `/privacy` pages exist, the sign-up consent checkboxes (FD-2026-09-09-06) link to them, and the version each page shows is the version the backend records against the account at sign-up. The text is engineering's draft of how EquineSync is built to operate; it is not the binding version until legal review is recorded.
+Status: `DRAFT_PENDING_LEGAL_REVIEW` — the public `/terms` and `/privacy` pages exist, the sign-up consent checkboxes (FD-2026-09-09-06) link to them, and the version each page shows is the version the backend records against the account at sign-up. The text is engineering's draft of what is built and decided; it becomes binding when the founder records legal review and the version changes.
+
+**Public URLs (canonical host from cutover, cutover plan section 4.6):** `https://www.equine-sync.com/privacy` and `https://www.equine-sync.com/terms`. These are the URLs the App Store Connect and Google Play listings cite, and `https://www.equine-sync.com/privacy#deleting-your-account` is the account-deletion resource Google Play asks for. Each page is the **only** copy: the static `frontend/public/privacy` and `frontend/public/terms` files from the SMS opt-in work, and the `vercel.json` rewrites that served them ahead of the React routes, were removed on 14 Sep 2026 (version `2026-09-14`); their carrier-required SMS language now lives in privacy section 6 and terms section 8, so the URLs registered for the SMS program keep answering with that language.
+
+## What the privacy policy answers, and for whom
+
+The privacy text is structured so each section answers a question the store forms ask. When the App Store privacy labels or the Play Data safety form are filled in, they are filled from this page, not the other way round.
+
+| Store question | Privacy section |
+| --- | --- |
+| Data types collected, and whether linked to the user (Apple labels; Play "Data collected") | 2 (each category says "linked to your account"); what is not collected is listed explicitly |
+| Purposes (Apple; Play "Data usage") | 3 |
+| Data used to track the user across apps (Apple ATT) | 3: EquineSync does not track and asks for no ATT permission |
+| Third parties and SDKs that receive data (Play "Data shared"; Apple third-party partners) | 4, 5, 7: every processor named, with its purpose; SDKs in the apps are Sentry, Firebase Cloud Messaging, and RevenueCat |
+| Encryption in transit, secure handling (Play) | 12 |
+| Retention and deletion (Play), in-app account deletion (Apple guideline 5.1.1(v), Play account-deletion policy) | 9 and 10, with the in-app path (Settings, Account, Delete account), the email path, and the acknowledgement target |
+| Children (Play Families and COPPA-style questions) | 8: guardian-created accounts, no accounts for under-13s without a guardian, guardian-only or guardian-copy messaging per FD-2026-09-09-16 and -19 |
+| Developer identity and contact (Play) | 1 and 15: `support@equine-sync.com`; the legal entity name and mailing address are added at legal review |
+| SMS program disclosures (carrier A2P registration) | 6, and terms section 8 for the program name, frequency, HELP/STOP, and carrier-liability sentences |
 
 ## Where the pieces are
 
@@ -27,4 +45,4 @@ A new version of either document is exactly two edits: the constant in `legalVer
 
 ## What the draft text commits to
 
-Only what is built and decided: role- and grant-scoped access; guardian-controlled minor accounts and guardian-routed or guardian-copied messages (FD-16); Stripe for payments and Connected Accounts for payouts; the retention windows of the service register (30-day export and recovery windows, 90-day irreversible deletion unless a legal hold applies, seven-year legal records); no sale of personal data; short-lived signed document links. It makes no claim about live signatures, SMS, certification, or anything behind a founder gate.
+Only what is built and decided: role- and grant-scoped access; guardian-controlled minor accounts and guardian-routed or guardian-copied messages (FD-16); Stripe for payments and Connected Accounts for payouts, and App Store / Google Play subscriptions through RevenueCat (FD-2026-09-11-03); the retention windows of the service register (30-day export and recovery windows, 90-day irreversible deletion unless a legal hold applies, seven-year legal records, 30-day backups, 90-day crash reports); self-service account deletion and export (`routes/account.py`); no sale of personal data, no advertising, no tracking; push tokens through Firebase Cloud Messaging; the named processors of the service provider register; short-lived signed document links; US processing. SMS and DocuSign are described as "where enabled" because they sit behind founder gates. It makes no claim about live signatures, SMS, certification, or anything behind a founder gate.
