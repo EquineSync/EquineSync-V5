@@ -122,7 +122,13 @@ def test_cors_production_accepts_explicit_origins():
     assert get_cors_origins({
         "APP_ENV": "production",
         "CORS_ORIGINS": "https://app.equinesync.com",
-    }) == ["https://app.equinesync.com", "https://app.equine-sync.com", "capacitor://app.equine-sync.com"]
+    }) == [
+        "https://app.equinesync.com",
+        "https://www.equine-sync.com",
+        "capacitor://www.equine-sync.com",
+        "https://app.equine-sync.com",
+        "capacitor://app.equine-sync.com",
+    ]
 
 
 def test_cors_production_includes_canonical_launch_frontend():
@@ -131,9 +137,11 @@ def test_cors_production_includes_canonical_launch_frontend():
         "CORS_ORIGINS": "https://admin.equine-sync.com/",
     }) == [
         "https://admin.equine-sync.com",
+        "https://www.equine-sync.com",
+        "capacitor://www.equine-sync.com",
         "https://app.equine-sync.com",
-        "https://app.equinesync.com",
         "capacitor://app.equine-sync.com",
+        "https://app.equinesync.com",
     ]
 
 
@@ -166,26 +174,40 @@ def test_auth_rate_limit_honors_explicit_override():
     assert auth_rate_limit({"AUTH_RATE_LIMIT": "3/minute"}) == "3/minute"
 
 
-# ---------------- shell origins (founder decision, 12 Sep 2026) ----------------
+# ---------------- shell origins (founder decisions, 12 and 14 Sep 2026) ----------------
 
 def test_cors_production_admits_both_capacitor_shell_origins():
-    """The shells serve the bundle as app.equine-sync.com (capacitor.config.json
-    server.hostname). Android's origin is the https canonical host; iOS keeps the
-    capacitor scheme because WKWebView reserves http and https. Both must pass the
-    production allowlist without a per-service CORS_ORIGINS edit."""
-    env = {**BASE_ENV, "APP_ENV": "production", "JWT_SECRET": "x" * 64, "CORS_ORIGINS": "https://app.equine-sync.com"}
+    """The shells serve the bundle as www.equine-sync.com (capacitor.config.json
+    server.hostname; canonical host per cutover plan section 4.6). Android's origin
+    is the https canonical host; iOS keeps the capacitor scheme because WKWebView
+    reserves http and https. Both must pass the production allowlist without a
+    per-service CORS_ORIGINS edit."""
+    env = {**BASE_ENV, "APP_ENV": "production", "JWT_SECRET": "x" * 64, "CORS_ORIGINS": "https://www.equine-sync.com"}
     origins = get_cors_origins(env)
-    assert "https://app.equine-sync.com" in origins  # Android shell and the web app
-    assert "capacitor://app.equine-sync.com" in origins  # iOS shell
+    assert "https://www.equine-sync.com" in origins  # Android shell and the web app
+    assert "capacitor://www.equine-sync.com" in origins  # iOS shell
     assert "https://localhost" not in origins and "capacitor://localhost" not in origins  # no generic local origins
+
+
+def test_cors_production_keeps_previous_shell_origin_for_one_release():
+    """A shell installed before the hostname change still presents
+    app.equine-sync.com as its origin (the hostname is baked into the build).
+    Cutover plan section 4.6 keeps both old origins for one release so those
+    installs keep working; remove them once the www-origin build ships."""
+    env = {**BASE_ENV, "APP_ENV": "production", "JWT_SECRET": "x" * 64, "CORS_ORIGINS": "https://www.equine-sync.com"}
+    origins = get_cors_origins(env)
+    assert "https://app.equine-sync.com" in origins  # previous Android shell / old web host
+    assert "capacitor://app.equine-sync.com" in origins  # previous iOS shell
+    assert origins.index("https://www.equine-sync.com") < origins.index("https://app.equine-sync.com")  # canonical first
 
 
 def test_shell_hostname_matches_canonical_cors_origin():
     import json
     from pathlib import Path
     config = json.loads((Path(__file__).resolve().parents[2] / "frontend" / "capacitor.config.json").read_text(encoding="utf-8"))
-    assert config["server"]["hostname"] == "app.equine-sync.com"
+    assert config["server"]["hostname"] == "www.equine-sync.com"
     assert config["server"]["androidScheme"] == "https"
     assert "iosScheme" not in config["server"]  # iOS stays on the capacitor scheme by design
-    assert f"https://{config['server']['hostname']}" in CANONICAL_PRODUCTION_CORS_ORIGINS
+    assert f"https://{config['server']['hostname']}" == CANONICAL_PRODUCTION_CORS_ORIGINS[0]
+    assert f"capacitor://{config['server']['hostname']}" in CANONICAL_PRODUCTION_CORS_ORIGINS
     assert f"capacitor://{config['server']['hostname']}" in CANONICAL_PRODUCTION_CORS_ORIGINS

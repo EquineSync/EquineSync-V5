@@ -74,7 +74,7 @@ def test_rf16_capacitor_identity_values_match_native_shells():
 
     assert '"appId": "com.equinesync.app"' in config
     assert '"appName": "EquineSync"' in config
-    assert '"hostname": "app.equine-sync.com"' in config  # shells present the canonical web host as their origin
+    assert '"hostname": "www.equine-sync.com"' in config  # shells present the canonical web host as their origin
     assert 'namespace = "com.equinesync.app"' in android
     assert 'applicationId "com.equinesync.app"' in android
     assert "com.equinesync.app" in pbxproj

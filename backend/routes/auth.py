@@ -332,7 +332,7 @@ def _app_download_url() -> str:
     if configured.startswith(("https://", "http://")):
         return configured
     base = app_base_url()
-    return base or "https://app.equine-sync.com"
+    return base or "https://www.equine-sync.com"
 
 
 async def _send_reset_email(user: dict, raw: str, ttl_hours: int):
