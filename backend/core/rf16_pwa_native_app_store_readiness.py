@@ -44,7 +44,7 @@ SOURCE_CHECKS: tuple[SourceCheck, ...] = (
         "Capacitor config",
         "frontend/capacitor.config.json",
         ('"appId": "com.equinesync.app"', '"appName": "EquineSync"', '"webDir": "build"', '"androidScheme": "https"',
-         '"hostname": "app.equine-sync.com"'),
+         '"hostname": "www.equine-sync.com"'),
         "Capacitor config defines native shell identity and build web directory.",
     ),
     SourceCheck(

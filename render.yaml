@@ -16,11 +16,11 @@ services:
       - key: APP_VERSION
         value: gate-d-app-development-1e597fad
       - key: PUBLIC_FRONTEND_URL
-        value: https://app.equine-sync.com
+        value: https://www.equine-sync.com
       - key: FRONTEND_URL
-        value: https://app.equine-sync.com
+        value: https://www.equine-sync.com
       - key: CORS_ORIGINS
-        value: https://app.equine-sync.com
+        value: https://www.equine-sync.com
       - key: RATE_LIMIT_ENABLED
         value: "false"
       - key: ALLOW_AUTO_SEED

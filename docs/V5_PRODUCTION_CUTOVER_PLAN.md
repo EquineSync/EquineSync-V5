@@ -147,7 +147,7 @@ The public address of the product becomes **`https://www.equine-sync.com/`**, so
 
 Do this as one code PR plus the founder-side settings below, and land the PR on `release/production` **before** cutover-day step 5, because the production boot check refuses a frontend host other than the canonical one and the shells bake the hostname into their origin.
 
-**Code PR (engineering, about a day):**
+**Code PR (engineering, about a day):** landed 16 Sep 2026 on `main` (branch `claude/canonical-www-host`); every row below is done except the two shell rebuilds, which follow `docs/MOBILE_BUILD_RUNBOOK.md` section 9.1 once the founder-side Vercel domain change is in place.
 
 | Where | Change |
 | --- | --- |

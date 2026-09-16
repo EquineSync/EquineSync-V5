@@ -51,7 +51,7 @@ SMS_CONSENT_LANGUAGE = (
 )
 SMS_HELP_MESSAGE = (
     "EquineSync: For help, sign in to EquineSync or contact support at "
-    "https://app.equine-sync.com/support. Reply STOP to opt out."
+    "https://www.equine-sync.com/support. Reply STOP to opt out."
 )
 SMS_OPTOUT_MESSAGE = (
     "EquineSync: You are opted out of SMS messages. Reply START to opt back in."
