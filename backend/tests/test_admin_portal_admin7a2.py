@@ -33,9 +33,13 @@ import sys
 
 from dotenv import load_dotenv
 
-load_dotenv("/app/backend/.env")
+# Repo-relative paths: the Emergent container mounted the repo at /app, CI and
+# developer machines do not.
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
-sys.path.insert(0, "/app/backend")
+load_dotenv(REPO_ROOT / "backend" / ".env")
+
+sys.path.insert(0, str(REPO_ROOT / "backend"))
 
 
 def _parse_js_string_array(body: str) -> set:
@@ -50,9 +54,7 @@ def _parse_js_string_array(body: str) -> set:
 def test_reports_csv_roles_backend_frontend_mirror():
     from routes.admin_portal.reports import REPORTS_CSV_ROLES
 
-    fe_src = pathlib.Path(
-        "/app/frontend/src/lib/permissions.js"
-    ).read_text()
+    fe_src = (REPO_ROOT / "frontend" / "src" / "lib" / "permissions.js").read_text()
     m = _re.search(
         r"export const ADMIN_REPORTS_CSV_ROLES\s*=\s*\[(.+?)\];",
         fe_src, _re.DOTALL,
@@ -78,9 +80,7 @@ def test_reports_csv_roles_backend_frontend_mirror():
 def test_integrations_read_roles_backend_frontend_mirror():
     from routes.admin_portal.integrations import INTEGRATIONS_READ_ROLES
 
-    fe_src = pathlib.Path(
-        "/app/frontend/src/lib/permissions.js"
-    ).read_text()
+    fe_src = (REPO_ROOT / "frontend" / "src" / "lib" / "permissions.js").read_text()
     # Parse ADMIN_SECTION_CAPS.integrations row.
     m = _re.search(
         r"integrations\s*:\s*\[(.+?)\]\s*,",
@@ -108,9 +108,7 @@ def test_integrations_read_roles_backend_frontend_mirror():
 def test_settings_read_roles_backend_frontend_mirror():
     from routes.admin_portal.settings import SETTINGS_READ_ROLES
 
-    fe_src = pathlib.Path(
-        "/app/frontend/src/lib/permissions.js"
-    ).read_text()
+    fe_src = (REPO_ROOT / "frontend" / "src" / "lib" / "permissions.js").read_text()
     m = _re.search(
         r"settings\s*:\s*\[(.+?)\]\s*,",
         fe_src,
@@ -171,12 +169,8 @@ def test_helpers_module_owns_implementations():
     """Codex contract Admin-7A.2a: the helper bodies live in
     `_helpers.py`, NOT in `portal.py`. We verify by source inspection
     + identity check."""
-    helpers_src = pathlib.Path(
-        "/app/backend/routes/admin_portal/_helpers.py"
-    ).read_text()
-    portal_src = pathlib.Path(
-        "/app/backend/routes/admin_portal/portal.py"
-    ).read_text()
+    helpers_src = (REPO_ROOT / "backend" / "routes" / "admin_portal" / "_helpers.py").read_text()
+    portal_src = (REPO_ROOT / "backend" / "routes" / "admin_portal" / "portal.py").read_text()
 
     # _helpers.py must DEFINE the Stripe-scrub regex (not re-export).
     assert "_STRIPE_EMBEDDED_RE = _re_module.compile(" in helpers_src, (
@@ -311,9 +305,7 @@ def test_users_detail_barn_projection_excludes_subscription_id():
     """Codex P0 round-2 fix: the user-detail barn projection must NOT
     include `subscription_id`. This is a source-level lock so the
     leak can never regress silently."""
-    src = pathlib.Path(
-        "/app/backend/routes/admin_portal/users.py"
-    ).read_text()
+    src = (REPO_ROOT / "backend" / "routes" / "admin_portal" / "users.py").read_text()
     # Find the barn projection block and confirm subscription_id
     # is not part of the projection. We look for the projection
     # dict on `db.barns.find_one`.
@@ -337,9 +329,7 @@ def test_subscriptions_uses_ctx_facility_label_map():
     `_facility_label_map`. It must use `ctx.facility_label_map` — the
     one canonical cross-surface helper. This source-level lock
     enforces the README's "only one cross-surface helper" invariant."""
-    src = pathlib.Path(
-        "/app/backend/routes/admin_portal/subscriptions.py"
-    ).read_text()
+    src = (REPO_ROOT / "backend" / "routes" / "admin_portal" / "subscriptions.py").read_text()
     # The `_facility_label_map = ctx.facility_label_map` ALIAS line is
     # expected. A `def _facility_label_map(` or `async def
     # _facility_label_map(` DEFINITION line is not.

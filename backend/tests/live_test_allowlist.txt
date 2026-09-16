@@ -814,3 +814,92 @@ backend/tests/test_weekly_recap.py::test_weekly_preview_endpoint_returns_payload
 backend/tests/test_weekly_recap.py::test_weekly_send_me_owner_ok
 backend/tests/test_weekly_recap.py::test_weekly_send_me_non_owner_forbidden
 backend/tests/test_weekly_recap.py::test_weekly_admin_run_now
+
+# ---------------------------------------------------------------------
+# Archived-evidence suites (FD-2026-09-14-02, decision D-15(a), 14 Sep 2026).
+# These tests assert that Build-Next / RF18 / RF19 closure packages exist and
+# read a given status: BUILD_NEXT_*_README.md at the repo root, screenshot
+# folders under outputs/, and ledgers that say ready / accepted / go. Those
+# packages were produced in EquineSync-V4 and were not imported when V5 was
+# created as a clean repo (docs/BUILD_NEXT_EVIDENCE_ARCHIVE.md). They are
+# listed here so the non-live gate measures product behaviour, not the
+# presence of archived evidence. The scripts they wrap still run. When an
+# evidence capture is repeated in V5 for real, its module or test comes off
+# this list in the same PR. Listing here approves nothing.
+#
+# Whole modules (every test in the module is an evidence assertion)
+backend/tests/test_build_next_10_staging_uat_closure.py::*
+backend/tests/test_build_next_11_staging_environment_proof.py::*
+backend/tests/test_build_next_12_closure.py::*
+backend/tests/test_build_next_12_prep_staging_inputs.py::*
+backend/tests/test_build_next_13l_role_smoke_prep.py::*
+backend/tests/test_build_next_13m_role_smoke_evidence.py::*
+backend/tests/test_build_next_15e_today_pulse_founder_acceptance_ledger.py::*
+backend/tests/test_build_next_15f1_live_today_pulse_walkthrough.py::*
+backend/tests/test_build_next_15f_live_today_pulse_walkthrough.py::*
+backend/tests/test_build_next_7_launch_gate.py::*
+backend/tests/test_build_next_7a_staging_uat_evidence.py::*
+backend/tests/test_build_next_8_go_live_runbook.py::*
+backend/tests/test_build_next_9_staging_uat_execution.py::*
+
+# Mixed modules: the evidence assertions only; the behavioural tests beside them stay CI-selected
+# backend/tests/test_build_next_12a_uat_account_seed.py
+backend/tests/test_build_next_12a_uat_account_seed.py::test_bn12a_artifacts_exist_and_list_all_roles
+backend/tests/test_build_next_12a_uat_account_seed.py::test_bn12a_docs_do_not_contain_secret_values_or_launch_approval
+# backend/tests/test_build_next_13a_role_routing.py
+backend/tests/test_build_next_13a_role_routing.py::test_bn13a_artifacts_exist
+backend/tests/test_build_next_13a_role_routing.py::test_bn13a_readme_declares_deferred_work_and_no_launch_approval
+# backend/tests/test_build_next_13b_role_navigation.py
+backend/tests/test_build_next_13b_role_navigation.py::test_bn13b_artifacts_exist
+backend/tests/test_build_next_13b_role_navigation.py::test_bn13b_readme_declares_navigation_only_scope
+# backend/tests/test_build_next_13n_role_credential_readiness.py
+backend/tests/test_build_next_13n_role_credential_readiness.py::test_bn13n_artifacts_exist
+backend/tests/test_build_next_13n_role_credential_readiness.py::test_bn13n_docs_do_not_claim_live_execution_or_screenshots
+backend/tests/test_build_next_13n_role_credential_readiness.py::test_bn13n_report_lists_every_env_var_without_values
+# backend/tests/test_build_next_13o_role_screenshot_pass.py
+backend/tests/test_build_next_13o_role_screenshot_pass.py::test_bn13o_all_role_rows_are_present_and_screenshotted
+backend/tests/test_build_next_13o_role_screenshot_pass.py::test_bn13o_artifacts_exist_and_state_captured_screenshot_status
+backend/tests/test_build_next_13o_role_screenshot_pass.py::test_bn13o_environment_reachability_is_recorded_without_secrets
+backend/tests/test_build_next_13o_role_screenshot_pass.py::test_bn13o_records_followup_requirements_before_acceptance
+backend/tests/test_build_next_13o_role_screenshot_pass.py::test_bn13o_screenshot_inventory_is_complete_and_local_files_validate_when_present
+backend/tests/test_build_next_13o_role_screenshot_pass.py::test_bn13o_secret_safety_terms_are_absent_as_values
+# backend/tests/test_build_next_13p_role_home_title_case.py
+backend/tests/test_build_next_13p_role_home_title_case.py::test_bn13o_lock_remains_recorded
+backend/tests/test_build_next_13p_role_home_title_case.py::test_bn13p_artifacts_exist_and_record_strict_scope
+# backend/tests/test_build_next_15c_a_today_pulse_frontend_wiring.py
+backend/tests/test_build_next_15c_a_today_pulse_frontend_wiring.py::test_readme_records_frontend_only_scope_and_deferred_visibility_policy
+# backend/tests/test_build_next_15c_c_today_pulse_role_home_evidence.py
+backend/tests/test_build_next_15c_c_today_pulse_role_home_evidence.py::test_phase_docs_and_evidence_report_record_scope_and_deferred_items
+# backend/tests/test_build_next_15d_today_pulse_uat_evidence.py
+backend/tests/test_build_next_15d_today_pulse_uat_evidence.py::test_bn15d_docs_record_evidence_bridge_without_claiming_fresh_login
+backend/tests/test_build_next_15d_today_pulse_uat_evidence.py::test_bn15d_pulse_responses_and_docs_do_not_include_private_values
+backend/tests/test_build_next_15d_today_pulse_uat_evidence.py::test_bn15d_role_matrix_records_each_uat_role_and_pass_status
+backend/tests/test_build_next_15d_today_pulse_uat_evidence.py::test_bn15d_screenshot_inventory_is_complete_and_valid_pngs
+# backend/tests/test_build_next_18e_app_store_readiness_proof.py
+backend/tests/test_build_next_18e_app_store_readiness_proof.py::test_bn18e_current_repo_is_blocked_for_native_store_launch
+backend/tests/test_build_next_18e_app_store_readiness_proof.py::test_bn18e_source_scan_records_absent_native_and_present_web_assets
+# backend/tests/test_build_next_19_founder_acceptance_ledger.py
+backend/tests/test_build_next_19_founder_acceptance_ledger.py::test_bn19_locked_evidence_inputs_are_present
+backend/tests/test_build_next_19_founder_acceptance_ledger.py::test_bn19_rendered_ledger_contains_required_sections_and_boundaries
+backend/tests/test_build_next_19_founder_acceptance_ledger.py::test_bn19_script_writes_ledger
+# backend/tests/test_build_next_20_bn12_closure.py
+backend/tests/test_build_next_20_bn12_closure.py::test_bn20_rendered_report_contains_required_sections
+backend/tests/test_build_next_20_bn12_closure.py::test_bn20_required_inputs_are_present
+backend/tests/test_build_next_20_bn12_closure.py::test_bn20_script_writes_report
+# backend/tests/test_build_next_21_pilot_go_no_go.py
+backend/tests/test_build_next_21_pilot_go_no_go.py::test_bn21_rendered_report_contains_required_sections
+backend/tests/test_build_next_21_pilot_go_no_go.py::test_bn21_required_inputs_are_present
+backend/tests/test_build_next_21_pilot_go_no_go.py::test_bn21_script_writes_report
+# backend/tests/test_build_next_2b_mobile_screenshot_gate.py
+backend/tests/test_build_next_2b_mobile_screenshot_gate.py::test_build_next_2b_privacy_and_scope_boundaries_are_locked
+backend/tests/test_build_next_2b_mobile_screenshot_gate.py::test_build_next_2b_readme_defines_exact_screenshot_gate
+backend/tests/test_build_next_2b_mobile_screenshot_gate.py::test_build_next_2b_screenshot_directory_contains_only_expected_files
+backend/tests/test_build_next_2b_mobile_screenshot_gate.py::test_build_next_2b_screenshots_exist_with_png_signatures_and_mobile_size
+# backend/tests/test_rf18_qa_uat_public_launch_readiness.py
+backend/tests/test_rf18_qa_uat_public_launch_readiness.py::test_rf18_launch_evidence_and_overclaim_guards_are_ready
+backend/tests/test_rf18_qa_uat_public_launch_readiness.py::test_rf18_locked_phase_matrix_is_ready
+backend/tests/test_rf18_qa_uat_public_launch_readiness.py::test_rf18_script_generates_report_and_zip
+# backend/tests/test_rf19_staging_uat_evidence_capture.py
+backend/tests/test_rf19_staging_uat_evidence_capture.py::test_rf19_blocks_until_official_staging_evidence_is_supplied
+backend/tests/test_rf19_staging_uat_evidence_capture.py::test_rf19_locked_rf18_inputs_are_ready
+backend/tests/test_rf19_staging_uat_evidence_capture.py::test_rf19_script_generates_report_and_zip_without_fail_on_blockers

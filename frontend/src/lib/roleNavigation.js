@@ -92,7 +92,9 @@ export const TRAINER_NAVIGATION = [
     label: "Program",
     items: [
       item("/barn-locations", "Facility", "map"),
-      item("/reports", "Reports", "reports"),
+      // No reports item here: /reports is the barn-management reports page
+      // (barn:manage on the backend, ROLE_GROUPS.admin on the route), so the
+      // link answered 403 for trainers. A trainer reports surface is future work.
       item("/messaging", "Messages", "messages"),
       item("/settings", "Settings", "settings"),
       item("/support", "Support", "support"),

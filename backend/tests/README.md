@@ -5,9 +5,9 @@ different governance meanings.
 
 | Job | Status role | Meaning |
 | --- | --- | --- |
-| Backend suite is collectable | Required-check candidate | Every intended backend test module imports and collection completes. |
-| Frontend build | Required-check candidate | The frontend dependency install and bundle build complete. |
-| Backend known-failure non-regression gate | Required-check candidate | Runs the full non-live backend set, compares current failures/errors to the reviewed baseline, and fails on new regressions or inventory-control failures. |
+| Backend suite is collectable | Required check on `main` (branch protection, strict) | Every intended backend test module imports and collection completes. |
+| Frontend build | Required check on `main` (branch protection, strict) | The frontend dependency install and bundle build complete. |
+| Backend known-failure non-regression gate | Required check on `main` (branch protection, strict; with the baseline at zero since FD-2026-09-14-02 it fails on any failing test) | Runs the full non-live backend set, compares current failures/errors to the reviewed baseline, and fails on new regressions or inventory-control failures. |
 
 No job uses blanket skips, blanket `xfail`, weakened assertions, or
 fake-success wrappers to hide failures. The backend gate captures the raw pytest
@@ -57,6 +57,14 @@ follow-up.
 `live` is the only marker that changes the backend test selection used by CI.
 It is assigned from `backend/tests/live_test_allowlist.txt`, a reviewed list of
 repository-relative pytest selectors.
+
+The allowlist also carries an "Archived-evidence suites" section
+(FD-2026-09-14-02): Build-Next, RF18, and RF19 tests that assert a V4 closure
+package exists at the repo root or under `outputs/`. Those packages were not
+imported into V5 (see `docs/BUILD_NEXT_EVIDENCE_ARCHIVE.md`), so the tests are
+deselected the same way live tests are, their scripts still run and report
+`blocked`, and a suite comes back off the list in the PR that repeats its
+evidence capture in V5. The listing approves nothing.
 
 The allowlist uses two selector forms:
 
