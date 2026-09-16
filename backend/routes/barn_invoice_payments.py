@@ -42,7 +42,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from core.barn_platform_fee import FEE_STATUS_COLLECTED, FEE_STATUS_PENDING
 from core.provider_payments import connect_status_from_account
-from core.stripe_client import construct_webhook_event
+from core.stripe_client import construct_webhook_event, construct_webhook_event_any
 
 logger = logging.getLogger("equinesync.barn_invoice_payments")
 
@@ -69,13 +69,21 @@ def build_router(*, db) -> APIRouter:
         payload = await request.body()
         sig = request.headers.get("Stripe-Signature")
         secret = os.environ.get("STRIPE_BARN_INVOICE_WEBHOOK_SECRET")
+        # Stripe delivers account.updated for Express connected accounts only to an
+        # endpoint registered to listen on connected accounts, which has its own
+        # signing secret; checkout.session.completed for the destination charge
+        # arrives on the platform endpoint. Both post here (cutover plan 4.2).
+        connect_secret = os.environ.get("STRIPE_BARN_INVOICE_CONNECT_WEBHOOK_SECRET")
         api_key = os.environ.get("STRIPE_API_KEY")
         if not api_key and _is_production():
             raise HTTPException(500, "STRIPE_API_KEY is required in production.")
 
-        if secret:
+        if secret or connect_secret:
+            if not secret and _is_production():
+                raise HTTPException(500, "STRIPE_BARN_INVOICE_WEBHOOK_SECRET is required in production.")
             try:
-                ev_obj = construct_webhook_event(payload=payload, sig_header=sig, secret=secret, api_key=api_key)
+                ev_obj = construct_webhook_event_any(
+                    payload=payload, sig_header=sig, secrets=(secret, connect_secret), api_key=api_key)
                 event = ev_obj if isinstance(ev_obj, dict) else (
                     ev_obj.to_dict() if hasattr(ev_obj, "to_dict") else dict(ev_obj))
             except Exception as ex:
