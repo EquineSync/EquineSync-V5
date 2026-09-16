@@ -20,39 +20,49 @@ class RF12Row:
 FOUNDER_DECISIONS = [
     {
         "decision": "Decide soft-warning and nonpayment enforcement policy.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF5, RF12, RF18",
-        "notes": "Critical horse-care access must not be blocked by billing state unless explicitly accepted.",
+        "notes": "Staged 30/45/60-day policy with the horse-owner data-continuity carve-out (FD-OPS, built PR "
+                 "#24). Previously: Critical horse-care access must not be blocked by billing state unless "
+                 "explicitly accepted.",
     },
     {
         "decision": "Decide refund/void authority and audit requirements.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF12, RF18",
-        "notes": "RF12 classifies refund/void lifecycle as deferred until role authority and audit policy are accepted.",
+        "notes": "Two-tier authority per FD-OPS-024, built PR #23. Previously: RF12 classifies refund/void "
+                 "lifecycle as deferred until role authority and audit policy are accepted.",
     },
     {
         "decision": "Decide provider invoice/payment/payout timing.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF10, RF12",
-        "notes": "RF10 deferred provider invoices and payouts; RF12 keeps that as future billing truth work.",
+        "notes": "Built: Stripe Connect provider payments (PR #25, #29). Previously: RF10 deferred provider "
+                 "invoices and payouts; RF12 keeps that as future billing truth work.",
     },
     {
         "decision": "Decide trainer package billing timing.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF9, RF12",
-        "notes": "RF9 deferred paid trainer packages; RF12 keeps package entitlement/payment truth explicit.",
+        "notes": "Built: trainer billing packages via Stripe Connect (PR #26, #35). Previously: RF9 deferred "
+                 "paid trainer packages; RF12 keeps package entitlement/payment truth explicit.",
     },
     {
         "decision": "Decide export format requirements.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF12, RF17",
-        "notes": "Current advanced reports are manifest/download readiness, not native Excel/PDF binary generation.",
+        "notes": "FD-2026-09-09-14: manifest plus native Excel and PDF for customer-facing reports; CSV stays "
+                 "a support utility. Built: core/report_exports.py and routes/report_exports.py generate real "
+                 ".xlsx and .pdf files for the six report families and the custom builder; the manifest "
+                 "stays. Previously: Current advanced reports were manifest/download readiness only.",
     },
     {
         "decision": "Decide app-store billing posture.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "BN18E, RF12, RF16",
-        "notes": "Web Stripe billing remains separate from any future Apple/Google in-app purchase implementation.",
+        "notes": "FD-2026-09-09-13: web Stripe only for launch; no in-app purchase until a store-billing "
+                 "release is approved. Previously: Web Stripe billing remains separate from any future "
+                 "Apple/Google in-app purchase implementation.",
     },
 ]
 
@@ -83,6 +93,9 @@ def build_rf12_billing_payments_exports_financial_truth(root: Path = ROOT) -> Di
     rf10_doc = _read(root, "docs/RF10_SERVICE_PROVIDER_CARE_PARTNER.md")
     rf12_plan = _read(root, "docs/RF12_BILLING_PAYMENTS_EXPORTS_FINANCIAL_TRUTH_PLAN.md")
     rf12_tests = _read(root, "backend/tests/test_rf12_billing_payments_exports_financial_truth.py")
+    report_exports = _read(root, "backend/core/report_exports.py")
+    report_export_routes = _read(root, "backend/routes/report_exports.py")
+    report_export_tests = _read(root, "backend/tests/test_report_exports.py")
 
     rows = [
         RF12Row(
@@ -198,12 +211,14 @@ def build_rf12_billing_payments_exports_financial_truth(root: Path = ROOT) -> Di
                     '@router.post("/staff-portal/payroll-export")',
                     '"staff_user_id": body.staff_user_id',
                     '"staff_name": body.staff_name',
+                    '"staff_name_filter": "retired" if staff_name_filter_retired else "legacy_until_backfill_verified"',
                     '"status": "payroll_export_ready"',
                 ],
             )
             else "blocked",
-            evidence="Payroll export keeps stable `staff_user_id` filtering while preserving legacy staff-name filter as admin compatibility.",
-            next_action="Founder should decide when to retire the legacy staff-name export filter.",
+            evidence="Payroll export keeps stable `staff_user_id` filtering; the legacy staff-name filter is gated on "
+                     "the FD-25 backfill-verification signal and the manifest reports which state applied.",
+            next_action="Decided by FD-2026-09-09-25: the filter retires when the applied backfill records the signal.",
         ),
         RF12Row(
             key="advanced_report_export_manifest",
@@ -220,8 +235,31 @@ def build_rf12_billing_payments_exports_financial_truth(root: Path = ROOT) -> Di
             )
             and _contains_all(feature_backlog, ["Native Excel/PDF binary generation", "export manifests"])
             else "blocked",
-            evidence="Advanced reports produce audited export manifests/download payloads; native Excel/PDF binary generation remains outside RF12.",
-            next_action="RF17 should keep labels truthful unless founder requires native Excel/PDF generation.",
+            evidence="Advanced reports produce audited export manifests/download payloads; the manifest endpoint "
+                     "is unchanged by FD-2026-09-09-14 (native files are the row below).",
+            next_action="Keep the manifest wording where the manifest is what is offered.",
+        ),
+        RF12Row(
+            key="native_excel_pdf_exports",
+            area="Native Excel and PDF export truth (FD-2026-09-09-14)",
+            status="ready"
+            if _contains_all(
+                report_exports,
+                ["def write_xlsx(", "def write_pdf(", "SpreadsheetML", "FAMILY_KEYS = tuple(FAMILIES)"],
+            )
+            and _contains_all(
+                report_export_routes,
+                ['"/reports/families/{family}/export"', '"/reports/export/file"', "report_export.generated"],
+            )
+            and _contains_all(report_export_tests, [
+                "def test_xlsx_is_a_real_spreadsheetml_package_that_reads_back",
+                "def test_pdf_is_a_real_document_with_title_sections_rows_and_page_numbers",
+            ])
+            else "blocked",
+            evidence="core/report_exports.py writes real .xlsx (SpreadsheetML) and .pdf (PyMuPDF) files for the six "
+                     "customer-facing report families and the custom builder, audited per download, read back in "
+                     "tests.",
+            next_action="RF18 should browser-smoke one Excel and one PDF download per family with seeded barn data.",
         ),
         RF12Row(
             key="provider_trainer_financials_deferred",

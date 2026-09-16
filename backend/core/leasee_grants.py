@@ -1,0 +1,321 @@
+"""core/leasee_grants.py — leasee access grants with revocation and audit history (FD-08).
+
+Founder decision FD-2026-09-09-08 (docs/FOUNDER_DECISIONS_2026-09-09.md):
+the leasee grant and revocation model is launch scope for any leasee-access
+claim. Owner or trainer invites remain allowed, owner oversight is retained,
+and revocation/audit history must be built before leasee access is marketed
+or piloted. RF5 and RF7 recorded the rule ("leasee access is invite-only
+from the horse owner or the horse's assigned trainer, while the owner keeps
+oversight access") without a data model; this is the model.
+
+Shape
+-----
+``horse_access_grants`` rows (``grant_type: "lessee"``):
+
+    id, barn_id, horse_id, grant_type, grantee_user_id | grantee_email,
+    granted_by_user_id, granted_by_role (owner | trainer | admin | barn_manager),
+    status (pending | active | revoked | expired), scope ["read", "request"],
+    starts_at, ends_at, note, history[], created_at, updated_at,
+    activated_at, revoked_at, revoked_by_user_id, revoke_reason
+
+Enforcement is by denormalisation, so every existing owner-safe read keeps
+its shape: an active grant puts the lessee's user id into the horse's
+``lessee_user_ids`` list, and the owner-safe clause lists (horse ledger,
+owner updates, owner-portal feeds) match on that field exactly as they
+match ``owner_user_ids``. Revoking or expiring the grant removes the id.
+The owner keeps oversight: the owner sees every grant on their horse and
+may revoke any of them, including one a trainer issued.
+
+A lessee who has no account yet is invited by email: the grant is
+``pending`` until a user with that email exists in the horse's barn, which
+the sign-up and invite-acceptance paths check through
+``activate_pending_grants``.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from core import audit
+
+COLLECTION = "horse_access_grants"
+GRANT_TYPE = "lessee"
+HORSE_FIELD = "lessee_user_ids"
+
+STATUS_PENDING = "pending"
+STATUS_ACTIVE = "active"
+STATUS_REVOKED = "revoked"
+STATUS_EXPIRED = "expired"
+STATUSES = (STATUS_PENDING, STATUS_ACTIVE, STATUS_REVOKED, STATUS_EXPIRED)
+
+SCOPE = ["read", "request"]
+# Roles a lessee account may hold: the client roles the owner portal serves.
+LESSEE_ROLES = ("horse_owner", "parent", "rider")
+# Facility roles that carry oversight: they may view and revoke, and may
+# grant on the owner's behalf.
+OVERSIGHT_ROLES = ("admin", "barn_manager")
+
+OWNER_FIELDS = ("owner_id", "primary_owner_id", "owner_user_id")
+OWNER_LIST_FIELDS = ("secondary_owner_ids", "owner_user_ids")
+TRAINER_FIELDS = ("trainer_id", "trainer_user_id")
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+def parse_iso(value: Any) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def new_id() -> str:
+    return f"hag_{uuid.uuid4().hex}"
+
+
+# --- who may do what ---------------------------------------------------------------
+
+def is_owner_of(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    uid = user.get("id")
+    if not uid:
+        return False
+    if any(horse.get(f) == uid for f in OWNER_FIELDS):
+        return True
+    return any(uid in (horse.get(f) or []) for f in OWNER_LIST_FIELDS)
+
+
+def is_assigned_trainer(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    uid = user.get("id")
+    return bool(uid) and (user.get("role") or "").strip().lower() == "trainer" \
+        and any(horse.get(f) == uid for f in TRAINER_FIELDS)
+
+
+def has_oversight(user: Dict[str, Any]) -> bool:
+    return (user.get("role") or "").strip().lower() in OVERSIGHT_ROLES
+
+
+def grantor_role(user: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
+    """``owner``, ``trainer``, or the oversight role when the user may issue a
+    grant on this horse; None otherwise."""
+    if is_owner_of(user, horse):
+        return "owner"
+    if is_assigned_trainer(user, horse):
+        return "trainer"
+    if has_oversight(user):
+        return (user.get("role") or "").strip().lower()
+    return None
+
+
+def may_revoke(user: Dict[str, Any], horse: Dict[str, Any], grant: Dict[str, Any]) -> bool:
+    """The owner may revoke any grant on their horse (oversight); a trainer
+    only the grants they issued; admins and managers any."""
+    if is_owner_of(user, horse) or has_oversight(user):
+        return True
+    return is_assigned_trainer(user, horse) and grant.get("granted_by_user_id") == user.get("id")
+
+
+def may_view(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    return grantor_role(user, horse) is not None
+
+
+def is_lessee_role(user: Dict[str, Any]) -> bool:
+    return (user.get("role") or "").strip().lower() in LESSEE_ROLES
+
+
+def lessee_clause(user: Dict[str, Any]) -> Dict[str, Any]:
+    """The clause the owner-safe reads add to their ``$or`` lists."""
+    return {HORSE_FIELD: user.get("id")}
+
+
+# --- documents ----------------------------------------------------------------------
+
+def _history(entry_type: str, actor_id: Optional[str], now: datetime, **extra) -> Dict[str, Any]:
+    return {"at": iso(now), "event": entry_type, "actor_user_id": actor_id, **extra}
+
+
+def new_grant(*, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: str,
+              grantee_user_id: Optional[str], grantee_email: Optional[str], ends_at: Optional[str],
+              note: Optional[str], now: datetime) -> Dict[str, Any]:
+    ts = iso(now)
+    status = STATUS_ACTIVE if grantee_user_id else STATUS_PENDING
+    return {
+        "id": new_id(),
+        "barn_id": horse.get("barn_id"),
+        "horse_id": horse.get("id"),
+        "grant_type": GRANT_TYPE,
+        "grantee_user_id": grantee_user_id,
+        "grantee_email": (grantee_email or "").strip().lower() or None,
+        "granted_by_user_id": grantor.get("id"),
+        "granted_by_role": grantor_kind,
+        "status": status,
+        "scope": list(SCOPE),
+        "starts_at": ts,
+        "ends_at": ends_at,
+        "note": (note or "").strip() or None,
+        "history": [_history("granted", grantor.get("id"), now, granted_by_role=grantor_kind,
+                             status=status, ends_at=ends_at)],
+        "created_at": ts,
+        "updated_at": ts,
+        "activated_at": ts if status == STATUS_ACTIVE else None,
+        "revoked_at": None,
+        "revoked_by_user_id": None,
+        "revoke_reason": None,
+    }
+
+
+def effective_status(grant: Dict[str, Any], now: Optional[datetime] = None) -> str:
+    """The stored status, except that an active grant past ``ends_at`` reads
+    expired (the expiry pass makes that durable)."""
+    status = grant.get("status") or STATUS_PENDING
+    if status == STATUS_ACTIVE:
+        ends = parse_iso(grant.get("ends_at"))
+        if ends and ends <= (now or now_utc()):
+            return STATUS_EXPIRED
+    return status
+
+
+def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+    out = {k: grant.get(k) for k in (
+        "id", "barn_id", "horse_id", "grant_type", "grantee_user_id", "grantee_email", "granted_by_user_id",
+        "granted_by_role", "scope", "starts_at", "ends_at", "note", "created_at", "updated_at", "activated_at",
+        "revoked_at", "revoked_by_user_id", "revoke_reason", "history")}
+    out["status"] = effective_status(grant, now)
+    return out
+
+
+# --- writes ------------------------------------------------------------------------------
+
+async def _add_to_horse(db, horse_id: str, user_id: str) -> None:
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, HORSE_FIELD: 1})
+    current = list((horse or {}).get(HORSE_FIELD) or [])
+    if user_id not in current:
+        current.append(user_id)
+        await db.horses.update_one({"id": horse_id}, {"$set": {HORSE_FIELD: current}})
+
+
+async def _remove_from_horse(db, horse_id: str, user_id: Optional[str]) -> None:
+    if not user_id:
+        return
+    # Another active grant for the same user keeps the id in place.
+    other = await db[COLLECTION].find_one(
+        {"horse_id": horse_id, "grantee_user_id": user_id, "status": STATUS_ACTIVE}, {"_id": 0, "id": 1})
+    if other:
+        return
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, HORSE_FIELD: 1})
+    current = [u for u in ((horse or {}).get(HORSE_FIELD) or []) if u != user_id]
+    await db.horses.update_one({"id": horse_id}, {"$set": {HORSE_FIELD: current}})
+
+
+async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: str,
+                grantee: Optional[Dict[str, Any]], grantee_email: Optional[str], ends_at: Optional[str],
+                note: Optional[str], request=None, now: Optional[datetime] = None) -> Dict[str, Any]:
+    current = now or now_utc()
+    doc = new_grant(horse=horse, grantor=grantor, grantor_kind=grantor_kind,
+                    grantee_user_id=(grantee or {}).get("id"),
+                    grantee_email=grantee_email or (grantee or {}).get("email"),
+                    ends_at=ends_at, note=note, now=current)
+    await db[COLLECTION].insert_one(dict(doc))
+    if doc["status"] == STATUS_ACTIVE:
+        await _add_to_horse(db, horse["id"], doc["grantee_user_id"])
+    await audit.record(
+        action="leasee_grant.created", user=grantor, request=request, barn_id=horse.get("barn_id"),
+        resource_type="horse_access_grant", resource_id=doc["id"],
+        metadata={"horse_id": horse.get("id"), "grantee_user_id": doc["grantee_user_id"],
+                  "grantee_email_domain": (doc["grantee_email"].split("@")[-1] if doc["grantee_email"] else None),
+                  "granted_by_role": grantor_kind, "status": doc["status"], "ends_at": ends_at},
+    )
+    return doc
+
+
+async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason: str, request=None,
+                 now: Optional[datetime] = None) -> Dict[str, Any]:
+    current = now or now_utc()
+    history = list(grant_row.get("history") or []) + [
+        _history("revoked", actor.get("id"), current, reason=reason, previous_status=grant_row.get("status"))]
+    await db[COLLECTION].update_one(
+        {"id": grant_row["id"]},
+        {"$set": {"status": STATUS_REVOKED, "revoked_at": iso(current), "revoked_by_user_id": actor.get("id"),
+                  "revoke_reason": reason, "history": history, "updated_at": iso(current)}},
+    )
+    await _remove_from_horse(db, grant_row["horse_id"], grant_row.get("grantee_user_id"))
+    await audit.record(
+        action="leasee_grant.revoked", user=actor, request=request, barn_id=grant_row.get("barn_id"),
+        resource_type="horse_access_grant", resource_id=grant_row["id"],
+        metadata={"horse_id": grant_row.get("horse_id"), "grantee_user_id": grant_row.get("grantee_user_id"),
+                  "reason": reason, "previous_status": grant_row.get("status")},
+    )
+    return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
+
+
+async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[datetime] = None) -> int:
+    """Called when an account is created or accepts a barn invite: every
+    pending grant addressed to this email, on a horse in this user's barn,
+    becomes active. Returns the number activated."""
+    email = (user.get("email") or "").strip().lower()
+    if not email or not is_lessee_role(user):
+        return 0
+    current = now or now_utc()
+    rows = await db[COLLECTION].find(
+        {"grant_type": GRANT_TYPE, "status": STATUS_PENDING, "grantee_email": email,
+         "barn_id": user.get("barn_id")}, {"_id": 0},
+    ).to_list(200)
+    activated = 0
+    for row in rows:
+        history = list(row.get("history") or []) + [_history("activated", user.get("id"), current, via="account")]
+        await db[COLLECTION].update_one(
+            {"id": row["id"]},
+            {"$set": {"status": STATUS_ACTIVE, "grantee_user_id": user.get("id"), "activated_at": iso(current),
+                      "history": history, "updated_at": iso(current)}},
+        )
+        await _add_to_horse(db, row["horse_id"], user["id"])
+        await audit.record(
+            action="leasee_grant.activated", actor_role="system", barn_id=row.get("barn_id"),
+            resource_type="horse_access_grant", resource_id=row["id"],
+            metadata={"horse_id": row.get("horse_id"), "grantee_user_id": user.get("id")},
+        )
+        activated += 1
+    return activated
+
+
+async def run_expiry_pass(db, *, barn_id: Optional[str] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Make expiry durable: active grants past ``ends_at`` become expired and
+    leave the horse. Reads already treat them as expired."""
+    current = now or now_utc()
+    query: Dict[str, Any] = {"grant_type": GRANT_TYPE, "status": STATUS_ACTIVE, "ends_at": {"$ne": None}}
+    if barn_id:
+        query["barn_id"] = barn_id
+    rows = await db[COLLECTION].find(query, {"_id": 0}).to_list(10_000)
+    expired = 0
+    for row in rows:
+        if effective_status(row, current) != STATUS_EXPIRED:
+            continue
+        history = list(row.get("history") or []) + [_history("expired", None, current, ends_at=row.get("ends_at"))]
+        await db[COLLECTION].update_one(
+            {"id": row["id"]}, {"$set": {"status": STATUS_EXPIRED, "history": history, "updated_at": iso(current)}})
+        await _remove_from_horse(db, row["horse_id"], row.get("grantee_user_id"))
+        await audit.record(
+            action="leasee_grant.expired", actor_role="system", barn_id=row.get("barn_id"),
+            resource_type="horse_access_grant", resource_id=row["id"],
+            metadata={"horse_id": row.get("horse_id"), "grantee_user_id": row.get("grantee_user_id"),
+                      "ends_at": row.get("ends_at")},
+        )
+        expired += 1
+    return {"scanned": len(rows), "expired": expired}
+
+
+async def active_grants_for_user(db, user: Dict[str, Any], now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    rows = await db[COLLECTION].find(
+        {"grant_type": GRANT_TYPE, "grantee_user_id": user.get("id"), "status": STATUS_ACTIVE}, {"_id": 0},
+    ).to_list(200)
+    current = now or now_utc()
+    return [row for row in rows if effective_status(row, current) == STATUS_ACTIVE]

@@ -7,7 +7,9 @@ ROLES = ["admin", "barn_manager", "trainer", "groom", "working_student",
          "horse_owner", "rider", "parent", "veterinarian", "farrier"]
 
 ROLE_LABELS = {
-    "admin": "Stable Owner / Admin", "barn_manager": "Barn Manager", "trainer": "Trainer",
+    # FD-2026-09-09-31: "Admin" is an EquineSync employee (platform role);
+    # the barn-scoped admin role is the client's Barn Admin.
+    "admin": "Barn Admin (Stable Owner)", "barn_manager": "Barn Manager", "trainer": "Trainer",
     "groom": "Groom", "working_student": "Working Student", "horse_owner": "Horse Owner",
     "rider": "Rider", "parent": "Parent / Guardian", "veterinarian": "Veterinarian", "farrier": "Farrier",
 }

@@ -11,7 +11,10 @@ from routes.manager_intake import build_router
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend" / "src"
-README = ROOT / "BUILD_NEXT_13H_MANAGER_INTAKE_README.md"
+README = ROOT / "docs" / "role-intake" / "BUILD_NEXT_13H_MANAGER_INTAKE_README.md"
+# BN17D role-journey cleanup: pages/RoleHome.jsx is a thin wrapper that renders
+# pages/RoleIntake.jsx, where every role home shell lives. Pins read the shell source.
+ROLE_HOME_SOURCE = FRONTEND / "pages" / "RoleIntake.jsx"
 
 
 def _read(path: Path) -> str:
@@ -67,7 +70,7 @@ def test_bn13h_artifacts_exist():
     files = [
         README,
         ROOT / "backend" / "routes" / "manager_intake.py",
-        FRONTEND / "pages" / "RoleHome.jsx",
+        ROLE_HOME_SOURCE,
         FRONTEND / "lib" / "roleLanding.js",
     ]
     for path in files:
@@ -239,12 +242,13 @@ def test_role_landing_routes_manager_to_intake_home_without_breaking_trainer():
 
     assert 'manager: "/role-home/manager"' in src
     assert 'trainer: "/role-home/trainer"' in src
-    assert 'if (role === "trainer") return ROLE_HOME_PATHS.trainer;' in src
-    assert 'if (role === "barn_manager") return ROLE_HOME_PATHS.manager;' in src
+    # BN17D: first login routes to the role intake shell until it is complete.
+    assert 'if (role === "trainer") return ROLE_INTAKE_PATHS.trainer;' in src
+    assert 'if (role === "barn_manager") return ROLE_INTAKE_PATHS.manager;' in src
 
 
 def test_role_home_manager_shell_uses_api_and_does_not_link_to_private_workflows():
-    src = _read(FRONTEND / "pages" / "RoleHome.jsx")
+    src = _read(ROLE_HOME_SOURCE)
 
     assert "function ManagerHome" in src
     assert '"/manager-intake/profile"' in src

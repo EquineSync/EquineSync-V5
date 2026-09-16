@@ -20,33 +20,49 @@ class RF14Row:
 FOUNDER_DECISIONS = [
     {
         "decision": "Confirm canonical legal-signature source.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF14, RF18",
-        "notes": "Recommended: keep DocuSign-backed document-signature workflows canonical for legal signature claims; keep Digital Forms as local acknowledgement/readiness only.",
+        "notes": "DocuSign-backed document-signature workflows are canonical for legal signatures (FD-OPS, 4 "
+                 "Sep). Previously: Recommended: keep DocuSign-backed document-signature workflows canonical "
+                 "for legal signature claims; keep Digital Forms as local acknowledgement/readiness only.",
     },
     {
         "decision": "Confirm guardian/minor signer policy.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF14, RF18",
-        "notes": "RF14 enforces guardian IDs for guardian-required requests; founder/legal should confirm under-13 and 13-17 signing posture before UAT acceptance.",
+        "notes": "FD-2026-09-09-19: guardian signer only under 13; 13 to 17 guardian signer required, minor "
+                 "acknowledgement only with legal approval. Previously: RF14 enforces guardian IDs for "
+                 "guardian-required requests; founder/legal should confirm under-13 and 13-17 signing posture "
+                 "before UAT acceptance.",
     },
     {
         "decision": "Confirm provider/trainer document scope.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-10",
         "phase": "RF10, RF14, RF18",
-        "notes": "Provider-facing document visibility and signature scope remain deferred until relationship grants and signer rules are accepted.",
+        "notes": "FD-2026-09-09-28 (revised): the horse's owner always has access to every document, event, and "
+                 "item related to their horse, and the owner holds the power over who receives what information. "
+                 "Provider uploads (the Premium document_uploads capability, disabled until the Gate D storage "
+                 "proof) become owner-visible; facility staff keep health:read visibility; sharing beyond that is "
+                 "the owner's grant under FD-27. No signer grants yet. "
+                 "Founder decision, 10 Sep 2026, replacing the 9 Sep default.",
     },
     {
         "decision": "Confirm production storage provider and retention.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF14, RF18",
-        "notes": "RF14 records scan upload intents only; production storage, retention, signed-document archival, and deletion SLAs need owner acceptance.",
+        "notes": "FD-2026-09-09-20: Cloudflare R2 objects; Supabase approved but not used; the retention "
+                 "table and the archival and deletion SLAs are recorded in docs/SERVICE_PROVIDER_REGISTER.md "
+                 "(the service register). Previously: RF14 records scan upload intents only; production "
+                 "storage, retention, signed-document archival, and deletion SLAs need owner acceptance.",
     },
     {
         "decision": "Confirm live DocuSign timing.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF14, BN22A, RF18",
-        "notes": "RF14 does not send live envelopes. Sandbox/live provider activation should wait for credentials, legal approval, app-store/native posture, and UAT evidence.",
+        "notes": "FD-2026-09-09-21: launch scope only after credentials, legal approval, signer policy and "
+                 "native/web posture are verified. Previously: RF14 does not send live envelopes. "
+                 "Sandbox/live provider activation should wait for credentials, legal approval, "
+                 "app-store/native posture, and UAT evidence.",
     },
 ]
 
@@ -76,6 +92,8 @@ def build_rf14_documents_signatures_storage_consolidation(root: Path = ROOT) -> 
     rf10_doc = _read(root, "docs/RF10_SERVICE_PROVIDER_CARE_PARTNER.md")
     rf14_plan = _read(root, "docs/RF14_DOCUMENTS_SIGNATURES_STORAGE_CONSOLIDATION_PLAN.md")
     rf14_tests = _read(root, "backend/tests/test_rf14_documents_signatures_storage_consolidation.py")
+    service_register = _read(root, "docs/SERVICE_PROVIDER_REGISTER.md")
+    storage_module = _read(root, "backend/storage.py")
 
     rows = [
         RF14Row(
@@ -209,7 +227,34 @@ def build_rf14_documents_signatures_storage_consolidation(root: Path = ROOT) -> 
             )
             else "blocked",
             evidence="Document scan preparation returns an upload-intent manifest and explicitly does not claim an external file mutation by RF14.",
-            next_action="Founder should accept production storage provider, retention, deletion, and signed-document archival requirements before launch claims.",
+            next_action="Accepted by FD-2026-09-09-20: Cloudflare R2, the retention table, and the archival and "
+                        "deletion SLAs are recorded in docs/SERVICE_PROVIDER_REGISTER.md (the row below).",
+        ),
+        RF14Row(
+            key="storage_retention_register_recorded",
+            area="Storage provider, retention, and deletion SLAs (FD-2026-09-09-20)",
+            status="ready"
+            if _contains_all(
+                service_register,
+                [
+                    "FD-2026-09-09-20",
+                    "Cloudflare R2",
+                    "Supabase",
+                    "approved, not used",
+                    "Deleted-user export window | 30 days",
+                    "Soft-delete recovery | 30 days",
+                    "7 years",
+                    "within 90 days of the request",
+                    "## 3. Archival and deletion SLAs",
+                ],
+            )
+            and "STORAGE_PROVIDER" in storage_module
+            else "blocked",
+            evidence="docs/SERVICE_PROVIDER_REGISTER.md records every approved provider (Supabase approved but "
+                     "unused), the decided retention table, and the archival and deletion SLAs; backend/storage.py "
+                     "targets R2 through the S3-compatible variables.",
+            next_action="Retention job built (core/retention.py, docs/DATA_RETENTION_JOB.md); the loop runs in "
+                        "dry run until the founder sets RETENTION_JOB_APPLY=true after reviewing the run records.",
         ),
         RF14Row(
             key="owner_document_visibility_boundary",
@@ -256,7 +301,9 @@ def build_rf14_documents_signatures_storage_consolidation(root: Path = ROOT) -> 
             )
             else "blocked",
             evidence="RF14 records provider/trainer document scope as founder-decision work instead of broadening access.",
-            next_action="Founder should accept provider/trainer document visibility and signer grants before implementation or UAT claims.",
+            next_action="FD-2026-09-09-28 (revised 10 Sep): make provider documents and provider-authored items "
+                        "owner-visible and put sharing control with the owner; the upload surface stays disabled "
+                        "until the Gate D storage proof (docs/SERVICE_PROVIDER_PREMIUM_READINESS.md).",
         ),
         RF14Row(
             key="live_provider_boundary_preserved",

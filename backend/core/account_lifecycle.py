@@ -42,6 +42,7 @@ from core.minor_safety import (
     requires_guardian,
 )
 from core.tenancy import resolve_barn_id
+from core.store_subscriptions import manage_through_for, subscription_provider
 
 BARN_ADMIN_ROLES = {"admin", "barn_owner"}
 
@@ -167,6 +168,47 @@ async def deletion_gate(db, user: Dict[str, Any]) -> Dict[str, Any]:
 # Export
 # ---------------------------------------------------------------------------
 
+# Subscription rows this account bought, whichever source sold them (Stripe on
+# the web, the App Store or Google Play through RevenueCat; FD-2026-09-11-03).
+# The export carries the plan, state, amounts, and periods and never a Stripe
+# identifier or a store transaction identifier or its hash (FD-2026-09-11-04).
+_SUBSCRIPTION_EXPORT_FIELDS = (
+    "plan_tier_code", "status", "purchase_platform", "billing_cycle", "amount_cents", "currency",
+    "current_period_start", "current_period_end", "trial_end", "cancel_at_period_end", "canceled_at",
+    "store", "store_product_id", "store_environment", "created_at", "updated_at", "last_event_at",
+)
+_STORE_EVENT_EXPORT_FIELDS = ("event_type", "store", "environment", "event_at", "processing_status", "processed_at")
+
+
+def subscription_export_row(sub: Dict[str, Any]) -> Dict[str, Any]:
+    row = {field: sub.get(field) for field in _SUBSCRIPTION_EXPORT_FIELDS}
+    row["account_id"] = sub.get("barn_id")
+    row["billing_provider"] = subscription_provider(sub)
+    row["manage_through"] = manage_through_for(sub)
+    return row
+
+
+async def subscription_history_for_user(db, uid: Optional[str]) -> Dict[str, Any]:
+    """Every subscription row the user bought, redacted, plus the store
+    webhook events recorded against those accounts."""
+    if not uid:
+        return {"subscriptions": [], "store_billing_events": []}
+    subs = await db.subscriptions.find({"owner_user_id": uid}, {"_id": 0}).to_list(2000)
+    rows = [subscription_export_row(sub) for sub in subs]
+    store_account_ids = sorted({
+        sub.get("barn_id") for sub in subs
+        if sub.get("barn_id") and subscription_provider(sub) in ("apple", "google")
+    })
+    events: List[Dict[str, Any]] = []
+    if store_account_ids:
+        raw = await db.store_billing_events.find(
+            {"account_id": {"$in": store_account_ids}}, {"_id": 0},
+        ).to_list(2000)
+        events = [{field: ev.get(field) for field in _STORE_EVENT_EXPORT_FIELDS} | {"account_id": ev.get("account_id")}
+                  for ev in raw]
+    return {"subscriptions": rows, "store_billing_events": events}
+
+
 _EXPORT_COLLECTIONS: List[str] = [
     "owners",
     "riders",
@@ -229,6 +271,7 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     out["audit_log_about_me"] = (
         await db.audit_log.find({"actor_user_id": uid}, {"_id": 0}).to_list(2000) if uid else []
     )
+    out["subscription_history"] = await subscription_history_for_user(db, uid)
     out["note"] = (
         "This export covers records referencing your account id or email within "
         "your barn. Horses are listed by reference only, not exported in full — "
@@ -283,10 +326,25 @@ async def anonymize_and_deactivate_user(
         {"provider_user_id": uid, "status": "active"},
         {"$set": {"status": "revoked", "revoked_at": now, "revoked_reason": "provider_account_deleted"}},
     )
+    # Subscription rows are billing ledger, kept like invoices with the
+    # tombstoned id (both sources, FD-2026-09-11-03). They are stamped so
+    # support can see the buyer is gone; a store subscription keeps running
+    # at the store until the person cancels it there, and the RevenueCat
+    # customer record is removed by support (docs/DATA_RETENTION_JOB.md).
+    subscription_rows = await db.subscriptions.count_documents({"owner_user_id": uid})
+    if subscription_rows:
+        await db.subscriptions.update_many({"owner_user_id": uid}, {"$set": {"owner_deleted_at": now}})
+    store_rows = [
+        sub for sub in await db.subscriptions.find({"owner_user_id": uid}, {"_id": 0}).to_list(2000)
+        if subscription_provider(sub) in ("apple", "google")
+    ]
 
     return {
         "deleted_at": now,
         "user_id": uid,
         "performed_by_user_id": performed_by.get("id"),
         "reason": reason,
+        "subscription_rows_marked": int(subscription_rows),
+        "store_subscription_rows": len(store_rows),
+        "revenuecat_customer_deletion_required": bool(store_rows),
     }

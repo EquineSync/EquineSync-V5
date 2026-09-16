@@ -12,7 +12,7 @@ This file is the orchestrator only — it owns:
   3. A single `register` call into every surface module, in a stable
      order.
 
-The 40 Admin Portal endpoints (29 GET + 10 POST + 1 PATCH) register under their
+The 46 Admin Portal endpoints (35 GET + 10 POST + 1 PATCH) register under their
 canonical paths — route-map preservation is locked by
 `test_admin_portal_admin7a.py::LOCKED_GET_ROUTES` +
 `LOCKED_POST_ROUTES` + `LOCKED_PATCH_ROUTES`.
@@ -41,6 +41,7 @@ from . import horses as _horses_surface
 from . import integrations as _integrations_surface
 from . import reports as _reports_surface
 from . import settings as _settings_surface
+from . import assist as _assist_surface  # FD-2026-09-09-31
 from . import subscriptions as _subscriptions_surface
 from . import support as _support_surface
 from . import users as _users_surface
@@ -117,5 +118,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     _reports_surface.register(router, ctx)
     _integrations_surface.register(router, ctx)
     _settings_surface.register(router, ctx)
+    # FD-2026-09-09-31 — the EquineSync admin assist surface.
+    _assist_surface.register(router, ctx)
 
     return router

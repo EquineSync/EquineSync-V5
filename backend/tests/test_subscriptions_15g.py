@@ -23,6 +23,7 @@ import pytest
 import requests
 from pymongo import MongoClient
 from dotenv import load_dotenv
+from _signup_fixtures import signup_fields  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
@@ -62,7 +63,7 @@ def _signup_user(role: str = "horse_owner") -> dict:
             "email": email,
             "password": "securepass1",
             "full_name": "G15G Test",
-            "role": role,
+            "role": role, **signup_fields(role),
         },
         timeout=15,
     )
@@ -186,7 +187,7 @@ def test_manual_free_tiers_do_not_collide_on_stripe_subscription_index(client, i
             "email": f"g15g_owner_{uuid.uuid4().hex[:10]}@example.com",
             "password": "securepass1",
             "full_name": "G15G Owner",
-            "role": "horse_owner",
+            "role": "horse_owner", **signup_fields("horse_owner"),
         },
     )
     assert owner_resp.status_code == 200, owner_resp.text
@@ -199,7 +200,7 @@ def test_manual_free_tiers_do_not_collide_on_stripe_subscription_index(client, i
             "email": provider_email,
             "password": "securepass1",
             "full_name": "G15G Provider",
-            "role": "service_provider",
+            "role": "service_provider", **signup_fields("service_provider"),
             "tier": "service_provider_free",
         },
     )

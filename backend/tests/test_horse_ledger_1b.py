@@ -18,6 +18,7 @@ from typing import Any, Dict
 import pytest, requests
 from pymongo import MongoClient
 from dotenv import load_dotenv
+from _signup_fixtures import signup_fields  # noqa: E402
 
 sys.path.insert(0, "/app/backend")
 load_dotenv("/app/backend/.env")
@@ -48,7 +49,7 @@ def _signup(role="horse_owner"):
     email = f"hl1b_{uuid.uuid4().hex[:10]}@example.com"
     r = requests.post(f"{API}/auth/signup",
                       json={"email": email, "password": "securepass1",
-                            "full_name": "HL1B Test", "role": role}, timeout=15)
+                            "full_name": "HL1B Test", "role": role, **signup_fields(role)}, timeout=15)
     r.raise_for_status()
     return r.json()
 
@@ -267,17 +268,18 @@ def test_patch_care_profile_disabled_facility_403(db):
 
 
 # ---------- owner-visibility policy ----------
-def test_visibility_policy_default_applies_when_no_doc(db):
-    """Owner view with no policy doc → conservative defaults (1-A behaviour)."""
+def test_owner_view_is_full_with_no_policy_doc(db):
+    """FD-2026-09-09-28 (10 Sep 2026): the owner sees everything about their horse. No policy doc narrows nothing; an empty section is null only when
+    nothing is recorded."""
     bid = _make_barn(db); owner = _owner_session(db, bid)
     hid = _make_horse(db, bid, owner_id=owner["user"]["id"])
     try:
         r = requests.get(f"{API}/horse-ledger/{hid}",
                          headers=_bearer(owner), timeout=10)
         body = r.json()
-        assert body["view"] == "owner"
-        assert body["stall_bedding"] is None
-        assert body["handling_behavior"] is None
+        assert body["view"] == "owner" and body["owner_visibility"] == "full"
+        assert body["stall_bedding"] is None  # nothing recorded yet
+        assert body["handling_behavior"] is None  # nothing recorded yet
     finally:
         _cleanup(db)
 
@@ -374,10 +376,9 @@ def test_visibility_policy_forbidden_keys_stay_hidden_even_if_in_db(db):
     try:
         r = requests.get(f"{API}/horse-ledger/{hid}",
                          headers=_bearer(owner), timeout=10)
-        # stall_bedding entire section is forbidden in owner view
-        # (built-in fail-closed). The tampered allowlist must NOT
-        # surface it.
-        assert r.json()["stall_bedding"] is None, r.json()
+        # FD-2026-09-09-28: the policy no longer narrows the owner; the
+        # section is the owner's whether or not a policy names it.
+        assert r.json()["stall_bedding"]["structured"]["bedding_type"] == "shavings", r.json()
     finally:
         _cleanup(db)
 
@@ -606,7 +607,8 @@ def test_audit_only_owner_visible_sensitivity_for_riding_training(db):
 
 
 # ---------- privacy regressions (manager edits don't expand owner view) ----------
-def test_manager_edit_does_not_expand_owner_view_for_staff_only_sections(db):
+def test_manager_edit_reaches_the_owner_view(db):
+    """FD-2026-09-09-28 (10 Sep 2026): the owner sees everything about their horse."""
     bid = _make_barn(db); owner = _owner_session(db, bid)
     hid = _make_horse(db, bid, owner_id=owner["user"]["id"])
     mgr = _mgr_session(db, bid)
@@ -621,15 +623,14 @@ def test_manager_edit_does_not_expand_owner_view_for_staff_only_sections(db):
         r = requests.get(f"{API}/horse-ledger/{hid}",
                          headers=_bearer(owner), timeout=10)
         body = r.json()
-        assert body["stall_bedding"] is None
-        assert body["handling_behavior"] is None
-        assert "STAFF ONLY note" not in r.text
-        assert "kicks!" not in r.text
+        assert body["stall_bedding"]["structured"]["stall_safety_notes"] == "STAFF ONLY note"
+        assert body["handling_behavior"]["structured"]["catching_notes"] == "kicks!"
     finally:
         _cleanup(db)
 
 
-def test_legacy_feed_plan_still_hidden_from_owner_after_1b(db):
+def test_legacy_feed_plan_reaches_the_owner_after_fd28(db):
+    """FD-2026-09-09-28 (10 Sep 2026): the owner sees everything about their horse."""
     bid = _make_barn(db); owner = _owner_session(db, bid)
     hid = _make_horse(db, bid, owner_id=owner["user"]["id"],
                        feed_plan="STAFF ONLY: soak 30min, give bute")
@@ -641,9 +642,7 @@ def test_legacy_feed_plan_still_hidden_from_owner_after_1b(db):
                        json={"feeding": {"grain_feed_type": "Senior"}}, timeout=10)
         r = requests.get(f"{API}/horse-ledger/{hid}",
                          headers=_bearer(owner), timeout=10)
-        assert "STAFF ONLY" not in r.text
-        # Owner sees the structured field only.
-        assert r.json()["feeding"]["legacy"] is None
+        assert r.json()["feeding"]["legacy"] == "STAFF ONLY: soak 30min, give bute"
         assert r.json()["feeding"]["structured"]["grain_feed_type"] == "Senior"
     finally:
         _cleanup(db)
@@ -661,7 +660,8 @@ def test_query_string_still_cannot_force_staff_view_after_1b(db):
         _cleanup(db)
 
 
-def test_service_providers_remain_hidden_from_owner_in_1b(db):
+def test_service_providers_reach_the_owner_after_fd28(db):
+    """FD-2026-09-09-28 (10 Sep 2026): the owner sees everything about their horse."""
     bid = _make_barn(db); owner = _owner_session(db, bid)
     hid = _make_horse(db, bid, owner_id=owner["user"]["id"])
     mgr = _mgr_session(db, bid)
@@ -677,9 +677,7 @@ def test_service_providers_remain_hidden_from_owner_in_1b(db):
                       timeout=10)
         r = requests.get(f"{API}/horse-ledger/{hid}",
                          headers=_bearer(owner), timeout=10)
-        # Owner view: service_providers section is empty list (hidden).
-        assert r.json()["service_providers"] == []
-        assert "Dr Park" not in r.text
+        assert r.json()["service_providers"][0]["category"] == "vet"
     finally:
         _cleanup(db)
 
@@ -697,9 +695,9 @@ def test_wellness_strict_allowlist_still_enforced_after_1b(db):
     try:
         r = requests.get(f"{API}/horse-ledger/{hid}",
                          headers=_bearer(owner), timeout=10)
+        # FD-2026-09-09-28: the owner's wellness row is whole.
         wl = r.json()["health"]["wellness_latest"]
-        assert set(wl.keys()) <= {"id", "created_at", "status", "score", "summary"}
-        assert "STAFF SECRET" not in r.text
+        assert wl["staff_note"] == "STAFF SECRET" and wl["score"] == 9
     finally:
         db.wellness.delete_many({"_hl1b_test": True})
         _cleanup(db)
@@ -746,7 +744,7 @@ def test_admin_portal_route_lock_unchanged_after_1b():
     from tests.test_admin_portal_admin7a import (
         LOCKED_GET_ROUTES, LOCKED_POST_ROUTES, LOCKED_PATCH_ROUTES,
     )
-    assert len(LOCKED_GET_ROUTES) == 29
+    assert len(LOCKED_GET_ROUTES) == 35  # 29 + 6 FD-2026-09-09-31 assist reads
     assert len(LOCKED_POST_ROUTES) == 10
     assert len(LOCKED_PATCH_ROUTES) == 1
 

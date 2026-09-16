@@ -33,7 +33,10 @@ def test_bn6d_accepts_private_key_path_or_inline_private_key(tmp_path):
     }
 
     path_env = {**base, "DOCUSIGN_PRIVATE_KEY_PATH": str(key_file)}
-    inline_env = {**base, "DOCUSIGN_PRIVATE_KEY": "FAKE_DOCUSIGN_KEY_FOR_TESTS"}
+    # An inline key arrives from the environment with escaped newlines; the
+    # loader turns them into a real multi-line PEM.
+    inline_env = {**base, "DOCUSIGN_PRIVATE_KEY":
+                  "-----BEGIN FAKE KEY-----\\nFAKE_DOCUSIGN_KEY_FOR_TESTS\\n-----END FAKE KEY-----"}
 
     assert docusign_private_key_configured(path_env) is True
     assert docusign_private_key_configured(inline_env) is True

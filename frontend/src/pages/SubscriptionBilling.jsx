@@ -14,11 +14,19 @@
 //   POST /api/subscriptions/checkout         (change plan / resume)
 //   POST /api/subscriptions/customer-portal  (manage card / cancel)
 //
+// FD-2026-09-11-03: inside the Capacitor shell the same page sells through
+// store billing (native/storeBilling.js: RevenueCat paywall, restore,
+// Customer Center) and the backend learns the result through the RevenueCat
+// webhook. One account holds one active subscription from one source, and the
+// source that sold it manages it: a web-bought subscription shows a neutral
+// note inside the shell, a store-bought one shows "managed through the store"
+// on the web with no Stripe portal.
+//
 // Soft-enforcement only. Usage meters change accent color past 80% / 100% but
 // never disable any CTA. All copy stays within the approved Equine-Sync brand
 // palette — no matte black, no champagne aesthetics, no new tokens.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import {
   CheckCircle2, ExternalLink, RefreshCw, ArrowRight, Sparkles,
@@ -26,14 +34,24 @@ import {
 } from "lucide-react";
 
 import { api } from "../lib/api";
+import { isNativeShell, NATIVE_BILLING_NOTE, STORE_BILLING_UNAVAILABLE_NOTE, storeManagedNote } from "../lib/nativeShell";
+import {
+  STORE_PROVIDERS, storeBillingAvailable, presentStorePaywall, restoreStorePurchases,
+  openStoreCustomerCenter, waitForStoreSubscription,
+} from "../native/storeBilling";
 import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
   STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES,
-  SUBSCRIBABLE_TIERS, sortPlans, formatCents, annualSavingsPct, daysUntil,
-  isPlanCheckoutable,
+  SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
+  isPlanCheckoutable, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
+  CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
 } from "../lib/subscriptionBilling";
+
+// Gate 7: manual/free access tiers never go through Stripe. Mirrors the
+// backend's LOCAL_FREE_TIERS in routes/subscriptions.py.
+const LOCAL_FREE_TIERS = new Set(["free", "service_provider_free"]);
 
 const fmtDate = (iso) => {
   if (!iso) return "—";
@@ -49,7 +67,8 @@ export default function SubscriptionBilling() {
   const [usage, setUsage] = useState(null);    // { plan_tier_code, usage, feature_flags }
   const [plans, setPlans] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
-  const [busyAction, setBusyAction] = useState(""); // "portal" | "checkout:<tier>:<cycle>"
+  const [busyAction, setBusyAction] = useState(""); // "portal" | "checkout:<tier>:<cycle>" | "store:<tier>" | "restore" | "store-manage"
+  const [params, setParams] = useSearchParams();
 
   const load = useCallback(async () => {
     setErr("");
@@ -81,7 +100,14 @@ export default function SubscriptionBilling() {
     setRefreshing(false);
   }, [load]);
 
+  // FD-2026-09-11-03: inside the native shell subscriptions are bought and
+  // managed through store billing; the Stripe portal and Stripe Checkout are
+  // web-only. A shell build without an SDK key offers nothing to buy.
+  const nativeShell = isNativeShell();
+  const storeBilling = nativeShell && storeBillingAvailable();
+
   const openPortal = useCallback(async () => {
+    if (nativeShell) return;
     setBusyAction("portal");
     try {
       const { data } = await api.post("/subscriptions/customer-portal", {
@@ -92,9 +118,75 @@ export default function SubscriptionBilling() {
       toast.error(e?.response?.data?.detail || "Could not open the Stripe portal.");
       setBusyAction("");
     }
-  }, []);
+  }, [nativeShell]);
+
+  // The purchase step inside the shell: RevenueCat's paywall for the tier's
+  // offering runs the native purchase sheet; the backend confirms through
+  // the webhook, so we wait for /subscriptions/me to show the store row.
+  const launchStorePurchase = useCallback(async (tier) => {
+    if (!storeBilling) {
+      toast.error(STORE_BILLING_UNAVAILABLE_NOTE);
+      return;
+    }
+    setBusyAction(`store:${tier}`);
+    try {
+      const { outcome } = await presentStorePaywall(tier);
+      if (outcome === "purchased" || outcome === "restored") {
+        toast.success(outcome === "purchased" ? "Thank you. Activating your plan…" : "Purchases restored. Activating your plan…");
+        const confirmed = await waitForStoreSubscription({ planCode: tier });
+        if (!confirmed) toast.message("Your purchase is confirmed. It can take a moment to show here; refresh in a minute.");
+        await load();
+      } else if (outcome === "unavailable") {
+        toast.error("This plan is not available in the app yet.");
+      } else if (outcome === "error") {
+        toast.error("The store could not complete the purchase. Nothing was charged.");
+      }
+    } finally {
+      setBusyAction("");
+    }
+  }, [storeBilling, load]);
+
+  const restoreFromStore = useCallback(async () => {
+    setBusyAction("restore");
+    try {
+      const { restored } = await restoreStorePurchases();
+      if (restored) {
+        toast.success("Purchases restored. Activating your plan…");
+        await waitForStoreSubscription();
+      } else {
+        toast.message("No purchases to restore for this store account.");
+      }
+      await load();
+    } finally {
+      setBusyAction("");
+    }
+  }, [load]);
+
+  const manageInStore = useCallback(async () => {
+    setBusyAction("store-manage");
+    try {
+      const { opened } = await openStoreCustomerCenter();
+      if (!opened) toast.error("Could not open subscription management.");
+      await load();
+    } finally {
+      setBusyAction("");
+    }
+  }, [load]);
+
+  // Sign-up inside the shell hands the chosen tier to this page
+  // (?store_tier=<plan code>); the paywall opens once the page has loaded.
+  const storeTierParam = params.get("store_tier");
+  useEffect(() => {
+    if (loading || !storeTierParam || !nativeShell) return;
+    setParams({}, { replace: true });
+    launchStorePurchase(storeTierParam);
+  }, [loading, storeTierParam, nativeShell, launchStorePurchase, setParams]);
 
   const launchCheckout = useCallback(async (tier, cycle) => {
+    if (nativeShell) {
+      await launchStorePurchase(tier);
+      return;
+    }
     const key = `checkout:${tier}:${cycle}`;
     setBusyAction(key);
     try {
@@ -108,7 +200,7 @@ export default function SubscriptionBilling() {
       toast.error(e?.response?.data?.detail || "Could not start checkout.");
       setBusyAction("");
     }
-  }, []);
+  }, [nativeShell, launchStorePurchase]);
 
   // Phase 15.C — guard against a 500 from /subscriptions/checkout when the
   // backend `plans` row is missing its STRIPE_PRICE_* IDs. Surface a
@@ -129,13 +221,37 @@ export default function SubscriptionBilling() {
   }
 
   const sub = me?.subscription || null;
+  // Gate 7: pilot/free and founder-managed (manual/comped) access is not a
+  // Stripe subscription, so the Stripe portal is offered only for a paid one.
+  const manualOrFreeSubscription = Boolean(
+    sub &&
+      (LOCAL_FREE_TIERS.has(planTier) ||
+        ["manual", "comped"].includes(sub.billing_provider) ||
+        sub.purchase_platform === "admin"),
+  );
+  // FD-2026-09-11-03: a subscription bought in the app is managed through the
+  // store that sold it; the Stripe portal never applies to it. A web-bought
+  // subscription seen inside the shell is managed outside the app.
+  const storeSourced = Boolean(sub && STORE_PROVIDERS.has(sub.billing_provider));
+  const webSourcedInShell = nativeShell && Boolean(sub) && !storeSourced && !manualOrFreeSubscription;
+  const canManageStripe = Boolean(sub && !manualOrFreeSubscription && !storeSourced);
+  const manualAccessNote = (
+    <div
+      data-testid="subscription-manual-access-note"
+      className="text-[11.5px] text-equine-inkSoft text-right max-w-[220px] leading-relaxed"
+    >
+      <div className="text-equine-ink font-medium">Pilot/free access is managed by EquineSync.</div>
+      <div>Pilot/free access is founder-managed and does not require Stripe payment setup.</div>
+      <div>Paid plan changes use Stripe Checkout when enabled.</div>
+    </div>
+  );
   const status = sub?.status || (usage?.plan_tier_code === "free" ? "free" : null);
   const isResumable = sub && RESUMABLE_STATUSES.has(sub.status);
   const isTrialing = sub?.status === "trialing";
   const trialDays = isTrialing ? daysUntil(sub?.trial_end) : null;
 
-  const resumeMonthlyOk = isPlanCheckoutable(currentPlan, "monthly");
-  const resumeAnnualOk = isPlanCheckoutable(currentPlan, "annual");
+  // One resume button per cycle the plan prices (monthly first).
+  const resumeCycles = currentPlan ? planCycles(currentPlan) : ["monthly", "annual"];
   const resumePending = isResumable && SUBSCRIBABLE_TIERS.has(planTier) && !resumeMonthlyOk && !resumeAnnualOk;
 
   return (
@@ -191,29 +307,50 @@ export default function SubscriptionBilling() {
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
-              {SUBSCRIBABLE_TIERS.has(planTier) && !resumePending && (
+              {nativeShell && webSourcedInShell && (
+                <div data-testid="subscription-native-billing-note" className="text-[12px] text-equine-inkSoft">
+                  {NATIVE_BILLING_NOTE}
+                </div>
+              )}
+              {nativeShell && !webSourcedInShell && SUBSCRIBABLE_TIERS.has(planTier) && (
+                <button
+                  onClick={() => launchStorePurchase(planTier)}
+                  disabled={busyAction.startsWith("store:")}
+                  data-testid={`subscription-store-resume-${planTier}`}
+                  className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
+                >
+                  {busyAction === `store:${planTier}` ? "Opening…" : "Resume in the app"} <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {!nativeShell && storeSourced && (
+                <div data-testid="subscription-store-managed-resume-note" className="text-[12px] text-equine-inkSoft max-w-[260px]">
+                  {storeManagedNote(sub?.manage_through)}
+                </div>
+              )}
+              {!nativeShell && !storeSourced && SUBSCRIBABLE_TIERS.has(planTier) && !resumePending && (
                 <>
-                  <button
-                    onClick={() => launchCheckout(planTier, "monthly")}
-                    disabled={busyAction.startsWith("checkout:") || !resumeMonthlyOk}
-                    data-testid={`subscription-resume-${planTier}-monthly`}
-                    className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
-                    title={resumeMonthlyOk ? "Resume on the monthly cycle" : "Monthly cycle is unavailable for this plan"}
-                  >
-                    Resume monthly <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() => launchCheckout(planTier, "annual")}
-                    disabled={busyAction.startsWith("checkout:") || !resumeAnnualOk}
-                    data-testid={`subscription-resume-${planTier}-annual`}
-                    className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium border border-equine-lavenderDeep/50 text-equine-lavenderDeep hover:bg-equine-lavenderSoft/15 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
-                    title={resumeAnnualOk ? "Resume on the annual cycle" : "Annual cycle is unavailable for this plan"}
-                  >
-                    Resume annual
-                  </button>
+                  {resumeCycles.map((c, i) => {
+                    const ok = isPlanCheckoutable(currentPlan, c);
+                    return (
+                      <button
+                        key={c}
+                        onClick={() => launchCheckout(planTier, c)}
+                        disabled={busyAction.startsWith("checkout:") || !ok}
+                        data-testid={`subscription-resume-${planTier}-${c}`}
+                        className={
+                          i === 0
+                            ? "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
+                            : "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium border border-equine-lavenderDeep/50 text-equine-lavenderDeep hover:bg-equine-lavenderSoft/15 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
+                        }
+                        title={ok ? `Resume on the ${CYCLE_SENTENCE[c]} cycle` : `${CYCLE_TITLE[c]} cycle is unavailable for this plan`}
+                      >
+                        Resume {CYCLE_SENTENCE[c]} {i === 0 && <ArrowRight className="w-3.5 h-3.5" />}
+                      </button>
+                    );
+                  })}
                 </>
               )}
-              {resumePending && (
+              {!nativeShell && !storeSourced && resumePending && (
                 <div
                   data-testid="subscription-resume-billing-setup-pending"
                   className="text-[12px] text-equine-amber bg-equine-amber/10 border border-equine-amber/30 rounded-full px-4 py-2 inline-flex items-center gap-1.5"
@@ -245,26 +382,70 @@ export default function SubscriptionBilling() {
                 )}
                 {sub?.billing_cycle && (
                   <span className="text-[11.5px] uppercase tracking-[0.2em] text-equine-inkSoft">
-                    {sub.billing_cycle === "annual" ? "Annual cycle" : "Monthly cycle"}
+                    {CYCLE_TITLE[sub.billing_cycle] || sub.billing_cycle} cycle
                   </span>
                 )}
               </div>
             </div>
             <div className="flex flex-col items-end gap-2">
-              <button
-                onClick={openPortal}
-                disabled={!sub || busyAction === "portal"}
-                data-testid="subscription-manage-stripe-btn"
-                className="inline-flex items-center gap-1.5 text-[12.5px] tracking-wide px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                title={sub ? "Manage in Stripe" : "Available after first checkout"}
-              >
-                {busyAction === "portal" ? "Opening…" : "Manage in Stripe"}{" "}
-                <ExternalLink className="w-3.5 h-3.5" />
-              </button>
-              {!sub && (
+              {nativeShell ? (
+                storeSourced ? (
+                  <button
+                    onClick={manageInStore}
+                    disabled={busyAction === "store-manage"}
+                    data-testid="subscription-store-manage-btn"
+                    className="inline-flex items-center gap-1.5 text-[12.5px] tracking-wide px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                  >
+                    {busyAction === "store-manage" ? "Opening…" : "Manage subscription"}
+                  </button>
+                ) : webSourcedInShell ? (
+                  <div
+                    data-testid="subscription-native-portal-note"
+                    className="text-[11.5px] text-equine-inkSoft text-right max-w-[220px] leading-relaxed"
+                  >
+                    {NATIVE_BILLING_NOTE}
+                  </div>
+                ) : manualOrFreeSubscription ? (
+                  manualAccessNote
+                ) : (
+                  <div className="text-[11px] text-equine-inkSoft text-right max-w-[180px]">
+                    Choose a plan below to subscribe in the app.
+                  </div>
+                )
+              ) : canManageStripe ? (
+                <button
+                  onClick={openPortal}
+                  disabled={busyAction === "portal"}
+                  data-testid="subscription-manage-stripe-btn"
+                  className="inline-flex items-center gap-1.5 text-[12.5px] tracking-wide px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                  title="Manage in Stripe"
+                >
+                  {busyAction === "portal" ? "Opening…" : "Manage in Stripe"}{" "}
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </button>
+              ) : storeSourced ? (
+                <div
+                  data-testid="subscription-store-managed-note"
+                  className="text-[11.5px] text-equine-inkSoft text-right max-w-[240px] leading-relaxed"
+                >
+                  {storeManagedNote(sub?.manage_through)}
+                </div>
+              ) : manualOrFreeSubscription ? (
+                manualAccessNote
+              ) : (
                 <div className="text-[11px] text-equine-inkSoft text-right max-w-[180px]">
                   Available after your first subscription checkout.
                 </div>
+              )}
+              {nativeShell && (
+                <button
+                  onClick={restoreFromStore}
+                  disabled={busyAction === "restore"}
+                  data-testid="subscription-store-restore-btn"
+                  className="text-[11.5px] uppercase tracking-[0.2em] text-equine-inkSoft hover:text-equine-ink transition-colors disabled:opacity-40"
+                >
+                  {busyAction === "restore" ? "Restoring…" : "Restore purchases"}
+                </button>
               )}
             </div>
           </div>
@@ -299,7 +480,12 @@ export default function SubscriptionBilling() {
             </li>
             <li className="flex items-start gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 text-equine-lavenderDeep flex-shrink-0" />
-              <span>Cancellation, card updates, and invoice history live in Stripe&apos;s portal.</span>
+              <span>
+                {nativeShell
+                  ? "Plans bought in the app renew, change, and cancel through your device's subscription settings."
+                  : "Cancellation, card updates, and invoice history live in Stripe's portal for paid plans."}{" "}
+                Pilot and invited accounts are founder-managed and free during the pilot.
+              </span>
             </li>
             <li className="flex items-start gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 text-equine-lavenderDeep flex-shrink-0" />
@@ -332,10 +518,50 @@ export default function SubscriptionBilling() {
         />
       </div>
 
-      {/* CHANGE PLAN */}
+      {/* CHANGE PLAN — inside the native shell the priced tiers are bought
+          through store billing; a web-bought subscription shows a neutral
+          note there, and a store-bought one shows the store note on the web. */}
+      {nativeShell ? (
+        webSourcedInShell ? (
+          <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-native-plan-note">
+            {NATIVE_BILLING_NOTE}
+          </p>
+        ) : !storeBilling ? (
+          <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-store-unavailable-note">
+            {STORE_BILLING_UNAVAILABLE_NOTE}
+          </p>
+        ) : (
+          <>
+            <SectionEyebrow>Choose a plan</SectionEyebrow>
+            <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed">
+              Pick a plan to see the billing options offered for it. Plans renew through your device&apos;s subscription settings.
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5" data-testid="subscription-store-plan-grid">
+              {plans
+                .filter((p) => SUBSCRIBABLE_TIERS.has(p.tier_code))
+                .map((plan) => (
+                  <PlanPickerCard
+                    key={plan.tier_code}
+                    plan={plan}
+                    currentTier={planTier}
+                    currentCycle={sub?.billing_cycle}
+                    onCheckout={launchCheckout}
+                    busyAction={busyAction}
+                    storeMode
+                  />
+                ))}
+            </div>
+          </>
+        )
+      ) : storeSourced ? (
+        <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-store-managed-plan-note">
+          {storeManagedNote(sub?.manage_through)}
+        </p>
+      ) : (
+      <>
       <SectionEyebrow>Change plan</SectionEyebrow>
       <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed">
-        Switching plans starts a new Stripe Checkout. Annual cycles use the
+        Switching plans starts a new Stripe Checkout. Six-month and annual cycles use the
         catalog price. Invited owner access stays separate from self-paid individual-owner memberships.
       </p>
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5" data-testid="subscription-plan-grid">
@@ -352,6 +578,8 @@ export default function SubscriptionBilling() {
             />
           ))}
       </div>
+      </>
+      )}
     </div>
   );
 }
@@ -423,26 +651,25 @@ function UsageMeter({ label, used, limit, testid }) {
   );
 }
 
-function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyAction }) {
+function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyAction, storeMode = false }) {
   // Phase 15.C — auto-snap the toggle to whichever cycle is actually
   // checkoutable so the user never lands on a disabled CTA by default. Falls
   // back to "monthly" for contact-sales plans (where the toggle is hidden).
-  const initialCycle = plan.has_monthly
-    ? "monthly"
-    : plan.has_annual
-    ? "annual"
-    : "monthly";
+  const initialCycle = storeMode ? "monthly" : firstAvailableCycle(plan) || "monthly";
   const [cycle, setCycle] = useState(initialCycle);
-  const monthly = plan.monthly_price_cents;
-  const annual = plan.annual_price_cents;
-  const savings = annualSavingsPct(plan);
+  // The cycles this card offers: on the web every cycle the plan prices
+  // (monthly, six-month where D-14 gave the tier one, annual); in the shell
+  // the cycles the stores sell for it (Elite Barn: monthly only).
+  const cardCycles = storeMode ? storeCycles(plan) : planCycles(plan);
   const isCurrent = plan.tier_code === currentTier;
   const isCurrentCycle = isCurrent && currentCycle === cycle;
   const contactSales = !!plan.contact_sales;
-  const checkoutKey = `checkout:${plan.tier_code}:${cycle}`;
+  // storeMode (FD-2026-09-11-03): the store sells the tier; Stripe price ids
+  // do not gate the call to action, and the paywall carries the store's cycles.
+  const checkoutKey = storeMode ? `store:${plan.tier_code}` : `checkout:${plan.tier_code}:${cycle}`;
   const busy = busyAction === checkoutKey;
-  const checkoutable = isPlanCheckoutable(plan, cycle);
-  const noCyclesAvailable = !contactSales && !plan.has_monthly && !plan.has_annual;
+  const checkoutable = storeMode || isPlanCheckoutable(plan, cycle);
+  const noCyclesAvailable = !storeMode && !contactSales && !isPlanCheckoutable(plan);
 
   const handleClick = () => {
     if (contactSales) {
@@ -455,19 +682,21 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
 
   const ctaCopy = contactSales
     ? "Contact sales"
+    : storeMode
+    ? (isCurrent ? "Current plan" : busy ? "Opening…" : `Choose ${plan.name || plan.tier_code}`)
     : noCyclesAvailable
     ? "Billing setup pending"
     : !checkoutable
-    ? `${cycle === "monthly" ? "Monthly" : "Annual"} unavailable`
+    ? `${CYCLE_TITLE[cycle]} unavailable`
     : isCurrentCycle
     ? "Current plan"
     : isCurrent
-    ? `Switch to ${cycle}`
+    ? `Switch to ${CYCLE_SENTENCE[cycle]}`
     : busy
     ? "Opening…"
     : `Switch to ${plan.name || plan.tier_code}`;
 
-  const ctaDisabled = busy || isCurrentCycle || (!contactSales && !checkoutable);
+  const ctaDisabled = storeMode ? (busy || isCurrent) : (busy || isCurrentCycle || (!contactSales && !checkoutable));
 
   return (
     <Card
@@ -485,54 +714,42 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
         )}
       </div>
 
-      {!contactSales && (plan.has_monthly || plan.has_annual) && (
+      {!contactSales && (storeMode || isPlanCheckoutable(plan)) && cardCycles.length > 1 && (
         <div className="inline-flex bg-equine-soft rounded-full p-0.5 mb-4" data-testid={`plan-cycle-toggle-${plan.tier_code}`}>
-          <button
-            type="button"
-            onClick={() => setCycle("monthly")}
-            disabled={!plan.has_monthly}
-            className={`px-3 py-1.5 text-[11.5px] tracking-wide rounded-full transition-colors ${
-              cycle === "monthly"
-                ? "bg-equine-elevated text-equine-ink shadow-sm"
-                : "text-equine-inkMuted hover:text-equine-ink disabled:opacity-40"
-            }`}
-            data-testid={`plan-cycle-monthly-${plan.tier_code}`}
-          >
-            Monthly
-          </button>
-          <button
-            type="button"
-            onClick={() => setCycle("annual")}
-            disabled={!plan.has_annual}
-            className={`px-3 py-1.5 text-[11.5px] tracking-wide rounded-full transition-colors inline-flex items-center gap-1.5 ${
-              cycle === "annual"
-                ? "bg-equine-elevated text-equine-ink shadow-sm"
-                : "text-equine-inkMuted hover:text-equine-ink disabled:opacity-40"
-            }`}
-            data-testid={`plan-cycle-annual-${plan.tier_code}`}
-          >
-            Annual
-            {savings != null && (
-              <span className="text-[10px] tracking-wider uppercase text-equine-lavenderDeep font-medium" data-testid={`plan-savings-${plan.tier_code}`}>
-                Save {savings}%
-              </span>
-            )}
-          </button>
+          {cardCycles.map((c) => {
+            const savings = cycleSavingsPct(plan, c);
+            return (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setCycle(c)}
+                disabled={!storeMode && !isPlanCheckoutable(plan, c)}
+                className={`px-3 py-1.5 text-[11.5px] tracking-wide rounded-full transition-colors inline-flex items-center gap-1.5 ${
+                  cycle === c
+                    ? "bg-equine-elevated text-equine-ink shadow-sm"
+                    : "text-equine-inkMuted hover:text-equine-ink disabled:opacity-40"
+                }`}
+                data-testid={`plan-cycle-${c}-${plan.tier_code}`}
+              >
+                {CYCLE_LABEL[c]}
+                {savings != null && (
+                  <span className="text-[10px] tracking-wider uppercase text-equine-lavenderDeep font-medium" data-testid={`plan-savings-${c}-${plan.tier_code}`}>
+                    Save {savings}%
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
       )}
 
       <div className="mb-4">
         {contactSales ? (
           <div className="font-display text-3xl text-equine-ink">Let&apos;s talk</div>
-        ) : cycle === "monthly" ? (
-          <div className="font-display text-3xl text-equine-ink">
-            {formatCents(monthly)}
-            <span className="text-[12px] text-equine-inkSoft font-sans ml-1">/mo</span>
-          </div>
         ) : (
           <div className="font-display text-3xl text-equine-ink">
-            {formatCents(annual)}
-            <span className="text-[12px] text-equine-inkSoft font-sans ml-1">/yr</span>
+            {formatCents(priceCentsForCycle(plan, cycle))}
+            <span className="text-[12px] text-equine-inkSoft font-sans ml-1">{CYCLE_SUFFIX[cycle]}</span>
           </div>
         )}
         {plan.description && (

@@ -20,27 +20,48 @@ class RF10Row:
 FOUNDER_DECISIONS = [
     {
         "decision": "Choose first RF10 provider type for UAT.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF10",
-        "notes": "Recommended first choice remains farrier or veterinarian because both require explicit horse grants and visit-note context.",
+        "notes": "Farrier or veterinarian, per the 4 Sep founder decision; reaffirmed 9 Sep 2026. Previously: "
+                 "Recommended first choice remains farrier or veterinarian because both require explicit "
+                 "horse grants and visit-note context.",
     },
     {
         "decision": "Decide service-provider signup review posture.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF5, RF10",
-        "notes": "RF5 separates service-provider enrollment; RF10 keeps approval posture as founder-review work.",
+        "notes": "FD-2026-09-09-07: stays pending-review at launch; admin review with a one-business-day SLA. "
+                 "Previously: RF5 separates service-provider enrollment; RF10 keeps approval posture as "
+                 "founder-review work.",
     },
     {
         "decision": "Decide provider grant authority.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-10",
         "phase": "RF10, RF18",
-        "notes": "Current RF10 mutation path is barn admin / manager through Care Ledger provider assignment rows.",
+        "notes": "FD-2026-09-09-27 (revised): horse owners and trainers grant vets, farriers, and other providers "
+                 "access to the horse's ledger, and prospective trainers, boarding facilities, and prospective "
+                 "buyers or lessees when the horse is listed for sale or lease. The granting party may redact "
+                 "owner-identifying and similar non-material information; no user may remove or hide information "
+                 "material to a buyer, lessee, or trainer (for example farrier records of foundering or repeated "
+                 "abscesses). Barn owners and barn managers may also grant access to the care ledger. The horse "
+                 "owner may remove any party from viewing the horse's care records at any time; removal is not "
+                 "retroactive, so the removed user keeps what they already hold about the horse (payments made or "
+                 "due, records they authored). Removing a barn owner, barn manager, or trainer requires the horse "
+                 "owner to state the reason, and if the horse owner's own platform access rests on the horse's "
+                 "attachment to an enrolled facility, the owner must first hold a Horse Owner account or be added "
+                 "to a barn admin's, manager's, or trainer's subscription. Such a removal may also be initiated by "
+                 "another barn owner, manager, or trainer, and is not final until the horse owner approves the "
+                 "transfer of care to the new authorized party. Built 10 Sep 2026: core/horse_ledger_grants.py, "
+                 "routes/horse_ledger_grants.py, docs/HORSE_LEDGER_ACCESS.md; the barn-side provider assignment path "
+                 "stays beside it. "
+                 "Founder decision, 10 Sep 2026, replacing the 9 Sep default.",
     },
     {
         "decision": "Decide provider invoice/payment timing.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF10, RF12",
-        "notes": "RF10 does not implement provider invoice/payment/payout truth.",
+        "notes": "Built: provider invoices, payments and payouts via Stripe Connect (PR #25, #29). "
+                 "Previously: RF10 does not implement provider invoice/payment/payout truth.",
     },
 ]
 
@@ -155,7 +176,9 @@ def build_rf10_service_provider_care_partner(root: Path = ROOT) -> Dict[str, obj
             )
             else "blocked",
             evidence="Care Ledger service-provider and assignment rows can now link to stable provider user IDs with same-barn validation.",
-            next_action="Founder should decide grant authority and provider approval posture before broader claims.",
+            next_action="FD-2026-09-09-27 (revised 10 Sep): build owner- and trainer-granted horse-ledger access with "
+                        "grant categories, listing state, an identity-only redaction allowlist, and a no-hide rule "
+                        "for material care records; the barn admin/manager path stays until then.",
         ),
         RF10Row(
             key="account_level_provider_identity",

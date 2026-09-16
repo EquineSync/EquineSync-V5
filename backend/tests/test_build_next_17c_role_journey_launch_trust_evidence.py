@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend" / "src"
-REPORT = ROOT / "outputs" / "bn17c_role_journey_launch_trust_evidence.md"
+REPORT = ROOT / "docs" / "role-intake" / "build_next_17c_role_journey_launch_trust_evidence.md"
 
 
 def _read(path: Path) -> str:
@@ -22,7 +22,7 @@ def _read(path: Path) -> str:
 def test_bn17c_evidence_report_is_executed_and_non_expansionary():
     report = _read(REPORT)
 
-    assert "Status: Codex-reviewed and locked; BN17D cleanup required." in report
+    assert "Status: source-verified on V5 main; BN17D cleanup applied." in report
     assert "BN17C is not a feature phase" in report
     assert "No runtime behavior was changed for BN17C." in report
     assert "BN17D Candidate Fixes" in report

@@ -20,27 +20,35 @@ class RF11Row:
 FOUNDER_DECISIONS = [
     {
         "decision": "Accept default property/location privacy posture.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF11, RF18",
-        "notes": "Recommended default remains private until a barn admin or manager explicitly enables a share surface.",
+        "notes": "Private by default until a barn admin or manager enables a share surface (FD-OPS, 4 Sep). "
+                 "Previously: Recommended default remains private until a barn admin or manager explicitly "
+                 "enables a share surface.",
     },
     {
         "decision": "Decide owner/rider map visibility depth.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF11, RF17, RF18",
-        "notes": "Current RF11 owner evidence covers explicitly published owner/parent location and arena shares only; rider map visibility remains deferred.",
+        "notes": "FD-2026-09-09-24: owner- and rider-visible only where granted by stable/facility "
+                 "permissions. Previously: Current RF11 owner evidence covers explicitly published "
+                 "owner/parent location and arena shares only; rider map visibility remains deferred.",
     },
     {
         "decision": "Decide community-help audience and escalation model.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-08",
         "phase": "RF11, RF13, RF18",
-        "notes": "Current emergency/help posture remains internal/owner-safe evidence only, with no public community network or dispatch claim.",
+        "notes": "Routine husbandry only, opt-in, staff review, alerts with 24-hour escalation (built, PR "
+                 "#52). Previously: Current emergency/help posture remains internal/owner-safe evidence only, "
+                 "with no public community network or dispatch claim.",
     },
     {
         "decision": "Decide QR/stall-card claim level.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF11, RF17",
-        "notes": "Current claim may say printable local stall-card SVG; it must not claim true QR encoding or native scanning.",
+        "notes": "FD-2026-09-09-24: internal placeholder until payload, scan route, permissions and redaction "
+                 "are built and tested. Previously: Current claim may say printable local stall-card SVG; it "
+                 "must not claim true QR encoding or native scanning.",
     },
 ]
 

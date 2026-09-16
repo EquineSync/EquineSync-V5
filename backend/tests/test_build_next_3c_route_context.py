@@ -196,7 +196,14 @@ def test_bn3c_pilot_routes_only_and_mutations_stay_legacy_scoped():
     assert "async def create_horse" in horses_src
     assert "stamp_barn(user, doc)" in horses_src
     assert "async def update_horse" in horses_src
-    assert "scope = barn_filter(user" in horses_src
+    # The PATCH stays legacy barn-scoped (never account-context). Since the
+    # FD-27 removed-custodian fence it goes through core/horse_scope.py's
+    # horse_read_filter, which is tenancy.barn_filter plus the exclusion.
+    assert 'scope = horse_read_filter(user, {"id": horse_id})' in horses_src
+    assert "query = barn_filter(user, extra)" in _read("backend/core/horse_scope.py")
+    scope_src = _read("backend/core/horse_scope.py")
+    sync_helper = scope_src[scope_src.index("def horse_read_filter("):scope_src.index("async def account_horse_read_filter(")]
+    assert "account_barn_filter" not in sync_helper and "barn_filter(user, extra)" in sync_helper
     assert "require_active_facility=require_active_facility" in server_src
     assert "dependencies=PRODUCT_FACILITY_DEPS" not in server_src[
         server_src.index("# Dashboard (routes/dashboard.py)"):

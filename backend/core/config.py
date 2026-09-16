@@ -112,7 +112,21 @@ def validate_config(env: Optional[Mapping[str, str]] = None) -> None:
 # ---------------- CORS ----------------
 
 CANONICAL_PRODUCTION_CORS_ORIGINS = (
+    # Canonical web host from cutover (founder direction, 14 Sep 2026; cutover
+    # plan section 4.6). The Capacitor shells serve the bundle as this host
+    # (frontend/capacitor.config.json, server.hostname). Android uses the https
+    # scheme, so its origin is the first entry. iOS cannot use http or https as
+    # its local scheme (WKWebView reserves them), so its origin keeps the
+    # capacitor scheme; only a Capacitor iOS app can present it.
+    "https://www.equine-sync.com",
+    "capacitor://www.equine-sync.com",
+    # Transitional, one release only: an installed shell built before the
+    # hostname change still presents app.equine-sync.com as its origin, and
+    # Vercel answers the old web host with a 308 to www. Remove both entries
+    # once the first www-origin shell build is on TestFlight and Play.
     "https://app.equine-sync.com",
+    "capacitor://app.equine-sync.com",
+    # Legacy spelling kept for bookmarks that predate the hyphenated domain.
     "https://app.equinesync.com",
 )
 

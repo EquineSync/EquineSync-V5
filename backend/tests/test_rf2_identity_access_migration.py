@@ -105,6 +105,9 @@ def test_rf2_payroll_export_has_stable_staff_user_filter():
     assert 'q["data.staff_user_id"] = body.staff_user_id' in payroll
     assert '"staff_user_id": body.staff_user_id' in payroll
     assert 'q["data.staff_name"] = _exact_name_query(body.staff_name)' in payroll
+    # FD-25: the legacy name filter is gated on the recorded backfill signal.
+    assert "launch_migrations.payroll_name_filter_retired(db)" in payroll
+    assert "raise HTTPException(" in payroll and "410" in payroll
 
 
 def test_rf2_document_signature_requests_are_user_id_based():

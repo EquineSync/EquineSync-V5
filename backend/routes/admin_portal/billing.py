@@ -61,6 +61,8 @@ logger = logging.getLogger(__name__)
 # and the billing-tab role gate. Owned by `subscriptions.py`;
 # imported here to keep them in one place.
 from .subscriptions import (
+    _SUBSCRIPTION_SOURCE_FIELDS,
+    _attach_source,
     _SUBSCRIPTION_STRIP_KEYS,
     _PAYMENT_STRIP_KEYS,
     _BILLING_EVENT_STRIP_KEYS,
@@ -226,11 +228,12 @@ def register(router, ctx) -> None:
 
         total = await db.subscriptions.count_documents(mongo_q)
         items = await db.subscriptions.find(
-            mongo_q, _SUBSCRIPTION_SAFE_FIELDS,
+            mongo_q, _SUBSCRIPTION_SOURCE_FIELDS,
         ).sort("dunning_last_transition_at", -1).skip(cursor).limit(limit).to_list(length=limit)
         labels = await _facility_label_map([r.get("barn_id") for r in items])
         for row in items:
             row["facility_name"] = labels.get(row.get("barn_id"))
+            _attach_source(row)
         items = [_strip_keys(r, _SUBSCRIPTION_STRIP_KEYS) for r in items]
         # Mint opaque admin_ref + drop the raw Stripe-shaped subscription id
         # (see _SUBSCRIPTION_SAFE_FIELDS's own comment in subscriptions.py),

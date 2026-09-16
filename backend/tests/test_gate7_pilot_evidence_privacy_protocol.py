@@ -58,7 +58,8 @@ def test_protocol_front_loads_gate7_privacy_decisions():
         "Owner document evidence must prove owner-safe status projection without copying document contents.",
         "DocuSign sandbox proof does not authorize production envelope sending.",
         "Adobe Sign remains deferred.",
-        "Pilot billing evidence must show founder-granted free/manual access and no payment collection.",
+        # FD-2026-09-11-01: the closed production pilot bills live on web Stripe (FD-2026-09-09-13).
+        "Pilot billing evidence shows amounts, states, and audit outcomes for live web Stripe subscriptions and invoices, never Stripe identifiers",
         "Evidence involving minors, guardians, riders, emergency contacts, household relationships, custody, safeguarding, or location patterns must use the minimum necessary proof.",
         "Do not include real horse medical details, owner-hidden barn notes, staff performance details, private schedules, or facility security patterns in shared evidence.",
         "`official_records_written=false`",
@@ -71,11 +72,20 @@ def test_protocol_front_loads_gate7_privacy_decisions():
 
 def test_protocol_preserves_retained_activation_stop_rules():
     text = _protocol_text()
+    # FD-2026-09-11-01 lifted four Gate 7 stop rules into pilot conditions
+    # (production deployment, live Checkout, live collection, the Customer
+    # Portal); the protocol lists them under "Pilot Conditions" and keeps the
+    # rest as stop rules.
+    pilot_conditions = [
+        "## Pilot Conditions (lifted by FD-2026-09-11-01)",
+        "Production deployment:",
+        "Customer-facing live Checkout:",
+        "Live payment collection:",
+        "Stripe Customer Portal activation:",
+    ]
+    for condition in pilot_conditions:
+        assert condition in text
     retained_limits = [
-        "Production deployment.",
-        "Customer-facing live Checkout.",
-        "Live payment collection.",
-        "Stripe Customer Portal activation.",
         "Live automatic tax activation.",
         "Legal signature sends.",
         "DocuSign production envelopes.",

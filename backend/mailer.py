@@ -61,7 +61,7 @@ def _email_defaults() -> Dict[str, str]:
     website_url = _clean_url(os.environ.get("WEBSITE_URL", ""), "https://equine-sync.com")
     app_url = _clean_url(
         os.environ.get("APP_BASE_URL", "") or os.environ.get("PUBLIC_APP_URL", ""),
-        "https://app.equine-sync.com",
+        "https://www.equine-sync.com",
     )
     logo_url = _clean_url(os.environ.get("EMAIL_LOGO_URL", ""), f"{app_url}/icon-192.png")
     download_url = _clean_url(

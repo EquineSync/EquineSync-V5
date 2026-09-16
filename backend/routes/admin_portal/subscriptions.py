@@ -31,6 +31,7 @@ from core.permissions import (
     platform_role,
     require_platform_role,
 )
+from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 
 from ._helpers import (
     SECTION_CAPABILITIES,
@@ -81,7 +82,35 @@ _SUBSCRIPTION_SAFE_FIELDS = {
     # routes/admin_portal/billing.py's new GET /admin/portal/dunning view.
     "dunning_stage": 1, "dunning_started_at": 1,
     "dunning_last_transition_at": 1, "dunning_fee_cents": 1,
+    # FD-2026-09-11-03 — the subscription's source: which provider sold it
+    # and manages it. Store fields carry a product id and an environment,
+    # never a store transaction identifier (the row keeps only a hash, and
+    # the hash is not projected either).
+    "billing_provider": 1, "purchase_platform": 1, "store": 1, "store_product_id": 1,
+    "store_environment": 1, "pending_store_product_id": 1, "source_conflict": 1, "owner_deleted_at": 1,
 }
+
+# The projection the source resolution reads: the safe fields plus the two
+# Stripe ids, which `subscription_provider` needs to classify a legacy Stripe
+# row that predates `billing_provider`. Both are stripped again before
+# anything leaves the surface (`_SUBSCRIPTION_STRIP_KEYS`).
+_SUBSCRIPTION_SOURCE_FIELDS = {**_SUBSCRIPTION_SAFE_FIELDS, "stripe_subscription_id": 1, "stripe_customer_id": 1}
+
+
+def _attach_source(row: Dict[str, Any]) -> Dict[str, Any]:
+    """FD-2026-09-11-03: name the source on every subscription the admin
+    portal shows. Call before `_strip_keys`, which drops the Stripe ids the
+    classification may have read. Mutates and returns the row."""
+    if not isinstance(row, dict):
+        return row
+    provider = subscription_provider(row)
+    row["billing_provider"] = provider
+    row["manage_through"] = manage_through_for(row)
+    row["store_managed"] = is_store_subscription(row)
+    # Refund, void, and credit act on Stripe; the store handles its own.
+    row["stripe_actions_available"] = provider == "stripe"
+    return row
+
 
 _BILLING_EVENT_SAFE_FIELDS = {
     "_id": 1, "id": 1,
@@ -204,13 +233,14 @@ def register(router, ctx) -> None:
 
         total = await db.subscriptions.count_documents(mongo_q)
         items = await db.subscriptions.find(
-            mongo_q, _SUBSCRIPTION_SAFE_FIELDS,
+            mongo_q, _SUBSCRIPTION_SOURCE_FIELDS,
         ).sort("updated_at", -1).skip(cursor).limit(limit).to_list(length=limit)
 
-        # Attach facility label per row (no Stripe IDs ever).
+        # Attach facility label per row (no Stripe IDs ever), and the source.
         labels = await _facility_label_map([r.get("barn_id") for r in items])
         for row in items:
             row["facility_name"] = labels.get(row.get("barn_id"))
+            _attach_source(row)
         # Defense-in-depth strip — the projection already excluded
         # Stripe ids, but if the document grows new keys we strip here.
         items = [_strip_keys(r, _SUBSCRIPTION_STRIP_KEYS) for r in items]
@@ -240,11 +270,11 @@ def register(router, ctx) -> None:
         require_platform_role(user)
         oid = _resolve_admin_ref("as", admin_ref)
         sub = await db.subscriptions.find_one(
-            {"_id": oid}, _SUBSCRIPTION_SAFE_FIELDS,
+            {"_id": oid}, _SUBSCRIPTION_SOURCE_FIELDS,
         )
         if not sub:
             raise HTTPException(404, "Subscription not found.")
-        sub = _strip_keys(sub, _SUBSCRIPTION_STRIP_KEYS)
+        sub = _strip_keys(_attach_source(sub), _SUBSCRIPTION_STRIP_KEYS)
         # Keep the local Stripe-shaped `id` for the audit_log join, then
         # mint admin_ref and drop it from the outbound payload.
         local_subscription_id = sub.get("id")

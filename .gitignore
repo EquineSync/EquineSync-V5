@@ -102,3 +102,8 @@ frontend/node_modules/.cache/default-development/0.pack
 !.env.example
 !backend/.env.example
 !frontend/.env.example
+
+# Firebase configuration for the Capacitor shell (FD-2026-09-11-02): from the
+# vault, placed by the mobile build runbook, never committed.
+frontend/android/app/google-services.json
+frontend/ios/App/App/GoogleService-Info.plist

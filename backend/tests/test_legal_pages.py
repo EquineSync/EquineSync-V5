@@ -1,0 +1,133 @@
+"""Terms of Service and Privacy Policy pages with versioned consent links.
+
+The sign-up consent checkboxes (FD-06) link to public /terms and /privacy
+pages; the version each page shows is the version core/signup_requirements.py
+records on the account at sign-up, so the two are pinned to each other. The
+text is a draft pending legal review and the pages say so.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from core import signup_requirements as rules  # noqa: E402
+
+FRONTEND = ROOT / "frontend" / "src"
+VERSIONS = FRONTEND / "lib" / "legalVersions.js"
+PAGE = FRONTEND / "pages" / "LegalPage.jsx"
+SIGNUP = FRONTEND / "pages" / "Signup.jsx"
+APP = FRONTEND / "App.js"
+DOC = ROOT / "docs" / "LEGAL_PAGES.md"
+
+
+def _js_const(name: str) -> str:
+    src = VERSIONS.read_text(encoding="utf-8")
+    match = re.search(rf'export const {name} = "([^"]+)";', src)
+    assert match, name
+    return match.group(1)
+
+
+def test_page_versions_are_the_versions_the_backend_records_on_consent():
+    assert _js_const("TERMS_VERSION") == rules.TERMS_VERSION
+    assert _js_const("PRIVACY_VERSION") == rules.PRIVACY_VERSION
+    assert _js_const("LEGAL_REVIEW_STATUS") == "draft_pending_legal_review"
+
+
+def test_public_routes_and_signup_links_point_at_the_pages():
+    app = APP.read_text(encoding="utf-8")
+    assert 'import LegalPage from "./pages/LegalPage";' in app
+    assert '<Route path="/terms" element={<LegalPage doc="terms" />} />' in app
+    assert '<Route path="/privacy" element={<LegalPage doc="privacy" />} />' in app
+    signup = SIGNUP.read_text(encoding="utf-8")
+    assert 'data-testid="signup-accept-terms"' in signup and 'data-testid="signup-accept-privacy"' in signup
+    assert 'to="/terms"' in signup and 'to="/privacy"' in signup
+    assert 'data-testid="signup-terms-link"' in signup and 'data-testid="signup-privacy-link"' in signup
+    assert "TERMS_VERSION" in signup and "PRIVACY_VERSION" in signup
+    # Opening the document must not lose the half-completed sign-up form.
+    assert signup.count('target="_blank" rel="noopener noreferrer"') >= 2
+
+
+def test_pages_show_the_version_and_the_draft_status_and_cover_the_register_windows():
+    page = PAGE.read_text(encoding="utf-8")
+    for needle in ("Draft pending legal review", "Version {meta.version}", 'data-testid={`legal-${doc}-version`}',
+                   "TERMS_SECTIONS", "PRIVACY_SECTIONS", "LEGAL_REVIEW_STATUS"):
+        assert needle in page, needle
+    # The privacy text states the decided retention windows (register §2) and
+    # the minor communication posture, and never claims things that are not built.
+    for needle in ("export your records for 30 days", "restored by an admin for 30 days",
+                   "irreversible deletion completes within 90 days unless a legal hold applies",
+                   "kept for seven years", "routed to the guardian, or copied to the guardian",
+                   "We do not sell personal data", "Stripe Connected Accounts"):
+        assert needle in page, needle
+    for forbidden in ("payments are live", "signatures are live", "SMS is live", "certified"):
+        assert forbidden not in page, forbidden
+
+
+def test_privacy_policy_answers_the_store_forms_and_keeps_the_carrier_language():
+    """The App Store privacy labels and the Play Data safety form are filled
+    from this page: every category, purpose, processor, the no-tracking
+    statement, the in-app deletion path, and the minors posture must be on it.
+    The SMS sentences carriers require moved here from the static page."""
+    page = PAGE.read_text(encoding="utf-8")
+    for needle in (
+        # scope and identity
+        "www.equine-sync.com", "support@equine-sync.com", "Apple App Store privacy labels", "Google Play Data safety",
+        # categories, linked or not, and what is not collected
+        "Linked to your account", "we do not ask for or collect human health data", "What we do not collect",
+        "advertising identifier",
+        # purposes and tracking
+        "not used to train AI models", "does not ask for App Tracking Transparency permission",
+        # processors and SDKs
+        "MongoDB Atlas", "Cloudflare R2", "Stripe", "Resend", "Twilio", "DocuSign", "OpenAI", "Render", "Vercel", "Sentry",
+        "Google Firebase Cloud Messaging", "RevenueCat",
+        # store billing
+        "hashed transaction reference", "We never see or store your card",
+        # SMS carrier language, verbatim from the registered program page
+        "Message frequency varies. Message and data rates may apply. Reply HELP for help. Reply STOP to opt out.",
+        "Text messaging originator opt-in data and consent will not be shared with third parties.",
+        "does not sell, rent, or share mobile opt-in information, phone numbers, or SMS consent data",
+        # push and permissions
+        "push token", "The apps ask for no other device permission",
+        # minors
+        "does not knowingly create an account for a child under 13", "guardian-only messaging under 13, guardian copy from 13 to 17",
+        # retention and deletion
+        "Routine backups are kept for 30 days", "Crash reports in Sentry are kept for 90 days",
+        "10. Deleting your account", "Settings, Account, Delete account", "acknowledge deletion requests within 5 business days",
+        # rights, security, transfers
+        "data portability", "encrypted in transit", "processed in the United States",
+    ):
+        assert needle in page, needle
+    # The anchor the store listings use.
+    assert "export const sectionId" in page and "id={sectionId(heading)}" in page
+    # Terms carry the SMS program terms from the static page.
+    for needle in ("EquineSync Urgent Alerts", "up to 4 messages per month", "Reply STOP to cancel",
+                   "Consent to receive SMS messages is not required to purchase or use EquineSync",
+                   "Wireless carriers are not liable for delayed or undelivered messages"):
+        assert needle in page, needle
+
+
+def test_the_react_pages_are_the_only_copies():
+    """The static SMS-era pages under frontend/public shadowed the versioned
+    pages through vercel.json rewrites; both are gone so /privacy and /terms
+    serve one document with one version stamp."""
+    frontend = ROOT / "frontend"
+    assert not (frontend / "public" / "privacy").exists()
+    assert not (frontend / "public" / "terms").exists()
+    vercel = json.loads((frontend / "vercel.json").read_text(encoding="utf-8"))
+    sources = [r["source"] for r in vercel.get("rewrites", [])]
+    assert "/privacy" not in sources and "/terms" not in sources and "/privacy/" not in sources
+    assert sources == ["/(.*)"]
+
+
+def test_doc_records_the_versioning_rule_and_the_legal_review_gate():
+    doc = DOC.read_text(encoding="utf-8")
+    for needle in ("TERMS_VERSION", "PRIVACY_VERSION", "legalVersions.js", "core/signup_requirements.py",
+                   "draft_pending_legal_review", "legal review", "/terms", "/privacy"):
+        assert needle in doc, needle

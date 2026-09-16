@@ -10,6 +10,7 @@ import AppShell from "./components/AppShell";
 import Login from "./pages/Login";
 import Landing from "./pages/Landing";
 import Signup from "./pages/Signup";
+import LegalPage from "./pages/LegalPage";
 import Enrollment from "./pages/Enrollment";
 import Forbidden from "./pages/Forbidden";
 import Horses from "./pages/Horses";
@@ -41,6 +42,7 @@ import ReviewQueue from "./pages/ReviewQueue";
 import AdminReviewQueue from "./pages/AdminReviewQueue";
 import AdminBillingDashboard from "./pages/AdminBillingDashboard";
 import Today from "./pages/Today";
+import CommunityHelp from "./pages/CommunityHelp";
 import MyWork from "./pages/MyWork";
 import Rehab from "./pages/Rehab";
 import Turnout from "./pages/Turnout";
@@ -88,6 +90,7 @@ import OwnerDashboard from "./features/dashboards/OwnerDashboard";
 import GuardianDashboard from "./features/dashboards/GuardianDashboard";
 import RiderDashboard from "./features/dashboards/RiderDashboard";
 import ServiceProviderDashboard from "./features/dashboards/ServiceProviderDashboard";
+import ProviderInvoices from "./pages/ProviderInvoices";
 
 // Admin Portal (Admin-1)
 import AdminLayout from "./pages/admin/AdminLayout";
@@ -101,6 +104,8 @@ import AdminSubscriptions from "./pages/admin/AdminSubscriptions";
 import AdminBilling from "./pages/admin/AdminBilling";
 import AdminAuditLogs from "./pages/admin/AdminAuditLogs";
 import AdminSupport from "./pages/admin/AdminSupport";
+import AdminAssist from "./pages/admin/AdminAssist";
+import AdminFeatures from "./pages/admin/AdminFeatures";
 import AdminAlerts from "./pages/admin/AdminAlerts";
 // Admin-7B
 import AdminReports from "./pages/admin/AdminReports";
@@ -230,6 +235,8 @@ function App() {
             <Route path="/signup" element={<Signup />} />
             <Route path="/signup/success" element={<Navigate to="/billing/success" replace />} />
             <Route path="/login" element={<Login />} />
+            <Route path="/terms" element={<LegalPage doc="terms" />} />
+            <Route path="/privacy" element={<LegalPage doc="privacy" />} />
             <Route path="/accept-invite" element={<AcceptInvite />} />
             <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/verify-email" element={<VerifyEmail />} />
@@ -275,6 +282,8 @@ function App() {
               <Route path="integrations" element={<AdminIntegrations />} />
               <Route path="settings" element={<AdminSettings />} />
               <Route path="audit-logs" element={<AdminAuditLogs />} />
+              <Route path="assist" element={<AdminAssist />} />
+              <Route path="features" element={<AdminFeatures />} />
               <Route path="monitoring-proof" element={<AdminMonitoringProof />} />
             </Route>
             {/* Admin-7B — dedicated admin login route. Uses existing
@@ -294,6 +303,7 @@ function App() {
               <Route path="/dashboard/guardian" element={permit(<GuardianDashboard />, ROLE_DASHBOARD_ROLES.guardian)} />
               <Route path="/dashboard/rider" element={permit(<RiderDashboard />, ROLE_DASHBOARD_ROLES.rider)} />
               <Route path="/dashboard/service-provider" element={permit(<ServiceProviderDashboard />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              <Route path="/service-provider/invoices" element={permit(<ProviderInvoices />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/role-intake/:profile" element={<RoleIntake />} />
               <Route path="/role-home/:profile" element={<RoleHome />} />
               <Route path="/intake/facility-founder" element={<Navigate to="/role-intake/barn-owner" replace />} />
@@ -305,6 +315,7 @@ function App() {
               <Route path="/intake/rider" element={<Navigate to="/role-intake/rider" replace />} />
               <Route path="/today" element={permit(<Today />, BN17D_DIRECT_ROUTE_ROLES.barnOperations)} />
               <Route path="/my-work" element={permit(<MyWork />, ROLE_GROUPS.staff)} />
+              <Route path="/community-help" element={permit(<CommunityHelp />, ROLE_GROUPS.communityHelp)} />
               <Route path="/barn-board" element={<Navigate to="/today" replace />} />
               <Route path="/setup/facility" element={<SetupProtected><Onboarding /></SetupProtected>} />
               <Route path="/onboarding" element={<Navigate to={SETUP_ROUTE} replace />} />

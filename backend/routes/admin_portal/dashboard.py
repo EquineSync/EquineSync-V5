@@ -253,6 +253,15 @@ def register(router, ctx) -> None:
         for s in statuses:
             status_counts[s] = await _safe_count(db.subscriptions, {"status": s})
 
+        # FD-2026-09-11-03: counts by the source that sold the subscription.
+        # A Stripe row is one with a Stripe subscription id (legacy rows
+        # predate `billing_provider`); store and manual rows carry theirs.
+        provider_counts = {
+            "stripe": await _safe_count(db.subscriptions, {"stripe_subscription_id": {"$ne": None}}),
+        }
+        for provider in ("apple", "google", "manual", "comped"):
+            provider_counts[provider] = await _safe_count(db.subscriptions, {"billing_provider": provider})
+
         # Webhook health — last 24h failures + retry-stuck events.
         twenty_four_h = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
         failed_24h = await _safe_count(
@@ -272,6 +281,7 @@ def register(router, ctx) -> None:
         )
         return {
             "status_counts": status_counts,
+            "provider_counts": provider_counts,
             "webhook_health": {
                 "failed_last_24h": failed_24h,
                 "stuck_in_retry": stuck_in_retry,

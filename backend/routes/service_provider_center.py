@@ -8,14 +8,19 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
 
+from core import audit
+from core import provider_reports as pr
+from core import report_exports as rx
+from core.provider_entitlements import require_provider_capability, resolve_provider_entitlements
 from core.provider_access import (
     grant_care_filter,
     grant_horse_filter,
     is_provider_user,
     provider_grants,
+    redact_for_grants,
     require_provider_horse_access,
 )
 
@@ -105,6 +110,12 @@ def _safe_grant(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+class ProviderReportExportIn(BaseModel):
+    format: str = Field(rx.FORMAT_XLSX, description="xlsx, pdf, or manifest")
+    filters: Dict[str, Any] = Field(default_factory=dict)
+    name: Optional[str] = Field(None, max_length=120)
+
+
 def build_router(*, db, get_current_user, new_id) -> APIRouter:
     router = APIRouter(prefix="/service-provider", tags=["service-provider"])
 
@@ -112,16 +123,21 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     async def operating_center(user=Depends(get_current_user)):
         _require_provider(user)
         grants = await provider_grants(db, user)
-        horses = await db.horses.find(grant_horse_filter(grants), {"_id": 0}).sort("name", 1).to_list(500)
+        horses = [redact_for_grants(h, grants) for h in  # FD-27 identity redactions
+                  await db.horses.find(grant_horse_filter(grants), {"_id": 0}).sort("name", 1).to_list(500)]
         vet_records = await db.vet_records.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
         farrier = await db.farrier_history.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
         notes = await db.provider_visit_notes.find(grant_care_filter(grants), {"_id": 0}).sort("created_at", -1).to_list(50)
+        # Plan and per-capability state for the UI gate (core/provider_entitlements.py).
+        # Never widens access: grants above still decide what is visible.
+        entitlements = await resolve_provider_entitlements(db, user)
         return {
             "provider": {
                 "id": user.get("id"),
                 "name": user.get("full_name") or user.get("email"),
                 "role": user.get("role"),
             },
+            "entitlements": entitlements,
             "counts": {
                 "active_grants": len(grants),
                 "shared_horses": len(horses),
@@ -134,16 +150,29 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "recent_vet_records": [_safe_vet(row) for row in vet_records[:12]],
             "recent_farrier_records": [_safe_farrier(row) for row in farrier[:12]],
             "visit_notes": [_safe_note(row) for row in notes[:12]],
+            # Provider invoicing and collection shipped with G1 (Stripe
+            # Connect, routes/service_provider_payments.py); it is no longer
+            # deferred to RF12. Documents and messaging still are.
+            "available": {
+                "provider_invoices": "/service-provider/invoices (Stripe Connect)",
+                "provider_connect_onboarding": "/service-provider/connect/onboarding-link",
+            },
             "deferred": {
-                "provider_invoices": "RF12 billing/payment/provider invoice truth",
                 "provider_documents": "RF14 legal document/signature/storage truth",
                 "provider_messaging": "RF13 delivery/recipient truth",
             },
         }
 
     @router.post("/visit-notes")
-    async def create_visit_note(body: ProviderVisitNoteIn, user=Depends(get_current_user)):
+    async def create_visit_note(body: ProviderVisitNoteIn, request: Request, user=Depends(get_current_user)):
         _require_provider(user)
+        # Visit notes / client notes are a Service Provider Premium capability
+        # (founder decision, 8 Sep 2026). Entitlement is checked before the
+        # grant so a Free provider gets a clear "premium_required", and the
+        # grant is still checked after so Premium never widens access.
+        await require_provider_capability(
+            db, user, "client_notes", request=request, resource_type="provider_visit_note",
+        )
         if body.category not in PROVIDER_NOTE_CATEGORIES:
             raise HTTPException(422, "category must be a known provider note type")
         horse = await require_provider_horse_access(db, user, body.horse_id)
@@ -157,6 +186,66 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "created_at": _iso_now(),
         })
         await db.provider_visit_notes.insert_one(doc)
+        await audit.record(
+            action="provider.visit_note.created", user=user, request=request,
+            resource_type="provider_visit_note", resource_id=doc["id"],
+            metadata={"horse_id": body.horse_id, "category": body.category, "capability": "client_notes"},
+        )
         return _safe_note(doc)
+
+    # Advanced reporting is the second verified Service Provider Premium
+    # capability (core/provider_reports.py). The family list is readable by
+    # any provider so the UI can show the locked state honestly; the export
+    # itself is gated, audited, and scoped to the caller's own invoices,
+    # notes, and granted horses. Premium never widens access.
+    @router.get("/reports")
+    async def list_provider_reports(user=Depends(get_current_user)):
+        _require_provider(user)
+        entitlements = await resolve_provider_entitlements(db, user)
+        return {
+            "capability": pr.CAPABILITY,
+            "state": entitlements["capabilities"].get(pr.CAPABILITY),
+            "premium": entitlements["premium"],
+            "items": [pr.family_view(fam) for fam in pr.FAMILIES.values()],
+            "formats": list(rx.FORMATS),
+        }
+
+    @router.post("/reports/{family}/export")
+    async def export_provider_report(family: str, body: ProviderReportExportIn, request: Request,
+                                     user=Depends(get_current_user)):
+        _require_provider(user)
+        fam = pr.FAMILIES.get((family or "").strip().lower())
+        if not fam:
+            raise HTTPException(404, f"Unknown provider report; choose one of: {', '.join(pr.FAMILY_KEYS)}")
+        fmt = (body.format or rx.FORMAT_XLSX).strip().lower()
+        if fmt not in rx.FORMATS:
+            raise HTTPException(422, f"format must be one of: {', '.join(rx.FORMATS)}")
+        await require_provider_capability(
+            db, user, "advanced_reporting", request=request, resource_type="provider_report",
+            resource_id=fam.key,
+        )
+        sheets, meta = await pr.build_family_sheets(db, user, fam.key, body.filters)
+        now = datetime.now(timezone.utc)
+        name = body.name or f"{fam.label} report"
+        filename = rx.filename_for(name, fmt, now)
+        row_count = sum(len(s.rows) for s in sheets)
+        await audit.record(
+            action="report_export.generated", user=user, request=request,
+            resource_type="provider_report", resource_id=filename,
+            metadata={"kind": "provider_family", "family": fam.key, "format": fmt, "filename": filename,
+                      "row_count": row_count, "capability": pr.CAPABILITY, "filters": body.filters,
+                      "sections": [{"title": s.title, "rows": len(s.rows)} for s in sheets], **meta},
+        )
+        provider_name = user.get("full_name") or user.get("email") or ""
+        content = pr.render(fam, sheets, fmt, name=name, generated_at=now, provider_name=provider_name,
+                            filters=body.filters)
+        if fmt == rx.FORMAT_MANIFEST:
+            content["filename"] = filename
+            return content
+        return Response(
+            content=content, media_type=rx.CONTENT_TYPES[fmt],
+            headers={"Content-Disposition": f'attachment; filename="{filename}"',
+                     "X-EquineSync-Row-Count": str(row_count)},
+        )
 
     return router

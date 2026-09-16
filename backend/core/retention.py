@@ -1,0 +1,496 @@
+"""core/retention.py — the retention and deletion job (FD-2026-09-09-20).
+
+The retention table in ``docs/SERVICE_PROVIDER_REGISTER.md`` section 2 is the
+specification; this module is the job it specifies. Three passes, each
+bounded and idempotent:
+
+1. **Soft-delete recovery expired.** Feature-module records archived through
+   ``DELETE /feature-modules/{module}/records/{id}`` (and owner updates,
+   which archive the same way) carry ``archived_at``. Thirty days after
+   that stamp the recovery window closes and the row is removed. A row
+   holding a ``storage_key`` has its object removed from the configured
+   storage provider (Cloudflare R2 in production) first; if the object
+   delete fails the row stays, so no object is ever orphaned.
+2. **Deleted accounts.** ``core.account_lifecycle.anonymize_and_deactivate_user``
+   tombstones the user row at deletion time. Ninety days later the personal
+   rows that only that account could use (refresh tokens, notifications,
+   notification preferences) are removed and the tombstone is stamped
+   ``retention_purged_at``. The tombstone row itself stays because horses,
+   invoices, and the audit trail reference its id.
+3. **Legal records expired.** Audit log entries and the billing ledgers are
+   kept seven years, then removed.
+
+A **legal hold** (``legal_holds`` collection, placed and lifted through
+``routes/retention.py``) blocks every pass for the records it names: by
+record id, by user id, or by barn, optionally narrowed to one collection.
+Held rows are counted and reported, never touched.
+
+**Dry run is the default.** ``run_retention_job(db)`` reports what it would
+remove and writes nothing; only ``apply=True`` removes anything. The
+background loop in ``core/lifespan.py`` (``DISABLE_RETENTION_JOB`` to keep it
+off) applies only when ``RETENTION_JOB_APPLY`` is true, so the staged
+automation posture in the cutover plan (section 4.5) is one environment
+change: loop on in dry run at cutover, apply after the founder's review.
+
+Every applied removal is recorded in the audit log by record id and count,
+never by content, so the trail shows what left and when without keeping
+what the retention table says must go.
+"""
+from __future__ import annotations
+
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional
+
+from core import audit
+
+RETENTION_POLICY_VERSION = "FD-2026-09-09-20"
+
+SOFT_DELETE_RECOVERY_DAYS = 30
+DELETED_ACCOUNT_PURGE_DAYS = 90
+LEGAL_RECORD_RETENTION_DAYS = 7 * 365 + 2  # seven years, leap days included
+
+LEGAL_HOLDS_COLLECTION = "legal_holds"
+RUNS_COLLECTION = "retention_runs"
+
+HOLD_ACTIVE = "active"
+HOLD_LIFTED = "lifted"
+
+MODE_DRY_RUN = "dry_run"
+MODE_APPLY = "apply"
+
+# Feature-module collections (routes/backlog.py MODULES) plus owner updates
+# and provider document uploads, every one of which archives with ``archived_at``. The financial and signed
+# collections from the same registry are deliberately absent here: they are
+# legal records (retention table row 5) and sit in LEGAL_RECORD_COLLECTIONS
+# with the seven-year window instead.
+SOFT_DELETE_COLLECTIONS: tuple = (
+    "stall_assignments",
+    "waitlist_entries",
+    "pasture_schedules",
+    "arena_schedule_blocks",
+    "equipment_items",
+    "supply_inventory_items",
+    "health_reminders",
+    "health_documents",
+    "farrier_history",
+    "medication_administration_logs",
+    "injury_lameness_cases",
+    "weight_condition_entries",
+    "group_messages",
+    "owner_media_updates",
+    "emergency_contacts",
+    "emergency_workflows",
+    "training_plans",
+    "show_entries",
+    "ride_gps_tracks",
+    "staff_shifts",
+    "staff_task_assignments",
+    "shift_handoff_reports",
+    "automation_suggestions",
+    "integration_connections",
+    "offline_sync_queue",
+    "document_scan_jobs",
+    "qr_horse_ids",
+    "owner_updates",
+    # Service Provider Premium document uploads (core/provider_documents.py,
+    # PR #70): archived rows carry ``archived_at`` and a ``storage_key``, so
+    # the object is removed from R2 first and the row thirty days later.
+    "provider_documents",
+)
+
+# Legal and audit records: collection -> timestamp field the seven-year
+# window is measured from. ``digital_forms`` (signed forms), ``expenses``,
+# ``payment_profiles``, ``recurring_billing_rules`` and ``time_clock_entries``
+# (payroll evidence) come from the feature-module registry; the rest are the
+# ledgers and the audit trail the register names.
+LEGAL_RECORD_COLLECTIONS: Dict[str, str] = {
+    "audit_log": "ts",
+    "billing_actions": "created_at",
+    "provider_billing_actions": "created_at",
+    "digital_forms": "created_at",
+    "expenses": "created_at",
+    "payment_profiles": "created_at",
+    "recurring_billing_rules": "created_at",
+    "time_clock_entries": "created_at",
+}
+
+# Per-account rows removed ninety days after the account was deleted. Each
+# is keyed by ``user_id`` and is useless to anyone but the deleted login.
+DELETED_ACCOUNT_COLLECTIONS: tuple = (
+    "refresh_tokens",
+    "notifications",
+    "notification_preferences",
+)
+
+# Row fields a legal hold's ``user_id`` scope is matched against.
+_USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id")
+
+# The only fields the job reads from a candidate row. Content never leaves
+# the collection through this module.
+_CANDIDATE_PROJECTION = {
+    "_id": 1, "id": 1, "barn_id": 1, "storage_key": 1,
+    **{field: 1 for field in _USER_FIELDS},
+}
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso(dt: datetime) -> str:
+    return dt.isoformat()
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+def _flag(name: str) -> bool:
+    return (os.environ.get(name) or "").strip().lower() in ("1", "true", "yes")
+
+
+def apply_mode_enabled() -> bool:
+    """True when the background loop may remove records (``RETENTION_JOB_APPLY``)."""
+    return _flag("RETENTION_JOB_APPLY")
+
+
+def automation_enabled() -> bool:
+    """True when the background loop runs at all (``DISABLE_RETENTION_JOB`` unset)."""
+    return not _flag("DISABLE_RETENTION_JOB")
+
+
+def batch_size() -> int:
+    try:
+        return max(1, int(os.environ.get("RETENTION_JOB_BATCH_SIZE", "500")))
+    except ValueError:
+        return 500
+
+
+def policy() -> Dict[str, Any]:
+    """The decided windows, as the admin surface and the docs report them."""
+    return {
+        "policy_version": RETENTION_POLICY_VERSION,
+        "soft_delete_recovery_days": SOFT_DELETE_RECOVERY_DAYS,
+        "deleted_account_purge_days": DELETED_ACCOUNT_PURGE_DAYS,
+        "legal_record_retention_days": LEGAL_RECORD_RETENTION_DAYS,
+        "soft_delete_collections": list(SOFT_DELETE_COLLECTIONS),
+        "legal_record_collections": dict(LEGAL_RECORD_COLLECTIONS),
+        "deleted_account_collections": list(DELETED_ACCOUNT_COLLECTIONS),
+        "automation_enabled": automation_enabled(),
+        "apply_mode_enabled": apply_mode_enabled(),
+        "batch_size": batch_size(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Legal holds
+# ---------------------------------------------------------------------------
+
+class LegalHoldError(ValueError):
+    pass
+
+
+def _clean_scope(scope: Optional[Dict[str, Any]]) -> Dict[str, Optional[str]]:
+    scope = scope or {}
+    cleaned = {
+        key: (str(scope.get(key)).strip() or None) if scope.get(key) is not None else None
+        for key in ("collection", "record_id", "user_id", "barn_id")
+    }
+    if not (cleaned["record_id"] or cleaned["user_id"] or cleaned["barn_id"]):
+        raise LegalHoldError("A legal hold must name a record id, a user id, or a barn id.")
+    return cleaned
+
+
+async def place_legal_hold(
+    db, *, reference: str, reason: str, scope: Dict[str, Any], placed_by: Dict[str, Any],
+) -> Dict[str, Any]:
+    reference = (reference or "").strip()
+    reason = (reason or "").strip()
+    if len(reference) < 3:
+        raise LegalHoldError("A legal hold needs the written-notice reference.")
+    if len(reason) < 3:
+        raise LegalHoldError("A legal hold needs a reason.")
+    hold = {
+        "id": new_id(),
+        "reference": reference,
+        "reason": reason,
+        "scope": _clean_scope(scope),
+        "status": HOLD_ACTIVE,
+        "placed_by_user_id": placed_by.get("id"),
+        "placed_at": iso(now_utc()),
+        "lifted_by_user_id": None,
+        "lifted_at": None,
+        "lift_note": None,
+        "policy_version": RETENTION_POLICY_VERSION,
+    }
+    await db[LEGAL_HOLDS_COLLECTION].insert_one(dict(hold))
+    await audit.record(
+        action="retention.legal_hold.placed", user=placed_by,
+        resource_type="legal_hold", resource_id=hold["id"],
+        metadata={"reference": reference, "scope": hold["scope"]},
+    )
+    return hold
+
+
+async def lift_legal_hold(
+    db, hold_id: str, *, lifted_by: Dict[str, Any], note: Optional[str] = None,
+) -> Dict[str, Any]:
+    hold = await db[LEGAL_HOLDS_COLLECTION].find_one({"id": hold_id}, {"_id": 0})
+    if not hold:
+        raise LegalHoldError("Legal hold not found.")
+    if hold.get("status") != HOLD_ACTIVE:
+        raise LegalHoldError("Legal hold is already lifted.")
+    stamp = iso(now_utc())
+    changes = {
+        "status": HOLD_LIFTED,
+        "lifted_by_user_id": lifted_by.get("id"),
+        "lifted_at": stamp,
+        "lift_note": (note or "").strip() or None,
+    }
+    await db[LEGAL_HOLDS_COLLECTION].update_one({"id": hold_id}, {"$set": changes})
+    await audit.record(
+        action="retention.legal_hold.lifted", user=lifted_by,
+        resource_type="legal_hold", resource_id=hold_id,
+        metadata={"reference": hold.get("reference"), "note": changes["lift_note"]},
+    )
+    return {**hold, **changes}
+
+
+async def list_legal_holds(db, *, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    query: Dict[str, Any] = {}
+    if status:
+        query["status"] = status
+    rows = await db[LEGAL_HOLDS_COLLECTION].find(query, {"_id": 0}).sort("placed_at", -1).to_list(500)
+    return rows
+
+
+async def active_legal_holds(db) -> List[Dict[str, Any]]:
+    return await list_legal_holds(db, status=HOLD_ACTIVE)
+
+
+def hold_for(row: Dict[str, Any], collection: str, holds: Iterable[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The first active hold covering ``row`` in ``collection``, else None."""
+    row_id = row.get("id")
+    user_ids = {row.get(field) for field in _USER_FIELDS if row.get(field)}
+    if collection == "users" and row_id:
+        user_ids.add(row_id)
+    barn_id = row.get("barn_id")
+    for hold in holds:
+        if hold.get("status") != HOLD_ACTIVE:
+            continue
+        scope = hold.get("scope") or {}
+        if scope.get("collection") and scope["collection"] != collection:
+            continue
+        if scope.get("record_id"):
+            if row_id and scope["record_id"] == row_id:
+                return hold
+            continue
+        if scope.get("user_id"):
+            if scope["user_id"] in user_ids:
+                return hold
+            continue
+        if scope.get("barn_id") and barn_id and scope["barn_id"] == barn_id:
+            return hold
+    return None
+
+
+# ---------------------------------------------------------------------------
+# The job
+# ---------------------------------------------------------------------------
+
+def _row_filter(row: Dict[str, Any]) -> Dict[str, Any]:
+    if row.get("id"):
+        return {"id": row["id"]}
+    return {"_id": row["_id"]}
+
+
+def _row_ref(row: Dict[str, Any]) -> str:
+    return str(row.get("id") or row.get("_id"))
+
+
+async def _delete_object(key: str) -> bool:
+    """Remove one object from the configured storage provider. Returns True on
+    success; a failure keeps the row so the object is retried next run."""
+    from storage import get_provider
+    try:
+        await get_provider().delete(key)
+        return True
+    except Exception:
+        return False
+
+
+async def _purge_collection(
+    db, collection: str, query: Dict[str, Any], *, holds: List[Dict[str, Any]],
+    apply: bool, limit: int, run_id: str, actor: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    rows = await db[collection].find(query, _CANDIDATE_PROJECTION).to_list(limit)
+    stats = {
+        "candidates": len(rows), "held": 0, "purged": 0,
+        "objects_deleted": 0, "object_failures": 0,
+    }
+    held_refs: List[str] = []
+    purged_refs: List[str] = []
+    for row in rows:
+        hold = hold_for(row, collection, holds)
+        if hold:
+            stats["held"] += 1
+            held_refs.append(_row_ref(row))
+            continue
+        if not apply:
+            stats["purged"] += 1
+            if row.get("storage_key"):
+                stats["objects_deleted"] += 1
+            continue
+        if row.get("storage_key"):
+            if not await _delete_object(row["storage_key"]):
+                stats["object_failures"] += 1
+                continue
+            stats["objects_deleted"] += 1
+        await db[collection].delete_many(_row_filter(row))
+        stats["purged"] += 1
+        purged_refs.append(_row_ref(row))
+    if apply and purged_refs:
+        await audit.record(
+            action="retention.purged", user=actor, actor_role=None if actor else "system",
+            resource_type="collection", resource_id=collection,
+            metadata={
+                "run_id": run_id, "policy_version": RETENTION_POLICY_VERSION,
+                "count": len(purged_refs), "record_ids": purged_refs,
+                "objects_deleted": stats["objects_deleted"],
+            },
+        )
+    stats["held_record_ids"] = held_refs
+    return stats
+
+
+async def _purge_deleted_accounts(
+    db, *, cutoff: str, holds: List[Dict[str, Any]], apply: bool, limit: int,
+    run_id: str, actor: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    query = {
+        "account_status": "deleted",
+        "deleted_at": {"$lte": cutoff},
+        "retention_purged_at": {"$exists": False},
+    }
+    users = await db.users.find(query, {"_id": 0, "id": 1, "barn_id": 1, "deleted_at": 1}).to_list(limit)
+    stats: Dict[str, Any] = {
+        "candidates": len(users), "held": 0, "purged": 0,
+        "rows_removed": {name: 0 for name in DELETED_ACCOUNT_COLLECTIONS},
+        "held_user_ids": [], "purged_user_ids": [],
+    }
+    for user in users:
+        if hold_for(user, "users", holds):
+            stats["held"] += 1
+            stats["held_user_ids"].append(user["id"])
+            continue
+        removed: Dict[str, int] = {}
+        for name in DELETED_ACCOUNT_COLLECTIONS:
+            if apply:
+                res = await db[name].delete_many({"user_id": user["id"]})
+                removed[name] = int(getattr(res, "deleted_count", 0) or 0)
+            else:
+                removed[name] = await db[name].count_documents({"user_id": user["id"]})
+            stats["rows_removed"][name] += removed[name]
+        stats["purged"] += 1
+        if not apply:
+            continue
+        stamp = iso(now_utc())
+        await db.users.update_one({"id": user["id"]}, {"$set": {"retention_purged_at": stamp}})
+        stats["purged_user_ids"].append(user["id"])
+        await audit.record(
+            action="retention.account_purged", user=actor, actor_role=None if actor else "system",
+            barn_id=user.get("barn_id"), resource_type="user", resource_id=user["id"],
+            metadata={
+                "run_id": run_id, "policy_version": RETENTION_POLICY_VERSION,
+                "deleted_at": user.get("deleted_at"), "rows_removed": removed,
+            },
+        )
+    return stats
+
+
+async def run_retention_job(
+    db, *, apply: bool = False, now: Optional[datetime] = None,
+    trigger: str = "admin", actor: Optional[Dict[str, Any]] = None,
+    limit: Optional[int] = None,
+) -> Dict[str, Any]:
+    """One bounded pass over the three retention windows.
+
+    ``apply=False`` (the default) reports and writes nothing except the run
+    record. ``apply=True`` removes what the report names. Shared by the
+    lifespan loop and ``POST /admin/retention/run`` so neither can drift.
+    """
+    current = now or now_utc()
+    run_id = new_id()
+    mode = MODE_APPLY if apply else MODE_DRY_RUN
+    per_collection = limit or batch_size()
+    holds = await active_legal_holds(db)
+
+    soft_cutoff = iso(current - timedelta(days=SOFT_DELETE_RECOVERY_DAYS))
+    account_cutoff = iso(current - timedelta(days=DELETED_ACCOUNT_PURGE_DAYS))
+    legal_cutoff = iso(current - timedelta(days=LEGAL_RECORD_RETENTION_DAYS))
+
+    soft: Dict[str, Any] = {"cutoff": soft_cutoff, "collections": {}}
+    for name in SOFT_DELETE_COLLECTIONS:
+        soft["collections"][name] = await _purge_collection(
+            db, name, {"archived_at": {"$lte": soft_cutoff}},
+            holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
+        )
+
+    accounts = await _purge_deleted_accounts(
+        db, cutoff=account_cutoff, holds=holds, apply=apply,
+        limit=per_collection, run_id=run_id, actor=actor,
+    )
+
+    legal: Dict[str, Any] = {"cutoff": legal_cutoff, "collections": {}}
+    for name, field in LEGAL_RECORD_COLLECTIONS.items():
+        legal["collections"][name] = await _purge_collection(
+            db, name, {field: {"$lte": legal_cutoff}},
+            holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
+        )
+
+    totals = {"candidates": 0, "held": 0, "purged": 0, "objects_deleted": 0, "object_failures": 0}
+    for block in (soft, legal):
+        for stats in block["collections"].values():
+            for key in totals:
+                totals[key] += stats.get(key, 0)
+    for key in ("candidates", "held", "purged"):
+        totals[key] += accounts[key]
+
+    finished = now_utc()
+    run = {
+        "id": run_id,
+        "mode": mode,
+        "trigger": trigger,
+        "triggered_by_user_id": (actor or {}).get("id"),
+        "policy_version": RETENTION_POLICY_VERSION,
+        "started_at": iso(current),
+        "finished_at": iso(finished),
+        "active_legal_holds": len(holds),
+        "phases": {
+            "soft_delete_recovery_expired": soft,
+            "deleted_accounts": accounts,
+            "legal_records_expired": legal,
+        },
+        "totals": totals,
+    }
+    await db[RUNS_COLLECTION].insert_one(dict(run))
+    await audit.record(
+        action="retention.run_completed" if apply else "retention.dry_run_completed",
+        user=actor, actor_role=None if actor else "system",
+        resource_type="retention_run", resource_id=run_id,
+        metadata={"mode": mode, "trigger": trigger, "totals": totals,
+                  "active_legal_holds": len(holds), "policy_version": RETENTION_POLICY_VERSION},
+    )
+    return run
+
+
+async def recent_runs(db, *, limit: int = 50) -> List[Dict[str, Any]]:
+    return await db[RUNS_COLLECTION].find({}, {"_id": 0}).sort("started_at", -1).to_list(limit)
+
+
+async def ensure_retention_indexes(db) -> None:
+    await db[LEGAL_HOLDS_COLLECTION].create_index([("status", 1), ("placed_at", -1)])
+    await db[RUNS_COLLECTION].create_index([("started_at", -1)])
+    await db.users.create_index([("account_status", 1), ("deleted_at", 1)])

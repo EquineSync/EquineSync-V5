@@ -20,6 +20,7 @@ from typing import Any, Dict
 import pytest, requests
 from pymongo import MongoClient
 from dotenv import load_dotenv
+from _signup_fixtures import signup_fields  # noqa: E402
 
 sys.path.insert(0, "/app/backend")
 load_dotenv("/app/backend/.env")
@@ -52,7 +53,7 @@ def _signup(role="horse_owner"):
     email = f"hl1e_{uuid.uuid4().hex[:10]}@example.com"
     r = requests.post(f"{API}/auth/signup",
                       json={"email": email, "password": "securepass1",
-                            "full_name": "HL1E Test", "role": role}, timeout=15)
+                            "full_name": "HL1E Test", "role": role, **signup_fields(role)}, timeout=15)
     r.raise_for_status()
     return r.json()
 
@@ -188,7 +189,10 @@ def test_non_manager_staff_cannot_preview_owner_summary(db):
     "severity_rank", "source_check_id", "staff_note", "required_staff_experience_level",
     "handling_behavior", "stall_bedding", "service_providers",
 ])
-def test_owner_summary_never_contains_forbidden_keys(db, forbidden_key):
+def test_owner_summary_stays_a_summary_not_a_raw_ledger(db, forbidden_key):
+    """The summary is calm: none of these appear as top-level keys and no
+    daily-check note reaches it. The full ledger, which the owner also reads
+    (FD-2026-09-09-28), is where the raw records live."""
     bid = _make_barn(db); hid = _make_horse(db, bid)
     o = _owner(db, bid, hid); mgr = _mgr(db, bid)
     # Plant some staff-side data so forbidden keys could in principle leak.
@@ -483,8 +487,9 @@ def test_owner_sees_only_own_requests(db):
                          headers=_bearer(o), timeout=10)
         items = r.json()["items"]
         assert len(items) == 1
-        # Owner response strips staff_note unconditionally.
-        assert "staff_note" not in items[0]
+        # FD-2026-09-09-28: the owner's own request row is whole, the
+        # manager's note (None until a manager writes one) included.
+        assert "staff_note" in items[0]
     finally:
         _cleanup(db)
 
@@ -654,7 +659,7 @@ def test_admin_portal_lock_unchanged_after_1e(db):
     from tests.test_admin_portal_admin7a import (
         LOCKED_GET_ROUTES, LOCKED_POST_ROUTES, LOCKED_PATCH_ROUTES,
     )
-    assert len(LOCKED_GET_ROUTES) == 29
+    assert len(LOCKED_GET_ROUTES) == 35  # 29 + 6 FD-2026-09-09-31 assist reads
     assert len(LOCKED_POST_ROUTES) == 10
     assert len(LOCKED_PATCH_ROUTES) == 1
 

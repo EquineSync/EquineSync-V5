@@ -8,9 +8,9 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-README = ROOT / "PHASE_HORSEOPS_1K_README.md"
-MATRIX = ROOT / "outputs" / "horseops_1k_release_readiness_matrix.md"
-SCREENSHOT_DIR = ROOT / "outputs" / "horseops_1j_screenshots"
+README = ROOT / "docs" / "mobile" / "PHASE_HORSEOPS_1K_README.md"
+MATRIX = ROOT / "docs" / "mobile" / "horseops_1k_release_readiness_matrix.md"
+SCREENSHOT_DIR = ROOT / "docs" / "mobile" / "horseops_1j_screenshots"
 
 EXPECTED_SCREENSHOTS = [
     "staff-care-ledger-mobile.jpg",

@@ -15,6 +15,7 @@ import pytest
 import requests
 from dotenv import load_dotenv
 from pymongo import MongoClient
+from _signup_fixtures import signup_fields  # noqa: E402
 
 sys.path.insert(0, "/app/backend")
 load_dotenv("/app/backend/.env")
@@ -50,7 +51,7 @@ def _signup(role: str = "horse_owner") -> dict:
             "email": email,
             "password": "securepass1",
             "full_name": "Support Intake Test",
-            "role": role,
+            "role": role, **signup_fields(role),
         },
         timeout=15,
     )

@@ -47,6 +47,7 @@ INDEX_BLOCKS = (
     "stripe_id_uniqueness", # Phase 15.B / 15R-C unique indexes on Stripe-keyed collections
     "horse_ledger",         # HorseOps-1A ledger indexes
     "owner_digest",         # Phase-C owner digest indexes (only when the digest is enabled)
+    "retention",            # FD-2026-09-09-20 legal-hold / retention-run indexes (only when the job is enabled)
 )
 
 # Sentinel for a block that was deliberately not run because its feature is

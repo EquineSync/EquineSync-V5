@@ -11,7 +11,7 @@ from routes.trainer_intake import build_router
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend" / "src"
-README = ROOT / "BUILD_NEXT_13G_TRAINER_INTAKE_README.md"
+README = ROOT / "docs" / "role-intake" / "BUILD_NEXT_13G_TRAINER_INTAKE_README.md"
 
 
 def _read(path: Path) -> str:
@@ -238,7 +238,9 @@ def test_server_registers_trainer_router_without_product_facility_gate():
     assert "build_trainer_intake_router" in server
     assert "build_trainer_operating_center_router" in server
     assert "Build-Next-13G" in server
-    section = server.split("# Build-Next-13G", 1)[1].split("# RF9", 1)[0]
+    # The RF9/RF10 operating centers register ahead of the intake shells; the
+    # trainer intake span runs to the Notifications router like its siblings.
+    section = server.split("# Build-Next-13G", 1)[1].split("# Notifications", 1)[0]
     assert "PRODUCT_FACILITY_DEPS" not in section
     assert "PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH" not in section
     rf9_section = server.split("# RF9", 1)[1].split("# RF10", 1)[0]

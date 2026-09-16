@@ -68,7 +68,10 @@ def test_facility_admin_navigation_has_setup_and_business_tools():
         '"Facility Settings"',
     ]:
         assert text in facility_admin
-    assert '"/onboarding"' in facility_admin
+    # Setup lives at SETUP_ROUTE (/setup/facility, lib/roleLanding.js); the
+    # legacy /onboarding path only redirects there.
+    assert 'item(SETUP_ROUTE, "Setup"' in facility_admin
+    assert '"/onboarding"' not in facility_admin
     assert '"/admin/portal' not in facility_admin
 
 
@@ -99,10 +102,14 @@ def test_trainer_navigation_avoids_admin_only_routes():
     src = _read(ROLE_NAV)
     trainer = _section(src, "TRAINER_NAVIGATION")
 
-    for text in ['"Tasks"', '"Horses"', '"Schedule"', '"Owner Requests"', '"Reports"', '"Messages"', '"Settings"']:
+    for text in ['"Tasks"', '"Horses"', '"Schedule"', '"Owner Requests"', '"Messages"', '"Settings"']:
         assert text in trainer
 
-    assert '"/advanced-reports"' in trainer
+    # /advanced-reports now redirects to /reports, which is the barn-management
+    # reports page (barn:manage); trainers cannot open it, so the trainer menu
+    # carries no Reports item until a trainer reports surface exists.
+    assert '"/advanced-reports"' not in trainer
+    assert '"Reports"' not in trainer
     forbidden = [
         '"/staff"',
         '"/reports"',
@@ -142,11 +149,15 @@ def test_owner_navigation_is_horse_first_and_uses_safe_placeholders_for_future_t
     owner = _section(src, "OWNER_NAVIGATION")
     individual_owner = _section(src, "INDIVIDUAL_OWNER_NAVIGATION")
 
+    # A barn-affiliated owner sees the barn's "Billing" (invoices); a
+    # standalone individual owner pays EquineSync directly, so their item is
+    # "Membership" at the subscription page (Phase 15.C).
+    assert '"Billing"' in owner
+    assert 'item("/billing/subscription", "Membership"' in individual_owner
     for section in [owner, individual_owner]:
         assert section.index('"My Horse"') < section.index('"Daily Care"')
-        assert '"Billing"' in section
         assert '"Requests"' in section
-        assert 'roleHome("owner")' in section
+        assert 'dashboardFor("owner")' in section          # the helper was renamed from roleHome
         assert '"/billing"' not in section
         assert '"/admin' not in section
         assert '"/staff"' not in section
@@ -165,7 +176,7 @@ def test_guardian_and_rider_navigation_do_not_point_to_legacy_lesson_or_admin_pa
     assert '"Emergency Info"' in guardian
 
     for section in [guardian, rider]:
-        assert 'roleHome("guardian")' in section or 'roleHome("rider")' in section
+        assert 'dashboardFor("guardian")' in section or 'dashboardFor("rider")' in section
         assert '"/lessons"' not in section
         assert '"/billing"' not in section
         assert '"/admin' not in section

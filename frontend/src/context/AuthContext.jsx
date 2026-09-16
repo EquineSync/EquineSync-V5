@@ -1,5 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, tokens } from "../lib/api";
+import { disableNativePush, registerNativePush } from "../native/pushRegistration";
+import { configureStoreBilling, logOutStoreBilling } from "../native/storeBilling";
 
 const AuthContext = createContext(null);
 
@@ -11,7 +13,15 @@ export const AuthProvider = ({ children }) => {
     const access = tokens.getAccess();
     if (!access) { setLoading(false); return; }
     api.get("/auth/me")
-      .then((r) => setUser(r.data))
+      .then((r) => {
+        setUser(r.data);
+        // FD-2026-09-11-02: the Capacitor shell registers its push token
+        // whenever a session is live; a plain browser is a no-op.
+        registerNativePush();
+        // FD-2026-09-11-03: the shell identifies the user to RevenueCat
+        // (app user id = EquineSync user id) before any purchase.
+        configureStoreBilling(r.data?.id);
+      })
       .catch(() => tokens.clear())
       .finally(() => setLoading(false));
   }, []);
@@ -20,11 +30,17 @@ export const AuthProvider = ({ children }) => {
     const { data } = await api.post("/auth/login", { email, password });
     tokens.set({ token: data.token, refresh_token: data.refresh_token });
     setUser(data.user);
+    registerNativePush();
+    configureStoreBilling(data.user?.id);
     return data.user;
   }, []);
 
   const logout = useCallback(async () => {
     const refresh_token = tokens.getRefresh();
+    // Disable this device's push tokens before the session ends (no-op on the web).
+    await disableNativePush();
+    // Forget the RevenueCat user with the session (no-op on the web).
+    await logOutStoreBilling();
     if (refresh_token) {
       try {
         await api.post("/auth/logout", { refresh_token });

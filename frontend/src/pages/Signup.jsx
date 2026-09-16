@@ -5,9 +5,14 @@ import { api, tokens } from "../lib/api";
 import { Logo } from "../components/Logo";
 import { Check, ArrowRight, ArrowLeft } from "lucide-react";
 import {
-  PLAN_ORDER, sortPlans, formatCents, annualSavingsPct, isPlanCheckoutable,
+  CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, PLAN_ORDER, availableCycles, cycleSavingsPct, effectiveCycle,
+  firstAvailableCycle, formatCents, isPlanCheckoutable, priceCentsForCycle, sortPlans,
 } from "../lib/subscriptionBilling";
-import { ENROLLMENT_CONTEXT_BY_ID, ENROLLMENT_PATH_BY_ROLE } from "../lib/enrollmentPaths";
+import {
+  ENROLLMENT_CONTEXT_BY_ID, ENROLLMENT_PATH_BY_ROLE, FACILITY_CONTACT_FIELDS, FACILITY_SERVICES, PROFILE_TYPE_BY_ID,
+} from "../lib/enrollmentPaths";
+import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
+import { isNativeShell } from "../lib/nativeShell";
 
 // Phase 15.C — these recommendations map the marketplace role pick (Step 0)
 // to a default tier from the pricing addendum. Invited owner-portal access is
@@ -15,6 +20,7 @@ import { ENROLLMENT_CONTEXT_BY_ID, ENROLLMENT_PATH_BY_ROLE } from "../lib/enroll
 const ROLE_TO_PLAN = {
   horse_owner: "individual_owner",
   rider: "free",
+  parent: "free",
   trainer: "trainer_no_lesson",
   service_provider: "service_provider_free",
   barn_owner: "starter_barn",
@@ -37,6 +43,7 @@ const PLAN_TIER_TO_ROLE = {
 const ROLE_OPTIONS = [
   { id: "horse_owner", label: "Horse Owner", blurb: "Track your horse's care, billing, progress.", recommendedTier: "individual_owner" },
   { id: "rider", label: "Rider", blurb: "Log sessions, follow your training plan.", recommendedTier: "free" },
+  { id: "parent", label: "Parent / Guardian", blurb: "Follow your rider's lessons and care.", recommendedTier: "free" },
   { id: "trainer", label: "Trainer", blurb: "Start with profile review, trainer intake, and approved assigned-work visibility.", recommendedTier: "trainer_no_lesson", pending: true },
   { id: "barn_owner", label: "Barn Owner / Manager", blurb: "Run a full operation under one roof.", recommendedTier: "starter_barn", pending: true },
   { id: "service_provider", label: "Service Provider", blurb: "Connect with barns that need your craft.", recommendedTier: "service_provider_free", pending: true },
@@ -58,9 +65,32 @@ const buildPlanFeatureRows = (plan) => {
   return rows;
 };
 
+// FD-2026-09-09-06 — required sign-up fields per public enrollment path
+// (core/signup_requirements.py enforces the same rule server-side). Fields
+// marked required must be filled before the account is created; `options`
+// are the closed vocabularies the API accepts.
+const HORSE_RELATIONSHIP_OPTIONS = [
+  ["owner", "Owner"], ["co_owner", "Co-owner"], ["lessee", "Lessee"], ["authorized_agent", "Authorized agent"],
+  ["rider", "Rider"], ["guardian", "Parent / guardian"], ["staff", "Staff"],
+];
+const TRAINER_ROLE_TYPE_OPTIONS = [
+  ["independent", "Independent trainer"], ["facility_trainer", "Facility trainer"], ["clinician", "Clinician"],
+];
+const FACILITY_ROLE_OPTIONS = [
+  ["owner", "Owner"], ["manager", "Manager"], ["authorized_agent", "Authorized agent"],
+];
+const PROVIDER_TYPE_OPTIONS = [
+  ["veterinarian", "Veterinarian"], ["farrier", "Farrier"], ["bodyworker", "Body worker"],
+  ["dentist", "Equine dentist"], ["hauler", "Hauler"], ["other", "Other service provider"],
+];
+const BILLING_IDENTITY_OPTIONS = [["individual", "Individual"], ["business", "Business"]];
+const LICENSED_PROVIDER_TYPES = new Set(["veterinarian", "farrier"]);
+
 const ROLE_PROFILE_FIELDS = {
   horse_owner: [
-    { name: "horse_name", label: "Your horse's name", placeholder: "Optional" },
+    { name: "horse_name", label: "Your horse's name", placeholder: "", required: true },
+    { name: "horse_relationship", label: "Your relationship to the horse", options: HORSE_RELATIONSHIP_OPTIONS, required: true },
+    { name: "facility_association", label: "Stable or facility (if applicable)", placeholder: "Where the horse is kept" },
     { name: "horse_breed", label: "Breed", placeholder: "Optional" },
     { name: "discipline", label: "Discipline", placeholder: "Dressage, jumping, trail…" },
   ],
@@ -70,28 +100,128 @@ const ROLE_PROFILE_FIELDS = {
     { name: "goals", label: "What are you working towards?", placeholder: "Optional", textarea: true },
   ],
   trainer: [
+    { name: "display_name", label: "Business or individual display name", placeholder: "How clients will see you", required: true },
+    { name: "facility_affiliation", label: "Facility affiliation", placeholder: "Facility name, or Independent", required: true },
+    { name: "service_area", label: "Service area", placeholder: "City, region, or radius", required: true },
+    { name: "role_type", label: "Trainer role type", options: TRAINER_ROLE_TYPE_OPTIONS, required: true },
     { name: "specialties", label: "Specialties", placeholder: "e.g. Hunter/Jumper, Eventing" },
     { name: "years_experience", label: "Years of experience", placeholder: "Optional" },
     { name: "certifications", label: "Certifications", placeholder: "Optional", textarea: true },
   ],
   barn_owner: [
-    { name: "barn_name", label: "Barn / facility name", placeholder: "" },
+    { name: "facility_name", label: "Facility legal or display name", placeholder: "", required: true },
+    { name: "facility_address", label: "Facility physical address", placeholder: "Street, city, state, postal code", required: true },
+    { name: "facility_role", label: "Your facility role authority", options: FACILITY_ROLE_OPTIONS, required: true },
     { name: "stall_capacity", label: "Stall capacity", placeholder: "Approx. number of stalls" },
     { name: "boarding_options", label: "Boarding options", placeholder: "Full / Pasture / Self-care…", textarea: true },
   ],
   service_provider: [
-    { name: "service_type", label: "Service type", placeholder: "Veterinarian, farrier, body worker…" },
+    { name: "provider_type", label: "Provider type", options: PROVIDER_TYPE_OPTIONS, required: true },
+    { name: "billing_identity", label: "Billing identity", options: BILLING_IDENTITY_OPTIONS, required: true },
+    { name: "service_area", label: "Service area", placeholder: "City, region, or radius", required: true },
+    { name: "credential_license", label: "License / credential number", placeholder: "Required for veterinarians and farriers", requiredWhen: (p) => LICENSED_PROVIDER_TYPES.has(p.provider_type) },
     { name: "service_radius_miles", label: "Service radius (miles)", placeholder: "Optional" },
     { name: "bio", label: "Short bio", placeholder: "Optional", textarea: true },
   ],
 };
 
 const LIMITED_TRIAL_PROFILE_FIELDS = [
-  { name: "horse_name", label: "Horse's name", placeholder: "Optional" },
-  { name: "facility_or_provider_name", label: "Boarding facility, trainer, or provider", placeholder: "Name" },
-  { name: "facility_or_provider_contact", label: "Facility, trainer, or provider contact", placeholder: "Email or phone" },
-  { name: "relationship_to_horse", label: "Your relationship to the horse", placeholder: "Rider, parent/guardian, staff, leasee…", textarea: true },
+  { name: "horse_name", label: "Horse's name", placeholder: "", required: true },
+  { name: "horse_relationship", label: "Your relationship to the horse", options: HORSE_RELATIONSHIP_OPTIONS, required: true },
+  { name: "facility_or_provider_name", label: "Boarding facility, trainer, or provider", placeholder: "Name", required: true },
+  { name: "facility_or_provider_contact", label: "Facility, trainer, or provider contact", placeholder: "Email or phone", required: true },
+  { name: "relationship_to_horse", label: "Anything else about your connection to the horse", placeholder: "Rider, parent/guardian, staff, leasee…", textarea: true },
 ];
+
+// The four decided paths; riders keep the lighter invite-first fallback.
+const REQUIRED_PATH_ROLES = new Set(["horse_owner", "trainer", "barn_owner", "service_provider"]);
+
+// FD-2026-09-09-30 — the profile fields per public profile type. The server
+// (core/signup_profile_types.py) fixes the type's own values (a farrier's
+// provider type, a facility owner's facility role) and enforces the same
+// required fields; `kind: "services"` renders the facility service
+// checkboxes with a disciplines list under each lesson option.
+const TRAINER_COMMON_FIELDS = ROLE_PROFILE_FIELDS.trainer;
+const PROVIDER_COMMON_FIELDS = [
+  { name: "billing_identity", label: "Billing identity", options: BILLING_IDENTITY_OPTIONS, required: true },
+  { name: "service_area", label: "Service area", placeholder: "City, region, or radius", required: true },
+  { name: "service_radius_miles", label: "Service radius (miles)", placeholder: "Optional" },
+  { name: "bio", label: "Short bio", placeholder: "Optional", textarea: true },
+];
+const FACILITY_COMMON_FIELDS = [
+  { name: "facility_name", label: "Facility legal or display name", placeholder: "", required: true },
+  { name: "facility_address", label: "Facility physical address", placeholder: "Street, city, state, postal code", required: true },
+  { name: "facility_services", label: "Services offered (select all that apply)", kind: "services", required: true },
+  { name: "stall_capacity", label: "Stall capacity", placeholder: "Approx. number of stalls" },
+  { name: "boarding_options", label: "Boarding options", placeholder: "Full / Pasture / Self-care…", textarea: true },
+];
+const LICENSE_REQUIRED = { name: "credential_license", label: "License / credential number", placeholder: "Required", required: true };
+const LICENSE_OPTIONAL = { name: "credential_license", label: "License / credential number", placeholder: "Optional" };
+const PROFILE_TYPE_PROFILE_FIELDS = {
+  horse_owner: ROLE_PROFILE_FIELDS.horse_owner,
+  horse_trainer: TRAINER_COMMON_FIELDS,
+  horse_trainer_lesson_program: [
+    ...TRAINER_COMMON_FIELDS,
+    { name: "lesson_disciplines_taught", label: "Disciplines taught in your lesson program", placeholder: "Comma-separated, e.g. Hunter/Jumper, Dressage", required: true },
+  ],
+  equine_facility_owner: FACILITY_COMMON_FIELDS,
+  equine_facility_manager: FACILITY_COMMON_FIELDS,
+  veterinarian_equine_health_professional: [LICENSE_REQUIRED, ...PROVIDER_COMMON_FIELDS],
+  farrier: [LICENSE_REQUIRED, ...PROVIDER_COMMON_FIELDS],
+  bodyworker: [LICENSE_OPTIONAL, ...PROVIDER_COMMON_FIELDS],
+  other_equine_service_provider: [
+    { name: "provider_type_detail", label: "The type of service you provide", placeholder: "Hauling, dentistry, saddle fitting…", required: true },
+    LICENSE_OPTIONAL,
+    ...PROVIDER_COMMON_FIELDS,
+  ],
+  rider_lesson_participant: [
+    ...FACILITY_CONTACT_FIELDS,
+    { name: "discipline", label: "Discipline", placeholder: "Dressage, jumping, trail…" },
+    { name: "skill_level", label: "Skill level", placeholder: "Beginner / Intermediate / Advanced" },
+  ],
+  parent_guardian_of_rider: [
+    ...FACILITY_CONTACT_FIELDS,
+    { name: "rider_name", label: "Your rider's name", placeholder: "Optional" },
+  ],
+  prospective_horse_owner: [
+    { name: "ownership_interest", label: "What you are looking for", placeholder: "Breed, discipline, budget, timing…", textarea: true, required: true },
+    { name: "facility_association", label: "Facility or trainer helping you (if any)", placeholder: "Optional" },
+  ],
+  other: [
+    { name: "connection_description", label: "How you are connected to horses", placeholder: "", textarea: true, required: true },
+  ],
+};
+const LESSON_SUFFIX = (key) => key.split("_").pop();
+const profileFieldMissing = (f, profileValues) => {
+  if (f.kind === "services") {
+    const chosen = profileValues.facility_services || [];
+    if (!chosen.length) return true;
+    if (FACILITY_SERVICES.some((o) => o.asksDisciplines && chosen.includes(o.key) && !String(profileValues[`lesson_disciplines_${LESSON_SUFFIX(o.key)}`] || "").trim())) return true;
+    if (chosen.includes("other") && !String(profileValues.facility_services_other || "").trim()) return true;
+    return false;
+  }
+  return isFieldRequired(f, profileValues) && !String(profileValues[f.name] || "").trim();
+};
+const SIGNUP_FIELD_LABELS = {
+  phone: "Phone", country: "Country", state: "State or province",
+  accept_terms: "consent to the Terms of Service", accept_privacy: "consent to the Privacy Policy",
+};
+
+const isFieldRequired = (f, profileValues) => !!f.required || (typeof f.requiredWhen === "function" && f.requiredWhen(profileValues));
+
+const describeSignupError = (detail) => {
+  if (!detail) return "Could not create your account.";
+  if (typeof detail === "string") return detail;
+  if (detail.code === "signup_fields_required") {
+    const missing = (detail.missing || []).map((m) => SIGNUP_FIELD_LABELS[m] || m.replace(/_/g, " "));
+    const invalid = Object.keys(detail.invalid || {}).map((k) => k.replace(/_/g, " "));
+    const parts = [];
+    if (missing.length) parts.push(`Please complete: ${missing.join(", ")}.`);
+    if (invalid.length) parts.push(`Please choose a valid value for: ${invalid.join(", ")}.`);
+    return parts.join(" ") || detail.message || "Please complete the required fields.";
+  }
+  return detail.message || "Could not create your account.";
+};
 
 const STEPS = ["Account", "Profile", "Membership"];
 
@@ -99,11 +229,16 @@ export default function Signup() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const { setSession, refreshMe } = useAuth();
+  // FD-2026-09-11-03: inside the native shell paid tiers are bought through store billing.
+  const nativeShell = isNativeShell();
 
   const initialRole = params.get("role");
   const initialEnrollment = params.get("enrollment");
+  const initialProfileType = params.get("profile_type");
   const requestedTier = params.get("tier");
-  const selectedEnrollment = ENROLLMENT_CONTEXT_BY_ID[initialEnrollment] || ENROLLMENT_PATH_BY_ROLE[initialRole];
+  const selectedEnrollment = ENROLLMENT_CONTEXT_BY_ID[initialProfileType]
+    || ENROLLMENT_CONTEXT_BY_ID[initialEnrollment]
+    || ENROLLMENT_PATH_BY_ROLE[initialRole];
   const initialIsRole = ROLE_OPTIONS.some((r) => r.id === initialRole);
   const initialEnrollmentRole = selectedEnrollment?.role;
   const initialEnrollmentIsRole = ROLE_OPTIONS.some((r) => r.id === initialEnrollmentRole);
@@ -131,6 +266,11 @@ export default function Signup() {
     phone: "",
     password: "",
     location: "",
+    country: "",
+    state: "",
+    accept_terms: false,
+    accept_privacy: false,
+    birthdate: "",
     role: resolvedInitialRole,
   });
   const [profile, setProfile] = useState({});
@@ -145,9 +285,16 @@ export default function Signup() {
 
   const role = ROLE_OPTIONS.find((r) => r.id === form.role);
   const enrollmentContext = selectedEnrollment && selectedEnrollment.role === form.role ? selectedEnrollment : null;
-  const profileFields = enrollmentContext?.limitedAccess
-    ? LIMITED_TRIAL_PROFILE_FIELDS
-    : (ROLE_PROFILE_FIELDS[form.role] || []);
+  const limitedAccess = !!enrollmentContext?.limitedAccess;
+  // FD-30: a profile type decides the fields; the legacy enrollment ids keep theirs.
+  const profileType = enrollmentContext && PROFILE_TYPE_BY_ID[enrollmentContext.id] ? enrollmentContext : null;
+  const needsBirthdate = !!profileType?.requiresBirthdate || form.role === "rider";
+  const profileFields = useMemo(
+    () => (profileType
+      ? PROFILE_TYPE_PROFILE_FIELDS[profileType.id] || []
+      : limitedAccess ? LIMITED_TRIAL_PROFILE_FIELDS : ROLE_PROFILE_FIELDS[form.role] || []),
+    [profileType, limitedAccess, form.role],
+  );
   const selectedPlanForTier = plans.find((p) => p.tier_code === tier);
 
   useEffect(() => {
@@ -157,7 +304,7 @@ export default function Signup() {
   // Lazy-load the plan catalog when Step 3 becomes reachable (after the
   // account is created and the session is set in submitAccount).
   useEffect(() => {
-    if (stepIdx < 1) return;
+    if (stepIdx < 2) return;
     if (plans.length) return;
     api.get("/billing/plans").then((r) => setPlans(sortPlans(r.data))).catch(() => setPlans([]));
   }, [stepIdx, plans.length]);
@@ -165,14 +312,27 @@ export default function Signup() {
   const updateForm = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const updateProfile = (k, v) => setProfile((p) => ({ ...p, [k]: v }));
 
+  // Every FD-30 profile type collects phone, country, state, and consent; the
+  // four FD-06 roles did already.
+  const requiresDecidedFields = REQUIRED_PATH_ROLES.has(form.role) || !!profileType;
+
   const canProceedStep0 = useMemo(() => {
-    return (
+    const basics =
       form.full_name.trim().length >= 2 &&
       /\S+@\S+\.\S+/.test(form.email) &&
       form.password.length >= 8 &&
-      !!form.role
-    );
-  }, [form]);
+      !!form.role;
+    if (!basics) return false;
+    if (needsBirthdate && !form.birthdate) return false;
+    if (!requiresDecidedFields) return true;
+    return form.phone.trim().length >= 7 && form.country.trim().length >= 2 && form.state.trim().length >= 2;
+  }, [form, needsBirthdate, requiresDecidedFields]);
+
+  const missingProfileFields = useMemo(
+    () => profileFields.filter((f) => profileFieldMissing(f, profile)),
+    [profileFields, profile],
+  );
+  const consentComplete = form.accept_terms && form.accept_privacy;
 
   const submitAccount = async () => {
     setErr("");
@@ -183,14 +343,20 @@ export default function Signup() {
         password: form.password,
         full_name: form.full_name.trim(),
         role: form.role,
-        phone: form.phone || null,
+        phone: form.phone.trim() || null,
         location: form.location || null,
+        country: form.country.trim() || null,
+        state: form.state.trim() || null,
+        accept_terms: form.accept_terms,
+        accept_privacy: form.accept_privacy,
         // Persist the intended plan at account creation so email verification
         // can return paid self-signups to Membership instead of dropping them
         // into a completed-service state before Stripe Checkout.
         tier: tier || "free",
         profile,
-        enrollment_path: enrollmentContext?.id || null,
+        enrollment_path: profileType ? profileType.enrollmentPath : enrollmentContext?.id || null,
+        profile_type: profileType?.id || null,
+        birthdate: form.birthdate || null,
       };
       const { data } = await api.post("/auth/signup", payload);
       if (data.pending_verification) {
@@ -202,8 +368,7 @@ export default function Signup() {
       setSession(data.user);
       return data;
     } catch (e) {
-      const msg = e?.response?.data?.detail || "Could not create your account.";
-      setErr(typeof msg === "string" ? msg : "Could not create your account.");
+      setErr(describeSignupError(e?.response?.data?.detail));
       throw e;
     } finally {
       setSubmitting(false);
@@ -216,6 +381,14 @@ export default function Signup() {
     const selected = plans.find((p) => p.tier_code === tier);
     if (selected?.contact_sales) {
       window.location.assign("mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry");
+      return;
+    }
+    // FD-2026-09-11-03: inside the native shell a priced tier is bought
+    // through store billing on the membership page, never through a web
+    // checkout. Free tiers finalize locally on both surfaces.
+    if (nativeShell && !LOCAL_FREE_TIERS.has(tier)) {
+      await refreshMe();
+      navigate(`/billing/subscription?store_tier=${encodeURIComponent(tier)}`);
       return;
     }
     // Phase 15.G — all catalog tiers now flow
@@ -241,7 +414,7 @@ export default function Signup() {
       // the time we get here at least one is guaranteed.
       let cycleToUse = signupCycle;
       if (!isPlanCheckoutable(selectedPlan, cycleToUse)) {
-        cycleToUse = signupCycle === "monthly" ? "annual" : "monthly";
+        cycleToUse = firstAvailableCycle(selectedPlan) || cycleToUse;
       }
       const { data } = await api.post("/subscriptions/checkout", {
         plan_tier_code: tier,
@@ -284,24 +457,49 @@ export default function Signup() {
     setErr("");
     if (stepIdx === 0) {
       if (!canProceedStep0) {
-        setErr("Please complete name, email, an 8+ character password, and choose a role.");
+        setErr(
+          requiresDecidedFields
+            ? "Please complete name, email, phone, country, state, and an 8+ character password."
+            : "Please complete name, email, an 8+ character password, and choose a role.",
+        );
         return;
       }
-      // Create account on transition from Step 0 → Step 1 so the next steps
-      // can call authenticated endpoints (checkout requires auth).
+      setStepIdx(1);
+    } else if (stepIdx === 1) {
+      // FD-06: the decided paths must complete their profile fields and
+      // consent before the account exists. The account is created here, on
+      // the transition into Step 3, so the membership step can call
+      // authenticated endpoints (checkout requires auth).
+      if (missingProfileFields.length) {
+        setErr(`Please complete: ${missingProfileFields.map((f) => f.label).join(", ")}.`);
+        return;
+      }
+      if (!consentComplete) {
+        setErr("Please agree to the Terms of Service and the Privacy Policy to continue.");
+        return;
+      }
       try {
         await submitAccount();
       } catch {
         return;
       }
-      setStepIdx(1);
-    } else if (stepIdx === 1) {
       setStepIdx(2);
     }
   };
 
-  const skipProfile = () => {
+  // Riders keep the lighter path: profile is optional and can be skipped.
+  const skipProfile = async () => {
+    setErr("");
+    if (!consentComplete) {
+      setErr("Please agree to the Terms of Service and the Privacy Policy to continue.");
+      return;
+    }
     setProfile({});
+    try {
+      await submitAccount();
+    } catch {
+      return;
+    }
     setStepIdx(2);
   };
 
@@ -403,13 +601,13 @@ export default function Signup() {
                     placeholder="you@your-barn.com"
                   />
                 </Field>
-                <Field label="Phone">
+                <Field label="Phone" required={requiresDecidedFields}>
                   <input
                     value={form.phone}
                     onChange={(e) => updateForm("phone", e.target.value)}
                     className={inputCls}
                     data-testid="signup-phone"
-                    placeholder="Optional"
+                    placeholder={requiresDecidedFields ? "Mobile or business phone" : "Optional"}
                   />
                 </Field>
                 <Field label="Location">
@@ -421,6 +619,36 @@ export default function Signup() {
                     placeholder="City, State"
                   />
                 </Field>
+                <Field label="Country" required={requiresDecidedFields}>
+                  <input
+                    value={form.country}
+                    onChange={(e) => updateForm("country", e.target.value)}
+                    className={inputCls}
+                    data-testid="signup-country"
+                    placeholder="United States"
+                  />
+                </Field>
+                <Field label="State or province" required={requiresDecidedFields}>
+                  <input
+                    value={form.state}
+                    onChange={(e) => updateForm("state", e.target.value)}
+                    className={inputCls}
+                    data-testid="signup-state"
+                    placeholder="Kentucky"
+                  />
+                </Field>
+                {needsBirthdate && (
+                  <Field label="Date of birth" required full>
+                    <input
+                      type="date"
+                      value={form.birthdate}
+                      onChange={(e) => updateForm("birthdate", e.target.value)}
+                      className={inputCls}
+                      data-testid="signup-birthdate"
+                    />
+                    <div className="mt-1 text-[11.5px] text-white/45">Riders sign up directly only when over 18; younger riders join through a parent or guardian.</div>
+                  </Field>
+                )}
                 <Field label="Password" required full>
                   <input
                     type="password"
@@ -485,25 +713,77 @@ export default function Signup() {
             <div data-testid="signup-step-profile">
               <div className="flex items-center justify-between mb-3">
                 <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium">Step 2 of 3</div>
-                <button
-                  onClick={skipProfile}
-                  className="text-[12px] tracking-wide text-brand-lilac hover:text-white transition-colors px-3 py-1 rounded-full border border-brand-lilac/30 hover:bg-brand-lilac/10"
-                  data-testid="signup-skip-profile"
-                >
-                  Skip & complete later
-                </button>
+                {!requiresDecidedFields && !enrollmentContext?.limitedAccess && (
+                  <button
+                    onClick={skipProfile}
+                    disabled={submitting}
+                    className="text-[12px] tracking-wide text-brand-lilac hover:text-white transition-colors px-3 py-1 rounded-full border border-brand-lilac/30 hover:bg-brand-lilac/10"
+                    data-testid="signup-skip-profile"
+                  >
+                    Skip & complete later
+                  </button>
+                )}
               </div>
               <h2 className="font-display text-3xl md:text-4xl font-light text-white mb-2">
                 Tell us about your {role?.label?.toLowerCase()}
               </h2>
               <p className="text-white/60 text-[14px] mb-8">
-                Optional — fill out anything you want now, the rest can wait.
+                {requiresDecidedFields || enrollmentContext?.limitedAccess
+                  ? "Fields marked * are required to open your account; everything else can wait."
+                  : "Optional — fill out anything you want now, the rest can wait."}
               </p>
 
               <div className="space-y-4">
                 {profileFields.map((f) => (
-                  <Field key={f.name} label={f.label} full>
-                    {f.textarea ? (
+                  <Field key={f.name} label={f.label} required={isFieldRequired(f, profile)} full>
+                    {f.kind === "services" ? (
+                      <div className="space-y-2" data-testid="signup-facility-services">
+                        {FACILITY_SERVICES.map((o) => {
+                          const chosen = profile.facility_services || [];
+                          const on = chosen.includes(o.key);
+                          const toggle = () => updateProfile("facility_services", on ? chosen.filter((k) => k !== o.key) : [...chosen, o.key]);
+                          const disciplinesKey = `lesson_disciplines_${LESSON_SUFFIX(o.key)}`;
+                          return (
+                            <div key={o.key}>
+                              <label className="flex items-center gap-3 text-[13px] text-white/80 cursor-pointer">
+                                <input type="checkbox" checked={on} onChange={toggle} data-testid={`signup-facility-service-${o.key}`} />
+                                {o.label}
+                              </label>
+                              {on && o.asksDisciplines && (
+                                <input
+                                  value={profile[disciplinesKey] || ""}
+                                  onChange={(e) => updateProfile(disciplinesKey, e.target.value)}
+                                  className={`${inputCls} mt-1`}
+                                  placeholder="List the disciplines taught, comma-separated"
+                                  data-testid={`signup-profile-${disciplinesKey}`}
+                                />
+                              )}
+                              {on && o.asksDetail && (
+                                <input
+                                  value={profile.facility_services_other || ""}
+                                  onChange={(e) => updateProfile("facility_services_other", e.target.value)}
+                                  className={`${inputCls} mt-1`}
+                                  placeholder="Describe the other service"
+                                  data-testid="signup-profile-facility_services_other"
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : f.options ? (
+                      <select
+                        value={profile[f.name] || ""}
+                        onChange={(e) => updateProfile(f.name, e.target.value)}
+                        className={inputCls}
+                        data-testid={`signup-profile-${f.name}`}
+                      >
+                        <option value="">Choose…</option>
+                        {f.options.map(([value, label]) => (
+                          <option key={value} value={value}>{label}</option>
+                        ))}
+                      </select>
+                    ) : f.textarea ? (
                       <textarea
                         rows={3}
                         value={profile[f.name] || ""}
@@ -525,6 +805,43 @@ export default function Signup() {
                 ))}
               </div>
 
+              <div className="mt-8 space-y-3" data-testid="signup-consent">
+                <label className="flex items-start gap-3 text-[13px] text-white/75 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.accept_terms}
+                    onChange={(e) => updateForm("accept_terms", e.target.checked)}
+                    className="mt-0.5"
+                    data-testid="signup-accept-terms"
+                  />
+                  <span>
+                    I agree to the EquineSync{" "}
+                    <Link to="/terms" target="_blank" rel="noopener noreferrer" className="text-brand-lilac underline" data-testid="signup-terms-link">
+                      Terms of Service
+                    </Link>
+                    {" "}(version {TERMS_VERSION}).<span className="text-brand-lilac ml-1">*</span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-3 text-[13px] text-white/75 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.accept_privacy}
+                    onChange={(e) => updateForm("accept_privacy", e.target.checked)}
+                    className="mt-0.5"
+                    data-testid="signup-accept-privacy"
+                  />
+                  <span>
+                    I agree to the EquineSync{" "}
+                    <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="text-brand-lilac underline" data-testid="signup-privacy-link">
+                      Privacy Policy
+                    </Link>
+                    {" "}(version {PRIVACY_VERSION}).<span className="text-brand-lilac ml-1">*</span>
+                  </span>
+                </label>
+              </div>
+
+              {err && <div className="mt-5 text-equine-clay text-[13px]" data-testid="signup-error">{err}</div>}
+
               <div className="mt-8 flex items-center justify-between">
                 <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">
                   <ArrowLeft className="w-4 h-4" /> Back
@@ -535,7 +852,7 @@ export default function Signup() {
                   className="bg-white text-brand-graphite hover:bg-brand-lilac transition-all px-6 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
                   data-testid="signup-step-next"
                 >
-                  Continue <ArrowRight className="w-4 h-4" />
+                  {submitting ? "Creating…" : "Create account"} <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -550,7 +867,7 @@ export default function Signup() {
               </h2>
               <p className="text-white/60 text-[14px] mb-8 leading-relaxed">
                 We&apos;ll use your facility, trainer, or provider contact details to verify the right
-                workspace connection. Invite-based rider, guardian, and staff access remains separate.
+                workspace connection. Invite-based staff access remains separate.
               </p>
 
               <div className="rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 p-4">
@@ -558,8 +875,8 @@ export default function Signup() {
                   Limited trial posture
                 </div>
                 <div className="text-[13px] text-white/65 leading-relaxed">
-                  This starts as a modified individual-owner account, not a barn owner, manager,
-                  trainer, or service-provider workspace.
+                  This starts as a limited seven-day account with a one-horse cap, not a barn owner,
+                  manager, trainer, or service-provider workspace. Your records stay readable after it ends.
                 </div>
               </div>
 
@@ -594,7 +911,7 @@ export default function Signup() {
                   role="tablist"
                   aria-label="Billing cycle"
                 >
-                  {["monthly", "annual"].map((c) => (
+                  {(availableCycles(plans).length ? availableCycles(plans) : ["monthly", "annual"]).map((c) => (
                     <button
                       key={c}
                       type="button"
@@ -606,7 +923,7 @@ export default function Signup() {
                           : "text-white/65 hover:text-white"
                       }`}
                     >
-                      {c}
+                      {CYCLE_LABEL[c]}
                     </button>
                   ))}
                 </div>
@@ -627,11 +944,10 @@ export default function Signup() {
                   const isFree = LOCAL_FREE_TIERS.has(p.tier_code) || p.monthly_price_cents === 0;
                   const isContactSales = !!p.contact_sales;
                   const featureRows = buildPlanFeatureRows(p);
-                  const priceCents =
-                    signupCycle === "annual" && p.annual_price_cents != null
-                      ? p.annual_price_cents
-                      : p.monthly_price_cents;
-                  const savings = annualSavingsPct(p);
+                  // A plan that does not price the chosen cycle shows monthly.
+                  const cardCycle = effectiveCycle(p, signupCycle);
+                  const priceCents = priceCentsForCycle(p, cardCycle);
+                  const savings = cycleSavingsPct(p, cardCycle);
                   return (
                     <button
                       key={p.tier_code}
@@ -656,12 +972,12 @@ export default function Signup() {
                           <>
                             {formatCents(priceCents)}
                             <span className="text-[12px] text-white/40 font-sans">
-                              {signupCycle === "annual" ? " /yr" : " /mo"}
+                              {` ${CYCLE_SUFFIX[cardCycle]}`}
                             </span>
                           </>
                         )}
                       </div>
-                      {signupCycle === "annual" && savings != null && !isContactSales && !isFree && (
+                      {cardCycle !== "monthly" && savings != null && !isContactSales && !isFree && (
                         <div className="mt-1 text-[10.5px] tracking-[0.2em] uppercase text-brand-lilac" data-testid={`signup-savings-${p.tier_code}`}>
                           Save {savings}%
                         </div>
@@ -704,16 +1020,17 @@ export default function Signup() {
                   </a>
                 ) : (() => {
                   // Phase 15.C — gate the paid CTA on Stripe price-ID readiness
-                  // (has_monthly / has_annual from /api/billing/plans). When
-                  // neither cycle has a price ID, the backend would 500 on
-                  // /api/subscriptions/checkout; surface a "Billing setup
-                  // pending" message instead. When only one cycle is available
-                  // we silently force that cycle.
+                  // (has_monthly / has_six_month / has_annual from
+                  // /api/billing/plans). When no cycle has a price ID, the
+                  // backend would 500 on /api/subscriptions/checkout; surface a
+                  // "Billing setup pending" message instead. When the chosen
+                  // cycle is unavailable we fall back to the first that is.
                   const selectedPlan = plans.find((p) => p.tier_code === tier);
-                  const cycleOk = isPlanCheckoutable(selectedPlan, signupCycle);
-                  const noCycles = selectedPlan && !selectedPlan.contact_sales && !selectedPlan.has_monthly && !selectedPlan.has_annual;
-                  const otherCycle = signupCycle === "monthly" ? "annual" : "monthly";
-                  const otherOk = isPlanCheckoutable(selectedPlan, otherCycle);
+                  // In the shell the store sells the tier; Stripe price ids do not gate it.
+                  const cycleOk = nativeShell || isPlanCheckoutable(selectedPlan, signupCycle);
+                  const noCycles = !nativeShell && selectedPlan && !selectedPlan.contact_sales && !isPlanCheckoutable(selectedPlan);
+                  const otherCycle = firstAvailableCycle(selectedPlan);
+                  const otherOk = !!otherCycle && otherCycle !== signupCycle;
                   return (
                     <div className="flex flex-col items-end gap-2">
                       <button
@@ -722,7 +1039,7 @@ export default function Signup() {
                         className="bg-brand-lilac text-brand-graphite hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed transition-all px-7 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
                         data-testid="signup-start-trial"
                       >
-                        {submitting ? "Starting…" : noCycles ? "Billing setup pending" : "Start 14-day free trial"}
+                        {submitting ? "Starting…" : noCycles ? "Billing setup pending" : nativeShell ? "Choose your plan" : "Start 14-day free trial"}
                         {!noCycles && <ArrowRight className="w-4 h-4" />}
                       </button>
                       {noCycles && (
@@ -739,8 +1056,8 @@ export default function Signup() {
                           data-testid="signup-cycle-fallback-hint"
                           className="text-white/60 text-[12px] text-right max-w-[280px]"
                         >
-                          {signupCycle === "monthly" ? "Monthly" : "Annual"} pricing for {selectedPlan?.name || tier} isn&apos;t available yet —
-                          we&apos;ll start you on {otherCycle} instead.
+                          {CYCLE_LABEL[signupCycle]} pricing for {selectedPlan?.name || tier} isn&apos;t available yet —
+                          we&apos;ll start you on the {CYCLE_SENTENCE[otherCycle]} cycle instead.
                         </div>
                       )}
                     </div>

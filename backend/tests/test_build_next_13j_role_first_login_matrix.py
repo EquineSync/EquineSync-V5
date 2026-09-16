@@ -10,8 +10,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend" / "src"
-README = ROOT / "BUILD_NEXT_13J_ROLE_FIRST_LOGIN_EVIDENCE_README.md"
-MATRIX = ROOT / "outputs" / "build_next_13j_role_first_login_matrix.md"
+README = ROOT / "docs" / "role-intake" / "BUILD_NEXT_13J_ROLE_FIRST_LOGIN_EVIDENCE_README.md"
+MATRIX = ROOT / "docs" / "role-intake" / "build_next_13j_role_first_login_matrix.md"
+# BN17D role-journey cleanup: pages/RoleHome.jsx is a thin wrapper that renders
+# pages/RoleIntake.jsx, where every role home shell lives. Pins read the shell source.
+ROLE_HOME_SOURCE = FRONTEND / "pages" / "RoleIntake.jsx"
 
 
 def _read(path: Path) -> str:
@@ -28,7 +31,7 @@ def test_bn13j_artifacts_exist():
         MATRIX,
         FRONTEND / "lib" / "roleLanding.js",
         FRONTEND / "lib" / "roleNavigation.js",
-        FRONTEND / "pages" / "RoleHome.jsx",
+        ROLE_HOME_SOURCE,
     ]
     for path in files:
         assert path.exists(), str(path)
@@ -48,24 +51,29 @@ def test_first_login_role_destination_matrix_is_locked():
         'owner: "/role-home/owner"',
         'guardian: "/role-home/guardian"',
         'rider: "/role-home/rider"',
-        'if (isPlatformAdmin(user)) return ROLE_HOME_PATHS.platformAdmin;',
-        'if (role === "barn_owner") return ROLE_HOME_PATHS.barnOwner;',
-        'if (role === "admin")',
-        'return "/onboarding";',
-        'return ROLE_HOME_PATHS.facilityAdmin;',
-        'if (role === "trainer") return ROLE_HOME_PATHS.trainer;',
-        'if (role === "barn_manager") return ROLE_HOME_PATHS.manager;',
-        'if (role === "groom" || role === "working_student") return ROLE_HOME_PATHS.staff;',
-        'if (role === "horse_owner") return ownerHorsePath(user);',
-        'if (role === "parent") return ROLE_HOME_PATHS.guardian;',
-        'if (role === "rider") return ROLE_HOME_PATHS.rider;',
+        # BN17D role-journey cleanup: platform admins land on the admin portal;
+        # facility roles land on their dashboard, or facility setup while it
+        # is incomplete; client and staff roles land on the role intake shell
+        # until intake is complete, then on their dashboard.
+        'if (isPlatformAdmin(user)) return DASHBOARD_PATHS.platformAdmin;',
+        'if (role === "admin" || role === "barn_owner") return DASHBOARD_PATHS.facility;',
+        'export const SETUP_ROUTE = "/setup/facility";',
+        'export const LEGACY_SETUP_ROUTE = "/onboarding";',
+        'return shouldRouteToFacilitySetup(user) ? SETUP_ROUTE : resolveDashboardPath(user);',
+        'if (role === "trainer") return ROLE_INTAKE_PATHS.trainer;',
+        'if (role === "barn_manager") return ROLE_INTAKE_PATHS.manager;',
+        'if (role === "groom" || role === "working_student") return ROLE_INTAKE_PATHS.staff;',
+        'if (role === "horse_owner") return ROLE_INTAKE_PATHS.owner;',
+        'if (role === "parent") return ROLE_INTAKE_PATHS.guardian;',
+        'if (role === "rider") return ROLE_INTAKE_PATHS.rider;',
+        'return isRoleIntakeComplete(user) ? resolveDashboardPath(user) : resolveRoleIntakePath(user);',
     ]
     for needle in expected:
         assert needle in src
 
 
 def test_role_home_branches_exist_for_every_bn13_profile():
-    src = _read(FRONTEND / "pages" / "RoleHome.jsx")
+    src = _read(ROLE_HOME_SOURCE)
 
     expected = [
         ("rider", "RiderHome", 'data-testid="role-home-rider"'),
@@ -141,7 +149,7 @@ def test_role_navigation_keeps_sensitive_surfaces_out_of_client_roles():
 
 
 def test_role_home_intake_shells_do_not_link_to_forbidden_workflows():
-    src = _read(FRONTEND / "pages" / "RoleHome.jsx")
+    src = _read(ROLE_HOME_SOURCE)
     component_bounds = [
         ("StaffHome", "ManagerHome"),
         ("ManagerHome", "TrainerHome"),
@@ -149,7 +157,7 @@ def test_role_home_intake_shells_do_not_link_to_forbidden_workflows():
         ("BarnOwnerHome", "OwnerHome"),
         ("OwnerHome", "RiderHome"),
         ("RiderHome", "GuardianHome"),
-        ("GuardianHome", "export default function RoleHome"),
+        ("GuardianHome", "export default function RoleIntake"),
     ]
     forbidden = [
         'to="/today"',
@@ -165,7 +173,7 @@ def test_role_home_intake_shells_do_not_link_to_forbidden_workflows():
         '"/payroll"',
     ]
     for start, end in component_bounds:
-        section = src.split(f"function {start}", 1)[1].split(f"function {end}", 1)[0] if end != "export default function RoleHome" else src.split(f"function {start}", 1)[1].split(end, 1)[0]
+        section = src.split(f"function {start}", 1)[1].split(f"function {end}", 1)[0] if end != "export default function RoleIntake" else src.split(f"function {start}", 1)[1].split(end, 1)[0]
         for needle in forbidden:
             assert needle not in section, f"{needle} leaked into {start}"
 

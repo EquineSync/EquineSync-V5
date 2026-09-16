@@ -58,7 +58,7 @@ function AdminHorseDrawer({ horseId, open, onClose }) {
   const severity = summary.active_alerts_by_severity || {};
 
   return (
-    <div className="fixed inset-0 z-40 flex items-stretch justify-end" data-testid="admin-horse-drawer">
+    <div className="fixed inset-0 z-50 flex items-stretch justify-end" data-testid="admin-horse-drawer">
       <div className="flex-1 bg-equinesync-graphite/40" onClick={onClose} />
       <aside className="h-full max-h-dvh w-full max-w-xl bg-white border-l border-equinesync-graphite/10 flex flex-col">
         <header className="shrink-0 sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">

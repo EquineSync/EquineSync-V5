@@ -26,6 +26,7 @@ import pytest
 import requests
 from pymongo import MongoClient
 from dotenv import load_dotenv
+from _signup_fixtures import signup_fields  # noqa: E402
 
 sys.path.insert(0, "/app/backend")
 load_dotenv("/app/backend/.env")
@@ -58,7 +59,7 @@ def _signup() -> dict:
     r = requests.post(
         f"{API}/auth/signup",
         json={"email": email, "password": "securepass1",
-              "full_name": "Adm2 Test", "role": "horse_owner"},
+              "full_name": "Adm2 Test", "role": "horse_owner", **signup_fields("horse_owner")},
         timeout=15,
     )
     r.raise_for_status()
@@ -326,13 +327,15 @@ def test_activity_feed_requires_platform_role():
     "/admin/portal/subscription-health",
     "/admin/portal/activity",
 ])
-def test_no_mutations_exposed_on_admin2_endpoints(path):
+def test_no_mutations_exposed_on_admin2_endpoints(client, path):
     """Codex round-1 invariant extended to Admin-2: POST/PUT/PATCH/DELETE
     on any new dashboard endpoint must be rejected (no mutation surface)."""
+    # In-process app client (conftest ``client``, Mongo-gated): this invariant
+    # needs no running server and no seeded data, so it runs in CI, not as ``live``.
     for method in ("post", "put", "patch", "delete"):
-        r = getattr(requests, method)(
-            f"{API}{path}",
-            timeout=10,
+        r = client.request(
+            method.upper(),
+            f"/api{path}",
             headers={"Content-Type": "application/json"},
             json={},
         )

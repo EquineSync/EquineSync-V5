@@ -35,6 +35,15 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
         if isinstance(expected, dict) and "$in" in expected:
             if actual not in expected["$in"]:
                 return False
+        elif isinstance(expected, dict) and ("$nin" in expected or "$ne" in expected):
+            # Mongo array semantics, as the FD-27 removed-custodian fence relies
+            # on: a missing field or a list with no forbidden member matches.
+            forbidden = expected.get("$nin", [])
+            if "$ne" in expected:
+                forbidden = list(forbidden) + [expected["$ne"]]
+            members = actual if isinstance(actual, list) else [actual]
+            if any(m in forbidden for m in members):
+                return False
         elif actual != expected:
             return False
     return True

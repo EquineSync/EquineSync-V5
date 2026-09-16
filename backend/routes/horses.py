@@ -17,8 +17,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from core.account_route_context import account_barn_filter
+from core import limited_trial
 from core.permissions import require, require_capability
-from core.provider_access import grant_horse_filter, is_provider_user, provider_grants
+from core.provider_access import grant_horse_filter, is_provider_user, provider_grants, redact_for_grants
+from core.horse_scope import account_horse_read_filter, horse_read_filter
 from core.tenancy import barn_filter, stamp_barn
 
 
@@ -87,7 +89,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
 
     async def _managed_horse(horse_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
         require(user, "barn:manage")
-        horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0})
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
         if not horse:
             raise HTTPException(404, "Horse not found")
         return horse
@@ -106,13 +108,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
     async def list_horses(account_id: Optional[str] = None, user=Depends(get_current_user)):
         if is_provider_user(user):
             grants = await provider_grants(db, user)
-            return await list_collection("horses", grant_horse_filter(grants))
+            rows = await list_collection("horses", grant_horse_filter(grants))
+            return [redact_for_grants(h, grants) for h in rows]  # FD-27 identity redactions
         # BN3C pilot: read scope can use selected account context; writes remain legacy-scoped.
-        return await list_collection("horses", await account_barn_filter(db, user, account_id=account_id))
+        return await list_collection("horses", await account_horse_read_filter(db, user, account_id=account_id))
 
     @router.post("/horses")
     async def create_horse(body: HorseIn, user=Depends(get_current_user), _active=Depends(enforce_active_facility)):
+        # FD-02 limited-trial enforcement: one horse while the window is open,
+        # no owner writes after it closes until a plan is active.
+        await limited_trial.require_horse_capacity(db, user)
         doc = body.model_dump()
+        if limited_trial.is_limited_trial_account(user) and not doc.get("owner_id"):
+            doc["owner_id"] = user["id"]  # the trial account is the owner it counts against
         doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         # Phase 4B-1: stamp the caller's barn at write time.
         stamp_barn(user, doc)
@@ -126,16 +134,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             h = await db.horses.find_one(grant_horse_filter(grants, horse_id), {"_id": 0})
             if not h:
                 raise HTTPException(404, "Horse not found")
-            return h
+            return redact_for_grants(h, grants)  # FD-27 identity redactions
         # BN3C pilot: scope read by id + selected facility account; cross-account ids 404.
-        h = await db.horses.find_one(await account_barn_filter(db, user, account_id=account_id, extra={"id": horse_id}), {"_id": 0})
+        h = await db.horses.find_one(await account_horse_read_filter(db, user, account_id=account_id, extra={"id": horse_id}), {"_id": 0})
         if not h:
             raise HTTPException(404, "Horse not found")
         return h
 
     @router.patch("/horses/{horse_id}")
     async def update_horse(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user), _active=Depends(enforce_active_facility)):
-        scope = barn_filter(user, {"id": horse_id})
+        limited_trial.require_write_allowed(user)
+        scope = horse_read_filter(user, {"id": horse_id})
         existing = await db.horses.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Horse not found")
@@ -204,7 +213,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         }
         await db.horse_corrections.insert_one(correction)
         if updates:
-            await db.horses.update_one(barn_filter(user, {"id": horse_id}), {"$set": {**updates, "updated_at": correction["created_at"]}})
+            await db.horses.update_one(horse_read_filter(user, {"id": horse_id}), {"$set": {**updates, "updated_at": correction["created_at"]}})
         await _record_lifecycle_event(user, {
             "horse_id": horse_id,
             "event_type": "horse.correction_applied" if updates else "horse.correction_recorded",
@@ -225,7 +234,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         target = await _managed_horse(horse_id, user)
         if body.source_horse_id == horse_id:
             raise HTTPException(422, "Source and target horses must be different")
-        source = await db.horses.find_one(barn_filter(user, {"id": body.source_horse_id}), {"_id": 0})
+        source = await db.horses.find_one(horse_read_filter(user, {"id": body.source_horse_id}), {"_id": 0})
         if not source:
             raise HTTPException(404, "Source horse not found")
         now = _iso(_now_utc())
@@ -241,7 +250,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         }
         await db.horse_merges.insert_one(merge)
         await db.horses.update_one(
-            barn_filter(user, {"id": source["id"]}),
+            horse_read_filter(user, {"id": source["id"]}),
             {"$set": {"lifecycle_state": "merged", "merged_into_horse_id": target["id"], "updated_at": now}},
         )
         await _record_lifecycle_event(user, {
@@ -270,7 +279,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "id": new_id(),
             "horse_id": horse_id,
             "barn_id": user.get("barn_id") or "primary",
-            "from_owner_id": (await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0, "owner_id": 1}) or {}).get("owner_id"),
+            "from_owner_id": (await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0, "owner_id": 1}) or {}).get("owner_id"),
             "to_owner_id": body.to_owner_id,
             "reason": body.reason,
             "effective_date": body.effective_date,
@@ -282,7 +291,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         horse_updates = {"transfer_state": status, "pending_owner_id": body.to_owner_id, "updated_at": now}
         if status == "completed":
             horse_updates.update({"owner_id": body.to_owner_id, "pending_owner_id": None})
-        await db.horses.update_one(barn_filter(user, {"id": horse_id}), {"$set": horse_updates})
+        await db.horses.update_one(horse_read_filter(user, {"id": horse_id}), {"$set": horse_updates})
         await _record_lifecycle_event(user, {
             "horse_id": horse_id,
             "event_type": f"horse.transfer_{status}",

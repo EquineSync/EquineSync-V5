@@ -20,27 +20,37 @@ class RF9Row:
 FOUNDER_DECISIONS = [
     {
         "decision": "Prioritize trainer workflow order.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF9",
-        "notes": "Choose first among lesson packages, horse training logs/plans, haul-ins, school horses, and multi-facility trainer context.",
+        "notes": "FD-2026-09-09-26: training logs and plans, then haul-ins, then school horses, then "
+                 "multi-facility context. Previously: Choose first among lesson packages, horse training "
+                 "logs/plans, haul-ins, school horses, and multi-facility trainer context.",
     },
     {
         "decision": "Decide trainer signup review posture.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF9",
-        "notes": "RF5 kept trainer signup public but review-gated; RF9 keeps the review posture documented.",
+        "notes": "FD-2026-09-09-07: pending-review at launch. Previously: RF5 kept trainer signup public but "
+                 "review-gated; RF9 keeps the review posture documented.",
     },
     {
         "decision": "Decide whether trainer package/billing truth belongs in RF9 or RF12.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-04",
         "phase": "RF9, RF12",
-        "notes": "RF9 does not implement paid trainer packages or billing truth.",
+        "notes": "Built as billing truth: trainer billing packages via Stripe Connect (PR #26). Previously: "
+                 "RF9 does not implement paid trainer packages or billing truth.",
     },
     {
         "decision": "Decide first-client trainer UAT scenarios.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-10",
         "phase": "RF9, RF18",
-        "notes": "Recommended scenarios: assigned-horse training update, lesson schedule, owner-visible training summary, and unrelated-horse denial.",
+        "notes": "FD-2026-09-09-33: the trainer UAT for the staging rehearsal must cover four required scenarios: "
+                 "submitting a training update for an assigned horse; viewing or managing a lesson schedule; "
+                 "producing an owner-visible training summary; confirming access is denied for an unrelated horse. "
+                 "They are the minimum acceptance bar for the trainer journey and a required manual UAT step in "
+                 "docs/STAGING_REHEARSAL_RUNBOOK.md. Scenarios may be added by updating this row and the runbook "
+                 "step; the four stay required unless this decision is formally revised. Founder decision, "
+                 "10 Sep 2026 (confirming the 9 Sep default).",
     },
 ]
 

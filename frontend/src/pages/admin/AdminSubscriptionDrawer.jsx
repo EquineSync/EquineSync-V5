@@ -14,6 +14,7 @@ import React, { useEffect, useState } from "react";
 import { X, CreditCard, Building2, History, Mail, ListChecks } from "lucide-react";
 import { api } from "../../lib/api";
 import UserStatusBadge from "./UserStatusBadge";
+import { isStoreManaged, sourceLabel, storeManagedAdminNote } from "../../lib/subscriptionSource";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
@@ -65,7 +66,7 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
   const entitlements = sub?.entitlements_snapshot || {};
 
   return (
-    <div className="fixed inset-0 z-40 flex" data-testid="admin-subscription-drawer">
+    <div className="fixed inset-0 z-50 flex" data-testid="admin-subscription-drawer">
       <div className="flex-1 bg-equinesync-graphite/40" onClick={onClose} />
       <aside className="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto">
         <header className="sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
@@ -121,7 +122,25 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
                   <Tile label="Recurring amount" value={formatMoney(sub.amount_cents)} testid="admin-sub-detail-amount" />
                   <Tile label="Period ends" value={sub.current_period_end ? formatTs(sub.current_period_end) : "—"} testid="admin-sub-detail-period" />
                   <Tile label="Trial ends" value={sub.trial_end ? formatTs(sub.trial_end) : "—"} testid="admin-sub-detail-trial" />
+                  <Tile label="Source" value={sourceLabel(sub)} testid="admin-sub-detail-source" />
+                  {isStoreManaged(sub) && (
+                    <Tile label="Store environment" value={sub.store_environment || "—"} testid="admin-sub-detail-store-env" />
+                  )}
                 </div>
+                {/* FD-2026-09-11-03: the store that sold it manages it; no Stripe action applies. */}
+                {isStoreManaged(sub) && (
+                  <div
+                    className="mt-2.5 rounded-lg bg-equinesync-frost p-3 text-[12.5px] text-equinesync-graphite/75"
+                    data-testid="admin-sub-detail-store-note"
+                  >
+                    {storeManagedAdminNote(sub)}
+                    {sub.source_conflict && (
+                      <div className="mt-1 text-equinesync-graphite" data-testid="admin-sub-detail-source-conflict">
+                        Source conflict: an active {sub.source_conflict.active_provider} subscription already covers this account; this purchase grants nothing until it is refunded through the store.
+                      </div>
+                    )}
+                  </div>
+                )}
               </section>
 
               <section data-testid="admin-subscription-drawer-entitlements">

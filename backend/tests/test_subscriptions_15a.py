@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import requests
+from _signup_fixtures import signup_fields  # noqa: E402
 
 
 def _base_url():
@@ -44,6 +45,7 @@ def _signup(role: str = "horse_owner", pwd: str = "phase15apass"):
         "password": pwd,
         "full_name": f"P15A {role}",
         "role": role,
+        **signup_fields(role),
     }
     r = requests.post(f"{API}/auth/signup", json=payload, timeout=15)
     assert r.status_code == 200, r.text
@@ -102,7 +104,7 @@ def test_plans_catalog_returns_updated_pricing_tiers():
     assert plans["individual_owner"]["annual_price_cents"] == 14900
     assert plans["service_provider_free"]["monthly_price_cents"] == 0
     assert plans["service_provider_premium"]["monthly_price_cents"] == 1500
-    assert plans["service_provider_premium"]["annual_price_cents"] == 18000
+    assert plans["service_provider_premium"]["annual_price_cents"] == 17999
     assert plans["starter_barn"]["monthly_price_cents"] == 6999
     assert plans["starter_barn"]["annual_price_cents"] == 69900
     assert plans["advanced_barn"]["monthly_price_cents"] == 14999

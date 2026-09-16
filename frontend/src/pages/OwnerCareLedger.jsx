@@ -13,6 +13,8 @@ import { Link, useParams } from "react-router-dom";
 import { api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { buildHorseOpsDraftKey, clearHorseOpsDraft, loadHorseOpsDraft, saveHorseOpsDraft } from "../lib/horseOpsDrafts";
+import LeaseeGrantsPanel from "../components/LeaseeGrantsPanel";
+import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 
 const CARE_STATUS_COPY = {
   all_clear:            { label: "All clear", message: "Your horse's care is on track today." },
@@ -172,6 +174,22 @@ export default function OwnerCareLedger() {
         horseId={horseId}
         onOpenTransfer={() => setTransferOpen(true)}
       />
+
+      {/* FD-2026-09-09-08: leasee access, owner oversight (hidden unless the viewer may see it) */}
+      <section
+        data-testid="owner-leasee-access-section"
+        className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+      >
+        <LeaseeGrantsPanel horseId={horseId} />
+      </section>
+
+      {/* FD-2026-09-09-27 / -28: who else may read this horse's ledger; the owner decides and may end any access */}
+      <section
+        data-testid="owner-ledger-access-section"
+        className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+      >
+        <HorseLedgerAccessPanel horseId={horseId} />
+      </section>
 
       {/* recent owner requests */}
       {(data.recent_owner_requests || []).length > 0 ? (

@@ -4,22 +4,6 @@
   "outputDirectory": "build",
   "rewrites": [
     {
-      "source": "/privacy",
-      "destination": "/privacy/index.html"
-    },
-    {
-      "source": "/privacy/",
-      "destination": "/privacy/index.html"
-    },
-    {
-      "source": "/terms",
-      "destination": "/terms/index.html"
-    },
-    {
-      "source": "/terms/",
-      "destination": "/terms/index.html"
-    },
-    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

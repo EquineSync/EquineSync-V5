@@ -24,7 +24,7 @@ from core.config import (
 )
 
 
-DEFAULT_FRONTEND_URL = "https://app.equine-sync.com"
+DEFAULT_FRONTEND_URL = "https://www.equine-sync.com"
 DEFAULT_API_BASE_URL = "https://api.equine-sync.com"
 HTTP_TIMEOUT_SECONDS = 20
 
@@ -168,12 +168,12 @@ def build_production_environment_proof(
             "frontend_not_https",
             "Production frontend URL must use HTTPS.",
         ))
-    if _host(frontend_url) != "app.equine-sync.com":
+    if _host(frontend_url) != "www.equine-sync.com":
         issues.append(_issue(
             "warning",
             "frontend",
             "frontend_host_not_canonical",
-            "Frontend URL is not the canonical app.equine-sync.com host.",
+            "Frontend URL is not the canonical www.equine-sync.com host.",
         ))
     frontend = fetcher(frontend_url)
     if not frontend.get("ok"):

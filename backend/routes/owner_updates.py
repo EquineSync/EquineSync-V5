@@ -90,6 +90,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                         {"secondary_owner_ids": uid},
                         {"owner_user_id": uid},
                         {"owner_user_ids": uid},
+                        {"lessee_user_ids": uid},  # FD-08 leasee grants
                     ],
                 },
             ),

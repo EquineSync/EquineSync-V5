@@ -133,12 +133,14 @@ def test_no_locked_route_is_orphaned():
 
 
 def test_route_lock_total_count_matches_founder_decision():
-    """Belt-and-braces: the locked surface is 40 endpoints exactly
-    (29 GET + 10 POST + 1 PATCH = 27 legacy Admin-1..6 + 7 Admin-7B + 3 Admin-4b + 2 HorseOps-1G + 1 G1 dunning view)."""
+    """Belt-and-braces: the locked surface is 46 endpoints exactly
+    (35 GET + 10 POST + 1 PATCH = 27 legacy Admin-1..6 + 7 Admin-7B + 3 Admin-4b
+    + 2 HorseOps-1G + 1 G1 dunning view + 6 FD-2026-09-09-31 assist reads)."""
     locked_get, locked_post, locked_patch = _load_locked_lists()
-    assert len(locked_get) == 29, (
-        f"LOCKED_GET_ROUTES has {len(locked_get)} entries; expected 29 "
-        "(19 legacy Admin-1..6 + 7 Admin-7B + 2 HorseOps-1G + 1 G1 dunning view)."
+    assert len(locked_get) == 35, (
+        f"LOCKED_GET_ROUTES has {len(locked_get)} entries; expected 35 "
+        "(19 legacy Admin-1..6 + 7 Admin-7B + 2 HorseOps-1G + 1 G1 dunning view "
+        "+ 6 FD-2026-09-09-31 assist reads)."
     )
     assert len(locked_post) == 10, (
         f"LOCKED_POST_ROUTES has {len(locked_post)} entries; expected 10 "
@@ -152,9 +154,9 @@ def test_route_lock_total_count_matches_founder_decision():
 
 def test_every_admin_portal_decorator_lives_in_a_surface_module():
     """Phase Admin-7A.2b structural invariant: NO admin-portal route
-    handlers may live in `portal.py`. All 40 endpoints must be
+    handlers may live in `portal.py`. All 46 endpoints must be
     declared in a surface module (`dashboard.py`, `users.py`, ...,
-    `settings.py`). `portal.py` is the orchestrator only."""
+    `settings.py`, `assist.py`). `portal.py` is the orchestrator only."""
     portal_py = (PKG_DIR / "portal.py").read_text()
     matches = list(DECO_RE.finditer(portal_py))
     assert not matches, (
