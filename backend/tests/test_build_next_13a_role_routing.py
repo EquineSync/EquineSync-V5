@@ -59,24 +59,34 @@ def test_app_routes_role_home_and_guards_onboarding():
 
     assert 'path="/role-home/:profile"' in src
     assert "<RoleHome />" in src
+    # The setup guard asks the backend for readiness (it replaced the
+    # client-side isFacilitySetupEligible check) and wraps the facility setup
+    # route; the legacy /onboarding path only redirects there.
     assert "SetupProtected" in src
-    assert "isFacilitySetupEligible" in src
-    assert 'path="/onboarding"' in src
-    assert "<SetupProtected><Onboarding /></SetupProtected>" in src
+    assert 'api.get("/onboarding/readiness")' in src
+    assert 'path="/setup/facility" element={<SetupProtected><Onboarding /></SetupProtected>}' in src
+    assert 'path="/onboarding" element={<Navigate to={SETUP_ROUTE} replace />}' in src
     assert 'permit(<Onboarding />, ROLE_GROUPS.admin)' not in src
 
 
 def test_role_home_is_client_facing_and_not_setup_copy():
-    src = _read(FRONTEND / "pages" / "RoleHome.jsx")
+    # FD-2026-09-09-30 (#81): the role home is the per-profile intake, so
+    # RoleHome delegates to RoleIntake and the placeholder "coming next"
+    # labels are gone. The client-facing testids and the no-setup-copy rule
+    # now hold on RoleIntake.
+    wrapper = _read(FRONTEND / "pages" / "RoleHome.jsx")
+    assert 'import RoleIntake from "./RoleIntake";' in wrapper
+    assert "<RoleIntake {...props} />" in wrapper
+    src = _read(FRONTEND / "pages" / "RoleIntake.jsx")
 
-    assert 'data-testid={`role-home-${profile}`}' in src
+    for profile in ("staff", "manager", "trainer", "barn-owner", "owner", "rider"):
+        assert f'data-testid="role-home-{profile}"' in src, profile
     assert 'data-testid={`role-home-primary-${profile}`}' in src
     assert 'data-testid={`role-home-messages-${profile}`}' in src
     forbidden = ["Barn Setup", "Admin Portal", "Billing configuration", "Facility settings"]
     for text in forbidden:
         assert text not in src
-    assert 'primary: { label: "Rider intake coming next" }' in src
-    assert 'primary: { label: "Guardian tools coming next" }' in src
+    assert "coming next" not in src
     assert 'primary: { to: "/lessons"' not in src
     assert 'to="/lessons"' not in src
 
