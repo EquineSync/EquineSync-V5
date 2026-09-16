@@ -53,6 +53,36 @@ def construct_webhook_event(
     return stripe.StripeClient(key).construct_event(payload, sig_header, secret)
 
 
+def construct_webhook_event_any(
+    *,
+    payload: bytes,
+    sig_header: str,
+    secrets,
+    api_key: Optional[str] = None,
+):
+    """Verify ``payload`` against the first of ``secrets`` that matches.
+
+    A router that serves both a platform webhook endpoint and a connected-account
+    ("Listen to events on Connected accounts") endpoint receives two signing
+    secrets: Stripe sends ``checkout.session.completed`` for destination charges
+    to the platform endpoint and ``account.updated`` for Express accounts to the
+    connected-account endpoint, and each endpoint signs with its own secret.
+    Falsy entries are skipped. Raises the last verification error when none
+    matches, or ``ValueError`` when no secret was supplied.
+    """
+    last: Optional[Exception] = None
+    for secret in secrets:
+        if not secret:
+            continue
+        try:
+            return construct_webhook_event(payload=payload, sig_header=sig_header, secret=secret, api_key=api_key)
+        except Exception as ex:  # signature mismatch for this secret; try the next
+            last = ex
+    if last is None:
+        raise ValueError("No webhook signing secret configured.")
+    raise last
+
+
 def stripe_key_mode(value: Optional[str]) -> str:
     key = (value or "").strip()
     if not key:

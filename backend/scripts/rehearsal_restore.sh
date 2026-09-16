@@ -1,0 +1,85 @@
+#!/bin/zsh
+# Staging rehearsal, runbook row F1: copy production data into a rehearsal database.
+#
+# Both Atlas clusters are M0 (free tier): M0 has no Cloud Backup snapshots and a
+# free project allows one M0 cluster, so "restore into its own cluster" is not
+# possible. This script does the honest equivalent: mongodump the production
+# database and mongorestore it into the EquineSyncFinancialAssurance cluster as
+# its own, date-named database. It never touches the production cluster except
+# to read, and never points anything at it.
+#
+# Secrets come from 1Password through `op read` and are never printed or passed
+# on a command line that `ps` could show (mongodump/mongorestore read the URI
+# from a config file written to a private temp dir and removed on exit).
+#
+# Usage (on the founder's Mac, from the repository root):
+#   backend/scripts/rehearsal_restore.sh check     # sizes only; no dump, no restore
+#   backend/scripts/rehearsal_restore.sh restore   # dump + restore into a new database
+#
+# Vault prerequisites (vault "EquineSync Development"; values never typed into chat):
+#   MONGO_URL_PRODUCTION_READONLY   — read-only user on ESProduction (created by the founder)
+#   MONGO_URL_FINANCIAL_ASSURANCE_ADMIN — user on EquineSyncFinancialAssurance that can
+#                                      create a database (readWriteAnyDatabase or the
+#                                      target-db readWrite role created ahead of time)
+# Output: database name, dump timestamp, per-collection document counts. No secrets.
+
+set -euo pipefail
+VAULT="EquineSync Development"
+SRC_DB="equinesync_production"
+DST_DB="${REHEARSAL_DB:-equinesync_rehearsal_$(date +%Y_%m_%d)}"
+M0_CAP_BYTES=$((512 * 1024 * 1024))
+
+need() { command -v "$1" >/dev/null 2>&1 || { echo "missing tool: $1 (brew install mongodb-database-tools mongosh)"; exit 1; }; }
+need mongodump; need mongorestore; need mongosh; need op
+
+vault_read() { op read "op://$VAULT/$1/credential" 2>/dev/null; }
+
+TMP="$(mktemp -d)"; chmod 700 "$TMP"
+trap 'rm -rf "$TMP"' EXIT
+
+src_uri="$(vault_read MONGO_URL_PRODUCTION_READONLY)" || { echo "vault entry MONGO_URL_PRODUCTION_READONLY not found"; exit 1; }
+dst_uri="$(vault_read MONGO_URL_FINANCIAL_ASSURANCE_ADMIN)" || { echo "vault entry MONGO_URL_FINANCIAL_ASSURANCE_ADMIN not found"; exit 1; }
+printf 'uri: "%s"\n' "$src_uri" > "$TMP/src.yaml"
+printf 'uri: "%s"\n' "$dst_uri" > "$TMP/dst.yaml"
+unset src_uri dst_uri
+
+size_of() {  # $1 config file, $2 db -> prints "dataSize storageSize" in bytes
+  mongosh --quiet --config "$1" --eval "const s=db.getSiblingDB('$2').stats(); print(s.dataSize+' '+s.storageSize)" 2>/dev/null \
+    || mongosh --quiet "$(sed -n 's/^uri: "\(.*\)"$/\1/p' "$1")" --eval "const s=db.getSiblingDB('$2').stats(); print(s.dataSize+' '+s.storageSize)"
+}
+
+cmd_check() {
+  echo "== Source: $SRC_DB on ESProduction"
+  read -r sd ss <<< "$(size_of "$TMP/src.yaml" "$SRC_DB")"
+  echo "   dataSize=$((sd/1024/1024)) MB storageSize=$((ss/1024/1024)) MB"
+  echo "== Destination cluster: EquineSyncFinancialAssurance (M0, 512 MB total)"
+  mongosh --quiet "$(sed -n 's/^uri: "\(.*\)"$/\1/p' "$TMP/dst.yaml")" --eval '
+    let total=0; db.adminCommand({listDatabases:1}).databases.forEach(d=>{ total+=d.sizeOnDisk; print("   "+d.name+" "+Math.round(d.sizeOnDisk/1024/1024)+" MB"); });
+    print("   used=" + Math.round(total/1024/1024) + " MB");'
+  echo "== Verdict"
+  if (( ss > M0_CAP_BYTES )); then echo "   production storageSize alone exceeds the M0 cap; a paid target cluster is required"; else echo "   fits the cap on its own; compare against 'used' above (cap 512 MB in total)"; fi
+  echo "   target database would be: $DST_DB"
+}
+
+cmd_restore() {
+  if mongosh --quiet "$(sed -n 's/^uri: "\(.*\)"$/\1/p' "$TMP/dst.yaml")" --eval "print(db.adminCommand({listDatabases:1}).databases.map(d=>d.name).includes('$DST_DB'))" | grep -q true; then
+    echo "destination database $DST_DB already exists; choose another name with REHEARSAL_DB=… or drop it first (founder decision)"; exit 1
+  fi
+  stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "== mongodump $SRC_DB (started $stamp)"
+  mongodump --config "$TMP/src.yaml" --db "$SRC_DB" --out "$TMP/dump" --quiet
+  echo "== mongorestore into $DST_DB"
+  mongorestore --config "$TMP/dst.yaml" --nsFrom "$SRC_DB.*" --nsTo "$DST_DB.*" --dir "$TMP/dump" --quiet
+  echo "== Evidence (no secrets)"
+  echo "   rehearsal database: $DST_DB"
+  echo "   dump timestamp: $stamp"
+  mongosh --quiet "$(sed -n 's/^uri: "\(.*\)"$/\1/p' "$TMP/dst.yaml")" --eval "
+    const d=db.getSiblingDB('$DST_DB');
+    d.getCollectionNames().sort().forEach(c=>print('   '+c+' '+d.getCollection(c).countDocuments()));"
+}
+
+case "${1:-}" in
+  check) cmd_check ;;
+  restore) cmd_restore ;;
+  *) echo "usage: $0 check|restore"; exit 2 ;;
+esac
