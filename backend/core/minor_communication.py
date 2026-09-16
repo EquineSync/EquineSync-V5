@@ -6,7 +6,7 @@ thread model, notification channel, or frontend surface.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from core.minor_safety import (
     DECISION_ALLOW,
@@ -26,6 +26,17 @@ from core.minor_safety import (
     normalize_minor_status,
     requires_guardian,
 )
+
+# FD-2026-09-09-16 (founder decision, 9 Sep 2026): guardian-only under 13,
+# guardian-copy for 13 to 17; direct minor messaging is not approved for
+# launch. Applied to every recipient list after the BN5-C and V1.1 guards
+# have allowed the message, and recorded on the row.
+RECIPIENT_POLICY_VERSION = "FD-2026-09-09-16"
+RULE_GUARDIAN_ONLY = "guardian_only"   # the minor is not a recipient; every active guardian is
+RULE_GUARDIAN_COPY = "guardian_copy"   # the minor stays a recipient; every active guardian is copied
+RULE_DIRECT = "direct"                 # adults: no change
+RECIPIENT_RULES = (RULE_GUARDIAN_ONLY, RULE_GUARDIAN_COPY, RULE_DIRECT)
+_RULE_RANK = {RULE_DIRECT: 0, RULE_GUARDIAN_COPY: 1, RULE_GUARDIAN_ONLY: 2}
 
 
 ACTION_CREATE_MESSAGE = "create_message"
@@ -52,6 +63,7 @@ _MESSAGE_RESPONSE_PRIVATE_FIELDS = {
     "student_profile_id",
     "participant_user_ids",
     "guardian_user_ids",
+    "minor_recipient_policy",
 }
 
 
@@ -381,3 +393,172 @@ async def message_guardian_minor_safeguarding_gate(
         require_guardian_participant=True,
         action=action,
     )
+
+
+# ---------------------------------------------------------------------------
+# FD-2026-09-09-16 — recipient rules for minors
+# ---------------------------------------------------------------------------
+
+_STUDENT_USER_FIELDS = ("user_id", "rider_user_id", "minor_user_id", "student_user_id")
+_RIDER_USER_FIELDS = ("id", "user_id", "rider_user_id", "minor_user_id", "student_user_id")
+
+
+def recipient_rule_for(minor_status: Any) -> str:
+    """Guardian-only under 13, guardian-copy for 13 to 17, direct for adults.
+    Unknown age fails closed to guardian-only, as every other minor rule
+    does."""
+    status = normalize_minor_status(minor_status)
+    if status == MINOR_STATUS_ADULT:
+        return RULE_DIRECT
+    if status == MINOR_STATUS_MINOR_13_TO_17:
+        return RULE_GUARDIAN_COPY
+    return RULE_GUARDIAN_ONLY
+
+
+async def _student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+    """The student profile (or rider-derived stand-in) behind a same-barn
+    user id, the same lookups the V1.1 evaluator uses."""
+    for field in _STUDENT_USER_FIELDS:
+        student = await _find_one(db[STUDENT_PROFILE_COLLECTION], {"barn_id": barn_id, field: user_id}, {"_id": 0})
+        if student:
+            return student
+    riders = getattr(db, "riders", None)
+    for field in _RIDER_USER_FIELDS:
+        rider = await _find_one(riders, {"barn_id": barn_id, field: user_id}, {"_id": 0})
+        if rider:
+            return await _student_from_rider_row(db, barn_id=barn_id, rider=rider)
+    return None
+
+
+async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[Any]) -> List[Dict[str, Any]]:
+    """For every user id that belongs to a minor (or an unknown-age student):
+    the rule that applies and the active guardians who stand in or are
+    copied. Adults and unknown user ids are not listed."""
+    out: List[Dict[str, Any]] = []
+    for uid in _clean_ids(user_ids):
+        student = await _student_for_user(db, barn_id=barn_id, user_id=uid)
+        if not student:
+            continue
+        status = minor_status_for_student(student)
+        rule = recipient_rule_for(status)
+        if rule == RULE_DIRECT:
+            continue
+        links, _consents = await load_guardian_minor_authority_rows(
+            db, barn_id=barn_id, student_profile_ids=[student.get("id")], workflow=WORKFLOW_MESSAGING,
+        )
+        out.append({
+            "user_id": uid,
+            "student_profile_id": str(student.get("id") or ""),
+            "minor_status": status,
+            "rule": rule,
+            "guardian_user_ids": _active_guardian_ids(links),
+        })
+    return out
+
+
+def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict[str, Any]], *,
+                                sender_user_id: Optional[str] = None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Rewrite a /messages payload per FD-2026-09-09-16 and record what was
+    done. Returns (message, summary); the message is unchanged (and the
+    summary empty) when no minor is among the recipients."""
+    doc = dict(message)
+    items = [dict(item) for item in resolved or []]
+    if not items:
+        return doc, {}
+    participants = _clean_ids(doc.get("participant_user_ids"))
+    guardians = _clean_ids(doc.get("guardian_user_ids"))
+    to_user_id = str(doc.get("to_user_id") or "").strip() or None
+    sender = str(sender_user_id or "").strip() or None
+    held: List[str] = []
+    added: List[str] = []
+    applied: List[Dict[str, Any]] = []
+    for item in items:
+        uid = str(item.get("user_id") or "")
+        for gid in _clean_ids(item.get("guardian_user_ids")):
+            if gid not in guardians:
+                guardians.append(gid)
+                added.append(gid)
+            if gid not in participants:
+                participants.append(gid)
+        is_sender = bool(sender) and uid == sender
+        if item.get("rule") == RULE_GUARDIAN_ONLY and not is_sender:
+            if uid in participants:
+                participants.remove(uid)
+            if to_user_id == uid:
+                to_user_id = next(iter(_clean_ids(item.get("guardian_user_ids"))), None)
+            if uid not in held:
+                held.append(uid)
+        applied.append({
+            "user_id": uid,
+            "student_profile_id": item.get("student_profile_id"),
+            "minor_status": item.get("minor_status"),
+            "rule": item.get("rule"),
+            "role": "sender" if is_sender else "recipient",
+            "guardian_user_ids": _clean_ids(item.get("guardian_user_ids")),
+        })
+    strictest = max((a["rule"] for a in applied if a["role"] == "recipient"), key=_RULE_RANK.get,
+                    default=RULE_GUARDIAN_COPY)
+    doc["participant_user_ids"] = participants
+    doc["guardian_user_ids"] = guardians
+    doc["to_user_id"] = to_user_id
+    doc["recipient_rule"] = strictest
+    doc["minor_recipient_policy"] = {
+        "policy_version": RECIPIENT_POLICY_VERSION,
+        "applied": applied,
+        "held_from_user_ids": held,
+        "guardian_copies_added": added,
+    }
+    summary = {
+        "policy_version": RECIPIENT_POLICY_VERSION,
+        "recipient_rule": strictest,
+        "rule_counts": {rule: sum(1 for a in applied if a["rule"] == rule) for rule in RECIPIENT_RULES
+                        if any(a["rule"] == rule for a in applied)},
+        "held_count": len(held),
+        "guardian_copies_added_count": len(added),
+        "student_profile_ids": _clean_ids(a["student_profile_id"] for a in applied),
+    }
+    return doc, summary
+
+
+async def apply_message_minor_recipient_rules(*, db: Any, actor_user: Dict[str, Any],
+                                              message: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """The /messages create path: resolve every named recipient (and the
+    sender, whose guardians are copied when the sender is a minor) and
+    apply the rules."""
+    barn_id = actor_user.get("barn_id") or "primary"
+    ids = set(_clean_ids(message.get("participant_user_ids")))
+    if message.get("to_user_id"):
+        ids.add(str(message["to_user_id"]))
+    if actor_user.get("id"):
+        ids.add(str(actor_user["id"]))
+    resolved = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=sorted(ids))
+    return apply_minor_recipient_rules(message, resolved, sender_user_id=str(actor_user.get("id") or ""))
+
+
+def apply_recipient_list_rules(recipient_user_ids: Iterable[Any], resolved: Iterable[Dict[str, Any]]
+                               ) -> Tuple[List[str], Dict[str, Any]]:
+    """The same rules for a plain recipient id list (Group Messaging custom
+    audiences): guardian-only minors are replaced by their guardians,
+    guardian-copy minors keep their place and their guardians are added."""
+    ids = _clean_ids(recipient_user_ids)
+    items = [dict(item) for item in resolved or []]
+    if not items:
+        return ids, {}
+    held: List[str] = []
+    added: List[str] = []
+    applied: List[Dict[str, Any]] = []
+    for item in items:
+        uid = str(item.get("user_id") or "")
+        for gid in _clean_ids(item.get("guardian_user_ids")):
+            if gid not in ids:
+                ids.append(gid)
+                added.append(gid)
+        if item.get("rule") == RULE_GUARDIAN_ONLY and uid in ids:
+            ids.remove(uid)
+            held.append(uid)
+        applied.append({"user_id": uid, "student_profile_id": item.get("student_profile_id"),
+                        "minor_status": item.get("minor_status"), "rule": item.get("rule"),
+                        "guardian_user_ids": _clean_ids(item.get("guardian_user_ids"))})
+    policy = {"policy_version": RECIPIENT_POLICY_VERSION, "applied": applied,
+              "held_from_user_ids": held, "guardian_copies_added": added}
+    return ids, policy

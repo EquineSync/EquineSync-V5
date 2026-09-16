@@ -36,6 +36,7 @@ import pytest
 import requests
 from pymongo import MongoClient
 from dotenv import load_dotenv
+from _signup_fixtures import signup_fields  # noqa: E402
 
 sys.path.insert(0, "/app/backend")
 load_dotenv("/app/backend/.env")
@@ -68,7 +69,7 @@ def _signup(role: str = "horse_owner") -> dict:
     r = requests.post(
         f"{API}/auth/signup",
         json={"email": email, "password": "securepass1",
-              "full_name": "Adm4 Test", "role": role},
+              "full_name": "Adm4 Test", "role": role, **signup_fields(role)},
         timeout=15,
     )
     r.raise_for_status()
@@ -362,11 +363,14 @@ def test_facility_detail_has_no_drill_down_links_or_billing_events(db):
 # contact_email, timezone, notes). POST/PUT/DELETE remain blocked on
 # both list + detail; PATCH on the list endpoint remains blocked.
 # ---------------------------------------------------------------------
-def test_no_mutations_exposed_on_admin4_list_endpoint():
+def test_no_mutations_exposed_on_admin4_list_endpoint(client):
     """The list endpoint must NEVER accept any mutation method."""
+    # In-process app client (conftest ``client``, Mongo-gated): this invariant
+    # needs no running server and no seeded data, so it runs in CI, not as ``live``.
     for method in ("post", "put", "patch", "delete"):
-        r = getattr(requests, method)(
-            f"{API}/admin/portal/facilities", timeout=10,
+        r = client.request(
+            method.upper(),
+            "/api/admin/portal/facilities",
             headers={"Content-Type": "application/json"}, json={},
         )
         assert r.status_code in (401, 403, 405), (
@@ -374,12 +378,15 @@ def test_no_mutations_exposed_on_admin4_list_endpoint():
         )
 
 
-def test_no_post_put_delete_on_admin4_detail_endpoint():
+def test_no_post_put_delete_on_admin4_detail_endpoint(client):
     """Detail endpoint: PATCH is now permitted (Admin-4b); POST / PUT /
     DELETE must still be rejected at the framework / permission layer."""
+    # In-process app client (conftest ``client``, Mongo-gated): this invariant
+    # needs no running server and no seeded data, so it runs in CI, not as ``live``.
     for method in ("post", "put", "delete"):
-        r = getattr(requests, method)(
-            f"{API}/admin/portal/facilities/primary", timeout=10,
+        r = client.request(
+            method.upper(),
+            "/api/admin/portal/facilities/primary",
             headers={"Content-Type": "application/json"}, json={},
         )
         assert r.status_code in (401, 403, 405), (

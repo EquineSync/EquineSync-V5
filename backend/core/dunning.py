@@ -51,6 +51,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from core.stripe_client import stripe_client, stripe_key_mode, stripe_live_session_enabled
+from core.store_subscriptions import is_store_subscription
 
 STAGE_NONE = "none"
 STAGE_WARNING = "warning"
@@ -114,6 +115,16 @@ def is_dunning_access_blocked(dunning_stage: Optional[str], role: Optional[str])
     return (role or "").strip().lower() != "horse_owner"
 
 
+def is_store_managed(sub: Optional[Dict[str, Any]]) -> bool:
+    """FD-2026-09-11-03: a subscription sold through the App Store or Google
+    Play is managed by the store that sold it. The store runs its own grace
+    period and billing retries and tells us the outcome through the
+    RevenueCat webhook (``past_due`` while the store retries, ``canceled`` at
+    EXPIRATION). The dunning clock, the reinstatement fee, the Stripe invoice
+    item, the access restriction, and the dunning emails never apply to it."""
+    return is_store_subscription(sub)
+
+
 def _require_live_dunning_fee_guard() -> bool:
     """Mirrors routes/admin_billing_actions.py's founder-readiness guard.
     Returns True iff STRIPE_API_KEY is a live, readiness-approved key;
@@ -171,7 +182,15 @@ async def sync_dunning_state(
 
     sub = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0})
     if not sub:
+        # Store rows have no Stripe id; they are addressed by their own id.
+        sub = await db.subscriptions.find_one({"id": subscription_id}, {"_id": 0})
+    if not sub:
         return {"changed": False, "old_stage": STAGE_NONE, "new_stage": STAGE_NONE}
+    if is_store_managed(sub):
+        # Store-managed (FD-2026-09-11-03): nothing is written, no fee, no
+        # email, no barn stamp. Access follows the store's own grace period
+        # through the subscription status the webhook keeps current.
+        return {"changed": False, "old_stage": STAGE_NONE, "new_stage": STAGE_NONE, "store_managed": True}
     old_stage = sub.get("dunning_stage") or STAGE_NONE
     barn_id = sub.get("barn_id")
 
@@ -269,16 +288,24 @@ async def run_dunning_tick(db) -> Dict[str, Any]:
     relationship services/subscription_email_dispatcher.py's
     `run_subscription_email_pass` has with its own endpoint and loop.
 
-    Returns `{"stats": {"scanned": int, "advanced": int}, "transitions": [...]}`.
+    Returns `{"stats": {"scanned": int, "advanced": int}, "transitions": [...],
+    "store_managed_skipped": int}`. Store-managed rows (FD-2026-09-11-03) are
+    counted in ``store_managed_skipped`` and never synced: a store
+    subscription that is ``past_due`` is inside the store's grace period and
+    the store, not this clock, decides when it expires.
     """
     cursor = db.subscriptions.find(
         {"$or": [{"status": "past_due"}, {"dunning_stage": {"$exists": True, "$ne": STAGE_NONE}}]},
-        {"_id": 0, "stripe_subscription_id": 1, "status": 1},
+        {"_id": 0, "id": 1, "stripe_subscription_id": 1, "status": 1, "billing_provider": 1, "store": 1},
     )
     subs = await cursor.to_list(length=10_000)
     stats = {"scanned": 0, "advanced": 0}
     transitions = []
+    store_managed_skipped = 0
     for sub in subs:
+        if is_store_managed(sub):
+            store_managed_skipped += 1
+            continue
         sub_id = sub.get("stripe_subscription_id")
         if not sub_id:
             continue
@@ -287,7 +314,7 @@ async def run_dunning_tick(db) -> Dict[str, Any]:
         if result["changed"]:
             stats["advanced"] += 1
             transitions.append({"subscription_id": sub_id, **result})
-    return {"stats": stats, "transitions": transitions}
+    return {"stats": stats, "transitions": transitions, "store_managed_skipped": store_managed_skipped}
 
 
 async def dunning_status_for(db, user: Optional[Dict[str, Any]]) -> Dict[str, Any]:

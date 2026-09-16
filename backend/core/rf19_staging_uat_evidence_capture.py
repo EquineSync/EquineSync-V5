@@ -145,13 +145,20 @@ FOUNDER_DECISION_ROWS: tuple[Dict[str, str], ...] = (
     },
     {
         "decision": "Choose the first service-provider type for UAT.",
-        "status": "requires founder action",
-        "notes": "RF10 supports explicit grants, but RF19 needs a concrete provider type for official staging execution.",
+        "status": "decided 2026-09-04",
+        "notes": "Farrier or veterinarian, per the 4 Sep founder decision; reaffirmed 9 Sep 2026. Previously: "
+                 "RF10 supports explicit grants, but RF19 needs a concrete provider type for official staging "
+                 "execution.",
     },
     {
         "decision": "Accept, fail, defer, or rerun each RF19 UAT row after evidence is captured.",
         "status": "requires founder review",
-        "notes": "RF19 may mark rows ready for founder review, but does not mark founder acceptance by itself.",
+        "notes": "Trainer UAT scenario decision is made (FD-2026-09-09-33), but acceptance depends on staging "
+                 "rehearsal evidence capture and Founder review. These rows cannot be accepted, failed, deferred, "
+                 "or rerun until the rehearsal captures evidence for each scenario "
+                 "(docs/STAGING_REHEARSAL_RUNBOOK.md). Under FD-2026-09-11-01 the rows are also fed by the closed "
+                 "production pilot and are accepted, failed, deferred, or rerun at the close-of-pilot review. "
+                 "RF19 may mark rows ready for founder review, but does not mark founder acceptance by itself.",
     },
 )
 

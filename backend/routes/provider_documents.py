@@ -1,0 +1,166 @@
+"""routes/provider_documents.py — Service Provider Premium document uploads
+(core/provider_documents.py).
+
+Provider side (provider roles, grant-scoped, gated by the
+``document_uploads`` capability on every write and read):
+
+    GET    /service-provider/documents                   own documents on granted horses
+    POST   /service-provider/documents/upload-intent     mint the storage PUT URL, record the row
+    POST   /service-provider/documents/{id}/confirm      mark the upload complete
+    GET    /service-provider/documents/{id}/download     short-lived signed read URL
+    DELETE /service-provider/documents/{id}              archive (retention removes it later)
+
+Facility side (the horse's barn, ``health:read``, the capability of the
+horse's care records; no Premium check, the facility did not buy Premium):
+
+    GET /horses/{horse_id}/provider-documents
+    GET /horses/{horse_id}/provider-documents/{id}/download
+
+Until ``document_uploads`` joins VERIFIED_CAPABILITIES the provider routes
+answer 403 ``premium_required`` for every plan; the facility routes list
+nothing because nothing can be uploaded. That is the founder's constraint
+(storage verified on Gate D first), not a bug.
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from core import audit
+from core import provider_documents as pdocs
+from core.permissions import require_capability, require_permission
+from core.provider_access import is_provider_user
+from core.provider_entitlements import require_provider_capability
+from core.tenancy import resolve_barn_id
+
+HEALTH_READ = "health:read"
+
+
+class UploadIntentIn(BaseModel):
+    horse_id: str = Field(..., min_length=1, max_length=120)
+    kind: str = Field(..., min_length=1, max_length=40)
+    filename: str = Field(..., min_length=1, max_length=200)
+    mime_type: str = Field(..., min_length=1, max_length=120)
+    byte_size: int = Field(..., ge=1)
+    title: Optional[str] = Field(None, max_length=160)
+
+
+class ConfirmIn(BaseModel):
+    sha256: Optional[str] = Field(None, min_length=64, max_length=64, pattern=r"^[0-9a-fA-F]{64}$")
+    byte_size: Optional[int] = Field(None, ge=1)
+
+
+def build_router(*, db, get_current_user) -> APIRouter:
+    router = APIRouter(tags=["provider-documents"])
+
+    def _require_provider(user) -> None:
+        if not is_provider_user(user):
+            raise HTTPException(403, "Service provider account required")
+
+    async def _gate(user, request: Request, resource_id: Optional[str] = None) -> None:
+        _require_provider(user)
+        await require_provider_capability(
+            db, user, pdocs.CAPABILITY, request=request, resource_type="provider_document",
+            resource_id=resource_id,
+        )
+
+    async def _facility_horse(user, horse_id: str):
+        # Care-partner roles hold health:read too, but a provider's reads are
+        # grant-scoped through /service-provider/documents, never barn-wide.
+        if is_provider_user(user):
+            raise HTTPException(403, "Providers read their documents through /service-provider/documents")
+        horse = await db.horses.find_one({"id": horse_id, "barn_id": resolve_barn_id(user)}, {"_id": 0})
+        if not horse:
+            raise HTTPException(404, "Horse not found")
+        return horse
+
+    # ---- provider side ---------------------------------------------------
+
+    @router.get("/service-provider/documents")
+    async def list_own_documents(request: Request, horse_id: Optional[str] = None,
+                                 user=Depends(get_current_user)):
+        await _gate(user, request)
+        return {"items": await pdocs.list_for_provider(db, user, horse_id=horse_id),
+                "kinds": list(pdocs.DOCUMENT_KINDS)}
+
+    @router.post("/service-provider/documents/upload-intent", status_code=201)
+    async def create_upload_intent(body: UploadIntentIn, request: Request, user=Depends(get_current_user)):
+        await _gate(user, request, resource_id=body.horse_id)
+        result = await pdocs.create_upload_intent(
+            db, user, horse_id=body.horse_id, kind=body.kind, filename=body.filename,
+            mime_type=body.mime_type, byte_size=body.byte_size, title=body.title,
+        )
+        doc = result["document"]
+        await audit.record(
+            action="provider.document.upload_intent", user=user, request=request,
+            resource_type="provider_document", resource_id=doc["id"],
+            metadata={"horse_id": doc["horse_id"], "kind": doc["kind"], "mime_type": doc["mime_type"],
+                      "byte_size": doc["byte_size"], "capability": pdocs.CAPABILITY},
+        )
+        return result
+
+    @router.post("/service-provider/documents/{document_id}/confirm")
+    async def confirm_upload(document_id: str, body: ConfirmIn, request: Request, user=Depends(get_current_user)):
+        await _gate(user, request, resource_id=document_id)
+        doc = await pdocs.confirm_upload(db, user, document_id, sha256=body.sha256, byte_size=body.byte_size)
+        await audit.record(
+            action="provider.document.uploaded", user=user, request=request,
+            resource_type="provider_document", resource_id=document_id,
+            metadata={"horse_id": doc["horse_id"], "kind": doc["kind"], "sha256_present": bool(body.sha256)},
+        )
+        return doc
+
+    @router.get("/service-provider/documents/{document_id}/download")
+    async def download_own_document(document_id: str, request: Request, user=Depends(get_current_user)):
+        await _gate(user, request, resource_id=document_id)
+        row = await pdocs._own_document(db, user, document_id)
+        result = pdocs.read_url(row)
+        await audit.record(
+            action="provider.document.read", user=user, request=request,
+            resource_type="provider_document", resource_id=document_id,
+            metadata={"horse_id": row.get("horse_id"), "viewer": "provider"},
+        )
+        return result
+
+    @router.delete("/service-provider/documents/{document_id}")
+    async def archive_own_document(document_id: str, request: Request, user=Depends(get_current_user)):
+        await _gate(user, request, resource_id=document_id)
+        doc = await pdocs.archive_document(db, user, document_id)
+        await audit.record(
+            action="provider.document.archived", user=user, request=request,
+            resource_type="provider_document", resource_id=document_id,
+            metadata={"horse_id": doc["horse_id"]},
+        )
+        return doc
+
+    # ---- facility side ---------------------------------------------------
+
+    @router.get(
+        "/horses/{horse_id}/provider-documents",
+        dependencies=[Depends(require_capability(HEALTH_READ, get_current_user))],
+    )
+    async def list_horse_provider_documents(horse_id: str, user=Depends(get_current_user)):
+        require_permission(user, HEALTH_READ)
+        horse = await _facility_horse(user, horse_id)
+        return {"items": await pdocs.list_for_horse(db, horse)}
+
+    @router.get(
+        "/horses/{horse_id}/provider-documents/{document_id}/download",
+        dependencies=[Depends(require_capability(HEALTH_READ, get_current_user))],
+    )
+    async def download_horse_provider_document(horse_id: str, document_id: str, request: Request,
+                                               user=Depends(get_current_user)):
+        require_permission(user, HEALTH_READ)
+        horse = await _facility_horse(user, horse_id)
+        row = await pdocs.facility_document(db, user, horse, document_id)
+        result = pdocs.read_url(row)
+        await audit.record(
+            action="provider.document.read", user=user, request=request,
+            resource_type="provider_document", resource_id=document_id,
+            metadata={"horse_id": horse_id, "viewer": "facility"},
+        )
+        return result
+
+    return router

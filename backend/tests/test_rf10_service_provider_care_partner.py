@@ -198,7 +198,11 @@ def test_provider_operating_center_is_explicit_grant_scoped():
     assert "notes" not in body["grants"][0]
     assert [row["id"] for row in body["shared_horses"]] == ["horse-1"]
     assert [row["id"] for row in body["recent_farrier_records"]] == ["farrier-own"]
-    assert body["deferred"]["provider_invoices"] == "RF12 billing/payment/provider invoice truth"
+    # Provider invoicing shipped with G1 (Stripe Connect); it is reported as
+    # available now, and only documents/messaging remain deferred.
+    assert "provider_invoices" not in body["deferred"]
+    assert body["available"]["provider_invoices"].startswith("/service-provider/invoices")
+    assert body["deferred"]["provider_documents"] == "RF14 legal document/signature/storage truth"
 
 
 def test_provider_direct_horse_and_care_reads_are_grant_scoped():
@@ -229,7 +233,20 @@ def test_provider_medication_logs_are_scoped_by_medication_and_barn():
 
 
 def test_provider_visit_note_requires_granted_horse_and_stamps_provider():
-    client, db = _client({"id": "farrier-1", "barn_id": "barn-1", "role": "farrier", "full_name": "Fran Farrier"})
+    # Visit notes are a Service Provider Premium capability (founder
+    # decision, 8 Sep 2026; core/provider_entitlements.py). A Free provider
+    # is refused before any grant is consulted...
+    free_client, free_db = _client({"id": "farrier-1", "barn_id": "barn-1", "role": "farrier", "full_name": "Fran Farrier"})
+    refused = free_client.post("/api/service-provider/visit-notes", json={
+        "horse_id": "horse-1", "category": "farrier", "title": "Trim notes",
+    })
+    assert refused.status_code == 403
+    assert refused.json()["detail"]["code"] == "premium_required"
+    assert free_db.provider_visit_notes.rows == []
+
+    # ...and a Premium provider is still bound by explicit grants.
+    client, db = _client({"id": "farrier-1", "barn_id": "barn-1", "role": "farrier", "full_name": "Fran Farrier",
+                          "membership_tier": "service_provider_premium", "subscription_status": "active"})
 
     denied = client.post("/api/service-provider/visit-notes", json={
         "horse_id": "horse-2",

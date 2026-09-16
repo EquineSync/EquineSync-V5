@@ -10,8 +10,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-README = ROOT / "BUILD_NEXT_3_MULTI_BARN_MULTI_ROLE_GAP_REPORT_README.md"
-REPORT = ROOT / "outputs" / "build_next_3_multi_barn_multi_role_gap_report.md"
+# V5 keeps the report under docs/ (outputs/ is gitignored build output).
+README = ROOT / "docs" / "multi-barn" / "BUILD_NEXT_3_MULTI_BARN_MULTI_ROLE_GAP_REPORT_README.md"
+REPORT = ROOT / "docs" / "multi-barn" / "build_next_3_multi_barn_multi_role_gap_report.md"
 
 
 def _read(rel: str) -> str:

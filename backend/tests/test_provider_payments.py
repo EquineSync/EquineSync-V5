@@ -339,7 +339,11 @@ def test_connect_status_not_started_by_default():
     client, _ = _client(_provider())
     r = client.get("/api/service-provider/connect/status")
     assert r.status_code == 200
-    assert r.json() == {"status": pp.CONNECT_STATUS_NOT_STARTED, "stripe_connect_account_id": None}
+    body = r.json()
+    assert body["status"] == pp.CONNECT_STATUS_NOT_STARTED and body["stripe_connect_account_id"] is None
+    # KYC-1 (8 Sep 2026): the status endpoint also carries payout eligibility.
+    assert body["payout_eligibility"]["status"] == "not_started"
+    assert body["payout_eligibility"]["next_action"] == "start_onboarding"
 
 
 # ---------------------------------------------------------------------------

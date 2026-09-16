@@ -25,6 +25,7 @@ import pytest
 import requests
 from pymongo import MongoClient
 from dotenv import load_dotenv
+from _signup_fixtures import signup_fields  # noqa: E402
 
 sys.path.insert(0, "/app/backend")
 load_dotenv("/app/backend/.env")
@@ -57,7 +58,7 @@ def _signup(role: str = "horse_owner") -> dict:
     r = requests.post(
         f"{API}/auth/signup",
         json={"email": email, "password": "securepass1",
-              "full_name": "Adm1 Test", "role": role},
+              "full_name": "Adm1 Test", "role": role, **signup_fields(role)},
         timeout=15,
     )
     r.raise_for_status()
@@ -204,16 +205,16 @@ def test_portal_me_emits_audit_log(db):
 # ---------------------------------------------------------------------
 # Surface invariants
 # ---------------------------------------------------------------------
-def test_admin_portal_exposes_no_mutations():
+def test_admin_portal_exposes_no_mutations(client):
     """Admin-1 is read-only. Verifies the router doesn't accidentally
     expose POST/PUT/PATCH/DELETE endpoints under /api/admin/portal/*.
     """
-    # Spot-check that the only known surface is GET; an unexpected
-    # POST should return 405, not 200/201.
+    # In-process app client (conftest ``client``, Mongo-gated): this invariant
+    # needs no running server and no seeded data, so it runs in CI, not as ``live``.
     for method in ("post", "put", "patch", "delete"):
-        r = getattr(requests, method)(
-            f"{API}/admin/portal/me",
-            timeout=10,
+        r = client.request(
+            method.upper(),
+            "/api/admin/portal/me",
             headers={"Content-Type": "application/json"},
             json={},
         )
@@ -236,7 +237,7 @@ def test_no_app_js_admin_path_collision():
     placeholder under a colliding URL.
     """
     import re
-    app_js = pathlib.Path("/app/frontend/src/App.js").read_text()
+    app_js = (pathlib.Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.js").read_text()
 
     # Extract all top-level Route paths in the file. We deliberately
     # match only string literals (not template literals) and only

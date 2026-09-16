@@ -18,6 +18,7 @@ from typing import Any, Dict
 import pytest, requests
 from pymongo import MongoClient
 from dotenv import load_dotenv
+from _signup_fixtures import signup_fields  # noqa: E402
 
 sys.path.insert(0, "/app/backend")
 load_dotenv("/app/backend/.env")
@@ -49,7 +50,7 @@ def _signup(role="horse_owner"):
     email = f"hl1c_{uuid.uuid4().hex[:10]}@example.com"
     r = requests.post(f"{API}/auth/signup",
                       json={"email": email, "password": "securepass1",
-                            "full_name": "HL1C Test", "role": role}, timeout=15)
+                            "full_name": "HL1C Test", "role": role, **signup_fields(role)}, timeout=15)
     r.raise_for_status()
     return r.json()
 
@@ -173,12 +174,13 @@ def test_cross_barn_user_cannot_list_daily_checks(db):
         _cleanup(db)
 
 
-def test_owner_cannot_list_daily_checks(db):
+def test_owner_lists_daily_checks(db):
+    """FD-2026-09-09-28 (10 Sep 2026): the owner sees everything about their horse."""
     bid = _make_barn(db); hid = _make_horse(db, bid); o = _owner(db, bid, hid)
     try:
         r = requests.get(f"{API}/horse-ledger/{hid}/daily-checks",
                          headers=_bearer(o), timeout=10)
-        assert r.status_code == 403
+        assert r.status_code == 200 and r.json()["items"] == []
     finally:
         _cleanup(db)
 
@@ -557,7 +559,8 @@ def test_staff_get_ledger_includes_daily_checks_recent(db):
         _cleanup(db)
 
 
-def test_owner_get_ledger_hides_daily_checks_recent(db):
+def test_owner_get_ledger_carries_daily_checks_recent(db):
+    """FD-2026-09-09-28 (10 Sep 2026): the owner sees everything about their horse."""
     bid = _make_barn(db); hid = _make_horse(db, bid)
     mgr = _mgr(db, bid); o = _owner(db, bid, hid)
     try:
@@ -570,13 +573,13 @@ def test_owner_get_ledger_hides_daily_checks_recent(db):
         r = requests.get(f"{API}/horse-ledger/{hid}",
                          headers=_bearer(o), timeout=10)
         body = r.json()
-        assert body["daily_checks_recent"] == []
-        assert "SECRET_OWNER_LEAK_PROBE" not in r.text
+        assert body["daily_checks_recent"][0]["notes"] == "SECRET_OWNER_LEAK_PROBE"
     finally:
         _cleanup(db)
 
 
-def test_owner_cannot_force_reveal_via_view_query(db):
+def test_view_query_never_changes_the_owner_shape(db):
+    """The owner shape is decided server-side; the query string is ignored."""
     bid = _make_barn(db); hid = _make_horse(db, bid)
     mgr = _mgr(db, bid); o = _owner(db, bid, hid)
     try:
@@ -589,13 +592,14 @@ def test_owner_cannot_force_reveal_via_view_query(db):
         for q in ("?view=staff", "?view=full", "?owner_view=false"):
             r = requests.get(f"{API}/horse-ledger/{hid}{q}",
                              headers=_bearer(o), timeout=10)
-            assert r.json()["daily_checks_recent"] == []
-            assert "VIEW_QUERY_LEAK_PROBE" not in r.text
+            assert r.json()["view"] == "owner"
+            assert r.json()["daily_checks_recent"][0]["notes"] == "VIEW_QUERY_LEAK_PROBE"
     finally:
         _cleanup(db)
 
 
-def test_owner_cannot_force_reveal_via_tampered_policy_doc(db):
+def test_tampered_policy_doc_does_not_change_the_owner_shape(db):
+    """FD-2026-09-09-28 (10 Sep 2026): the owner sees everything about their horse. The policy doc is inert for the owner either way."""
     bid = _make_barn(db); hid = _make_horse(db, bid)
     mgr = _mgr(db, bid); o = _owner(db, bid, hid)
     try:
@@ -613,8 +617,7 @@ def test_owner_cannot_force_reveal_via_tampered_policy_doc(db):
         })
         r = requests.get(f"{API}/horse-ledger/{hid}",
                          headers=_bearer(o), timeout=10)
-        assert r.json()["daily_checks_recent"] == []
-        assert "TAMPER_LEAK_PROBE" not in r.text
+        assert r.json()["daily_checks_recent"][0]["notes"] == "TAMPER_LEAK_PROBE"
     finally:
         _cleanup(db)
 
@@ -806,7 +809,7 @@ def test_admin_portal_route_lock_unchanged_after_1c(db):
     from tests.test_admin_portal_admin7a import (
         LOCKED_GET_ROUTES, LOCKED_POST_ROUTES, LOCKED_PATCH_ROUTES,
     )
-    assert len(LOCKED_GET_ROUTES) == 29
+    assert len(LOCKED_GET_ROUTES) == 35  # 29 + 6 FD-2026-09-09-31 assist reads
     assert len(LOCKED_POST_ROUTES) == 10
     assert len(LOCKED_PATCH_ROUTES) == 1
 

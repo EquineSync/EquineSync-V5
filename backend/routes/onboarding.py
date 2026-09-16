@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr
 
+from core.horse_scope import horse_read_filter
 from core.tenancy import barn_filter, resolve_barn_id
 from core import audit
 
@@ -629,7 +630,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         if kind == "horses":
             existing_names = {
                 h["name"].lower()
-                for h in await db.horses.find(barn_filter(user), {"_id": 0, "name": 1}).to_list(1000)
+                for h in await db.horses.find(horse_read_filter(user), {"_id": 0, "name": 1}).to_list(1000)
             }
             for r in rows:
                 if (r.get("name") or "").lower() in existing_names:
@@ -675,7 +676,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         if kind == "horses":
             existing_names = {
                 h["name"].lower()
-                for h in await db.horses.find(barn_filter(user), {"_id": 0, "name": 1}).to_list(2000)
+                for h in await db.horses.find(horse_read_filter(user), {"_id": 0, "name": 1}).to_list(2000)
             }
             owners_map = {
                 o.get("full_name", "").lower(): o["id"]

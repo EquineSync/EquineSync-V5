@@ -39,7 +39,7 @@ init_sentry()
 
 # Shared infrastructure (imported only after .env load + config validation).
 from core.db import db
-from core.auth import get_current_user, create_token, hash_pwd, verify_pwd, require_setup_role
+from core.auth import get_current_user, create_token, hash_pwd, require_setup_role
 from core.helpers import (
     new_id, clean, list_collection, _user_safe, _client_meta,
 )
@@ -72,14 +72,19 @@ from routes.invites import build_router as build_invites_router
 from routes.onboarding import build_router as build_onboarding_router, ONBOARDING_STEPS
 from routes.care import build_router as build_care_router
 from routes.horses import build_router as build_horses_router
+from routes.leasee_grants import build_router as build_leasee_grants_router
+from routes.horse_ledger_grants import build_router as build_horse_ledger_grants_router
 from routes.operations import build_router as build_operations_router
 from routes.billing import build_router as build_billing_router
 from routes.membership import build_router as build_membership_router
 from routes.admin_review import build_router as build_admin_review_router
+from routes.community_help import build_router as build_community_help_router
 from routes.subscriptions import build_router as build_subscriptions_router
 from routes.subscription_emails import build_router as build_subscription_emails_router
+from routes.store_subscriptions_webhook import build_router as build_store_subscriptions_webhook_router
 from routes.admin_billing import build_router as build_admin_billing_router
 from routes.admin_billing_actions import build_router as build_admin_billing_actions_router
+from routes.retention import build_router as build_retention_router
 from routes.recurring_charges import build_router as build_recurring_charges_router
 from routes.system import build_router as build_system_router
 from routes.admin import build_router as build_admin_router
@@ -89,6 +94,7 @@ from routes.barns import build_router as build_barns_router
 from routes.audit import build_router as build_audit_router
 from routes.account import build_router as build_account_router
 from routes.owner_updates import build_router as build_owner_updates_router
+from routes.report_exports import build_router as build_report_exports_router
 from routes.owner import build_router as build_owner_router
 from routes.backlog import build_router as build_backlog_router
 from routes.horse_ledger import build_router as build_horse_ledger_router
@@ -103,7 +109,9 @@ from routes.barn_owner_intake import build_router as build_barn_owner_intake_rou
 from routes.trainer_intake import build_router as build_trainer_intake_router
 from routes.trainer_operating_center import build_router as build_trainer_operating_center_router
 from routes.service_provider_center import build_router as build_service_provider_center_router
+from routes.provider_documents import build_router as build_provider_documents_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
+from routes.provider_practices import build_router as build_provider_practices_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
 from routes.barn_invoice_payments import build_router as build_barn_invoice_payments_router
 from routes.manager_intake import build_router as build_manager_intake_router
@@ -169,6 +177,30 @@ api_router.include_router(build_account_context_router(
     get_current_user=get_current_user,
 ))
 
+# RF9 — trainer operating-center read model. Facility-gated product data; unlike
+# trainer intake, this reads active lesson/training/horse/rider context.
+api_router.include_router(build_trainer_operating_center_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# RF10 — explicit-grant service-provider operating center.
+api_router.include_router(build_service_provider_center_router(
+    db=db,
+    get_current_user=get_current_user,
+    new_id=new_id,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# Service Provider Premium document uploads (core/provider_documents.py):
+# provider upload intents, confirmation, and reads on granted horses, plus
+# the facility's per-horse view. The capability gate refuses every plan
+# until document_uploads joins VERIFIED_CAPABILITIES after the Gate D
+# storage proof (docs/SERVICE_PROVIDER_PREMIUM_READINESS.md).
+api_router.include_router(build_provider_documents_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Build-Next-13C — rider first-login profile/intake shell.
 # Authenticated and rider-role scoped, but intentionally not attached to the
 # facility product dependency: marketplace rider accounts may exist before
@@ -213,20 +245,6 @@ api_router.include_router(build_trainer_intake_router(
     db=db,
     get_current_user=get_current_user,
 ))
-
-# RF9 — trainer operating-center read model. Facility-gated product data; unlike
-# trainer intake, this reads active lesson/training/horse/rider context.
-api_router.include_router(build_trainer_operating_center_router(
-    db=db,
-    get_current_user=get_current_user,
-), dependencies=PRODUCT_FACILITY_DEPS)
-
-# RF10 — explicit-grant service-provider operating center.
-api_router.include_router(build_service_provider_center_router(
-    db=db,
-    get_current_user=get_current_user,
-    new_id=new_id,
-), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Build-Next-13H — barn manager first-login intake shell.
 # Authenticated and barn_manager-role scoped, but intentionally not attached to
@@ -280,6 +298,10 @@ api_router.include_router(_reports_router, dependencies=PRODUCT_FACILITY_DEPS)
 
 # Invites (routes/invites.py)
 def _build_invites_router(*, include_public=True, include_protected=True):
+    # routes/auth.py owns the auth model; server.py exports no auth helper
+    # (Phase 3G). The invites router still verifies an existing user's
+    # password with the shared core.auth implementation.
+    from core.auth import verify_pwd
     return build_invites_router(
         db=db,
         get_current_user=get_current_user,
@@ -354,6 +376,23 @@ api_router.include_router(build_care_router(
     new_id=new_id,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FD-08 — leasee access grants on a horse (routes/leasee_grants.py): the
+# owner, the assigned trainer, or a barn admin/manager grants; the owner keeps
+# oversight and may revoke any grant; every write carries audit history.
+api_router.include_router(build_leasee_grants_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FD-27 / FD-28 — horse-ledger access grants (routes/horse_ledger_grants.py):
+# owners, trainers, barn owners, and managers grant providers and, when the
+# horse is listed, prospective parties; identity-only redaction; the no-hide
+# rule; non-retroactive revocation; reasoned, owner-approved custodian removal.
+api_router.include_router(build_horse_ledger_grants_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Operations (routes/operations.py)
 api_router.include_router(build_operations_router(
     db=db,
@@ -390,6 +429,15 @@ api_router.include_router(build_admin_review_router(
     get_current_user=get_current_user,
 ))
 
+# Community help (routes/community_help.py) — founder decisions 4–5 Sep and
+# 8 Sep 2026: opt-in routine-husbandry help with staff review, plus the
+# alert/acknowledge/24h-escalation policy. Tenant data, so facility-gated.
+api_router.include_router(build_community_help_router(
+    db=db,
+    get_current_user=get_current_user,
+    analytics_track=_track,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Phase 15.A — facility-level Stripe Subscriptions (routes/subscriptions.py)
 # Mixed-auth router (anonymous `/webhook/stripe-subscriptions` + public
 # `/billing/plans-public` + authenticated tenant routes). Optional-auth
@@ -399,6 +447,13 @@ api_router.include_router(build_subscriptions_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
+
+# FD-2026-09-11-03 slice 2 — the RevenueCat webhook receiver for store
+# subscriptions (routes/store_subscriptions_webhook.py). Anonymous like the
+# Stripe webhooks: same optional-auth variant, verified by the shared secret
+# in the Authorization header.
+api_router.include_router(build_store_subscriptions_webhook_router(db=db),
+                          dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
 
 # G1 — provider payments: Stripe Connect onboarding, provider-created
 # invoices, and owner-facing checkout (routes/service_provider_payments.py).
@@ -418,6 +473,18 @@ api_router.include_router(build_trainer_billing_packages_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
+
+# KYC-2 — practice-level Connected Accounts (routes/provider_practices.py):
+# practices, memberships, the Authorized Representative attestation, and the
+# practice's own Express account (business_type company), all behind
+# PROVIDER_PRACTICE_ACCOUNTS_ENABLED (every route is 404 while it is off).
+# Authenticated provider routes only: a practice account's account.updated
+# events arrive on the provider-payments webhook above and are routed to the
+# practice row by core/provider_kyc.py.
+api_router.include_router(build_provider_practices_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
 
 # G1 — barn invoice collection: the anonymous Stripe webhook that confirms
 # an owner's Checkout payment of a barn invoice and syncs the barn's Connect
@@ -447,6 +514,15 @@ api_router.include_router(build_admin_billing_router(
 # barn-scoped `admin:access` capability; this one moves real money and is
 # gated by the platform-role system instead (see that module's docstring).
 api_router.include_router(build_admin_billing_actions_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+
+# Retention and deletion job, legal holds (FD-2026-09-09-20) —
+# routes/retention.py over core/retention.py. Platform-tier authority like
+# the billing actions above; the job itself runs from core/lifespan.py in
+# dry run unless RETENTION_JOB_APPLY is set (cutover plan §4.5).
+api_router.include_router(build_retention_router(
     db=db,
     get_current_user=get_current_user,
 ))
@@ -538,6 +614,14 @@ api_router.include_router(build_backlog_router(
     db=db,
     get_current_user=get_current_user,
     new_id=new_id,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FD-2026-09-09-14 — native Excel and PDF report files (routes/report_exports.py):
+# the six customer-facing report families and the custom-builder selection
+# as real .xlsx/.pdf downloads; the export manifest above stays as it is.
+api_router.include_router(build_report_exports_router(
+    db=db,
+    get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Build-Next-6A — document-signature provider readiness.

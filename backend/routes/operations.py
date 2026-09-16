@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from core.minor_communication import (
+    apply_message_minor_recipient_rules,
     audit_safe_minor_communication_metadata,
     message_guardian_minor_safeguarding_gate,
     message_minor_communication_gate,
@@ -41,6 +42,7 @@ from core.minor_safety import (
     student_workflow_scope,
 )
 from core.permissions import require, require_capability
+from core.horse_scope import horse_read_filter
 from core.tenancy import barn_filter, stamp_barn
 from core import audit
 from routes.backlog import _classify_arena_conflicts
@@ -391,7 +393,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not horse_id:
             return None
         horse = await db.horses.find_one(
-            barn_filter(user, {"id": horse_id}),
+            horse_read_filter(user, {"id": horse_id}),
             {"_id": 0, "id": 1, "name": 1, "safety_stop_active": 1, "suitability_status": 1},
         )
         if not horse:
@@ -428,7 +430,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc["rider_name"] = rider["full_name"] if rider else None
         if body.horse_id:
             horse = await db.horses.find_one(
-                barn_filter(user, {"id": body.horse_id}),
+                horse_read_filter(user, {"id": body.horse_id}),
                 {"_id": 0, "id": 1, "name": 1, "safety_stop_active": 1, "suitability_status": 1},
             )
             if not horse:
@@ -632,7 +634,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     @router.post("/training")
     async def create_training(body: TrainingSessionIn, request: Request, user=Depends(get_current_user)):
         doc = body.model_dump()
-        horse = await db.horses.find_one(barn_filter(user, {"id": body.horse_id}), {"_id": 0})
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": body.horse_id}), {"_id": 0})
         if not horse:
             raise HTTPException(404, "Horse not found")
         doc["horse_name"] = horse["name"] if horse else None
@@ -775,6 +777,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 _db=db,
             )
             raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(v11_gate))
+        # FD-2026-09-09-16: guardian-only under 13, guardian-copy for 13 to 17.
+        # The guards above decided the message may exist; this decides who
+        # receives it, and the row records what was held and who was copied.
+        doc, recipient_policy = await apply_message_minor_recipient_rules(db=db, actor_user=user, message=doc)
+        if recipient_policy:
+            await audit.record(
+                action="minor_communication.recipients_adjusted", user=user, request=request,
+                resource_type="student_profile",
+                resource_id=(doc.get("student_profile_id") or None),
+                metadata=recipient_policy,
+            )
         doc.update({
             "id": new_id(),
             "from_user_id": user["id"],
@@ -823,7 +836,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def create_sr(body: ServiceRequestIn, request: Request, user=Depends(get_current_user)):
         _validate_service_request(body)
         doc = body.model_dump()
-        horse = await db.horses.find_one(barn_filter(user, {"id": body.horse_id}), {"_id": 0})
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": body.horse_id}), {"_id": 0})
         if not horse:
             raise HTTPException(404, "Horse not found")
         doc["horse_name"] = horse["name"] if horse else None
@@ -904,7 +917,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if (existing.get("type") or "").strip().lower() in {"event_signup", "community_program_signup"}:
             horse = None
             if existing.get("horse_id"):
-                horse = await db.horses.find_one(barn_filter(user, {"id": existing["horse_id"]}), {"_id": 0})
+                horse = await db.horses.find_one(horse_read_filter(user, {"id": existing["horse_id"]}), {"_id": 0})
             students = await _students_for_subjects(
                 user=user,
                 student_profile_id=existing.get("student_profile_id"),
@@ -988,7 +1001,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def create_incident(body: IncidentIn, user=Depends(get_current_user)):
         doc = body.model_dump()
         if body.horse_id:
-            horse = await db.horses.find_one(barn_filter(user, {"id": body.horse_id}), {"_id": 0, "name": 1})
+            horse = await db.horses.find_one(horse_read_filter(user, {"id": body.horse_id}), {"_id": 0, "name": 1})
             doc["horse_name"] = horse["name"] if horse else None
         else:
             doc["horse_name"] = None

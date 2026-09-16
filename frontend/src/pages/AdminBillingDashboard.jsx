@@ -12,6 +12,7 @@ import { api } from "../lib/api";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import { formatCents, PLAN_ORDER, STATUS_LABEL, STATUS_TONE } from "../lib/subscriptionBilling";
+import { isStoreManaged, sourceLabel, storeManagedAdminNote } from "../lib/subscriptionSource";
 
 const PAGE_SIZE = 25;
 const PLAN_FILTER_OPTIONS = PLAN_ORDER;
@@ -223,6 +224,7 @@ export default function AdminBillingDashboard() {
                 <th className="text-left px-2 py-2 font-medium">Barn / Owner</th>
                 <th className="text-left px-2 py-2 font-medium">Tier</th>
                 <th className="text-left px-2 py-2 font-medium">Status</th>
+                <th className="text-left px-2 py-2 font-medium">Source</th>
                 <th className="text-right px-2 py-2 font-medium">MRR</th>
                 <th className="text-left px-2 py-2 font-medium">Period end</th>
                 <th className="px-2 py-2" />
@@ -230,7 +232,7 @@ export default function AdminBillingDashboard() {
             </thead>
             <tbody>
               {subs.length === 0 && (
-                <tr><td colSpan={6} className="text-center py-10 text-equine-inkSoft text-[13px]" data-testid="admin-billing-subs-empty">No subscriptions match.</td></tr>
+                <tr><td colSpan={7} className="text-center py-10 text-equine-inkSoft text-[13px]" data-testid="admin-billing-subs-empty">No subscriptions match.</td></tr>
               )}
               {subs.map((s) => (
                 <tr key={s.subscription_id} className="border-b border-equine-hairline/60 hover:bg-equine-soft/40 cursor-pointer" onClick={() => setDetailId(s.subscription_id)} data-testid={`admin-billing-row-${s.subscription_id}`}>
@@ -244,6 +246,7 @@ export default function AdminBillingDashboard() {
                       {STATUS_LABEL[s.status] || s.status}
                     </StatusPill>
                   </td>
+                  <td className="px-2 py-3 text-equine-inkMuted" data-testid={`admin-billing-source-${s.subscription_id}`}>{sourceLabel(s)}</td>
                   <td className="px-2 py-3 text-right tabular-nums">{formatCents(s.monthly_equivalent_cents)}</td>
                   <td className="px-2 py-3 text-equine-inkMuted">
                     {s.current_period_end ? new Date(s.current_period_end).toLocaleDateString() : "—"}
@@ -426,7 +429,16 @@ function SubscriptionDetailDrawer({ subscriptionId, onClose }) {
               <Detail label="MRR" value={formatCents(data.subscription.monthly_equivalent_cents)} />
               <Detail label="Period end" value={data.subscription.current_period_end ? new Date(data.subscription.current_period_end).toLocaleDateString() : "—"} />
               <Detail label="Trial end" value={data.subscription.trial_end ? new Date(data.subscription.trial_end).toLocaleDateString() : "—"} />
+              <Detail label="Source" value={sourceLabel(data.subscription)} />
+              {isStoreManaged(data.subscription) && (
+                <Detail label="Store environment" value={data.subscription.store_environment} />
+              )}
             </div>
+            {isStoreManaged(data.subscription) && (
+              <div className="mb-8 rounded-lg bg-equine-soft p-3 text-[12.5px] text-equine-inkMuted" data-testid="admin-billing-drawer-store-note">
+                {storeManagedAdminNote(data.subscription)}
+              </div>
+            )}
 
             <DetailList title="Recent invoices" items={data.invoices} testid="drawer-invoices" emptyText="No invoices yet." render={(i) => (
               <RowKey

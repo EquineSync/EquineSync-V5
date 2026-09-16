@@ -1,0 +1,551 @@
+"""core/report_exports.py — native Excel and PDF report files (FD-2026-09-09-14).
+
+Founder decision, 9 Sep 2026: export formats for launch are manifest
+download, native Excel, and PDF for customer-facing finance, provider,
+horse, task, inventory, and compliance reports. CSV may remain a
+support/admin utility; customer-facing export claims should be Excel/PDF
+where reports are sold as business records. Until this module, the advanced
+reports produced audited export manifests only (RF12); the manifest stays,
+and the two binary formats are generated here.
+
+Two generators and one table model:
+
+* ``write_xlsx(sheets)`` writes a real ``.xlsx`` workbook (Office Open XML
+  SpreadsheetML, one worksheet per sheet, inline strings, numbers as
+  numbers) with the standard library only, so no new dependency is needed
+  to produce a file Excel, Numbers, and LibreOffice open natively.
+* ``write_pdf(title, sheets, ...)`` writes a landscape PDF with PyMuPDF,
+  which the backend already depends on: a title block, one section per
+  sheet with a header row and wrapped-or-truncated cells, page numbers.
+* ``Sheet`` is ``(title, columns, rows)`` where rows are lists aligned to
+  ``columns``. ``sheet_from_records`` flattens Mongo records into that
+  shape: top-level scalars plus ``data.*`` scalars (the backlog module
+  shape), lists joined, nested dicts serialised, secret-shaped keys
+  dropped, preferred columns first.
+
+The six report families (``FAMILIES``) name the collections each one reads,
+the read capability each source needs, and the preferred columns. Barn
+scoping and the ``archived_at`` rule are applied by the route, not here.
+"""
+from __future__ import annotations
+
+import io
+import json
+import re
+import zipfile
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from xml.sax.saxutils import escape
+
+FORMAT_XLSX = "xlsx"
+FORMAT_PDF = "pdf"
+FORMAT_MANIFEST = "manifest"
+FORMATS = (FORMAT_XLSX, FORMAT_PDF, FORMAT_MANIFEST)
+
+CONTENT_TYPES = {
+    FORMAT_XLSX: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    FORMAT_PDF: "application/pdf",
+    FORMAT_MANIFEST: "application/json",
+}
+
+# Keys never exported, whatever collection they sit in.
+SECRET_KEY_PATTERN = re.compile(r"(password|secret|token|api_key|apikey|_hash$|^hash$|private_key|client_secret)", re.I)
+# Keys that are internal plumbing rather than business-record columns.
+INTERNAL_KEYS = frozenset({"_id", "tenant_id"})
+
+MAX_ROWS_PER_SOURCE = 2000
+MAX_CELL_CHARS = 2000
+
+
+@dataclass
+class Source:
+    key: str
+    label: str
+    collection: str
+    read_capability: str
+    preferred_columns: Tuple[str, ...] = ()
+    sort_field: str = "created_at"
+
+
+@dataclass
+class Family:
+    key: str
+    label: str
+    description: str
+    sources: List[Source] = field(default_factory=list)
+
+
+@dataclass
+class Sheet:
+    title: str
+    columns: List[str]
+    rows: List[List[Any]]
+    source_key: Optional[str] = None
+    collection: Optional[str] = None
+
+
+FAMILIES: Dict[str, Family] = {
+    "finance": Family(
+        "finance", "Finance",
+        "Owner invoices, subscription payments, expenses, and provider invoices for the barn.",
+        [
+            Source("invoices", "Owner invoices", "invoices", "financial:read",
+                   ("id", "invoice_number", "owner_id", "horse_id", "status", "total", "due_date", "paid_at",
+                    "created_at")),
+            Source("payments", "Payments", "payments", "financial:read",
+                   ("id", "subscription_id", "amount_cents", "status", "processed_at", "stripe_payment_intent_id")),
+            Source("expenses", "Expenses", "expenses", "financial:read",
+                   ("id", "vendor", "category", "amount", "expense_date", "status", "notes", "created_at")),
+            Source("provider_invoices", "Provider invoices", "provider_invoices", "financial:read",
+                   ("id", "billed_by", "provider_name", "horse_name", "owner_id", "status", "total",
+                    "platform_fee_cents", "paid_at", "created_at")),
+        ],
+    ),
+    "provider": Family(
+        "provider", "Provider",
+        "Service providers, their horse assignments, service requests, and the invoices they issued.",
+        [
+            Source("service_providers", "Service providers", "service_providers", "operations:read",
+                   ("id", "name", "provider_type", "email", "phone", "status", "created_at")),
+            Source("horse_provider_assignments", "Horse assignments", "horse_provider_assignments",
+                   "operations:read", ("id", "horse_id", "provider_user_id", "provider_id", "category", "status",
+                                       "created_at")),
+            Source("service_requests", "Service requests", "service_requests", "operations:read",
+                   ("id", "horse_id", "provider_id", "category", "status", "requested_for", "created_at")),
+            Source("provider_invoices", "Provider invoices", "provider_invoices", "financial:read",
+                   ("id", "billed_by", "provider_name", "horse_name", "status", "total", "paid_at", "created_at")),
+        ],
+    ),
+    "horse": Family(
+        "horse", "Horse",
+        "The horse roster with vaccine and Coggins reminders, farrier history, medication logs, and injury cases.",
+        [
+            Source("horses", "Horses", "horses", "operations:read",
+                   ("id", "name", "breed", "age", "sex", "owner_id", "trainer_id", "stall", "status", "created_at"),
+                   sort_field="name"),
+            Source("health_reminders", "Vaccines & Coggins", "health_reminders", "health:read",
+                   ("id", "horse_name", "reminder_type", "due_date", "provider", "status", "notes")),
+            Source("farrier_history", "Farrier history", "farrier_history", "health:read",
+                   ("id", "horse_name", "farrier_name", "scheduled_at", "completed_at", "service_type", "status")),
+            Source("medication_logs", "Medication logs", "medication_administration_logs", "health:read",
+                   ("id", "horse_name", "medication_name", "dosage", "administered_at", "administered_by", "status")),
+            Source("injury_cases", "Injury & lameness", "injury_lameness_cases", "health:read",
+                   ("id", "horse_name", "case_title", "severity", "status", "created_at")),
+        ],
+    ),
+    "task": Family(
+        "task", "Task",
+        "Task Engine tasks and staff shifts.",
+        [
+            Source("tasks", "Tasks", "tasks", "operations:read",
+                   ("id", "title", "category", "status", "priority", "assignee_user_id", "assignee_role",
+                    "scheduled_at", "completed_at", "created_at"), sort_field="scheduled_at"),
+            Source("staff_shifts", "Staff shifts", "staff_shifts", "staff:read",
+                   ("id", "staff_name", "staff_user_id", "role", "shift_date", "start_time", "end_time", "status")),
+        ],
+    ),
+    "inventory": Family(
+        "inventory", "Inventory",
+        "Supply inventory and equipment.",
+        [
+            Source("inventory", "Inventory", "inventory", "operations:read",
+                   ("id", "name", "category", "quantity", "unit", "reorder_at", "vendor", "status", "updated_at"),
+                   sort_field="name"),
+            Source("equipment", "Equipment & tack", "equipment_items", "operations:read",
+                   ("id", "name", "category", "assigned_to", "condition", "location", "serial_number")),
+        ],
+    ),
+    "compliance": Family(
+        "compliance", "Compliance",
+        "Health documents with expiry dates, document requests and their acknowledgement state, and digital forms.",
+        [
+            Source("health_documents", "Health documents", "health_documents", "health:read",
+                   ("id", "horse_name", "document_type", "expires_at", "shared_with", "notes", "created_at")),
+            Source("document_requests", "Document requests", "document_requests", "communication:read",
+                   ("id", "template_id", "title", "recipient_user_id", "status", "acknowledged_at", "requested_at",
+                    "created_at")),
+            Source("digital_forms", "Forms & signatures", "digital_forms", "communication:read",
+                   ("id", "form_name", "recipient", "status", "signed_at", "created_at")),
+        ],
+    ),
+}
+FAMILY_KEYS = tuple(FAMILIES)
+
+
+def family_view(fam: Family) -> Dict[str, Any]:
+    return {
+        "key": fam.key, "label": fam.label, "description": fam.description,
+        "formats": list(FORMATS),
+        "sources": [{"key": s.key, "label": s.label, "collection": s.collection,
+                     "read_capability": s.read_capability} for s in fam.sources],
+    }
+
+
+# --- records → table ------------------------------------------------------------------------
+
+def _cell(value: Any) -> Any:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc).isoformat()
+    if isinstance(value, (list, tuple)):
+        return "; ".join(str(_cell(v)) for v in value)[:MAX_CELL_CHARS]
+    if isinstance(value, dict):
+        return json.dumps(value, sort_keys=True, default=str)[:MAX_CELL_CHARS]
+    return str(value)[:MAX_CELL_CHARS]
+
+
+def flatten_record(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Top-level fields plus the backlog ``data.*`` fields, secrets and
+    internals dropped. ``data`` keys win over a top-level key of the same
+    name only when the top-level one is empty."""
+    out: Dict[str, Any] = {}
+    for key, value in (record or {}).items():
+        if key in INTERNAL_KEYS or SECRET_KEY_PATTERN.search(key) or key == "data":
+            continue
+        out[key] = value
+    for key, value in ((record or {}).get("data") or {}).items():
+        if key in INTERNAL_KEYS or SECRET_KEY_PATTERN.search(key):
+            continue
+        if key not in out or out[key] in (None, ""):
+            out[key] = value
+    return out
+
+
+def sheet_from_records(title: str, records: Iterable[Dict[str, Any]], preferred: Sequence[str] = (),
+                       *, source_key: Optional[str] = None, collection: Optional[str] = None) -> Sheet:
+    flat = [flatten_record(r) for r in records]
+    seen: Dict[str, None] = {}
+    for row in flat:
+        for key in row:
+            seen.setdefault(key, None)
+    columns = [c for c in preferred if c in seen] + sorted(k for k in seen if k not in preferred)
+    rows = [[_cell(row.get(c)) for c in columns] for row in flat]
+    return Sheet(title=title, columns=columns, rows=rows, source_key=source_key, collection=collection)
+
+
+# --- XLSX (SpreadsheetML, standard library only) ---------------------------------------------
+
+_SHEET_TITLE_BAD = re.compile(r"[\[\]\*\?/\\:]")
+
+
+def _sheet_title(title: str, index: int, used: set) -> str:
+    base = _SHEET_TITLE_BAD.sub(" ", title or f"Sheet{index}").strip()[:31] or f"Sheet{index}"
+    name, n = base, 2
+    while name.lower() in used:
+        suffix = f" ({n})"
+        name = base[:31 - len(suffix)] + suffix
+        n += 1
+    used.add(name.lower())
+    return name
+
+
+def _col_letter(index: int) -> str:
+    letters = ""
+    n = index + 1
+    while n:
+        n, rem = divmod(n - 1, 26)
+        letters = chr(65 + rem) + letters
+    return letters
+
+
+def _xml_text(value: Any) -> str:
+    # XML 1.0 forbids most control characters; strip them rather than fail the file.
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(value))
+    return escape(text)
+
+
+def _sheet_xml(sheet: Sheet) -> str:
+    out = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+           '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">']
+    if sheet.columns:
+        out.append("<cols>")
+        for i, col in enumerate(sheet.columns):
+            longest = max([len(str(col))] + [len(str(r[i])) for r in sheet.rows[:200] if i < len(r)])
+            width = min(max(10, longest + 2), 60)
+            out.append(f'<col min="{i + 1}" max="{i + 1}" width="{width}" customWidth="1"/>')
+        out.append("</cols>")
+    out.append("<sheetData>")
+    header = "".join(
+        f'<c r="{_col_letter(i)}1" t="inlineStr" s="1"><is><t>{_xml_text(col)}</t></is></c>'
+        for i, col in enumerate(sheet.columns))
+    out.append(f'<row r="1">{header}</row>')
+    for r_index, row in enumerate(sheet.rows, start=2):
+        cells = []
+        for c_index, value in enumerate(row):
+            ref = f"{_col_letter(c_index)}{r_index}"
+            if isinstance(value, bool):
+                cells.append(f'<c r="{ref}" t="inlineStr"><is><t>{"yes" if value else "no"}</t></is></c>')
+            elif isinstance(value, (int, float)) and value == value and abs(value) != float("inf"):
+                cells.append(f'<c r="{ref}"><v>{value}</v></c>')
+            elif value in (None, ""):
+                continue
+            else:
+                cells.append(f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{_xml_text(value)}</t></is></c>')
+        out.append(f'<row r="{r_index}">{"".join(cells)}</row>')
+    out.append("</sheetData></worksheet>")
+    return "".join(out)
+
+
+_CONTENT_TYPES_HEAD = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+    '<Default Extension="xml" ContentType="application/xml"/>'
+    '<Override PartName="/xl/workbook.xml" '
+    'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+    '<Override PartName="/xl/styles.xml" '
+    'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+    '<Override PartName="/docProps/core.xml" '
+    'ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
+    '<Override PartName="/docProps/app.xml" '
+    'ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>'
+)
+_ROOT_RELS = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+    'Target="xl/workbook.xml"/>'
+    '<Relationship Id="rId2" '
+    'Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" '
+    'Target="docProps/core.xml"/>'
+    '<Relationship Id="rId3" '
+    'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" '
+    'Target="docProps/app.xml"/>'
+    '</Relationships>'
+)
+_STYLES = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+    '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>'
+    '<font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
+    '<fills count="2"><fill><patternFill patternType="none"/></fill>'
+    '<fill><patternFill patternType="gray125"/></fill></fills>'
+    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+    '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+    '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>'
+    '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+    '</styleSheet>'
+)
+
+
+def write_xlsx(sheets: Sequence[Sheet], *, title: str = "EquineSync report",
+               generated_at: Optional[datetime] = None) -> bytes:
+    """A complete ``.xlsx`` package. Every sheet gets a bold header row and
+    column widths; strings are inline (no shared-string table), numbers
+    are numeric cells."""
+    if not sheets:
+        sheets = [Sheet("Report", ["note"], [["No rows"]])]
+    stamp = (generated_at or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    used: set = set()
+    names = [_sheet_title(s.title, i + 1, used) for i, s in enumerate(sheets)]
+    content_types = [_CONTENT_TYPES_HEAD]
+    workbook_sheets, wb_rels = [], []
+    for i, name in enumerate(names, start=1):
+        content_types.append(
+            f'<Override PartName="/xl/worksheets/sheet{i}.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>')
+        workbook_sheets.append(f'<sheet name="{_xml_text(name)}" sheetId="{i}" r:id="rId{i}"/>')
+        wb_rels.append(
+            f'<Relationship Id="rId{i}" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            f'Target="worksheets/sheet{i}.xml"/>')
+    styles_rid = len(names) + 1
+    wb_rels.append(
+        f'<Relationship Id="rId{styles_rid}" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>')
+    content_types.append("</Types>")
+    workbook = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        f'<sheets>{"".join(workbook_sheets)}</sheets></workbook>')
+    workbook_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        f'{"".join(wb_rels)}</Relationships>')
+    core = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+        'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" '
+        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+        f'<dc:title>{_xml_text(title)}</dc:title><dc:creator>EquineSync</dc:creator>'
+        f'<dcterms:created xsi:type="dcterms:W3CDTF">{stamp}</dcterms:created>'
+        f'<dcterms:modified xsi:type="dcterms:W3CDTF">{stamp}</dcterms:modified>'
+        '</cp:coreProperties>')
+    app = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">'
+        '<Application>EquineSync</Application></Properties>')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", "".join(content_types))
+        zf.writestr("_rels/.rels", _ROOT_RELS)
+        zf.writestr("docProps/core.xml", core)
+        zf.writestr("docProps/app.xml", app)
+        zf.writestr("xl/workbook.xml", workbook)
+        zf.writestr("xl/_rels/workbook.xml.rels", workbook_rels)
+        zf.writestr("xl/styles.xml", _STYLES)
+        for i, sheet in enumerate(sheets, start=1):
+            zf.writestr(f"xl/worksheets/sheet{i}.xml", _sheet_xml(sheet))
+    return buf.getvalue()
+
+
+# --- PDF (PyMuPDF) ------------------------------------------------------------------------------
+
+PAGE_W, PAGE_H = 842.0, 595.0  # A4 landscape, points
+MARGIN = 36.0
+FONT = "helv"
+BODY_SIZE = 8.0
+HEADER_SIZE = 8.5
+TITLE_SIZE = 16.0
+LINE_H = 11.0
+
+
+def _fit(text: str, width: float, size: float, measure) -> str:
+    text = " ".join(str(text).split())
+    if measure(text, size) <= width:
+        return text
+    ell = "…"
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if measure(text[:mid] + ell, size) <= width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo] + ell
+
+
+def write_pdf(title: str, sheets: Sequence[Sheet], *, subtitle: str = "",
+              generated_at: Optional[datetime] = None, barn_name: str = "") -> bytes:
+    """A landscape PDF: title block, then each sheet as a section with a
+    bold header row and one line per record, cells truncated to their
+    column with an ellipsis, page numbers in the footer."""
+    import pymupdf  # backend dependency (requirements.txt); imported lazily so the XLSX path never needs it
+
+    stamp = (generated_at or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    doc = pymupdf.open()
+    usable = PAGE_W - 2 * MARGIN
+    state = {"page": None, "y": 0.0, "n": 0}
+
+    def measure(text: str, size: float) -> float:
+        return pymupdf.get_text_length(text, fontname=FONT, fontsize=size)
+
+    def footer(page, n):
+        text = f"EquineSync · {title} · generated {stamp} · page {n}"
+        page.insert_text((MARGIN, PAGE_H - MARGIN / 2), text, fontsize=7, fontname=FONT, color=(0.4, 0.4, 0.4))
+
+    def new_page():
+        state["n"] += 1
+        page = doc.new_page(width=PAGE_W, height=PAGE_H)
+        footer(page, state["n"])
+        state["page"] = page
+        state["y"] = MARGIN
+        return page
+
+    def ensure(height: float):
+        if state["page"] is None or state["y"] + height > PAGE_H - MARGIN - 12:
+            new_page()
+
+    page = new_page()
+    page.insert_text((MARGIN, state["y"] + TITLE_SIZE), title, fontsize=TITLE_SIZE, fontname=FONT)
+    state["y"] += TITLE_SIZE + 6
+    meta = " · ".join(x for x in (barn_name, subtitle, f"Generated {stamp}") if x)
+    page.insert_text((MARGIN, state["y"] + 9), _fit(meta, usable, 9, measure), fontsize=9, fontname=FONT,
+                     color=(0.3, 0.3, 0.3))
+    state["y"] += 18
+
+    for sheet in sheets:
+        ensure(LINE_H * 4)
+        page = state["page"]
+        state["y"] += 8
+        page.insert_text((MARGIN, state["y"] + 11), f"{sheet.title} ({len(sheet.rows)} rows)", fontsize=11,
+                         fontname=FONT)
+        state["y"] += 16
+        if not sheet.columns:
+            page.insert_text((MARGIN, state["y"] + 8), "No columns", fontsize=BODY_SIZE, fontname=FONT)
+            state["y"] += LINE_H
+            continue
+        # Column widths: proportional to the longest value seen, bounded.
+        weights = []
+        for i, col in enumerate(sheet.columns):
+            longest = max([len(str(col))] + [len(str(r[i])) for r in sheet.rows[:200] if i < len(r)])
+            weights.append(min(max(longest, 6), 40))
+        total = float(sum(weights)) or 1.0
+        widths = [usable * w / total for w in weights]
+
+        def header_row():
+            ensure(LINE_H * 2)
+            pg = state["page"]
+            x = MARGIN
+            for col, w in zip(sheet.columns, widths):
+                pg.insert_text((x + 2, state["y"] + 9), _fit(col, w - 4, HEADER_SIZE, measure),
+                               fontsize=HEADER_SIZE, fontname=FONT)
+                x += w
+            pg.draw_line((MARGIN, state["y"] + LINE_H + 1), (MARGIN + usable, state["y"] + LINE_H + 1),
+                         color=(0.2, 0.2, 0.2), width=0.6)
+            state["y"] += LINE_H + 4
+
+        header_row()
+        if not sheet.rows:
+            state["page"].insert_text((MARGIN + 2, state["y"] + 8), "No rows", fontsize=BODY_SIZE, fontname=FONT,
+                                      color=(0.4, 0.4, 0.4))
+            state["y"] += LINE_H
+        for row in sheet.rows:
+            if state["y"] + LINE_H > PAGE_H - MARGIN - 12:
+                new_page()
+                header_row()
+            pg = state["page"]
+            x = MARGIN
+            for value, w in zip(row, widths):
+                text = "" if value in (None, "") else str(value)
+                if text:
+                    pg.insert_text((x + 2, state["y"] + 8), _fit(text, w - 4, BODY_SIZE, measure),
+                                   fontsize=BODY_SIZE, fontname=FONT)
+                x += w
+            state["y"] += LINE_H
+    out = doc.tobytes(garbage=3, deflate=True)
+    doc.close()
+    return out
+
+
+# --- manifest -------------------------------------------------------------------------------------
+
+def manifest(name: str, sheets: Sequence[Sheet], *, family: Optional[str] = None,
+             generated_at: Optional[datetime] = None, filters: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The JSON form of the same table set: the manifest download that the
+    founder kept alongside the two binary formats."""
+    stamp = (generated_at or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+    return {
+        "name": name,
+        "family": family,
+        "status": "export_manifest_ready",
+        "format": FORMAT_MANIFEST,
+        "generated_at": stamp,
+        "filters": filters or {},
+        "sections": [
+            {"title": s.title, "source_key": s.source_key, "collection": s.collection, "columns": s.columns,
+             "row_count": len(s.rows), "rows": [dict(zip(s.columns, r)) for r in s.rows]}
+            for s in sheets
+        ],
+        "row_count": sum(len(s.rows) for s in sheets),
+        "native_formats": [FORMAT_XLSX, FORMAT_PDF],
+    }
+
+
+def safe_filename(value: str) -> str:
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", (value or "").strip()).strip("-").lower()
+    return name or "equinesync-report"
+
+
+def filename_for(name: str, fmt: str, when: Optional[datetime] = None) -> str:
+    day = (when or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+    ext = {FORMAT_XLSX: "xlsx", FORMAT_PDF: "pdf", FORMAT_MANIFEST: "json"}[fmt]
+    return f"{safe_filename(name)}-{day}.{ext}"

@@ -21,6 +21,7 @@ from core.config import auto_seed_enabled
 from core.db import client, db
 from core.analytics import _track
 from core import runtime_state
+from core import horse_ledger_grants
 from seed_data import run_seed
 from task_engine import TaskEngine, seed_starter_templates
 from auth_security import ensure_refresh_indexes
@@ -30,6 +31,7 @@ from notifications import (
 )
 from core.auth_tokens import ensure_auth_token_indexes
 from core.audit import ensure_audit_indexes
+from core.provider_documents import ensure_provider_document_indexes
 from core.account_memberships import (
     ensure_account_membership_indexes,
     backfill_account_memberships_from_users,
@@ -87,6 +89,31 @@ BARN_BACKFILL_COLLECTIONS = [
 # an accident -- stamping it would silently turn a standalone owner into a
 # primary-barn member. Only an ABSENT field is stamped here.
 _PRESERVE_EXPLICIT_NULL_COLLECTIONS = frozenset({"users"})
+
+
+async def _ensure_partial_unique_stripe_subscription_index(db) -> None:
+    """Unique on ``subscriptions.stripe_subscription_id`` only when the field
+    is a string. Replaces the earlier sparse unique index (same name) in
+    place: Mongo refuses to change an existing index's options, so a legacy
+    sparse index is dropped first, then the partial one is created.
+    Idempotent on every later boot."""
+    name = "stripe_subscription_id_1"
+    partial = {"stripe_subscription_id": {"$type": "string"}}
+    existing = None
+    try:
+        for info in await db.subscriptions.list_indexes().to_list(100):
+            if info.get("name") == name:
+                existing = info
+                break
+    except Exception:
+        existing = None
+    if existing is not None and existing.get("partialFilterExpression") != partial:
+        await db.subscriptions.drop_index(name)
+        existing = None
+    if existing is None:
+        await db.subscriptions.create_index(
+            "stripe_subscription_id", unique=True, partialFilterExpression=partial,
+        )
 
 
 async def _backfill_barn_id(db) -> int:
@@ -155,6 +182,7 @@ def register_lifecycle(app, *, send_nudges):
             await ensure_auth_token_indexes(db)
             # Phase 5A: additive indexes for the immutable audit_log collection.
             await ensure_audit_indexes(db)
+            await ensure_provider_document_indexes(db)
             # Codex backlog foundations: module records, location sharing, upload
             # intents, export manifests, and integration readiness collections.
             await ensure_backlog_indexes(db)
@@ -266,9 +294,15 @@ def register_lifecycle(app, *, send_nudges):
         # for the status-gated idempotency model in routes/subscriptions_webhook_handlers.
         try:
             await db.billing_events.create_index("stripe_event_id", unique=True)
+            # FD-2026-09-11-03 slice 2: the RevenueCat receiver claims its events
+            # by RevenueCat's event id (routes/store_subscriptions_webhook.py).
+            await db.store_billing_events.create_index("event_id", unique=True)
             await db.subscription_invoices.create_index("stripe_invoice_id", unique=True)
             await db.payments.create_index("stripe_payment_intent_id", unique=True)
-            await db.subscriptions.create_index("stripe_subscription_id", unique=True, sparse=True)
+            # Partial, not sparse: a sparse unique index still indexes an
+            # explicit null, so two manual/free rows (which have no Stripe
+            # subscription) collided on it. Only real Stripe ids are unique.
+            await _ensure_partial_unique_stripe_subscription_index(db)
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt
@@ -299,6 +333,26 @@ def register_lifecycle(app, *, send_nudges):
             await db.horse_equipment.create_index([("barn_id", 1), ("category", 1)])
 
             await db.service_providers.create_index([("barn_id", 1), ("category", 1)])
+
+            # KYC-2 — practice-level Connected Accounts (core/provider_practices.py):
+            # one membership row per (practice, user); account-id lookup for
+            # the account.updated webhook.
+            await db.provider_practices.create_index("id", unique=True)
+            await db.provider_practices.create_index("stripe_connect_account_id")
+            await db.provider_practice_memberships.create_index(
+                [("practice_id", 1), ("user_id", 1)], unique=True
+            )
+            await db.provider_practice_memberships.create_index("user_id")
+            # KYC-3 — the payee stored on each provider invoice (core/provider_payee.py).
+            await db.provider_invoices.create_index([("payee_kind", 1), ("payee_id", 1)])
+
+            # FD-08 — leasee access grants (core/leasee_grants.py).
+            await db.horse_access_grants.create_index("id", unique=True)
+            await db.horse_access_grants.create_index([("horse_id", 1), ("status", 1)])
+            await db.horse_access_grants.create_index([("grantee_user_id", 1), ("status", 1)])
+            await db.horse_access_grants.create_index([("grantee_email", 1), ("status", 1)])
+            # FD-27 — horse-ledger access grants and custodian removal (core/horse_ledger_grants.py).
+            await horse_ledger_grants.ensure_horse_ledger_grant_indexes(db)
 
             await db.horse_provider_assignments.create_index("horse_id")
             await db.horse_provider_assignments.create_index(
@@ -591,6 +645,66 @@ def register_lifecycle(app, *, send_nudges):
 
             asyncio.create_task(_dunning_loop())
 
+        # Community-help alert escalation (core/community_help.py). Escalates
+        # every alert unacknowledged for 24 hours to the barn admin/manager;
+        # the same run_community_help_escalation_tick pass that
+        # POST /community-help/escalations/run runs on demand per barn. Its
+        # own DISABLE_* flag so the loop can stay off for the staged-automation
+        # window (cutover plan §4.5) while the manual pass still works.
+        if os.environ.get("DISABLE_COMMUNITY_HELP_ESCALATION", "").lower() not in ("1", "true", "yes"):
+            from core.community_help import run_community_help_escalation_tick
+
+            async def _community_help_escalation_loop():
+                await asyncio.sleep(240)
+                interval_seconds = int(os.environ.get(
+                    "COMMUNITY_HELP_ESCALATION_INTERVAL_SECONDS", "900"))  # every 15 minutes
+                while True:
+                    try:
+                        result = await run_community_help_escalation_tick(db)
+                        if result["stats"].get("escalated"):
+                            logger.info("Community-help escalation tick: %s", result["stats"])
+                    except Exception:
+                        logger.exception("Community-help escalation loop iteration failed")
+                    await asyncio.sleep(max(60, interval_seconds))
+
+            asyncio.create_task(_community_help_escalation_loop())
+
+        # Retention and deletion job (core/retention.py, FD-2026-09-09-20).
+        # One bounded pass a day over the three retention windows in
+        # docs/SERVICE_PROVIDER_REGISTER.md §2, the same run_retention_job
+        # pass POST /admin/retention/run runs on demand. Dry run unless
+        # RETENTION_JOB_APPLY is true, so the loop can be on from cutover
+        # while removal itself waits for the founder's review (§4.5).
+        if os.environ.get("DISABLE_RETENTION_JOB", "").lower() not in ("1", "true", "yes"):
+            from core.retention import apply_mode_enabled, ensure_retention_indexes, run_retention_job
+
+            try:
+                await ensure_retention_indexes(db)
+                runtime_state.mark_index_block("retention", True)
+            except Exception:
+                logger.exception("Retention index creation failed (non-fatal in dev)")
+                runtime_state.mark_index_block("retention", False)
+                if (os.environ.get("APP_ENV") or "development").lower() == "production":
+                    raise
+
+            async def _retention_loop():
+                await asyncio.sleep(300)
+                interval_seconds = int(os.environ.get(
+                    "RETENTION_JOB_INTERVAL_SECONDS", "86400"))  # daily default
+                while True:
+                    try:
+                        result = await run_retention_job(db, apply=apply_mode_enabled(), trigger="loop")
+                        logger.info("Retention job (%s): %s", result["mode"], result["totals"])
+                    except Exception:
+                        logger.exception("Retention job loop iteration failed")
+                    await asyncio.sleep(max(3600, interval_seconds))
+
+            asyncio.create_task(_retention_loop())
+        else:
+            # Disabled by configuration: nothing to ensure (same posture as
+            # the owner-digest block above).
+            runtime_state.mark_index_block_skipped("retention")
+
         # Phase 10B: structured startup-complete log — booleans/strings only,
         # no secrets/URLs/keys. Mirrors the /api/health/ready posture.
         def _enabled(flag: str) -> bool:
@@ -607,7 +721,7 @@ def register_lifecycle(app, *, send_nudges):
             "index_blocks_skipped=%s "
             "task_materializer=%s notifications=%s owner_digest=%s "
             "weekly_recap=%s auto_nudges=%s subscription_emails=%s "
-            "dunning_tick=%s",
+            "dunning_tick=%s community_help_escalation=%s retention_job=%s retention_apply=%s",
             "production" if os.environ.get("APP_ENV", "").lower() == "production" else "development",
             db_ok,
             snap["indexes_ensured"],
@@ -620,6 +734,9 @@ def register_lifecycle(app, *, send_nudges):
             _enabled("DISABLE_AUTO_NUDGES"),
             _enabled("DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER"),
             _enabled("DISABLE_DUNNING_TICK"),
+            _enabled("DISABLE_COMMUNITY_HELP_ESCALATION"),
+            _enabled("DISABLE_RETENTION_JOB"),
+            os.environ.get("RETENTION_JOB_APPLY", "").lower() in ("1", "true", "yes"),
         )
 
     @app.on_event("shutdown")

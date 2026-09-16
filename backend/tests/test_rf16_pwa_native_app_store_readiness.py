@@ -34,6 +34,7 @@ def test_rf16_source_shell_evidence_is_present():
         "android_resources",
         "android_gradle_wrapper",
         "android_test_identity",
+        "native_billing_present",
     }.issubset(source_keys)
 
 
@@ -57,6 +58,12 @@ def test_rf16_overclaim_guards_are_absent():
     report = build_rf16_pwa_native_app_store_readiness(ROOT)
 
     assert {row["status"] for row in report["absence_rows"]} == {"absent"}
+    # FD-2026-09-11-03: store billing is present through RevenueCat, so the
+    # guards are "no direct StoreKit/Play Billing code" and "no link-out".
+    assert {row["key"] for row in report["absence_rows"]} == {
+        "store_submission_absent", "direct_store_billing_absent",
+        "native_billing_link_out_absent", "broad_offline_native_absent",
+    }
 
 
 def test_rf16_capacitor_identity_values_match_native_shells():
@@ -67,6 +74,7 @@ def test_rf16_capacitor_identity_values_match_native_shells():
 
     assert '"appId": "com.equinesync.app"' in config
     assert '"appName": "EquineSync"' in config
+    assert '"hostname": "www.equine-sync.com"' in config  # shells present the canonical web host as their origin
     assert 'namespace = "com.equinesync.app"' in android
     assert 'applicationId "com.equinesync.app"' in android
     assert "com.equinesync.app" in pbxproj

@@ -1,0 +1,592 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle, BellRing, Check, ClipboardCheck, HandHelping, RefreshCw, ShieldCheck, Users, X,
+} from "lucide-react";
+import { toast } from "sonner";
+import { api, fmtDate, fmtTime } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
+
+/**
+ * Community Help — founder decisions 4–5 Sep and 8 Sep 2026.
+ *
+ * One page, two audiences:
+ *   * members (rider / horse owner / guardian): opt in, see the routine-care
+ *     board, report "I did this" (which lands as PENDING STAFF REVIEW and is
+ *     never the official record until approved), and send an alert to the
+ *     horse's trainer or the barn admin/manager;
+ *   * staff (trainer / barn manager / barn admin): the program switches and
+ *     the review queue — approve or reject reports, acknowledge alerts, and
+ *     see which alerts have escalated after 24 hours unacknowledged.
+ *
+ * Routine husbandry only. Nothing here creates a medication, health, or
+ * incident record; the backend refuses those tasks outright.
+ */
+
+const MEMBER_ROLES = ["rider", "horse_owner", "parent"];
+const REVIEWER_ROLES = ["admin", "barn_manager", "trainer"];
+
+const KIND_LABELS = { injury: "Injury observed", issue: "Issue / concern", work_order: "Work-order item" };
+
+const labelFor = (value) => String(value || "").replace(/_/g, " ");
+
+const newClientId = () => {
+  try {
+    if (window.crypto?.randomUUID) return `report-${window.crypto.randomUUID()}`;
+  } catch {
+    /* fall through */
+  }
+  return `report-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+};
+
+const errorText = (err, fallback) => {
+  const detail = err?.response?.data?.detail;
+  if (!detail) return fallback;
+  if (typeof detail === "string") return detail;
+  return detail.message || fallback;
+};
+
+export default function CommunityHelp() {
+  const { user } = useAuth();
+  const role = String(user?.role || "").toLowerCase();
+  const isMember = MEMBER_ROLES.includes(role);
+  const isReviewer = REVIEWER_ROLES.includes(role);
+
+  const [settings, setSettings] = useState(null);
+  const [board, setBoard] = useState(null);
+  const [queue, setQueue] = useState(null);
+  const [error, setError] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const load = useCallback(async () => {
+    setRefreshing(true);
+    setError(null);
+    try {
+      const s = await api.get("/community-help/settings");
+      setSettings(s.data);
+      if (isMember) {
+        const b = await api.get("/community-help/board");
+        setBoard(b.data);
+      }
+      if (isReviewer) {
+        const q = await api.get("/community-help/review-queue");
+        setQueue(q.data);
+      }
+    } catch (err) {
+      setError(errorText(err, "Could not load community help."));
+    } finally {
+      setRefreshing(false);
+    }
+  }, [isMember, isReviewer]);
+
+  useEffect(() => { load(); }, [load]);
+
+  return (
+    <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="community-help-page">
+      <PageHeader
+        eyebrow="Community Help"
+        title="Routine care, together"
+        subtitle="Opted-in riders, owners, and guardians can help with routine husbandry across the horses their program covers. Every report waits for staff review before it counts, and alerts go straight to the horse's trainer or the barn office."
+        action={
+          <button onClick={load} disabled={refreshing} className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" data-testid="community-help-refresh">
+            <RefreshCw className="w-4 h-4" /> Refresh
+          </button>
+        }
+      />
+
+      {error && (
+        <Card hover={false} className="mb-6">
+          <div className="py-8 text-center">
+            <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
+            <div className="text-equine-ink mb-2">Community help unavailable</div>
+            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+          </div>
+        </Card>
+      )}
+
+      {!settings && !error && (
+        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading community help...</div></Card>
+      )}
+
+      {settings && (
+        <>
+          <ProgramPanel settings={settings} onChange={load} isMember={isMember} />
+          {isMember && board && <MemberBoard board={board} settings={settings} onChange={load} />}
+          {isReviewer && queue && <ReviewQueue queue={queue} onChange={load} />}
+          <PolicyFooter settings={settings} />
+        </>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Program switches + membership
+// ---------------------------------------------------------------------------
+
+const ProgramPanel = ({ settings, onChange, isMember }) => {
+  const [busy, setBusy] = useState(null);
+
+  const flip = async (key, url, payload, okMessage) => {
+    setBusy(key);
+    try {
+      await api.put(url, payload);
+      toast.success(okMessage);
+      onChange();
+    } catch (err) {
+      toast.error(errorText(err, "Could not update community help."));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const scope = settings.scope || {};
+  const membership = settings.membership || {};
+
+  return (
+    <>
+      <SectionEyebrow>Program</SectionEyebrow>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 mb-10">
+        <Card hover={false} data-testid="community-help-facility-switch">
+          <div className="flex items-center gap-2 mb-3">
+            <Users className="w-4 h-4 text-equine-lilac" />
+            <h2 className="font-display text-2xl text-equine-ink">Facility-wide</h2>
+          </div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">
+            Turned on by a barn admin or barn manager. Every opted-in rider, owner, and guardian at the facility sees the routine-care board for every horse.
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <StatusPill tone={settings.facility?.enabled ? "success" : "neutral"}>{settings.facility?.enabled ? "On" : "Off"}</StatusPill>
+            {settings.can_manage_facility && (
+              <button
+                className="btn-secondary"
+                disabled={busy === "facility"}
+                onClick={() => flip("facility", "/community-help/settings/facility", { enabled: !settings.facility?.enabled }, settings.facility?.enabled ? "Community help turned off for the facility." : "Community help turned on for the facility.")}
+              >
+                {settings.facility?.enabled ? "Turn off" : "Turn on"}
+              </button>
+            )}
+          </div>
+        </Card>
+
+        <Card hover={false} data-testid="community-help-trainer-switch">
+          <div className="flex items-center gap-2 mb-3">
+            <ClipboardCheck className="w-4 h-4 text-equine-lilac" />
+            <h2 className="font-display text-2xl text-equine-ink">Trainer rosters</h2>
+          </div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">
+            A trainer can enable it independently for their own roster: the horses they are assigned to and the horses on their lessons.
+          </div>
+          {settings.my_trainer_program ? (
+            <div className="flex items-center justify-between gap-3">
+              <StatusPill tone={settings.my_trainer_program.enabled ? "success" : "neutral"}>
+                {settings.my_trainer_program.enabled ? "On for my roster" : "Off for my roster"}
+              </StatusPill>
+              <button
+                className="btn-secondary"
+                disabled={busy === "trainer"}
+                onClick={() => flip("trainer", "/community-help/settings/trainer", { enabled: !settings.my_trainer_program.enabled }, settings.my_trainer_program.enabled ? "Community help turned off for your roster." : "Community help turned on for your roster.")}
+              >
+                {settings.my_trainer_program.enabled ? "Turn off" : "Turn on"}
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {(settings.trainer_programs || []).length === 0 && <div className="text-[13px] text-equine-inkSoft">No trainer has turned it on yet.</div>}
+              {(settings.trainer_programs || []).map((p) => (
+                <div key={p.trainer_user_id} className="flex items-center justify-between text-[13px]">
+                  <span className="text-equine-ink">{p.trainer_name}</span>
+                  <StatusPill tone={p.enabled ? "success" : "neutral"}>{p.enabled ? "On" : "Off"}</StatusPill>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+
+        <Card hover={false} data-testid="community-help-membership">
+          <div className="flex items-center gap-2 mb-3">
+            <HandHelping className="w-4 h-4 text-equine-lilac" />
+            <h2 className="font-display text-2xl text-equine-ink">My participation</h2>
+          </div>
+          {isMember ? (
+            <>
+              <div className="text-[13px] text-equine-inkMuted mb-4">
+                {scope.mode === "facility" && "You are covered facility-wide. You can report on any routine-care task on the board."}
+                {scope.mode === "trainer" && `You are covered by your trainer's roster (${(scope.horse_ids || []).length} horse${(scope.horse_ids || []).length === 1 ? "" : "s"}).`}
+                {scope.mode === "not_opted_in" && "A program covers you. Opt in to see the board and send alerts."}
+                {scope.mode === "off" && "Community help is not turned on for you yet. Ask your barn manager or trainer."}
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <StatusPill tone={membership.opted_in ? "success" : "neutral"}>{membership.opted_in ? "Opted in" : "Not opted in"}</StatusPill>
+                <button
+                  className="btn-secondary"
+                  disabled={busy === "membership"}
+                  data-testid="community-help-opt-in"
+                  onClick={() => flip("membership", "/community-help/membership", { opted_in: !membership.opted_in }, membership.opted_in ? "You have opted out of community help." : "You have opted in to community help.")}
+                >
+                  {membership.opted_in ? "Opt out" : "Opt in"}
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="text-[13px] text-equine-inkMuted">
+              Riders, horse owners, and guardians opt themselves in. Staff review what they report.
+            </div>
+          )}
+        </Card>
+      </div>
+    </>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Member board: tasks to report on, alerts to send, my history
+// ---------------------------------------------------------------------------
+
+const MemberBoard = ({ board, settings, onChange }) => {
+  const scope = board.scope || {};
+  const active = scope.mode === "facility" || scope.mode === "trainer";
+  const horseName = (id) => board.horses?.[id] || "Horse";
+
+  return (
+    <>
+      <SectionEyebrow>Routine care board</SectionEyebrow>
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-10">
+        <div className="xl:col-span-2">
+          <Card hover={false} data-testid="community-help-board">
+            {!active ? (
+              <EmptyState>
+                {scope.mode === "not_opted_in"
+                  ? "Opt in above to see today's routine-care tasks."
+                  : "The board opens when your facility or trainer turns community help on and you opt in."}
+              </EmptyState>
+            ) : board.tasks.length === 0 ? (
+              <EmptyState>No routine-care tasks are open right now. Feed, turnout, mucking, water, hay nets, and blanketing appear here when scheduled.</EmptyState>
+            ) : (
+              <div className="space-y-3">
+                {board.tasks.map((task) => (
+                  <TaskRow key={task.id} task={task} horseName={horseName} onChange={onChange} />
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
+        <div className="space-y-6">
+          <AlertComposer board={board} active={active} onChange={onChange} />
+          <MyActivity board={board} horseName={horseName} />
+        </div>
+      </div>
+    </>
+  );
+};
+
+const TaskRow = ({ task, horseName, onChange }) => {
+  const [notes, setNotes] = useState("");
+  const [busy, setBusy] = useState(false);
+  const pending = task.community_review_state === "pending";
+
+  const report = async (outcome) => {
+    setBusy(true);
+    try {
+      await api.post(`/community-help/tasks/${task.id}/report`, {
+        client_report_id: newClientId(), outcome, notes: notes.trim() || null,
+      });
+      toast.success("Reported. A trainer or barn manager will review it.");
+      setNotes("");
+      onChange();
+    } catch (err) {
+      toast.error(errorText(err, "Could not send this report."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-4" data-testid={`community-help-task-${task.id}`}>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <div className="text-equine-ink font-display text-xl leading-tight">{task.title}</div>
+          <div className="text-[12.5px] text-equine-inkMuted mt-1">
+            {labelFor(task.routine_care_type || task.category)} · {(task.linked_horse_ids || []).map(horseName).join(", ") || "Facility"} · {fmtTime(task.scheduled_at)} {fmtDate(task.scheduled_at)}
+          </div>
+        </div>
+        {pending ? (
+          <StatusPill tone="warning" data-testid="community-help-pending">Pending staff review</StatusPill>
+        ) : (
+          <StatusPill tone="neutral">{labelFor(task.status)}</StatusPill>
+        )}
+      </div>
+      {pending ? (
+        <div className="text-[12.5px] text-equine-inkMuted mt-3">
+          Your report is waiting for a trainer or barn manager. It is not on the official record until they approve it.
+        </div>
+      ) : (
+        <div className="mt-3 flex flex-col sm:flex-row gap-2">
+          <input
+            className="input-field flex-1"
+            placeholder="Optional note (what you did, anything staff should know)"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            maxLength={2000}
+          />
+          <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busy} onClick={() => report("done")} data-testid={`community-help-report-${task.id}`}>
+            <Check className="w-4 h-4" /> I did this
+          </button>
+          <button className="btn-secondary disabled:opacity-50" disabled={busy} onClick={() => report("partial")}>Partly done</button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const AlertComposer = ({ board, active, onChange }) => {
+  const horses = useMemo(() => board.alertable_horses || [], [board.alertable_horses]);
+  const [horseId, setHorseId] = useState("");
+  const [kind, setKind] = useState("issue");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!horseId && horses.length) setHorseId(horses[0].id);
+  }, [horses, horseId]);
+
+  const send = async () => {
+    if (!horseId || message.trim().length < 3) {
+      toast.error("Pick a horse and describe what you saw.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await api.post("/community-help/alerts", { horse_id: horseId, kind, message: message.trim() });
+      const route = r.data?.alert?.route === "trainer" ? "the horse's trainer" : "the barn admin and manager";
+      toast.success(`Alert sent to ${route}. They must acknowledge it; it escalates after 24 hours if not.`);
+      setMessage("");
+      onChange();
+    } catch (err) {
+      toast.error(errorText(err, "Could not send this alert."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card hover={false} data-testid="community-help-alert">
+      <div className="flex items-center gap-2 mb-3">
+        <BellRing className="w-4 h-4 text-equine-clay" />
+        <h2 className="font-display text-2xl text-equine-ink">Send an alert</h2>
+      </div>
+      <div className="text-[12.5px] text-equine-inkMuted mb-4">
+        Noticed an injury, an issue, or something that needs fixing? This goes to the horse's trainer, or to the barn admin and manager when no trainer is assigned. It is a heads-up for staff, not a health or incident record.
+      </div>
+      {!active ? (
+        <div className="text-[13px] text-equine-inkSoft">Opt in to send alerts.</div>
+      ) : (
+        <div className="space-y-2">
+          <select className="input-field w-full" value={horseId} onChange={(e) => setHorseId(e.target.value)} data-testid="community-help-alert-horse">
+            {horses.map((h) => <option key={h.id} value={h.id}>{h.name || "Horse"}</option>)}
+          </select>
+          <select className="input-field w-full" value={kind} onChange={(e) => setKind(e.target.value)} data-testid="community-help-alert-kind">
+            {Object.entries(KIND_LABELS).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+          </select>
+          <textarea className="input-field w-full min-h-[88px]" placeholder="What did you observe?" value={message} onChange={(e) => setMessage(e.target.value)} maxLength={2000} />
+          <button className="btn-primary w-full disabled:opacity-50" disabled={busy} onClick={send} data-testid="community-help-alert-send">Send alert</button>
+        </div>
+      )}
+    </Card>
+  );
+};
+
+const MyActivity = ({ board, horseName }) => {
+  const reports = board.my_reports || [];
+  const alerts = board.my_alerts || [];
+  if (!reports.length && !alerts.length) return null;
+  return (
+    <Card hover={false} data-testid="community-help-my-activity">
+      <div className="flex items-center gap-2 mb-3">
+        <ShieldCheck className="w-4 h-4 text-equine-lilac" />
+        <h2 className="font-display text-2xl text-equine-ink">My activity</h2>
+      </div>
+      <div className="space-y-2">
+        {reports.slice(0, 8).map((r) => (
+          <div key={r.id} className="flex items-center justify-between gap-3 text-[12.5px]">
+            <span className="text-equine-ink truncate">{r.task_title}</span>
+            <ReportPill status={r.status} />
+          </div>
+        ))}
+        {alerts.slice(0, 8).map((a) => (
+          <div key={a.id} className="flex items-center justify-between gap-3 text-[12.5px]">
+            <span className="text-equine-ink truncate">{KIND_LABELS[a.kind] || labelFor(a.kind)} · {a.horse_name || horseName(a.horse_id)}</span>
+            <AlertPill alert={a} />
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Staff review queue
+// ---------------------------------------------------------------------------
+
+const ReviewQueue = ({ queue, onChange }) => {
+  const [busyId, setBusyId] = useState(null);
+  const [notes, setNotes] = useState({});
+  const horseName = (id) => queue.horses?.[id] || "Horse";
+
+  const act = async (id, url, okMessage, body) => {
+    setBusyId(id);
+    try {
+      await api.post(url, body || {});
+      toast.success(okMessage);
+      setNotes((n) => ({ ...n, [id]: "" }));
+      onChange();
+    } catch (err) {
+      toast.error(errorText(err, "Could not complete that action."));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const counts = queue.counts || {};
+
+  return (
+    <>
+      <SectionEyebrow>Staff review</SectionEyebrow>
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 mb-10">
+        <Card hover={false} data-testid="community-help-review-reports">
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-2">
+              <ClipboardCheck className="w-4 h-4 text-equine-lilac" />
+              <h2 className="font-display text-2xl text-equine-ink">Reports to review</h2>
+            </div>
+            <StatusPill tone={counts.pending_reports ? "warning" : "neutral"}>{counts.pending_reports || 0} pending</StatusPill>
+          </div>
+          {queue.reports.length === 0 ? (
+            <EmptyState>Nothing waiting. Approved reports become the official completion, credited to you as the reviewer.</EmptyState>
+          ) : (
+            <div className="space-y-3">
+              {queue.reports.map((r) => (
+                <div key={r.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-4" data-testid={`community-help-review-${r.id}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="text-equine-ink font-display text-xl leading-tight">{r.task_title}</div>
+                      <div className="text-[12.5px] text-equine-inkMuted mt-1">
+                        {r.reported_by_name} ({labelFor(r.reported_by_role)}) · {labelFor(r.outcome)} · {(r.linked_horse_ids || []).map(horseName).join(", ")} · {fmtTime(r.reported_at)} {fmtDate(r.reported_at)}
+                      </div>
+                      {r.notes && <div className="text-[12.5px] text-equine-ink mt-2">“{r.notes}”</div>}
+                    </div>
+                    <StatusPill tone="warning" data-testid="community-help-pending">Pending staff review</StatusPill>
+                  </div>
+                  <div className="mt-3 flex flex-col sm:flex-row gap-2">
+                    <input className="input-field flex-1" placeholder="Optional reviewer note" value={notes[r.id] || ""} onChange={(e) => setNotes((n) => ({ ...n, [r.id]: e.target.value }))} maxLength={2000} />
+                    <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id} onClick={() => act(r.id, `/community-help/reports/${r.id}/approve`, "Approved and written to the official record.", { note: notes[r.id] || null })}>
+                      <Check className="w-4 h-4" /> Approve
+                    </button>
+                    <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id} onClick={() => act(r.id, `/community-help/reports/${r.id}/reject`, "Not approved. The task is back on the board.", { note: notes[r.id] || null })}>
+                      <X className="w-4 h-4" /> Not approved
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {(queue.recent_decisions || []).length > 0 && (
+            <div className="mt-5 pt-4 border-t border-equine-hairline">
+              <div className="text-[11px] uppercase tracking-wide text-equine-inkMuted mb-2">Recent decisions</div>
+              <div className="space-y-1.5">
+                {queue.recent_decisions.slice(0, 6).map((r) => (
+                  <div key={r.id} className="flex items-center justify-between gap-3 text-[12.5px]">
+                    <span className="text-equine-ink truncate">{r.task_title} · {r.reported_by_name}</span>
+                    <ReportPill status={r.status} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </Card>
+
+        <Card hover={false} data-testid="community-help-review-alerts">
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-2">
+              <BellRing className="w-4 h-4 text-equine-clay" />
+              <h2 className="font-display text-2xl text-equine-ink">Alerts</h2>
+            </div>
+            <div className="flex items-center gap-2">
+              {counts.escalated_alerts > 0 && <StatusPill tone="critical">{counts.escalated_alerts} escalated</StatusPill>}
+              <StatusPill tone={counts.open_alerts ? "warning" : "neutral"}>{counts.open_alerts || 0} open</StatusPill>
+            </div>
+          </div>
+          <div className="text-[12.5px] text-equine-inkMuted mb-4">
+            Alerts must be acknowledged. An alert unacknowledged for {queue.escalation?.hours || 24} hours escalates to the barn admin and manager
+            {queue.escalation?.automation_enabled ? " automatically." : " (automatic escalation is off during the launch window; a barn manager runs it manually)."}
+          </div>
+          {queue.alerts.length === 0 ? (
+            <EmptyState>No community alerts.</EmptyState>
+          ) : (
+            <div className="space-y-3">
+              {queue.alerts.map((a) => (
+                <div key={a.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-4" data-testid={`community-help-alert-${a.id}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="text-equine-ink font-display text-xl leading-tight">{KIND_LABELS[a.kind] || labelFor(a.kind)} · {a.horse_name || horseName(a.horse_id)}</div>
+                      <div className="text-[12.5px] text-equine-inkMuted mt-1">
+                        {a.reported_by_name} · sent to {a.route === "trainer" ? "the assigned trainer" : "barn admin/manager"} · {fmtTime(a.created_at)} {fmtDate(a.created_at)}
+                      </div>
+                      <div className="text-[12.5px] text-equine-ink mt-2">“{a.message}”</div>
+                    </div>
+                    <AlertPill alert={a} />
+                  </div>
+                  {a.status === "open" && (
+                    <div className="mt-3">
+                      <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === a.id} onClick={() => act(a.id, `/community-help/alerts/${a.id}/acknowledge`, "Acknowledged. The member has been told.")}>
+                        <Check className="w-4 h-4" /> Acknowledge
+                      </button>
+                    </div>
+                  )}
+                  {a.status === "acknowledged" && (
+                    <div className="text-[12px] text-equine-inkMuted mt-2">Acknowledged by {a.acknowledged_by_name || "staff"} · {fmtTime(a.acknowledged_at)} {fmtDate(a.acknowledged_at)}</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
+    </>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Small pieces
+// ---------------------------------------------------------------------------
+
+const ReportPill = ({ status }) => {
+  if (status === "approved") return <StatusPill tone="success">Approved</StatusPill>;
+  if (status === "rejected") return <StatusPill tone="neutral">Not approved</StatusPill>;
+  return <StatusPill tone="warning" data-testid="community-help-pending">Pending staff review</StatusPill>;
+};
+
+const AlertPill = ({ alert }) => {
+  if (alert.status === "acknowledged") return <StatusPill tone="success">Acknowledged</StatusPill>;
+  if (alert.escalated_at) return <StatusPill tone="critical">Escalated, unacknowledged</StatusPill>;
+  return <StatusPill tone="warning">Awaiting acknowledgement</StatusPill>;
+};
+
+const EmptyState = ({ children }) => (
+  <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 py-8 px-5 text-center">
+    <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-equine-ice" />
+    <div className="text-[13px] leading-relaxed text-equine-inkMuted">{children}</div>
+  </div>
+);
+
+const PolicyFooter = ({ settings }) => {
+  const policy = settings.policy || {};
+  const routine = [...(policy.routine_task_categories || []), ...(policy.routine_custom_types || [])].map(labelFor).join(", ");
+  return (
+    <Card hover={false} data-testid="community-help-policy">
+      <div className="text-[12.5px] text-equine-inkMuted leading-relaxed">
+        <b className="text-equine-ink">Routine husbandry only.</b> Community help covers {routine || "feed, turnout, stall cleaning, water, hay nets, and blanketing"}. Medication, veterinary, farrier, and rehab work never appear here and cannot be reported through it. A member's report is not on the official record until a trainer, barn manager, or barn admin approves it. Alerts notify staff and never create a health, medication, or incident record.
+      </div>
+    </Card>
+  );
+};

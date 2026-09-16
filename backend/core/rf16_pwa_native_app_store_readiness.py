@@ -43,7 +43,8 @@ SOURCE_CHECKS: tuple[SourceCheck, ...] = (
         "capacitor_config",
         "Capacitor config",
         "frontend/capacitor.config.json",
-        ('"appId": "com.equinesync.app"', '"appName": "EquineSync"', '"webDir": "build"', '"androidScheme": "https"'),
+        ('"appId": "com.equinesync.app"', '"appName": "EquineSync"', '"webDir": "build"', '"androidScheme": "https"',
+         '"hostname": "www.equine-sync.com"'),
         "Capacitor config defines native shell identity and build web directory.",
     ),
     SourceCheck(
@@ -137,6 +138,15 @@ SOURCE_CHECKS: tuple[SourceCheck, ...] = (
         ("package com.equinesync.app;", 'assertEquals("com.equinesync.app"', "useAppContext"),
         "Android generated instrumentation test identity matches the EquineSync package.",
     ),
+    SourceCheck(
+        "native_billing_present",
+        "Store billing purchase flow (RevenueCat)",
+        "frontend/src/native/storeBilling.js",
+        ("@revenuecat/purchases-capacitor", "@revenuecat/purchases-capacitor-ui", "presentPaywall",
+         "presentCustomerCenter", "restorePurchases", "logIn"),
+        "The shell sells subscriptions through RevenueCat (FD-2026-09-11-03): paywall, restore, Customer Center, "
+        "app user id = EquineSync user id.",
+    ),
 )
 
 
@@ -149,11 +159,20 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
         "RF16 does not add App Store Connect or Google Play submission automation.",
     ),
     AbsenceCheck(
-        "native_billing_absent",
-        "Native in-app purchase implementation",
+        "direct_store_billing_absent",
+        "Direct StoreKit or Play Billing code",
         ("frontend/ios", "frontend/android", "frontend/src"),
         ("StoreKit", "Product.PurchaseResult", "BillingClient", "com.android.billingclient", "InAppPurchase"),
-        "RF16 does not add Apple/Google native billing implementation.",
+        "Store billing goes through RevenueCat (FD-2026-09-11-03); the shell sources carry no direct StoreKit or "
+        "Play Billing implementation.",
+    ),
+    AbsenceCheck(
+        "native_billing_link_out_absent",
+        "Link-outs from the shell to web checkout",
+        ("frontend/src/native", "frontend/src/lib/nativeShell.js", "frontend/src/pages/SubscriptionBilling.jsx",
+         "frontend/src/components/AppShell.jsx"),
+        ("checkout.stripe", "billing.stripe", "on our website", "cheaper on the web", "subscribe on the web"),
+        "The shell never directs a user to buy on the web (FD-2026-09-11-03; store review posture).",
     ),
     AbsenceCheck(
         "broad_offline_native_absent",
@@ -168,27 +187,36 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
 FOUNDER_DECISIONS: tuple[Dict[str, str], ...] = (
     {
         "decision": "Approve Capacitor as the native shell strategy.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF16, RF18",
-        "notes": "RF16 creates shell readiness evidence but does not submit to stores.",
+        "notes": "FD-2026-09-09-23: Capacitor approved. Previously: RF16 creates shell readiness evidence but "
+                 "does not submit to stores.",
     },
     {
         "decision": "Approve app identity values.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF16, RF18",
-        "notes": "RF16 defaults to EquineSync / com.equinesync.app pending final founder/legal approval.",
+        "notes": "FD-2026-09-09-23: EquineSync / com.equinesync.app. Previously: RF16 defaults to EquineSync "
+                 "/ com.equinesync.app pending final founder/legal approval.",
     },
     {
         "decision": "Approve native billing and subscriber-access posture.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF16, RF18",
-        "notes": "RF16 does not implement Apple/Google in-app purchase or native billing compliance.",
+        "notes": "FD-2026-09-09-13 (web Stripe only, no in-app purchase) was superseded on 11 Sep 2026 by "
+                 "FD-2026-09-11-03: subscriptions are sold inside the apps through RevenueCat (Apple In-App Purchase, "
+                 "Google Play Billing), every priced tier, at web parity. The shell purchase flow is built "
+                 "(native_billing_present) and never links out to web checkout (native_billing_link_out_absent); "
+                 "store review and the founder's sandbox purchase proof (FD-2026-09-11-04) establish compliance, not "
+                 "this report. Previously: RF16 does not implement Apple/Google in-app purchase.",
     },
     {
         "decision": "Approve TestFlight and Play internal-test timing.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF16, RF18",
-        "notes": "Local Android debug and iOS simulator builds pass; TestFlight and Play internal-test timing remain founder/store decisions.",
+        "notes": "FD-2026-09-09-23: TestFlight first, Play internal testing after the G4 window; public store "
+                 "release waits for launch evidence. Previously: Local Android debug and iOS simulator builds "
+                 "pass; TestFlight and Play internal-test timing remain founder/store decisions.",
     },
 )
 
@@ -296,9 +324,10 @@ def render_rf16_report(report: Dict[str, Any]) -> str:
         "",
         "- RF16 creates Capacitor native shell readiness evidence for iOS and Android.",
         "- RF16 does not submit to App Store Connect or Google Play Console.",
-        "- RF16 does not create live Apple/Google listings, mutate providers, implement native billing, complete privacy labels/Data safety, or create review accounts.",
+        "- RF16 does not create live Apple/Google listings, mutate providers, complete privacy labels/Data safety, or create review accounts.",
+        "- Store billing inside the shell goes through RevenueCat (FD-2026-09-11-03): this report checks that the purchase flow is present and that the shell never links out to web checkout; store review and the founder's sandbox purchase proof establish compliance.",
         "- RF16 does not broaden RF15 offline claims or claim full offline/native behavior.",
-        "- Current launch claims may say a Capacitor shell exists only to the extent supported by this report. They must not say EquineSync is available in the App Store or Google Play, submitted for review, approved for TestFlight/Play internal testing, or native billing compliant.",
+        "- Current launch claims may say a Capacitor shell exists only to the extent supported by this report. They must not say EquineSync is available in the App Store or Google Play, submitted for review, approved for TestFlight/Play internal testing, or approved by store review for in-app purchase.",
         "",
     ])
 

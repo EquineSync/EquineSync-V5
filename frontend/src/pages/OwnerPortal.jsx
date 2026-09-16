@@ -7,6 +7,8 @@ import OwnerDigestCard from "../components/OwnerDigestCard";
 import OwnerUpdatesFeed from "../components/OwnerUpdatesFeed";
 import OwnerBillingCard from "../components/OwnerBillingCard";
 import OwnerUpcomingCard from "../components/OwnerUpcomingCard";
+import { MyLeaseeAccessCard } from "../components/LeaseeGrantsPanel";
+import { MyLedgerAccessCard } from "../components/HorseLedgerAccessPanel";
 import { useAuth } from "../context/AuthContext";
 import { CalendarDays, Heart, X, Check } from "lucide-react";
 import { toast } from "sonner";
@@ -184,6 +186,10 @@ export default function OwnerPortal() {
 
       {/* ───── Billing (owner only) — Phase 7D-1 ────────────────────────── */}
       {isOwner && <OwnerBillingCard />}
+
+      {/* ───── Leasee access (FD-2026-09-09-08): horses followed as a lessee ─ */}
+      {usesOwnerSafeHorseList && <MyLeaseeAccessCard className="equine-card p-6 mb-8" />}
+      {usesOwnerSafeHorseList && <MyLedgerAccessCard className="equine-card p-6 mb-8" />}
 
       {/* ───── Arena schedule preview (owner only) ──────────────────────── */}
       {isOwner && arenaBoard && (

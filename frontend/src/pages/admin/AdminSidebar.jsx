@@ -1,10 +1,6 @@
 import React, { useState } from "react";
 import { NavLink, Link } from "react-router-dom";
-import {
-  LayoutDashboard, Users, Building2, Heart, ShieldCheck, CreditCard,
-  Receipt, KeyRound, LifeBuoy, Bell, BarChart3, Plug, Settings, ScrollText,
-  Menu, X, ArrowLeftRight,
-} from "lucide-react";
+import { Activity, ArrowLeftRight, BarChart3, Bell, Building2, CreditCard, Heart, KeyRound, LayoutDashboard, LifeBuoy, Menu, Plug, Receipt, ScrollText, Search, Settings, ShieldCheck, Users, X } from "lucide-react";
 import { canSeeAdminSection, getPlatformRole } from "../../lib/permissions";
 
 // Section key → icon + label + route. Order matches the master spec.
@@ -27,6 +23,9 @@ const NAV = [
   { key: "integrations",  label: "Integrations",  path: "/admin/portal/integrations",  Icon: Plug },
   { key: "settings",      label: "Settings",      path: "/admin/portal/settings",      Icon: Settings },
   { key: "audit_logs",    label: "Audit Logs",    path: "/admin/portal/audit-logs",    Icon: ScrollText },
+  // FD-2026-09-09-31 — assist any account; feature usability insight.
+  { key: "assist",        label: "Assist",        path: "/admin/portal/assist",        Icon: Search },
+  { key: "features",      label: "Features",      path: "/admin/portal/features",      Icon: Activity },
 ];
 
 const ROLE_LABEL = {
@@ -76,7 +75,7 @@ export default function AdminSidebar({ user }) {
             EquineSync
           </div>
           <div className="font-display text-xl tracking-tight text-equinesync-frost mt-1">
-            Admin Portal
+            EquineSync Admin
           </div>
         </div>
 

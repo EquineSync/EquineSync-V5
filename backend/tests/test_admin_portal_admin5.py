@@ -40,6 +40,7 @@ import pytest
 import requests
 from pymongo import MongoClient
 from dotenv import load_dotenv
+from _signup_fixtures import signup_fields  # noqa: E402
 
 sys.path.insert(0, "/app/backend")
 load_dotenv("/app/backend/.env")
@@ -72,7 +73,7 @@ def _signup(role: str = "horse_owner") -> dict:
     r = requests.post(
         f"{API}/auth/signup",
         json={"email": email, "password": "securepass1",
-              "full_name": "Adm5 Test", "role": role},
+              "full_name": "Adm5 Test", "role": role, **signup_fields(role)},
         timeout=15,
     )
     r.raise_for_status()
@@ -687,10 +688,13 @@ def test_subscriptions_endpoints_do_not_reference_phase9_invoices(db):
     "/admin/portal/billing-events",
     "/admin/portal/payments",
 ])
-def test_no_mutations_exposed_on_admin5_endpoints(path):
+def test_no_mutations_exposed_on_admin5_endpoints(client, path):
+    # In-process app client (conftest ``client``, Mongo-gated): this invariant
+    # needs no running server and no seeded data, so it runs in CI, not as ``live``.
     for method in ("post", "put", "patch", "delete"):
-        r = getattr(requests, method)(
-            f"{API}{path}", timeout=10,
+        r = client.request(
+            method.upper(),
+            f"/api{path}",
             headers={"Content-Type": "application/json"}, json={},
         )
         assert r.status_code in (401, 403, 405), (

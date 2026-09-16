@@ -36,8 +36,13 @@ import requests
 from pymongo import MongoClient
 from dotenv import load_dotenv
 
-sys.path.insert(0, "/app/backend")
-load_dotenv("/app/backend/.env")
+# Repo-relative paths: the Emergent container mounted the repo at /app, CI and
+# developer machines do not.
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+from _signup_fixtures import signup_fields  # noqa: E402
+
+sys.path.insert(0, str(REPO_ROOT / "backend"))
+load_dotenv(REPO_ROOT / "backend" / ".env")
 
 
 def _base_url() -> str:
@@ -72,7 +77,7 @@ def _signup(role: str = "horse_owner") -> dict:
     r = requests.post(
         f"{API}/auth/signup",
         json={"email": email, "password": "securepass1",
-              "full_name": "Adm7B Test", "role": role},
+              "full_name": "Adm7B Test", "role": role, **signup_fields(role)},
         timeout=15,
     )
     r.raise_for_status()
@@ -537,7 +542,7 @@ def test_admin_portal_me_after_existing_auth_login(db):
 # (route-map preservation invariant from Admin-1).
 # ---------------------------------------------------------------------
 def test_legacy_admin_routes_still_registered():
-    sys.path.insert(0, "/app/backend")
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
     from server import app
     paths = {getattr(r, "path", None) for r in app.routes}
     # The platform portal lives under /api/admin/portal/*; the legacy
@@ -570,10 +575,8 @@ def test_stripe_configured_uses_phase15_env_contract(db, monkeypatch):
     its source — both the import and the env precedence (API_KEY
     first, SECRET_KEY fallback) must hold.
     """
-    sys.path.insert(0, "/app/backend")
-    src = pathlib.Path(
-        "/app/backend/routes/admin_portal/integrations.py"
-    ).read_text()
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
+    src = (REPO_ROOT / "backend" / "routes" / "admin_portal" / "integrations.py").read_text()
     assert "STRIPE_API_KEY" in src, (
         "integrations.py must read STRIPE_API_KEY (Phase 15 contract)."
     )
@@ -651,10 +654,10 @@ def test_frontend_section_caps_mirror_matches_backend():
     import json as _json
     import re as _re
 
-    sys.path.insert(0, "/app/backend")
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
     from routes.admin_portal.portal import SECTION_CAPABILITIES as BE_CAPS
 
-    fe_src = pathlib.Path("/app/frontend/src/lib/permissions.js").read_text()
+    fe_src = (REPO_ROOT / "frontend" / "src" / "lib" / "permissions.js").read_text()
     m = _re.search(
         r"export const ADMIN_SECTION_CAPS\s*=\s*\{(.+?)\};",
         fe_src, _re.DOTALL,

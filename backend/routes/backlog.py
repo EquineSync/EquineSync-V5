@@ -15,7 +15,9 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from core import minor_communication as minor_comms
 from core.permissions import ADMIN_ROLES, STAFF_ROLES, can, require_capability, require_permission
+from core import launch_migrations
 from storage import build_key, get_provider, validate_upload
 
 
@@ -1113,6 +1115,36 @@ def _normalize_group_message_data(module_key: str, data: Dict[str, Any]) -> Dict
     return normalized
 
 
+GROUP_MESSAGE_DELIVERY_STATE_HELD = "logged_and_held"
+
+
+async def _apply_group_message_minor_rules(db, user: Dict[str, Any], module_key: str,
+                                           data: Dict[str, Any]) -> Dict[str, Any]:
+    """FD-2026-09-09-16 on a Group Messaging custom audience: a recipient
+    under 13 (or of unknown age) is replaced by their active guardians, a
+    recipient of 13 to 17 keeps their place and their guardians are added;
+    the row records what was done. FD-2026-09-09-15: a record marked
+    ``sent`` is logged locally and held; the row says so."""
+    if module_key != "group-messaging":
+        return data
+    normalized = dict(data)
+    recipient_ids = _split_user_ids(normalized.get("recipient_user_ids"))
+    if recipient_ids:
+        barn_id = user.get("barn_id") or DEFAULT_BARN_ID
+        resolved = await minor_comms.resolve_minor_recipients(db, barn_id=barn_id, user_ids=recipient_ids)
+        recipient_ids, policy = minor_comms.apply_recipient_list_rules(recipient_ids, resolved)
+        normalized["recipient_user_ids"] = recipient_ids
+        if policy:
+            normalized["minor_recipient_policy"] = policy
+        else:
+            normalized.pop("minor_recipient_policy", None)
+    if (normalized.get("status") or "") == "sent":
+        normalized["delivery_state"] = GROUP_MESSAGE_DELIVERY_STATE_HELD
+    else:
+        normalized.pop("delivery_state", None)
+    return normalized
+
+
 def _normalize_digital_form_data(module_key: str, data: Dict[str, Any]) -> Dict[str, Any]:
     if module_key != "forms-signatures":
         return data
@@ -1168,6 +1200,7 @@ async def _owned_horse_ids_for_user(db, user: Dict[str, Any], barn_id: str) -> L
             {"guardian_user_ids": user_id},
             {"rider_user_id": user_id},
             {"rider_user_ids": user_id},
+            {"lessee_user_ids": user_id},  # FD-08 leasee grants
         ])
     horse_docs = await db.horses.find(
         {"barn_id": barn_id, "$or": clauses},
@@ -1505,6 +1538,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         data = await _normalize_staff_identity_data(db, user, module_key, body.data, creating=True)
         data = await _normalize_training_plan_identity_data(db, user, module_key, data, creating=True)
         data = _normalize_group_message_data(module_key, data)
+        data = await _apply_group_message_minor_rules(db, user, module_key, data)
         data = _normalize_digital_form_data(module_key, data)
         if module_key == "handoff-reports":
             data = _normalize_handoff_report_data(data)
@@ -1548,6 +1582,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         data = await _normalize_staff_identity_data(db, user, module_key, {**(existing.get("data") or {}), **body.data})
         data = await _normalize_training_plan_identity_data(db, user, module_key, data)
         data = _normalize_group_message_data(module_key, data)
+        data = await _apply_group_message_minor_rules(db, user, module_key, data)
         data = _normalize_digital_form_data(module_key, data)
         if module_key == "handoff-reports":
             data = _normalize_handoff_report_data(data)
@@ -2680,6 +2715,17 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         q: Dict[str, Any] = {"barn_id": barn_id, "archived_at": {"$exists": False}}
         if body.staff_user_id:
             q["data.staff_user_id"] = body.staff_user_id
+        # FD-25: the legacy staff-name filter is retired once the applied
+        # staff-identity backfill verified that no time-clock row is name-only
+        # (core/launch_migrations.py records that signal). Until then it stays
+        # for admin reporting compatibility; after, staff_user_id is the only
+        # selector and a name filter is refused rather than silently ignored.
+        staff_name_filter_retired = await launch_migrations.payroll_name_filter_retired(db)
+        if body.staff_name and staff_name_filter_retired:
+            raise HTTPException(
+                410,
+                "The payroll staff-name filter is retired (FD-2026-09-09-25); filter by staff_user_id.",
+            )
         if body.staff_name:
             q["data.staff_name"] = _exact_name_query(body.staff_name)
 
@@ -2715,6 +2761,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "end_date": body.end_date,
                 "staff_user_id": body.staff_user_id,
                 "staff_name": body.staff_name,
+                "staff_name_filter": "retired" if staff_name_filter_retired else "legacy_until_backfill_verified",
             },
             "columns": ["staff_name", "clock_in", "clock_out", "break_minutes", "hours", "notes", "entry_id"],
             "row_count": len(rows),

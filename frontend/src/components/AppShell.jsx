@@ -6,6 +6,7 @@ import { useAuth } from "../context/AuthContext";
 import NotificationsBell from "./NotificationsBell";
 import { api } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
+import { isNativeShell } from "../lib/nativeShell";
 
 const MIN_SEARCH_LENGTH = 2;
 const MAX_ENTITY_RESULTS = 6;
@@ -281,7 +282,9 @@ function MembershipBanners({ user }) {
           {daysLeft > 0
             ? "Enjoying EquineSync? Add a payment method anytime to keep your access."
             : "Activate your membership to keep your tools and connections."}{" "}
-          <a href="/dashboard?upgrade=1" className="underline text-white" data-testid="trial-banner-upgrade">
+          {/* FD-2026-09-11-03: inside the native shell the membership page sells
+              through store billing, so the banner leads there. */}
+          <a href={isNativeShell() ? "/billing/subscription" : "/dashboard?upgrade=1"} className="underline text-white" data-testid="trial-banner-upgrade">
             Activate membership
           </a>
         </>
@@ -297,7 +300,7 @@ function MembershipBanners({ user }) {
       body: (
         <>
           You&apos;re back on the Free tier. You can resume your paid plan anytime.{" "}
-          <a href="/dashboard?upgrade=1" className="underline text-white">Resume membership</a>
+          <a href={isNativeShell() ? "/billing/subscription" : "/dashboard?upgrade=1"} className="underline text-white" data-testid="cancelled-banner-resume">Resume membership</a>
         </>
       ),
     });

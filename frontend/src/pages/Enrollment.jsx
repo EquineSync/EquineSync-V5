@@ -1,19 +1,36 @@
 import React from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ArrowRight, Building2, HeartHandshake, ShieldCheck, Stethoscope, UserRound } from "lucide-react";
+import {
+  ArrowRight, Baby, Building2, HeartHandshake, HelpCircle, Hammer, Search, ShieldCheck, Sparkles,
+  Stethoscope, UserRound, Users,
+} from "lucide-react";
 import { Logo } from "../components/Logo";
 import { ENROLLMENT_PATHS, LEASEE_INVITE_RULE, LIMITED_INDIVIDUAL_OWNER_TRIAL } from "../lib/enrollmentPaths";
 
+// FD-2026-09-09-30 — the public selector lists the founder's thirteen
+// profile types in order (frontend/src/lib/enrollmentPaths.js mirrors
+// backend/core/signup_profile_types.py). Riders over 18 and parents or
+// guardians sign up here into the limited trial with their facility contact;
+// staff without an invite keep the limited individual-owner fallback below.
 const ICONS = {
-  individual_horse_owner: UserRound,
-  barn_facility_owner: Building2,
-  trainer: HeartHandshake,
-  service_provider: Stethoscope,
+  horse_owner: UserRound,
+  horse_trainer: HeartHandshake,
+  horse_trainer_lesson_program: Users,
+  equine_facility_owner: Building2,
+  equine_facility_manager: Building2,
+  veterinarian_equine_health_professional: Stethoscope,
+  farrier: Hammer,
+  bodyworker: Sparkles,
+  other_equine_service_provider: HelpCircle,
+  rider_lesson_participant: UserRound,
+  parent_guardian_of_rider: Baby,
+  prospective_horse_owner: Search,
+  other: HelpCircle,
 };
 
 export default function Enrollment() {
   const [params] = useSearchParams();
-  const highlighted = params.get("path") || params.get("role");
+  const highlighted = params.get("path") || params.get("profile_type") || params.get("role");
 
   return (
     <div className="min-h-screen w-full bg-equine-navyDeep text-white font-sans" data-testid="enrollment-page">
@@ -30,16 +47,16 @@ export default function Enrollment() {
             Join EquineSync
           </div>
           <h1 className="font-display text-4xl md:text-6xl font-light leading-[1.05] text-white max-w-3xl">
-            Choose the enrollment path that matches how you care for horses.
+            Choose the profile type that matches how you care for horses.
           </h1>
           <p className="mt-5 text-white/65 text-[15px] leading-relaxed max-w-2xl">
-            Start with the path that fits your role. EquineSync will guide the right account setup,
+            Start with the type that fits you. EquineSync will guide the right account setup,
             review steps, and workspace access from there.
           </p>
         </section>
 
-        <section className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-label="Enrollment paths">
-          {ENROLLMENT_PATHS.map((path) => {
+        <section className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-label="Enrollment paths" data-testid="profile-type-grid">
+          {ENROLLMENT_PATHS.map((path, index) => {
             const Icon = ICONS[path.id] || UserRound;
             const selected = highlighted === path.id || highlighted === path.role;
             return (
@@ -50,6 +67,7 @@ export default function Enrollment() {
                   selected ? "border-brand-lilac/70" : "border-white/10 hover:border-brand-lilac/45"
                 }`}
                 data-testid={`enrollment-path-${path.id}`}
+                data-profile-type-order={index + 1}
               >
                 <div className="flex items-start gap-4">
                   <div className="w-11 h-11 rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 flex items-center justify-center flex-shrink-0">
@@ -103,17 +121,18 @@ export default function Enrollment() {
             </div>
             <div className="min-w-0 flex-1">
               <div className="font-display text-2xl text-white">
-                Rider, Guardian, Or Staff?
+                Barn staff without an invite?
               </div>
               <p className="mt-2 text-[13.5px] text-white/65 leading-relaxed max-w-3xl">
-                Rider, guardian, and staff accounts remain invitation-based. These accounts normally come from a trainer, barn manager, barn owner, or boss invitation.
-                Without an invite, you can start a limited seven-day individual-owner trial by providing
-                contact information for your boarding facility, trainer, or equine provider.
+                Staff accounts remain invitation-based; they normally come from a trainer, barn manager, or barn owner.
+                Riders over 18 and parents or guardians have their own profile types above.
+                Without an invite, staff can start a limited seven-day individual-owner trial by providing
+                contact information for their boarding facility, trainer, or equine provider.
               </p>
               <div className="mt-4 flex flex-wrap items-center gap-3">
                 <Link
                   to={LIMITED_INDIVIDUAL_OWNER_TRIAL.signupPath}
-                className="inline-flex items-center gap-2 rounded-full bg-white text-brand-graphite hover:bg-brand-lilac transition-colors px-5 py-2.5 text-[13px] tracking-wide font-medium"
+                  className="inline-flex items-center gap-2 rounded-full bg-white text-brand-graphite hover:bg-brand-lilac transition-colors px-5 py-2.5 text-[13px] tracking-wide font-medium"
                   data-testid="limited-owner-trial-link"
                 >
                   Start limited trial <ArrowRight className="w-4 h-4" />

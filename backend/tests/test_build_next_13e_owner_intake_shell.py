@@ -11,7 +11,10 @@ from routes.owner_intake import build_router
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend" / "src"
-README = ROOT / "BUILD_NEXT_13E_OWNER_INTAKE_README.md"
+README = ROOT / "docs" / "role-intake" / "BUILD_NEXT_13E_OWNER_INTAKE_README.md"
+# BN17D role-journey cleanup: pages/RoleHome.jsx is a thin wrapper that renders
+# pages/RoleIntake.jsx, where every role home shell lives. Pins read the shell source.
+ROLE_HOME_SOURCE = FRONTEND / "pages" / "RoleIntake.jsx"
 
 
 def _read(path: Path) -> str:
@@ -67,7 +70,7 @@ def test_bn13e_artifacts_exist():
     files = [
         README,
         ROOT / "backend" / "routes" / "owner_intake.py",
-        FRONTEND / "pages" / "RoleHome.jsx",
+        ROLE_HOME_SOURCE,
     ]
     for path in files:
         assert path.exists(), str(path)
@@ -210,7 +213,7 @@ def test_server_registers_owner_router_without_product_facility_gate():
 
 
 def test_role_home_owner_shell_uses_api_and_does_not_link_to_private_workflows():
-    src = _read(FRONTEND / "pages" / "RoleHome.jsx")
+    src = _read(ROLE_HOME_SOURCE)
 
     assert "function OwnerHome" in src
     assert '"/owner-intake/profile"' in src
@@ -230,6 +233,7 @@ def test_owner_navigation_keeps_unfinished_tools_on_owner_placeholders():
         "export const GUARDIAN_NAVIGATION", 1
     )[0]
 
-    assert 'roleHome("owner")' in individual
+    # BN17D: navigation points at the owner dashboard, not the intake shell.
+    assert 'dashboardFor("owner")' in individual
     for forbidden in ['"/billing"', '"/admin', '"/staff"', '"/onboarding"', '"/arena-schedule"']:
         assert forbidden not in individual

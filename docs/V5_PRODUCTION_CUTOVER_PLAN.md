@@ -15,7 +15,7 @@ Every fact below marked *verified* was read from the repository or the Render AP
 | Gate D app-development service | `equinesync-api-app-development` (`srv-dac5ttp5efls73flnsgg`), V5 `main`, deployed by `.github/workflows/deploy.yml` on every push to `main`; readiness gate green on current `main` since PR #42. | verified |
 | V5 `release/production` branch | Exists at `e5d3d2a` (1 Sep 2026, merge of PR #5). 47 commits behind `main`, 1 merge commit ahead. Nothing has been promoted since. | verified (`git`) |
 | Deploy workflow, production job | Manual `workflow_dispatch` with `target=production`, refuses any ref other than `refs/heads/release/production`, needs GitHub environment `production` with secret `PRODUCTION_RENDER_SERVICE_ID`, secret `RENDER_API_KEY`, and variable `PRODUCTION_HEALTH_URL`. | verified (`deploy.yml`) |
-| Production frontend | `frontend/vercel.json` exists; the frontend reads `REACT_APP_BACKEND_URL`. Which Vercel project serves `app.equine-sync.com`, and which repo/branch it builds from, was not checked. | to confirm |
+| Production frontend | `frontend/vercel.json` exists; the frontend reads `REACT_APP_BACKEND_URL`. Which Vercel project serves `app.equine-sync.com`, and which repo/branch it builds from, was not checked. | to confirm From cutover the canonical host is `www.equine-sync.com` (4.6). |
 | Production database | Atlas project "Equine Sync", cluster `ESProduction`, database `equinesync_production` (the 8 Sep `barn_id` audit ran against it). | verified (audit run) |
 
 Nothing built in V5 since 1 Sep runs in production. Production is V4 code.
@@ -25,8 +25,9 @@ Nothing built in V5 since 1 Sep runs in production. Production is V4 code.
 1. **Promotion PR** — open `main` → `release/production` in this repository, merge with a merge commit (no history rewrite). This makes `release/production` the exact code the rehearsal will run. It deploys nowhere by itself: the production Render service still watches the V4 repository.
 2. **Staging rehearsal** — section 3. Must pass before anything in section 5 starts.
 3. **Production prerequisites** — section 4. Founder-side configuration work; can run in parallel with the rehearsal.
-4. **Cutover day** — section 5.
-5. **Rollback** — section 6, read before cutover day, not during it.
+4. **Cutover day** — section 5. Under FD-2026-09-11-01 cutover opens the **closed production pilot**: invited facilities and users on production data, web Stripe billing live per FD-2026-09-09-13 with each live surface enabled one at a time with its own founder proof, native apps through TestFlight and Google Play internal testing, for two to three weeks.
+5. **Close-of-pilot review and hard launch** — the founder reviews usage, defects, and support load; findings are fixed; the hard launch is the public store release and open sign-up. The RF18 and RF19 rows are accepted, failed, deferred, or rerun at that review.
+6. **Rollback** — section 6, read before cutover day, not during it.
 
 ## 3. Staging rehearsal (production-shaped boot)
 
@@ -37,8 +38,8 @@ Rehearsal configuration on the staging service:
 | Variable | Rehearsal value | Why |
 | --- | --- | --- |
 | `APP_ENV` | `production` | Turns on every fail-fast path: `core/config.py` (`JWT_SECRET` strength, `CORS_ORIGINS` set and not wildcard), `core/billing_provisioning.py` (`STRIPE_API_KEY` required, every Stripe-provisioned tier must resolve monthly and annual Price IDs, each retrieved from Stripe), and the billing-dedup index block that raises instead of logging. |
-| `STRIPE_API_KEY` | a **test-mode** key | `_validate_prod_catalog` retrieves each configured Price with this key, so test-mode price IDs must be supplied for every provisioned tier (below). Do not use the live key on staging. |
-| `STRIPE_PRICE_<TIER>_MONTHLY` / `_ANNUAL` | test-mode Price IDs for: `individual_owner`, `private_owner_plus`, `starter_barn`, `advanced_barn`, `elite_barn`, `trainer_no_lesson`, `trainer_lesson_15`, `trainer_lesson_50`, **`service_provider_premium`** | The env vars override the live map in `LIVE_STRIPE_PRICE_IDS`. Premium has no live map entry at all (a test pins that), so it needs the env vars in every production-shaped environment. |
+| `STRIPE_API_KEY` | a **test-mode** key | `_validate_prod_catalog` retrieves each configured Price with this key and checks its amount, currency, interval, and active flag against `PLAN_CATALOG`, so test-mode price IDs at the catalog's exact amounts must be supplied for every provisioned tier (below). Do not use the live key on staging. |
+| `STRIPE_PRICE_<TIER>_MONTHLY` / `_SIX_MONTH` / `_ANNUAL` | test-mode Price IDs for: `individual_owner`, `private_owner_plus`, `starter_barn`, `advanced_barn`, `elite_barn`, `trainer_no_lesson`, `trainer_lesson_15`, `trainer_lesson_50`, **`service_provider_premium`**; plus **`STRIPE_PRICE_ADVANCED_BARN_SIX_MONTH`** and **`STRIPE_PRICE_TRAINER_LESSON_50_SIX_MONTH`** | The env vars override the live map in `LIVE_STRIPE_PRICE_IDS`. Premium has no live map entry at all (a test pins that), so it needs the env vars in every production-shaped environment. Since 14 September 2026 (FD-2026-09-14-01) the two six-month Prices are required the same way until their IDs are recorded in the live map: the catalog prices a six-month period on those two tiers and the boot check validates each as `$749.99` / `$899.99`, interval month, interval count 6. |
 | `MONGO_URL` / `DB_NAME` | a **restored copy** of `equinesync_production` in the Financial Assurance Atlas project | The first V5 boot creates unique indexes on Stripe-keyed collections and the recurring-invoice dedup index, and runs the `barn_id` backfill. Unique-index creation fails on existing duplicate data, and in production that failure aborts startup. Only a real copy of the data proves this. Never point staging at the production cluster itself. |
 | `JWT_SECRET` | a strong random value | Weak or placeholder values fail production config validation. |
 | `CORS_ORIGINS` | the staging frontend origin | Must be set and not `*`. |
@@ -55,6 +56,11 @@ Rehearsal pass criteria:
 
 If unique-index creation fails on the copy, the duplicates in the production data must be resolved (a documented, founder-approved data fix) before cutover. That is a real possibility and the main reason the rehearsal exists.
 
+### Launch migrations on the restored copy (FD-2026-09-09-02)
+
+With the rehearsal service booted against the restored copy of production data, size and apply the launch migrations there first: `python scripts/launch_migrations.py --json launch-migrations-dry-run.json`, review every unresolved row (a horse name that matches nothing, a staff name that matches two people) and fix the source data or accept that the row stays in its legacy collection, then `--apply` and re-run the dry run until it reports zero pending rows. The production sizing comes from the read-only `scripts/launch_migration_sizing_audit.js` (founder-run, like the `barn_id` audit). Details in `docs/LAUNCH_MIGRATIONS.md`.
+
+
 ## 4. Production prerequisites (founder-side)
 
 ### 4.1 GitHub
@@ -65,7 +71,8 @@ If unique-index creation fails on the copy, the duplicates in the production dat
 ### 4.2 Stripe (live mode)
 
 - Confirm every Product/Price in `LIVE_STRIPE_PRICE_IDS` still exists and is active in the live account (the map was reconciled against the founder's exported catalog PDF in Phase 15R-H).
-- Create the live **Service Provider Premium** product with a `$15/month` and `$180/year` price; set `STRIPE_PRICE_SERVICE_PROVIDER_PREMIUM_MONTHLY` and `_ANNUAL` on the production service. Without them the V5 production boot aborts (`_validate_prod_catalog`).
+- Create the two live **six-month** Prices on the existing Advanced Barn and Trainer + Lesson Program 50 Products (`interval=month`, `interval_count=6`, `$749.99` and `$899.99`; suggested lookup keys `advanced_barn_six_month_74999` and `trainer_lesson_50_six_month_89999`) and set `STRIPE_PRICE_ADVANCED_BARN_SIX_MONTH` / `STRIPE_PRICE_TRAINER_LESSON_50_SIX_MONTH` on the production service; the boot check refuses any other amount or interval (FD-2026-09-14-01).
+- Create the live **Service Provider Premium** product with a `$15/month` and `$179.99/year` price; set `STRIPE_PRICE_SERVICE_PROVIDER_PREMIUM_MONTHLY` and `_ANNUAL` on the production service. Without them the V5 production boot aborts (`_validate_prod_catalog`), and since 12 September 2026 it also aborts when a configured Price's amount, currency, interval, or active flag disagrees with `PLAN_CATALOG` (D-07 of the store-billing rework note). The annual Price must be exactly `$179.99/year` (FD-2026-09-14-01, D-13: `$180.00` is not an Apple price point, so web and store both charge `$179.99`), not the `$150` "two months free" Price found live on 12 September nor the `$180` Price created under D-06 (b) on 13 September (`service_provider_premium_annual_180`); both are archived once the `$179.99` Price exists and `STRIPE_PRICE_SERVICE_PROVIDER_PREMIUM_ANNUAL` points at it. Store and web prices are equal (FD-2026-09-11-03).
 - Create four live webhook endpoints pointing at the production API and store each signing secret:
 
 | Endpoint path | Secret env var | Router |
@@ -86,17 +93,19 @@ Copy from the V4 service what is unchanged and add what V5 introduced. Values ne
 | --- | --- | --- |
 | Required to import | `MONGO_URL`, `DB_NAME` | `equinesync_production` on `ESProduction`, using an application user scoped to that database, not the `readWriteAnyDatabase` admin user. |
 | Required in production | `JWT_SECRET` (strong), `CORS_ORIGINS` (exact origins), `STRIPE_API_KEY` (live) | Config validation aborts startup otherwise. |
-| Stripe prices | the nine `STRIPE_PRICE_*` pairs above, or rely on the live map for the eight that have one | Premium is the one with no map entry. |
+| Stripe prices | the nine `STRIPE_PRICE_*` pairs above, or rely on the live map for the eight that have one, plus the two `_SIX_MONTH` Prices | Premium is the one with no map entry; the six-month Prices are env-only until recorded in the map. |
 | Stripe webhooks | the four secrets above | |
-| URLs | `APP_BASE_URL`, `PUBLIC_FRONTEND_URL`, `FRONTEND_URL`, `WEBSITE_URL`, `APP_DOWNLOAD_URL` | Checkout success/cancel URLs are built from `APP_BASE_URL`. |
+| URLs | `APP_BASE_URL`, `PUBLIC_FRONTEND_URL`, `FRONTEND_URL`, `WEBSITE_URL`, `APP_DOWNLOAD_URL`, `ALLOWED_BILLING_ORIGINS` | Checkout success/cancel URLs are built from `APP_BASE_URL`. From cutover the canonical web host is **`https://www.equine-sync.com`** (section 4.6): `APP_BASE_URL`, `PUBLIC_FRONTEND_URL`, `FRONTEND_URL` and `ALLOWED_BILLING_ORIGINS` carry it, `CORS_ORIGINS` lists it beside the shell origins, and `WEBSITE_URL` is `https://www.equine-sync.com` too unless a separate marketing site exists. The production boot check (`core/production_environment_proof.py`) refuses any other frontend host once the code change in 4.6 lands. |
 | Email | `RESEND_API_KEY`, `RESEND_FROM`, `EMAIL_LOGO_URL` | |
 | SMS | `TWILIO_*`, `TWILIO_SMS_ENABLED=false` until A2P approval | G1 task. |
 | Documents | `DOCUSIGN_*` | Only when the DocuSign production gate (G1) closes. |
-| Storage | `STORAGE_*`, `AI_STORAGE_*` | |
+| Storage | `STORAGE_*`, `AI_STORAGE_*` | Object storage is Cloudflare R2 through the S3-compatible endpoint variables (FD-2026-09-09-20). Supabase is not used at this time and is authorized only as an approved service provider for later use (founder clarification, 9 Sep); the system of record stays MongoDB Atlas. Retention: active records while the account is active; 30-day deleted-user export window; 30-day soft-delete recovery; 30-day routine backups unless provider defaults are longer; 7-year legal/audit retention; irreversible deletion within 90 days unless legal hold. The service register with the retention table and the archival and deletion SLAs is `docs/SERVICE_PROVIDER_REGISTER.md`. |
 | Monitoring | `SENTRY_DSN`, `SENTRY_ENVIRONMENT=production`, `SENTRY_RELEASE` | |
-| Safety | `ALLOW_SEED_ROUTE=false`, `ALLOW_AUTO_SEED=false`, `RATE_LIMIT_ENABLED=true`, `ENFORCE_EMAIL_VERIFICATION` per founder decision | |
+| Push (Capacitor shell) | `FCM_PROJECT_ID`, `FCM_SERVICE_ACCOUNT_FILE` | Firebase Cloud Messaging for both platforms (FD-2026-09-11-02); the service-account JSON is a secret file, never an env value. |
+| Store subscriptions (Capacitor shell) | `REVENUECAT_WEBHOOK_SECRET` | RevenueCat store-billing layer (FD-2026-09-11-03). The receiver is `POST /api/webhook/store-subscriptions` (`routes/store_subscriptions_webhook.py`); the secret is the value configured as the webhook's Authorization header in the RevenueCat dashboard, compared in constant time, and production refuses the webhook without it. The public SDK keys live in the shell build, not on the service: `REACT_APP_REVENUECAT_KEY_IOS` and `REACT_APP_REVENUECAT_KEY_ANDROID` at build time from the vault, or `REACT_APP_REVENUECAT_KEY_TEST_STORE` with `REACT_APP_REVENUECAT_USE_TEST_STORE=true` for a Test Store build (runbook section 11.2). Sandbox during the pilot, live at the public release (FD-2026-09-11-04). |
+| Safety | `ALLOW_SEED_ROUTE=false`, `ALLOW_AUTO_SEED=false`, `RATE_LIMIT_ENABLED=true`, `ENFORCE_EMAIL_VERIFICATION=true` | Email verification is enforced in production at cutover (FD-2026-09-09-03, `docs/FOUNDER_DECISIONS_2026-09-09.md`). |
 | Fees | `BARN_INVOICE_PLATFORM_FEE_BPS` is superseded by the barn platform-fee config decided 8 Sep (0.75%, $25 cap); set the new variables once that lands. | |
-| Loops | leave `DISABLE_*` unset; set `DISABLE_DUNNING_TICK=true` only if the founder wants dunning manual at first. | |
+| Loops | staged per §4.5: required, maintenance, and readiness loops on at cutover; revenue-impacting or externally visible automation manual or gated for the first two weeks. | Founder decision 8 Sep 2026 (expanded launch scope, item 6). |
 
 `.env.example` is a development template and does not list the production-only variables above; keep this table as the production reference until a production env template is written.
 
@@ -108,6 +117,63 @@ Changing a service's repository is not available through the Render API this ses
 - Auto-deploy → **off**. Production deploys are triggered by the GitHub workflow from `release/production`, which is what gives us the swap-safe readiness gate (PR #43). With auto-deploy on `checksPass` a merge would deploy without that gate.
 - Health check path → `/api/health/live` (liveness only; readiness is the workflow's job).
 
+### 4.5 Staged automation (founder decision, 8 Sep 2026)
+
+Expanded launch uses staged automation, not blanket activation. Under FD-2026-09-11-01 the pilot's live billing surfaces (`STRIPE_LIVE_CHECKOUT_ENABLED`, live collection, `STRIPE_LIVE_PORTAL_ENABLED`) are enabled during the pilot one surface at a time, each with the founder's proof; `STRIPE_LIVE_AUTOMATIC_TAX_ENABLED` stays unset until the founder enables it. Revenue-impacting or externally visible automation turns on only after **two weeks of clean launch evidence**, unless the founder explicitly approves earlier activation.
+
+| Loop or workflow | Controlled by | At cutover | After two weeks of clean evidence |
+| --- | --- | --- | --- |
+| Startup index creation, `barn_id` backfill, Stripe catalog validation | always on (`core/lifespan.py`) | **on** — required | on |
+| Readiness and health reporting | always on | **on** | on |
+| Task materializer (routine care tasks) | `DISABLE_TASK_MATERIALIZER` | **on** — non-destructive maintenance | on |
+| Notification dispatcher (in-app queue) | `DISABLE_NOTIFICATIONS` | **on** for in-app delivery; external channels below stay gated | on |
+| Owner daily digest email | `DISABLE_OWNER_DIGEST` | **off** — externally visible | founder enables |
+| Owner weekly recap email | `DISABLE_OWNER_WEEKLY_RECAP` | **off** — externally visible | founder enables |
+| Auto nudges | `DISABLE_AUTO_NUDGES` | **off** — externally visible | founder enables |
+| Subscription email dispatcher (billing lifecycle and dunning emails) | `DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER` | **off** — billing-retry communications | founder enables |
+| Automatic hourly dunning tick | `DISABLE_DUNNING_TICK` | **off** — manual via `POST /admin/billing/dunning/tick` | founder enables |
+| Externally visible provider notifications (KYC step-up and deadline reminder email, `core/provider_kyc.py`) | `PROVIDER_KYC_EXTERNAL_NOTIFICATIONS_ENABLED` (default off; in-app inbox delivery is always on) | **off** — leave unset | founder enables |
+| Practice-level Connected Accounts and practice as payee (KYC-2 and KYC-3, `core/provider_practices.py`, `core/provider_payee.py`, `routes/provider_practices.py`) | `PROVIDER_PRACTICE_ACCOUNTS_ENABLED` (default off; every practice route is 404, the admin KYC roster lists individuals only, and payee resolution is unchanged: every provider invoice is billed by the individual practitioner. On: a practice member's invoice may be billed by an eligible practice, the choice captured per invoice and visible under `GET /admin/billing/provider-invoices`) | **on** if any first-cohort provider is a clinic, farrier group, or multi-practitioner business, in which case KYC-3 is launch scope; otherwise leave unset (FD-2026-09-09-09) | founder confirms the cohort; the Gate D test-mode proof in `docs/PROVIDER_KYC_PRACTICE_ARCHITECTURE.md` §5 precedes production |
+| Community-help alert escalations (24-hour) | `DISABLE_COMMUNITY_HELP_ESCALATION` (loop in `core/lifespan.py`, `core/community_help.py`) | **off** — set the flag to `true`; staff escalate manually via `POST /community-help/escalations/run` (barn admin/manager) for the first two weeks. Community help itself is a per-barn switch (facility-wide by the barn admin/manager, per roster by a trainer), off until a barn turns it on. | founder enables |
+| Retention and deletion job (`core/retention.py`, loop in `core/lifespan.py`) | `DISABLE_RETENTION_JOB` (loop), `RETENTION_JOB_APPLY` (removal) | loop **on** in dry run: `DISABLE_RETENTION_JOB=false`, `RETENTION_JOB_APPLY=false`, so the daily run records show what the retention table would remove; removal itself is **off**. `POST /admin/retention/run {"apply": true}` meets the deletion SLA on request (`docs/DATA_RETENTION_JOB.md`). | founder sets `RETENTION_JOB_APPLY=true` after reviewing the dry-run records |
+| SMS and push workflows | `TWILIO_SMS_ENABLED`, push configuration | **off** (SMS also waits on A2P approval) | founder enables |
+| Every `STRIPE_LIVE_*` money-movement flag | per-surface flags | **off** | one surface at a time, each with its own founder proof |
+
+Set the `DISABLE_*` variables explicitly on the production service rather than relying on defaults, so the cutover-day state is recorded in the environment itself. Each later activation is a single environment change and a Render redeploy; record the date and the evidence reviewed in the founder decisions log.
+
+### 4.6 Canonical web host: `www.equine-sync.com` (founder direction, 14 Sep 2026)
+
+The public address of the product becomes **`https://www.equine-sync.com/`**, so the privacy policy lands at **`https://www.equine-sync.com/privacy`** and the terms at `https://www.equine-sync.com/terms`. Today `www.equine-sync.com`, `app.equine-sync.com`, and the bare `equine-sync.com` all resolve to the same Vercel deployment and serve identical content, so the address already answers; this step makes it canonical and moves every reference that still says `app.`. The API host `api.equine-sync.com` and the Stripe webhook URL do not change.
+
+Do this as one code PR plus the founder-side settings below, and land the PR on `release/production` **before** cutover-day step 5, because the production boot check refuses a frontend host other than the canonical one and the shells bake the hostname into their origin.
+
+**Code PR (engineering, about a day):** landed 16 Sep 2026 on `main` (branch `claude/canonical-www-host`); every row below is done except the two shell rebuilds, which follow `docs/MOBILE_BUILD_RUNBOOK.md` section 9.1 once the founder-side Vercel domain change is in place.
+
+| Where | Change |
+| --- | --- |
+| `render.yaml` | `PUBLIC_FRONTEND_URL`, `FRONTEND_URL`, `CORS_ORIGINS` → `https://www.equine-sync.com` (the checked-in values are the development service's; production values are set in the dashboard, 4.3). |
+| `backend/core/config.py` | `CANONICAL_PRODUCTION_CORS_ORIGINS`: `https://www.equine-sync.com`, `capacitor://www.equine-sync.com` (iOS shell), keep `https://app.equine-sync.com` and `capacitor://app.equine-sync.com` for one release so an un-updated installed shell keeps working, then remove them. |
+| `backend/core/production_environment_proof.py` | `DEFAULT_FRONTEND_URL` and the canonical-host check → `www.equine-sync.com`. |
+| `backend/mailer.py` | default app URL and `EMAIL_LOGO_URL` fallback → `https://www.equine-sync.com`; verification and reset links follow `PUBLIC_FRONTEND_URL`. |
+| `frontend/capacitor.config.json` and its two synced copies under `ios/` and `android/` | `server.hostname` → `www.equine-sync.com`; run `cap sync`; both shells need a new build (TestFlight and Play internal) because the origin is baked in. |
+| `frontend/public/index.html`, `frontend/public/privacy/index.html`, `frontend/public/terms/index.html` | "Open App" link and footer links → `https://www.equine-sync.com`. |
+| Tests and seeds that pin the host | `test_config.py`, `test_stripe_live_config_readiness.py`, `test_stripe_live_environment_contract.py`, `test_auth_email_templates.py`, `test_native_shell_*`, the BN12a/BN13n seed scripts and their tests. |
+| Docs | `docs/MOBILE_BUILD_RUNBOOK.md` section 9.1 (shell origin), this plan's section 1 row on the production frontend, `docs/LEGAL_PAGES.md` (the public URL of each page). |
+
+**Founder-side settings (no code):**
+
+1. Vercel project → Domains: make `www.equine-sync.com` the primary domain; set `app.equine-sync.com` and `equine-sync.com` to **redirect (308)** to it. Existing bookmarks, emailed links, and the old shell origin keep working through the redirect. Confirm `https://www.equine-sync.com/privacy` and `/terms` answer 200 after the change.
+2. Production service environment (4.3): `APP_BASE_URL`, `PUBLIC_FRONTEND_URL`, `FRONTEND_URL`, `ALLOWED_BILLING_ORIGINS`, `WEBSITE_URL` → `https://www.equine-sync.com`; `CORS_ORIGINS` → `https://www.equine-sync.com` (the shell origins come from the canonical list in code).
+3. App Store Connect and Google Play: privacy policy URL `https://www.equine-sync.com/privacy`, support URL on the same host; the store privacy questionnaires reference the same page.
+4. Stripe dashboard: nothing to change; Checkout return URLs are built from `APP_BASE_URL` at request time. Sentry: update allowed origins if they are restricted.
+5. Firebase / RevenueCat: nothing; neither keys on the web hostname.
+
+**One privacy page, one version.** The repository carries two privacy pages: the versioned React page (`frontend/src/pages/LegalPage.jsx`, `docs/LEGAL_PAGES.md`, the version the backend records at sign-up, still `DRAFT_PENDING_LEGAL_REVIEW`) and a static file from the SMS opt-in work (`frontend/public/privacy/index.html`) that `frontend/vercel.json` rewrites `/privacy` to, so the web serves the static file and the versioned page is shadowed. Before the store listings cite the URL, make `/privacy` one document: fold the SMS consent and data-sharing section into the versioned page, remove the `/privacy` and `/terms` rewrites from `vercel.json`, and keep the static file only if carrier compliance requires a standalone copy, in which case it links to the versioned page as the policy of record. Then finish the legal-review sequence in `docs/LEGAL_PAGES.md` so the page the stores link to is the approved version, not the draft.
+
+**Verification, before cutover-day step 10:** `curl -sI https://app.equine-sync.com/privacy` answers 308 to `https://www.equine-sync.com/privacy`; `https://www.equine-sync.com/privacy` answers 200 with the approved version stamp; the production boot log shows the canonical-host check passing; a fresh shell build signs in and its origin is accepted (no CORS error on `/api/auth/me`); a Stripe test checkout returns to `https://www.equine-sync.com/billing/success`.
+
+Note: the frontend deployment is currently serving an older build than this repository (the served privacy page predates the committed one), consistent with section 1's open question about which repository and branch the Vercel project builds from. Resolve that first; verify the hostname change against the V5 build, not the one live today.
+
 ## 5. Cutover day
 
 1. Rehearsal (section 3) passed within the last 7 days on the current `release/production` head.
@@ -117,9 +183,10 @@ Changing a service's repository is not available through the Render API this ses
 5. Dispatch the Deploy workflow with `target=production` on `release/production`. It triggers the Render deploy on that exact commit, waits for `live`, then requires a 200 from `/api/health/ready` whose `started_at` is newer than the trigger.
 6. Read the boot log: `env=production db_ok=True indexes_ensured=True index_blocks_failed=none`, plus the Stripe catalog validation line.
 7. Run the `barn_id` audit against production; confirm the standalone owner's null is intact and `audit_log` missing is 0.
-8. Smoke: login, `/auth/me`, one horse ledger read, one invoice list, admin portal `/api/admin/portal/me`.
-9. Frontend: confirm the production frontend build points at the same API URL and is built from the V5 frontend (to confirm, section 1).
-10. Leave all `STRIPE_LIVE_*` flags off. Enable per surface in later, separate founder-approved steps.
+8. Run the launch migrations on production, exactly as rehearsed: `cd backend && python scripts/launch_migrations.py --json launch-migrations-dry-run.json`, compare the pending counts and unresolved list with the rehearsal, then `python scripts/launch_migrations.py --apply --json launch-migrations-applied.json` (FD-2026-09-09-02, `docs/LAUNCH_MIGRATIONS.md`). Every applied category writes a `launch_migration.<category>` audit entry.
+9. Smoke: login, `/auth/me`, one horse ledger read, one invoice list, admin portal `/api/admin/portal/me`.
+10. Frontend: confirm the production frontend build points at the same API URL and is built from the V5 frontend (to confirm, section 1), that `www.equine-sync.com` is the Vercel primary domain with `app.` and the bare domain redirecting to it, and that `https://www.equine-sync.com/privacy` and `/terms` answer 200 with the approved version stamp (4.6).
+11. Leave all `STRIPE_LIVE_*` flags off. Enable per surface in later, separate founder-approved steps.
 
 ## 6. Rollback
 

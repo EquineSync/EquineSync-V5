@@ -82,6 +82,11 @@ async def provider_grants(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
         {"status": ACTIVE_GRANT_STATUS, "$or": clauses},
         {"_id": 0},
     ).to_list(1000)
+    # FD-2026-09-09-27: a ``provider`` ledger grant issued by the owner, the
+    # trainer, or a barn owner or manager reads exactly like an assignment
+    # row, so every provider read below follows it (and its redactions).
+    from core import horse_ledger_grants as hlg  # local: hlg imports PROVIDER_ROLES from here
+    rows = rows + await hlg.provider_grant_rows(db, user)
     filtered = [
         row for row in rows
         if row.get("horse_id") and _category_allowed(user, row.get("category"))
@@ -137,6 +142,26 @@ def grant_care_filter(grants: List[Dict[str, Any]], horse_id: Optional[str] = No
     return clauses[0] if len(clauses) == 1 else {"$or": clauses}
 
 
+def grant_redactions(grants: List[Dict[str, Any]], horse_id: Optional[str]) -> List[str]:
+    """The FD-27 identity redactions in force for this provider on this horse.
+    An unredacted assignment or grant on the same horse lifts them."""
+    keys: Optional[set] = None
+    for row in grants:
+        if row.get("horse_id") != horse_id:
+            continue
+        current = set(row.get("redactions") or [])
+        keys = current if keys is None else (keys & current)
+    return sorted(keys or [])
+
+
+def redact_for_grants(horse: Dict[str, Any], grants: List[Dict[str, Any]]) -> Dict[str, Any]:
+    keys = grant_redactions(grants, (horse or {}).get("id"))
+    if not keys:
+        return horse
+    from core import horse_ledger_grants as hlg
+    return hlg.redact_horse(horse, keys)
+
+
 async def require_provider_horse_access(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
     grants = await provider_grants(db, user)
     if not any(row.get("horse_id") == horse_id for row in grants):
@@ -144,7 +169,7 @@ async def require_provider_horse_access(db, user: Dict[str, Any], horse_id: str)
     horse = await db.horses.find_one(grant_horse_filter(grants, horse_id), {"_id": 0})
     if not horse:
         raise HTTPException(404, "Horse not found")
-    return horse
+    return redact_for_grants(horse, grants)
 
 
 async def service_provider_user_exists(db, user: Dict[str, Any], provider_user_id: Optional[str]) -> bool:

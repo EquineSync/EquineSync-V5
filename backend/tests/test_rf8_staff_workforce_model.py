@@ -63,7 +63,10 @@ def test_rf8_backend_staff_directory_and_normalization_exist():
     rows = _rows_by_key()
 
     assert rows["staff_directory_endpoint"].status == "ready"
-    assert '@router.get("/staff-portal/staff-directory")' in backlog
+    # The route decorator spans lines since the structural capability dependency
+    # was added; pin the path plus both the structural and inline gates.
+    assert '"/staff-portal/staff-directory",' in backlog
+    assert 'require_capability("staff:read", get_current_user)' in backlog
     assert 'require_permission(user, "staff:read")' in backlog
     assert '"role": {"$in": sorted(STAFF_ROLES)}' in backlog
 

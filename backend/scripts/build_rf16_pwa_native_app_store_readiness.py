@@ -17,22 +17,23 @@ from core.rf16_pwa_native_app_store_readiness import (  # noqa: E402
 )
 
 
+# The V5 evidence package: the RF16 module, script, and test; the shell
+# configuration; the mobile build runbook that produces the build rows; the
+# founder decisions that fix the shell (FD-2026-09-09-13 and -23); and the
+# readiness report that grades the shell. The V4 planning documents the
+# package once carried (BUILD_NEXT_RF16 README, RF16 plan, BN22A plan,
+# refinement roadmap, PRD, app-store production readiness) were not
+# carried into V5 and are not evidence here.
 STATIC_PACKAGE_FILES = [
-    "BUILD_NEXT_RF16_PWA_NATIVE_APP_STORE_READINESS_README.md",
-    "docs/RF16_PWA_NATIVE_APP_STORE_READINESS.md",
-    "docs/RF16_PWA_NATIVE_APP_STORE_READINESS_PLAN.md",
     "backend/core/rf16_pwa_native_app_store_readiness.py",
     "backend/scripts/build_rf16_pwa_native_app_store_readiness.py",
     "backend/tests/test_rf16_pwa_native_app_store_readiness.py",
-    "outputs/rf16_pwa_native_app_store_readiness_report.md",
     "frontend/package.json",
     "frontend/package-lock.json",
     "frontend/capacitor.config.json",
-    "docs/REFINEMENT_ROADMAP.md",
-    "docs/REFINEMENT_MASTER_FIX_LIST.md",
-    "memory/PRD.md",
-    "docs/BN22A_CAPACITOR_NATIVE_READINESS_PLAN.md",
-    "docs/APP_STORE_PRODUCTION_READINESS.md",
+    "docs/MOBILE_BUILD_RUNBOOK.md",
+    "docs/FOUNDER_DECISIONS_2026-09-09.md",
+    "docs/READINESS_EVALUATION_REPORT.md",
 ]
 
 NATIVE_PACKAGE_ROOTS = [
@@ -79,7 +80,7 @@ def main() -> int:
         zip_path = Path(args.zip_output)
         if not zip_path.is_absolute():
             zip_path = ROOT / zip_path
-        _write_package(zip_path)
+        _write_package(zip_path, report_path=output_path)
         print(f"RF16 package written: {zip_path}")
 
     source_blockers = [
@@ -114,7 +115,10 @@ def _excluded_from_package(relative: str) -> bool:
     return bool(parts & EXCLUDED_PACKAGE_PARTS)
 
 
-def _write_package(zip_path: Path) -> None:
+REPORT_PACKAGE_NAME = "outputs/rf16_pwa_native_app_store_readiness_report.md"
+
+
+def _write_package(zip_path: Path, report_path: Path | None = None) -> None:
     manifest = _package_manifest()
     missing = [item for item in manifest if not (ROOT / item).is_file()]
     if missing:
@@ -125,6 +129,10 @@ def _write_package(zip_path: Path) -> None:
     with ZipFile(zip_path, "w", ZIP_DEFLATED) as zf:
         for item in manifest:
             zf.write(ROOT / item, item)
+        # The report this run just wrote rides along under its canonical name
+        # wherever --output put it, so the package is self-describing.
+        if report_path is not None and report_path.is_file():
+            zf.write(report_path, REPORT_PACKAGE_NAME)
 
 
 if __name__ == "__main__":

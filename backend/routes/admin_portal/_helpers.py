@@ -58,6 +58,11 @@ SECTION_CAPABILITIES: Dict[str, List[str]] = {
     "integrations":  ["super_admin", "platform_admin", "billing_admin", "read_only_auditor"],
     "settings":      ["super_admin", "platform_admin"],
     "audit_logs":    ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
+    # FD-2026-09-09-31: the assist console (any account, any horse, any
+    # facility, reason-required and audited) is support work; the feature
+    # usability view is readable by every platform role.
+    "assist":        ["super_admin", "platform_admin", "support_admin"],
+    "features":      ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
 }
 
 
@@ -111,6 +116,9 @@ _ACTIVITY_EXCLUDE_PREFIXES = (
     "admin.portal.read.integrations",
     "admin.portal.read.integration_detail",
     "admin.portal.read.settings",
+    # FD-31 assist reads (core/platform_assist.py): audited in full, kept
+    # out of the curated feed so support work does not flood it.
+    "admin.assist.read.",
 )
 
 

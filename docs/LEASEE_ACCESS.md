@@ -1,0 +1,37 @@
+# Leasee access: grants, revocation, and audit history (FD-2026-09-09-08)
+
+Status: `BUILT` — founder decision, 9 Sep 2026: the leasee grant and revocation model is launch scope for any leasee-access claim. Owner or trainer invites remain allowed, owner oversight is retained, and revocation/audit history must be built before leasee access is marketed or piloted. RF5 and RF7 recorded the rule ("leasee access is invite-only from the horse owner or the horse's assigned trainer, while the owner keeps oversight access") without a data model. The model is `core/leasee_grants.py`; the surfaces are `routes/leasee_grants.py`; the tests are `backend/tests/test_leasee_grants.py`.
+
+Since 10 Sep 2026 the FD-08 lessee grant is one category beside the generalised horse-ledger access grants of FD-2026-09-09-27 (`docs/HORSE_LEDGER_ACCESS.md`): providers, prospective trainers, boarding facilities, and prospective buyers or lessees, with identity-only redaction and owner-approved custodian removal. The rules below are unchanged for the lessee category.
+
+## The rule
+
+- **Who may grant.** The horse's owner (any owner field on the horse), the horse's assigned trainer (`trainer_id` / `trainer_user_id`), or a barn admin or manager acting with oversight. Nobody else, and never the lessee themselves.
+- **Who may be a lessee.** An owner, guardian, or rider account (`horse_owner`, `parent`, `rider`) that is a member of the horse's barn. A grant to an email with no account yet waits as `pending` and becomes `active` when that email creates an account in the barn (marketplace sign-up) or accepts a barn invite into it. Cross-barn grants are refused: invite the person into the barn first.
+- **What a grant gives.** Read access on the owner-safe surfaces (owner-portal horse list, horse ledger, owner updates, owner-portal feeds) and the owner request contract, for that horse only. Nothing else: no invoices, no billing, no staff or admin surfaces, no other horses.
+- **Owner oversight.** The owner sees every grant on their horse with its full history and may revoke any of them, including one a trainer issued. A trainer may revoke only the grants they issued. Admins and managers may view and revoke any.
+- **Revocation and expiry.** A grant may carry `ends_at`; reads treat an active grant past that time as expired, and the admin/manager expiry pass makes it durable. Revocation records who, when, and why. Every grant, activation, revocation, and expiry is audited (`leasee_grant.*`) and appended to the grant's own `history`.
+
+## How enforcement works
+
+An active grant puts the lessee's user id into the horse's `lessee_user_ids` list; the owner-safe clause lists in `routes/horse_ledger.py`, `routes/backlog.py` (owner-portal feeds), and `routes/owner_updates.py` match that field exactly as they match `owner_user_ids`. Revoking or expiring the grant removes the id, so every read path follows the grant without knowing about it. The grants collection (`horse_access_grants`, `grant_type: "lessee"`) is the source of truth and the audit history.
+
+## Surfaces
+
+| Route | Who | What |
+| --- | --- | --- |
+| `POST /horses/{horse_id}/leasee-grants` | owner, assigned trainer, admin, manager | grant by `user_id` or `email`; optional `ends_at`, `note`; `active` when the account exists in the barn, else `pending` |
+| `GET /horses/{horse_id}/leasee-grants` | the same | every grant on the horse with history, the grantee's name and role, the active lessee ids |
+| `POST /horses/{horse_id}/leasee-grants/{grant_id}/revoke` | owner (any), trainer (own), admin, manager | revoke with a reason; idempotent on an already revoked or expired grant |
+| `GET /me/leasee-grants` | the lessee | their own active grants with the horse |
+| `POST /leasee-grants/expire-run` | admin, manager | durable expiry for grants past `ends_at` in the caller's barn |
+
+## In the app
+
+`frontend/src/components/LeaseeGrantsPanel.jsx` is the one panel behind every surface: the owner's horse view (`/owner/horses/{id}`, a "Leasee access" section under the passport transfer panel), the staff horse profile (`/horses/{id}`, a "Leasee access" tab for admins, managers, and trainers), and the owner portal (a "Leasee access" card listing the horses the signed-in person follows as a lessee). The panel grants by email or user id with an optional end date and note, lists live grants with a history toggle and an ended-access list, offers revoke to the owner and oversight roles for any grant and to a trainer for the grants they issued, and hides itself when the backend says the viewer may not see grants. The backend enforces every rule; the panel only reflects it.
+
+## What this does not do
+
+- It does not grant billing visibility or make the lessee a payer; invoices stay with the owner.
+- It does not move a horse between barns or create the lessee's account; the barn invite flow does that.
+- It does not claim a marketed leasee product: the RF5 and RF7 launch-claim boundaries stand until this model has been through the official staging UAT (RF18/RF19).

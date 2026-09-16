@@ -20,27 +20,35 @@ class RF7Row:
 FOUNDER_DECISIONS = [
     {
         "decision": "Accept that RF7 hardens owner portal reads and owner request submission without implementing a leasee grant model.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF7, RF18",
-        "notes": "Leasee invites remain invite-only from the horse owner or assigned trainer, with owner oversight preserved, but grant/revocation data model work is deferred.",
+        "notes": "FD-2026-09-09-08: the leasee grant/revocation model is launch scope, no longer deferred. "
+                 "Previously: Leasee invites remain invite-only from the horse owner or assigned trainer, "
+                 "with owner oversight preserved, but grant/revocation data model work is deferred.",
     },
     {
         "decision": "Accept limited modified-individual-owner trial posture as documented but not fully enforced in RF7.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF7, RF18",
-        "notes": "Rider, guardian, and staff public self-signup must stay invite-first except the limited fallback path; server-side access caps remain RF18/UAT work.",
+        "notes": "Invite-first confirmed 9 Sep; limited-trial enforcement is launch scope (FD-2026-09-09-02). "
+                 "Previously: Rider, guardian, and staff public self-signup must stay invite-first except the "
+                 "limited fallback path; server-side access caps remain RF18/UAT work.",
     },
     {
         "decision": "Accept Owner Updates lifecycle as canonical for owner-trust updates.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF6, RF7, RF17",
-        "notes": "Feature-module owner media updates remain migration/hide candidates and must not be presented as the canonical owner-update workflow.",
+        "notes": "FD-2026-09-09-25: Owner Updates is canonical. Previously: Feature-module owner media "
+                 "updates remain migration/hide candidates and must not be presented as the canonical "
+                 "owner-update workflow.",
     },
     {
         "decision": "Accept the legacy concierge service request workflow for staff/admin preview users while horse owners submit through owner-care-ledger requests.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF7, RF12",
-        "notes": "RF7 keeps staff approval/decline behavior intact; later payment/concierge billing truth stays RF12.",
+        "notes": "FD-2026-09-09-32: staff and admin preview users keep the legacy concierge workflow; owners submit "
+                 "through owner-care-ledger requests; concierge billing truth stays RF12. Accepted by proceeding with "
+                 "the recommended default on 9 Sep 2026.",
     },
 ]
 
@@ -106,7 +114,7 @@ def build_rf7_owner_client_portal_hardening(root: Path = ROOT) -> Dict[str, obje
                 ],
             )
             else "blocked",
-            evidence="Horse-owner and guardian submissions now go through the owner-care-ledger request route, which validates owner/guardian horse linkage, rate limits, and strips staff notes on owner/guardian reads.",
+            evidence="Horse-owner and guardian submissions now go through the owner-care-ledger request route, which validates owner/guardian horse linkage and rate limits; under FD-2026-09-09-28 the owner reads their own request rows whole, manager note included.",
             next_action="Keep the legacy `/service-requests` approval workflow for staff/admin preview users until RF12 decides concierge billing/payment truth.",
         ),
         RF7Row(
@@ -139,7 +147,7 @@ def build_rf7_owner_client_portal_hardening(root: Path = ROOT) -> Dict[str, obje
                     '@router.get("/horse-ledger/{horse_id}/owner-summary")',
                     '@router.post("/horse-ledger/{horse_id}/owner-service-requests")',
                     '@router.get("/horse-ledger/{horse_id}/owner-service-requests")',
-                    "_strip_staff_note",
+                    "_owner_request_projection",
                     "_OWNER_RATE_CAP",
                     'role not in {"horse_owner", "parent"}',
                     "_is_horse_guardian_for",
@@ -202,7 +210,7 @@ def build_rf7_owner_client_portal_hardening(root: Path = ROOT) -> Dict[str, obje
                 [
                     "limited_individual_owner_trial",
                     "leasee_invite_rule",
-                    "Riders, guardians, and staff without an invite",
+                    "Staff without an invite",
                     "invite-only from the horse owner or the horse's assigned trainer",
                 ],
             )

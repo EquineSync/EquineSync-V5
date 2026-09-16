@@ -6,6 +6,7 @@ import { ChevronDown } from "lucide-react";
 import { InvoiceLineItems } from "../components/InvoiceLineItems";
 import { InvoiceBreakdown } from "../components/InvoiceBreakdown";
 import { normalizeInvoiceForDisplay, isPastDue, statusTone } from "../lib/invoices";
+import ConnectStatusPanel from "../components/ConnectStatusPanel";
 
 function InvoiceRow({ inv, onPay }) {
   const [open, setOpen] = useState(false);
@@ -72,6 +73,9 @@ export default function Billing() {
     <div data-testid="billing-page">
       <div className="mb-4"><Logo size={68} /></div>
       <PageHeader eyebrow="Finance" title="Billing & Revenue" subtitle="Invoice status, overdue alerts and revenue per owner and horse." />
+
+      {/* Barn Connect status (routes/billing.py): hidden for roles the backend refuses. */}
+      <ConnectStatusPanel surface="barn" testid="barn-connect-status" className="!mb-8" />
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-8">
         <Card><div className="label-eyebrow">Open</div><div className="font-display text-4xl mt-2 text-equine-lilac">{money(totals.open)}</div></Card>

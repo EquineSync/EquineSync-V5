@@ -64,15 +64,6 @@ const KV = ({ label, value }) => (
   </div>
 );
 
-const HiddenPlaceholder = ({ label }) => (
-  <div
-    data-testid={`horse-ledger-empty-${label}`}
-    className="text-[12.5px] text-equine-platinum/45 italic py-2"
-  >
-    Operational — staff only.
-  </div>
-);
-
 const EditButton = ({ section, onClick }) => (
   <button
     type="button"
@@ -420,7 +411,7 @@ export default function CareLedgerTab({ horseId }) {
           <div className="label-eyebrow">Care Ledger</div>
           <div className="text-[12.5px] text-equine-platinum/55 mt-1">
             {isOwner
-              ? "Owner view — operational details visible to your barn's staff only."
+              ? "Owner view — the full ledger. Everything recorded about your horse is here (FD-2026-09-09-28)."
               : canEdit
                 ? "Staff view — full operational profile. Tap Edit on any section."
                 : "Staff view — full operational profile."}
@@ -466,7 +457,7 @@ export default function CareLedgerTab({ horseId }) {
             <KV label="Access type" value={data.hay_access.structured.access_type} />
             <KV label="Hay type" value={data.hay_access.structured.hay_type} />
             <KV label="Per feeding" value={data.hay_access.structured.quantity_per_feeding} />
-            {!isOwner && Array.isArray(data.hay_access.structured.hay_nets) && (
+            {Array.isArray(data.hay_access.structured.hay_nets) && (
               <KV label="Hay nets" value={`${data.hay_access.structured.hay_nets.length} configured`} />
             )}
           </>
@@ -479,9 +470,7 @@ export default function CareLedgerTab({ horseId }) {
       <SectionShell id="stall_bedding" title={SECTION_LABELS.stall_bedding}
                     canEdit={canEdit && !isOwner}
                     onEdit={() => openDrawer("stall_bedding")}>
-        {isOwner ? (
-          <HiddenPlaceholder label="stall_bedding" />
-        ) : data.stall_bedding?.structured ? (
+        {data.stall_bedding?.structured ? (
           <>
             <KV label="Stall" value={data.stall_bedding.structured.stall_number} />
             <KV label="Bedding type" value={data.stall_bedding.structured.bedding_type} />
@@ -504,9 +493,7 @@ export default function CareLedgerTab({ horseId }) {
       <SectionShell id="handling_behavior" title={SECTION_LABELS.handling_behavior}
                     canEdit={canEdit && !isOwner}
                     onEdit={() => openDrawer("handling_behavior")}>
-        {isOwner ? (
-          <HiddenPlaceholder label="handling_behavior" />
-        ) : (
+        {(
           <StructuredLegacyEnvelope envelope={data.handling_behavior} />
         )}
       </SectionShell>
@@ -552,7 +539,7 @@ export default function CareLedgerTab({ horseId }) {
         )}
       </SectionShell>
 
-      {/* Service providers (staff view only — owners see hidden list per backend) */}
+      {/* Service providers — staff and, under FD-2026-09-09-28, the owner see the same list */}
       <SectionShell id="service_providers" title="Service providers"
                     canEdit={canEdit && !isOwner}
                     onEdit={() => openDrawer("provider_new")}>
@@ -1130,10 +1117,10 @@ function VisibilityPolicyDrawer({ horseId, onClose, onSaved }) {
             eyebrow="Privacy · Care Ledger"
             onClose={onClose} onSave={save} saving={saving} error={error}>
       <p className="text-[12px] text-equine-platinum/60 leading-relaxed">
-        Pick the operational details this horse&apos;s owner is allowed to see.
-        Staff-only sections (Stall &amp; Bedding, Behavior &amp; Handling,
-        Service Providers, etc.) stay hidden regardless of this policy —
-        privacy is enforced on the server.
+        Since 10 Sep 2026 (FD-2026-09-09-28) the horse&apos;s owner reads the
+        full ledger; this policy no longer narrows what the owner sees. It
+        still shapes the care snapshot handed to a new owner in a passport
+        transfer.
       </p>
       {Object.entries(POLICY_KEYS).map(([section, keys]) => (
         <div key={section} className="border border-equine-silver/10 rounded p-3"
@@ -1645,7 +1632,7 @@ function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved 
               options={["ok", "needs_attention", "missed", "not_applicable"]}
               testid="daily-check-drawer-status" />
       {renderPayloadFields()}
-      <TextArea label="Notes (staff-only — never shown to owners)"
+      <TextArea label="Notes (the horse's owner sees these)"
                 name="notes" value={notes} onChange={(_, v) => setNotes(v)}
                 testid="daily-check-drawer-notes" rows={3} />
     </Drawer>
@@ -1852,7 +1839,7 @@ function AlertCloseDrawer({ horseId, alert, onClose, onSaved }) {
       saveLabel="Close alert"
     >
       <TextArea
-        label="Resolution note (staff-only — never shown to owners)"
+        label="Resolution note (the horse's owner sees this)"
         name="resolution_note"
         value={note}
         onChange={(_, v) => setNote(v)}

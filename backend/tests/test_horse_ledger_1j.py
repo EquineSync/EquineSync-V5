@@ -2,8 +2,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCREENSHOT_DIR = ROOT / "outputs" / "horseops_1j_screenshots"
-README = ROOT / "PHASE_HORSEOPS_1J_README.md"
+SCREENSHOT_DIR = ROOT / "docs" / "mobile" / "horseops_1j_screenshots"
+README = ROOT / "docs" / "mobile" / "PHASE_HORSEOPS_1J_README.md"
 
 EXPECTED_SCREENSHOTS = [
     "staff-care-ledger-mobile.jpg",

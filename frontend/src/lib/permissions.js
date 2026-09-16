@@ -28,6 +28,11 @@ export const ROLE_GROUPS = {
   ownerPortal: ["admin", "barn_manager", "trainer", ...OWNER_ROLES],
   barnManage: BARN_MANAGE_ROLES,
   subscriptionBilling: SUBSCRIPTION_BILLING_ROLES,
+  // Community help (founder decisions 4–5 Sep and 8 Sep 2026): members who
+  // opt in (rider / owner / guardian) plus the staff who switch it on and
+  // review it (admin / barn manager / trainer). Mirrors the backend's
+  // MEMBER_ROLES | REVIEWER_ROLES in core/community_help.py.
+  communityHelp: ["admin", "barn_owner", "barn_manager", "trainer", "rider", ...OWNER_ROLES],
 };
 
 export const canAccessRole = (user, roles) => {
@@ -95,6 +100,8 @@ export const ADMIN_SECTION_CAPS = {
   integrations:  ["super_admin", "platform_admin", "billing_admin", "read_only_auditor"],
   settings:      ["super_admin", "platform_admin"],
   audit_logs:    ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
+  assist:        ["super_admin", "platform_admin", "support_admin"],
+  features:      ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
 };
 
 export const canSeeAdminSection = (user, sectionKey) => {

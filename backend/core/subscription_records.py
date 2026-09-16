@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from core.entitlements import (
+    STORE_PROVIDER_PLATFORMS,
     empty_extra_quantities,
     normalize_plan_code,
     plan_by_code,
@@ -22,7 +23,9 @@ def account_subscription_shape(subscription: Mapping[str, Any]) -> dict[str, Any
     provider = subscription.get("billing_provider") or (
         "stripe" if subscription.get("stripe_subscription_id") or subscription.get("stripe_customer_id") else "manual"
     )
-    platform = subscription.get("purchase_platform") or ("web" if provider == "stripe" else "admin")
+    platform = subscription.get("purchase_platform") or (
+        "web" if provider == "stripe" else STORE_PROVIDER_PLATFORMS.get(provider, "admin")
+    )
     return {
         "account_id": account_id,
         "subscription_id": subscription.get("id") or subscription.get("stripe_subscription_id"),
@@ -41,6 +44,12 @@ def account_subscription_shape(subscription: Mapping[str, Any]) -> dict[str, Any
         "stripe_price_id": subscription.get("stripe_price_id"),
         "apple_original_transaction_id": subscription.get("apple_original_transaction_id"),
         "apple_product_id": subscription.get("apple_product_id"),
+        # FD-2026-09-11-03 store rows: product id, store, environment, and a
+        # short transaction hash; never a raw store transaction id.
+        "store": subscription.get("store"),
+        "store_product_id": subscription.get("store_product_id"),
+        "store_environment": subscription.get("store_environment"),
+        "store_transaction_hash": subscription.get("store_transaction_hash"),
         **{
             key: int(subscription.get(key) or 0)
             for key in empty_extra_quantities()

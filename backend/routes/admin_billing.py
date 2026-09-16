@@ -26,6 +26,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core.audit import record as audit_record
+from core.billing_provisioning import CYCLE_MONTHS
+from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 from core.permissions import require, require_capability
 
 # Statuses that imply revenue-committed subscriptions (committed MRR).
@@ -97,32 +99,29 @@ def _monthly_equivalent_cents(
          `_h_subscription_updated` only stores `stripe_price_id`, not
          the dollar amount.
 
-    Annual cycle → divided by 12. Returns 0 only when both sources are
-    missing or the cycle is unrecognised.
+    Annual cycle → divided by 12, six-month → divided by 6
+    (``core.billing_provisioning.CYCLE_MONTHS``). Returns 0 only when both
+    sources are missing or the cycle is unrecognised.
     """
     amount = sub.get("amount_cents")
     if not isinstance(amount, (int, float)) or amount <= 0:
         amount = None
 
     cycle = (sub.get("billing_cycle") or "").lower()
+    months = CYCLE_MONTHS.get(cycle)
+    if not months:
+        return 0
 
     if amount is None and plans_by_tier:
         plan = plans_by_tier.get(sub.get("plan_tier_code") or "")
         if plan:
-            if cycle == "annual":
-                amount = plan.get("annual_price_cents")
-            elif cycle == "monthly":
-                amount = plan.get("monthly_price_cents")
+            amount = plan.get(f"{cycle}_price_cents")
         if not isinstance(amount, (int, float)) or amount <= 0:
             amount = None
 
     if amount is None:
         return 0
-    if cycle == "annual":
-        return int(round(amount / 12))
-    if cycle == "monthly":
-        return int(amount)
-    return 0
+    return int(round(amount / months))
 
 
 async def _load_plans_by_tier(db) -> Dict[str, Dict[str, Any]]:
@@ -131,7 +130,7 @@ async def _load_plans_by_tier(db) -> Dict[str, Dict[str, Any]]:
     this in hot paths, hoist into a TTL cache."""
     plans = await db.plans.find(
         {}, {"_id": 0, "tier_code": 1,
-             "monthly_price_cents": 1, "annual_price_cents": 1},
+             "monthly_price_cents": 1, "six_month_price_cents": 1, "annual_price_cents": 1},
     ).to_list(length=100)
     return {p["tier_code"]: p for p in plans if p.get("tier_code")}
 
@@ -140,9 +139,24 @@ def _public_sub(sub: Dict[str, Any], *, owner_email: Optional[str] = None,
                 barn_name: Optional[str] = None,
                 plans_by_tier: Optional[Dict[str, Dict[str, Any]]] = None,
                 ) -> Dict[str, Any]:
-    """Projection of a `subscriptions` row safe to return to admins."""
+    """Projection of a `subscriptions` row safe to return to admins.
+
+    FD-2026-09-11-03: names the source that sold the subscription. A store
+    row's ``subscription_id`` is its own row id (``store_<account>``); its
+    store product id and environment are shown, never a store transaction
+    identifier.
+    """
+    provider = subscription_provider(sub)
     return {
         "subscription_id": sub.get("stripe_subscription_id") or sub.get("id"),
+        "billing_provider": provider,
+        "purchase_platform": sub.get("purchase_platform"),
+        "store": sub.get("store"),
+        "store_product_id": sub.get("store_product_id"),
+        "store_environment": sub.get("store_environment"),
+        "manage_through": manage_through_for(sub),
+        "store_managed": is_store_subscription(sub),
+        "stripe_actions_available": provider == "stripe",
         "barn_id": sub.get("barn_id"),
         "barn_name": barn_name,
         "owner_user_id": sub.get("owner_user_id"),
@@ -340,6 +354,10 @@ def build_router(*, db, get_current_user):
         plans_by_tier = await _load_plans_by_tier(db)
         sub = await db.subscriptions.find_one(
             {"stripe_subscription_id": subscription_id}, {"_id": 0})
+        if not sub:
+            # FD-2026-09-11-03: store rows have no Stripe id; they are
+            # addressed by their own row id.
+            sub = await db.subscriptions.find_one({"id": subscription_id}, {"_id": 0})
         if not sub:
             raise HTTPException(404, "Subscription not found")
 

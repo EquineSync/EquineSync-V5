@@ -1,0 +1,244 @@
+"""FD-2026-09-09-06 — required sign-up fields per public enrollment path.
+
+The founder's decision (docs/FOUNDER_DECISIONS_2026-09-09.md) fixes what
+each of the four public paths collects at sign-up. These tests pin that the
+public ``/auth/signup`` route refuses a thinner account for horse owners,
+trainers, barn owners, and service providers, accepts the decided shape,
+stores the decided fields, and leaves the rider path (invite-first with the
+limited fallback) exactly as it was.
+
+Fake DB (the repo's in-process auth harness), no Mongo, no network.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
+os.environ.setdefault("DB_NAME", "equinesync_test")
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+if str(BACKEND / "tests") not in sys.path:
+    sys.path.insert(0, str(BACKEND / "tests"))
+
+from _signup_fixtures import signup_fields  # noqa: E402
+from test_minor_account_policy import _Collection, _FakeDB, _age_birthdate  # noqa: E402
+
+from core import signup_requirements as rules  # noqa: E402
+from routes.auth import build_router as build_auth_router  # noqa: E402
+
+BASE = {"email": "who@example.com", "password": "longenough1", "full_name": "Who Ever"}
+
+
+class _DB(_FakeDB):
+    """The auth harness's fake DB, plus any collection the sign-up route
+    touches on the way (barn owners get onboarding progress, for one)."""
+
+    def __getattr__(self, name):
+        coll = _Collection([])
+        setattr(self, name, coll)
+        return coll
+
+
+@pytest.fixture(autouse=True)
+def _quiet_audit(monkeypatch):
+    """The audit trail writes through the real Motor client; stub it so a
+    Mongo-less run does not pay a server-selection timeout per request."""
+    captured = []
+
+    async def record(**kwargs):
+        captured.append(kwargs)
+
+    monkeypatch.setattr("core.audit.record", record)
+    return captured
+
+
+def _client():
+    db = _DB()
+    app = FastAPI()
+    app.include_router(build_auth_router(db), prefix="/api")
+    return TestClient(app), db
+
+
+def _post(client, role, **over):
+    body = {**BASE, "role": role, **signup_fields(role)}
+    profile = dict(body["profile"])
+    profile.update(over.pop("profile", {}))
+    body["profile"] = profile
+    body.update(over)
+    return client.post("/api/auth/signup", json=body)
+
+
+def _detail(resp):
+    return resp.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# The rule, as data
+# ---------------------------------------------------------------------------
+
+def test_the_four_decided_paths_and_their_fields_match_the_decision():
+    assert rules.DECIDED_PATH_ROLES == ("horse_owner", "trainer", "barn_owner", "service_provider")
+    assert rules.COMMON_REQUIRED == ("phone", "country", "state")
+    assert [f for f, _l, _a in rules.PROFILE_REQUIRED["horse_owner"]] == ["horse_name", "horse_relationship"]
+    assert [f for f, _l, _a in rules.PROFILE_REQUIRED["trainer"]] == [
+        "display_name", "facility_affiliation", "service_area", "role_type"]
+    assert [f for f, _l, _a in rules.PROFILE_REQUIRED["barn_owner"]] == [
+        "facility_name", "facility_address", "facility_role"]
+    assert [f for f, _l, _a in rules.PROFILE_REQUIRED["service_provider"]] == [
+        "provider_type", "billing_identity", "service_area"]
+    assert rules.PROFILE_OPTIONAL["horse_owner"] == ("facility_association",)
+    assert rules.LICENSED_PROVIDER_TYPES == ("veterinarian", "farrier")
+    doc = (ROOT / "docs" / "FOUNDER_DECISIONS_2026-09-09.md").read_text(encoding="utf-8")
+    assert "FD-2026-09-09-06" in doc and "credential/license field when applicable" in doc
+
+
+@pytest.mark.parametrize("role", rules.DECIDED_PATH_ROLES)
+def test_each_decided_path_accepts_the_decided_shape_and_stores_it(role):
+    client, db = _client()
+    r = _post(client, role)
+    assert r.status_code == 200, r.text
+    row = db.users.rows[0]
+    assert row["phone"] == "555-0100" and row["country"] == "US" and row["state"] == "KY"
+    consent = row["signup_consent"]
+    assert consent["terms_version"] == rules.TERMS_VERSION and consent["privacy_version"] == rules.PRIVACY_VERSION
+    assert consent["terms_accepted_at"] and consent["source"] == "marketplace_signup"
+    for field, _label, _allowed in rules.PROFILE_REQUIRED[role]:
+        assert row["profile"][field]
+    expected_status = "active" if role == "horse_owner" else "pending_review"
+    assert r.json()["user"]["role_status"] == expected_status  # FD-07: review gating unchanged
+
+
+@pytest.mark.parametrize("role", rules.DECIDED_PATH_ROLES)
+def test_a_thin_body_is_refused_with_every_missing_field_named(role):
+    """The pre-FD-06 minimal body (email, password, name, role) no longer
+    creates an account on a decided path."""
+    client, db = _client()
+    r = client.post("/api/auth/signup", json={**BASE, "role": role})
+    assert r.status_code == 422, r.text
+    d = _detail(r)
+    assert d["code"] == "signup_fields_required" and d["role"] == role
+    expected = ["phone", "country", "state", "accept_terms", "accept_privacy"] + [
+        f for f, _l, _a in rules.PROFILE_REQUIRED[role]]
+    assert d["missing"] == expected
+    assert d["invalid"] == {}
+    assert "Required sign-up fields are missing" in d["message"]
+    assert db.users.rows == []
+
+
+def test_consent_must_be_explicit_true_for_both_terms_and_privacy():
+    client, db = _client()
+    assert _detail(_post(client, "horse_owner", accept_terms=False))["missing"] == ["accept_terms"]
+    assert _detail(_post(client, "horse_owner", accept_privacy=None))["missing"] == ["accept_privacy"]
+    assert _detail(_post(client, "horse_owner", accept_terms=False, accept_privacy=False))["missing"] == [
+        "accept_terms", "accept_privacy"]
+    assert db.users.rows == []
+    assert _post(client, "horse_owner").status_code == 200
+
+
+def test_blank_strings_do_not_count_as_present():
+    client, _ = _client()
+    d = _detail(_post(client, "trainer", phone="   ", profile={"service_area": ""}))
+    assert d["missing"] == ["phone", "service_area"]
+
+
+def test_closed_vocabularies_are_enforced_and_case_normalised():
+    client, db = _client()
+    d = _detail(_post(client, "horse_owner", profile={"horse_relationship": "friend"}))
+    assert d["missing"] == [] and "horse_relationship" in d["invalid"]
+    assert "owner, co_owner, lessee, authorized_agent, rider, guardian, staff" in d["invalid"]["horse_relationship"]
+    assert _post(client, "horse_owner", profile={"horse_relationship": "Lessee"}).status_code == 200
+    assert db.users.rows[-1]["profile"]["horse_relationship"] == "lessee"
+    for role, field, bad in (("trainer", "role_type", "coach"), ("barn_owner", "facility_role", "tenant"),
+                             ("service_provider", "provider_type", "psychic"),
+                             ("service_provider", "billing_identity", "trust")):
+        d = _detail(_post(client, role, email=f"{role}-{field}@example.com", profile={field: bad}))
+        assert field in d["invalid"], (role, field)
+
+
+def test_credential_or_license_is_required_for_veterinarians_and_farriers_only():
+    client, db = _client()
+    for ptype in ("veterinarian", "farrier"):
+        d = _detail(_post(client, "service_provider", email=f"{ptype}@example.com",
+                          profile={"provider_type": ptype, "credential_license": ""}))
+        assert d["missing"] == ["credential_license"], ptype
+    ok = _post(client, "service_provider", email="body@example.com",
+               profile={"provider_type": "bodyworker", "credential_license": ""})
+    assert ok.status_code == 200, ok.text
+    assert "credential_license" not in db.users.rows[-1]["profile"]
+    vet = _post(client, "service_provider", email="vet@example.com",
+                profile={"provider_type": "veterinarian", "credential_license": "KY-VET-1234"})
+    assert vet.status_code == 200 and db.users.rows[-1]["profile"]["credential_license"] == "KY-VET-1234"
+
+
+def test_legacy_profile_keys_are_accepted_as_aliases():
+    client, db = _client()
+    r = _post(client, "barn_owner", profile={"facility_name": "", "barn_name": "Old Key Stables"})
+    assert r.status_code == 200, r.text
+    assert db.users.rows[-1]["profile"]["facility_name"] == "Old Key Stables"
+    r = _post(client, "service_provider", email="sp@example.com",
+              profile={"provider_type": "", "service_type": "hauler"})
+    assert r.status_code == 200 and db.users.rows[-1]["profile"]["provider_type"] == "hauler"
+
+
+def test_limited_individual_owner_trial_is_the_horse_owner_path():
+    """The invite-less rider/guardian/staff fallback creates a horse_owner
+    account; the facility, trainer, or provider it names is the association."""
+    client, db = _client()
+    r = _post(client, "horse_owner", enrollment_path="limited_individual_owner_trial",
+              profile={"horse_relationship": "guardian", "facility_or_provider_name": "Willow Barn",
+                       "facility_or_provider_contact": "barn@example.com"})
+    assert r.status_code == 200, r.text
+    row = db.users.rows[-1]
+    assert row["enrollment_path"] == "limited_individual_owner_trial"
+    assert row["profile"]["facility_association"] == "Willow Barn"
+    assert row["profile"]["horse_relationship"] == "guardian"
+
+
+def test_rider_path_is_unchanged_birthdate_gate_only():
+    """Riders stay invite-first with the limited fallback; FD-06 does not add
+    fields to that path, so the 6 Sep age gate is the only rule."""
+    client, db = _client()
+    thin = {**BASE, "role": "rider"}
+    assert client.post("/api/auth/signup", json=thin).status_code == 422  # birthdate
+    r = client.post("/api/auth/signup", json={**thin, "birthdate": _age_birthdate(30)})
+    assert r.status_code == 200, r.text
+    assert db.users.rows[-1]["signup_consent"] is None
+    assert rules.validate_marketplace_signup("rider", thin, None) == ([], {})
+
+
+def test_rejection_is_audited_and_writes_nothing(_quiet_audit):
+    captured = _quiet_audit
+    client, db = _client()
+    assert client.post("/api/auth/signup", json={**BASE, "role": "trainer"}).status_code == 422
+    assert db.users.rows == []
+    rejected = [c for c in captured if c["action"] == "auth.signup_rejected"]
+    assert len(rejected) == 1 and rejected[0]["outcome"] == "denied"
+    assert rejected[0]["metadata"]["role"] == "trainer" and "phone" in rejected[0]["metadata"]["missing"]
+    assert "password" not in str(rejected[0]["metadata"])
+
+
+def test_signup_page_collects_the_same_fields_before_creating_the_account():
+    src = (ROOT / "frontend" / "src" / "pages" / "Signup.jsx").read_text(encoding="utf-8")
+    assert 'REQUIRED_PATH_ROLES = new Set(["horse_owner", "trainer", "barn_owner", "service_provider"])' in src
+    for key in ("horse_relationship", "display_name", "facility_affiliation", "role_type", "facility_name",
+                "facility_address", "facility_role", "provider_type", "billing_identity", "credential_license"):
+        assert f'name: "{key}"' in src, key
+    assert 'data-testid="signup-country"' in src and 'data-testid="signup-state"' in src
+    assert 'data-testid="signup-accept-terms"' in src and 'data-testid="signup-accept-privacy"' in src
+    assert "accept_terms: form.accept_terms" in src and "accept_privacy: form.accept_privacy" in src
+    # The account is created after the profile and consent step, not before it.
+    assert src.index("await submitAccount()") > src.index("stepIdx === 1")
+    assert "signup_fields_required" in src
+    # The RF5-pinned limited-trial surfaces are untouched.
+    for pin in ("facility_or_provider_contact", "signup-step-limited-trial", "signup-finish-limited-trial",
+                "Continue with limited access", "signup-change-role-path", "signup-enrollment-context"):
+        assert pin in src, pin

@@ -5,6 +5,8 @@ import { Card, StatusPill } from "../components/Primitives";
 import { ArrowLeft } from "lucide-react";
 import CuratedTimeline from "../components/CuratedTimeline";
 import HorseOwnerUpdates from "../components/HorseOwnerUpdates";
+import LeaseeGrantsPanel from "../components/LeaseeGrantsPanel";
+import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 import CareLedgerTab from "./CareLedgerTab";
 import { useAuth } from "../context/AuthContext";
 
@@ -14,7 +16,7 @@ export default function HorseProfile() {
   const { id } = useParams();
   const { user } = useAuth();
   const canManage = ["admin", "barn_manager", "trainer"].includes(user?.role);
-  const TABS = canManage ? [...BASE_TABS, "Updates"] : BASE_TABS;
+  const TABS = canManage ? [...BASE_TABS, "Updates", "Leasee access", "Ledger access"] : BASE_TABS;
   const [horse, setHorse] = useState(null);
   const [meds, setMeds] = useState([]);
   const [vet, setVet] = useState([]);
@@ -114,6 +116,8 @@ export default function HorseProfile() {
       {tab === "Billing" && <Card hover={false}><p className="text-equine-platinum/60">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
       {tab === "Owner" && <Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p></Card>}
       {tab === "Updates" && canManage && <HorseOwnerUpdates horseId={id} />}
+      {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel horseId={id} /></Card>}
+      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel horseId={id} /></Card>}
     </div>
   );
 }

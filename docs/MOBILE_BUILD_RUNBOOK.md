@@ -1,0 +1,232 @@
+# Mobile build runbook (Capacitor shell, FD-2026-09-09-23)
+
+Status: `IN FORCE` — written 11 September 2026 for the closed production pilot. This is the script for a Claude Code session, or a person, on the founder's MacBook: it takes the repository from a checkout to an iOS simulator build, an Android debug build, the RF16 evidence package, installs on the founder's devices, and TestFlight and Google Play internal-testing uploads. The Windows laptop can do the Android half only.
+
+The shipping app is the **Capacitor shell** under `frontend/ios` and `frontend/android`, app name `EquineSync`, identity `com.equinesync.app`, wrapping the production web build. The Expo application under `mobile/` is not the product and is not built here. Store billing posture is web Stripe only (FD-2026-09-09-13): the shell carries no purchase or upgrade call to action.
+
+Secrets never enter the repository or this document. The vault policy (FD-OPS-036) applies to every key, certificate, keystore, and Firebase file named below.
+
+## 0. Prerequisites (once per machine)
+
+| Need | How |
+| --- | --- |
+| Xcode 16 or later with the iOS simulator runtime | Mac App Store, then `xcodebuild -version` and `xcrun simctl list runtimes` |
+| Apple Developer Program team on this Mac | Xcode › Settings › Accounts, signed in with the founder's Apple ID |
+| Android Studio with SDK Platform 36 and build tools, and a JDK 21 | `java -version` prints 21 (Capacitor 8's Android library compiles for Java 21; a 17 JDK fails with "invalid source release: 21"); `ANDROID_HOME` set |
+| Node 22 | `node -v`; use `nvm use 22` if needed. The Capacitor CLI (`cap sync`) refuses Node below 22; the web CI jobs still run on 20 |
+| Python 3.11 with the backend dev requirements | `python3.11 -m venv .venv && source .venv/bin/activate && pip install -r backend/requirements-dev.txt` (see `CLAUDE.md`) |
+| Maestro, for screenshot and Sentry-proof flows | `curl -Ls "https://get.maestro.mobile.dev" \| bash` |
+| Devices | iPhones and iPads in Developer Mode and trusted by this Mac; Android devices with USB debugging on |
+
+Vault entries the later steps read: the App Store Connect API key (key id, issuer id, and the `.p8` file), the Android upload keystore and its passwords, the Google Play service-account JSON, and, once FD-2026-09-11-02 is recorded, the Firebase `google-services.json` and `GoogleService-Info.plist`.
+
+## 1. Web build
+
+The shell wraps `frontend/build`. Build it against the API the pilot uses.
+
+```bash
+cd frontend
+npm ci --legacy-peer-deps            # React 19 against packages declaring React 18; the flag is required
+REACT_APP_BACKEND_URL="https://<pilot-api-host>" npm run build
+```
+
+`REACT_APP_BACKEND_URL` is baked into the bundle at build time. For the staging rehearsal use the staging API; for the pilot build use the production API. Never point a store build at localhost.
+
+## 2. Sync the shell
+
+```bash
+cd frontend
+npx cap sync ios
+npx cap sync android
+```
+
+`cap sync` copies `build/` into both native projects and installs the native plugins declared in `package.json`. Run it after every web build and after any plugin change.
+
+## 3. iOS simulator build (RF16 evidence)
+
+```bash
+cd frontend
+xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
+  -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+  CODE_SIGNING_ALLOWED=NO build
+```
+
+Leave DerivedData at its default location: the RF16 report looks for `~/Library/Developer/Xcode/DerivedData/App-*/Build/Products/Debug-iphonesimulator/App.app`.
+
+## 4. Android debug build (RF16 evidence)
+
+```bash
+cd frontend/android
+./gradlew assembleDebug --no-daemon
+ls app/build/outputs/apk/debug/app-debug.apk
+```
+
+## 5. RF16 evidence package
+
+With the web build, the simulator build, and the debug APK present:
+
+```bash
+cd <repo root>
+source .venv/bin/activate
+python backend/scripts/build_rf16_pwa_native_app_store_readiness.py \
+  --output outputs/rf16_pwa_native_app_store_readiness_report.md \
+  --zip-output outputs/rf16_pwa_native_app_store_readiness_package.zip \
+  --fail-on-source-blockers
+```
+
+The report's overall status should read `ready` on the Mac (every build row present). Commit the report as `docs/mobile/rf16_pwa_native_app_store_readiness_report.md` through a pull request (`outputs/` is git-ignored); the zip is an artifact, not a commit. The committed copy from 11 Sep 2026 came from the workflow's run 34637819822. The same script runs on the GitHub Actions macOS workflow (`.github/workflows/native-builds.yml`, manual dispatch) so the evidence is reproducible without this machine.
+
+## 6. Run on the founder's devices
+
+```bash
+cd frontend
+npx cap run ios --list          # simulators and connected iPhones and iPads
+npx cap run ios --target "<udid>"
+npx cap run android --list      # emulators and connected Android devices
+npx cap run android --target "<serial>"
+```
+
+For a physical iPhone or iPad the first run needs a development signing team: open `ios/App/App.xcodeproj` in Xcode once, select the team under Signing & Capabilities, and let Xcode create the development profile. The bundle identifier stays `com.equinesync.app`.
+
+Walk the pilot surfaces on each device class (phone, tablet, Android) and record findings as tickets per `docs/PILOT_SUPPORT_RUNBOOK.md`. Screenshots for the BN2 mobile matrix and the store listings are taken here; keep them redacted per `docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md` (test accounts only).
+
+## 7. TestFlight
+
+1. Create the App Store Connect record for `com.equinesync.app` once (Cowork workstream A). Bump `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in the Xcode project for every upload.
+2. Archive and export with the App Store Connect API key from the vault (never the Apple ID password):
+
+```bash
+cd frontend
+xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release \
+  -destination 'generic/platform=iOS' -archivePath build/App.xcarchive archive
+xcodebuild -exportArchive -archivePath build/App.xcarchive \
+  -exportOptionsPlist ios/ExportOptions.plist -exportPath build/export \
+  -allowProvisioningUpdates \
+  -authenticationKeyPath "<path to AuthKey_XXXX.p8 from the vault>" \
+  -authenticationKeyID "<key id>" -authenticationKeyIssuerID "<issuer id>"
+xcrun altool --upload-app --type ios --file build/export/App.ipa \
+  --apiKey "<key id>" --apiIssuer "<issuer id>"
+```
+
+`ios/ExportOptions.plist` uses `method` `app-store-connect` and `destination` `export`; create it once and commit it (it holds no secret).
+3. In App Store Connect, add the build to the `Pilot` internal tester group. Internal testers need no review; external groups do.
+
+## 8. Google Play internal testing
+
+1. Create the Play Console app and the `Pilot` internal testing track once (Cowork workstream A). Bump `versionCode` and `versionName` in `android/app/build.gradle` for every upload.
+2. Sign with the upload keystore from the vault. Keep the keystore and its passwords out of the repository; reference them through `~/.gradle/gradle.properties` or environment variables that `android/app/build.gradle`'s signing config reads.
+
+```bash
+cd frontend/android
+./gradlew bundleRelease --no-daemon
+ls app/build/outputs/bundle/release/app-release.aab
+```
+
+3. Upload the AAB to the internal testing track in the Play Console (or with `fastlane supply` using the service-account JSON from the vault) and add the pilot testers' Google accounts.
+
+## 9. Push notifications and crash monitoring (FD-2026-09-11-02)
+
+The shell delivers push through **Firebase Cloud Messaging on both platforms** (`@capacitor-firebase/messaging`, which returns an FCM token on iOS and Android) and reports native crashes through the **Sentry Capacitor SDK**. Both packages are in `frontend/package.json`; `npm ci --legacy-peer-deps` installs them and `npx cap sync` adds the native code.
+
+Firebase files, from the vault, never committed (both paths are ignored by git):
+
+- `frontend/android/app/google-services.json`
+- `frontend/ios/App/App/GoogleService-Info.plist` (add it to the App target in Xcode once: File › Add Files to "App", copy if needed, target App)
+
+One-time native steps:
+
+- Firebase console: the Android app `com.equinesync.app` and the iOS app `com.equinesync.app` exist, and the APNs authentication key is uploaded to the iOS app (Cowork workstream A).
+- Xcode: enable the **Push Notifications** capability and **Background Modes › Remote notifications** on the App target; this writes the entitlement file, which is committed.
+- Android: nothing beyond the file; `android/app/build.gradle` applies the Google services plugin when `google-services.json` is present.
+- iOS, beyond the file and the capability: `App/AppDelegate.swift` forwards the two APNs registration callbacks through the Capacitor notification names (`capacitorDidRegisterForRemoteNotifications`, `capacitorDidFailToRegisterForRemoteNotifications`), which `@capacitor-firebase/messaging` needs to pair the APNs token with an FCM token (plugin README, iOS section). Committed on 12 Sep 2026; without it the shell never obtains a token. The README's third callback (silent data-only messages) is deliberately not wired: RF16 adds no native background processing.
+- Firebase keeps two APNs authentication key slots per iOS app, Development and Production, and picks
+  one by the push environment of the build that registered the token. A Debug build installed from Xcode
+  uses a development profile (`aps-environment` = development), so it needs the Development slot; TestFlight
+  and App Store builds use the Production slot. Upload the same `.p8` to both. Firebase does not verify that
+  an uploaded file matches the typed Key ID: on 13 Sep 2026 a wrong file in the Development slot produced
+  `401 UNAUTHENTICATED / THIRD_PARTY_AUTH_ERROR` on every send while Apple accepted the vault key directly;
+  re-uploading the vault file (`APPLE_APNS_KEY_P8`, Key ID LSU9MK656R, Team D9UV2ZSFR5) fixed it at once.
+  Signing out and in does not always mint a new FCM token; a reinstall does.
+- API CORS for the shells: the iOS shell's origin is `capacitor://localhost` and the Android shell's is `https://localhost`. Neither is in `CANONICAL_PRODUCTION_CORS_ORIGINS` (`backend/core/config.py`) or the Render `CORS_ORIGINS` value (`render.yaml`), so the pilot API rejects the shells' requests at the preflight until both origins are added. Found on 12 Sep 2026 against the local API; the local proof set `CORS_ORIGINS` explicitly.
+- Android emulator proofs need a Google APIs system image (`system-images;android-36;google_apis;arm64-v8a`): on the plain AOSP image Firebase Cloud Messaging logs "Google Play services missing" and never returns a token. The emulator may also still carry the retired Expo harness under the same package id `com.equinesync.app`; `adb uninstall com.equinesync.app` before installing the shell, since the debug signatures differ and `adb install -r` fails.
+- The web app has no `appUrlOpen` handler, so no route inside the shell can be reached by URL; the monitoring-proof route is opened for the proof by pointing Capacitor's `server.url` at a local web server for that build only (never committed).
+
+Backend, on the pilot service (vault values): `FCM_PROJECT_ID` (the Firebase project id) and `FCM_SERVICE_ACCOUNT_FILE` (path to the service-account JSON placed on the service as a secret file). Until both are set, the founder's push proof answers 503 `fcm_not_configured`; delivery beyond the proof stays gated by the notification flags.
+
+Proof on a device: sign in on an iPhone and an Android as a barn manager, confirm the notification permission prompt, then run the founder's push proof (`POST /api/notifications/push-proof/send-me`, the same generic body the Expo harness used) and confirm the banner arrives on both. The Sentry proof is the web monitoring-proof page opened inside the shell; the event carries `service=equinesync-shell` and the platform tag.
+
+### 9.1 The shells' origin (founder decisions, 12 and 14 Sep 2026)
+
+`frontend/capacitor.config.json` sets `server.hostname` to `www.equine-sync.com` (the canonical web host
+from cutover, cutover plan section 4.6; it was `app.equine-sync.com` until 16 Sep 2026), so the shells serve
+the bundled web app as the canonical web host instead of `localhost`. The Android shell's origin is therefore
+`https://www.equine-sync.com`, the first entry of `CANONICAL_PRODUCTION_CORS_ORIGINS`. iOS cannot use `http`
+or `https` as its local scheme (WKWebView reserves them), so the iOS shell's origin is
+`capacitor://www.equine-sync.com`, also canonical; only a Capacitor iOS app can present that scheme. The
+previous `app.equine-sync.com` origins stay in the list for one release so an installed shell built before
+the change keeps working; remove them once the first `www`-origin build is on TestFlight and Play. Because
+the hostname is baked into the build, `npx cap sync` and a fresh build of both shells are required after
+this change (the synced copies under `ios/` and `android/` are gitignored). No per-service `CORS_ORIGINS`
+edit is needed, and no generic `localhost` origin is allowed. A side
+effect worth knowing: `window.location.origin` inside the shell is now the real web host, so return and
+share URLs the app builds from it are valid. Links to the web host open inside the shell.
+
+## 10. What to commit and what never to
+
+- Commit: the RF16 report under `outputs/`, `ios/ExportOptions.plist`, version bumps, and any shell change made through `cap sync`.
+- Never commit: `frontend/build`, `frontend/android/local.properties`, `frontend/android/app/build`, DerivedData, `.ipa`, `.aab`, `.apk`, keystores, `.p8` keys, Firebase config files, or screenshots that show a real account.
+
+## 11. Store subscriptions (FD-2026-09-11-03)
+
+Subscriptions are sold inside the shell through Apple In-App Purchase and Google Play Billing with RevenueCat as the store-billing layer; every priced tier at web parity, product ids `com.equinesync.app.<tier>.<monthly|six_month|annual>` identical on both stores (`backend/core/store_subscriptions.py` lists them: `python -c "from core.store_subscriptions import store_product_catalog; print(store_product_catalog())"` from `backend/`). Apple's price list ends at $1,000.00, so the three tiers whose annual price exceeds it sell a different term in the stores (FD-2026-09-14-01): Advanced Barn and Trainer + Lesson Program 50 sell monthly and **six-month** (the web sells the same six-month term at the same price), Elite Barn sells monthly only; their annual prices stay web-only. Sandbox during the pilot (FD-2026-09-11-04).
+
+### 11.1 The webhook (built, slice 2)
+
+The backend receives RevenueCat events at `POST /api/webhook/store-subscriptions` (`backend/routes/store_subscriptions_webhook.py`). Configure it once in the RevenueCat dashboard, Integrations › Webhooks:
+
+- URL: `https://<api host>/api/webhook/store-subscriptions`.
+- Authorization header value: the vault entry `REVENUECAT_WEBHOOK_SECRET`, set on the same service as an environment variable. Production refuses the webhook without it; a wrong header answers 401.
+- Send all event types; the receiver acknowledges and ignores the ones it does not act on.
+
+The app user id RevenueCat carries must be the EquineSync user id: the shell calls `Purchases.logIn(user.id)` after sign-in and before any purchase (slice 4). A purchase that started anonymously resolves through RevenueCat's aliases. An event for a user the backend does not know answers 503 and RevenueCat retries.
+
+What the receiver does with each event is documented at the top of the route module; the states it writes are the ones the Stripe webhook writes (`active`, `trialing`, `past_due`, `paused`, `canceled` with `cancel_at_period_end`), so nothing downstream learns which source sold the subscription. A store event that would activate an account already holding an active Stripe subscription does not displace it: the store row is written with `source_conflict`, the audit entry `store_subscription.source_conflict` is recorded, and support refunds through the store (`docs/PILOT_SUPPORT_RUNBOOK.md`). Raw store transaction identifiers are hashed before they land anywhere.
+
+### 11.2 The shell purchase flow (built, slice 4)
+
+`frontend/src/native/storeBilling.js` wraps the RevenueCat Capacitor SDK (`@revenuecat/purchases-capacitor` and `@revenuecat/purchases-capacitor-ui`, exact pins in `frontend/package.json`); `cap sync` adds the native code, as it does for push and Sentry. Nothing runs in a plain browser.
+
+- **Keys, at build time from the vault, never on the service and never committed**: `REACT_APP_REVENUECAT_KEY_IOS` and `REACT_APP_REVENUECAT_KEY_ANDROID` (the apps' public SDK keys). For a build against RevenueCat's Test Store (no store agreements needed; simulators and devices), set `REACT_APP_REVENUECAT_KEY_TEST_STORE` and `REACT_APP_REVENUECAT_USE_TEST_STORE=true`. A build without a key shows "In-app subscriptions are not available in this build" and offers nothing to buy.
+- **Identity**: the SDK is configured once per app run and `logIn(user.id)` runs whenever a session is live, before any purchase; logout calls `logOut`. This is the app user id contract the webhook receiver relies on.
+- **Purchase**: the membership page (`/billing/subscription`) lists the priced tiers; choosing one presents RevenueCat's paywall for the offering named after the plan code, which shows the packages the store sells for that tier (monthly and annual; monthly and six-month for Advanced Barn and Trainer + Lesson Program 50; monthly only for Elite Barn) and runs the native purchase sheet. The backend maps a six-month purchase from the product id suffix, not from the RevenueCat package identifier, so `$rc_six_month` needs no receiver change. Sign-up inside the shell hands the chosen tier to that page (`?store_tier=`). Enterprise and Community Program never appear in the shell.
+- **After the purchase** the backend is the source of truth: the shell polls `/subscriptions/me` until the webhook has written the store row (usually seconds), then reloads.
+- **Restore** ("Restore purchases", always visible in the shell) calls `restorePurchases`; **manage** ("Manage subscription", on a store-bought row) opens RevenueCat's Customer Center, which hands off to the store's own subscription management.
+- **One source at a time**: a subscription bought on the web shows "This subscription is managed outside the app" inside the shell with no purchase or portal action; a subscription bought in the app shows "managed through the App Store / Google Play" on the web with no Stripe portal, and a web checkout for that account answers 409 (slice 1).
+- **Pins**: `backend/tests/test_native_shell_store_posture.py` (the flow, the notes, no link-out) and RF16's `native_billing_present` / `native_billing_link_out_absent` / `direct_store_billing_absent` checks.
+
+### 11.3 Products, testers, and the sandbox purchase proof (founder side)
+
+- **Products**: one auto-renewable subscription per priced tier and cycle the stores sell, identifiers `com.equinesync.app.<tier>.<monthly|six_month|annual>`, prices at web parity; the list below is `python -c "from core.store_subscriptions import store_product_catalog; print(store_product_catalog())"` run in `backend/` on 14 Sep 2026. In RevenueCat: one entitlement and one offering per tier, identifier = plan code, packages `$rc_monthly` and `$rc_annual`, or `$rc_monthly` and `$rc_six_month` for Advanced Barn and Trainer + Lesson Program 50, or `$rc_monthly` only for Elite Barn (Cowork directive 4, FD-2026-09-14-01). Service Provider Premium annual is $179.99 on the web and in the stores ($180.00 is not an Apple price point; D-13, FD-2026-09-14-01). The three annual products created before the ceiling was known (Advanced Barn, Elite Barn, Trainer + Lesson Program 50) stay in App Store Connect unpriced and unattached in RevenueCat: never delete them, a deleted product id can never be reused. App Store Connect requires the first subscription to be submitted together with a new app version, so the first TestFlight build after the products exist carries them through App Review.
+
+  | Tier | Cycle | Product id (both stores) | Price |
+  | --- | --- | --- | --- |
+  | `individual_owner` | monthly | `com.equinesync.app.individual_owner.monthly` | $14.99 |
+  | `individual_owner` | annual | `com.equinesync.app.individual_owner.annual` | $149.00 |
+  | `service_provider_premium` | monthly | `com.equinesync.app.service_provider_premium.monthly` | $15.00 |
+  | `service_provider_premium` | annual | `com.equinesync.app.service_provider_premium.annual` | $179.99 |
+  | `private_owner_plus` | monthly | `com.equinesync.app.private_owner_plus.monthly` | $29.99 |
+  | `private_owner_plus` | annual | `com.equinesync.app.private_owner_plus.annual` | $299.00 |
+  | `starter_barn` | monthly | `com.equinesync.app.starter_barn.monthly` | $69.99 |
+  | `starter_barn` | annual | `com.equinesync.app.starter_barn.annual` | $699.00 |
+  | `advanced_barn` | monthly | `com.equinesync.app.advanced_barn.monthly` | $149.99 |
+  | `advanced_barn` | six_month | `com.equinesync.app.advanced_barn.six_month` | $749.99 |
+  | `elite_barn` | monthly | `com.equinesync.app.elite_barn.monthly` | $299.99 |
+  | `trainer_no_lesson` | monthly | `com.equinesync.app.trainer_no_lesson.monthly` | $59.99 |
+  | `trainer_no_lesson` | annual | `com.equinesync.app.trainer_no_lesson.annual` | $599.00 |
+  | `trainer_lesson_15` | monthly | `com.equinesync.app.trainer_lesson_15.monthly` | $99.99 |
+  | `trainer_lesson_15` | annual | `com.equinesync.app.trainer_lesson_15.annual` | $999.00 |
+  | `trainer_lesson_50` | monthly | `com.equinesync.app.trainer_lesson_50.monthly` | $179.99 |
+  | `trainer_lesson_50` | six_month | `com.equinesync.app.trainer_lesson_50.six_month` | $899.99 |
+- **Testers**: App Store Connect › Users and Access › Sandbox testers for the founder and pilot testers; Play Console › License testing for the same accounts on the `Pilot` internal track. Test Store builds need neither.
+- **The sandbox purchase proof (FD-2026-09-11-04)**: on an iPhone and an Android, signed in as a test account, open Membership, choose a plan, complete the sandbox purchase sheet, and confirm the page shows the plan active with "Manage subscription"; then `GET /api/subscriptions/me` (with the account's token) shows `billing_provider` `apple` or `google`, `store_environment` `sandbox`, and the plan. Record the plan, state, and amount only, never a transaction identifier or a screenshot of the store sheet with account details. Then "Restore purchases" on a second device signed in as the same account shows the plan there too. This proof moves the rubric item `store_subscriptions` to gated; the live activation proof at the public release moves it to launch-ready.
+

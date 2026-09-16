@@ -3,7 +3,10 @@ import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Logo } from "../components/Logo";
 import { Check, ArrowRight, ShieldCheck, Sparkles, Users, Calendar, FileText } from "lucide-react";
-import { annualSavingsPct, formatCents, sortPlans } from "../lib/subscriptionBilling";
+import {
+  CYCLE_LABEL, CYCLE_SUFFIX, availableCycles, cycleSavingsPct, effectiveCycle, formatCents, priceCentsForCycle,
+  sortPlans,
+} from "../lib/subscriptionBilling";
 import { api } from "../lib/api";
 import { PUBLIC_CAPABILITY_MATRIX } from "../lib/businessWorkflow";
 
@@ -160,11 +163,12 @@ const HIDDEN_LANDING_PRICING_TIERS = new Set([
 ]);
 
 const CONTACT_SALES_MAILTO = "mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry";
+// FD-2026-09-09-30: role links open the first profile type that creates the role.
 const LANDING_ROLE_SIGNUP_PATHS = {
-  horse_owner: "/signup?enrollment=individual_horse_owner&role=horse_owner",
-  barn_owner: "/signup?enrollment=barn_facility_owner&role=barn_owner",
-  service_provider: "/signup?enrollment=service_provider&role=service_provider",
-  trainer: "/signup?enrollment=trainer&role=trainer",
+  horse_owner: "/signup?profile_type=horse_owner&role=horse_owner",
+  barn_owner: "/signup?profile_type=equine_facility_owner&role=barn_owner",
+  service_provider: "/signup?profile_type=veterinarian_equine_health_professional&role=service_provider",
+  trainer: "/signup?profile_type=horse_trainer&role=trainer",
 };
 
 const buildLandingLimitBullet = (plan) => {
@@ -268,9 +272,16 @@ export default function Landing() {
             : p.description,
         bullets,
         popular: !!LANDING_POPULAR_BY_TIER[p.tier_code],
-        _savings: annualSavingsPct(p),
       };
     });
+  }, [livePlans]);
+
+  // The toggle offers every cycle some plan prices (monthly, six-month on the
+  // tiers Apple's price ceiling gave one, annual); a card whose plan does not
+  // price the chosen cycle shows its monthly price (effectiveCycle).
+  const toggleCycles = useMemo(() => {
+    const cycles = availableCycles(livePlans || []);
+    return cycles.length ? cycles : ["monthly", "annual"];
   }, [livePlans]);
 
   const goToEnrollment = (roleId) => {
@@ -328,8 +339,9 @@ export default function Landing() {
               designed to stay with the horse, so the next owner is not starting from a blank
               page. Barn operations, owner horse management, trainer programs, service-provider
               coordination, billing, documents, care records, and scheduling come together in
-              one calm platform. Public signup supports owners, barn operators, trainers, and
-              service providers. Rider, guardian, and staff accounts remain invitation-based.
+              one calm platform. Public signup supports owners, trainers, facility owners and
+              managers, service providers, riders over 18, parents and guardians, and prospective
+              owners. Staff accounts remain invitation-based.
             </p>
             <div className="mt-10 flex flex-wrap items-center gap-4">
               <button
@@ -487,7 +499,7 @@ export default function Landing() {
               role="tablist"
               aria-label="Billing cycle"
             >
-              {["monthly", "annual"].map((c) => (
+              {toggleCycles.map((c) => (
                 <button
                   key={c}
                   type="button"
@@ -499,7 +511,7 @@ export default function Landing() {
                       : "text-white/65 hover:text-white"
                   }`}
                 >
-                  {c}
+                  {CYCLE_LABEL[c]}
                 </button>
               ))}
             </div>
@@ -549,12 +561,11 @@ export default function Landing() {
             {plansForCycle.map((tier) => {
               const popular = !!tier.popular;
               const contactSales = !!tier.contact_sales;
-              const priceCents =
-                billingCycle === "annual" && tier.annual_price_cents != null
-                  ? tier.annual_price_cents
-                  : tier.monthly_price_cents;
+              const cardCycle = effectiveCycle(tier, billingCycle);
+              const priceCents = priceCentsForCycle(tier, cardCycle);
               const isFree = priceCents === 0;
-              const cycleLabel = billingCycle === "annual" ? "/ yr" : "/ mo";
+              const cycleLabel = CYCLE_SUFFIX[cardCycle];
+              const savings = cycleSavingsPct(tier, cardCycle);
 
               return (
                 <div
@@ -584,12 +595,12 @@ export default function Landing() {
                     </div>
                   )}
 
-                  {billingCycle === "annual" && tier._savings != null && (
+                  {cardCycle !== "monthly" && savings != null && (
                     <div
                       className="mt-2 text-[11px] tracking-[0.2em] uppercase text-equine-lavenderSoft"
                       data-testid={`pricing-savings-${tier.tier_code}`}
                     >
-                      Save {tier._savings}% vs. monthly
+                      Save {savings}% vs. monthly
                     </div>
                   )}
 

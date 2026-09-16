@@ -10,7 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, Mapping
 
-from core.billing_provisioning import PLAN_CATALOG, PLAN_ORDER
+from core.billing_provisioning import PLAN_CATALOG, PLAN_ORDER, plan_billing_cycles, plan_store_billing_cycles
 
 
 CANONICAL_PLAN_CODES = tuple(tier["tier_code"] for tier in PLAN_CATALOG)
@@ -42,8 +42,11 @@ USAGE_COUNTERS = (
     "lesson_participants",
 )
 
-PAYMENT_PROVIDERS = ("stripe", "apple", "manual", "comped")
-PURCHASE_PLATFORMS = ("web", "ios", "admin")
+# FD-2026-09-11-03: store subscriptions on both platforms. "apple" is the App
+# Store, "google" is Google Play; RevenueCat is the transport, not a provider.
+PAYMENT_PROVIDERS = ("stripe", "apple", "google", "manual", "comped")
+PURCHASE_PLATFORMS = ("web", "ios", "android", "admin")
+STORE_PROVIDER_PLATFORMS = {"apple": "ios", "google": "android"}
 
 INVITED_OWNER_PLAN_CODE = "free"
 DEFAULT_BILLING_PROVIDER = "manual"
@@ -139,9 +142,9 @@ def billing_channels_for_plan(plan: Mapping[str, Any]) -> list[str]:
     if plan.get("contact_sales"):
         return ["manual", "comped"]
     if plan.get("stripe_provisioned"):
-        # Stripe handles web purchases. Apple product IDs land later but the
-        # entitlement shape is ready for iOS-originated subscriptions.
-        return ["stripe", "apple"]
+        # Stripe handles web purchases; every priced tier is also sold in the
+        # App Store and Google Play at web parity (FD-2026-09-11-03).
+        return ["stripe", "apple", "google"]
     return ["manual"]
 
 
@@ -161,16 +164,35 @@ def plan_to_subscription_plan_shape(plan: Mapping[str, Any]) -> dict[str, Any]:
         "billing_channels": billing_channels_for_plan(plan),
         "stripe_product_id": plan.get("stripe_product_id"),
         "stripe_monthly_price_id": plan.get("stripe_price_id_monthly"),
+        "stripe_six_month_price_id": plan.get("stripe_price_id_six_month"),
         "stripe_annual_price_id": plan.get("stripe_price_id_annual"),
-        "apple_monthly_product_id": plan.get("apple_monthly_product_id"),
-        "apple_annual_product_id": plan.get("apple_annual_product_id"),
+        # One product id per cycle the stores sell, identical on both stores
+        # (core/store_subscriptions.py); None for a cycle the stores do not
+        # sell for this tier (D-14: Elite Barn annual, most tiers' six-month).
+        "store_monthly_product_id": _store_product_id_or_none(code, "monthly"),
+        "store_six_month_product_id": _store_product_id_or_none(code, "six_month"),
+        "store_annual_product_id": _store_product_id_or_none(code, "annual"),
+        "apple_monthly_product_id": _store_product_id_or_none(code, "monthly"),
+        "apple_six_month_product_id": _store_product_id_or_none(code, "six_month"),
+        "apple_annual_product_id": _store_product_id_or_none(code, "annual"),
         "monthly_amount": plan.get("monthly_price_cents"),
+        "six_month_amount": plan.get("six_month_price_cents"),
         "annual_amount": plan.get("annual_price_cents"),
+        "billing_cycles": list(plan_billing_cycles(plan)),
+        "store_billing_cycles": list(plan_store_billing_cycles(plan)),
         **included,
         "is_active": bool(plan.get("active", True)),
         "contact_sales": bool(plan.get("contact_sales")),
         "display_order": plan.get("display_order", PLAN_ORDER.get(code, 999)),
     }
+
+
+def _store_product_id_or_none(plan_code: str, cycle: str) -> str | None:
+    """Late import: core/store_subscriptions imports this module."""
+    from core.store_subscriptions import STORE_PURCHASABLE_PLAN_CODES, store_billing_cycles, store_product_id
+    if plan_code not in STORE_PURCHASABLE_PLAN_CODES or cycle not in store_billing_cycles(plan_code):
+        return None
+    return store_product_id(plan_code, cycle)
 
 
 def catalog_subscription_plan_shapes() -> list[dict[str, Any]]:
@@ -240,7 +262,7 @@ def subscription_to_account_limits_shape(
         "stripe" if sub.get("stripe_subscription_id") or sub.get("stripe_customer_id") else DEFAULT_BILLING_PROVIDER
     )
     platform = sub.get("purchase_platform") or (
-        "web" if provider == "stripe" else DEFAULT_PURCHASE_PLATFORM
+        "web" if provider == "stripe" else STORE_PROVIDER_PLATFORMS.get(provider, DEFAULT_PURCHASE_PLATFORM)
     )
     return {
         "account_id": account_id or sub.get("account_id") or sub.get("barn_id"),
@@ -254,6 +276,10 @@ def subscription_to_account_limits_shape(
         "stripe_subscription_id": sub.get("stripe_subscription_id"),
         "apple_original_transaction_id": sub.get("apple_original_transaction_id"),
         "apple_product_id": sub.get("apple_product_id"),
+        "store": sub.get("store"),
+        "store_product_id": sub.get("store_product_id"),
+        "store_environment": sub.get("store_environment"),
+        "store_transaction_hash": sub.get("store_transaction_hash"),
         "current_period_end": sub.get("current_period_end"),
         "last_verified_at": sub.get("last_verified_at"),
     }

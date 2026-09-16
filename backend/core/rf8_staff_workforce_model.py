@@ -20,21 +20,27 @@ class RF8Row:
 FOUNDER_DECISIONS = [
     {
         "decision": "Accept Task Engine as canonical over Staff Tasks while Staff Tasks remains migration/hide work.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF8, RF17",
-        "notes": "RF8 prevents new staff-task ID drift but does not migrate Staff Tasks into Task Engine.",
+        "notes": "FD-2026-09-09-25: Task Engine supersedes Staff Tasks; migration is launch scope. "
+                 "Previously: RF8 prevents new staff-task ID drift but does not migrate Staff Tasks into Task "
+                 "Engine.",
     },
     {
         "decision": "Approve a legacy staff-row backfill strategy.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF8, RF18",
-        "notes": "Legacy rows with only staff display names remain visible/admin-editable but are not self-service authorization truth.",
+        "notes": "FD-2026-09-09-25: legacy staff rows are backfilled into the canonical staff model. "
+                 "Previously: Legacy rows with only staff display names remain visible/admin-editable but are "
+                 "not self-service authorization truth.",
     },
     {
         "decision": "Decide when to retire admin payroll staff-name filtering.",
-        "status": "requires founder review",
+        "status": "decided 2026-09-09",
         "phase": "RF8, RF12",
-        "notes": "RF8 keeps `staff_user_id` as the stable payroll selector while preserving the old staff-name filter for admin compatibility.",
+        "notes": "FD-2026-09-09-25: retired after backfill verification. Previously: RF8 keeps "
+                 "`staff_user_id` as the stable payroll selector while preserving the old staff-name filter "
+                 "for admin compatibility.",
     },
 ]
 
@@ -83,7 +89,11 @@ def build_rf8_staff_workforce_model(root: Path = ROOT) -> Dict[str, object]:
             if _contains_all(
                 backlog,
                 [
-                    '@router.get("/staff-portal/staff-directory")',
+                    # The decorator now also carries the structural capability
+                    # dependency (test_capability_route_dependency_guard), so it
+                    # spans lines; pin the path and both gates.
+                    '"/staff-portal/staff-directory",',
+                    'require_capability("staff:read", get_current_user)',
                     'require_permission(user, "staff:read")',
                     '"role": {"$in": sorted(STAFF_ROLES)}',
                     '"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1',
@@ -159,11 +169,13 @@ def build_rf8_staff_workforce_model(root: Path = ROOT) -> Dict[str, object]:
                     'q["data.staff_user_id"] = body.staff_user_id',
                     '"staff_user_id": body.staff_user_id',
                     'q["data.staff_name"] = _exact_name_query(body.staff_name)',
+                    "launch_migrations.payroll_name_filter_retired(db)",
                 ],
             )
             else "blocked",
-            evidence="Payroll export keeps the stable `staff_user_id` filter; legacy `staff_name` remains an admin compatibility filter, not self-service authorization.",
-            next_action="RF12 should decide when the admin name filter can be retired from payroll/export tooling.",
+            evidence="Payroll export keeps the stable `staff_user_id` filter; the legacy `staff_name` filter "
+                     "stays only until the FD-25 backfill-verification signal reads true, then is refused (410).",
+            next_action="Apply the staff-identity backfill on production so the runner records the signal.",
         ),
         RF8Row(
             key="staff_tasks_task_engine_decision_deferred",

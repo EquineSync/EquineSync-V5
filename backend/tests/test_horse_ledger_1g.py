@@ -18,6 +18,7 @@ import pytest
 import requests
 from dotenv import load_dotenv
 from pymongo import MongoClient
+from _signup_fixtures import signup_fields  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
@@ -59,7 +60,7 @@ def _signup(role: str = "horse_owner") -> dict:
     r = requests.post(
         f"{API}/auth/signup",
         json={"email": email, "password": "securepass1",
-              "full_name": "HL1G Test", "role": role},
+              "full_name": "HL1G Test", "role": role, **signup_fields(role)},
         timeout=15,
     )
     r.raise_for_status()
@@ -258,7 +259,7 @@ def test_admin_portal_route_lock_includes_1g_horse_routes():
     from tests.test_admin_portal_admin7a import (
         LOCKED_GET_ROUTES, LOCKED_POST_ROUTES, LOCKED_PATCH_ROUTES,
     )
-    assert len(LOCKED_GET_ROUTES) == 29
+    assert len(LOCKED_GET_ROUTES) == 35  # 29 + 6 FD-2026-09-09-31 assist reads
     assert len(LOCKED_POST_ROUTES) == 10
     assert len(LOCKED_PATCH_ROUTES) == 1
     assert "/api/admin/portal/horses" in LOCKED_GET_ROUTES

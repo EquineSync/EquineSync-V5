@@ -33,6 +33,7 @@ export const FACILITY_ADMIN_NAVIGATION = [
       item("/staff", "Staff", "team"),
       item("/arena-schedule", "Schedule", "calendar"),
       item("/today", "Tasks", "tasks"),
+      item("/community-help", "Community Help", "clipboard"),
     ],
   },
   {
@@ -59,6 +60,7 @@ export const MANAGER_NAVIGATION = [
       item("/arena-schedule", "Schedule", "calendar"),
       item("/health", "Health Alerts", "health"),
       item("/review-queue", "Owner Requests", "requests", { reviewBadge: true }),
+      item("/community-help", "Community Help", "clipboard"),
     ],
   },
   {
@@ -83,13 +85,16 @@ export const TRAINER_NAVIGATION = [
       item("/arena-schedule", "Schedule", "calendar"),
       item("/health", "Health Alerts", "health"),
       item("/review-queue", "Owner Requests", "requests", { reviewBadge: true }),
+      item("/community-help", "Community Help", "clipboard"),
     ],
   },
   {
     label: "Program",
     items: [
       item("/barn-locations", "Facility", "map"),
-      item("/reports", "Reports", "reports"),
+      // No reports item here: /reports is the barn-management reports page
+      // (barn:manage on the backend, ROLE_GROUPS.admin on the route), so the
+      // link answered 403 for trainers. A trainer reports surface is future work.
       item("/messaging", "Messages", "messages"),
       item("/settings", "Settings", "settings"),
       item("/support", "Support", "support"),
@@ -108,6 +113,7 @@ export const BARN_OWNER_NAVIGATION = [
       item("/riders", "Riders", "profile"),
       item("/today", "Tasks", "tasks"),
       item("/messaging", "Messages", "messages"),
+      item("/community-help", "Community Help", "clipboard"),
       item("/settings", "Profile", "settings"),
       item("/support", "Support", "support"),
     ],
@@ -142,6 +148,7 @@ export const OWNER_NAVIGATION = [
       item(dashboardFor("owner"), "Health", "health"),
       item(dashboardFor("owner"), "Requests", "requests"),
       item(dashboardFor("owner"), "Billing", "billing"),
+      item("/community-help", "Community Help", "clipboard"),
       item("/owner-documents", "Documents", "documents"),
       item("/settings", "Profile", "settings"),
       item("/support", "Support", "support"),
@@ -160,6 +167,7 @@ export const INDIVIDUAL_OWNER_NAVIGATION = [
       item(dashboardFor("owner"), "Schedule", "calendar"),
       item(dashboardFor("owner"), "Requests", "requests"),
       item("/billing/subscription", "Membership", "billing"),
+      item("/community-help", "Community Help", "clipboard"),
       item("/owner-documents", "Documents", "documents"),
       item("/settings", "Profile", "settings"),
       item("/support", "Support", "support"),
@@ -177,6 +185,7 @@ export const GUARDIAN_NAVIGATION = [
       item(dashboardFor("guardian"), "Billing", "billing"),
       item("/owner-documents", "Documents", "documents"),
       item(dashboardFor("guardian"), "Requests", "requests"),
+      item("/community-help", "Community Help", "clipboard"),
       item(dashboardFor("guardian"), "Emergency Info", "alert"),
       item("/settings", "Profile", "settings"),
       item("/support", "Support", "support"),
@@ -194,6 +203,7 @@ export const RIDER_NAVIGATION = [
       item(dashboardFor("rider"), "Progress Notes", "documents"),
       item(dashboardFor("rider"), "Goals", "sparkles"),
       item(dashboardFor("rider"), "Requests", "requests"),
+      item("/community-help", "Community Help", "clipboard"),
       item(dashboardFor("rider"), "Barn Announcements", "messages"),
       item("/owner-documents", "Documents", "documents"),
       item("/settings", "Profile", "settings"),

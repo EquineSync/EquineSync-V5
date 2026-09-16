@@ -1,0 +1,47 @@
+# EquineSync Admin: the employee console, assisted access, and the Admin / Barn Admin naming rule (FD-2026-09-09-31)
+
+Status: `BUILT` (opening slice) — founder decision, 10 Sep 2026. The EquineSync admin surface exists so EquineSync employees and the founder can manage the platform, assist clients and other users, gain detailed insight into each feature's function and usability, and resolve users' issues, with the backend access needed to reach any account and any information on the platform. The rule is `backend/core/platform_assist.py`; the surface is `backend/routes/admin_portal/assist.py` inside the existing admin portal (`/admin/portal`, RF5's inventory); the pages are `frontend/src/pages/admin/AdminAssist.jsx` and `AdminFeatures.jsx`; the tests are `backend/tests/test_equinesync_admin_console.py`.
+
+## The naming rule
+
+"Admin" means an EquineSync employee holding a platform role (`super_admin`, `platform_admin`, `support_admin`, `billing_admin`, `read_only_auditor`, stored on `user.platform_role`). "Barn Admin" means a client facility administrator (the barn-scoped `admin` role on `user.role`). The two are named distinctly everywhere:
+
+- The portal calls itself **EquineSync Admin** (`AdminSidebar.jsx`); its operators are Admins (EquineSync).
+- The barn-scoped role label is **Barn Admin (Stable Owner)** (`core/constants.py` `ROLE_LABELS`, the staff invite form).
+- Assist views label a platform-role account "Admin (EquineSync)" and a facility `admin` account "Barn Admin"; a facility view lists its Barn Admins separately from its other members.
+- A Barn Admin never inherits platform access: `role="admin"` without a platform role is refused by every portal route (the Admin-1 boundary, unchanged).
+
+## Assisted access: any account, any horse, any facility
+
+Assist reads are for support work and are open to `super_admin`, `platform_admin`, and `support_admin`. `billing_admin` and `read_only_auditor` keep their own surfaces and may read the feature report and the naming rule only.
+
+| Route | Returns |
+| --- | --- |
+| `GET /admin/portal/assist/search?q=` | accounts across every barn matching an email, name, or id (25 at most) |
+| `GET /admin/portal/assist/accounts/{user_id}?reason=` | the whole user row, its facility, memberships, every horse owned or followed (in any barn), the ledger grants held and issued, custodian removals, invoices, support tickets, notification count, recent audit trail |
+| `GET /admin/portal/assist/horses/{horse_id}?reason=` | the whole horse and its full ledger with no redaction (care profile, health, farrier history, visit notes, daily checks, alerts, equipment, providers), owner, trainer, facility, grants, removals, service requests |
+| `GET /admin/portal/assist/facilities/{barn_id}?reason=` | the facility, its Barn Admins and members, horses, subscription posture, open support tickets |
+| `GET /admin/portal/assist/features?days=` | the feature usability report (below) |
+| `GET /admin/portal/assist/naming` | the naming rule as data |
+
+**Every read requires a reason** (`reason`, at least five characters; `422 assist_reason_required` otherwise) and writes one audit entry `admin.assist.read.<scope>` carrying the operator and their platform role, the reason, the decision id, the target kind and id, and whether the record holds a minor's data. Search reads are audited with the query length and result count, never the query itself. Assist reads are excluded from the curated activity feed so support work does not flood it; the full trail is on the Audit Logs surface.
+
+**The six routes are in the admin-portal route lock** (`LOCKED_GET_ROUTES` in `backend/tests/test_admin_portal_admin7a.py`, 35 GET after this decision; the static guard in `test_admin_portal_route_lock_guard.py` refuses any portal route outside the lock).
+
+**Nothing mutates.** The assist surface is read-only; account, facility, subscription, and support actions stay on their existing portal surfaces with their existing audit shapes.
+
+**What never crosses.** Secret-bearing keys are stripped from every document, recursively (`password_hash`, tokens, refresh tokens, API keys, webhook secrets, MFA secrets, `subscription_id` per the Admin-4 invariant), and Stripe-shaped identifiers are redacted in every string.
+
+## Feature usability insight
+
+`feature_usability` reports, for every feature module in the RF4 inventory (`FEATURE_MODULE_CLASSIFICATIONS`), its function (the classification: live, pilot beta, readiness, scaffold, deprecated), the audited activity it produced in the window (audit actions whose first segment is the module's name or one of its mapped prefixes), the count and share of refused or failed outcomes, the open support tickets that name it, and a signal: `no_activity`, `failing` (a quarter or more refused or failed), `support_load`, or `healthy`. The window is 7, 30, or 90 days; the report samples the most recent 5,000 audit entries and says so. It is a usability signal for engineers and support, not an analytics product.
+
+## Privacy note (PIA implications)
+
+Assist reads reach private notes, health records, and minors' data by design, because support cannot resolve a guardian's or a facility's issue without them. The controls are: platform-role gating; a stated reason on every read; a full audit entry per read with the minor-data flag; secret stripping; read-only access; and the Audit Logs surface, where every assist read is reviewable by any platform role including the read-only auditor. Operators follow the minimum-necessary rule: open the record the ticket needs, state the ticket, close it when done. The pilot evidence privacy protocol (`docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md`) carries the operator-facing rules for handling what is seen here; the support runbook (`docs/PILOT_SUPPORT_RUNBOOK.md`) says how a ticket is worked.
+
+## What this does not do
+
+- It does not add write actions; the existing portal mutations are unchanged.
+- It does not replace the Users, Facilities, Horses, Subscriptions, Billing, Support, Alerts, Reports, Integrations, Settings, or Audit Logs surfaces; it adds reach and insight beside them.
+- It does not fence the barn-scoped legacy list routes for a removed custodian (rubric item `removed_custodian_barn_wide_reads`).

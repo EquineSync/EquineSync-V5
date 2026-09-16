@@ -91,9 +91,9 @@ def test_service_provider_premium_is_paid_provider_plan():
     provider_premium = plan_to_subscription_plan_shape(plan_by_code("service_provider_premium"))
     assert provider_premium["plan_code"] == "service_provider_premium"
     assert provider_premium["customer_type"] == "service_provider"
-    assert provider_premium["billing_channels"] == ["stripe", "apple"]
+    assert provider_premium["billing_channels"] == ["stripe", "apple", "google"]
     assert provider_premium["monthly_amount"] == 1500
-    assert provider_premium["annual_amount"] == 18000
+    assert provider_premium["annual_amount"] == 17999
 
 
 def test_self_service_paid_plans_are_provider_neutral_for_web_and_ios():
@@ -101,7 +101,7 @@ def test_self_service_paid_plans_are_provider_neutral_for_web_and_ios():
     assert starter["plan_code"] == "starter_barn"
     assert starter["legacy_tier_code"] == "starter_barn"
     assert starter["customer_type"] == "facility"
-    assert starter["billing_channels"] == ["stripe", "apple"]
+    assert starter["billing_channels"] == ["stripe", "apple", "google"]
     assert starter["monthly_amount"] == 6999
     assert starter["annual_amount"] == 69900
     assert starter["included_horses"] == 10
@@ -270,8 +270,10 @@ def test_catalog_shapes_use_future_subscription_plans_field_names():
 
 
 def test_provider_and_platform_vocabulary_is_closed_for_future_adapters():
-    assert PAYMENT_PROVIDERS == ("stripe", "apple", "manual", "comped")
-    assert PURCHASE_PLATFORMS == ("web", "ios", "admin")
+    # FD-2026-09-11-03: the App Store (apple, ios) and Google Play (google,
+    # android) are the two store sources; RevenueCat is transport, not a provider.
+    assert PAYMENT_PROVIDERS == ("stripe", "apple", "google", "manual", "comped")
+    assert PURCHASE_PLATFORMS == ("web", "ios", "android", "admin")
 
 
 @pytest.mark.parametrize(
