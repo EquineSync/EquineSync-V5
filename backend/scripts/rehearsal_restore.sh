@@ -25,7 +25,7 @@
 
 set -euo pipefail
 VAULT="EquineSync Development"
-SRC_DB="equinesync_production"
+SRC_DB="${SRC_DB:-equinesync_production}"
 DST_DB="${REHEARSAL_DB:-equinesync_rehearsal_$(date +%Y_%m_%d)}"
 M0_CAP_BYTES=$((512 * 1024 * 1024))
 
@@ -58,12 +58,18 @@ size_of() {  # $1 config file, $2 db -> prints "dataSize storageSize" in bytes
 }
 
 cmd_check() {
-  echo "== Source: $SRC_DB on ESProduction"
+  echo "== Source cluster ESProduction: databases this user can see"
+  mongosh --quiet "$(sed -n 's/^uri: "\(.*\)"$/\1/p' "$TMP/src.yaml")" --eval '
+    const r = db.adminCommand({listDatabases:1, authorizedDatabases:true});
+    (r.databases||[]).forEach(d=>print("   "+d.name+" "+Math.round(Number(d.sizeOnDisk)/1024/1024)+" MB"));
+    if (!r.databases || r.databases.length===0) print("   (none: the user has no read privilege on any existing database)");'
+  echo "== Source database: $SRC_DB"
   read -r sd ss <<< "$(size_of "$TMP/src.yaml" "$SRC_DB")"
-  echo "   dataSize=$((sd/1024/1024)) MB storageSize=$((ss/1024/1024)) MB"
+  echo "   dataSize=$((sd/1024/1024)) MB storageSize=$((ss/1024/1024)) MB collections=$(mongosh --quiet "$(sed -n 's/^uri: "\(.*\)"$/\1/p' "$TMP/src.yaml")" --eval "print(db.getSiblingDB('$SRC_DB').getCollectionNames().length)")"
+  if (( ss == 0 )); then echo "   WARNING: $SRC_DB reads as empty. Either the database has another name (see the list above) or the user's read privilege names a different database. Set SRC_DB=<name> to override."; fi
   echo "== Destination cluster: EquineSyncFinancialAssurance (M0, 512 MB total)"
   mongosh --quiet "$(sed -n 's/^uri: "\(.*\)"$/\1/p' "$TMP/dst.yaml")" --eval '
-    let total=0; db.adminCommand({listDatabases:1}).databases.forEach(d=>{ total+=d.sizeOnDisk; print("   "+d.name+" "+Math.round(d.sizeOnDisk/1024/1024)+" MB"); });
+    let total=0; db.adminCommand({listDatabases:1}).databases.forEach(d=>{ const n=Number(d.sizeOnDisk); total+=n; print("   "+d.name+" "+Math.round(n/1024/1024)+" MB"); });
     print("   used=" + Math.round(total/1024/1024) + " MB");'
   echo "== Verdict"
   if (( ss > M0_CAP_BYTES )); then echo "   production storageSize alone exceeds the M0 cap; a paid target cluster is required"; else echo "   fits the cap on its own; compare against 'used' above (cap 512 MB in total)"; fi
