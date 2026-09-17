@@ -54,6 +54,7 @@ from core.minor_safety import (
 )
 from core.stripe_client import (
     construct_webhook_event,
+    construct_webhook_event_any,
     stripe_client,
     stripe_key_mode,
     stripe_live_session_enabled,
@@ -480,13 +481,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
         payload = await request.body()
         sig = request.headers.get("Stripe-Signature")
         secret = os.environ.get("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET")
+        # Stripe delivers account.updated for Express connected accounts only to an
+        # endpoint registered to listen on connected accounts, which has its own
+        # signing secret; checkout.session.completed for the destination charge
+        # arrives on the platform endpoint. Both post here (cutover plan 4.2).
+        connect_secret = os.environ.get("STRIPE_TRAINER_PACKAGE_CONNECT_WEBHOOK_SECRET")
         api_key = os.environ.get("STRIPE_API_KEY")
         if not api_key and _is_production():
             raise HTTPException(500, "STRIPE_API_KEY is required in production.")
 
-        if secret:
+        if secret or connect_secret:
+            if not secret and _is_production():
+                raise HTTPException(500, "STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET is required in production.")
             try:
-                ev_obj = construct_webhook_event(payload=payload, sig_header=sig, secret=secret, api_key=api_key)
+                ev_obj = construct_webhook_event_any(
+                    payload=payload, sig_header=sig, secrets=(secret, connect_secret), api_key=api_key)
                 event = ev_obj if isinstance(ev_obj, dict) else (
                     ev_obj.to_dict() if hasattr(ev_obj, "to_dict") else dict(ev_obj))
             except Exception as ex:

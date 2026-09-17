@@ -551,6 +551,41 @@ def test_webhook_account_updated_syncs_status(monkeypatch):
     assert db.users.rows[0]["stripe_connect_status"] == "active"
 
 
+def _stripe_signature(payload: bytes, secret: str) -> str:
+    import hashlib, hmac, time
+    ts = int(time.time())
+    mac = hmac.new(secret.encode(), f"{ts}.".encode() + payload, hashlib.sha256).hexdigest()
+    return f"t={ts},v1={mac}"
+
+
+def test_webhook_accepts_connected_account_endpoint_secret(monkeypatch):
+    """The platform endpoint and the connected-account endpoint sign with
+    different secrets; account.updated for an Express account only ever arrives
+    through the second one (cutover plan 4.2)."""
+    import json
+    monkeypatch.setenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", "whsec_platform_endpoint")
+    monkeypatch.setenv("STRIPE_TRAINER_PACKAGE_CONNECT_WEBHOOK_SECRET", "whsec_connect_endpoint")
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_webhook_proof")
+    db = _FakeDB()
+    db.users.rows.append(_trainer(stripe_connect_account_id="acct_1", stripe_connect_status="pending"))
+    client = _webhook_client(db)
+    payload = json.dumps({"id": "evt_connect_1", "object": "event", "type": "account.updated",
+                          "data": {"object": {"id": "acct_1", "charges_enabled": True, "payouts_enabled": True}}}).encode()
+
+    r = client.post("/api/webhook/stripe-trainer-packages", content=payload,
+                    headers={"Stripe-Signature": _stripe_signature(payload, "whsec_connect_endpoint"),
+                             "Content-Type": "application/json"})
+    assert r.status_code == 200, r.text
+    assert db.users.rows[0]["stripe_connect_status"] == "active"
+
+    other = payload.replace(b"evt_connect_1", b"evt_connect_2")
+    unknown = client.post("/api/webhook/stripe-trainer-packages", content=other,
+                          headers={"Stripe-Signature": _stripe_signature(other, "whsec_unrelated"),
+                                   "Content-Type": "application/json"})
+    assert unknown.status_code == 400
+    assert len(db.trainer_package_billing_events.rows) == 1
+
+
 def test_webhook_is_idempotent(monkeypatch):
     monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
     db = _FakeDB()
