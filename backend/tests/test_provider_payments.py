@@ -268,6 +268,14 @@ def test_onboarding_requires_provider_role():
     assert r.status_code == 403
 
 
+class _RefusingStripeClient(_FakeStripeClient):
+    """Stripe refuses account creation when the live account is not a Connect platform."""
+    def _account_create(self, params):
+        import stripe
+        self.calls.append({"kind": "account_refused"})
+        raise stripe.StripeError("Your account cannot currently make live charges" )
+
+
 def test_onboarding_creates_account_and_link_test_key(monkeypatch):
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_provider_proof")
     calls: List[Dict[str, Any]] = []
@@ -286,6 +294,25 @@ def test_onboarding_creates_account_and_link_test_key(monkeypatch):
     # D4 (Legal-Payee Principle): defaults to "individual" when not specified.
     assert calls[0]["params"]["business_type"] == "individual"
     assert db.users.rows[0]["stripe_connect_business_type"] == "individual"
+
+
+def test_onboarding_fails_closed_when_connect_platform_is_not_enabled(monkeypatch):
+    """Stripe rejects accounts.create until the platform is enabled for Connect
+    (cutover plan 4.2). The route answers 503 with a disclosure-safe message and
+    writes no Connect fields, instead of a bare 500 with the Stripe text."""
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_provider_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.service_provider_payments.stripe_client", lambda api_key=None: _RefusingStripeClient(calls))
+    db = _FakeDB()
+    db.users.rows.append(_provider())
+    client, _ = _client(_provider(), db)
+
+    r = client.post("/api/service-provider/connect/onboarding-link")
+    assert r.status_code == 503, r.text
+    assert "Stripe Connect platform" in r.json()["detail"]
+    assert calls == [{"kind": "account_refused"}]
+    stored = [row for coll in (getattr(db, "users", None), getattr(db, "barns", None)) if coll for row in coll.rows]
+    assert all(not row.get("stripe_connect_account_id") for row in stored)
 
 
 def test_onboarding_accepts_company_business_type(monkeypatch):
