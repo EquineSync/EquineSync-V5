@@ -276,6 +276,32 @@ def test_onboarding_creates_account_and_upserts_barns_row(monkeypatch):
     assert barn["stripe_connect_created_by"] == "admin-1"
 
 
+class _RefusingStripeClient(_FakeStripeClient):
+    """Stripe refuses account creation when the live account is not a Connect platform."""
+    def _account_create(self, params):
+        import stripe
+        self.calls.append({"kind": "account_refused"})
+        raise stripe.StripeError("Your account cannot currently make live charges")
+
+
+def test_onboarding_fails_closed_when_connect_platform_is_not_enabled(monkeypatch):
+    """Stripe rejects accounts.create until the platform is enabled for Connect
+    (cutover plan 4.2). The route answers 503 with a disclosure-safe message and
+    upserts no barns row, instead of a bare 500 with the Stripe text."""
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_barn_proof")
+    calls = []
+    monkeypatch.setattr("routes.billing.stripe_client", lambda api_key=None: _RefusingStripeClient(calls))
+    db = _FakeDB()
+    client, _ = _billing_client(_admin(), db)
+
+    r = client.post("/api/billing/connect/onboarding-link")
+
+    assert r.status_code == 503, r.text
+    assert "Stripe Connect platform" in r.json()["detail"]
+    assert calls == [{"kind": "account_refused"}]
+    assert all(not row.get("stripe_connect_account_id") for row in db.barns.rows)
+
+
 def test_onboarding_accepts_individual_business_type(monkeypatch):
     calls = _patch_stripe(monkeypatch)
     db = _FakeDB()

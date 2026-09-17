@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import os
+import stripe
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
@@ -163,12 +164,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         account_id = user.get("stripe_connect_account_id")
         if not account_id:
-            account = client.v1.accounts.create(params={
-                "type": "express",
-                "email": user.get("email"),
-                "business_type": body.business_type,
-                "metadata": {"equinesync_user_id": str(user.get("id") or "")},
-            })
+            try:
+                account = client.v1.accounts.create(params={
+                        "type": "express",
+                    "email": user.get("email"),
+                    "business_type": body.business_type,
+                    "metadata": {"equinesync_user_id": str(user.get("id") or "")},
+                })
+            except stripe.StripeError as exc:
+                # The live account has to be enabled as a Stripe Connect platform
+                # (cutover plan 4.2, founder prerequisite) before Express accounts
+                # can be created. Fail closed with a disclosure-safe message and
+                # write nothing, rather than a bare 500.
+                logger.warning("trainer connect onboarding refused by Stripe: %s", type(exc).__name__)
+                raise HTTPException(503, "Payout onboarding is not available yet: EquineSync's Stripe Connect platform setup is incomplete. Nothing was changed on your account; contact support.")
             account_obj = account if isinstance(account, dict) else account.to_dict()
             account_id = account_obj.get("id")
             await db.users.update_one(

@@ -515,12 +515,20 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         ) or {}
         account_id = barn.get("stripe_connect_account_id")
         if not account_id:
-            account = client.v1.accounts.create(params={
-                "type": "express",
-                "email": user.get("email"),
-                "business_type": body.business_type,
-                "metadata": {"equinesync_barn_id": str(barn_id)},
-            })
+            try:
+                account = client.v1.accounts.create(params={
+                        "type": "express",
+                    "email": user.get("email"),
+                    "business_type": body.business_type,
+                    "metadata": {"equinesync_barn_id": str(barn_id)},
+                })
+            except stripe.StripeError as exc:
+                # The live account has to be enabled as a Stripe Connect platform
+                # (cutover plan 4.2, founder prerequisite) before Express accounts
+                # can be created. Fail closed with a disclosure-safe message and
+                # write nothing, rather than a bare 500.
+                logger.warning("barn connect onboarding refused by Stripe: %s", type(exc).__name__)
+                raise HTTPException(503, "Payout onboarding is not available yet: EquineSync's Stripe Connect platform setup is incomplete. Nothing was changed on your account; contact support.")
             account_obj = account if isinstance(account, dict) else account.to_dict()
             account_id = account_obj.get("id")
             # Upsert: the platform-level `barns` row may not exist yet for a
