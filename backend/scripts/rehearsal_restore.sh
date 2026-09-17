@@ -50,7 +50,21 @@ src_uri="$(vault_read MONGO_URL_PRODUCTION_READONLY)" || exit 1
 dst_uri="$(vault_read MONGO_URL_FINANCIAL_ASSURANCE_ADMIN)" || exit 1
 printf 'uri: "%s"\n' "$src_uri" > "$TMP/src.yaml"
 printf 'uri: "%s"\n' "$dst_uri" > "$TMP/dst.yaml"
+# Hosts only (no credentials) for the sanity checks below.
+src_host="$(printf '%s' "$src_uri" | sed -E 's#^[a-z+]+://([^@]*@)?([^/?]+).*#\2#')"
+dst_host="$(printf '%s' "$dst_uri" | sed -E 's#^[a-z+]+://([^@]*@)?([^/?]+).*#\2#')"
 unset src_uri dst_uri
+echo "source host: $src_host"
+echo "destination host: $dst_host"
+if [[ "$src_host" == "$dst_host" ]]; then
+  echo "refusing: MONGO_URL_PRODUCTION_READONLY and MONGO_URL_FINANCIAL_ASSURANCE_ADMIN point at the same cluster ($src_host). The source must be esproduction.bubcyor.mongodb.net." >&2; exit 1
+fi
+if [[ "$src_host" != esproduction.* ]]; then
+  echo "refusing: MONGO_URL_PRODUCTION_READONLY host is $src_host, expected esproduction.bubcyor.mongodb.net" >&2; exit 1
+fi
+if [[ "$dst_host" == esproduction.* ]]; then
+  echo "refusing: the destination must never be the production cluster" >&2; exit 1
+fi
 
 size_of() {  # $1 config file, $2 db -> prints "dataSize storageSize" in bytes
   mongosh --quiet --config "$1" --eval "const s=db.getSiblingDB('$2').stats(); print(s.dataSize+' '+s.storageSize)" 2>/dev/null \
