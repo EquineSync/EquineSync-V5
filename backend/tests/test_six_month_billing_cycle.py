@@ -292,7 +292,9 @@ class _FakePrices:
         self.calls.append(price_id)
         if price_id not in self.known:
             raise stripe.error.InvalidRequestError(f"No such price: {price_id}", "id")
-        return {"id": price_id, **self.known[price_id]}
+        # A real stripe-python 15 object, not a dict: subscriptable, no ``.get``.
+        # The 17 Sep 2026 rehearsal boot crashed on exactly that difference.
+        return stripe.Price.construct_from({"id": price_id, **self.known[price_id]}, "sk_test_fake")
 
 
 class _FakeStripe:
@@ -427,3 +429,18 @@ def test_admin_monthly_equivalent_divides_six_month_amounts_by_six():
     assert _monthly_equivalent_cents({"billing_cycle": "six_month", "plan_tier_code": "trainer_lesson_50"}, plans) == 15000
     assert _monthly_equivalent_cents({"billing_cycle": "annual", "amount_cents": 149900}) == 12492
     assert _monthly_equivalent_cents({"billing_cycle": "quarterly", "amount_cents": 100}) == 0
+
+
+def test_price_catalog_mismatch_reads_a_real_stripe_object():
+    """stripe-python 15 responses are StripeObjects without ``.get``; the
+    validator must read them as it reads a dict (rehearsal finding, 17 Sep 2026)."""
+    tier = next(t for t in bp.PLAN_CATALOG if t["tier_code"] == "advanced_barn")
+    good = stripe.Price.construct_from(
+        {"id": "price_x", "object": "price", "active": True, "currency": "usd", "unit_amount": 74999,
+         "recurring": {"interval": "month", "interval_count": 6}, "product": "prod_x"}, "sk_test_fake")
+    assert not hasattr(good, "get")
+    assert bp._price_catalog_mismatch(tier, "six_month", good) is None
+    bad = stripe.Price.construct_from(
+        {"id": "price_y", "object": "price", "active": True, "currency": "usd", "unit_amount": 74999,
+         "recurring": {"interval": "month", "interval_count": 1}, "product": "prod_x"}, "sk_test_fake")
+    assert "interval 1 month" in bp._price_catalog_mismatch(tier, "six_month", bad)
