@@ -2,7 +2,7 @@
 
 Date: 2026-09-08
 
-Status: `PLANNED_NOT_STARTED` — founder decision of 8 Sep 2026: proceed with the promotion PR plus a staging rehearsal first; the production re-point happens only after the rehearsal passes and the items in section 5 are done.
+Status: `REHEARSAL_PASSED_2026-09-17` (was `PLANNED_NOT_STARTED`; the section 3 rehearsal passed on 17 Sep 2026 against a restored copy of production data, record in `docs/STAGING_REHEARSAL_RECORD_2026-09-17.md`, decision FD-2026-09-17-01; the production re-point in section 5 has not started) — founder decision of 8 Sep 2026: proceed with the promotion PR plus a staging rehearsal first; the production re-point happens only after the rehearsal passes and the items in section 5 are done.
 
 Every fact below marked *verified* was read from the repository or the Render API on 8 Sep 2026. Items marked *to confirm* were not checked and must be before the cutover day.
 
@@ -15,7 +15,7 @@ Every fact below marked *verified* was read from the repository or the Render AP
 | Gate D app-development service | `equinesync-api-app-development` (`srv-dac5ttp5efls73flnsgg`), V5 `main`, deployed by `.github/workflows/deploy.yml` on every push to `main`; readiness gate green on current `main` since PR #42. | verified |
 | V5 `release/production` branch | Exists at `e5d3d2a` (1 Sep 2026, merge of PR #5). 47 commits behind `main`, 1 merge commit ahead. Nothing has been promoted since. | verified (`git`) |
 | Deploy workflow, production job | Manual `workflow_dispatch` with `target=production`, refuses any ref other than `refs/heads/release/production`, needs GitHub environment `production` with secret `PRODUCTION_RENDER_SERVICE_ID`, secret `RENDER_API_KEY`, and variable `PRODUCTION_HEALTH_URL`. | verified (`deploy.yml`) |
-| Production frontend | `frontend/vercel.json` exists; the frontend reads `REACT_APP_BACKEND_URL`. Which Vercel project serves `app.equine-sync.com`, and which repo/branch it builds from, was not checked. | to confirm From cutover the canonical host is `www.equine-sync.com` (4.6). |
+| Production frontend | **Answered 17 Sep 2026.** Vercel team `equine-sync` (id `team_xdaFjbJfYEb41JRP8FwT1akX`, **Hobby plan**). Project `equine-sync-v4` (`prj_qNmEiAxdYJ5KljPPy4Q08A6ZQMR5`) builds from `rianray2012-coder/EquineSync-V4` and holds all three domains as Production with no redirects: `equine-sync.com`, `www.equine-sync.com`, `app.equine-sync.com`; last production deploy 31 Aug from V4 PR #191. Production has therefore never built from V5. A new project **`equine-sync-v5`** was created 17 Sep from `rianray2012-coder/EquineSync-V5`, root `frontend`, Create React App preset, Node 20, production branch `release/production`, `REACT_APP_BACKEND_URL=https://api.equine-sync.com` for Production and the staging API for Preview builds of `main`; see 4.7. | The V4 project stays untouched as the rollback target until cutover-day step 5 moves the domains. |
 | Production database | Atlas project "Equine Sync", cluster `ESProduction`, database `equinesync_production` (the 8 Sep `barn_id` audit ran against it). | verified (audit run) |
 
 Nothing built in V5 since 1 Sep runs in production. Production is V4 code.
@@ -178,6 +178,21 @@ Do this as one code PR plus the founder-side settings below, and land the PR on 
 **Verification, before cutover-day step 10:** `curl -sI https://app.equine-sync.com/privacy` answers 308 to `https://www.equine-sync.com/privacy`; `https://www.equine-sync.com/privacy` answers 200 with the approved version stamp; the production boot log shows the canonical-host check passing; a fresh shell build signs in and its origin is accepted (no CORS error on `/api/auth/me`); a Stripe test checkout returns to `https://www.equine-sync.com/billing/success`.
 
 Note: the frontend deployment is currently serving an older build than this repository (the served privacy page predates the committed one), consistent with section 1's open question about which repository and branch the Vercel project builds from. Resolve that first; verify the hostname change against the V5 build, not the one live today.
+
+### 4.7 Vercel projects (recorded 17 Sep 2026)
+
+| Item | Value |
+| --- | --- |
+| Team | `equine-sync`, id `team_xdaFjbJfYEb41JRP8FwT1akX`, Hobby plan |
+| Old project (rollback target) | `equine-sync-v4`, `prj_qNmEiAxdYJ5KljPPy4Q08A6ZQMR5`, Git `EquineSync-V4`, domains `equine-sync.com`, `www.equine-sync.com`, `app.equine-sync.com` |
+| New project | `equine-sync-v5`, Git `EquineSync-V5`, root `frontend`, Create React App, Node 20.x, production branch `release/production`, project address `https://equine-sync-v5.vercel.app` |
+| Production variable | `REACT_APP_BACKEND_URL=https://api.equine-sync.com` (Production scope) |
+| Preview variable | `REACT_APP_BACKEND_URL=https://equine-sync-financial-assurance-staging.onrender.com` (Preview scope, branch `main` only) |
+| Hosted staging front end | `https://equine-sync-v5-git-main-equine-sync.vercel.app` (branch alias of `main`; a Deployment Protection exception makes it public; every merge to `main` rebuilds it against the staging API). Staging `CORS_ORIGINS` must list it. |
+| Deploy hooks | `release-production-promotion` (branch `release/production`) and `main-preview-staging` (branch `main`); URLs live only in the Vercel dashboard, never in a document. |
+| Known blocker | **Production builds of `release/production` are blocked on the Hobby plan**: Vercel refuses deployments whose commit author lacks contributing access, and Hobby allows no collaborators on a private repository (deployment `E6L6h9PKL8bzhbZesVzLiyZZ6Y7t`, 17 Sep). Merge commits made through GitHub's merge button trip it. **Upgrade the team to Pro before cutover**; Hobby is also licensed for non-commercial use only. |
+
+**Cutover-day step 5, Vercel part:** with the team on Pro, trigger `release-production-promotion` (or redeploy the blocked build), confirm `https://equine-sync-v5.vercel.app` serves the promoted head with `api.equine-sync.com` baked in, then move the three domains from `equine-sync-v4` to `equine-sync-v5` per 4.6 (`www` primary, `app` and bare as 308 redirects). Rollback is re-attaching the domains to `equine-sync-v4`.
 
 ## 5. Cutover day
 
