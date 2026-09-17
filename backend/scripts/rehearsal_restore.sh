@@ -48,12 +48,24 @@ trap 'rm -rf "$TMP"' EXIT
 
 src_uri="$(vault_read MONGO_URL_PRODUCTION_READONLY)" || exit 1
 dst_uri="$(vault_read MONGO_URL_FINANCIAL_ASSURANCE_ADMIN)" || exit 1
+# The credential field must hold the whole connection string. Validate the
+# shape before doing anything else, and never print a value that fails it.
+uri_host() {  # $1 uri -> host, or empty when the value is not a mongodb URI
+  case "$1" in
+    mongodb://*|mongodb+srv://*) printf '%s' "$1" | sed -E 's#^[a-z+]+://([^@]*@)?([^/?]+).*#\2#' ;;
+    *) printf '' ;;
+  esac
+}
+src_host="$(uri_host "$src_uri")"; dst_host="$(uri_host "$dst_uri")"
 printf 'uri: "%s"\n' "$src_uri" > "$TMP/src.yaml"
 printf 'uri: "%s"\n' "$dst_uri" > "$TMP/dst.yaml"
-# Hosts only (no credentials) for the sanity checks below.
-src_host="$(printf '%s' "$src_uri" | sed -E 's#^[a-z+]+://([^@]*@)?([^/?]+).*#\2#')"
-dst_host="$(printf '%s' "$dst_uri" | sed -E 's#^[a-z+]+://([^@]*@)?([^/?]+).*#\2#')"
 unset src_uri dst_uri
+if [[ -z "$src_host" ]]; then
+  echo "refusing: MONGO_URL_PRODUCTION_READONLY is not a mongodb:// or mongodb+srv:// connection string. Store the full string (user, password, host, database), not just the password. Value not shown." >&2; exit 1
+fi
+if [[ -z "$dst_host" ]]; then
+  echo "refusing: MONGO_URL_FINANCIAL_ASSURANCE_ADMIN is not a mongodb:// or mongodb+srv:// connection string. Store the full string. Value not shown." >&2; exit 1
+fi
 echo "source host: $src_host"
 echo "destination host: $dst_host"
 if [[ "$src_host" == "$dst_host" ]]; then
