@@ -15,6 +15,8 @@
 # Usage (on the founder's Mac, from the repository root):
 #   backend/scripts/rehearsal_restore.sh check     # sizes only; no dump, no restore
 #   backend/scripts/rehearsal_restore.sh restore   # dump + restore into a new database
+#   backend/scripts/rehearsal_restore.sh backup    # cutover step 2: gzip mongodump of production to the Mac
+#                                                  # (ESProduction is M0 and has no Atlas snapshots)
 #
 # Vault prerequisites (vault "EquineSync Development"; values never typed into chat):
 #   MONGO_URL_PRODUCTION_READONLY   — read-only user on ESProduction (created by the founder)
@@ -47,7 +49,7 @@ TMP="$(mktemp -d)"; chmod 700 "$TMP"
 trap 'rm -rf "$TMP"' EXIT
 
 src_uri="$(vault_read MONGO_URL_PRODUCTION_READONLY)" || exit 1
-dst_uri="$(vault_read MONGO_URL_FINANCIAL_ASSURANCE_ADMIN)" || exit 1
+if [[ "${1:-}" == backup ]]; then dst_uri=""; else dst_uri="$(vault_read MONGO_URL_FINANCIAL_ASSURANCE_ADMIN)" || exit 1; fi
 # The credential field must hold the whole connection string. Validate the
 # shape before doing anything else, and never print a value that fails it.
 uri_host() {  # $1 uri -> host, or empty when the value is not a mongodb URI
@@ -63,12 +65,12 @@ unset src_uri dst_uri
 if [[ -z "$src_host" ]]; then
   echo "refusing: MONGO_URL_PRODUCTION_READONLY is not a mongodb:// or mongodb+srv:// connection string. Store the full string (user, password, host, database), not just the password. Value not shown." >&2; exit 1
 fi
-if [[ -z "$dst_host" ]]; then
+if [[ "${1:-}" != backup && -z "$dst_host" ]]; then
   echo "refusing: MONGO_URL_FINANCIAL_ASSURANCE_ADMIN is not a mongodb:// or mongodb+srv:// connection string. Store the full string. Value not shown." >&2; exit 1
 fi
 echo "source host: $src_host"
-echo "destination host: $dst_host"
-if [[ "$src_host" == "$dst_host" ]]; then
+[[ "${1:-}" == backup ]] || echo "destination host: $dst_host"
+if [[ -n "$dst_host" && "$src_host" == "$dst_host" ]]; then
   echo "refusing: MONGO_URL_PRODUCTION_READONLY and MONGO_URL_FINANCIAL_ASSURANCE_ADMIN point at the same cluster ($src_host). The source must be esproduction.bubcyor.mongodb.net." >&2; exit 1
 fi
 if [[ "$src_host" != esproduction.* ]]; then
@@ -119,8 +121,22 @@ cmd_restore() {
     d.getCollectionNames().sort().forEach(c=>print('   '+c+' '+d.getCollection(c).countDocuments()));"
 }
 
+cmd_backup() {  # cutover step 2 substitute for an Atlas snapshot: gzip dump on the Mac, no restore
+  local dir="${BACKUP_DIR:-$HOME/EquineSync-ops/backups}/${SRC_DB}_$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "$dir"; chmod 700 "$dir"
+  echo "== mongodump $SRC_DB --gzip -> $dir"
+  mongodump --config "$TMP/src.yaml" --db "$SRC_DB" --gzip --out "$dir" --quiet
+  echo "== Evidence (no secrets)"
+  echo "   backup directory: $dir"
+  echo "   collections dumped: $(ls "$dir/$SRC_DB"/*.bson.gz 2>/dev/null | wc -l | tr -d ' ')"
+  echo "   size on disk: $(du -sh "$dir" | cut -f1)"
+  echo "   restore path if needed: mongorestore --gzip --nsInclude '$SRC_DB.*' --dir $dir (cutover plan section 6)"
+  echo "   The temporary read-only Atlas user used for this dump is deleted afterwards (production keeps no standing read user)."
+}
+
 case "${1:-}" in
   check) cmd_check ;;
   restore) cmd_restore ;;
-  *) echo "usage: $0 check|restore"; exit 2 ;;
+  backup) cmd_backup ;;
+  *) echo "usage: $0 check|restore|backup"; exit 2 ;;
 esac
