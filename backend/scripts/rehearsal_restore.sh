@@ -25,23 +25,58 @@
 
 set -euo pipefail
 VAULT="EquineSync Development"
-SRC_DB="equinesync_production"
+SRC_DB="${SRC_DB:-equinesync_production}"
 DST_DB="${REHEARSAL_DB:-equinesync_rehearsal_$(date +%Y_%m_%d)}"
 M0_CAP_BYTES=$((512 * 1024 * 1024))
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "missing tool: $1 (brew install mongodb-database-tools mongosh)"; exit 1; }; }
 need mongodump; need mongorestore; need mongosh; need op
 
-vault_read() { op read "op://$VAULT/$1/credential" 2>/dev/null; }
+vault_read() {  # $1 item title -> the secret on stdout. Accepts the field names the
+  # 1Password app uses for a Login/Database/API Credential item, in this order.
+  local title="$1" f
+  for f in credential password "connection string" url notesPlain; do
+    if op read "op://$VAULT/$title/$f" 2>/dev/null; then return 0; fi
+  done
+  echo "vault entry $title: no readable field (tried credential, password, connection string, url, notesPlain)" >&2
+  echo "  op says: $(op item get "$title" --vault "$VAULT" --format json 2>&1 >/dev/null | head -1)" >&2
+  return 1
+}
 
 TMP="$(mktemp -d)"; chmod 700 "$TMP"
 trap 'rm -rf "$TMP"' EXIT
 
-src_uri="$(vault_read MONGO_URL_PRODUCTION_READONLY)" || { echo "vault entry MONGO_URL_PRODUCTION_READONLY not found"; exit 1; }
-dst_uri="$(vault_read MONGO_URL_FINANCIAL_ASSURANCE_ADMIN)" || { echo "vault entry MONGO_URL_FINANCIAL_ASSURANCE_ADMIN not found"; exit 1; }
+src_uri="$(vault_read MONGO_URL_PRODUCTION_READONLY)" || exit 1
+dst_uri="$(vault_read MONGO_URL_FINANCIAL_ASSURANCE_ADMIN)" || exit 1
+# The credential field must hold the whole connection string. Validate the
+# shape before doing anything else, and never print a value that fails it.
+uri_host() {  # $1 uri -> host, or empty when the value is not a mongodb URI
+  case "$1" in
+    mongodb://*|mongodb+srv://*) printf '%s' "$1" | sed -E 's#^[a-z+]+://([^@]*@)?([^/?]+).*#\2#' ;;
+    *) printf '' ;;
+  esac
+}
+src_host="$(uri_host "$src_uri")"; dst_host="$(uri_host "$dst_uri")"
 printf 'uri: "%s"\n' "$src_uri" > "$TMP/src.yaml"
 printf 'uri: "%s"\n' "$dst_uri" > "$TMP/dst.yaml"
 unset src_uri dst_uri
+if [[ -z "$src_host" ]]; then
+  echo "refusing: MONGO_URL_PRODUCTION_READONLY is not a mongodb:// or mongodb+srv:// connection string. Store the full string (user, password, host, database), not just the password. Value not shown." >&2; exit 1
+fi
+if [[ -z "$dst_host" ]]; then
+  echo "refusing: MONGO_URL_FINANCIAL_ASSURANCE_ADMIN is not a mongodb:// or mongodb+srv:// connection string. Store the full string. Value not shown." >&2; exit 1
+fi
+echo "source host: $src_host"
+echo "destination host: $dst_host"
+if [[ "$src_host" == "$dst_host" ]]; then
+  echo "refusing: MONGO_URL_PRODUCTION_READONLY and MONGO_URL_FINANCIAL_ASSURANCE_ADMIN point at the same cluster ($src_host). The source must be esproduction.bubcyor.mongodb.net." >&2; exit 1
+fi
+if [[ "$src_host" != esproduction.* ]]; then
+  echo "refusing: MONGO_URL_PRODUCTION_READONLY host is $src_host, expected esproduction.bubcyor.mongodb.net" >&2; exit 1
+fi
+if [[ "$dst_host" == esproduction.* ]]; then
+  echo "refusing: the destination must never be the production cluster" >&2; exit 1
+fi
 
 size_of() {  # $1 config file, $2 db -> prints "dataSize storageSize" in bytes
   mongosh --quiet --config "$1" --eval "const s=db.getSiblingDB('$2').stats(); print(s.dataSize+' '+s.storageSize)" 2>/dev/null \
@@ -49,12 +84,18 @@ size_of() {  # $1 config file, $2 db -> prints "dataSize storageSize" in bytes
 }
 
 cmd_check() {
-  echo "== Source: $SRC_DB on ESProduction"
+  echo "== Source cluster ESProduction: databases this user can see"
+  mongosh --quiet "$(sed -n 's/^uri: "\(.*\)"$/\1/p' "$TMP/src.yaml")" --eval '
+    const r = db.adminCommand({listDatabases:1, authorizedDatabases:true});
+    (r.databases||[]).forEach(d=>print("   "+d.name+" "+Math.round(Number(d.sizeOnDisk)/1024/1024)+" MB"));
+    if (!r.databases || r.databases.length===0) print("   (none: the user has no read privilege on any existing database)");'
+  echo "== Source database: $SRC_DB"
   read -r sd ss <<< "$(size_of "$TMP/src.yaml" "$SRC_DB")"
-  echo "   dataSize=$((sd/1024/1024)) MB storageSize=$((ss/1024/1024)) MB"
+  echo "   dataSize=$((sd/1024/1024)) MB storageSize=$((ss/1024/1024)) MB collections=$(mongosh --quiet "$(sed -n 's/^uri: "\(.*\)"$/\1/p' "$TMP/src.yaml")" --eval "print(db.getSiblingDB('$SRC_DB').getCollectionNames().length)")"
+  if (( ss == 0 )); then echo "   WARNING: $SRC_DB reads as empty. Either the database has another name (see the list above) or the user's read privilege names a different database. Set SRC_DB=<name> to override."; fi
   echo "== Destination cluster: EquineSyncFinancialAssurance (M0, 512 MB total)"
   mongosh --quiet "$(sed -n 's/^uri: "\(.*\)"$/\1/p' "$TMP/dst.yaml")" --eval '
-    let total=0; db.adminCommand({listDatabases:1}).databases.forEach(d=>{ total+=d.sizeOnDisk; print("   "+d.name+" "+Math.round(d.sizeOnDisk/1024/1024)+" MB"); });
+    let total=0; db.adminCommand({listDatabases:1}).databases.forEach(d=>{ const n=Number(d.sizeOnDisk); total+=n; print("   "+d.name+" "+Math.round(n/1024/1024)+" MB"); });
     print("   used=" + Math.round(total/1024/1024) + " MB");'
   echo "== Verdict"
   if (( ss > M0_CAP_BYTES )); then echo "   production storageSize alone exceeds the M0 cap; a paid target cluster is required"; else echo "   fits the cap on its own; compare against 'used' above (cap 512 MB in total)"; fi
