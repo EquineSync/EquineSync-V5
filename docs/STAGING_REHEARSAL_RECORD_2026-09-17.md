@@ -71,3 +71,12 @@ Preceded by attempt 1 (`dep-dalqij8ae00c73ca5atg`, `d6c6fd3`), which aborted in 
 Rehearsal passed: **YES** — every automated check passed and every manual step is closed (E2–E6 with evidence above; E7 deferred to the pilot by written founder decision FD-2026-09-17-01). Closed 17 Sep 2026 by the Claude Code session on the founder's instruction. Release head `e0a6e155976866b3d5890996e0668ff5f4bb64b0`; rehearsal database `equinesync_rehearsal_2026_09_17`.
 
 No token, password, or connection string appears in this record.
+
+## Addendum, 17 Sep 2026 17:52Z: staging head moved after close
+
+Changing `CORS_ORIGINS` on the staging service through the Render connector (to admit the hosted staging front end, `https://equine-sync-v5-git-main-equine-sync.vercel.app`, plus `http://localhost:3000`) triggered an automatic redeploy of the tracked branch head. `release/production` had advanced since F4, so staging now runs **`f6511be`** (PR #126) instead of the rehearsal head `e0a6e15`; deploy `dep-dam2gogae00c73cs0mh0`, live 17:52:07Z, trigger `api`.
+
+This does not reopen the record. `git diff e0a6e15 f6511be` touches only three files under `docs/` (this record, the runbook, the cutover plan); the running code is byte-identical to the head the rehearsal closed on. The boot log of the new deploy was read from Render: `Stripe catalog validated against env Price IDs (production)`, then `startup complete: env=production db_ok=True indexes_ensured=True index_blocks_failed=none index_blocks_skipped=none`, then the previous instance shut down cleanly. A preflight from the hosted origin returns `access-control-allow-origin` for that origin only; a foreign origin gets no header.
+
+Rows E1 to E6 stand as recorded against `e0a6e15`. Future staging variable changes go through the Render API path that sets the value without a deploy unless a redeploy is wanted.
+
