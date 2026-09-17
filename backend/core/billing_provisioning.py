@@ -585,6 +585,24 @@ PLAN_CATALOG = [
 PLAN_ORDER = {tier["tier_code"]: idx for idx, tier in enumerate(PLAN_CATALOG)}
 
 
+def _plain(obj: Any) -> Any:
+    """A Stripe API response as a plain dict, whatever the client returned.
+
+    stripe-python 15 responses are ``StripeObject`` instances: subscriptable,
+    but not dicts and without ``.get``. Every reader in this module works on
+    the plain form so a real response and a test fake behave the same. Found
+    by the 17 Sep 2026 staging rehearsal: the production boot's Price check
+    called ``price.get`` on a real response and aborted startup.
+    """
+    if hasattr(obj, "to_dict_recursive"):
+        return obj.to_dict_recursive()
+    if hasattr(obj, "to_dict"):
+        return obj.to_dict()
+    if isinstance(obj, dict):
+        return obj
+    return dict(obj)
+
+
 def _price_env_prefix(tier_code: str) -> str:
     return f"STRIPE_PRICE_{tier_code.upper()}"
 
@@ -681,6 +699,7 @@ async def _find_managed_product(client, tier_code: str):
     # for the 2 products we manage. Idempotent restart-safe lookup.
     products = client.v1.products.list({"limit": 100, "active": True})
     for p in products.auto_paging_iter():
+        p = _plain(p)
         meta = p.get("metadata") or {}
         if meta.get("equinesync_managed") == "true" and meta.get("tier_code") == tier_code:
             return p
@@ -692,6 +711,7 @@ async def _find_managed_price(client, product_id: str, tier_code: str, cycle: st
     interval, interval_count = CYCLE_STRIPE_RECURRING[cycle]
     prices = client.v1.prices.list({"limit": 100, "active": True, "product": product_id})
     for pr in prices.auto_paging_iter():
+        pr = _plain(pr)
         meta = pr.get("metadata") or {}
         recurring = pr.get("recurring") or {}
         if (
@@ -805,7 +825,7 @@ async def _validate_prod_catalog(db, client) -> None:
         product_id = None
         for cycle, price_id in price_ids.items():
             try:
-                price = client.v1.prices.retrieve(price_id)
+                price = _plain(client.v1.prices.retrieve(price_id))
             except stripe.error.StripeError as ex:
                 raise RuntimeError(
                     f"Production startup: {tier['tier_code']} {cycle} Price {price_id} "
@@ -835,6 +855,7 @@ def _price_catalog_mismatch(tier: dict, cycle: str, price) -> Optional[str]:
     """
     expected_amount = plan_price_cents(tier, cycle)
     expected_interval, expected_count = CYCLE_STRIPE_RECURRING[cycle]
+    price = _plain(price)
     recurring = price.get("recurring") or {}
     interval_count = recurring.get("interval_count") or 1
     problems = []
