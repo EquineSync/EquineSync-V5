@@ -32,13 +32,22 @@ M0_CAP_BYTES=$((512 * 1024 * 1024))
 need() { command -v "$1" >/dev/null 2>&1 || { echo "missing tool: $1 (brew install mongodb-database-tools mongosh)"; exit 1; }; }
 need mongodump; need mongorestore; need mongosh; need op
 
-vault_read() { op read "op://$VAULT/$1/credential" 2>/dev/null; }
+vault_read() {  # $1 item title -> the secret on stdout. Accepts the field names the
+  # 1Password app uses for a Login/Database/API Credential item, in this order.
+  local title="$1" f
+  for f in credential password "connection string" url notesPlain; do
+    if op read "op://$VAULT/$title/$f" 2>/dev/null; then return 0; fi
+  done
+  echo "vault entry $title: no readable field (tried credential, password, connection string, url, notesPlain)" >&2
+  echo "  op says: $(op item get "$title" --vault "$VAULT" --format json 2>&1 >/dev/null | head -1)" >&2
+  return 1
+}
 
 TMP="$(mktemp -d)"; chmod 700 "$TMP"
 trap 'rm -rf "$TMP"' EXIT
 
-src_uri="$(vault_read MONGO_URL_PRODUCTION_READONLY)" || { echo "vault entry MONGO_URL_PRODUCTION_READONLY not found"; exit 1; }
-dst_uri="$(vault_read MONGO_URL_FINANCIAL_ASSURANCE_ADMIN)" || { echo "vault entry MONGO_URL_FINANCIAL_ASSURANCE_ADMIN not found"; exit 1; }
+src_uri="$(vault_read MONGO_URL_PRODUCTION_READONLY)" || exit 1
+dst_uri="$(vault_read MONGO_URL_FINANCIAL_ASSURANCE_ADMIN)" || exit 1
 printf 'uri: "%s"\n' "$src_uri" > "$TMP/src.yaml"
 printf 'uri: "%s"\n' "$dst_uri" > "$TMP/dst.yaml"
 unset src_uri dst_uri
