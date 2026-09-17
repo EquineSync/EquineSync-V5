@@ -96,7 +96,7 @@ Copy from the V4 service what is unchanged and add what V5 introduced. Values ne
 
 | Group | Variables | Note |
 | --- | --- | --- |
-| Required to import | `MONGO_URL`, `DB_NAME` | `equinesync_production` on `ESProduction`, using an application user scoped to that database, not the `readWriteAnyDatabase` admin user. |
+| Required to import | `MONGO_URL`, `DB_NAME` | `equinesync_production` on `ESProduction`, using an application user scoped to that database, not the `readWriteAnyDatabase` admin user. **Inventory 17 Sep (Directive 9, row A2): no such user exists; `ES_Admin` is the only database user.** Founder creates `equinesync_app` (built-in role `readWrite` on `equinesync_production` only) in Atlas, stores the **full** connection string as vault item `MONGO_URL_PRODUCTION_APP`, and the Mac script's `names` command reports its shape (scheme, non-admin user, host, database) without showing it. Set on the service at step 3. |
 | Required in production | `JWT_SECRET` (strong), `CORS_ORIGINS` (exact origins), `STRIPE_API_KEY` (live) | Config validation aborts startup otherwise. |
 | Stripe prices | the nine `STRIPE_PRICE_*` pairs above, or rely on the live map for the eight that have one, plus the two `_SIX_MONTH` Prices | Premium is the one with no map entry; the six-month Prices are env-only until recorded in the map. |
 | Stripe webhooks | the four secrets above | |
@@ -119,6 +119,7 @@ Copy from the V4 service what is unchanged and add what V5 introduced. Values ne
 Changing a service's repository is not available through the Render API this session uses; it is done in the Render dashboard for `equine-sync-api`:
 
 - Repository → `rianray2012-coder/EquineSync-V5`, branch `release/production`, root directory `backend` (unchanged), build and start commands unchanged.
+- **As found 17 Sep (Directive 9, row R1):** the service tracks `EquineSync-V4` on `release/production`, root `backend`, **auto-deploy on** (trigger `checksPass`) and **health check path empty**. Both change at this step, before the branch re-point takes effect, or the re-point itself would deploy without the readiness gate.
 - Auto-deploy → **off**. Production deploys are triggered by the GitHub workflow from `release/production`, which is what gives us the swap-safe readiness gate (PR #43). With auto-deploy on `checksPass` a merge would deploy without that gate.
 - Health check path → `/api/health/live` (liveness only; readiness is the workflow's job).
 
@@ -194,13 +195,29 @@ Note: the frontend deployment is currently serving an older build than this repo
 
 **Cutover-day step 5, Vercel part:** merge the promotion PR under the commit-author rule above (the Git integration builds it; the deploy hook is only a fallback), confirm `https://equine-sync-v5.vercel.app` serves the promoted head with `api.equine-sync.com` baked in, then move the three domains from `equine-sync-v4` to `equine-sync-v5` per 4.6 (`www` primary, `app` and bare as 308 redirects). Rollback is re-attaching the domains to `equine-sync-v4`.
 
+### 4.8 Pre-cutover checklist (from the Directive 9 inventory, 17 Sep 2026)
+
+Cowork inventoried the production side read-only on 17 Sep (`Directive9_status_sheet_2026-09-17.xlsx`, 35 rows). In place: the four platform and three connected-account webhook endpoints, all 16 mapped live Prices matching `PLAN_CATALOG`, the six-month and Premium Prices, the rehearsal Atlas users removed. What remains, by owner:
+
+| # | Item | Owner | Closes rows |
+| --- | --- | --- | --- |
+| 1 | Create the app-scoped Atlas user `equinesync_app` (`readWrite` on `equinesync_production`); store the full connection string as `MONGO_URL_PRODUCTION_APP`. | Founder | A2, V3, R2 |
+| 2 | Run the Mac script's read-only `names` command (`directive7_b4_b5.sh names`) and transcribe: production variable names by 4.3 group, boolean flag values, vault titles with modified dates, the V3 shape verdict. No production value is displayed. | Cowork | V1, V2, V4, V5, R2 to R15 |
+| 3 | Confirm in the Stripe Dashboard: Connect platform profile complete (Express, destination charges, date); the mistaken live restricted key of 17 Sep deleted; exactly one live key designated for the service; each connected-account endpoint shows "Events from: Connected accounts". | Founder | S1, S10, S11, S4 label |
+| 4 | Tidy, before public launch and not before cutover: archive the four legacy Prices (S9); drop `account.updated` from the three platform endpoints (S3, harmless meanwhile); delete the disabled duplicate subscriptions endpoint `we_1U5lznJLyFSImf6YkNXgUXdL` (S5). | Founder | S3, S5, S9 |
+| 5 | Atlas network access: the list is `0.0.0.0/0` plus two staging (Virginia) ranges and nothing for production (A4). Replace `0.0.0.0/0` with the production service's Render outbound addresses (Oregon) once the V5 service is live and its egress is confirmed; doing it earlier risks the V4 service. Post-cutover hardening, founder decision. | Founder | A4 |
+| 6 | Region: `ESProduction` is in AWS us-east-1 while `equine-sync-api` runs in Render Oregon (A1). Every query crosses the continent. Not a cutover blocker; record as a post-launch cost and latency item (move the service to Render Virginia beside staging, or the cluster to us-west-2 at the M10 upgrade). | Founder | A1 note |
+| 7 | Which Atlas project is production: **project "Equine Sync", cluster `ESProduction`** (host `esproduction.bubcyor.mongodb.net`), the only host the rehearsal script accepts. The project `ESPROD1` created 7 Sep is not production and holds nothing the code reads; leave it or delete it. | Answered | Cowork question |
+
+A cutover date is set when items 1 to 3 are closed and item 2 reports no `STRIPE_LIVE_*_ENABLED` flag true and the R2 to R7 names present.
+
 ## 5. Cutover day
 
 **Environment note (16 Sep 2026):** the production service still carries V4-era Price variables whose names do not follow V5's `STRIPE_PRICE_<TIER>_<CYCLE>` pattern (for example `STRIPE_PRICE_TRAINER_NO_LESSONS_MONTHLY`, lowercase `STRIPE_PRICE_trainer_lessons_15_monthly`). V5 ignores them: every tier in `LIVE_STRIPE_PRICE_IDS` resolves from the map unless a correctly named override exists, and the only overrides V5 needs are the four set on 16 Sep (the two six-month Prices and the two Premium Prices). Remove the stale variables at step 5 for tidiness; they are not a blocker.
 
 
 1. Rehearsal (section 3) passed within the last 7 days on the current `release/production` head.
-2. Take an Atlas snapshot of `equinesync_production` and note its name.
+2. Back up `equinesync_production`. **`ESProduction` is an M0 cluster (Directive 9, row A1) and M0 has no Cloud Backup snapshots**, so the snapshot this step originally named does not exist. Substitute: the founder creates a temporary read-only Atlas user, stores its full connection string as `MONGO_URL_PRODUCTION_READONLY`, runs `backend/scripts/rehearsal_restore.sh backup` on the Mac (gzip `mongodump` into `~/EquineSync-ops/backups/`, evidence is the directory name, collection count and size), then deletes the user. Section 6 rollback restores from that directory with `mongorestore --gzip`. Upgrading the cluster to M10 before cutover would restore real snapshots and point-in-time recovery; founder decision, not required for the cutover itself.
 3. Set every variable in 4.3 on the production service (this triggers no deploy while auto-deploy is off).
 4. Re-point the service (4.4). Do **not** click "Manual deploy" in the dashboard.
 5. Dispatch the Deploy workflow with `target=production` on `release/production`. It triggers the Render deploy on that exact commit, waits for `live`, then requires a 200 from `/api/health/ready` whose `started_at` is newer than the trigger.
