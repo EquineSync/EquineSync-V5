@@ -2,7 +2,7 @@
 
 Date: 2026-09-08
 
-Status: `REHEARSAL_PASSED_2026-09-17` (was `PLANNED_NOT_STARTED`; the section 3 rehearsal passed on 17 Sep 2026 against a restored copy of production data, record in `docs/STAGING_REHEARSAL_RECORD_2026-09-17.md`, decision FD-2026-09-17-01; the production re-point in section 5 has not started) — founder decision of 8 Sep 2026: proceed with the promotion PR plus a staging rehearsal first; the production re-point happens only after the rehearsal passes and the items in section 5 are done.
+Status: `CUTOVER_SCHEDULED_2026-09-17` (FD-2026-09-17-02, signed 17 Sep 2026; was `REHEARSAL_PASSED_2026-09-17`, before that `PLANNED_NOT_STARTED`; the section 3 rehearsal passed on 17 Sep 2026 against a restored copy of production data, record in `docs/STAGING_REHEARSAL_RECORD_2026-09-17.md`, decision FD-2026-09-17-01; the production re-point in section 5 has not started) — founder decision of 8 Sep 2026: proceed with the promotion PR plus a staging rehearsal first; the production re-point happens only after the rehearsal passes and the items in section 5 are done.
 
 Every fact below marked *verified* was read from the repository or the Render API on 8 Sep 2026. Items marked *to confirm* were not checked and must be before the cutover day.
 
