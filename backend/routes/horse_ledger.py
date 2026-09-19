@@ -43,6 +43,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 
 from core.provider_access import service_provider_user_exists
+from core.onboarding_import_kinds import PROVIDER_CATEGORIES
 from core.tenancy import barn_filter, resolve_barn_id
 from routes.admin_portal._helpers import _redact_stripe_in_string
 
@@ -1263,9 +1264,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"ok": True}
 
     # ---------------- service providers + assignments ----------------
-    _PROVIDER_CATS = {"vet", "farrier", "body_worker", "chiropractor",
-                      "massage", "acupuncturist", "saddle_fitter",
-                      "nutritionist", "dentist", "trainer", "other"}
+    _PROVIDER_CATS = PROVIDER_CATEGORIES  # shared with the CSV import (core/onboarding_import_kinds.py)
     _PROVIDER_WRITABLE = {"category", "name", "company", "phone", "email",
                           "address", "notes", "is_primary_for_barn", "status",
                           "provider_user_id"}

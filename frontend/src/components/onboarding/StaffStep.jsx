@@ -8,6 +8,7 @@ import {
 import { Field, Select } from "./FormPrimitives";
 import { UsageMeter } from "../UsageMeter";
 import PrivacyNudge from "../PrivacyNudge";
+import { CsvImportPanel } from "./RecordsStep";
 import { useSubscriptionUsage } from "../../lib/useSubscriptionUsage";
 
 const ROLE_OPTIONS = [
@@ -87,6 +88,10 @@ const StaffStep = ({ onAnyChange }) => {
       )}
 
       <PrivacyNudge context="invite" className="mb-4" />
+
+      {/* G1 WS-D5: a roster CSV creates pending invitations without sending
+          anything; each one goes out from the list below with Resend. */}
+      <CsvImportPanel kind="staff" label="team invitations" onImported={load} onAnyChange={onAnyChange} />
 
       <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
         <Field label="Full name" value={form.full_name}
