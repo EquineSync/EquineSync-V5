@@ -58,14 +58,17 @@ PREMIUM_CAPABILITIES: Dict[str, str] = {
     "client_notes": "Provider visit notes and client notes (POST /service-provider/visit-notes)",
     "advanced_reporting": "Provider reporting (POST /service-provider/reports/{family}/export)",
     "premium_provider_features": "Premium provider workspace features (not built)",
-    "document_uploads": "Provider document uploads (routes/provider_documents.py; storage proof on Gate D pending)",
+    "document_uploads": "Provider document uploads (routes/provider_documents.py; R2 bucket proof passed 19 Sep 2026, docs/STORAGE_PROOF_RUNBOOK.md)",
     "messaging": "Provider messaging (not built; needs verified permissions, notification rules, safeguarding boundaries)",
 }
 
 # The launch constraint, as code: only capabilities with a route gate, a UI
 # gate, audit coverage, and tests may ever be granted. Add a capability here
 # in the same PR that adds all four for it.
-VERIFIED_CAPABILITIES: frozenset = frozenset({"client_notes", "advanced_reporting"})
+# document_uploads joined on 19 Sep 2026 after the Gate D bucket proof
+# (docs/evidence/storage-proof-20260919T112426Z.json); the app half runs on
+# staging with this build before it is promoted (docs/STORAGE_PROOF_RUNBOOK.md).
+VERIFIED_CAPABILITIES: frozenset = frozenset({"client_notes", "advanced_reporting", "document_uploads"})
 
 STATE_GRANTED = "granted"
 STATE_LOCKED = "locked"                       # verified capability, plan does not include it

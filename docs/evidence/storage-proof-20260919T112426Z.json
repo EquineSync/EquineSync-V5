@@ -1,0 +1,41 @@
+{
+ "generated_at": "2026-09-19T11:24:26.942896+00:00",
+ "provider": "s3_compatible",
+ "bucket": "equinesync-media",
+ "endpoint_host": "227fbaf2c2e2721da603b819d092221b.r2.cloudflarestorage.com",
+ "key": "proofs/storage-proof-20260919T112426Z.txt",
+ "byte_size": 42,
+ "sha256": "a362ae4d0ccab786116d6ac14da8eaf8cd302614a78e86a9493c6039ccf653ef",
+ "steps": [
+  {
+   "step": "prepare_upload",
+   "method": "PUT",
+   "url_signed": true,
+   "expires_at": "2026-09-19T11:29:26.943582+00:00",
+   "ms": 1
+  },
+  {
+   "step": "put_object",
+   "http": 200,
+   "ms": 467
+  },
+  {
+   "step": "signed_read",
+   "http": 200,
+   "bytes": 42,
+   "sha256_match": true,
+   "ms": 284
+  },
+  {
+   "step": "unsigned_public_url",
+   "http": 403,
+   "note": "documents are read through signed URLs only; a 4xx here is the expected posture"
+  },
+  {
+   "step": "delete_object",
+   "read_after_delete_http": 404,
+   "ms": 548
+  }
+ ],
+ "result": "PASS"
+}
