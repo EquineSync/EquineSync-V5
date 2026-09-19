@@ -2,7 +2,7 @@
 
 Date: 2026-09-08
 
-Status: `CUTOVER_SCHEDULED_2026-09-17` (FD-2026-09-17-02, signed 17 Sep 2026; was `REHEARSAL_PASSED_2026-09-17`, before that `PLANNED_NOT_STARTED`; the section 3 rehearsal passed on 17 Sep 2026 against a restored copy of production data, record in `docs/STAGING_REHEARSAL_RECORD_2026-09-17.md`, decision FD-2026-09-17-01; the production re-point in section 5 has not started) — founder decision of 8 Sep 2026: proceed with the promotion PR plus a staging rehearsal first; the production re-point happens only after the rehearsal passes and the items in section 5 are done.
+Status: `CUTOVER_COMPLETE_2026-09-18` (production API on V5 `52372f7` since 18 Sep 07:44Z and all three hostnames on `equine-sync-v5` since 08:4xZ; record `docs/CUTOVER_DAY_RECORD_2026-09-18.md`; was `CUTOVER_SCHEDULED_2026-09-17`, FD-2026-09-17-02, signed 17 Sep 2026; was `REHEARSAL_PASSED_2026-09-17`, before that `PLANNED_NOT_STARTED`; the section 3 rehearsal passed on 17 Sep 2026 against a restored copy of production data, record in `docs/STAGING_REHEARSAL_RECORD_2026-09-17.md`, decision FD-2026-09-17-01; the production re-point in section 5 has not started) — founder decision of 8 Sep 2026: proceed with the promotion PR plus a staging rehearsal first; the production re-point happens only after the rehearsal passes and the items in section 5 are done.
 
 Every fact below marked *verified* was read from the repository or the Render API on 8 Sep 2026. Items marked *to confirm* were not checked and must be before the cutover day.
 
@@ -118,7 +118,7 @@ Copy from the V4 service what is unchanged and add what V5 introduced. Values ne
 
 Changing a service's repository is not available through the Render API this session uses; it is done in the Render dashboard for `equine-sync-api`:
 
-- Repository → `rianray2012-coder/EquineSync-V5`, branch `release/production`, root directory `backend` (unchanged), build and start commands unchanged.
+- Repository → `rianray2012-coder/EquineSync-V5`, branch `release/production`, root directory `backend` (unchanged), build and start commands unchanged. **As done 18 Sep (F-11):** the dashboard's Update Source dialog has only a Deploy button and asks for branch, runtime (pick Python 3; it defaults to Node from the repository root), build and start commands. With auto-deploy already off it saved the source without deploying; the deploy was then triggered separately (step 5).
 - **As found 17 Sep (Directive 9, row R1):** the service tracks `EquineSync-V4` on `release/production`, root `backend`, **auto-deploy on** (trigger `checksPass`) and **health check path empty**. Both change at this step, before the branch re-point takes effect, or the re-point itself would deploy without the readiness gate.
 - Auto-deploy → **off**. Production deploys are triggered by the GitHub workflow from `release/production`, which is what gives us the swap-safe readiness gate (PR #43). With auto-deploy on `checksPass` a merge would deploy without that gate.
 - Health check path → `/api/health/live` (liveness only; readiness is the workflow's job).
@@ -223,11 +223,11 @@ Cowork inventoried the production side read-only on 17 Sep (`Directive9_status_s
 2. Back up `equinesync_production`. **`ESProduction` is an M0 cluster (Directive 9, row A1) and M0 has no Cloud Backup snapshots**, so the snapshot this step originally named does not exist. Substitute: the founder creates a temporary read-only Atlas user, stores its full connection string as `MONGO_URL_PRODUCTION_READONLY`, runs `backend/scripts/rehearsal_restore.sh backup` on the Mac (gzip `mongodump` into `~/EquineSync-ops/backups/`, evidence is the directory name, collection count and size), then deletes the user. Section 6 rollback restores from that directory with `mongorestore --gzip`. Upgrading the cluster to M10 before cutover would restore real snapshots and point-in-time recovery; founder decision, not required for the cutover itself.
 3. Set every variable in 4.3 on the production service (this triggers no deploy while auto-deploy is off). From the 17 Sep names run this means: create `PUBLIC_FRONTEND_URL`, `FRONTEND_URL`, `ALLOWED_BILLING_ORIGINS`; set the URL group and `PUBLIC_APP_URL` to `https://www.equine-sync.com`; set `MONGO_URL` from `MONGO_URL_PRODUCTION_APP`; set `ALLOW_SEED_ROUTE=false`, `ALLOW_AUTO_SEED=false`, `RATE_LIMIT_ENABLED=true` explicitly; set the twelve 4.5 flags to their cutover values; **delete the six live-override Price names** (`STRIPE_PRICE_{STARTER,ADVANCED,ELITE}_BARN_{MONTHLY,ANNUAL}`) so V5 boots on the live map; leave `STRIPE_SECRET_KEY` (legacy name, read by one admin page only when `STRIPE_API_KEY` is absent) for step 5. Auto-deploy must already be off (step 4 is done first if it is not), because a variable change on a service with auto-deploy on redeploys the tracked head.
 4. Re-point the service (4.4). Do **not** click "Manual deploy" in the dashboard.
-5. Dispatch the Deploy workflow with `target=production` on `release/production`. It triggers the Render deploy on that exact commit, waits for `live`, then requires a 200 from `/api/health/ready` whose `started_at` is newer than the trigger.
+5. Dispatch the Deploy workflow with `target=production` on `release/production`. It triggers the Render deploy on that exact commit, waits for `live`, then requires a 200 from `/api/health/ready` whose `started_at` is newer than the trigger. **18 Sep (F-12):** the workflow's production job had no secrets in the GitHub `production` environment, so the deploy was triggered through the Render API and the same gate applied by hand (deploy `dep-damemfn40ujc73aljcng`, new instance `started_at` 07:43:41Z). Install `PRODUCTION_RENDER_SERVICE_ID`, `PRODUCTION_HEALTH_URL` (`https://api.equine-sync.com/api/health/ready`) and `RENDER_API_KEY` in that environment before the next promotion.
 6. Read the boot log: `env=production db_ok=True indexes_ensured=True index_blocks_failed=none`, plus the Stripe catalog validation line.
 7. Run the `barn_id` audit against production; confirm the standalone owner's null is intact and `audit_log` missing is 0.
 8. Run the launch migrations on production, exactly as rehearsed: `cd backend && python scripts/launch_migrations.py --json launch-migrations-dry-run.json`, compare the pending counts and unresolved list with the rehearsal, then `python scripts/launch_migrations.py --apply --json launch-migrations-applied.json` (FD-2026-09-09-02, `docs/LAUNCH_MIGRATIONS.md`). Every applied category writes a `launch_migration.<category>` audit entry.
-9. Smoke: login, `/auth/me`, one horse ledger read, one invoice list, admin portal `/api/admin/portal/me`.
+9. Smoke: login, `/auth/me`, one horse ledger read, one invoice list (`GET /api/invoices`), admin portal `/api/admin/portal/me`. **Prerequisite (F-10, learned 18 Sep):** production's users are the seeded BN12 UAT roster and no stored credential existed for it, so run `seed_bn12_uat_accounts.py --dry-run` then `--allow-prod --reset-passwords` through `op run`, capture the output to a 600-mode file, and store the eight logins with `~/EquineSync-ops/store_uat_logins.sh` as `UAT_<ROLE>_LOGIN_PRODUCTION` before the signed-in smoke. The unauthenticated half (401s, no 500s, CORS from `www`) can run from the session first.
 10. Frontend: confirm the production frontend build points at the same API URL and is built from the V5 frontend (to confirm, section 1), that `www.equine-sync.com` is the Vercel primary domain with `app.` and the bare domain redirecting to it, and that `https://www.equine-sync.com/privacy` and `/terms` answer 200 with the approved version stamp (4.6).
 11. Leave all `STRIPE_LIVE_*` flags off. Enable per surface in later, separate founder-approved steps.
 
@@ -236,6 +236,19 @@ Cowork inventoried the production side read-only on 17 Sep (`Directive9_status_s
 - Render: "Rollback to previous deploy" on `equine-sync-api` restores the last V4 build immediately. Because the repository setting was changed, a rollback restores the build image, not the repository pointer; re-point to V4 in the dashboard if V4 must receive further deploys.
 - Data: V5's first boot is additive (index creation, `barn_id` stamping on documents that had none or null, `audit_log` stamping). None of it breaks V4. The one thing that cannot be undone by a rollback is a unique index that V4 code would violate on a later write; the rehearsal's index result decides whether that risk exists.
 - Snapshot from step 2 is the last resort.
+
+### 6.1 Post-cutover follow-ups (18 Sep 2026)
+
+From `docs/CUTOVER_DAY_RECORD_2026-09-18.md`. F-9 to F-11 are fixed above. Open:
+
+| # | Item | Owner | When |
+| --- | --- | --- | --- |
+| F-5 | One Stripe webhook event shows `stuck in retry` in the admin portal though production received no webhook traffic since 15 Sep. Founder names it (type, `evt_` id, date, endpoint) from Admin → Billing → webhook events; a pre-15-Sep row is V4-era and is marked resolved; a post-cutover one gets a handler read before any retry. | Founder, session | before the pilot's first billing action |
+| F-6 | `uat.service-provider@equine-sync.com` is outside the BN12 roster; not rotated. BN13 role-smoke seed if the pilot needs a provider login. | Pilot prep | if needed |
+| F-12 | Deploy workflow production secrets (see step 5). | Founder | before the next promotion |
+| Step 5 tidy | Remove the 14 ignored `STRIPE_PRICE_*` names, `STRIPE_SECRET_KEY` and `REACT_APP_BACKEND_URL` from the service; delete the temporary `MONGO_URL_PRODUCTION_READONLY` vault item and its Atlas user. | Founder, Cowork | next variable change |
+| 4.8 items 4 to 6 | Stripe legacy Prices and disabled endpoint; Atlas access list to the V5 service's egress; region mismatch. | Founder | post-launch hardening |
+| 4.6 | Shells rebuilt on the `www` origin; store listing URLs. | Founder | before store submission |
 
 ## 7. What this plan does not do
 
