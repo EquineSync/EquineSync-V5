@@ -185,7 +185,7 @@ def build_rf13_messaging_notifications_delivery_truth(root: Path = ROOT) -> Dict
             )
             else "blocked",
             evidence="Push payloads remain preview-only manifests and expose no device-token/provider-delivery claim.",
-            next_action="A later provider-delivery gate should add APNs/FCM credentials, device tokens, send results, and retry/audit evidence.",
+            next_action="Built since (FD-2026-09-11-02, PRs #88, #99, #103, #104): the Capacitor shell registers FCM tokens on iOS and Android at parity (APNs callbacks and the token event wired), and the founder's push proof route dispatches through the FCM HTTP v1 transport. Live delivery stays gated, not deferred, until the founder runs the proof on a device of each platform and enables push (mobile build runbook section 9; readiness item push_notifications).",
         ),
         RF13Row(
             key="task_notification_same_barn_scope",
