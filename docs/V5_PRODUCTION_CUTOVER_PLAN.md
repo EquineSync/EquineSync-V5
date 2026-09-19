@@ -245,7 +245,7 @@ From `docs/CUTOVER_DAY_RECORD_2026-09-18.md`. F-9 to F-11 are fixed above. Open:
 | --- | --- | --- | --- |
 | F-5 | One Stripe webhook event shows `stuck in retry` in the admin portal though production received no webhook traffic since 15 Sep. Founder names it (type, `evt_` id, date, endpoint) from Admin → Billing → webhook events; a pre-15-Sep row is V4-era and is marked resolved; a post-cutover one gets a handler read before any retry. | Founder, session | before the pilot's first billing action |
 | F-6 | `uat.service-provider@equine-sync.com` is outside the BN12 roster; not rotated. BN13 role-smoke seed if the pilot needs a provider login. | Pilot prep | if needed |
-| F-12 | Deploy workflow production secrets (see step 5). | Founder | before the next promotion |
+| F-12 | Deploy workflow production secrets. **Closed 19 Sep (Directive 12 item 3, Cowork):** the GitHub `production` environment holds `PRODUCTION_RENDER_SERVICE_ID`, `RENDER_API_KEY` (piped from the vault, never displayed) and `PRODUCTION_HEALTH_URL`. The next promotion runs Deploy → `target=production`. A stray environment `Render_API_Key` with a secret `RENDER` from 8 Sep is referenced by nothing; delete at leisure. | Done | |
 | Step 5 tidy | Remove the 14 ignored `STRIPE_PRICE_*` names, `STRIPE_SECRET_KEY` and `REACT_APP_BACKEND_URL` from the service; delete the temporary `MONGO_URL_PRODUCTION_READONLY` vault item and its Atlas user. | Founder, Cowork | next variable change |
 | 4.8 items 4 to 6 | Stripe legacy Prices and disabled endpoint; Atlas access list to the V5 service's egress; region mismatch. | Founder | post-launch hardening |
 | 4.6 | Shells rebuilt on the `www` origin; store listing URLs. | Founder | before store submission |
