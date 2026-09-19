@@ -212,15 +212,16 @@ def test_rf3_deferred_import_kinds_are_explicit_not_fake_live():
     db = FakeDb()
     client = _app(db)
 
-    preview = client.post("/onboarding/csv-preview", json={"kind": "service_providers", "csv_text": "name,email\nVet,v@example.com\n"})
-    commit = client.post("/onboarding/csv-commit", json={"kind": "service_providers", "rows": [], "reviewed": True})
+    # G1 WS-D5 activated the G0 list; guardian links stay deferred by design.
+    preview = client.post("/onboarding/csv-preview", json={"kind": "guardian_links", "csv_text": "rider,guardian\nA,B\n"})
+    commit = client.post("/onboarding/csv-commit", json={"kind": "guardian_links", "rows": [], "reviewed": True})
 
     assert preview.status_code == 200
     assert preview.json()["import_kind_status"] == "deferred"
     assert preview.json()["commit_allowed"] is False
-    assert "RF10" in preview.json()["deferred_reason"]
+    assert "consent" in preview.json()["deferred_reason"]
     assert commit.status_code == 409
-    assert commit.json()["detail"]["kind"] == "service_providers"
+    assert commit.json()["detail"]["kind"] == "guardian_links"
 
 
 def test_rf3_source_contracts_pin_review_first_import_and_setup_truth():
