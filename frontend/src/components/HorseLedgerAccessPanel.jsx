@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import PrivacyNudge from "./PrivacyNudge";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -258,6 +259,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
 
       {showForm && (
         <form onSubmit={submitGrant} className={`${rowFrame} mb-3 space-y-2`} data-testid="ledger-grant-form">
+          <PrivacyNudge context="ledger" tone={tone} />
           <label className={`text-[12px] ${muted} block`}>
             Who is this for
             <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className={input} data-testid="ledger-grant-category">

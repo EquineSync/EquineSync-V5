@@ -91,6 +91,11 @@ const TrainingSummarySection = ({ summary }) => {
             <div className="text-[12px] text-equine-platinum/65 mt-1">
               {[row.exercises, row.homework, row.rating ? `Rating ${row.rating}/10` : null].filter(Boolean).join(" · ")}
             </div>
+            {row.shared_at && (
+              <div className="text-[11px] text-equine-platinum/50 mt-1" data-testid={`owner-training-log-shared-${row.id}`}>
+                Shared by your trainer
+              </div>
+            )}
           </div>
         ))}
         {plans.map((plan) => (
