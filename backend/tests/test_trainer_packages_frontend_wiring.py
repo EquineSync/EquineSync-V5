@@ -1,0 +1,44 @@
+"""G1 close-out A6: the trainer-package API (PR #26) has a front end. Source
+pins; the repository has no JavaScript test runner.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+FRONT = ROOT / "frontend" / "src"
+
+
+def _read(rel: str) -> str:
+    return (FRONT / rel).read_text(encoding="utf-8")
+
+
+def test_trainer_side_publishes_and_lists_packages_and_sales():
+    src = _read("components/TrainerPackagesPanel.jsx")
+    assert 'api.get("/trainer/packages")' in src and 'api.get("/trainer/package-purchases")' in src
+    assert 'api.post("/trainer/packages", {' in src
+    for field in ("name", "description", "price", "lesson_credits"):
+        assert f"{field}" in src
+    lessons = _read("pages/Lessons.jsx")
+    assert 'import TrainerPackagesPanel from "../components/TrainerPackagesPanel";' in lessons
+    assert '{isTrainer && <TrainerPackagesPanel' in lessons
+
+
+def test_owner_side_browses_buys_through_checkout_and_shows_credits():
+    src = _read("components/TrainerPackagesShop.jsx")
+    assert 'api.get("/trainer-packages")' in src and 'api.get("/trainer-package-purchases")' in src
+    assert "api.post(`/trainer-packages/${pkg.id}/purchase`, { rider_id: riderId })" in src
+    assert "window.location.assign(data.url)" in src  # Stripe Checkout, hosted; no card data in the app
+    assert "Nothing was charged." in src  # refusals (guardian, onboarding, live flag) are shown as returned
+    portal = _read("pages/OwnerPortal.jsx")
+    assert 'import TrainerPackagesShop from "../components/TrainerPackagesShop";' in portal
+    assert "{isOwner && <TrainerPackagesShop" in portal
+
+
+def test_checkout_return_route_matches_the_api_success_url():
+    app = _read("App.js")
+    assert '<Route path="/billing/trainer-packages/:purchaseId" element={permit(<TrainerPackagePurchase />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />' in app
+    page = _read("pages/TrainerPackagePurchase.jsx")
+    assert 'params.get("paid") === "1"' in page
+    api_src = (ROOT / "backend" / "routes" / "trainer_billing_packages.py").read_text(encoding="utf-8")
+    assert '/billing/trainer-packages/{purchase_id}?paid=1' in api_src
