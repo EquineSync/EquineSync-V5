@@ -11,6 +11,8 @@ see the barn-wide route. Storage itself is proved on Gate D, not here.
 """
 from __future__ import annotations
 
+import json
+
 import sys
 from pathlib import Path
 from typing import Any, Dict, List
@@ -93,9 +95,10 @@ def storage(monkeypatch) -> _Storage:
 
 
 @pytest.fixture
-def verified(monkeypatch):
-    """The founder's flip after the Gate D storage proof, for one test."""
-    monkeypatch.setattr(pe, "VERIFIED_CAPABILITIES", pe.VERIFIED_CAPABILITIES | {"document_uploads"})
+def verified():
+    """The founder's flip after the Gate D storage proof happened on 19 Sep
+    2026; the fixture now only asserts the posture the tests below assume."""
+    assert "document_uploads" in pe.VERIFIED_CAPABILITIES
 
 
 PROVIDER = _provider(PREMIUM, subscription_status="active", full_name="Dr. Vale")
@@ -130,11 +133,15 @@ INTENT = {"horse_id": "horse-1", "kind": "vet_report", "filename": "../Coggins 2
 # The gate, while unverified
 # ---------------------------------------------------------------------------
 
-def test_capability_is_refused_for_every_plan_until_the_storage_proof(monkeypatch, storage):
+def test_capability_is_locked_for_free_plans_and_refused_for_non_providers(monkeypatch, storage):
+    """Verified on 19 Sep 2026: Premium providers are granted; a free-plan
+    provider is locked (never disabled_pending_verification), owners and the
+    barn-wide facility route keep their refusals."""
     captured = _capture_audit(monkeypatch)
-    assert "document_uploads" not in pe.VERIFIED_CAPABILITIES
-    db = _premium_db()
-    client = _client(PROVIDER, db)
+    assert "document_uploads" in pe.VERIFIED_CAPABILITIES
+    free_db = _DocDB()
+    _grant(free_db)  # the same grant, but no Premium subscription row
+    client = _client(_provider(FREE), free_db)
     for call in (
         lambda: client.get("/api/service-provider/documents"),
         lambda: client.post("/api/service-provider/documents/upload-intent", json=INTENT),
@@ -145,11 +152,12 @@ def test_capability_is_refused_for_every_plan_until_the_storage_proof(monkeypatc
         r = call()
         assert r.status_code == 403, r.text
         assert r.json()["detail"]["code"] == "premium_required"
-        assert r.json()["detail"]["state"] == "disabled_pending_verification"
-    assert db.provider_documents.rows == [] and storage.puts == []
+        assert r.json()["detail"]["state"] == "locked"
+    assert free_db.provider_documents.rows == [] and storage.puts == []
+    db = _premium_db()
     assert {c["action"] for c in captured} == {"provider.capability_denied"}
-    assert _client(_provider(FREE), db).get("/api/service-provider/documents").status_code == 403
     assert _client(OWNER, db).get("/api/service-provider/documents").status_code == 403
+    assert _client(PROVIDER, db).get("/api/service-provider/documents").status_code == 200
     # The facility route works but has nothing to show.
     assert _client(ADMIN, db).get("/api/horses/horse-1/provider-documents").json() == {"items": []}
 
@@ -271,8 +279,15 @@ def test_revoked_grant_hides_documents_and_the_facility_sees_uploaded_ones_only(
 # The constraint, as code and docs
 # ---------------------------------------------------------------------------
 
-def test_document_uploads_stays_unverified_with_its_gate_ui_and_proof_steps_recorded():
-    assert "document_uploads" not in pe.VERIFIED_CAPABILITIES
+def test_document_uploads_is_verified_with_its_gate_ui_and_proof_recorded():
+    assert "document_uploads" in pe.VERIFIED_CAPABILITIES
+    evidence = json.loads((ROOT / "docs" / "evidence" / "storage-proof-20260919T112426Z.json").read_text(encoding="utf-8"))
+    assert evidence["result"] == "PASS" and evidence["bucket"] == "equinesync-media"
+    assert [s["step"] for s in evidence["steps"]] == [
+        "prepare_upload", "put_object", "signed_read", "unsigned_public_url", "delete_object"]
+    assert evidence["steps"][2]["sha256_match"] is True and evidence["steps"][3]["http"] == 403
+    runbook = (ROOT / "docs" / "STORAGE_PROOF_RUNBOOK.md").read_text(encoding="utf-8")
+    assert "storage_app_proof.py" in runbook and "## 5. Results" in runbook
     assert pe.PREMIUM_CAPABILITIES["document_uploads"].startswith("Provider document uploads")
     route_src = (BACKEND / "routes" / "provider_documents.py").read_text(encoding="utf-8")
     assert route_src.count("await _gate(user, request") == 5
@@ -284,7 +299,7 @@ def test_document_uploads_stays_unverified_with_its_gate_ui_and_proof_steps_reco
                    "Archive"):
         assert needle in ui_src, needle
     doc = (ROOT / "docs" / "SERVICE_PROVIDER_PREMIUM_READINESS.md").read_text(encoding="utf-8")
-    assert "Built, not yet verified: `document_uploads`" in doc and "Gate D" in doc
+    assert "Verified 19 September 2026: `document_uploads`" in doc and "Gate D" in doc
     storage_src = (BACKEND / "storage.py").read_text(encoding="utf-8")
     assert storage_src.count("def prepare_read(") == 3 and '"get_object"' in storage_src
     lifespan = (BACKEND / "core" / "lifespan.py").read_text(encoding="utf-8")

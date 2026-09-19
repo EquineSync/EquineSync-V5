@@ -288,11 +288,12 @@ const ProviderReportsCard = ({ state }) => {
   );
 };
 
-// Document uploads: built behind the document_uploads capability. Until the
-// founder records the Gate D storage proof the API reports it as
-// disabled_pending_verification and this card only says so; once granted,
-// the browser PUTs the file to the storage URL the backend minted and then
-// confirms, so no file bytes ever pass through the API.
+// Document uploads: behind the document_uploads capability, verified on
+// 19 Sep 2026 after the Gate D bucket proof. Premium providers are granted,
+// free-plan providers see the locked copy, and the disabled copy remains
+// for any build where the capability is pulled from the verified set. Once
+// granted, the browser PUTs the file to the storage URL the backend minted
+// and then confirms, so no file bytes ever pass through the API.
 const DOCUMENTS_COPY = {
   granted: null,
   locked: "Provider document uploads are a Service Provider Premium capability. Upgrade from Billing to attach reports and results to the horses you hold grants for.",
