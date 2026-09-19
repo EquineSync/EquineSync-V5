@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import PrivacyNudge from "./PrivacyNudge";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -156,6 +157,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
 
       {showForm && (
         <form onSubmit={submitGrant} className={`${rowFrame} mb-3 space-y-2`} data-testid="leasee-grant-form">
+          <PrivacyNudge context="leasee" tone={tone} />
           <input value={form.target} onChange={(e) => setForm({ ...form, target: e.target.value })} placeholder="Lessee's email or user id" className={input} data-testid="leasee-grant-target" />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <label className={`text-[12px] ${muted}`}>

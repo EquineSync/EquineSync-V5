@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { Field, Select } from "./FormPrimitives";
 import { UsageMeter } from "../UsageMeter";
+import PrivacyNudge from "../PrivacyNudge";
 import { useSubscriptionUsage } from "../../lib/useSubscriptionUsage";
 
 const ROLE_OPTIONS = [
@@ -84,6 +85,8 @@ const StaffStep = ({ onAnyChange }) => {
           <UsageMeter usage={usage} kind="users" variant="card" />
         </div>
       )}
+
+      <PrivacyNudge context="invite" className="mb-4" />
 
       <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
         <Field label="Full name" value={form.full_name}

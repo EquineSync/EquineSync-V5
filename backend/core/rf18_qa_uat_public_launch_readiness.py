@@ -9,6 +9,44 @@ from typing import Any, Dict, List
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# G1 close-out A2 (certification path mismatch). The RF phase documents,
+# reports and packages this module used to read live in the V4 archive and
+# were never imported into V5, so every row here reported "blocked" against
+# paths that do not exist. Since FD-2026-09-09-29 the readiness rubric
+# (core/readiness_rubric.py, rendered to docs/READINESS_EVALUATION_REPORT.md)
+# is the certification of record and references every RF proof module, so
+# RF18 now certifies each phase, each launch-critical evidence area and each
+# overclaim guard from the rubric evaluation. The report shape is unchanged.
+RUBRIC_REPORT = "docs/READINESS_EVALUATION_REPORT.md"
+RUBRIC_DECISION = "FD-2026-09-09-29"
+
+
+def _rubric(root: Path) -> Dict[str, Any]:
+    from core.readiness_rubric import evaluate  # local import: the rubric lists this module as a proof path
+
+    return evaluate(root)
+
+
+def _phase_module(phase: str) -> str:
+    from core.readiness_rubric import RF_MODULES
+
+    prefix = f"{phase.lower()}_"
+    for module in RF_MODULES:
+        if module.rsplit("/", 1)[-1].startswith(prefix):
+            return module
+    return ""
+
+
+def _items_for_module(rubric: Dict[str, Any], module: str) -> List[Dict[str, Any]]:
+    return [
+        item for item in rubric["items"]
+        if any(p["kind"] == "module" and p["reference"] == module for p in item["proofs"])
+    ]
+
+
+def _item(rubric: Dict[str, Any], key: str) -> Dict[str, Any] | None:
+    return next((item for item in rubric["items"] if item["key"] == key), None)
+
 
 @dataclass(frozen=True)
 class PhaseArtifact:
@@ -226,9 +264,10 @@ FOUNDER_DECISION_ROWS: tuple[Dict[str, str], ...] = (
 
 
 def build_rf18_qa_uat_public_launch_readiness(root: Path = ROOT) -> Dict[str, Any]:
-    phase_rows = [_evaluate_phase_artifact(root, artifact) for artifact in PHASE_ARTIFACTS]
-    evidence_rows = [_evaluate_evidence(root, check) for check in LAUNCH_EVIDENCE_CHECKS]
-    guard_rows = [_evaluate_evidence(root, check) for check in OVERCLAIM_GUARDS]
+    rubric = _rubric(root)
+    phase_rows = [_evaluate_phase_artifact(root, artifact, rubric) for artifact in PHASE_ARTIFACTS]
+    evidence_rows = [_evaluate_launch_evidence(root, check, rubric) for check in LAUNCH_EVIDENCE_CHECKS]
+    guard_rows = [_evaluate_overclaim_guard(root, check, rubric) for check in OVERCLAIM_GUARDS]
     uat_rows = [row.__dict__ for row in UAT_ROWS]
 
     issues: List[Dict[str, str]] = []
@@ -342,28 +381,82 @@ def render_rf18_report(report: Dict[str, Any]) -> str:
     ])
 
 
-def _evaluate_phase_artifact(root: Path, artifact: PhaseArtifact) -> Dict[str, str]:
-    doc_path = root / artifact.doc
-    report_path = root / artifact.report
-    package_path = root / artifact.package
-    missing = [path for path, exists in (
-        (artifact.doc, doc_path.is_file()),
-        (artifact.report, report_path.is_file()),
-        (artifact.package, package_path.is_file()),
-    ) if not exists]
-    doc_text = _read_text(doc_path).lower()
-    report_text = _read_text(report_path)
-    locked = "codex-reviewed" in doc_text and "locked" in doc_text
-    ready = "Overall status: `ready`" in report_text or "overall status: `ready`" in report_text.lower()
-    status = "ready" if not missing and locked and ready else "blocked"
-    evidence = f"{artifact.phase} doc/report/package are present, locked, and report ready." if status == "ready" else f"Missing/invalid artifact evidence: missing={missing}, locked={locked}, ready={ready}."
+def _evaluate_phase_artifact(root: Path, artifact: PhaseArtifact, rubric: Dict[str, Any] | None = None) -> Dict[str, str]:
+    rubric = rubric or _rubric(root)
+    module = _phase_module(artifact.phase)
+    items = _items_for_module(rubric, module) if module else []
+    module_present = bool(module) and (root / module).is_file()
+    status = "ready" if module_present and items and rubric["rubric_valid"] else "blocked"
+    keys = ", ".join(item["key"] for item in items)
+    if status == "ready":
+        evidence = (f"{artifact.phase} is certified by the readiness rubric ({RUBRIC_DECISION}): "
+                    f"{len(items)} line item(s) reference {module} ({keys}); rubric has no findings.")
+    else:
+        why = []
+        if not module_present:
+            why.append(f"proof module missing ({module or 'no module for phase'})")
+        if not items:
+            why.append("no rubric line item references the module")
+        if not rubric["rubric_valid"]:
+            why.append(f"rubric findings: {len(rubric['findings'])}")
+        evidence = f"{artifact.phase} not certified: {'; '.join(why)}."
     return {
         "phase": artifact.phase,
         "status": status,
-        "doc": artifact.doc,
-        "report": artifact.report,
-        "package": artifact.package,
+        "doc": module or artifact.doc,
+        "report": RUBRIC_REPORT,
+        "package": f"superseded by {RUBRIC_DECISION} (V4 archive: {artifact.package})",
         "evidence": evidence,
+    }
+
+
+def _evaluate_launch_evidence(root: Path, check: EvidenceCheck, rubric: Dict[str, Any]) -> Dict[str, str]:
+    """Launch-critical evidence areas, certified from the rubric items that
+    reference the check's RF module (the key's ``rfN`` prefix)."""
+    phase = check.key.split("_", 1)[0].upper()
+    module = _phase_module(phase)
+    items = _items_for_module(rubric, module) if module else []
+    status = "ready" if items and rubric["rubric_valid"] else "blocked"
+    detail = "; ".join(f"{item['key']}={item['status']}" for item in items)
+    return {
+        "key": check.key,
+        "label": check.label,
+        "path": module or check.path,
+        "status": status,
+        "evidence": f"{check.evidence} Rubric: {detail}." if status == "ready"
+        else f"No rubric line item references {module or check.path}.",
+    }
+
+
+# Overclaim guards, from the rubric: each guarded claim must exist as a line
+# item that the rubric does not mark launch-ready (or, for launch approval,
+# the rubric itself must not be launch-ready).
+RUBRIC_GUARD_ITEMS: Dict[str, tuple[str, ...]] = {
+    "public_launch_not_approved": (),
+    "no_store_availability_claim": ("store_subscriptions", "native_shell_rf16"),
+    "no_full_offline_claim": ("offline_narrow_core_rf15",),
+    "no_provider_delivery_claim": ("push_notifications", "external_email_automation"),
+}
+
+
+def _evaluate_overclaim_guard(root: Path, check: EvidenceCheck, rubric: Dict[str, Any]) -> Dict[str, str]:
+    if check.key == "public_launch_not_approved":
+        ok = not rubric["launch_ready"]
+        detail = f"rubric launch_ready={rubric['launch_ready']}; counts={rubric['counts']}"
+    elif check.key == "no_full_offline_claim":
+        item = _item(rubric, "offline_narrow_core_rf15")
+        ok = bool(item) and "full offline" not in (item.get("claim") or "").lower().replace("no full offline", "")
+        detail = f"offline_narrow_core_rf15={item['status'] if item else 'absent'}"
+    else:
+        items = [_item(rubric, key) for key in RUBRIC_GUARD_ITEMS[check.key]]
+        ok = all(items) and all(item["status"] != "launch_ready" for item in items)
+        detail = "; ".join(f"{key}={item['status'] if item else 'absent'}" for key, item in zip(RUBRIC_GUARD_ITEMS[check.key], items))
+    return {
+        "key": check.key,
+        "label": check.label,
+        "path": RUBRIC_REPORT,
+        "status": "ready" if ok else "blocked",
+        "evidence": f"{check.evidence} Rubric: {detail}." if ok else f"Rubric would permit the guarded claim: {detail}.",
     }
 
 

@@ -503,3 +503,54 @@ def test_barn_tier_credit_creates_linked_negative_invoice():
     original = db.invoices.rows[0]
     assert original["status"] == "paid"
     assert original["total"] == 250.0
+
+
+# ---------------------------------------------------------------------------
+# G1 close-out A3: the bookkeeping refund's balance update is compare-and-set
+# ---------------------------------------------------------------------------
+
+class _StaleReadCollection(_Collection):
+    """Serves a stale snapshot for the next N reads, so a second refund can
+    be started against the balance as it was before a concurrent refund."""
+
+    def __init__(self, rows=None):
+        super().__init__(rows)
+        self.stale_reads: list = []
+
+    async def find_one(self, query, projection=None):
+        if self.stale_reads:
+            return dict(self.stale_reads.pop(0))
+        return await super().find_one(query, projection)
+
+
+def _race_db():
+    db = _FakeDB()
+    db.invoices = _StaleReadCollection([_invoice_row(status="paid", total=100.0)])
+    return db
+
+
+def test_bookkeeping_refund_lost_race_is_revalidated_not_overwritten():
+    db = _race_db()
+    client, _ = _billing_client(_owner(role="barn_manager"), db)
+    before = dict(db.invoices.rows[0])
+    assert client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "first"}).status_code == 200
+    # A second actor read the invoice before the first refund landed.
+    db.invoices.stale_reads = [before]
+    over = client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "second, stale"})
+    assert over.status_code == 422, over.text          # re-read saw 40 remaining
+    assert db.invoices.rows[0]["refunded_amount"] == 60  # first refund not overwritten
+    cas_filters = [c["query"] for c in db.invoices.update_calls]
+    assert cas_filters[0]["refunded_amount"] == {"$in": [None, 0]}
+    assert cas_filters[1]["refunded_amount"] == {"$in": [None, 0]}  # the stale attempt, which matched nothing
+
+
+def test_bookkeeping_refund_lost_race_retries_and_applies_when_still_within_balance():
+    db = _race_db()
+    client, _ = _billing_client(_owner(role="barn_manager"), db)
+    before = dict(db.invoices.rows[0])
+    assert client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "first"}).status_code == 200
+    db.invoices.stale_reads = [before]
+    ok = client.post("/api/invoices/inv-1/refund", json={"amount": 30, "reason": "second, stale"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["refunded_amount"] == 90 and ok.json()["status"] == "paid"
+    assert [c["query"]["refunded_amount"] for c in db.invoices.update_calls] == [{"$in": [None, 0]}, {"$in": [None, 0]}, 60]
