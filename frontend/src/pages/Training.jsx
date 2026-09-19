@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, Dumbbell, RotateCcw, XCircle } from "lucide-react";
+import { Plus, Dumbbell, RotateCcw, XCircle, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
@@ -46,6 +46,18 @@ export default function Training() {
   ], [horses]);
 
   const horsesEmpty = horses.length === 0;
+
+  // FD-2026-09-18-02 (F-2): publish or withdraw one session on the owner's ledger.
+  const toggleOwnerShare = async (session) => {
+    const next = !session.owner_visible;
+    try {
+      await api.post(`/training/${session.id}/share`, { owner_visible: next });
+      toast.success(next ? "Shared with the owner" : "No longer shared with the owner");
+      load();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not change owner sharing");
+    }
+  };
 
   const mutateTraining = async (session, type, payload) => {
     try {
@@ -114,6 +126,7 @@ export default function Training() {
                   {t.discipline && <StatusPill tone="neutral">{t.discipline}</StatusPill>}
                   {inactive && <StatusPill tone="critical">cancelled</StatusPill>}
                   {t.substitution_state === "substituted" && <StatusPill tone="warning">substituted</StatusPill>}
+                  {t.owner_visible && <StatusPill tone="success">shared with owner</StatusPill>}
                 </div>
               </div>
               <div className="text-[12.5px] text-equine-platinum/60 mb-2">
@@ -125,6 +138,16 @@ export default function Training() {
               {t.homework && <div className="text-[12.5px] text-equine-lilac mt-1.5">Homework: {t.homework}</div>}
               {!inactive && (
                 <div className="mt-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => toggleOwnerShare(t)}
+                    className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
+                    data-testid={`training-share-${t.id}`}
+                    aria-pressed={!!t.owner_visible}
+                  >
+                    {t.owner_visible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    {t.owner_visible ? "Unshare from owner" : "Share with owner"}
+                  </button>
                   <button
                     type="button"
                     onClick={() => setAction({ type: "substitute", session: t })}
