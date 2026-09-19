@@ -2244,6 +2244,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "exercises": row.get("exercises"),
             "rating": row.get("rating"),
             "homework": row.get("homework"),
+            "shared_at": row.get("owner_shared_at"),
         }
 
     def _safe_plan_summary(row: Dict[str, Any], horse: Dict[str, Any]) -> Dict[str, Any]:

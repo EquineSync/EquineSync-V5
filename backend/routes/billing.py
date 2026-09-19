@@ -747,27 +747,40 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def refund_invoice(invoice_id: str, body: RefundInvoiceBody, request: Request,
                              user=Depends(get_current_user)):
         scope = barn_filter(user, {"id": invoice_id})
-        existing = await db.invoices.find_one(scope, {"_id": 0})
-        if not existing:
-            raise HTTPException(404, "Invoice not found")
         if user.get("role") not in _FINANCIAL_ROLES:
             raise HTTPException(403, "Financial role required")
-        if existing.get("status") not in ("paid", "refunded"):
-            raise HTTPException(409, "Only a paid invoice can be refunded")
-        total = _money(existing.get("total") or 0)
-        already_refunded = _money(existing.get("refunded_amount") or 0)
-        remaining = _money(total - already_refunded)
-        amount = _money(body.amount) if body.amount is not None else remaining
-        if amount <= 0 or amount > remaining:
-            raise HTTPException(422, f"Refund amount must be between 0 and the remaining refundable balance ({remaining})")
-        new_refunded = _money(already_refunded + amount)
-        new_status = "refunded" if new_refunded >= total else "paid"
-        await db.invoices.update_one(scope, {"$set": {
-            "status": new_status,
-            "refunded_amount": new_refunded,
-            "last_refunded_at": _iso(_now_utc()),
-            "last_refund_reason": body.reason,
-        }})
+        # G1 close-out A3 (FD-2026-09-18 plan): the refunded balance is advanced
+        # by compare-and-set on the value that was read, so two concurrent
+        # refunds cannot both pass the remaining-balance check and overwrite
+        # each other's total. A lost race re-reads and re-validates, up to
+        # three times, then answers 409 rather than guessing.
+        for _attempt in range(3):
+            existing = await db.invoices.find_one(scope, {"_id": 0})
+            if not existing:
+                raise HTTPException(404, "Invoice not found")
+            if existing.get("status") not in ("paid", "refunded"):
+                raise HTTPException(409, "Only a paid invoice can be refunded")
+            total = _money(existing.get("total") or 0)
+            stored_refunded = existing.get("refunded_amount")
+            already_refunded = _money(stored_refunded or 0)
+            remaining = _money(total - already_refunded)
+            amount = _money(body.amount) if body.amount is not None else remaining
+            if amount <= 0 or amount > remaining:
+                raise HTTPException(422, f"Refund amount must be between 0 and the remaining refundable balance ({remaining})")
+            new_refunded = _money(already_refunded + amount)
+            new_status = "refunded" if new_refunded >= total else "paid"
+            guard = dict(scope)
+            guard["refunded_amount"] = stored_refunded if stored_refunded else {"$in": [None, 0]}
+            result = await db.invoices.update_one(guard, {"$set": {
+                "status": new_status,
+                "refunded_amount": new_refunded,
+                "last_refunded_at": _iso(_now_utc()),
+                "last_refund_reason": body.reason,
+            }})
+            if getattr(result, "matched_count", 1):
+                break
+        else:
+            raise HTTPException(409, "Invoice changed while refunding; retry")
         await audit.record(
             action="invoice.refund", user=user, request=request,
             resource_type="invoice", resource_id=invoice_id,

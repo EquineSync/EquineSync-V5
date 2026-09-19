@@ -60,7 +60,7 @@ Preceded by attempt 1 (`dep-dalqij8ae00c73ca5atg`, `d6c6fd3`), which aborted in 
 ## Findings (none is a stop; all are recorded for the founder)
 
 - **F-1 (fixed, PR #122):** production catalog validation crashed on real Stripe objects. Class: would have aborted the cutover boot.
-- **F-2 (open, product gap):** a trainer's Training Log entry can never become owner-visible. The owner-safe summary only lists training rows flagged `owner_visible`/`visibility`, and no form or route sets that flag; the care ledger's `recent_owner_updates` is a reserved placeholder. Owner Updates is the only working path to an owner-visible training summary. Suggested gate: G1 (RF9 trainer workflow) with a G3 UI item.
+- **F-2 (closed 19 Sep by FD-2026-09-18-02: per-session "Share with owner" control on the Training Log; originally recorded as open, product gap):** a trainer's Training Log entry can never become owner-visible. The owner-safe summary only lists training rows flagged `owner_visible`/`visibility`, and no form or route sets that flag; the care ledger's `recent_owner_updates` is a reserved placeholder. Owner Updates is the only working path to an owner-visible training summary. Suggested gate: G1 (RF9 trainer workflow) with a G3 UI item.
 - **F-3 (open, frontend):** the horse profile page shows an unhandled request error instead of a "not found" view when the API answers 404. Suggested gate: G3.
 - **F-4 (open, frontend, minor):** the Training Log renders a session entered on 17 Sep as "Sep 16" (timezone display). Suggested gate: G3.
 - **F-5 (observation):** the production copy holds one horse, no lessons, and no riders linked to the UAT trainer, so lesson scheduling and a true unrelated-horse case could not be exercised. The pilot cohort's data will.
