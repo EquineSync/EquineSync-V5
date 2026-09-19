@@ -76,6 +76,7 @@ import MobileReadiness from "./pages/MobileReadiness";
 import AuditLog from "./pages/AuditLog";
 import SubscriptionBilling from "./pages/SubscriptionBilling";
 import SubscriptionSuccess from "./pages/SubscriptionSuccess";
+import TrainerPackagePurchase from "./pages/TrainerPackagePurchase";
 import Support from "./pages/Support";
 import RoleHome from "./pages/RoleHome";
 import RoleIntake from "./pages/RoleIntake";
@@ -346,6 +347,7 @@ function App() {
               <Route path="/billing" element={permit(<Billing />, ROLE_GROUPS.financial)} />
               <Route path="/billing/subscription" element={permit(<SubscriptionBilling />, ROLE_GROUPS.subscriptionBilling)} />
               <Route path="/billing/success" element={permit(<SubscriptionSuccess />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
+              <Route path="/billing/trainer-packages/:purchaseId" element={permit(<TrainerPackagePurchase />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
               <Route path="/review-queue" element={permit(<ReviewQueue />, ROLE_GROUPS.communication)} />
               <Route path="/admin/review-queue" element={permit(<AdminReviewQueue />, ROLE_GROUPS.admin)} />
               <Route path="/admin/billing" element={permit(<AdminBillingDashboard />, ROLE_GROUPS.admin)} />
