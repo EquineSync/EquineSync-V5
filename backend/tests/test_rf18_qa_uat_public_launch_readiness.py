@@ -23,13 +23,17 @@ def test_rf18_locked_phase_matrix_is_ready():
     assert report["public_launch_status"] == "no_go_until_uat_acceptance"
     assert report["issues"] == []
     assert len(report["phase_rows"]) == len(PHASE_ARTIFACTS) == 17
-    assert all(row["status"] == "ready" for row in report["phase_rows"])
+    assert all(row["status"] == "ready" for row in report["phase_rows"]), [r for r in report["phase_rows"] if r["status"] != "ready"]
+    # A2: every phase is certified from the readiness rubric, not from V4 artifact paths.
+    assert all(row["report"] == "docs/READINESS_EVALUATION_REPORT.md" for row in report["phase_rows"])
+    assert all(row["doc"].startswith("backend/core/rf") for row in report["phase_rows"])
+    assert all("FD-2026-09-09-29" in row["evidence"] for row in report["phase_rows"])
 
 
 def test_rf18_launch_evidence_and_overclaim_guards_are_ready():
     report = build_rf18_qa_uat_public_launch_readiness(ROOT)
-    assert all(row["status"] == "ready" for row in report["evidence_rows"])
-    assert all(row["status"] == "ready" for row in report["guard_rows"])
+    assert all(row["status"] == "ready" for row in report["evidence_rows"]), [r for r in report["evidence_rows"] if r["status"] != "ready"]
+    assert all(row["status"] == "ready" for row in report["guard_rows"]), [r for r in report["guard_rows"] if r["status"] != "ready"]
     keys = {row["key"] for row in report["evidence_rows"]}
     assert {
         "rf1_p0_data_fences",
