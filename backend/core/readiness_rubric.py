@@ -483,27 +483,24 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "premium_document_uploads", A_PROVIDER,
-        "Provider document uploads through presigned R2 PUTs with signed reads, grant-scoped and audited, are built "
-        "and pinned; the capability stays outside VERIFIED_CAPABILITIES (locked for every plan) until the Gate D "
-        "storage proof runs against the real bucket, and owner visibility per FD-28 is not built.",
-        STATUS_NOT_READY,
-        (T("backend/tests/test_service_provider_document_uploads.py::test_capability_is_refused_for_every_plan_until_the_storage_proof"),
+        "Provider document uploads through presigned R2 PUTs with signed reads, grant-scoped and audited. The Gate D "
+        "bucket proof passed on 19 Sep 2026 against the real bucket (docs/evidence/storage-proof-20260919T112426Z.json) "
+        "and document_uploads is in VERIFIED_CAPABILITIES; the application half runs on staging with this build "
+        "through scripts/storage_app_proof.py before promotion, and owner visibility per FD-28 is not built.",
+        STATUS_GATED,
+        (T("backend/tests/test_service_provider_document_uploads.py::test_capability_is_locked_for_free_plans_and_refused_for_non_providers"),
          T("backend/tests/test_service_provider_document_uploads.py::test_upload_intent_confirm_read_and_archive_are_grant_scoped_and_audited"),
-         T("backend/tests/test_service_provider_document_uploads.py::test_document_uploads_stays_unverified_with_its_gate_ui_and_proof_steps_recorded"),
+         T("backend/tests/test_service_provider_document_uploads.py::test_document_uploads_is_verified_with_its_gate_ui_and_proof_recorded"),
          T("backend/tests/test_retention_job.py::test_provider_documents_are_purged_object_first_thirty_days_after_archive"),
          M("backend/routes/provider_documents.py"), M("backend/core/provider_documents.py"), M("backend/storage.py"),
-         D("docs/SERVICE_PROVIDER_PREMIUM_READINESS.md"), FD("FD-2026-09-09-20"), FD("FD-2026-09-09-28")),
-        ("Founder side: the Cloudflare R2 bucket and its credentials in the vault (cutover plan section 4; the "
-         "Cowork prerequisites checklist). Nothing below can run without them.",
-         "Run the Gate D storage proof against that bucket: one real upload intent, PUT to R2, confirm, signed read "
-         "as a provider, listed and read as facility staff, with the audit entries; record it with the "
-         "object_storage_r2 item.",
-         "In the same change, add document_uploads to VERIFIED_CAPABILITIES and move the two pins that hold it "
-         "outside (test_service_provider_premium_entitlements.py, test_service_provider_document_uploads.py) to the "
-         "verified posture.",
+         M("backend/scripts/storage_app_proof.py"),
+         D("docs/SERVICE_PROVIDER_PREMIUM_READINESS.md"), D("docs/STORAGE_PROOF_RUNBOOK.md"),
+         FD("FD-2026-09-09-20"), FD("FD-2026-09-09-28")),
+        ("Run the application half on staging with this build: scripts/storage_app_proof.py seed, then run, with the "
+         "proof provider and a facility account; commit the evidence file under docs/evidence.",
+         "Promote after the app half passes; production already carries the seven STORAGE_* names.",
          "Build owner visibility under FD-28: a horse owner lists and reads the provider documents about their "
-         "horse through the owner ledger; test it beside the retention pin.",
-         "Re-evaluate with those tests as proof."),
+         "horse through the owner ledger; test it beside the retention pin."),
     ),
     LineItem(
         "premium_messaging_and_workspace", A_PROVIDER,
@@ -713,12 +710,16 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "object_storage_r2", A_DOCS,
-        "Cloudflare R2 through the S3-compatible provider; document scan preparation is upload-intent only until "
-        "a real upload and read are proved.",
-        STATUS_GATED,
+        "Cloudflare R2 through the S3-compatible provider. Proved on 19 Sep 2026 against the bucket the service is "
+        "configured for: presigned PUT 200, signed read 200 with the digest matching, the unsigned public URL 403 "
+        "(documents are read through signed URLs only), the object 404 after delete; no credential or signed URL "
+        "recorded (docs/evidence/storage-proof-20260919T112426Z.json).",
+        STATUS_LAUNCH_READY,
         (T("backend/tests/test_rf14_documents_signatures_storage_consolidation.py::test_document_scan_prepare_upload_is_upload_intent_only"),
-         M("backend/core/rf14_documents_signatures_storage_consolidation.py"), M("backend/storage.py")),
-        ("Founder runs one real upload and signed read against R2 on Gate D and records it.",),
+         T("backend/tests/test_service_provider_document_uploads.py::test_document_uploads_is_verified_with_its_gate_ui_and_proof_recorded"),
+         M("backend/core/rf14_documents_signatures_storage_consolidation.py"), M("backend/storage.py"),
+         M("backend/scripts/storage_proof.py"), D("docs/STORAGE_PROOF_RUNBOOK.md")),
+        (),
         "founder",
     ),
     LineItem(

@@ -41,8 +41,8 @@ FOUNDER_DECISIONS = [
         "phase": "RF10, RF14, RF18",
         "notes": "FD-2026-09-09-28 (revised): the horse's owner always has access to every document, event, and "
                  "item related to their horse, and the owner holds the power over who receives what information. "
-                 "Provider uploads (the Premium document_uploads capability, disabled until the Gate D storage "
-                 "proof) become owner-visible; facility staff keep health:read visibility; sharing beyond that is "
+                 "Provider uploads (the Premium document_uploads capability, verified 19 Sep 2026 after the Gate D "
+                 "bucket proof) become owner-visible; facility staff keep health:read visibility; sharing beyond that is "
                  "the owner's grant under FD-27. No signer grants yet. "
                  "Founder decision, 10 Sep 2026, replacing the 9 Sep default.",
     },
