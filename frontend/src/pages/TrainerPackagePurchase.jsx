@@ -1,0 +1,77 @@
+/**
+ * TrainerPackagePurchase — the return page Stripe Checkout sends a buyer to
+ * after a lesson-package purchase (success_url / cancel_url in
+ * routes/trainer_billing_packages.py). Reads the buyer's own purchases and
+ * shows this one. "pending" after `?paid=1` means the webhook has not
+ * landed yet; the page re-reads a few times before saying so.
+ */
+import React, { useCallback, useEffect, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { CheckCircle2, ArrowRight, RefreshCw } from "lucide-react";
+import { api } from "../lib/api";
+import { Card, PageHeader, StatusPill } from "../components/Primitives";
+
+const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral" };
+const money = (v) => `$${Number(v || 0).toFixed(2)}`;
+
+export default function TrainerPackagePurchase() {
+  const { purchaseId } = useParams();
+  const [params] = useSearchParams();
+  const paid = params.get("paid") === "1";
+  const [row, setRow] = useState(undefined);
+  const [tries, setTries] = useState(0);
+
+  const load = useCallback(async () => {
+    try {
+      const { data } = await api.get("/trainer-package-purchases");
+      setRow((data || []).find((p) => p.id === purchaseId) || null);
+    } catch {
+      setRow(null);
+    }
+  }, [purchaseId]);
+
+  useEffect(() => { load(); }, [load, tries]);
+  useEffect(() => {
+    if (!paid || !row || row.status !== "pending" || tries >= 5) return undefined;
+    const t = setTimeout(() => setTries((n) => n + 1), 2000);
+    return () => clearTimeout(t);
+  }, [paid, row, tries]);
+
+  return (
+    <div data-testid="trainer-package-purchase-page">
+      <PageHeader eyebrow="Billing" title="Lesson package" subtitle={paid ? "Thanks — your payment is being confirmed." : "This purchase was not completed."} />
+      <Card>
+        {row === undefined && <div className="text-[13px] text-equine-platinum/60">Loading…</div>}
+        {row === null && <div className="text-[13px] text-equine-platinum/60" data-testid="trainer-package-purchase-missing">We could not find this purchase on your account.</div>}
+        {row && (
+          <div data-testid={`trainer-package-purchase-${row.id}`}>
+            <div className="flex items-center gap-3 mb-3">
+              {row.status === "active" ? <CheckCircle2 className="w-6 h-6 text-equine-sage" /> : <RefreshCw className="w-6 h-6 text-equine-platinum/60" />}
+              <div>
+                <div className="text-equine-ivory text-[16px]">{row.package_name}</div>
+                <div className="text-[12.5px] text-equine-platinum/60">{money(row.price)} · {row.lesson_credits_total} lesson credits</div>
+              </div>
+              <StatusPill tone={PURCHASE_TONE[row.status] || "neutral"}>{row.status}</StatusPill>
+            </div>
+            {row.status === "pending" && paid && (
+              <div className="text-[13px] text-equine-platinum/70" data-testid="trainer-package-purchase-pending">
+                {tries < 5 ? "Waiting for the payment confirmation…" : "The payment is still being confirmed. Your credits appear here as soon as it lands; nothing further is needed from you."}
+              </div>
+            )}
+            {row.status === "pending" && !paid && (
+              <div className="text-[13px] text-equine-platinum/70">No charge was made. You can buy again from the Owner Portal.</div>
+            )}
+            {row.status === "active" && (
+              <div className="text-[13px] text-equine-platinum/70">{row.lesson_credits_remaining} credit{row.lesson_credits_remaining === 1 ? "" : "s"} ready to use.</div>
+            )}
+          </div>
+        )}
+        <div className="mt-5">
+          <Link to="/owner-portal" className="btn-secondary inline-flex items-center gap-2" data-testid="trainer-package-purchase-back">
+            Back to the Owner Portal <ArrowRight className="w-4 h-4" />
+          </Link>
+        </div>
+      </Card>
+    </div>
+  );
+}

@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Plus, GraduationCap, RotateCcw, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate, fmtTime } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import TrainerPackagesPanel from "../components/TrainerPackagesPanel";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import SoftWarning from "../components/SoftWarning";
@@ -20,6 +22,8 @@ function defaultStart() {
 }
 
 export default function Lessons() {
+  const { user } = useAuth();
+  const isTrainer = user?.role === "trainer";
   const [lessons, setLessons] = useState([]);
   const [riders, setRiders] = useState([]);
   const [horses, setHorses] = useState([]);
@@ -146,6 +150,8 @@ export default function Lessons() {
           </button>
         }
       />
+
+      {isTrainer && <TrainerPackagesPanel className="mb-6" />}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-2">

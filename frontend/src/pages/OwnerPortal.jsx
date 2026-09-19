@@ -6,6 +6,7 @@ import CuratedTimeline from "../components/CuratedTimeline";
 import OwnerDigestCard from "../components/OwnerDigestCard";
 import OwnerUpdatesFeed from "../components/OwnerUpdatesFeed";
 import OwnerBillingCard from "../components/OwnerBillingCard";
+import TrainerPackagesShop from "../components/TrainerPackagesShop";
 import OwnerUpcomingCard from "../components/OwnerUpcomingCard";
 import { MyLeaseeAccessCard } from "../components/LeaseeGrantsPanel";
 import { MyLedgerAccessCard } from "../components/HorseLedgerAccessPanel";
@@ -186,6 +187,9 @@ export default function OwnerPortal() {
 
       {/* ───── Billing (owner only) — Phase 7D-1 ────────────────────────── */}
       {isOwner && <OwnerBillingCard />}
+
+      {/* ───── Lesson packages (G1 close-out A6): buy trainer lesson credits ── */}
+      {isOwner && <TrainerPackagesShop className="mb-8" />}
 
       {/* ───── Leasee access (FD-2026-09-09-08): horses followed as a lessee ─ */}
       {usesOwnerSafeHorseList && <MyLeaseeAccessCard className="equine-card p-6 mb-8" />}
