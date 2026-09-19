@@ -123,6 +123,16 @@ class TrainingSessionIn(BaseModel):
     homework: Optional[str] = None
     safety_stop: Optional[bool] = False
     suitability_status: Optional[str] = None
+    # FD-2026-09-18-02 (rehearsal finding F-2): a trainer may publish a session
+    # to the owner-facing ledger at creation. Internal by default.
+    owner_visible: bool = False
+
+
+class TrainingShareIn(BaseModel):
+    """FD-2026-09-18-02: publish or withdraw one training session on the
+    owner-facing ledger. ``owner_visible`` governs only trainer-authored
+    session records; it does not make other internal records owner-visible."""
+    owner_visible: bool
 
 
 class LessonCancelIn(BaseModel):
@@ -671,7 +681,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc["guardian_guard_scope_reference"] = guard_scope
         doc["guardian_guard_policy_version"] = "lesson-ready-v1"
         doc["guardian_guard_state_token"] = gate.get("state_token")
+        doc["visibility"] = "owner_visible" if doc.get("owner_visible") else "internal"
+        if doc.get("owner_visible"):
+            doc["owner_shared_at"] = doc["created_at"]
+            doc["owner_shared_by_user_id"] = user["id"]
         await db.training.insert_one(doc)
+        if doc.get("owner_visible"):
+            await _record_lesson_training_event(
+                "training", doc["id"], "training.shared_with_owner", user, {"owner_visible": True},
+            )
         return clean(doc)
 
     @router.post("/training/{training_id}/cancel")
@@ -699,6 +717,44 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "training.cancelled",
             user,
             {"reason": body.reason[:500], "cancelled_at": cancelled_at},
+        )
+        return clean(await db.training.find_one(scope, {"_id": 0}))
+
+    @router.post("/training/{training_id}/share")
+    async def share_training_with_owner(training_id: str, body: TrainingShareIn, user=Depends(get_current_user)):
+        """FD-2026-09-18-02 (F-2): publish a trainer-authored session to the
+        owner's ledger, or withdraw it. A trainer may share only their own
+        sessions; barn admins and managers may share any session in the barn.
+        The owner-summary reads ``owner_visible`` / ``visibility``; nothing
+        else about the record changes and internal notes stay internal."""
+        scope = barn_filter(user, {"id": training_id})
+        if _is_trainer(user):
+            scope = _trainer_owned_filter(user)
+            scope["id"] = training_id
+        existing = await db.training.find_one(scope, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Training session not found")
+        if existing.get("cancelled") or existing.get("status") == "cancelled":
+            raise HTTPException(409, "Cancelled training sessions cannot be shared with the owner")
+        if bool(existing.get("owner_visible")) == body.owner_visible:
+            return clean(existing)
+        now = _iso(_now_utc())
+        updates: Dict[str, Any] = {
+            "owner_visible": body.owner_visible,
+            "visibility": "owner_visible" if body.owner_visible else "internal",
+            "updated_at": now,
+        }
+        if body.owner_visible:
+            updates["owner_shared_at"] = now
+            updates["owner_shared_by_user_id"] = user["id"]
+        else:
+            updates["owner_unshared_at"] = now
+            updates["owner_unshared_by_user_id"] = user["id"]
+        await db.training.update_one(scope, {"$set": updates})
+        await _record_lesson_training_event(
+            "training", training_id,
+            "training.shared_with_owner" if body.owner_visible else "training.unshared_from_owner",
+            user, {"owner_visible": body.owner_visible},
         )
         return clean(await db.training.find_one(scope, {"_id": 0}))
 
