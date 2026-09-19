@@ -3,6 +3,7 @@ import { api } from "../../lib/api";
 import { toast } from "sonner";
 import { Plus, Trash2 } from "lucide-react";
 import { Field, Select } from "./FormPrimitives";
+import { CsvImportPanel } from "./RecordsStep";
 
 /**
  * Generic CRUD step (Locations / Feed templates / Inventory / Schedules).
@@ -24,6 +25,7 @@ const CRUD_CONFIG = {
   },
   feed_templates: {
     endpoint: "/feed-templates",
+    csvKind: "feed_templates",
     desc: "Standard rations applied across the barn. Per-horse customisations can be added later in each horse profile.",
     fields: [
       { key: "meal", label: "Meal", kind: "select", opts: ["morning", "midday", "evening"], required: true },
@@ -39,6 +41,7 @@ const CRUD_CONFIG = {
   },
   inventory: {
     endpoint: "/inventory",
+    csvKind: "inventory",
     desc: "Track grain, hay, bedding, supplements and medical supplies. Set reorder thresholds for automatic low-stock alerts.",
     fields: [
       { key: "category", label: "Category", kind: "select",
@@ -54,6 +57,7 @@ const CRUD_CONFIG = {
   },
   schedules: {
     endpoint: "/recurring-schedules",
+    csvKind: "recurring_schedules",
     desc: "Standing routines: turnout rotations, med rounds, blanketing, lesson blocks. These power the daily Today view.",
     fields: [
       { key: "type", label: "Type", kind: "select",
@@ -110,6 +114,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
   return (
     <div data-testid={`step-${kind}`}>
       <p className="text-equine-silver/70 text-[14px] mb-5">{cfg.desc}</p>
+      {cfg.csvKind && <CsvImportPanel kind={cfg.csvKind} onImported={load} onAnyChange={onAnyChange} />}
       <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
         {cfg.fields.map((f) => f.kind === "select" ? (
           <Select

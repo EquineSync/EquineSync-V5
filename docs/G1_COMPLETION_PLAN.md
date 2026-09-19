@@ -61,7 +61,7 @@ Section 06 assigned 33 `V5F` rows and 4 AI-boundary rows to G1 with the note "ex
 | D2 | DocuSign production gate (FD-19, FD-21). **Moved to G8 by FD-2026-09-18-07**; only the in-app copy audit stays in G1. | G8: production credentials, legal template approval, signer policy | G1: audit in-app copy so nothing claims a live legal signature | 0.5 d |
 | D3 | QuickBooks. **Moved to G9 by FD-2026-09-18-04.** The G1 criterion now reads "one accounting interoperability path live through native Excel/PDF exports" (FD-14, shipped). | None | None in G1 | 0 |
 | D4 | Field reliability (FD-22 narrow field core) | None; needs a short design note on which writes join the queued-retry pattern | Extend the accepted queue to daily care checks, feed/medication/incident notes and owner requests; conflict rule is last-write-wins with an audit row; no full offline | 1 wk |
-| D5 | CSV import expansion | None | The remaining import types from G0's list (staff, riders with guardian review, feed, medications, supply, inventory, calendars, training logs, providers), each with a dry-run preview and the existing minor-safety hold on riders | 1 to 1.5 wk |
+| D5 | CSV import expansion. **Done 19 Sep:** riders (adults only; under 18 or unknown age held for guardian review), staff (pending invitations, unsent), feed templates, medications, inventory and supplies, recurring schedules (calendars), training logs and service providers; every kind previews row by row and commit re-checks each row; Bulk import page at `/settings/import`; `docs/CSV_IMPORT_KINDS.md`. Guardian links stay out of bulk import. | Done | | |
 
 ### WS-E. The 130 catalog rows: triage decided (FD-2026-09-18-03), build the 24
 

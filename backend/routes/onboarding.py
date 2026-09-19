@@ -13,7 +13,18 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr
 
-from core.horse_scope import horse_read_filter
+from core.onboarding_import_kinds import (
+    DEFERRED_IMPORT_KINDS,
+    IMPORT_KINDS,
+    STATUS_ERROR,
+    STATUS_HOLD,
+    import_kind_catalog,
+    load_import_context,
+    normalize_header,
+    normalize_import_kind,
+    normalize_row,
+    review_rows,
+)
 from core.tenancy import barn_filter, resolve_barn_id
 from core import audit
 
@@ -50,22 +61,11 @@ BN16B_DEFERRED_STEP_IDS = ("schedules",)
 BN16B_COMPLETION_ROLES = {"admin", "barn_owner"}
 BN16B_SETUP_ACCESS_ROLES = {"admin", "barn_owner", "barn_manager"}
 _STEP_BY_ID = {step["id"]: step for step in ONBOARDING_STEPS}
-RF3_ACTIVE_IMPORT_KINDS = {
-    "horses": {
-        "label": "Horse profiles",
-        "required_any": [["name"]],
-    },
-    "owners": {
-        "label": "Owners and clients",
-        "required_any": [["full_name", "name"]],
-    },
-}
-RF3_DEFERRED_IMPORT_KINDS = {
-    "riders": "Rider CSV import needs minor/guardian relationship review before bulk apply.",
-    "staff": "Staff import should use invite/account-membership review before bulk apply.",
-    "service_providers": "Service-provider seeds need the RF10 provider access-grant model.",
-    "feed_medication_lists": "Feed and medication list import needs care-ledger mapping review before bulk apply.",
-}
+# RF3 declared the active and deferred import kinds here; G1 WS-D5 moved the
+# declarations to core/onboarding_import_kinds.py and activated the G0 list.
+# The names stay: the RF3 proof and its tests pin them.
+RF3_ACTIVE_IMPORT_KINDS = IMPORT_KINDS
+RF3_DEFERRED_IMPORT_KINDS = DEFERRED_IMPORT_KINDS
 
 
 class BarnSettings(BaseModel):
@@ -166,48 +166,8 @@ def _parse_csv(text: str) -> List[Dict[str, str]]:
     import csv
     import io
     reader = csv.DictReader(io.StringIO(text.strip()))
-    return [{(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+    return [{normalize_header(k): (v or "").strip() for k, v in row.items() if k is not None}
             for row in reader]
-
-
-def _normalize_import_kind(kind: str) -> str:
-    return (kind or "").strip().lower().replace("-", "_")
-
-
-def _review_import_rows(kind: str, rows: List[Dict[str, str]], duplicates: List[str]) -> Dict[str, Any]:
-    duplicate_values = {str(value or "").strip().lower() for value in duplicates if value}
-    contract = RF3_ACTIVE_IMPORT_KINDS[kind]
-    row_reviews = []
-    for index, row in enumerate(rows, start=1):
-        messages: List[str] = []
-        status = "ready"
-        if not any(any((row.get(field) or "").strip() for field in group) for group in contract["required_any"]):
-            status = "error"
-            messages.append("Missing required identity field.")
-        duplicate_probes = {
-            "horses": [row.get("name")],
-            "owners": [row.get("email")],
-        }.get(kind, [])
-        has_duplicate = any((probe or "").strip().lower() in duplicate_values for probe in duplicate_probes)
-        if has_duplicate and status != "error":
-            status = "warning"
-            messages.append("Possible duplicate; commit will skip if still duplicate.")
-        row_reviews.append({
-            "row": index,
-            "status": status,
-            "messages": messages,
-        })
-    error_count = sum(1 for row in row_reviews if row["status"] == "error")
-    warning_count = sum(1 for row in row_reviews if row["status"] == "warning")
-    return {
-        "row_reviews": row_reviews,
-        "review_summary": {
-            "ready": sum(1 for row in row_reviews if row["status"] == "ready"),
-            "warnings": warning_count,
-            "errors": error_count,
-        },
-        "commit_allowed": error_count == 0,
-    }
 
 
 def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
@@ -593,9 +553,29 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     # ---------- CSV import ----------
 
+    def _import_settings() -> Dict[str, Any]:
+        from routes.invites import new_token_pair
+        import os
+        return {
+            "roles": roles,
+            "new_id": new_id,
+            "new_token_hash": lambda: new_token_pair()[1],
+            "invite_ttl_days": int(os.environ.get("INVITE_TTL_DAYS", "7")),
+        }
+
+    def _import_spec(kind: str):
+        spec = RF3_ACTIVE_IMPORT_KINDS.get(kind)
+        if spec is None:
+            raise HTTPException(400, "Unsupported kind")
+        return spec
+
+    @router.get("/onboarding/csv-kinds")
+    async def csv_kinds(user=Depends(get_current_user)):
+        return {"kinds": import_kind_catalog()}
+
     @router.post("/onboarding/csv-preview")
     async def csv_preview(body: CsvPreviewBody, user=Depends(get_current_user)):
-        kind = _normalize_import_kind(body.kind)
+        kind = normalize_import_kind(body.kind)
         if kind in RF3_DEFERRED_IMPORT_KINDS:
             return {
                 "rows": [],
@@ -607,8 +587,9 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 "commit_allowed": False,
                 "deferred_reason": RF3_DEFERRED_IMPORT_KINDS[kind],
             }
-        if kind not in RF3_ACTIVE_IMPORT_KINDS:
-            raise HTTPException(400, "Unsupported kind")
+        spec = _import_spec(kind)
+        if spec.setup_role_required:
+            require_setup_role(user)
         try:
             rows = _parse_csv(body.csv_text)
         except Exception as e:
@@ -622,144 +603,73 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 "import_kind_status": "active",
                 "review_required": True,
                 "commit_allowed": False,
-                "review_summary": {"ready": 0, "warnings": 0, "errors": 0},
+                "review_summary": {"ready": 0, "warnings": 0, "holds": 0, "errors": 0},
                 "row_reviews": [],
             }
-
-        duplicates: List[str] = []
-        if kind == "horses":
-            existing_names = {
-                h["name"].lower()
-                for h in await db.horses.find(horse_read_filter(user), {"_id": 0, "name": 1}).to_list(1000)
-            }
-            for r in rows:
-                if (r.get("name") or "").lower() in existing_names:
-                    duplicates.append(r.get("name"))
-        elif kind == "owners":
-            existing = {
-                o.get("email", "").lower()
-                for o in await db.owners.find(barn_filter(user), {"_id": 0, "email": 1}).to_list(1000)
-            }
-            for r in rows:
-                if (r.get("email") or "").lower() in existing:
-                    duplicates.append(r.get("email"))
-        review = _review_import_rows(kind, rows, duplicates)
+        # Read-only: the context is lookups and duplicate keys; nothing is written here.
+        ctx = await load_import_context(db, user, spec, rows, _import_settings())
+        review = review_rows(spec, rows, ctx)
         return {
             "rows": rows,
-            "duplicates": duplicates,
             "count": len(rows),
             "kind": kind,
+            "label": spec.label,
+            "columns": list(spec.template),
+            "note": spec.note,
             "import_kind_status": "active",
             "review_required": True,
             **review,
         }
 
     @router.post("/onboarding/csv-commit")
-    async def csv_commit(body: CsvCommitBody, user=Depends(get_current_user)):
-        kind = _normalize_import_kind(body.kind)
+    async def csv_commit(body: CsvCommitBody, request: Request, user=Depends(get_current_user)):
+        kind = normalize_import_kind(body.kind)
         if kind in RF3_DEFERRED_IMPORT_KINDS:
             raise HTTPException(409, {
                 "message": "This import type is deferred.",
                 "kind": kind,
                 "deferred_reason": RF3_DEFERRED_IMPORT_KINDS[kind],
             })
-        if kind not in RF3_ACTIVE_IMPORT_KINDS:
-            raise HTTPException(400, "Unsupported kind")
+        spec = _import_spec(kind)
+        if spec.setup_role_required:
+            require_setup_role(user)
         if not body.reviewed:
             raise HTTPException(409, {
                 "message": "CSV import must be previewed and reviewed before commit.",
                 "kind": kind,
                 "review_required": True,
             })
-        created = 0
-        skipped = 0
-        if kind == "horses":
-            existing_names = {
-                h["name"].lower()
-                for h in await db.horses.find(horse_read_filter(user), {"_id": 0, "name": 1}).to_list(2000)
-            }
-            owners_map = {
-                o.get("full_name", "").lower(): o["id"]
-                for o in await db.owners.find(barn_filter(user), {"_id": 0}).to_list(2000)
-            }
-
-            def _maybe_int(v):
-                try:
-                    return int(float(v)) if v not in (None, "") else None
-                except Exception:
-                    return None
-
-            def _maybe_float(v):
-                try:
-                    return float(v) if v not in (None, "") else None
-                except Exception:
-                    return None
-
-            for r in body.rows:
-                name = (r.get("name") or "").strip()
-                if not name:
-                    continue
-                if name.lower() in existing_names:
-                    skipped += 1
-                    continue
-                existing_names.add(name.lower())
-                doc = {
-                    "id": new_id(),
-                    "barn_id": resolve_barn_id(user),
-                    "name": name,
-                    "barn_name": r.get("barn_name") or name,
-                    "breed": r.get("breed"),
-                    "age": _maybe_int(r.get("age")),
-                    "color": r.get("color"),
-                    "height_hands": _maybe_float(r.get("height_hands")),
-                    "discipline": r.get("discipline"),
-                    "stall": r.get("stall"),
-                    "owner_id": (owners_map.get((r.get("owner") or "").lower())
-                                 or owners_map.get((r.get("owner_name") or "").lower())),
-                    "status": r.get("status") or "active",
-                    "wellness_score": _maybe_int(r.get("wellness_score")) or 85,
-                    "allergies": [a.strip() for a in (r.get("allergies") or "").split(";") if a.strip()],
-                    "feed_plan": r.get("feed_plan"),
-                    "turnout_group": r.get("turnout_group"),
-                    "behavior_flags": [b.strip() for b in (r.get("behavior_flags") or "").split(";") if b.strip()],
-                    "photo_url": r.get("photo_url"),
-                    "created_at": _iso(_now_utc()),
-                }
-                await db.horses.insert_one(doc)
-                created += 1
-        elif kind == "owners":
-            existing_emails = {
-                o.get("email", "").lower()
-                for o in await db.owners.find(barn_filter(user), {"_id": 0, "email": 1}).to_list(2000)
-                if o.get("email")
-            }
-            for r in body.rows:
-                name = (r.get("full_name") or r.get("name") or "").strip()
-                email = (r.get("email") or "").strip().lower()
-                if not name:
-                    continue
-                if email and email in existing_emails:
-                    skipped += 1
-                    continue
-                if email:
-                    existing_emails.add(email)
-                doc = {
-                    "id": new_id(),
-                    "barn_id": resolve_barn_id(user),
-                    "full_name": name,
-                    "email": email or None,
-                    "phone": r.get("phone"),
-                    "horses": [],
-                    "billing_preferences": r.get("billing_preferences"),
-                    "emergency_contact": r.get("emergency_contact"),
-                    "waiver_signed": (r.get("waiver_signed") or "").lower() in ("yes", "true", "1"),
-                    "created_at": _iso(_now_utc()),
-                }
-                await db.owners.insert_one(doc)
-                created += 1
+        # Every row is rebuilt against a fresh context, so a record that
+        # appeared between preview and commit is skipped as a duplicate, a
+        # rider that turns out to be a minor is held, and an error row is
+        # never written.
+        rows = [normalize_row(r) for r in body.rows]
+        ctx = await load_import_context(db, user, spec, rows, _import_settings())
+        created = skipped = held = errors = 0
+        for row in rows:
+            result = spec.build_row(row, ctx)
+            if result.status == STATUS_ERROR:
+                errors += 1
+                continue
+            if result.status == STATUS_HOLD:
+                held += 1
+                continue
+            if result.is_duplicate or result.doc is None:
+                skipped += 1
+                continue
+            await db[spec.collection].insert_one(result.doc)
+            ctx.remember(result.key)
+            created += 1
+        await audit.record(
+            action="onboarding.csv_imported", user=user, request=request,
+            resource_type="csv_import", resource_id=kind,
+            metadata={"kind": kind, "created": created, "skipped": skipped, "held": held, "errors": errors},
+        )
         return {
             "created": created,
             "skipped": skipped,
+            "held": held,
+            "errors": errors,
             "reviewed": True,
             "review_required": True,
             "kind": kind,
@@ -767,20 +677,17 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     @router.get("/onboarding/csv-template")
     async def csv_template(kind: str):
-        kind = _normalize_import_kind(kind)
-        templates = {
-            "horses": "name,breed,age,color,height_hands,discipline,stall,owner,status,wellness_score,allergies,feed_plan,turnout_group,behavior_flags,photo_url\n",
-            "owners": "full_name,email,phone,emergency_contact,billing_preferences,waiver_signed\n",
-        }
-        text = templates.get(kind)
+        kind = normalize_import_kind(kind)
         if kind in RF3_DEFERRED_IMPORT_KINDS:
             raise HTTPException(409, {
                 "message": "This import template is deferred.",
                 "kind": kind,
                 "deferred_reason": RF3_DEFERRED_IMPORT_KINDS[kind],
             })
-        if not text:
+        spec = RF3_ACTIVE_IMPORT_KINDS.get(kind)
+        if spec is None:
             raise HTTPException(400, "Unknown template")
-        return {"text": text, "filename": f"equinesync_{kind}_template.csv"}
+        return {"text": ",".join(spec.template) + "\n", "filename": f"equinesync_{kind}_template.csv",
+                "columns": list(spec.template), "note": spec.note}
 
     return router

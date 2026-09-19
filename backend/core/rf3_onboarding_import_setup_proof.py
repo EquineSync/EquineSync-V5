@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+
+from core.onboarding_import_kinds import DEFERRED_IMPORT_KINDS, IMPORT_KINDS
 from typing import Dict, List
 
 
@@ -63,14 +65,14 @@ def build_rf3_proof(root: Path = ROOT) -> Dict[str, object]:
             key="rf3_import_kind_registry",
             status="ready"
             if "RF3_ACTIVE_IMPORT_KINDS" in onboarding
-            and '"horses"' in onboarding
-            and '"owners"' in onboarding
             and "RF3_DEFERRED_IMPORT_KINDS" in onboarding
-            and '"service_providers"' in onboarding
-            and '"feed_medication_lists"' in onboarding
+            and "core.onboarding_import_kinds" in onboarding
+            and {"horses", "owners", "riders", "staff", "feed_templates", "medications", "inventory",
+                 "recurring_schedules", "training", "service_providers"} <= set(IMPORT_KINDS)
+            and "guardian_links" in DEFERRED_IMPORT_KINDS
             else "blocked",
-            evidence="`backend/routes/onboarding.py` declares active and deferred import kinds for RF3.",
-            next_action="Founder should confirm whether RF4/RF8/RF10/RF13 should expand the deferred import kinds.",
+            evidence="`backend/routes/onboarding.py` binds the RF3 registry names to `core/onboarding_import_kinds.py`, which declares the ten active kinds and the deferred guardian-link kind.",
+            next_action="None; new kinds are added to the registry with a template, a context loader and a row builder.",
         ),
         ProofRow(
             key="csv_preview_review_contract",
@@ -143,8 +145,8 @@ def build_rf3_proof(root: Path = ROOT) -> Dict[str, object]:
         ProofRow(
             key="deferred_import_expansion",
             status="deferred",
-            evidence="Riders, staff, service providers, and feed/medication list imports are intentionally deferred until relationship, membership, provider, and care-ledger mapping models are reviewed.",
-            next_action="Handle these in RF8/RF10/RF14/RF17 or a later RF3 follow-up only after founder acceptance.",
+            evidence="G1 WS-D5 activated riders (adults only; minors and unknown ages held for guardian review), staff (pending invitations, unsent), feed templates, medications, inventory and supplies, recurring schedules, training logs and service providers in core/onboarding_import_kinds.py. Guardian links remain deferred: consent is captured per guardian, never in bulk.",
+            next_action="Keep guardian links out of bulk import; nothing else is deferred.",
         ),
     ]
 
@@ -188,7 +190,7 @@ def render_rf3_report(report: Dict[str, object]) -> str:
         "",
         "| Decision | Status | RF Phase | Notes |",
         "| --- | --- | --- | --- |",
-        "| Accept RF3 active import scope of horses and owners only. | accepted in RF3 lock | RF3 | Additional kinds are documented but deferred because they need relationship and provider models. |",
+        "| Accept RF3 active import scope of horses and owners only. | superseded by G1 WS-D5 (19 Sep 2026) | RF3, G1 | The G0 list is active; riders under 18 or of unknown age are held for guardian review; guardian links stay deferred. |",
         "| Decide whether richer row-level mapping UI is needed before first-client UAT. | deferred by RF3 lock | RF3, RF18 | RF3 adds backend row-review metadata; the UI remains a compact preview/commit flow. |",
         "| Keep integration setup readiness manifest-only. | accepted boundary in RF3 lock | RF3, RF10, RF12, RF13, RF14, RF16 | RF3 makes no provider calls and does not configure live credentials. |",
         "",

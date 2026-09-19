@@ -11,7 +11,6 @@ Note: horse-profile CRUD was extracted to `routes/horses.py` in Phase 3C.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import re
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -25,6 +24,7 @@ from core.provider_access import (
 )
 from core.schedule_conflict import classify_schedule_conflict
 from core.horse_scope import care_read_filter, horse_read_filter
+from core.onboarding_import_kinds import MEDICATION_DOSAGE_RE
 from core.tenancy import barn_filter, stamp_barn
 
 
@@ -139,11 +139,7 @@ class FeedTaskIn(BaseModel):
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
     router = APIRouter(tags=["care"])
 
-    _DOSAGE_RE = re.compile(
-        r"^\s*\d+(?:\.\d+)?\s*(?:mg|g|mcg|ml|cc|l|tablet|tablets|tab|tabs|"
-        r"capsule|capsules|cap|caps|scoop|scoops|drop|drops|unit|units|oz)\s*$",
-        re.IGNORECASE,
-    )
+    _DOSAGE_RE = MEDICATION_DOSAGE_RE  # shared with the CSV import (core/onboarding_import_kinds.py)
     _MED_LOG_STATUSES = {"scheduled", "given", "completed", "missed", "skipped", "voided"}
     _MED_LOG_TERMINAL_STATUSES = {"given", "completed", "missed", "skipped", "voided"}
 

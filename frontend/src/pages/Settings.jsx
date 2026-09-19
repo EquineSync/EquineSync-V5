@@ -4,7 +4,7 @@ import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { api } from "../lib/api";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { Eye, EyeOff, RotateCcw, Trash2, ShieldAlert } from "lucide-react";
+import { Eye, EyeOff, RotateCcw, Trash2, ShieldAlert, Upload } from "lucide-react";
 import NotificationPrefsCard from "../components/NotificationPrefsCard";
 import { SETUP_ROUTE } from "../lib/roleLanding";
 
@@ -22,6 +22,7 @@ export default function Settings() {
   const isAdmin = user?.role === "admin";
   const activeContext = accountContext?.active_context;
   const activeFacilityRole = activeContext?.account_type === "facility" ? activeContext?.role : null;
+  const canBulkImport = ["admin", "barn_owner", "barn_manager"].includes(user?.role);
   const canManageVisibility =
     activeContext?.account_type === "facility" &&
     activeContext?.membership_status === "active" &&
@@ -126,6 +127,23 @@ export default function Settings() {
           </button>
         </div>
       </Card>
+
+      {canBulkImport && (
+        <Card className="mt-6" data-testid="bulk-import-card">
+          <div className="flex items-start justify-between gap-4 flex-wrap">
+            <div className="flex-1 min-w-[260px]">
+              <div className="label-eyebrow">Records</div>
+              <h3 className="font-display text-2xl text-equine-ivory mt-1">Bulk import from CSV</h3>
+              <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">
+                Horses, owners, riders, team invitations, feed templates, medications, inventory and supplies, schedules, training logs and service providers. Every file is previewed row by row; riders under 18 are held for guardian review.
+              </p>
+            </div>
+            <button onClick={() => navigate("/settings/import")} data-testid="open-bulk-import" className="btn-secondary inline-flex items-center gap-2 whitespace-nowrap">
+              <Upload className="w-4 h-4" /> Open bulk import
+            </button>
+          </div>
+        </Card>
+      )}
 
       <NotificationPrefsCard />
 

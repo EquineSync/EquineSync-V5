@@ -185,8 +185,13 @@ def test_the_fence_reaches_the_onboarding_and_operations_reads_and_the_care_scop
     operations = (BACKEND / "routes" / "operations.py").read_text(encoding="utf-8")
     horses = (BACKEND / "routes" / "horses.py").read_text(encoding="utf-8")
     care = (BACKEND / "routes" / "care.py").read_text(encoding="utf-8")
+    import_kinds = (BACKEND / "core" / "onboarding_import_kinds.py").read_text(encoding="utf-8")
     assert 'db.horses.find(barn_filter(user)' not in onboarding
-    assert onboarding.count('db.horses.find(horse_read_filter(user)') == 2
+    # G1 WS-D5 moved the CSV import's horse reads into the kind registry; the
+    # fence went with them, and onboarding.py no longer reads horses itself.
+    assert "db.horses.find(" not in onboarding
+    assert "db.horses.find(barn_filter(" not in import_kinds
+    assert import_kinds.count('db.horses.find(horse_read_filter(user)') == 1
     assert "db.horses.find_one(barn_filter(" not in operations.replace("\n", "").replace(" ", "")
     assert operations.count('horse_read_filter(user, {"id": ') == 6
     assert 'db.horses.find_one(barn_filter(user, {"id": ' not in horses
