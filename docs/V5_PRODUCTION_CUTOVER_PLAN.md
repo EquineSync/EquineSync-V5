@@ -145,6 +145,8 @@ Expanded launch uses staged automation, not blanket activation. Under FD-2026-09
 | SMS and push workflows | `TWILIO_SMS_ENABLED`, push configuration | **off** (SMS also waits on A2P approval) | founder enables |
 | Every `STRIPE_LIVE_*` money-movement flag | per-surface flags | **off** | one surface at a time, each with its own founder proof |
 
+*19 Sep 2026, FD-2026-09-19-01:* the proof behind `STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED` is a test-mode proof on staging against the sandbox account (test Express onboarding with the `account.updated` webhook verified, KYC-1 eligible, one destination-charge invoice with the application fee on a test card, a simulated payout recorded), not a live cohort provider; the first real provider is observed within 14 days of activation and a `restricted` account or failed first payout unsets the flag. Activation order and mechanics per FD-2026-09-18-08 are unchanged.
+
 Set the `DISABLE_*` variables explicitly on the production service rather than relying on defaults, so the cutover-day state is recorded in the environment itself. Each later activation is a single environment change and a Render redeploy; record the date and the evidence reviewed in the founder decisions log.
 
 ### 4.6 Canonical web host: `www.equine-sync.com` (founder direction, 14 Sep 2026)

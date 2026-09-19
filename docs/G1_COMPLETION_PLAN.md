@@ -40,7 +40,7 @@ Nothing here is engineering work; it is the pilot and the founder's activation s
 | # | Surface | Flag or switch | Proof that closes it |
 | --- | --- | --- | --- |
 | B1 | Checkout and Customer Portal | `STRIPE_LIVE_CHECKOUT_ENABLED`, `STRIPE_LIVE_PORTAL_ENABLED` | One pilot subscription purchased and cancelled through the portal; webhook rows `ok` |
-| B2 | Provider payments | `STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED` | One cohort provider completes Express onboarding (`account.updated` reaches the connected-account endpoint), invoices, is paid by destination charge, payout timing observed |
+| B2 | Provider payments | `STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED` | **FD-2026-09-19-01:** a test-mode proof on staging against the sandbox account, all four items: (a) test Express onboarding complete, `account.updated` at the connected-account endpoint with signature verified; (b) KYC-1 `eligible` in Admin → Billing → KYC; (c) one provider invoice paid by destination charge with the application fee, test card; (d) simulated payout created and recorded. Run by Cowork in the founder's browser (Directive 13 part B) once staging carries the sandbox connected-account endpoints. The first real provider is observed after activation, with the tripwire.
 | B3 | Trainer packages | `STRIPE_LIVE_TRAINER_PACKAGES_ENABLED` | One package bought, one lesson completed, credit decremented |
 | B4 | Barn invoice collection and platform fee | `STRIPE_LIVE_BARN_INVOICES_ENABLED` | One owner invoice collected with the 0.75%/$25 fee visible in the revenue report |
 | B5 | Community help and alerts | Barn or trainer switch; `DISABLE_COMMUNITY_HELP_ESCALATION` stays `true` for two weeks | Pilot barn turns it on; one report approved through the review queue; one alert acknowledged; escalation loop enabled after clean evidence |
@@ -92,7 +92,7 @@ The other 67, listed by id with reason and dependency in `docs/G9_DEFERRED_CATAL
 ```text
 Week 1-2   WS-A close-outs (A1..A8)        WS-C audit starts        Founder: F-2, QuickBooks, catalog triage, Premium workspace definition
 Week 2-3   WS-D4 field reliability, D5 CSV  WS-C continues           Freeze ends 2 Oct: B1 checkout/portal
-Week 3-6   WS-E launch-required builds      B2..B5 one surface at a time as cohort providers onboard; B6 sandbox proof
+Week 3-6   WS-E launch-required builds      B2..B5 one surface at a time (B2 on sandbox evidence, FD-2026-09-19-01); B6 sandbox proof
 Week 6-8   WS-E finishes; D2 DocuSign and D1 SMS when unblocked; D3 QuickBooks if launch-required
 Close      Section 4 checklist all true
 ```
@@ -118,7 +118,7 @@ G1 is closed when every line reads true, with the evidence named:
 2. **Catalog triage**: accept the 24-row launch-required list, amend it, or keep all 87. (Sets the end date.)
 3. **QuickBooks**: launch-required in G1, or G9. (Adds 2 weeks if G1.)
 4. **Premium workspace features**: what they are, or drop the capability from the launch set. (Unblocks A8.)
-5. **Cohort providers**: name the first provider willing to complete Express onboarding, and whether any is a practice. (Unblocks B2, B6.)
+5. **Cohort providers**: name the first provider willing to complete Express onboarding, and whether any is a practice. (Unblocks B2, B6.) *Superseded 19 Sep by FD-2026-09-19-01: no cohort provider was available; B2's evidence is the sandbox proof on staging, and the first real provider is a post-activation observation. B6 still needs a practice in the cohort.*
 6. **External items**: A2P status; DocuSign credentials and legal approval date.
 
 
