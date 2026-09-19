@@ -1,0 +1,52 @@
+// G1 close-out A6: the owner's package shop opens hosted Checkout and shows
+// the API's refusals verbatim, charging nothing.
+import React from "react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
+
+import { toast } from "sonner";
+import { api } from "../lib/api";
+import TrainerPackagesShop from "./TrainerPackagesShop";
+
+const pkg = { id: "tpkg_1", name: "Ten lessons", trainer_name: "Avery Trainer", price: 450, lesson_credits: 10, active: true };
+
+beforeEach(() => {
+  api.get.mockImplementation((url) => {
+    if (url === "/trainer-packages") return Promise.resolve({ data: [pkg] });
+    if (url === "/trainer-package-purchases") return Promise.resolve({ data: [] });
+    if (url === "/riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Riley Rider" }] });
+    return Promise.resolve({ data: [] });
+  });
+  api.post.mockReset();
+  delete window.location;
+  window.location = { assign: jest.fn(), href: "http://localhost/" };
+});
+
+test("buying for a rider starts the API checkout and follows its URL", async () => {
+  api.post.mockResolvedValue({ data: { url: "https://checkout.stripe.test/s/abc", stripe_checkout_session_id: "cs_test" } });
+  render(<TrainerPackagesShop />);
+  await userEvent.selectOptions(await screen.findByTestId("trainer-package-rider"), "r1");
+  await userEvent.click(screen.getByTestId("shop-package-buy-tpkg_1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/trainer-packages/tpkg_1/purchase", { rider_id: "r1" }));
+  await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("https://checkout.stripe.test/s/abc"));
+});
+
+test("a refusal from the API is shown as returned and nothing navigates", async () => {
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: "This trainer has not completed payout onboarding." } } });
+  render(<TrainerPackagesShop />);
+  await userEvent.selectOptions(await screen.findByTestId("trainer-package-rider"), "r1");
+  await userEvent.click(screen.getByTestId("shop-package-buy-tpkg_1"));
+  expect(await screen.findByTestId("trainer-package-notice")).toHaveTextContent("This trainer has not completed payout onboarding.");
+  expect(window.location.assign).not.toHaveBeenCalled();
+});
+
+test("buying without choosing a rider never reaches the API", async () => {
+  render(<TrainerPackagesShop />);
+  await screen.findByTestId("trainer-package-rider");
+  await userEvent.click(screen.getByTestId("shop-package-buy-tpkg_1"));
+  expect(api.post).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalled();
+});

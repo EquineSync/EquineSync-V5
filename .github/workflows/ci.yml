@@ -222,6 +222,35 @@ jobs:
   # ---------------------------------------------------------------------------
   # Required-check candidate: frontend install and bundle build.
   # ---------------------------------------------------------------------------
+  frontend-tests:
+    name: Frontend component tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # Same install flag as frontend-build (peer conflicts under React 19).
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      # Jest through CRACO (react-scripts 5) with React Testing Library; the
+      # Jest module map in package.json covers the "@" alias and react-router
+      # v7's CommonJS entry, and src/setupTests.js supplies TextEncoder.
+      # Not yet a required check: make it required in branch protection after
+      # a week of green runs (G1 completion plan, 19 Sep 2026).
+      - name: Run component tests
+        run: CI=true npm test -- --watchAll=false --ci
+
   frontend-build:
     name: Frontend build
     runs-on: ubuntu-latest
