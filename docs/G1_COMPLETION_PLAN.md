@@ -18,20 +18,20 @@ The cutover changes one thing about how the rest of G1 is proven: "live" now mea
 
 ## 2. Workstreams
 
-### WS-A. Close out what is built (weeks 1 to 2, engineering)
+### WS-A. Close out what is built (weeks 1 to 2, engineering) — A1 to A6 done 19 Sep; A7 and A8 wait on founder proofs
 
 Small, independent, all on `main` through normal PRs.
 
 | # | Item | Source | Work | Est. |
 | --- | --- | --- | --- | --- |
 | A1 | **F-2 training log to owner.** Decided FD-2026-09-18-02: per-session "Share with owner" control setting `owner_visible`; Owner Updates stays the narrative channel; internal records stay internal. **Built 19 Sep** (share route, create-time flag, Training page toggle, owner-ledger note, six tests). | Rehearsal finding F-2 | Done | |
-| A2 | Certification path mismatch: point the RF4 certification builder at the moved docs, or retire it under FD-29 (RF4 superseded). | G1 exit criterion | 1 PR | 0.5 d |
-| A3 | Bookkeeping `/refund`: make the `refunded_amount` read-then-write atomic (`$inc` with a guard, or a compare-and-set), with a concurrency test. | 9 Sep not-started list | 1 PR | 0.5 d |
-| A4 | Privacy nudge at the connected-user invite flow (G0 Decision 7). | G1 task | 1 PR | 0.5 d |
-| A5 | Tier-assignment UI on the admin billing surface for the PR #40 endpoint. | 9 Sep not-started list | 1 PR | 1 d |
-| A6 | Front ends still API-only: trainer package offerings and the owner's package checkout; the barn switches and review queue for community help. Verify first; build only what is missing. | 9 Sep not-started list | 1 to 3 PRs | 3 to 5 d |
-| A7 | Push iOS parity: PRs #99, #103 and #104 carry the APNs and FCM proofs; retire the "deferred" language in the RF13 delivery-truth report and close the criterion, or record what is still missing. | G1 exit criterion | Docs, maybe 1 fix | 0.5 d |
-| A8 | Premium, remaining capabilities: run the Gate D storage proof so document uploads move from built to verified; build provider messaging as the fourth capability (grant- and ID-scoped, FD-17). "Workspace features" removed from the launch set (FD-2026-09-18-05); Premium launches on four capabilities. | G1 exit criterion; 8 Sep decision (1) | 2 PRs | 4 d |
+| A2 | Certification path mismatch. **Done 19 Sep (#138):** RF18 read 50 V4-archive paths and was permanently blocked; it now certifies each phase, evidence area and overclaim guard from the readiness rubric (FD-29); V5 RF18 doc added; its tests back in CI. | G1 exit criterion | Done | |
+| A3 | Bookkeeping refund atomicity. **Done 19 Sep (#137):** compare-and-set on the value read, re-validated on a miss, two race tests. | 9 Sep not-started list | Done | |
+| A4 | Privacy nudge. **Done 19 Sep (#139):** `PrivacyNudge` before the form on the staff invite, leasee grant and ledger grant flows, linking location sharing and settings; component test in #144. G3 keeps the visual pass. | G1 task | Done | |
+| A5 | Tier-assignment UI. **Done 19 Sep (#140):** fee-tier tab on the admin billing page over the KYC roster; component test in #144. | 9 Sep not-started list | Done | |
+| A6 | API-only front ends. **Done 19 Sep (#141):** community help already had its page; trainer packages got the trainer offerings panel, the owner shop with hosted Checkout, and the return page; component test in #144. | 9 Sep not-started list | Done | |
+| A7 | Push iOS parity. **Engineering done 19 Sep (#142):** no V5 document calls push deferred; RF13's next action now records FD-2026-09-11-02 (FCM at parity on both platforms) and that live delivery is gated on the founder's on-device proof after the TestFlight and Play builds. Criterion closes with that proof. | G1 exit criterion | Founder proof | |
+| A8 | Premium, remaining capabilities. Storage proof tooling **done 19 Sep (#142)**: `backend/scripts/storage_proof.py` and `docs/STORAGE_PROOF_RUNBOOK.md`; the proof itself waits on the founder's R2 bucket and token (Directive 12 item 1, vault titles absent as of 19 Sep), then the app half and the activation PR. Provider messaging: not built; needs the RF13 delivery truth, permissions, notification rules and safeguarding boundaries before its gate, UI, audit and tests; sized separately. | G1 exit criterion; 8 Sep decision (1) | Founder gate, then 1 PR; messaging 1 wk | 1 wk |
 
 ### WS-B. Live proofs on production (weeks 2 to 6, founder-gated)
 
@@ -120,3 +120,8 @@ G1 is closed when every line reads true, with the evidence named:
 4. **Premium workspace features**: what they are, or drop the capability from the launch set. (Unblocks A8.)
 5. **Cohort providers**: name the first provider willing to complete Express onboarding, and whether any is a practice. (Unblocks B2, B6.)
 6. **External items**: A2P status; DocuSign credentials and legal approval date.
+
+
+## 6. Progress log
+
+- **19 Sep 2026.** WS-A: A1 (#136/#143), A2 (#138), A3 (#137), A4 (#139), A5 (#140), A6 (#141) merged; A7 wording and the A8 storage-proof tooling merged (#142). Front-end component tests exist from #144 (React Testing Library under CRACO Jest, `frontend-tests` CI job, to be made required after a week of green runs). F-12 closed: the GitHub `production` environment carries `PRODUCTION_RENDER_SERVICE_ID`, `RENDER_API_KEY` and `PRODUCTION_HEALTH_URL`, so the next promotion deploys through the workflow's readiness gate (Directive 12 item 3). Open on the founder: R2 bucket and token for the storage proof (item 1); the primary and backup cohort provider and the onboarding window (item 2); A2P status; the on-device push proof.
