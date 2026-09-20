@@ -18,6 +18,7 @@ import base64
 import hmac
 import hashlib
 import logging
+import inspect
 import os
 import re
 from datetime import datetime, timezone, timedelta
@@ -425,7 +426,10 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
         subject = f"Equine-Sync · {_summarize(event)}"
         body_text = f"Hi {user.get('full_name','there')},\n\n{_summarize(event)}\n\n— Equine-Sync"
         # Use the existing render+send pipeline; fall back to plain text body.
-        mailer["send"](
+        # mailer.send is a coroutine function; until 20 Sep 2026 this call was
+        # never awaited, so no dispatcher email had ever left (Directive 19
+        # finding). Await whatever the configured mailer returns.
+        result = mailer["send"](
             to=to_email or user["email"],
             subject=subject,
             html=(
@@ -437,6 +441,8 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
             ),
             text=body_text,
         )
+        if inspect.isawaitable(result):
+            await result
     except Exception:
         logger.exception("notification email failed for user=%s", recipient_user_id)
 
