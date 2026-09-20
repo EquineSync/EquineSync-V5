@@ -1,0 +1,37 @@
+# WS-D4 field reliability: which writes join the queued-retry pattern
+
+Status: design note, 20 September 2026, for the G1 plan item D4 (FD-2026-09-09-22, narrow field core). Nothing here widens the offline posture: online-first, limited field recovery, no cached-read claim.
+
+## What exists
+
+`frontend/src/lib/taskSync.js` keeps a localStorage queue of task completions and skips, drains it with exponential backoff, shows queued / syncing / synced / failed per task, and never retries a 4xx other than 408 and 429. The server side (`backend/task_engine.py`) makes `POST /tasks/{id}/complete`, `/skip` and `/tasks/bulk-complete` idempotent on a required `client_completion_id`. RF15 records this as the only `queued_write` capability; everything else is `online_only` or `draft_only` (`core/rf15_offline_lock_screen_field_reliability.py`).
+
+## Rule for joining the queue
+
+A write joins the queue only if all four hold: it is a field action a groom or manager performs standing next to a horse; a delayed write is safe (nothing downstream acts on it within the retry window); the server can make it idempotent on a client-supplied id; and a late write can be resolved by last-write-wins with an audit row. Anything a person, a payment or a legal record depends on stays online-only.
+
+| Write | Route | Joins the queue | Why | Server change |
+| --- | --- | --- | --- | --- |
+| Daily care check | `POST /horse-ledger/{horse_id}/daily-checks` | **Yes** | The field write; already linked to a task id | Accept `client_write_id`; return the existing row on a repeat (200, `duplicate: true`) |
+| Daily check amendment | `PATCH /horse-ledger/{horse_id}/daily-checks/{check_id}` | **Yes** | Same screen, same person; last write wins with `daily_check.amended` audit carrying the prior payload hash | `client_write_id` on the patch; version stamp compared, never blocking |
+| Feed and medication administration notes | `POST /medication-logs`; feed task completion notes | **Yes, notes only** | Recording that a dose was given is the field act; a conflict is two people logging the same dose, resolved by the schedule-conflict rule that already exists (`allow_schedule_conflict`) | `client_write_id`; a queued log that lands after a void is refused, not replayed |
+| Incident note (initial report) | `POST /incidents` | **Yes, create only** | A groom must be able to record an incident with no signal; escalation and follow-up stay online | `client_write_id`; severity and escalation untouched by the queue |
+| Owner request (owner side) | owner-portal request create | **Yes, create only** | Owners file from the field too; nothing acts within the retry window | `client_write_id`; status changes stay online |
+| Owner request response (staff side) | staff response and status | No | A response is read by the owner; a stale queued reply would confuse | none |
+| Medication schedule edits, incident escalation, transfers, grants, anything billing, anything a minor's guardian gate touches | various | No | Online-only under FD-22; several are gated workflows | none |
+
+## Client design
+
+One generic queue (`lib/writeQueue.js`) built from `taskSync.js` rather than a second copy: an item carries method, path, body, `client_write_id`, kind, and the same retry ladder. Each joined screen shows the same three states the Today view shows. A failed 4xx (other than 408 and 429) drops the item and tells the person, never silently. The queue is per browser, cleared on sign-out; no sensitive body is kept longer than the item lives.
+
+## Conflict rule
+
+Last write wins on the server. Every queued write that lands over a newer server state adds an audit row (`<record>.late_write`) with the client id, the queued-at time and the field names that changed, never the values. No merge UI in G1.
+
+## Tests
+
+Backend: each joined route accepts the id, answers the repeat with the original row, and writes the late-write audit row; the RF15 registry gains the five workflows as `queued_write` with the proof text. Front end: the queue drains a daily check and an incident, shows the states, drops a 403 with a message. RF15's source checks pin the registry to the implementation.
+
+## Estimate
+
+One week as planned: server ids and audit (two days), the shared queue and the five screens (two days), tests and the RF15 registry (one day).
