@@ -107,8 +107,12 @@ def test_stead_note_records_supersession_until_an_accession_exists():
 
 
 def test_repository_holds_no_stead_component():
-    """The note's factual claim: the only occurrences of the name are the
-    note and the decision register (and this test)."""
+    """The note's factual claim: no Stead component exists in the product.
+    The name may appear only in the note, the accession script, the decision
+    registers and the plans that record the founder's 20 Sep 2026 decision to
+    build it before the pilot (FD-2026-09-20-09), and this test. When the
+    component lands, this test is replaced by the denylist tests the decision
+    requires."""
     hits = []
     # Source and docs only: CI logs and build outputs in the working tree
     # (collection logs list this test file's own name) are not the product.
@@ -132,6 +136,8 @@ def test_repository_holds_no_stead_component():
                 hits.append(path.relative_to(ROOT).as_posix())
                 break
     allowed = {"docs/STEAD_DECISION_NOTE.md", "docs/FOUNDER_DECISIONS_2026-09-09.md",
+               "docs/FOUNDER_DECISIONS_2026-09-20.md", "docs/FOUNDER_DIRECTIVE_QUEUE.md",
+               "docs/G1_COMPLETION_PLAN.md",
                "backend/scripts/stead_accession.py", "backend/tests/test_service_register_and_stead.py"}
     assert set(hits) <= allowed, sorted(set(hits) - allowed)
 
