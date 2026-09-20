@@ -119,6 +119,10 @@ class _Cursor:
         return [_project(row, self.projection) for row in self.rows[:limit]]
 
 
+class _MongoObjectId:
+    """Stands in for bson.ObjectId: not JSON-serialisable by FastAPI."""
+
+
 class _Collection:
     def __init__(self, rows=None):
         self.rows: List[Dict[str, Any]] = list(rows or [])
@@ -133,6 +137,10 @@ class _Collection:
         return _Cursor([row for row in self.rows if _matches(row, query or {})], projection)
 
     async def insert_one(self, doc):
+        # Like Motor: the driver sets ``_id`` on the very dict it was handed.
+        # Directive 19 finding F-19-1: a handler that returns that dict fails
+        # to serialise (HTTP 500 after the row was written).
+        doc["_id"] = _MongoObjectId()
         self.rows.append(dict(doc))
 
     async def update_one(self, query, update):
@@ -342,6 +350,7 @@ def test_guardian_link_forces_full_scope_even_if_narrower_requested():
         "authority_scopes": ["COMMUNICATION"],  # attempt to narrow -- should be ignored
     })
     assert resp.status_code == 200, resp.text
+    assert "_id" not in resp.json() and resp.json()["id"] == db.guardian_links.rows[0]["id"]  # F-19-1
     link = db.guardian_links.rows[0]
     assert "COMMUNICATION" in link["authority_scopes"]
     assert "ACCOUNT_CREATION" in link["authority_scopes"]
@@ -413,3 +422,63 @@ def test_issue_login_rejects_already_linked_student():
         "scope_reference": "student_profile:student-1:account_creation",
     })
     assert resp.status_code == 409
+
+
+def test_guardian_consent_response_is_the_row_without_the_mongo_id():
+    """Directive 19 finding F-19-1: the consent row was written and the
+    response was HTTP 500 because the inserted dict carried Mongo's _id."""
+    db = _FakeDB()
+    db.student_profiles.rows.append({
+        "id": "student-1", "barn_id": "primary", "display_name": "Teen Rider",
+        "birthdate": _age_birthdate(15), "minor_status": MINOR_STATUS_MINOR_13_TO_17,
+        "status": "guardian_pending",
+    })
+    db.users.rows.append({"id": "guardian-1", "barn_id": "primary", "role": "parent"})
+    db.guardian_links.rows.append({
+        "id": "link-1", "barn_id": "primary", "student_profile_id": "student-1",
+        "guardian_user_id": "guardian-1", "status": GUARDIAN_LINK_ACTIVE,
+        "authority_scopes": ["ACCOUNT_CREATION"],
+    })
+    client = _sg_client(db, _staff())
+    resp = client.post("/api/student-profiles/student-1/guardian-consents", json={
+        "guardian_user_id": "guardian-1", "workflow": "account_creation",
+        "scope_reference": "student_profile:student-1:account_creation", "policy_version": "v1",
+    })
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert "_id" not in body and body["status"] == "granted" and body["id"] == db.guardian_workflow_consents.rows[0]["id"]
+
+
+def test_issue_login_sends_the_address_verification_so_the_minor_can_sign_in():
+    """Directive 19 finding F-19-3: the issued login was created unverified
+    with no verification mail, so the minor could never sign in where
+    ENFORCE_EMAIL_VERIFICATION is on."""
+    db = _FakeDB()
+    db.student_profiles.rows.append({
+        "id": "student-1", "barn_id": "primary", "display_name": "Teen Rider",
+        "birthdate": _age_birthdate(15), "minor_status": MINOR_STATUS_MINOR_13_TO_17,
+        "status": "guardian_pending",
+    })
+    db.users.rows.append({"id": "guardian-1", "barn_id": "primary", "role": "parent"})
+    db.guardian_links.rows.append({
+        "id": "link-1", "barn_id": "primary", "student_profile_id": "student-1",
+        "guardian_user_id": "guardian-1", "status": GUARDIAN_LINK_ACTIVE,
+        "authority_scopes": ["ACCOUNT_CREATION"],
+    })
+    scope_ref = "student_profile:student-1:account_creation"
+    db.guardian_workflow_consents.rows.append({
+        "id": "consent-1", "barn_id": "primary", "student_profile_id": "student-1",
+        "guardian_user_id": "guardian-1", "workflow": "account_creation",
+        "scope_reference": scope_ref, "policy_version": "v1", "status": "granted",
+    })
+    client = _sg_client(db, _staff())
+    resp = client.post("/api/student-profiles/student-1/issue-login", json={
+        "email": "teen@example.com", "password": "longenough1", "scope_reference": scope_ref,
+    })
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["verification_email_sent"] is True
+    assert body.get("dev_verification_token")  # APP_ENV=test is not production
+    tokens = [t for t in db.auth_tokens.rows if t.get("user_id") == body["user_id"]]
+    assert len(tokens) == 1 and tokens[0]["purpose"] == "email_verify"
+    assert "password" not in str(body).lower()

@@ -480,7 +480,13 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
         ).to_list(200)
         owner_ids = [h.get("owner_id") for h in horses if h.get("owner_id")]
         if owner_ids:
-            owner_q = {"id": {"$in": owner_ids}, "role": "horse_owner"}
+            # Directive 19 finding F-19-2: ownership is the horse's owner_id, not
+            # the user's role. A login issued from a student profile is role
+            # "rider" and a minor who owns a horse never became a candidate, so
+            # the guardian-copy path for owner notices was unreachable. Any
+            # same-barn user the horse names as owner is a candidate; the
+            # delivery chokepoint decides what a minor owner may receive.
+            owner_q = {"id": {"$in": owner_ids}}
             if barn_id:
                 owner_q["barn_id"] = barn_id
             owner_users = await db.users.find(

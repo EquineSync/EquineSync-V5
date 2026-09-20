@@ -66,3 +66,28 @@ No email (Resend) or SMS (Twilio) that carries conversational content to or abou
 **Evidence on the record.** A message and a Group Messaging record carry `delivery_recipient_policy` (per channel: policy version, template, per-minor rule and outcome, held recipients, guardian copies) beside `minor_recipient_policy`; the notification dispatcher writes the same on the task event it delivered. The audit entry `minor_communication.delivery_resolved` records counts and held reasons, never content or addresses. `delivery_recipient_policy` is private on the wire like `minor_recipient_policy`.
 
 **Group Messaging state.** `logged_and_held` remains the only state. Releasing it needs this gate merged and proven on staging with one minor-recipient case per channel (the Directive 7 evidence pattern) before any provider flag is set on production.
+
+## Staging proof (Cowork Directive 19, 20 Sep 2026)
+
+The directive's last acceptance box, one email and one SMS minor-recipient case each on staging before any provider flag is set on production, was run on 20 Sep 2026 against staging commit 4696e14 (PR #159 on top of #155) and is recorded in `docs/evidence/minor-comms-staging-proof-20260920.md` (ids only) with the ids file beside it. Staging has no mail or SMS provider, so the proof records what the chokepoint resolved and would have sent, which is what the guard governs; the first real provider send is proven at that provider's activation.
+
+| Case | Result |
+|---|---|
+| E1, email, 13 to 17 with guardian copy | Verified. `recipient_rule` guardian_copy; `delivery_recipient_policy.email` delivered the minor with the guardian copied. |
+| S1, SMS, 13 to 17 with guardian copy | Verified in the hold form. The guardian (opted in) was the only SMS delivery; the minor was held `held_no_address` because the issued login carries no SMS preference (F-19-3 below). Nothing to the minor alone. |
+| E2, held: unknown age | Not reachable through product flows: issue-login refuses an unknown-age profile (403, `MINOR_STATUS_UNKNOWN`), so no account exists to message. Covered by `test_minor_delivery_recipient_rules.py`. |
+| R1, stop-contact request | Verified. Restriction recorded from the guardian dashboard; the named adult's message refused 403 `guardian_contact_restriction` with no row written; withdrawn; the next message went through. Three audit actions, none carrying reason text or body. |
+| D1, dispatcher notice | Chokepoint governed the dispatch (`task_event_notice`, allowlisted, three adults). The minor owner was not a candidate (F-19-2). |
+
+**Ticked with two annotations.** The box is ticked as written for E1, S1 and R1. The unknown-age hold (E2) and a notice reaching a minor owner (D1) are test-covered and, after the F-19-2 fix below, reachable; they are re-proven at the D1 SMS activation in cutover plan 4.5, not before.
+
+**Findings and their disposition.**
+
+| Id | Finding | Disposition |
+|---|---|---|
+| F-19-1 | `POST /student-profiles/{id}/guardian-links` and `/guardian-consents` wrote the row and returned HTTP 500 (the inserted dict carried Mongo's `_id`). | Fixed: the handlers insert a copy. Regression in `test_minor_account_policy.py`, whose fake now sets `_id` like Motor. |
+| F-19-2 | The dispatcher's owner audience filtered on role `horse_owner`; a rider-role minor who owns a horse was never a candidate. | Fixed: ownership is the horse's `owner_id` within the barn; the chokepoint decides what a minor owner receives. Regression in `test_minor_delivery_recipient_rules.py`. |
+| F-19-3 | Issue-login created the account unverified and sent no verification mail, so the minor could not sign in where verification is enforced. | Fixed: issue-login issues the same token and `verify_email` notice as registration (allowlisted; may reach a 13 to 17 holder alone) and reports `verification_email_sent`; a dev token is returned outside production. Staging still has no mailer, so the minor login there stays unverified until a mail provider exists. |
+| F-19-4 | The delivery record listed a guardian as delivered and `held_no_address` on the same channel when they were both participant and copy; `applied[].outcome` said `delivered_with_guardian_copy` when the minor was held. | Fixed: one delivery per user per channel, a guardian already delivered counts as copied, the minor's outcome names the hold; two different users at one address is `held_duplicate_address`. |
+| F-19-5 | One active guardian link to an unknown-age profile blocks every message that includes that guardian, for the guardian's other minors too (fail-closed). | Founder decision: recommended keep as designed; an unknown age is resolved by the Barn Admin entering the birthdate, and the block names the profile. |
+| F-19-6 | The guardian dashboard's Withdraw button did not withdraw in the automated session. | No product defect found: the button asks with a browser confirm dialog, which Playwright dismisses by default; the API withdraw it calls is the one that worked. A manual click confirms; re-check at the pilot usability pass. |

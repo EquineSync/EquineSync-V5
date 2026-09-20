@@ -197,6 +197,64 @@ def test_the_dispatcher_sends_email_only_through_the_chokepoint_and_records_the_
     assert any(h["user_id"] == "kid-1" and h["reason"] == "held_minor_rule" for h in stored["delivery_recipient_policy"]["held"])
 
 
+# ---------------------------------------------------------------- Directive 19 findings (staging proof, 20 Sep 2026)
+
+def test_a_guardian_who_is_also_a_listed_recipient_is_delivered_once_and_never_held(monkeypatch):
+    """F-19-4 (E1 on staging): the guardian was both a participant and the copy
+    target and the record listed them as delivered *and* held_no_address."""
+    _capture(monkeypatch)
+    r = _resolve(_seed(_db()), "email", ["teen-1", "aunt-1"])
+    assert _delivered(r) == [("aunt-1", "guardian_copy"), ("teen-1", "recipient")]
+    assert r["held"] == []
+    assert r["policy"]["guardians_copied"] == ["aunt-1"]
+    assert r["policy"]["applied"][0]["outcome"] == "delivered_with_guardian_copy"
+    # the other order: the guardian delivered first as a plain recipient still counts as the copy
+    r2 = _resolve(_seed(_db()), "email", ["aunt-1", "teen-1"])
+    assert _delivered(r2) == [("aunt-1", "recipient"), ("teen-1", "recipient")]
+    assert r2["held"] == [] and r2["policy"]["applied"][0]["guardian_copies"] == ["aunt-1"]
+
+
+def test_sms_minor_without_a_preference_is_held_and_the_outcome_says_so(monkeypatch):
+    """F-19-4 (S1 on staging): the guardian's SMS went, the minor had no
+    preference; the outcome read delivered_with_guardian_copy anyway."""
+    _capture(monkeypatch)
+    db = _seed(_db())
+    db.notification_preferences.rows = [p for p in db.notification_preferences.rows if p["user_id"] != "teen-1"]
+    r = _resolve(db, "sms", ["teen-1"])
+    assert _delivered(r) == [("aunt-1", "guardian_copy")]
+    assert _held(r) == {"teen-1": "held_no_address"}
+    applied = r["policy"]["applied"][0]
+    assert applied["outcome"] == "held_no_address" and applied["guardian_copies"] == ["aunt-1"]
+    assert r["policy"]["delivered_user_ids"] == ["aunt-1"]
+
+
+def test_two_users_sharing_an_address_are_delivered_once_under_their_own_reason(monkeypatch):
+    _capture(monkeypatch)
+    db = _seed(_db())
+    db.users.rows.append({"id": "grown-2", "role": "rider", "barn_id": "barn-1", "email": "GROWN@x.test"})
+    r = _resolve(db, "email", ["grown-1", "grown-2"])
+    assert _delivered(r) == [("grown-1", "recipient")]
+    assert _held(r) == {"grown-2": "held_duplicate_address"}
+
+
+def test_the_dispatcher_reaches_a_minor_owner_by_the_horse_not_by_the_role(monkeypatch):
+    """F-19-2 (D1 on staging): the owner audience filtered on role horse_owner,
+    so a rider-role minor who owns a horse never became a candidate."""
+    _capture(monkeypatch)
+    db = _seed(_db())
+    db.horses.rows.append({"id": "h-2", "barn_id": "barn-1", "owner_id": "teen-1"})
+    sent = []
+    mailer = {"send": lambda **kw: sent.append(kw)}
+    event = {"id": "ev-2", "event_type": "task.skipped", "category": "medication", "barn_id": "barn-1",
+             "subject_horse_ids": ["h-2"], "actor_user_id": "trainer-1", "payload_snapshot": {"title": "Bute"}}
+    db.task_events.rows.append(dict(event))
+    asyncio.run(notifications._dispatch_event(db, event, mailer))
+    assert "teen@x.test" in {s["to"] for s in sent}  # an allowlisted notice may reach a 13 to 17 owner alone
+    stored = db.task_events.rows[0]["delivery_recipient_policy"]
+    assert [a["user_id"] for a in stored["applied"]] == ["teen-1"]
+    assert stored["applied"][0]["outcome"] == "notice_allowlisted" and stored["held"] == []
+
+
 def test_messages_and_group_records_carry_the_delivery_policy_beside_the_recipient_policy(monkeypatch):
     _capture(monkeypatch)
     db = _seed(_db())
