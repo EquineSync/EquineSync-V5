@@ -300,3 +300,37 @@ def test_the_owner_digest_goes_through_the_chokepoint(monkeypatch):
     held = asyncio.run(send_digest_to_owner(db, mailer, "kid-1"))
     assert held == {"sent": False, "reason": "held_guardian_undeliverable", "delivery_recipient_policy": held["delivery_recipient_policy"]}
     assert sent == []
+
+
+def test_an_async_mailer_is_actually_awaited_by_the_dispatcher_and_the_digest(monkeypatch):
+    """Directive 19 finding: mailer.send is async and was called without await
+    since the V5 import, so nothing ever left. Both paths now await it."""
+    _capture(monkeypatch)
+    db = _seed(_db())
+    db.users.rows = [u for u in db.users.rows if u["id"] != "kid-1"] + [
+        {"id": "kid-1", "role": "horse_owner", "barn_id": "barn-1", "email": "kid@x.test"}]
+    db.horses.rows.append({"id": "h-1", "barn_id": "barn-1", "owner_id": "kid-1"})
+    sent = []
+
+    async def send(**kw):
+        sent.append(kw["to"])
+        return {"status": "sent"}
+
+    event = {"id": "ev-2", "event_type": "task.skipped", "category": "medication", "barn_id": "barn-1",
+             "subject_horse_ids": ["h-1"], "actor_user_id": "trainer-1", "payload_snapshot": {"title": "Bute"}}
+    db.task_events.rows.append(dict(event))
+    asyncio.run(notifications._dispatch_event(db, event, {"send": send}))
+    assert {"mom@x.test", "dad@x.test"} <= set(sent)
+
+    from owner_digest import send_digest_to_owner
+    monkeypatch.setattr("owner_digest.build_digest_for_owner", lambda db_, owner_user_id, now=None: _coro(
+        {"horse_count": 1, "sections": [{"horse_name": "V"}], "for_date": "2026-09-20", "updates_count": 1}))
+    monkeypatch.setattr("owner_digest.render_digest_html", lambda p, app_base_url="": "<p>x</p>")
+    monkeypatch.setattr("owner_digest.render_digest_text", lambda p: "x")
+    sent.clear()
+    out = asyncio.run(send_digest_to_owner(db, {"send": send}, "teen-1"))
+    assert out.get("sent") is not False and sorted(sent) == ["aunt@x.test", "teen@x.test"]
+
+
+async def _coro(value):
+    return value

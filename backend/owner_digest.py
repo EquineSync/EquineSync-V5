@@ -11,6 +11,7 @@ Exclusions are explicit (per OWNER_VISIBLE_CATEGORIES in task_engine):
 from __future__ import annotations
 
 import logging
+import inspect
 import os
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
@@ -384,10 +385,15 @@ async def _resolve_owner_email(db, owner_user_id: str, kind: str) -> dict:
     return result
 
 
-def _send_to_all(mailer, deliveries, *, subject: str, html: str, text: str):
+async def _send_to_all(mailer, deliveries, *, subject: str, html: str, text: str):
+    """Send to every resolved delivery. mailer.send is a coroutine function;
+    the digest called it without awaiting until 20 Sep 2026, so no digest
+    had ever left (Directive 19 finding)."""
     last = None
     for d in deliveries:
         last = mailer["send"](to=d["address"], subject=subject, html=html, text=text)
+        if inspect.isawaitable(last):
+            last = await last
     return last
 
 
@@ -410,7 +416,7 @@ async def send_digest_to_owner(db, mailer, owner_user_id: str,
         return {"sent": False, "reason": (resolution["held"] or [{"reason": "held_no_address"}])[0]["reason"],
                 "delivery_recipient_policy": resolution["policy"]}
     try:
-        send_res = _send_to_all(mailer, resolution["deliveries"], subject=subject, html=html, text=text)
+        send_res = await _send_to_all(mailer, resolution["deliveries"], subject=subject, html=html, text=text)
         await db.notification_digest_log.insert_one({
             "id": __import__("uuid").uuid4().hex,
             "owner_user_id": owner_user_id,
@@ -673,7 +679,7 @@ async def send_weekly_recap_to_owner(db, mailer, owner_user_id: str,
         return {"sent": False, "reason": (resolution["held"] or [{"reason": "held_no_address"}])[0]["reason"],
                 "delivery_recipient_policy": resolution["policy"]}
     try:
-        send_res = _send_to_all(mailer, resolution["deliveries"], subject=subject, html=html, text=text)
+        send_res = await _send_to_all(mailer, resolution["deliveries"], subject=subject, html=html, text=text)
         await db.notification_digest_log.insert_one({
             "id": __import__("uuid").uuid4().hex,
             "owner_user_id": owner_user_id,
