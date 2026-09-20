@@ -138,6 +138,7 @@ def test_repository_holds_no_stead_component():
     allowed = {"docs/STEAD_DECISION_NOTE.md", "docs/FOUNDER_DECISIONS_2026-09-09.md",
                "docs/FOUNDER_DECISIONS_2026-09-20.md", "docs/FOUNDER_DIRECTIVE_QUEUE.md",
                "docs/G1_COMPLETION_PLAN.md", "docs/STEAD_OPTIONS_NOTE_2026-09-20.md",
+               "docs/GATE_CLOSE_DATES_PROPOSAL_2026-09-20.md",
                "backend/scripts/stead_accession.py", "backend/tests/test_service_register_and_stead.py"}
     assert set(hits) <= allowed, sorted(set(hits) - allowed)
 
