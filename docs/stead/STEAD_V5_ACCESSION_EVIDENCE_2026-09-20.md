@@ -1,15 +1,29 @@
 # V5 Stead 1.0.0: accession and verification evidence (FD-2026-09-20-29)
 
-Prepared 20 September 2026 by the engineering session for founder approval (answer 6: founder approval suffices; engineering produces the manifest and the evidence). The V0.3.1 artwork was not supplied, so this is the fresh superseding version the founder authorized under the existing supersession record (`docs/STEAD_DECISION_NOTE.md`).
+Prepared 20 September 2026 by the engineering session for founder approval (answer 6: founder approval suffices; engineering produces the manifest and the evidence). The build began as the fresh superseding version; the same evening the founder supplied the V0.3.1 material, so the badge now carries the canonical mascot and both artifacts are accessioned (`docs/STEAD_DECISION_NOTE.md` section 4).
 
-## Accession
+## Accession of the V0.3.1 material (supplied 20 Sep 2026, evening)
 
 | Field | Value |
 | --- | --- |
-| Artifact | `frontend/src/components/stead/` (Stead.jsx, SteadBadgeArt.jsx, stead.css) |
+| Artifact | `docs/stead/v0.3.1/` (Equine Sync Stead Canter Left.jpeg, Equine Sync Stead Canter Right.jpeg, Equine Sync Stead Jump.jpeg, Equine Sync Stead Wave.jpeg, Equine Sync Stead.jpeg, EquineSync Brand Identity Board.png, EquineSync Brand Identity Style Guide.png, EquineSync_Core_Navigation_Visual_System_PIA_Section_V0_3_1_Founder_Approved.md) |
+| Record | `docs/stead/STEAD_V0.3.1_ACCESSION.json` |
+| Manifest SHA-256 | `f215f83ee8b8dedbd46a6bdaedacc4253b22fe66177980afb3a476d66e46890f` |
+| Files, bytes | 8, 4564748 |
+| What it is | The founder-approved Core Navigation Visual-System PIA section V0.3.1 (22 Jul 2026 decisions NAV-FD-001 to -008, requirements NAV-REQ-015 to -019 and -022 for the mascot) and the found Stead asset set: five mascot poses on the campaign yellow field (default, wave, jump, canter left, canter right) and the two brand boards. |
+
+**Assumption stated for the founder.** NAV-FD-008 classes the illustrated yellow horse as Stead or campaign artwork and never a production app icon or ordinary shell identity. The badge uses the default pose with the yellow field removed (a chroma key on the flat yellow, then trimmed and resized to 320 px), so no campaign yellow reaches the shell, and the mascot appears only on the two Stead surfaces. If the founder reads NAV-FD-008 as forbidding any in-app use of these illustrations, the badge reverts to the placeholder mark and the V0.3.1 accession still stands.
+
+**PIA requirements against this build.** NAV-REQ-015 (identity separation): the mascot never carries status and is not the app icon. NAV-REQ-016 (state allowlist): only `default` is used. NAV-REQ-017 (serious-workflow suppression): the policy's denied route prefixes and denied state keys, fail-closed when `loaded` is not asserted. NAV-REQ-018 (bounded delight): one reveal per session, no hidden moments in G1. NAV-REQ-019 (motion preference): reduced motion gives the still badge, no loops, nothing depends on the animation. NAV-REQ-022 (minor and guardian safety): safeguarding, minor, guardian and student routes are denied. The PIA's easter eggs, idle peeks and other states stay unbuilt: FD-2026-09-20-29 authorizes none of them.
+
+## Accession of the V5 component
+
+| Field | Value |
+| --- | --- |
+| Artifact | `frontend/src/components/stead/` (Stead.jsx, stead-default.png, stead.css) |
 | Record | `docs/stead/STEAD_V5_1.0.0_ACCESSION.json` |
-| Manifest SHA-256 | `8d65f891b3b0a3f199873381abfc2cffa443df5ead57c99261685ff77fc6bf49` |
-| Files, bytes | 3, 3766 |
+| Manifest SHA-256 | `c1b3799906c49c0cec8818abfc5962ce480f916cf51a97b6330fe32ffaca4eb0` |
+| Files, bytes | 3, 114570 |
 | Produced by | `backend/scripts/stead_accession.py --artifact frontend/src/components/stead --version 1.0.0` |
 
 `backend/tests/test_service_register_and_stead.py` re-hashes the directory on every CI run and fails if the bytes drift from the record, and fails if the name Stead appears in any file outside the authorized set (in particular any page on a denied surface).
@@ -18,9 +32,9 @@ Prepared 20 September 2026 by the engineering session for founder approval (answ
 
 | Answer | Implementation |
 | --- | --- |
-| 1 Form | Still SVG badge (`SteadBadgeArt.jsx`), one reveal animation (`stead.css`, 640 ms) the first time an approved surface earns it in a browser session; the cap is `sessionStorage`, nothing durable across sessions; no product meaning, no props that carry status. |
+| 1 Form | Still badge, the accessioned V0.3.1 default pose as `stead-default.png`, one reveal animation (`stead.css`, 640 ms) the first time an approved surface earns it in a browser session; the cap is `sessionStorage`, nothing durable across sessions; no product meaning, no props that carry status. |
 | 2 Surfaces | `components/dashboard/EmptyBarnCard.jsx` (a loaded summary with zero horses) and `components/onboarding/SetupCompletePanel.jsx` (progress completed). Nowhere else. |
-| 3 Decorative | `aria-hidden="true"`, `focusable="false"` on the SVG, no `tabindex`, no `role`, no accessible name, no handler, `pointer-events: none`, no text content. |
+| 3 Decorative | `aria-hidden="true"` on the badge and the image, `alt=""`, `draggable="false"`, no `tabindex`, no `role`, no accessible name, no handler, `pointer-events: none`, no text content. |
 | 4 Activation | `REACT_APP_ENABLE_STEAD` read only in `lib/steadPolicy.js`; off unless exactly `true`; per build environment. |
 | 5 Analytics | None. The component imports no tracker; `track()` is not called anywhere on its path. |
 | 6 Accession | This document and the JSON record. |

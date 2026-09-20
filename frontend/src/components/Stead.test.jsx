@@ -26,8 +26,10 @@ test("renders decorative only: aria-hidden, unfocusable, no role, no handler, no
   expect(badge.textContent).toBe("");
   expect(badge.onclick).toBeNull();
   expect(container.querySelectorAll("button, a, input, [tabindex]").length).toBe(0);
-  expect(container.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
-  expect(container.querySelector("svg")).toHaveAttribute("focusable", "false");
+  const img = container.querySelector("img");
+  expect(img).toHaveAttribute("alt", "");            // no accessible name
+  expect(img).toHaveAttribute("aria-hidden", "true");
+  expect(img).toHaveAttribute("draggable", "false");
 });
 
 test("reveals once per session, then stays still; nothing durable is written", () => {

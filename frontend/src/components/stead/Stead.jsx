@@ -1,5 +1,10 @@
 // EquineSync Stead (FD-2026-09-20-09; founder answers FD-2026-09-20-29).
 //
+// The canonical mascot's "default" pose (NAV-REQ-016 state allowlist), taken
+// from the accessioned V0.3.1 artwork (docs/stead/STEAD_V0.3.1_ACCESSION.json,
+// "Equine Sync Stead.jpeg") with the campaign yellow removed: the yellow field
+// is campaign artwork and never shell identity (NAV-FD-008, NAV-REQ-015).
+//
 // A still decorative badge with one optional short reveal the first time a
 // surface earns it in a browser session. Decorative only: aria-hidden, no
 // focus, no click, no accessible name, no props that carry status, no
@@ -7,7 +12,7 @@
 // and the policy is the only reader of the flag.
 import React, { useEffect, useRef } from "react";
 import { steadAllowed } from "../../lib/steadPolicy";
-import SteadBadgeArt from "./SteadBadgeArt";
+import steadDefault from "./stead-default.png";
 import "./stead.css";
 
 // Session-scoped frequency cap: the reveal plays at most once per browser
@@ -49,7 +54,7 @@ export default function Stead({ surface, route, state, size = 44 }) {
       className={`stead-badge${reveal ? " stead-badge--reveal" : ""}`}
       style={{ width: size, height: size }}
     >
-      <SteadBadgeArt />
+      <img src={steadDefault} alt="" aria-hidden="true" draggable={false} width={size} height={size} />
     </span>
   );
 }

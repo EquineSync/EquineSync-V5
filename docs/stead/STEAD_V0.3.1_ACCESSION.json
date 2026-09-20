@@ -1,0 +1,54 @@
+{
+  "accessioned_at": "2026-09-20T23:44:06.242215+00:00",
+  "artifact_root": "docs/stead/v0.3.1",
+  "component": "Stead",
+  "decision": "FD-2026-09-09-04",
+  "file_count": 8,
+  "files": [
+    {
+      "bytes": 164528,
+      "path": "Equine Sync Stead Canter Left.jpeg",
+      "sha256": "6188b789ed71062ea22a0d8796081293094f6d2b08519f16737fc2d96d8ccc75"
+    },
+    {
+      "bytes": 173382,
+      "path": "Equine Sync Stead Canter Right.jpeg",
+      "sha256": "dd8943aa4970689d2ed390d8827053378f0e7405efbcda9ca80f8e3dad02c4d4"
+    },
+    {
+      "bytes": 180217,
+      "path": "Equine Sync Stead Jump.jpeg",
+      "sha256": "5ae0d2e3ed49316d6c06de1ad2e1d1d477f224da6a809817c50889b7d7936207"
+    },
+    {
+      "bytes": 221451,
+      "path": "Equine Sync Stead Wave.jpeg",
+      "sha256": "7b15a8500c356d8b9debf8e3795c930d2c4efb5f5fe7d86bc3b1fec952698217"
+    },
+    {
+      "bytes": 274026,
+      "path": "Equine Sync Stead.jpeg",
+      "sha256": "c72b2f3de2e4a42755a146f73d71515d6a2e91503a07977f378f85665681d528"
+    },
+    {
+      "bytes": 1677895,
+      "path": "EquineSync Brand Identity Board.png",
+      "sha256": "c4c55631d32bfa16f041309cb407b77ce7c57c4b2590c69a57ea1109046a471b"
+    },
+    {
+      "bytes": 1758187,
+      "path": "EquineSync Brand Identity Style Guide.png",
+      "sha256": "342cb21d6a836752f65283d31f3a9946634614ccb19eb20f9981e27806377029"
+    },
+    {
+      "bytes": 115062,
+      "path": "EquineSync_Core_Navigation_Visual_System_PIA_Section_V0_3_1_Founder_Approved.md",
+      "sha256": "da3848cfc64e5d32fa2545e7cbd419413381cee8cd0cc16713d87b7e87b49828"
+    }
+  ],
+  "manifest_sha256": "f215f83ee8b8dedbd46a6bdaedacc4253b22fe66177980afb3a476d66e46890f",
+  "note": "Accessioned by exact bytes per FD-2026-09-09-04; any change to the artifact is a new accession.",
+  "supersession": "lifted",
+  "total_bytes": 4564748,
+  "version": "0.3.1"
+}

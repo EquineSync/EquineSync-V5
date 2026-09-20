@@ -93,16 +93,26 @@ def test_rf14_reads_the_register_and_the_decision_docs_point_to_it():
 # ---------------------------------------------------------------------------
 
 def test_stead_note_records_supersession_until_an_accession_exists():
+    """Both branches of FD-2026-09-09-04 are on the record: the supersession
+    that held from 9 to 20 Sep 2026, and the byte-exact accession of the
+    V0.3.1 material the founder supplied on 20 Sep, with the V5 component
+    accessioned beside it."""
+    import hashlib, json
     text = _read(STEAD)
-    assert "FD-2026-09-09-04" in text
-    assert "SUPERSESSION IN EFFECT" in text
+    assert "FD-2026-09-09-04" in text and "Status: `ACCESSIONED`" in text
     assert "explicitly superseded by the V5 implementation record" in text
-    assert "no launch claim may reference Stead by name" in text
     assert "backend/scripts/stead_accession.py" in text
     row = next(line for line in text.splitlines() if line.startswith("| 0.3.1 |"))
-    assert "none yet" in row and "superseded by the V5 implementation record" in row
+    assert "docs/stead/STEAD_V0.3.1_ACCESSION.json" in row and "Supersession lifted" in row
     v5 = next(line for line in text.splitlines() if line.startswith("| 1.0.0 (V5) |"))
     assert "docs/stead/STEAD_V5_1.0.0_ACCESSION.json" in v5
+    record = json.loads(_read(ROOT / "docs" / "stead" / "STEAD_V0.3.1_ACCESSION.json"))
+    artifact = ROOT / "docs" / "stead" / "v0.3.1"
+    on_disk = sorted(p.relative_to(artifact).as_posix() for p in artifact.rglob("*") if p.is_file())
+    assert [f["path"] for f in record["files"]] == on_disk and record["version"] == "0.3.1"
+    for f in record["files"]:
+        assert hashlib.sha256((artifact / f["path"]).read_bytes()).hexdigest() == f["sha256"], f["path"]
+    assert record["manifest_sha256"] in text
     decisions = _read(DECISIONS)
     fd04 = next(line for line in decisions.splitlines() if line.startswith("| FD-2026-09-09-04 |"))
     assert "docs/STEAD_DECISION_NOTE.md" in fd04
@@ -143,11 +153,13 @@ def test_repository_holds_no_stead_component():
                "docs/G1_COMPLETION_PLAN.md", "docs/STEAD_OPTIONS_NOTE_2026-09-20.md",
                "docs/GATE_CLOSE_DATES_PROPOSAL_2026-09-20.md",
                "docs/stead/STEAD_V5_1.0.0_ACCESSION.json", "docs/stead/STEAD_V5_ACCESSION_EVIDENCE_2026-09-20.md",
+               "docs/stead/STEAD_V0.3.1_ACCESSION.json",
+               "docs/stead/v0.3.1/EquineSync_Core_Navigation_Visual_System_PIA_Section_V0_3_1_Founder_Approved.md",
                "backend/scripts/stead_accession.py", "backend/tests/test_service_register_and_stead.py",
                # the authorized implementation (FD-2026-09-20-29)
                "frontend/src/lib/steadPolicy.js", "frontend/src/lib/steadPolicy.test.js",
-               "frontend/src/components/stead/Stead.jsx", "frontend/src/components/stead/SteadBadgeArt.jsx",
-               "frontend/src/components/stead/stead.css", "frontend/src/components/Stead.test.jsx",
+               "frontend/src/components/stead/Stead.jsx", "frontend/src/components/stead/stead.css",
+               "frontend/src/components/Stead.test.jsx",
                "frontend/src/components/dashboard/EmptyBarnCard.jsx", "frontend/src/components/dashboard/EmptyBarnCard.test.jsx",
                "frontend/src/components/onboarding/SetupCompletePanel.jsx", "frontend/src/components/onboarding/SetupCompletePanel.test.jsx",
                "frontend/src/pages/Dashboard.jsx", "frontend/src/pages/Onboarding.jsx"}
