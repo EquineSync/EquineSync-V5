@@ -91,3 +91,25 @@ def test_rf19_fail_on_blockers_returns_nonzero(tmp_path):
 
     assert result.returncode == 1
     assert "blockers=" in result.stdout
+
+
+def test_the_pilot_cohort_and_close_criteria_are_in_the_report_and_the_documents():
+    from core.rf19_staging_uat_evidence_capture import (
+        CLOSE_OF_PILOT_CRITERIA, PILOT_COHORT, classify_pilot_finding, build_rf19_staging_uat_evidence_capture,
+        render_rf19_report)
+    report = build_rf19_staging_uat_evidence_capture()
+    assert [f["facility"] for f in report["pilot_cohort"]] == ["Abby Road Eventing", "Bridget Mason Eventing", "LVM Riding"]
+    assert len(PILOT_COHORT) == 3 and "guardians" in PILOT_COHORT[2]["roles"]
+    assert len(CLOSE_OF_PILOT_CRITERIA["hard_launch_blockers"]) == 9
+    assert classify_pilot_finding("duplicated medication record after sync") == "blocker"
+    assert classify_pilot_finding("button label terminology") == "non_blocking"
+    assert classify_pilot_finding("a thing nobody classified") == "review"
+    rendered = render_rf19_report(report)
+    assert "## Pilot Cohort and Roster Shape (FD-2026-09-20-17)" in rendered
+    assert "## Close-of-Pilot Criteria (FD-2026-09-20-19)" in rendered
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    protocol = (root / "docs" / "PILOT_EVIDENCE_PRIVACY_PROTOCOL.md").read_text(encoding="utf-8")
+    runbook = (root / "docs" / "PILOT_SUPPORT_RUNBOOK.md").read_text(encoding="utf-8")
+    for needle in ("FD-2026-09-20-17", "FD-2026-09-20-19", "LVM Riding", "hard-launch blocker"):
+        assert needle in protocol and needle in runbook, needle
