@@ -252,6 +252,17 @@ From `docs/CUTOVER_DAY_RECORD_2026-09-18.md`. F-9 to F-11 are fixed above. Open:
 | 4.8 items 4 to 6 | Stripe legacy Prices and disabled endpoint; Atlas access list to the V5 service's egress; region mismatch. | Founder | post-launch hardening |
 | 4.6 | Shells rebuilt on the `www` origin; store listing URLs. | Founder | before store submission |
 
+### 6.2 Promotions after cutover
+
+Each promotion is a merge commit of `main` into `release/production` (never a squash), merged as a team-linked GitHub login, followed by Deploy → `target=production` dispatched from the `release/production` ref; the run passes only on readiness 200 from an instance started after the trigger (step 5, F-12).
+
+| # | Date | PR | Merge commit | Deploy | Gate | Front end | Checks | Founder smoke |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 18 Sep 2026 | #133 | 52372f7 | `dep-damemfn40ujc73aljcng` | cutover day, manual (day record) | Vercel `equine-sync-v5` production | day record | done (day record) |
+| 2 | 20 Sep 2026 07:56Z | #152 (16 commits: G1 close-outs A2 to A7, front-end tests, CSV import expansion, verified `document_uploads`, payout recording, plan and register updates) | 8fbd706 (parents 52372f7 and a3febda; tree identical to `main`) | `dep-danp38uk1f9s739fkbjg`, live 07:58:33Z | Deploy run 35498190347: readiness 200 from the instance started 07:57:57Z (previous instance 18 Sep 07:43Z); indexes ensured, no failed blocks | Vercel deployment completed on 8fbd706; www 200 | `/api/onboarding/csv-kinds`, `/api/service-provider/documents`, `/api/admin/billing/kyc/accounts` all 401 unauthenticated | pending: login, dashboard, Admin → Billing → KYC & payouts tab |
+
+No environment change accompanied promotion 2 and no `STRIPE_LIVE_*` flag moved. Rollback target for promotion 2 is `dep-damemfn40ujc73aljcng` (52372f7) on Render and the previous production deployment on Vercel; no migration was included.
+
 ## 7. What this plan does not do
 
 - It does not enable any live money movement. Every Stripe live surface stays behind its flag.
