@@ -25,7 +25,7 @@ Nothing built in V5 since 1 Sep runs in production. Production is V4 code.
 1. **Promotion PR** — open `main` → `release/production` in this repository, merge with a merge commit (no history rewrite). This makes `release/production` the exact code the rehearsal will run. It deploys nowhere by itself: the production Render service still watches the V4 repository.
 2. **Staging rehearsal** — section 3. Must pass before anything in section 5 starts.
 3. **Production prerequisites** — section 4. Founder-side configuration work; can run in parallel with the rehearsal.
-4. **Cutover day** — section 5. Under FD-2026-09-11-01 cutover opens the **closed production pilot**: invited facilities and users on production data, web Stripe billing live per FD-2026-09-09-13 with each live surface enabled one at a time with its own founder proof, native apps through TestFlight and Google Play internal testing, for two to three weeks.
+4. **Cutover day** — section 5. *Revised 20 Sep 2026 by FD-2026-09-20-26:* cutover no longer opens the pilot. The closed production pilot opens only when G1 to G7 are closed or explicitly deferred in writing, including the B1 to B7 live activations after the 2 October freeze; hard launch follows the pilot and its close-of-pilot review. FD-2026-09-11-01's pilot-after-cutover rule is superseded; cutover itself completed 18 Sep (FD-2026-09-18-01).
 5. **Close-of-pilot review and hard launch** — the founder reviews usage, defects, and support load; findings are fixed; the hard launch is the public store release and open sign-up. The RF18 and RF19 rows are accepted, failed, deferred, or rerun at that review.
 6. **Rollback** — section 6, read before cutover day, not during it.
 
@@ -141,7 +141,7 @@ Expanded launch uses staged automation, not blanket activation. Under FD-2026-09
 | Externally visible provider notifications (KYC step-up and deadline reminder email, `core/provider_kyc.py`) | `PROVIDER_KYC_EXTERNAL_NOTIFICATIONS_ENABLED` (default off; in-app inbox delivery is always on) | **off** — leave unset | founder enables |
 | Practice-level Connected Accounts and practice as payee (KYC-2 and KYC-3, `core/provider_practices.py`, `core/provider_payee.py`, `routes/provider_practices.py`) | `PROVIDER_PRACTICE_ACCOUNTS_ENABLED` (default off; every practice route is 404, the admin KYC roster lists individuals only, and payee resolution is unchanged: every provider invoice is billed by the individual practitioner. On: a practice member's invoice may be billed by an eligible practice, the choice captured per invoice and visible under `GET /admin/billing/provider-invoices`) | **on** if any first-cohort provider is a clinic, farrier group, or multi-practitioner business, in which case KYC-3 is launch scope; otherwise leave unset (FD-2026-09-09-09) | founder confirms the cohort; the Gate D test-mode proof in `docs/PROVIDER_KYC_PRACTICE_ARCHITECTURE.md` §5 precedes production |
 | Community-help alert escalations (24-hour) | `DISABLE_COMMUNITY_HELP_ESCALATION` (loop in `core/lifespan.py`, `core/community_help.py`) | **off** — set the flag to `true`; staff escalate manually via `POST /community-help/escalations/run` (barn admin/manager) for the first two weeks. Community help itself is a per-barn switch (facility-wide by the barn admin/manager, per roster by a trainer), off until a barn turns it on. | founder enables |
-| Retention and deletion job (`core/retention.py`, loop in `core/lifespan.py`) | `DISABLE_RETENTION_JOB` (loop), `RETENTION_JOB_APPLY` (removal) | loop **on** in dry run: `DISABLE_RETENTION_JOB=false`, `RETENTION_JOB_APPLY=false`, so the daily run records show what the retention table would remove; removal itself is **off**. `POST /admin/retention/run {"apply": true}` meets the deletion SLA on request (`docs/DATA_RETENTION_JOB.md`). | founder sets `RETENTION_JOB_APPLY=true` after reviewing the dry-run records |
+| Retention and deletion job (`core/retention.py`, loop in `core/lifespan.py`); **apply mode joins the two-week observation period (FD-2026-09-20-14): `RETENTION_JOB_APPLY` stays false until the founder's own decision on evidence** | `DISABLE_RETENTION_JOB` (loop), `RETENTION_JOB_APPLY` (removal) | loop **on** in dry run: `DISABLE_RETENTION_JOB=false`, `RETENTION_JOB_APPLY=false`, so the daily run records show what the retention table would remove; removal itself is **off**. `POST /admin/retention/run {"apply": true}` meets the deletion SLA on request (`docs/DATA_RETENTION_JOB.md`). | founder sets `RETENTION_JOB_APPLY=true` after reviewing the dry-run records |
 | SMS and push workflows | `TWILIO_SMS_ENABLED`, push configuration | **off** (SMS also waits on A2P approval) | founder enables |
 | Every `STRIPE_LIVE_*` money-movement flag | per-surface flags | **off** | one surface at a time, each with its own founder proof |
 
@@ -264,6 +264,25 @@ Each promotion is a merge commit of `main` into `release/production` (never a sq
 Observation from the smoke: the Payments tab lists two $0 `paid` rows for `stripe-live-proof-barn-20260829224150` from the 29 Aug live proof; harmless test artefacts on the production database, a cleanup candidate for the retention job or a one-off delete, not a blocker.
 
 No environment change accompanied promotion 2 and no `STRIPE_LIVE_*` flag moved. Rollback target for promotion 2 is `dep-damemfn40ujc73aljcng` (52372f7) on Render and the previous production deployment on Vercel; no migration was included.
+
+### 6.3 Written deferrals, the launch call, and G8 wording (FD-2026-09-20-25, -20, -21)
+
+No gate may remain implicitly unresolved. At pilot open and again at hard launch every open item either closes or receives a written deferral in this shape; hard launch requires an explicit signed founder GO, which merge status, CI, pilot results, engineering readiness or any recommendation cannot substitute.
+
+| Field | Meaning |
+| --- | --- |
+| Item | the gate row, catalog row or decision being deferred |
+| Reason | why it is not closing now |
+| Residual risk | what can go wrong because it is open, in plain words |
+| Mitigation | what limits that risk meanwhile (a flag off, copy that makes no claim, a manual workaround) |
+| Accountable owner | one named person |
+| Revisit trigger or target gate | the event or gate at which it is decided again |
+
+**Deferral on record, 20 Sep 2026 (FD-2026-09-20-21): DocuSign.** Item: live e-signature through DocuSign (FD-19, FD-21). Reason: production credentials, legal template approval and the signer policy sign-off are three external steps with no invited facility requiring in-app signed agreements. Residual risk: a boarding agreement or waiver a facility wants signed in-app cannot be, so it is signed outside the platform. Mitigation: no UI or copy represents a live legal-signature capability (the in-app copy audit stays in G1, FD-2026-09-18-07); guardian consent does not depend on DocuSign; the integration stays built, disabled by default and fail-closed. Owner: founder. Revisit trigger: an invited facility requires in-app signed boarding agreements or waivers, or hard launch planning.
+
+**G8 wording (FD-2026-09-20-20):** the PIA is signed off by the founder as an attorney; outside counsel review is not required. This revises the 6 Sep FD-OPS-035 path wherever this plan or the readiness documents restate it; the sign-off date is recorded in the register when given. D-V12 still limits outside hiring to counsel and a clinical reviewer.
+
+**Housekeeping (FD-2026-09-20-25):** the `RENDER_API_KEY` vault entry is still read by the Mac ops scripts (`activate`, `render`, `staging` and the staging helper scripts) and copied into the GitHub `production` environment for the Deploy workflow; it stays until the activation tooling no longer needs it. The V4 Vercel rollback project is retired fourteen clean days after pilot close.
 
 ## 7. What this plan does not do
 
