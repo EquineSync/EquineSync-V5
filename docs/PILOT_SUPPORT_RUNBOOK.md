@@ -9,6 +9,18 @@ Status: `IN FORCE` — written 11 September 2026 for the EquineSync closed produ
 - `billing_admin` and `read_only_auditor` may not own support tickets. `billing_admin` may be consulted on a billing ticket; `read_only_auditor` reads the audit trail only.
 - Ownership is recorded by assignment on the portal (`POST /admin/portal/support/{ticket_ref}/assign`); an unassigned ticket belongs to the founder.
 
+## 1a. The pilot cohort (FD-2026-09-20-17)
+
+Three invited facilities, about 12 to 20 active users, three weeks, on web Stripe, using EquineSync for daily work. Support knows each by name and by what it will raise:
+
+| Facility | Kind | Roles support will hear from | Likely ticket categories |
+| --- | --- | --- | --- |
+| Abby Road Eventing | boarding facility | barn admin/manager, staff, owners/boarders | billing (barn invoices), workflow (daily care, tasks), access (owner portal, leasee grants) |
+| Bridget Mason Eventing | individual trainer with a training and riding program | trainer, riders, guardians | billing (trainer packages, lesson credits, the first trainer Connect onboarding), access (rider and guardian paths) |
+| LVM Riding | boutique riding program | program admin, instructors, riders, guardians | access and data involving minors: guardian consent, guardian-copy messaging, stop-contact requests, the email and SMS delivery guard; every one of these is `urgent` under section 3 |
+
+No cohort provider is required; outside-provider payments are proven separately under FD-2026-09-19-01. The open date is TBD under FD-2026-09-20-26 (the pilot opens only when G1 to G7 are closed or deferred in writing). Close-of-pilot criteria are set now, in section 6a, so a ticket can be classified as a hard-launch blocker or not on the day it arrives.
+
 ## 2. Channels
 
 - The supported in-app channel is `/support`. A participant opens a ticket there with a category (`bug`, `billing`, `access`, `data`, `workflow`, `feedback`, `other`), a severity, a subject, a message, and optionally the page and device context. They see their own tickets and nothing else.
@@ -62,7 +74,7 @@ Where the sensitive text lives: Free-text ticket bodies and internal notes may l
 
 ## 6. Pilot conditions and activation stop rules
 
-Under FD-2026-09-11-01 the pilot runs on production with live web Stripe billing; store subscriptions (FD-2026-09-11-03) run in sandbox during the pilot (FD-2026-09-11-04), and a store-sourced subscription is cancelled or refunded through the store that sold it, never through Stripe. One account holds one active subscription from one source: when the store webhook records a `store_subscription.source_conflict` audit entry (a store purchase landed on an account with an active Stripe subscription), the Stripe subscription stays in force, the store purchase grants nothing, and support asks the participant to request the refund from the store that sold it, then closes the ticket with the store's refund reference, never a transaction identifier. A store subscription is never in dunning: the store runs its own grace period and retries, the backend shows `past_due` while it does and `canceled` when the store expires it, and the dunning view, the reinstatement fee, and the access restriction do not apply to it. When an account that held a store subscription is deleted, the deletion result carries `revenuecat_customer_deletion_required: true`; support deletes that customer in the RevenueCat dashboard (Customers › the user id › Delete) and notes the ticket, and reminds the participant that the store subscription itself is cancelled through the store. The admin portal names the source on every subscription row and detail (Web (Stripe), App Store, Google Play, Manual), the assist facility view carries `subscription_source`, and the platform's refund, void, and credit actions answer 409 `store_managed` for a store-bought subscription; support never attempts them there. Support never turns a surface on to satisfy a ticket; a ticket asking for one of these is `waiting` on the founder.
+Under FD-2026-09-11-01 the pilot runs on production with live web Stripe billing (its opening is now sequenced by FD-2026-09-20-26: after G1 to G7 close or are deferred in writing); store subscriptions (FD-2026-09-11-03) run in sandbox during the pilot (FD-2026-09-11-04), and a store-sourced subscription is cancelled or refunded through the store that sold it, never through Stripe. One account holds one active subscription from one source: when the store webhook records a `store_subscription.source_conflict` audit entry (a store purchase landed on an account with an active Stripe subscription), the Stripe subscription stays in force, the store purchase grants nothing, and support asks the participant to request the refund from the store that sold it, then closes the ticket with the store's refund reference, never a transaction identifier. A store subscription is never in dunning: the store runs its own grace period and retries, the backend shows `past_due` while it does and `canceled` when the store expires it, and the dunning view, the reinstatement fee, and the access restriction do not apply to it. When an account that held a store subscription is deleted, the deletion result carries `revenuecat_customer_deletion_required: true`; support deletes that customer in the RevenueCat dashboard (Customers › the user id › Delete) and notes the ticket, and reminds the participant that the store subscription itself is cancelled through the store. The admin portal names the source on every subscription row and detail (Web (Stripe), App Store, Google Play, Manual), the assist facility view carries `subscription_source`, and the platform's refund, void, and credit actions answer 409 `store_managed` for a store-bought subscription; support never attempts them there. Support never turns a surface on to satisfy a ticket; a ticket asking for one of these is `waiting` on the founder.
 
 Pilot conditions, each enabled one at a time with the founder's proof and reversible by flag:
 
@@ -78,6 +90,16 @@ Stop rules that hold for the whole pilot:
 - No official AI save authority for pilot users (`AI_OFFICIAL_SAVE_ALLOWED_ROLES` empty); every draft job carries `official_records_written=false`.
 - No AI autonomous mutation; a person saves.
 - Do not expand provider-live activation beyond the verified capability set, and do not change public provider directory behavior.
+
+## 6a. Close-of-pilot criteria (FD-2026-09-20-19)
+
+Every ticket carries one of three classifications at triage, recorded in the internal note, using the list in `docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md` and `CLOSE_OF_PILOT_CRITERIA` in the RF19 collector:
+
+- **hard-launch blocker**: a P0 or P1 security defect; cross-tenant, role or permission leakage; wrong or missing money movement; data loss or corruption; a lost or duplicated medication, care or incident record; a core horse-care journey that cannot be completed; a pilot role that cannot onboard, authenticate or use its permissions; an unresolved legal or privacy launch blocker; a repeatable crash or failure on a core journey. Hard launch waits until it is closed.
+- **non-blocking**: visual polish, terminology, low-frequency friction with a documented safe manual workaround, reporting and filter enhancements, convenience automation.
+- **founder review**: anything that fits neither list.
+
+The pilot closes only when every RF19 journey has passed with evidence, production observability is operating, pilot users are completing real workflows, and the founder records an explicit pilot-close decision. The two 14-day observations (first real provider, first real veterinarian) run on their own clocks and never hold the pilot close.
 
 ## 7. Suspension, revocation, and rollback
 
