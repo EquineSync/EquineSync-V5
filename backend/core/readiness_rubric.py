@@ -513,11 +513,15 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "provider_invoicing_and_connect_ui", A_PROVIDER,
-        "Providers issue invoices with the payee choice and see their Connect status and next action on the "
-        "provider, trainer, and barn surfaces.",
+        "Providers issue invoices with the payee choice and see their Connect status, next action and last payout on "
+        "the provider, trainer, and barn surfaces; payouts Stripe reports are recorded per account and the platform "
+        "admin sees each account's first-payout outcome (FD-2026-09-19-01; sandbox proof complete 20 Sep 2026, "
+        "docs/PROVIDER_PAYMENTS_SANDBOX_PROOF_2026-09-20.md).",
         STATUS_LAUNCH_READY,
         (T("backend/tests/test_provider_practice_payee.py::test_provider_invoice_page_offers_the_payee_choice_and_shows_billed_by"),
-         T("backend/tests/test_provider_kyc_eligibility.py::test_connect_status_panel_reads_the_three_status_routes_and_the_eligibility_view")),
+         T("backend/tests/test_provider_kyc_eligibility.py::test_connect_status_panel_reads_the_three_status_routes_and_the_eligibility_view"),
+         T("backend/tests/test_provider_payouts.py::test_failed_first_payout_is_the_tripwire_signal_on_connect_status_and_admin"),
+         M("backend/core/provider_payouts.py"), D("docs/PROVIDER_PAYMENTS_SANDBOX_PROOF_2026-09-20.md")),
     ),
     # ---- Owner, trainer, and staff surfaces --------------------------------------------------
     LineItem(
