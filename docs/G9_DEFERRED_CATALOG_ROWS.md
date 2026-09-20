@@ -71,3 +71,11 @@ The 67 catalog rows section 06 of the Flight Plan had assigned to G1 on 16 Septe
 | ES-FEAT-EVENTS-013 | Schedule changes | Shows, events, travel, and transport | Not first-month barn operations; competition and travel workflows follow the daily-care core. | Scheduling core, minor travel authority (HLF-114/116), horse transport records |
 | ES-FEAT-EVENTS-014 | Cancellation | Shows, events, travel, and transport | Not first-month barn operations; competition and travel workflows follow the daily-care core. | Scheduling core, minor travel authority (HLF-114/116), horse transport records |
 | ES-FEAT-TASKS-005 | Claims | Tasks, calendar, scheduling, and notifications | Claims workflow is a staff-coordination refinement, not a first-month need. | Task Engine assignment model |
+
+
+## Added 20 September 2026 (FD-2026-09-20-06, FD-2026-09-20-07)
+
+| Row | Feature | Domain | Reason for deferral | Known dependency |
+| --- | --- | --- | --- | --- |
+| V5F-039 (queued retry only) | Owner-request queued retry | Daily checks, care observations, alerts and owner requests | Owner requests are not a field write staff depend on within the retry window; a failed send is surfaced to the sender instead (FD-2026-09-20-06). The request itself stays in G1. | The shared write queue from D4. |
+| CSV import: supply and inventory | Supply and inventory CSV import | Barn onboarding, import and setup concierge | Not launch-required (FD-2026-09-20-07); the kinds are built (#146) and remain available on staging and production, they are simply outside the hard-launch acceptance set. | None. |
