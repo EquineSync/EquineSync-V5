@@ -11,6 +11,7 @@ import { canSeeAdminSection, getPlatformRole } from "../../lib/permissions";
 const NAV = [
   { key: "dashboard",     label: "Dashboard",     path: "/admin/portal/dashboard",     Icon: LayoutDashboard },
   { key: "users",         label: "Users",         path: "/admin/portal/users",         Icon: Users },
+  { key: "platform_roles", label: "Platform roles", path: "/admin/portal/platform-roles", Icon: KeyRound },
   { key: "facilities",    label: "Facilities",    path: "/admin/portal/facilities",    Icon: Building2 },
   { key: "horses",        label: "Horses",        path: "/admin/portal/horses",        Icon: Heart },
   { key: "approvals",     label: "Approvals",     path: "/admin/portal/approvals",     Icon: ShieldCheck },

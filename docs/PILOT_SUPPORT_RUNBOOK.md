@@ -17,7 +17,7 @@ Three invited facilities, about 12 to 20 active users, three weeks, on web Strip
 | --- | --- | --- | --- |
 | Abby Road Eventing | boarding facility | barn admin/manager, staff, owners/boarders | billing (barn invoices), workflow (daily care, tasks), access (owner portal, leasee grants) |
 | Bridget Mason Eventing | individual trainer with a training and riding program | trainer, riders, guardians | billing (trainer packages, lesson credits, the first trainer Connect onboarding), access (rider and guardian paths) |
-| LVM Riding | boutique riding program | program admin, instructors, riders, guardians | access and data involving minors: guardian consent, guardian-copy messaging, stop-contact requests, the email and SMS delivery guard; every one of these is `urgent` under section 3 |
+| LVM Riding | boutique riding program | Program Director (Barn Admin role), instructors, riders, guardians | access and data involving minors: guardian consent, guardian-copy messaging, stop-contact requests, the email and SMS delivery guard; every one of these is `urgent` under section 3 |
 
 No cohort provider is required; outside-provider payments are proven separately under FD-2026-09-19-01. The open date is TBD under FD-2026-09-20-26 (the pilot opens only when G1 to G7 are closed or deferred in writing). Close-of-pilot criteria are set now, in section 6a, so a ticket can be classified as a hard-launch blocker or not on the day it arrives.
 

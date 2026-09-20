@@ -11,6 +11,20 @@ Status: `BUILT` (opening slice) — founder decision, 10 Sep 2026. The EquineSyn
 - Assist views label a platform-role account "Admin (EquineSync)" and a facility `admin` account "Barn Admin"; a facility view lists its Barn Admins separately from its other members.
 - A Barn Admin never inherits platform access: `role="admin"` without a platform role is refused by every portal route (the Admin-1 boundary, unchanged).
 
+## Lexicon (FD-2026-09-20-28, binding on code, UI copy, documents and support language)
+
+| Term | Meaning | Applies to |
+| --- | --- | --- |
+| Admin, Platform Admin, EquineSync Admin, Program Admin, Super Admin, Support Admin, Billing Admin, Auditor | An EquineSync platform role carried on `User.platform_role` | the Founder and EquineSync employees only; never a client, facility, provider, rider, guardian, or any other product user |
+| Barn Admin | The client facility administrator; barn-scoped role `admin` | clients |
+| Barn Manager | Barn-scoped role `barn_manager` | clients |
+| Program Director | Display label for the Barn Admin or Barn Manager of a riding or lesson program | clients; the underlying role is `admin` or `barn_manager`, nothing new |
+| "admin" (bare) | Not used for a client anywhere | — |
+
+"Program Admin" is retired as a client description because it reads as a platform role. Rules PA-01 to PA-07 and the acceptance cases are in `docs/founder_directives/FD-2026-09-20-28_PLATFORM_ADMIN_TERMINOLOGY.md`. `backend/tests/test_platform_role_isolation.py` pins that no sign-up, invite, onboarding, intake, admin-portal or support route sets, accepts or copies `platform_role` (the only path is `scripts/bootstrap_platform_admin.py` with its audit entry), that a Barn Admin is refused by the portal with an audit denial, that the holders page (`/admin/portal/platform-roles`) is readable by `super_admin` only, and that "program admin" and bare client-facing "admin" labels do not return.
+
+**Sweep, 20 Sep 2026 (PA-06):** `ROLE_LABELS["admin"]` was already "Barn Admin (Stable Owner)" and the staff-invite form, the invite email and the Assist views already used it. One client-facing bare "Admin" was found and fixed: the welcome email in `routes/auth.py` built its label from the raw role name, so a new Barn Admin read "You're in as a Admin"; it now uses `ROLE_LABELS`. The pilot record's "program admin" for LVM Riding was corrected to "Program Director (Barn Admin role)" in `core/rf19_staging_uat_evidence_capture.py`, `docs/PILOT_SUPPORT_RUNBOOK.md` and `docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md`, with an erratum on FD-2026-09-20-17.
+
 ## Assisted access: any account, any horse, any facility
 
 Assist reads are for support work and are open to `super_admin`, `platform_admin`, and `support_admin`. `billing_admin` and `read_only_auditor` keep their own surfaces and may read the feature report and the naming rule only.

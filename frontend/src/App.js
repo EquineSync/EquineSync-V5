@@ -99,6 +99,7 @@ import AdminLayout from "./pages/admin/AdminLayout";
 import AdminDashboard from "./pages/admin/AdminDashboard";
 import AdminPlaceholder from "./pages/admin/AdminPlaceholder";
 import AdminUsers from "./pages/admin/AdminUsers";
+import AdminPlatformRoles from "./pages/admin/AdminPlatformRoles";
 import AdminApprovals from "./pages/admin/AdminApprovals";
 import AdminFacilities from "./pages/admin/AdminFacilities";
 import AdminHorses from "./pages/admin/AdminHorses";
@@ -272,6 +273,7 @@ function App() {
               <Route index element={<Navigate to="/admin/portal/dashboard" replace />} />
               <Route path="dashboard" element={<AdminDashboard />} />
               <Route path="users" element={<AdminUsers />} />
+              <Route path="platform-roles" element={<AdminPlatformRoles />} />
               <Route path="approvals" element={<AdminApprovals />} />
               <Route path="facilities" element={<AdminFacilities />} />
               <Route path="horses" element={<AdminHorses />} />

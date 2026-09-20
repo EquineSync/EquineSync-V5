@@ -568,7 +568,10 @@ def build_router(db) -> APIRouter:
         # Best-effort marketplace welcome email — never blocks signup.
         try:
             from mailer import send as _send_mail
-            role_label = role.replace("_", " ").title()
+            # FD-2026-09-20-28 PA-06: a client is never shown a bare "Admin";
+            # the barn-scoped label is "Barn Admin (Stable Owner)".
+            from core.constants import ROLE_LABELS as _role_labels
+            role_label = _role_labels.get(role, role.replace("_", " ").title())
             tier_label = chosen_tier.replace("_", " ").title()
             extra = ""
             if role_status == "pending_review":
