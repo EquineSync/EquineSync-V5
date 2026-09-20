@@ -46,6 +46,7 @@ from core.permissions import require, require_capability
 from core.horse_scope import horse_read_filter
 from core.tenancy import barn_filter, stamp_barn
 from core import audit
+from core import minor_block_notice as block_notice
 from routes.backlog import _classify_arena_conflicts
 
 
@@ -821,7 +822,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 status_code=403,
                 metadata=audit_safe_minor_communication_metadata(gate),
             )
-            raise HTTPException(status_code=403, detail="Guardian must be included")
+            # FD-2026-09-20-27: the sender is told why and what resolves it,
+            # on the response and in their inbox; the refusal itself is unchanged.
+            notice = await block_notice.notify_sender(
+                db, actor_user=user, internal_reason=gate.get("reason_code"),
+                student_profile_ids=gate.get("student_profile_ids") or [])
+            raise HTTPException(status_code=403, detail={
+                "code": "COMMUNICATION_BLOCKED", "message": "Guardian must be included", "notice": notice})
         v11_gate = await message_guardian_minor_safeguarding_gate(db=db, actor_user=user, message=doc)
         if v11_gate["decision"] != "allow":
             await audit.record(
@@ -833,7 +840,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 metadata=audit_safe_guardian_minor_metadata(v11_gate),
                 _db=db,
             )
-            raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(v11_gate))
+            detail = dict(guardian_minor_public_error_detail(v11_gate))
+            detail["notice"] = await block_notice.notify_sender(  # FD-2026-09-20-27
+                db, actor_user=user, internal_reason=v11_gate.get("internal_reason_code"),
+                student_profile_ids=v11_gate.get("student_profile_ids") or [])
+            raise HTTPException(status_code=403, detail=detail)
         # FD-2026-09-09-16: guardian-only under 13, guardian-copy for 13 to 17.
         # The guards above decided the message may exist; this decides who
         # receives it, and the row records what was held and who was copied.
