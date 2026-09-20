@@ -265,6 +265,16 @@ Observation from the smoke: the Payments tab lists two $0 `paid` rows for `strip
 
 No environment change accompanied promotion 2 and no `STRIPE_LIVE_*` flag moved. Rollback target for promotion 2 is `dep-damemfn40ujc73aljcng` (52372f7) on Render and the previous production deployment on Vercel; no migration was included.
 
+### 6.4 Environment changes after cutover
+
+Every production variable change after cutover is applied from the vault through the Mac script's production path (auto-deploy off, so the change deploys nothing), then carried by a gated deploy or the next promotion; the change list is a founder stop before apply.
+
+| # | Date | Directive | Change (names only) | Applied | Carried by | Proof |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 20 Sep 2026 | 18 | The seven `STORAGE_*` values set to the vault's proven items (bucket `equinesync-media`, replacing the 7 Aug `production` bucket, found empty); the five `AI_STORAGE_*` values set to the new vault items for `equinesync-ai-production-private` (previously the staging AI bucket, with credentials that lived only on Render). CORS rule on the new bucket for `https://www.equine-sync.com`. | twelve HTTP 200, twelve SHA-256 matches on re-read | Deploy run 35508756822, Render `dep-dansf5oae00c739tfbg0`, readiness 200 from the instance started 11:47:57Z | C5: one synthetic draft-only PDF through the production AI intake (201, PUT 200, confirm 200, rejected, nothing written); C6: staging AI bucket count unchanged |
+
+Vault additions from the day: `AI_STORAGE_ENDPOINT_URL`, `AI_STORAGE_REGION`, `AI_STORAGE_BUCKET`, `AI_STORAGE_ACCESS_KEY_ID`, `AI_STORAGE_SECRET_ACCESS_KEY` (object-scoped to the production AI bucket), and `R2_BUCKET_SETTINGS_TOKEN` (Cloudflare offers admin read and write account-wide only; stored for bucket-settings reads and CORS changes under `op run`). Follow-ups: retire the empty `production` bucket and its public development URL; retention for rejected-draft source objects in the AI store.
+
 ### 6.3 Written deferrals, the launch call, and G8 wording (FD-2026-09-20-25, -20, -21)
 
 No gate may remain implicitly unresolved. At pilot open and again at hard launch every open item either closes or receives a written deferral in this shape; hard launch requires an explicit signed founder GO, which merge status, CI, pilot results, engineering readiness or any recommendation cannot substitute.
