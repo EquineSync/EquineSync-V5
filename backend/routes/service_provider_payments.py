@@ -50,6 +50,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core import audit
 from core import provider_kyc as kyc
+from core import provider_payouts as payouts
 from core import provider_payee as payee_rules
 from core.provider_access import (
     is_provider_user,
@@ -287,6 +288,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "status": user.get("stripe_connect_status") or CONNECT_STATUS_NOT_STARTED,
             "stripe_connect_account_id": account_id,
             "payout_eligibility": eligibility,
+            "payouts": await payouts.payout_summary(db, account_id),
         }
 
     # =========================================================================
@@ -626,6 +628,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # legacy four-value status, and handles step-up notification.
             if obj.get("id"):
                 await kyc.apply_account_update(db, obj, request=request)
+
+        elif payouts.is_payout_event(event_type):
+            # FD-2026-09-19-01 slot (d) and its tripwire: Stripe reports the
+            # connected account's payouts here (the connected-account endpoint
+            # subscribes to payout.*); each one is recorded against the
+            # provider or practice that owns the account.
+            await payouts.record_payout_event(db, event, request=request)
 
         return {"ok": True}
 

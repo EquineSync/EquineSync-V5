@@ -1,0 +1,79 @@
+{
+ "generated_at": "2026-09-20T03:20:56.794917+00:00",
+ "api_host": "equine-sync-financial-assurance-staging.onrender.com",
+ "horse_id": "eba2a5c6-314e-4fb1-964d-3d810c4d97b6",
+ "byte_size": 1840,
+ "sha256": "797b5c9d4f140119ed49187989096d8a82e7dd894e048933bba4df59a9b7f9c3",
+ "steps": [
+  {
+   "step": "login",
+   "provider": true,
+   "facility": true,
+   "ms": 1490
+  },
+  {
+   "step": "provider_list_gate",
+   "http": 200,
+   "detail_code": null
+  },
+  {
+   "step": "upload_intent",
+   "http": 201,
+   "document_id": "pdoc_8f2a421a4c204dc485ccb74a",
+   "url_signed": true,
+   "method": "PUT",
+   "ms": 1274
+  },
+  {
+   "step": "put_object",
+   "http": 200,
+   "ms": 589
+  },
+  {
+   "step": "confirm",
+   "http": 200,
+   "status": "uploaded"
+  },
+  {
+   "step": "provider_signed_read",
+   "http": 200,
+   "bytes": 1840,
+   "sha256_match": true,
+   "ttl_minutes": 15,
+   "ms": 706
+  },
+  {
+   "step": "facility_list",
+   "http": 200,
+   "document_listed": true
+  },
+  {
+   "step": "facility_signed_read",
+   "http": 200,
+   "bytes": 1840,
+   "sha256_match": true
+  },
+  {
+   "step": "ungranted_provider_read",
+   "skipped": "no second provider login given"
+  },
+  {
+   "step": "archive",
+   "http": 200
+  },
+  {
+   "step": "audit_rows",
+   "http": 200,
+   "counts": {
+    "provider.document.archived": 1,
+    "provider.document.read": 2,
+    "provider.document.uploaded": 1,
+    "provider.document.upload_intent": 1
+   },
+   "rows_returned": 5
+  }
+ ],
+ "result": "PASS",
+ "document_id": "pdoc_8f2a421a4c204dc485ccb74a",
+ "audit_complete": true
+}

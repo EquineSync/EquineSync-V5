@@ -71,6 +71,12 @@ from pydantic import BaseModel, Field
 from core import audit
 from core import barn_platform_fee as barn_fee
 from core import provider_kyc as kyc
+from core import provider_payouts as payouts
+
+
+def payouts_none() -> Dict[str, Any]:
+    return {"count": 0, "counts_by_status": {}, "first": None, "last": None,
+            "first_payout_failed": False, "any_failed": False}
 from core import provider_payee as payee_rules
 from core import provider_practices as practices
 from core.dunning import run_dunning_tick
@@ -790,6 +796,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             practice_rows = await db.provider_practices.find({}, {"_id": 0}).to_list(5000)
             everything += [practices.admin_view(p, now=now) for p in practice_rows]
         items = [i for i in everything if i["status"] == status] if status else list(everything)
+        # FD-2026-09-19-01: the first-payout summary per account, for the tripwire.
+        account_by_owner = {r.get("id"): r.get("stripe_connect_account_id") for r in rows}
+        if practices.practice_accounts_enabled():
+            account_by_owner.update({p.get("id"): p.get("stripe_connect_account_id") for p in practice_rows})
+        for item in items:
+            acct = account_by_owner.get(item.get("id"))
+            item["payouts"] = await payouts.payout_summary(db, acct) if acct else payouts_none()
         counts: Dict[str, int] = {}
         for item in everything:
             counts[item["status"]] = counts.get(item["status"], 0) + 1
@@ -822,6 +835,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "actions": actions,
             "connect": {"created_at": row.get("stripe_connect_created_at"),
                         "updated_at": row.get("stripe_connect_updated_at")},
+            # FD-2026-09-19-01: the payouts Stripe reported for this account and
+            # the first-payout summary the tripwire reads.
+            "payouts": await payouts.list_payouts(db, row.get("stripe_connect_account_id")),
+            "payout_summary": await payouts.payout_summary(db, row.get("stripe_connect_account_id")),
         }
         if kind == "practice":
             memberships = await db.provider_practice_memberships.find(
