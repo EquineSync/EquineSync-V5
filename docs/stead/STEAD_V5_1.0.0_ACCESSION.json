@@ -1,0 +1,29 @@
+{
+  "accessioned_at": "2026-09-20T20:40:02.052360+00:00",
+  "artifact_root": "frontend/src/components/stead",
+  "component": "Stead",
+  "decision": "FD-2026-09-09-04",
+  "file_count": 3,
+  "files": [
+    {
+      "bytes": 2100,
+      "path": "Stead.jsx",
+      "sha256": "041e8cd6f5f690d8c98d24be07b1b69b4371a3e1ce138670b6dd333e74fc8e51"
+    },
+    {
+      "bytes": 1025,
+      "path": "SteadBadgeArt.jsx",
+      "sha256": "a05563af73f7b6a364c9b398c8085db703f541d53c9c4b11ed57720151053288"
+    },
+    {
+      "bytes": 641,
+      "path": "stead.css",
+      "sha256": "b7e1cd3dac3e0f334f21182e2c58d6a22bf8e8c75186062ad5128cfc414944e0"
+    }
+  ],
+  "manifest_sha256": "8d65f891b3b0a3f199873381abfc2cffa443df5ead57c99261685ff77fc6bf49",
+  "note": "Accessioned by exact bytes per FD-2026-09-09-04; any change to the artifact is a new accession.",
+  "supersession": "lifted",
+  "total_bytes": 3766,
+  "version": "1.0.0"
+}

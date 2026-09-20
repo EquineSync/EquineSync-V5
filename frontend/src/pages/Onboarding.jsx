@@ -13,6 +13,7 @@ import CrudStep from "../components/onboarding/CrudStep";
 import { OwnersStep, HorsesStep, RidersStep } from "../components/onboarding/RecordsStep";
 import StaffStep from "../components/onboarding/StaffStep";
 import ReviewStep from "../components/onboarding/ReviewStep";
+import SetupCompletePanel from "../components/onboarding/SetupCompletePanel";
 import OperationsSetupStep from "../components/onboarding/OperationsSetupStep";
 
 /**
@@ -45,6 +46,7 @@ export default function Onboarding({ setupReadiness = null }) {
   const [readiness, setReadiness] = useState(setupReadiness);
   const [currentId, setCurrentId] = useState("barn");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
     if (setupReadiness) setReadiness(setupReadiness);
@@ -70,6 +72,7 @@ export default function Onboarding({ setupReadiness = null }) {
           : (p.data.current_step || visibleSteps[0].id);
         setCurrentId(startId);
       })
+      .catch(() => setLoadError(true))
       .finally(() => setLoading(false));
   }, [setupReadiness]);
 
@@ -163,6 +166,8 @@ export default function Onboarding({ setupReadiness = null }) {
           </div>
         }
       />
+
+      <SetupCompletePanel progress={progress} loadError={loadError || loading} blockers={readinessBlockers} />
 
       {readiness && (
         <Card hover={false} className="mb-6" data-testid="setup-readiness-panel">

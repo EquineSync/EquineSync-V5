@@ -1,6 +1,6 @@
 # Stead: decision note and accession-or-supersession record (FD-2026-09-09-04)
 
-Status: `RECORDED, SUPERSESSION IN EFFECT` — founder decision, 9 Sep 2026: Stead is authorized as V5 scope. The V0.3.1 component must be accessioned by exact bytes if used; otherwise it is explicitly superseded by the V5 implementation record before any launch claim references Stead.
+Status: `RECORDED, SUPERSESSION IN EFFECT` for V0.3.1 — founder decision, 9 Sep 2026: Stead is authorized as V5 scope. The V0.3.1 component must be accessioned by exact bytes if used; otherwise it is explicitly superseded by the V5 implementation record before any launch claim references Stead. **20 Sep 2026 (FD-2026-09-20-29):** the V0.3.1 artwork was never supplied; on the founder's direction a fresh superseding version, V5 Stead 1.0.0, was built and accessioned by exact bytes (section 4). Its scope is exactly the six answers recorded in `docs/STEAD_OPTIONS_NOTE_2026-09-20.md`; the evidence is `docs/stead/STEAD_V5_ACCESSION_EVIDENCE_2026-09-20.md`.
 
 ## 1. What the repository holds
 
@@ -40,7 +40,8 @@ The record, and the artifact bytes themselves, are committed under `docs/stead/`
 
 | Version | Accession record | Manifest SHA-256 | Status |
 | --- | --- | --- | --- |
-| 0.3.1 | none yet | none | **superseded by the V5 implementation record** (section 2) |
+| 0.3.1 | none yet | none | **superseded by the V5 implementation record** (section 2); artwork never supplied, superseded by 1.0.0 (V5) on 20 Sep 2026 |
+| 1.0.0 (V5) | `docs/stead/STEAD_V5_1.0.0_ACCESSION.json` | `8d65f891b3b0a3f199873381abfc2cffa443df5ead57c99261685ff77fc6bf49` | accessioned 20 Sep 2026 over `frontend/src/components/stead/` (Stead.jsx, SteadBadgeArt.jsx, stead.css); founder approval is the merge of the accession PR (FD-2026-09-20-29, answer 6) |
 
 ## What this note does not do
 
