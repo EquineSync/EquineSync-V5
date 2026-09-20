@@ -485,8 +485,9 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         "premium_document_uploads", A_PROVIDER,
         "Provider document uploads through presigned R2 PUTs with signed reads, grant-scoped and audited. The Gate D "
         "bucket proof passed on 19 Sep 2026 against the real bucket (docs/evidence/storage-proof-20260919T112426Z.json) "
-        "and document_uploads is in VERIFIED_CAPABILITIES; the application half runs on staging with this build "
-        "through scripts/storage_app_proof.py before promotion, and owner visibility per FD-28 is not built.",
+        "and document_uploads is in VERIFIED_CAPABILITIES; the application half passed on staging on 20 Sep 2026 "
+        "(docs/evidence/storage-app-proof-20260920T032056Z.json: upload intent, PUT, confirm, provider and facility "
+        "signed reads with digest match, archive, five audit rows). Owner visibility per FD-28 is not built.",
         STATUS_GATED,
         (T("backend/tests/test_service_provider_document_uploads.py::test_capability_is_locked_for_free_plans_and_refused_for_non_providers"),
          T("backend/tests/test_service_provider_document_uploads.py::test_upload_intent_confirm_read_and_archive_are_grant_scoped_and_audited"),
@@ -496,9 +497,7 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
          M("backend/scripts/storage_app_proof.py"),
          D("docs/SERVICE_PROVIDER_PREMIUM_READINESS.md"), D("docs/STORAGE_PROOF_RUNBOOK.md"),
          FD("FD-2026-09-09-20"), FD("FD-2026-09-09-28")),
-        ("Run the application half on staging with this build: scripts/storage_app_proof.py seed, then run, with the "
-         "proof provider and a facility account; commit the evidence file under docs/evidence.",
-         "Promote after the app half passes; production already carries the seven STORAGE_* names.",
+        ("Promote main to release/production; production already carries the seven STORAGE_* names.",
          "Build owner visibility under FD-28: a horse owner lists and reads the provider documents about their "
          "horse through the owner ledger; test it beside the retention pin."),
     ),

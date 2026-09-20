@@ -125,6 +125,7 @@ class _FakeDB:
         self.barns = _Collection([])
         self.provider_invoices = _Collection([])
         self.provider_billing_events = _Collection([])
+        self.provider_payouts = _Collection([])
 
     def __getitem__(self, name):
         return getattr(self, name)

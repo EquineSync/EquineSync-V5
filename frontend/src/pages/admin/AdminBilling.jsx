@@ -19,7 +19,7 @@
  *   - NO Phase 9 invoices. NO Stripe IDs.
  */
 import React, { useEffect, useState } from "react";
-import { Receipt, Activity, AlertTriangle, Percent } from "lucide-react";
+import { Receipt, Activity, AlertTriangle, Percent, Landmark } from "lucide-react";
 import { api } from "../../lib/api";
 import UserStatusBadge from "./UserStatusBadge";
 
@@ -40,6 +40,7 @@ const TABS = [
   { key: "events", label: "Webhook events", Icon: Activity },
   { key: "dunning", label: "Dunning", Icon: AlertTriangle },
   { key: "tiers", label: "Fee tiers", Icon: Percent },
+  { key: "kyc", label: "KYC & payouts", Icon: Landmark },
 ];
 
 const PAY_STATUSES = ["", "paid", "open", "draft", "uncollectible", "void"];
@@ -503,6 +504,113 @@ function DunningTab() {
 }
 
 // ---------------------------------------------------------------------------
+// KYC & payouts (FD-2026-09-19-01). Read-only: the payout-eligibility roster
+// from /admin/billing/kyc/accounts with each account's payout summary, and
+// the payouts Stripe reported for one account. The first-payout outcome is
+// the tripwire the decision names: a failed first payout, or an account
+// restricted for more than three business days after onboarding, means the
+// founder unsets STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED pending review.
+// ---------------------------------------------------------------------------
+function money(cents, currency) {
+  if (cents === null || cents === undefined) return "";
+  return `${(cents / 100).toFixed(2)} ${(currency || "").toUpperCase()}`.trim();
+}
+
+function KycPayoutsTab() {
+  const [roster, setRoster] = useState(null);
+  const [err, setErr] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [detail, setDetail] = useState(null);
+
+  useEffect(() => {
+    api.get("/admin/billing/kyc/accounts")
+      .then((r) => setRoster(r.data))
+      .catch((e) => setErr(e?.response?.data?.detail || "Could not load the KYC roster."));
+  }, []);
+
+  useEffect(() => {
+    if (!selected) { setDetail(null); return; }
+    api.get(`/admin/billing/kyc/accounts/${selected.kind}/${selected.id}`)
+      .then((r) => setDetail(r.data))
+      .catch((e) => setErr(e?.response?.data?.detail || "Could not load the account."));
+  }, [selected]);
+
+  if (err) return <div className="text-[13px] text-red-700" data-testid="admin-billing-kyc-error">{String(err)}</div>;
+  if (!roster) return <div className="text-[13px] text-equinesync-graphite/60">Loading…</div>;
+
+  const items = roster.items || [];
+  const th = "text-left text-[11px] uppercase tracking-wider text-equinesync-graphite/55 font-medium px-3 py-2";
+  const td = "px-3 py-2 text-[13px] text-equinesync-graphite/85 align-top";
+
+  return (
+    <div data-testid="admin-billing-kyc">
+      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4">
+        <div className="text-[12.5px] text-equinesync-graphite/70 mb-3">
+          Payout eligibility per provider and trainer account, with the payouts Stripe has reported. A failed first payout is the FD-2026-09-19-01 tripwire.
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full" data-testid="admin-billing-kyc-table">
+            <thead><tr>
+              <th className={th}>Account</th><th className={th}>Role</th><th className={th}>Eligibility</th>
+              <th className={th}>Payouts</th><th className={th}>First payout</th><th className={th}>Last payout</th>
+            </tr></thead>
+            <tbody>
+              {items.length === 0 && <tr><td className={td} colSpan={6}>No provider or trainer accounts.</td></tr>}
+              {items.map((it) => {
+                const p = it.payouts || {};
+                return (
+                  <tr key={`${it.kind}-${it.id}`} data-testid={`admin-billing-kyc-row-${it.id}`}
+                      data-first-payout-failed={p.first_payout_failed ? "true" : "false"}
+                      className={`border-t border-equinesync-graphite/10 ${p.first_payout_failed ? "bg-red-50" : ""}`}>
+                    <td className={td}>
+                      <button type="button" className="underline text-left" onClick={() => setSelected({ kind: it.kind, id: it.id })}
+                              data-testid={`admin-billing-kyc-open-${it.id}`}>{it.full_name || it.id}</button>
+                      <div className="text-[11.5px] text-equinesync-graphite/55">{it.kind}{it.email ? ` · ${it.email}` : ""}</div>
+                    </td>
+                    <td className={td}>{it.role || ""}</td>
+                    <td className={td} data-testid={`admin-billing-kyc-status-${it.id}`}>{it.status}</td>
+                    <td className={td}>{p.count || 0}{p.any_failed ? " · failed" : ""}</td>
+                    <td className={td}>{p.first ? `${p.first.status} · ${money(p.first.amount_cents, p.first.currency)}${p.first.arrival_date ? ` · ${p.first.arrival_date.slice(0, 10)}` : ""}` : "none yet"}</td>
+                    <td className={td}>{p.last ? `${p.last.status} · ${money(p.last.amount_cents, p.last.currency)}` : ""}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {selected && detail && (
+        <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4" data-testid="admin-billing-kyc-detail">
+          <div className="flex items-center justify-between mb-2">
+            <div className="text-[13.5px] text-equinesync-graphite">
+              {detail.full_name || detail.id} · {detail.status}
+              {detail.payout_summary?.first_payout_failed && <span className="ml-2 text-red-700" data-testid="admin-billing-kyc-tripwire">first payout failed</span>}
+            </div>
+            <button type="button" className="text-[12px] underline" onClick={() => setSelected(null)}>Close</button>
+          </div>
+          <table className="w-full">
+            <thead><tr><th className={th}>Payout</th><th className={th}>Status</th><th className={th}>Amount</th><th className={th}>Arrives</th><th className={th}>Destination</th><th className={th}>Failure</th></tr></thead>
+            <tbody>
+              {(detail.payouts || []).length === 0 && <tr><td className={td} colSpan={6}>No payouts reported by Stripe for this account.</td></tr>}
+              {(detail.payouts || []).map((po) => (
+                <tr key={po.id} className="border-t border-equinesync-graphite/10" data-testid={`admin-billing-payout-${po.id}`}>
+                  <td className={td}>{po.id}{po.automatic ? " · automatic" : ""}</td>
+                  <td className={td}>{po.status}</td>
+                  <td className={td}>{money(po.amount_cents, po.currency)}</td>
+                  <td className={td}>{po.arrival_date ? po.arrival_date.slice(0, 10) : ""}</td>
+                  <td className={td}>{po.destination_label || ""}</td>
+                  <td className={td}>{po.failure_code ? `${po.failure_code}${po.failure_message ? ` · ${po.failure_message}` : ""}` : ""}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Fee tiers (G1 close-out A5). The one mutation on this page: platform
 // billing authority assigns a provider's or trainer's commission tier
 // through the PR #40 endpoint, which audits every change. Roster comes from
@@ -654,6 +762,7 @@ export default function AdminBilling() {
       {active === "payments" ? <PaymentsTab />
         : active === "events" ? <EventsTab />
         : active === "tiers" ? <FeeTiersTab />
+        : active === "kyc" ? <KycPayoutsTab />
         : <DunningTab />}
     </div>
   );

@@ -1,0 +1,149 @@
+"""core/provider_payouts.py — payouts from a provider's Connected Account,
+as Stripe reports them (FD-2026-09-19-01 slot (d); the tripwire's signal).
+
+Stripe emits ``payout.*`` events on the connected account, so they arrive
+through the connected-account endpoint of ``/api/webhook/stripe-provider-payments``
+with the ``account`` field naming the account. Each event upserts one row in
+``provider_payouts`` keyed by the payout id, resolved to the individual or
+practice that owns the account through the KYC target lookup. The row carries
+what the tripwire and the admin surface need (status, amounts, dates, failure
+code) and never the bank account beyond Stripe's own last-four label.
+
+Nothing here moves money: EquineSync reads payouts, it does not create them
+(cutover plan 4.2: payout schedules stay Stripe's default).
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from core import audit
+from core import provider_kyc as kyc
+
+COLLECTION = "provider_payouts"
+PAYOUT_EVENT_TYPES = ("payout.created", "payout.updated", "payout.paid", "payout.failed", "payout.canceled")
+_TERMINAL = {"paid", "failed", "canceled"}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(dt: datetime) -> str:
+    return dt.isoformat()
+
+
+def _unix_iso(value: Any) -> Optional[str]:
+    try:
+        return _iso(datetime.fromtimestamp(int(value), tz=timezone.utc)) if value not in (None, "") else None
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def is_payout_event(event_type: str) -> bool:
+    return (event_type or "") in PAYOUT_EVENT_TYPES
+
+
+def payout_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields a provider or an admin may see; no raw Stripe object."""
+    return {k: row.get(k) for k in (
+        "id", "account_id", "owner_kind", "owner_id", "status", "amount_cents", "currency", "arrival_date",
+        "created", "method", "type", "automatic", "failure_code", "failure_message", "destination_label",
+        "last_event_type", "last_event_at", "first_seen_at", "updated_at")}
+
+
+async def record_payout_event(db, event: Dict[str, Any], *, request=None,
+                              now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
+    """Upsert the payout row for one ``payout.*`` event and audit it.
+
+    Returns the stored row, or None when the event carries no payout object.
+    A terminal status (paid, failed, canceled) is never overwritten by an
+    earlier-stage event that arrives late, so out-of-order delivery cannot
+    turn a paid payout back into pending.
+    """
+    event_type = event.get("type") or ""
+    obj = (event.get("data") or {}).get("object") or {}
+    payout_id = obj.get("id")
+    if not is_payout_event(event_type) or not payout_id:
+        return None
+    current = now or _now()
+    account_id = event.get("account") or obj.get("account") or None
+    owner_kind = owner_id = None
+    if account_id:
+        resolved = await kyc.resolve_account_target(db, {"id": account_id})
+        if resolved:
+            target, row, _recipients = resolved
+            owner_kind, owner_id = target["kind"], row.get("id")
+    destination = obj.get("destination")
+    destination_label = None
+    if isinstance(destination, dict):
+        last4 = destination.get("last4")
+        destination_label = f"{destination.get('object') or 'account'} ****{last4}" if last4 else None
+    incoming_status = obj.get("status")
+    existing = await db[COLLECTION].find_one({"id": payout_id}, {"_id": 0})
+    status = incoming_status
+    if existing and existing.get("status") in _TERMINAL and incoming_status not in _TERMINAL:
+        status = existing["status"]
+    doc = {
+        "id": payout_id,
+        "account_id": account_id,
+        "owner_kind": owner_kind,
+        "owner_id": owner_id,
+        "status": status,
+        "amount_cents": obj.get("amount"),
+        "currency": obj.get("currency"),
+        "arrival_date": _unix_iso(obj.get("arrival_date")),
+        "created": _unix_iso(obj.get("created")),
+        "method": obj.get("method"),
+        "type": obj.get("type"),
+        "automatic": bool(obj.get("automatic")) if obj.get("automatic") is not None else None,
+        "failure_code": obj.get("failure_code"),
+        "failure_message": obj.get("failure_message"),
+        "destination_label": destination_label,
+        "last_event_type": event_type,
+        "last_event_id": event.get("id"),
+        "last_event_at": _iso(current),
+        "updated_at": _iso(current),
+    }
+    if existing:
+        await db[COLLECTION].update_one({"id": payout_id}, {"$set": doc})
+        stored = {**existing, **doc}
+    else:
+        stored = {**doc, "first_seen_at": _iso(current)}
+        await db[COLLECTION].insert_one(dict(stored))
+    await audit.record(
+        action=f"provider.payout.{event_type.split('.', 1)[1]}", request=request,
+        actor_email="stripe-webhook", actor_role="system",
+        resource_type="provider_payout", resource_id=payout_id,
+        metadata={"account_id": account_id, "owner_kind": owner_kind, "owner_id": owner_id,
+                  "status": status, "amount_cents": obj.get("amount"), "currency": obj.get("currency"),
+                  "failure_code": obj.get("failure_code"), "automatic": doc["automatic"]},
+    )
+    return stored
+
+
+async def list_payouts(db, account_id: Optional[str], *, limit: int = 100) -> List[Dict[str, Any]]:
+    if not account_id:
+        return []
+    rows = await db[COLLECTION].find({"account_id": account_id}, {"_id": 0}).sort("created", -1).to_list(limit)
+    return [payout_view(r) for r in rows]
+
+
+async def payout_summary(db, account_id: Optional[str]) -> Dict[str, Any]:
+    """What the tripwire reads: the first payout Stripe attempted for this
+    account and how it ended, the latest one, and counts by status."""
+    rows = await list_payouts(db, account_id, limit=1000) if account_id else []
+    by_created = sorted(rows, key=lambda r: (r.get("created") or "", r.get("first_seen_at") or ""))
+    counts: Dict[str, int] = {}
+    for r in rows:
+        counts[r.get("status") or "unknown"] = counts.get(r.get("status") or "unknown", 0) + 1
+    first = by_created[0] if by_created else None
+    last = by_created[-1] if by_created else None
+    return {
+        "count": len(rows),
+        "counts_by_status": counts,
+        "first": first,
+        "last": last,
+        "first_payout_failed": bool(first and first.get("status") == "failed"),
+        "any_failed": counts.get("failed", 0) > 0,
+    }
