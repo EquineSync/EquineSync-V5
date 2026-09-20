@@ -120,7 +120,7 @@ def test_repository_holds_no_stead_component():
     candidates = [p for root in roots if root.exists() for p in root.rglob("*")] + list(ROOT.glob("*.md"))
     ordinary = ("instead", "steady", "steadi", "homestead", "steadfast", "bedstead",
                 # references to the note, the script, and this test by name
-                "stead_decision_note", "stead_accession", "register_and_stead")
+                "stead_decision_note", "stead_accession", "register_and_stead", "stead_options_note")
     for path in candidates:
         if not path.is_file() or "node_modules" in path.parts or "__pycache__" in path.parts:
             continue
@@ -137,7 +137,7 @@ def test_repository_holds_no_stead_component():
                 break
     allowed = {"docs/STEAD_DECISION_NOTE.md", "docs/FOUNDER_DECISIONS_2026-09-09.md",
                "docs/FOUNDER_DECISIONS_2026-09-20.md", "docs/FOUNDER_DIRECTIVE_QUEUE.md",
-               "docs/G1_COMPLETION_PLAN.md",
+               "docs/G1_COMPLETION_PLAN.md", "docs/STEAD_OPTIONS_NOTE_2026-09-20.md",
                "backend/scripts/stead_accession.py", "backend/tests/test_service_register_and_stead.py"}
     assert set(hits) <= allowed, sorted(set(hits) - allowed)
 
