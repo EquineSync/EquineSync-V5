@@ -146,7 +146,32 @@ A privacy incident is any evidence, ticket, or share that crosses a rule above, 
 3. The incident, the records touched, and the fix are recorded in the audit trail and the pilot tracker; the incident record itself follows this protocol.
 4. The workflow stays frozen until the founder lifts the freeze.
 
+## Pilot Cohort And Roster Shape (FD-2026-09-20-17)
+
+The closed pilot is three invited facilities, about 12 to 20 active users, three weeks, paying on web Stripe and using EquineSync for daily work rather than scripted tests. Evidence rows are captured against this shape (`PILOT_COHORT` in `backend/core/rf19_staging_uat_evidence_capture.py`):
+
+| Facility | Kind | Roles in the pilot | What their evidence exercises |
+| --- | --- | --- | --- |
+| Abby Road Eventing | boarding facility | barn admin/manager, staff, owners/boarders | barn invoicing, owner portal and updates, daily care and tasks, the leasee model |
+| Bridget Mason Eventing | individual trainer with a training and riding program | trainer, riders, guardians | trainer packages and per-lesson credits, lesson programs, the rider and guardian paths; the expected first trainer Connect onboarding under B1 to B7 |
+| LVM Riding | boutique riding program | program admin, instructors, riders, guardians | lesson programs; the minor-safety rules (guardian consent, guardian-copy messaging, stop-contact requests, the email and SMS delivery guard) |
+
+Outside-provider payments are proven separately under FD-2026-09-19-01; no cohort provider is required. The open date is TBD: under FD-2026-09-20-26 the pilot opens only when G1 to G7 are closed or explicitly deferred in writing, including the B1 to B7 live activations after the 2 October freeze, and hard launch follows the pilot and its close-of-pilot review. The minors rules above apply with full force to the Bridget Mason and LVM rosters: evidence about a rider or guardian uses the minimum necessary proof, and the assist surface's minor flag is honoured on every read.
+
+## Close-Of-Pilot Criteria (FD-2026-09-20-19)
+
+Set before the pilot opens. The RF19 rows are accepted, failed, deferred or rerun at the close-of-pilot review against this list (`CLOSE_OF_PILOT_CRITERIA`, `classify_pilot_finding` in the RF19 collector).
+
+- **Hard-launch blockers:** a P0 or P1 security defect; cross-tenant, role or permission leakage; wrong or missing money movement; data loss or corruption; a lost or duplicated medication, care or incident record; a core horse-care journey that cannot be completed; a pilot role that cannot onboard, authenticate or use its permissions; an unresolved legal or privacy launch blocker; a repeatable crash or failure on a core journey.
+- **Non-blocking:** visual polish; terminology; low-frequency friction with a documented safe manual workaround; reporting and filter enhancements; convenience automation.
+- **Close also requires:** every RF19 journey passed with evidence; production observability operating; pilot users completing real workflows; an explicit founder pilot-close decision.
+- **Not pilot-close blockers:** the two 14-day observations (the first real provider under FD-2026-09-19-01; the first real veterinarian sign-up under D-V13) are post-activation events on their own clocks.
+
+A finding that names any hard-launch blocker class is a blocker regardless of the severity a participant filed it at; a finding that names only a non-blocking class is non-blocking; anything else goes to the founder for review.
+
 ## Pilot Conditions (lifted by FD-2026-09-11-01)
+
+*Sequencing revised 20 Sep 2026 by FD-2026-09-20-26: the pilot no longer opens on cutover; it opens when G1 to G7 are closed or deferred in writing. The conditions below are unchanged.*
 
 These were Gate 7 stop rules. Under the closed production pilot they are conditions of the pilot, each enabled one surface at a time with the founder's proof, and each reversible by flag (the support runbook's rollback):
 
