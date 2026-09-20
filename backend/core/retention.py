@@ -116,6 +116,13 @@ LEGAL_RECORD_COLLECTIONS: Dict[str, str] = {
     "time_clock_entries": "created_at",
 }
 
+# Safeguarding evidence: never purged by this job and never deleted by any
+# route; withdrawal is a state change on the row (FD-2026-09-20-02). Listed
+# so the register and the tests can say so; the job reads nothing from it.
+SAFEGUARDING_RECORD_COLLECTIONS: tuple = (
+    "minor_contact_restrictions",
+)
+
 # Per-account rows removed ninety days after the account was deleted. Each
 # is keyed by ``user_id`` and is useless to anyone but the deleted login.
 DELETED_ACCOUNT_COLLECTIONS: tuple = (

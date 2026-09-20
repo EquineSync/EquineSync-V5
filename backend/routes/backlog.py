@@ -1132,12 +1132,20 @@ async def _apply_group_message_minor_rules(db, user: Dict[str, Any], module_key:
     if recipient_ids:
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         resolved = await minor_comms.resolve_minor_recipients(db, barn_id=barn_id, user_ids=recipient_ids)
+        # FD-2026-09-20-02: a restricted adult-minor pair is refused before the rule runs.
+        from core import minor_contact_restrictions as mcr
+        await mcr.enforce_for_sender(db, actor_user=user, resolved=resolved)
         recipient_ids, policy = minor_comms.apply_recipient_list_rules(recipient_ids, resolved)
         normalized["recipient_user_ids"] = recipient_ids
         if policy:
             normalized["minor_recipient_policy"] = policy
         else:
             normalized.pop("minor_recipient_policy", None)
+        # FD-2026-09-20-03: the delivery policy per channel sits beside the
+        # recipient policy as evidence; the record stays logged_and_held.
+        normalized["delivery_recipient_policy"] = await minor_comms.delivery_policy_record(
+            db, recipient_user_ids=recipient_ids, source={"kind": "group_message", "id": normalized.get("id")},
+            actor_user=user)
     if (normalized.get("status") or "") == "sent":
         normalized["delivery_state"] = GROUP_MESSAGE_DELIVERY_STATE_HELD
     else:
