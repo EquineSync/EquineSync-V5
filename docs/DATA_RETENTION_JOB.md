@@ -57,3 +57,8 @@ A legal hold suspends every pass for the records it names. It is placed on writt
 - It does not touch backups; Atlas continuous backup and snapshots age out on the cluster's own policy (register section 2).
 - It does not archive legal records to cold storage at the seven-year mark; the register's annual review decides that export, and the job only removes rows past the window.
 - It does not implement the member-facing full-account export; that remains a support action through `docs/REPORT_EXPORTS.md` until a self-serve surface ships.
+
+
+## Safeguarding evidence (FD-2026-09-20-02)
+
+`minor_contact_restrictions` (a guardian's request that an adult, or the barn, not contact their minor electronically) is safeguarding evidence: `SAFEGUARDING_RECORD_COLLECTIONS` in `core/retention.py` names it, the job never reads or purges it, no route deletes a row, and withdrawal is a state change (`status: withdrawn`, `withdrawn_at`, `withdrawn_by`). A legal hold is unnecessary because nothing ever removes the row.

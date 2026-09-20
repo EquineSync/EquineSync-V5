@@ -836,7 +836,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # FD-2026-09-09-16: guardian-only under 13, guardian-copy for 13 to 17.
         # The guards above decided the message may exist; this decides who
         # receives it, and the row records what was held and who was copied.
-        doc, recipient_policy = await apply_message_minor_recipient_rules(db=db, actor_user=user, message=doc)
+        doc, recipient_policy = await apply_message_minor_recipient_rules(db=db, actor_user=user, message=doc, request=request)
         if recipient_policy:
             await audit.record(
                 action="minor_communication.recipients_adjusted", user=user, request=request,

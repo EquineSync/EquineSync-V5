@@ -40,3 +40,12 @@ A Group Messaging record whose `status` is `sent` carries `data.delivery_state: 
 - It does not create a new messaging system, thread model, channel, or provider call.
 - It does not approve direct minor messaging: a message that names only an under-13 minor reaches only their guardians.
 - It does not read or store birthdates on the message row; only the classification and the ids the guards already use.
+
+
+## Guardian stop-contact requests (FD-2026-09-20-02, Requirement A)
+
+A verified active guardian may record, in EquineSync, that a named adult or the barn as a whole is not to contact their minor electronically. The row (`minor_contact_restrictions`: student profile id, requesting guardian, scope `adult` with the adult's user id or `organization` with the barn id, optional reason, status `active` or `withdrawn` with `withdrawn_at` and `withdrawn_by`) is the written request. Only an active guardian of that student creates or withdraws it (`POST /minor-contact-restrictions`, `POST /minor-contact-restrictions/{id}/withdraw`); Barn Admins and EquineSync Admins read that one exists for their barn (`GET`), never the reason, and never create or withdraw. The guardian dashboard lists the guardian's own requests with a withdraw action.
+
+**Enforcement** (`core/minor_contact_restrictions.py`, `enforce_for_sender`): on `POST /messages` and on Group Messaging custom audiences the write is refused, before the minor recipient rule runs so guardian copying is never a workaround, with 403 and reason code `guardian_contact_restriction`, when the sender is the restricted adult, or any adult in a restricted barn, and a recipient is the restricted minor. The guardian's own messages and non-conversational system notices are unaffected; a minor sender is exempt. Emergency communication (canon §31) is not built in pilot: the refusal text says an adult with an emergency contacts the guardian or the Barn Admin off-platform. The same check runs on the Requirement B delivery paths.
+
+**Audit and records:** `minor_contact_restriction.created`, `minor_contact_restriction.withdrawn`, and `minor_communication.blocked` with reason `guardian_contact_restriction`, each carrying the student profile id, scope and actor and never the message body or the reason text. Rows are never deleted; withdrawal is a state change; the retention job names the collection as safeguarding evidence (`docs/DATA_RETENTION_JOB.md`). Tests: `backend/tests/test_minor_contact_restrictions.py`, `frontend/src/components/GuardianContactRestrictions.test.jsx`.

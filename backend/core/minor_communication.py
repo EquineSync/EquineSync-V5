@@ -556,10 +556,13 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
 
 
 async def apply_message_minor_recipient_rules(*, db: Any, actor_user: Dict[str, Any],
-                                              message: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+                                              message: Dict[str, Any], request: Any = None
+                                              ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """The /messages create path: resolve every named recipient (and the
-    sender, whose guardians are copied when the sender is a minor) and
-    apply the rules."""
+    sender, whose guardians are copied when the sender is a minor), refuse a
+    restricted adult-minor pair (FD-2026-09-20-02, before the minor rule so
+    guardian copying is never a workaround), then apply the rules."""
+    from core import minor_contact_restrictions as mcr  # local: mcr imports minor_safety, not this module
     barn_id = actor_user.get("barn_id") or "primary"
     ids = set(_clean_ids(message.get("participant_user_ids")))
     if message.get("to_user_id"):
@@ -567,6 +570,7 @@ async def apply_message_minor_recipient_rules(*, db: Any, actor_user: Dict[str, 
     if actor_user.get("id"):
         ids.add(str(actor_user["id"]))
     resolved = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=sorted(ids))
+    await mcr.enforce_for_sender(db, actor_user=actor_user, resolved=resolved, request=request)
     return apply_minor_recipient_rules(message, resolved, sender_user_id=str(actor_user.get("id") or ""))
 
 

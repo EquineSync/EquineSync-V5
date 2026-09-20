@@ -1,0 +1,115 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
+import { api } from "../lib/api";
+import { Card, StatusPill } from "./Primitives";
+
+/**
+ * A guardian's stop-contact requests (FD-2026-09-20-02). The guardian lists
+ * their own restrictions, records a new one for a student they actively
+ * guard (one adult, or the whole barn), and withdraws one. The reason is
+ * shown only here, to the guardian; admins and the restricted adult never
+ * see it. Emergency communication is not built in pilot, and the copy says
+ * where an emergency goes instead.
+ */
+export default function GuardianContactRestrictions({ className = "" }) {
+  const [data, setData] = useState(null);
+  const [hidden, setHidden] = useState(false);
+  const [form, setForm] = useState({ student_profile_id: "", scope: "adult", adult_user_id: "", reason: "" });
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => api.get("/minor-contact-restrictions")
+    .then((r) => { setData(r.data); setHidden(r.data?.role !== "guardian"); })
+    .catch((e) => { if (e?.response?.status === 403 || e?.response?.status === 404) setHidden(true); }), []);
+  useEffect(() => { load(); }, [load]);
+
+  if (hidden || !data) return null;
+  const students = data.students || [];
+  const adults = data.adults || [];
+  const active = (data.items || []).filter((r) => r.status === "active");
+  const withdrawn = (data.items || []).filter((r) => r.status !== "active");
+  const nameOf = (id) => students.find((s) => s.id === id)?.full_name || id;
+  const adultName = (id) => adults.find((a) => a.id === id)?.full_name || id;
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!form.student_profile_id) { toast.error("Choose the student"); return; }
+    if (form.scope === "adult" && !form.adult_user_id) { toast.error("Choose the adult"); return; }
+    setBusy(true);
+    try {
+      await api.post("/minor-contact-restrictions", {
+        student_profile_id: form.student_profile_id, scope: form.scope,
+        adult_user_id: form.scope === "adult" ? form.adult_user_id : null, reason: form.reason || null,
+      });
+      toast.success("Recorded. The platform will refuse their electronic contact until you withdraw this.");
+      setForm({ student_profile_id: "", scope: "adult", adult_user_id: "", reason: "" });
+      load();
+    } catch (err) {
+      const d = err?.response?.data?.detail;
+      toast.error(typeof d === "string" ? d : d?.message || "Could not record the request");
+    } finally { setBusy(false); }
+  };
+
+  const withdraw = async (id) => {
+    if (!window.confirm("Withdraw this request? Electronic contact will be allowed again.")) return;
+    try { await api.post(`/minor-contact-restrictions/${id}/withdraw`); toast.success("Withdrawn"); load(); }
+    catch { toast.error("Could not withdraw"); }
+  };
+
+  const input = "w-full bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-[13px] text-equine-silver focus:border-equine-lilac outline-none";
+
+  return (
+    <Card hover={false} className={`mb-10 ${className}`} data-testid="guardian-contact-restrictions">
+      <div className="label-eyebrow mb-1">Stop electronic contact</div>
+      <div className="text-[13px] text-equine-inkMuted mb-4">
+        As a guardian you can ask that a named adult, or the whole barn, not contact your minor electronically. EquineSync refuses their messages until you withdraw the request. System notices and your own messages are unaffected. In an emergency, an adult reaches you or the Barn Admin off-platform.
+      </div>
+      <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-5">
+        <select className={input} value={form.student_profile_id} data-testid="restriction-student"
+                onChange={(e) => setForm({ ...form, student_profile_id: e.target.value })}>
+          <option value="">Student…</option>
+          {students.map((s) => <option key={s.id} value={s.id}>{s.full_name}</option>)}
+        </select>
+        <select className={input} value={form.scope} data-testid="restriction-scope"
+                onChange={(e) => setForm({ ...form, scope: e.target.value })}>
+          <option value="adult">One adult</option>
+          <option value="organization">The whole barn</option>
+        </select>
+        {form.scope === "adult" && (
+          <select className={input} value={form.adult_user_id} data-testid="restriction-adult"
+                  onChange={(e) => setForm({ ...form, adult_user_id: e.target.value })}>
+            <option value="">Adult…</option>
+            {adults.map((a) => <option key={a.id} value={a.id}>{a.full_name} ({(a.role || "").replace("_", " ")})</option>)}
+          </select>
+        )}
+        <textarea className={`${input} md:col-span-2`} rows={2} placeholder="Reason (optional; only you see it)"
+                  value={form.reason} data-testid="restriction-reason"
+                  onChange={(e) => setForm({ ...form, reason: e.target.value })} />
+        <div className="md:col-span-2">
+          <button disabled={busy} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="restriction-submit">
+            {busy ? "Recording…" : "Record request"}
+          </button>
+        </div>
+      </form>
+      <div className="label-eyebrow mb-2">Active · {active.length}</div>
+      {active.length === 0 && <div className="text-[12.5px] text-equine-platinum/60 mb-3">No active requests.</div>}
+      {active.map((r) => (
+        <div key={r.id} className="flex items-center justify-between py-2 border-t border-equine-graphite/30 text-[13px]" data-testid={`restriction-${r.id}`}>
+          <div>
+            <span className="text-equine-ivory">{nameOf(r.student_profile_id)}</span>
+            {" · "}{r.scope === "adult" ? `no contact from ${adultName(r.adult_user_id)}` : "no contact from the barn"}
+            {r.reason && <div className="text-[11.5px] text-equine-platinum/60">{r.reason}</div>}
+          </div>
+          <div className="flex items-center gap-2">
+            <StatusPill tone="warning">active</StatusPill>
+            <button type="button" className="text-[12px] underline" onClick={() => withdraw(r.id)} data-testid={`restriction-withdraw-${r.id}`}>Withdraw</button>
+          </div>
+        </div>
+      ))}
+      {withdrawn.length > 0 && (
+        <div className="mt-3 text-[11.5px] text-equine-platinum/60" data-testid="restrictions-withdrawn">
+          {withdrawn.length} withdrawn request{withdrawn.length > 1 ? "s" : ""} kept on record.
+        </div>
+      )}
+    </Card>
+  );
+}
