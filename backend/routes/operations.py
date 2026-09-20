@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from core.minor_communication import (
     apply_message_minor_recipient_rules,
+    delivery_policy_record,
     audit_safe_minor_communication_metadata,
     message_guardian_minor_safeguarding_gate,
     message_minor_communication_gate,
@@ -836,7 +837,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # FD-2026-09-09-16: guardian-only under 13, guardian-copy for 13 to 17.
         # The guards above decided the message may exist; this decides who
         # receives it, and the row records what was held and who was copied.
-        doc, recipient_policy = await apply_message_minor_recipient_rules(db=db, actor_user=user, message=doc)
+        doc, recipient_policy = await apply_message_minor_recipient_rules(db=db, actor_user=user, message=doc, request=request)
         if recipient_policy:
             await audit.record(
                 action="minor_communication.recipients_adjusted", user=user, request=request,
@@ -851,6 +852,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "created_at": _iso(_now_utc()),
             "read": False,
         })
+        # FD-2026-09-20-03: the record carries what email and SMS delivery
+        # would do today (ids, rules, holds; never an address). Nothing is
+        # sent: no delivery provider is live for messages.
+        recipient_ids = set(doc.get("participant_user_ids") or [])
+        if doc.get("to_user_id"):
+            recipient_ids.add(str(doc["to_user_id"]))
+        recipient_ids.discard(str(user.get("id") or ""))
+        doc["delivery_recipient_policy"] = await delivery_policy_record(
+            db, recipient_user_ids=sorted(recipient_ids), source={"kind": "message", "id": doc["id"]},
+            actor_user=user, request=request)
         stamp_barn(user, doc)
         await db.messages.insert_one(doc)
         return message_response_projection(doc)
