@@ -18,6 +18,8 @@ from pydantic import BaseModel, EmailStr, Field
 
 from core import audit
 from core.auth import hash_pwd
+from core.auth_tokens import PURPOSE_EMAIL_VERIFY, issue_token
+from core.config import email_verify_ttl_hours, is_production
 from core.minor_safety import (
     AUTHORITY_SCOPE_ACCOUNT_CREATION,
     AUTHORITY_SCOPE_RELATIONSHIP_ADMINISTRATION,
@@ -559,7 +561,9 @@ def build_router(
             "created_at": _iso(_now_utc()),
             "updated_at": _iso(_now_utc()),
         }
-        await db.guardian_links.insert_one(link)
+        # Directive 19 finding F-19-1: Motor adds ``_id`` to the dict it inserts;
+        # insert a copy so the row we return (and audit) stays JSON-serialisable.
+        await db.guardian_links.insert_one(dict(link))
         await _touch_guardian_safeguarding_version(db, barn_id, student_id)
         await _audit_minor_event(
             db=db,
@@ -621,7 +625,7 @@ def build_router(
             "created_at": now,
             "updated_at": now,
         }
-        await db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].insert_one(consent)
+        await db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].insert_one(dict(consent))  # F-19-1
         await _touch_guardian_safeguarding_version(db, barn_id, student_id)
         gate = await _guard_student_workflow(
             db=db,
@@ -711,7 +715,7 @@ def build_router(
             "student_profile_id": student_id,
             "created_at": now,
         }
-        await db.users.insert_one(new_user)
+        await db.users.insert_one(dict(new_user))
         await db[STUDENT_PROFILE_COLLECTION].update_one(
             {"id": student_id, "barn_id": barn_id},
             {
@@ -731,7 +735,25 @@ def build_router(
             metadata={"student_profile_id": student_id, **audit_safe_guardian_minor_metadata(gate)},
             _db=db,
         )
-        return {"ok": True, "user_id": new_user_id}
+        # Directive 19 finding F-19-3: the issued login was created unverified
+        # with no way to verify it, so wherever ENFORCE_EMAIL_VERIFICATION is on
+        # the minor could never sign in. Same token and mail as self-service
+        # registration (verify_email is on NOTICE_TEMPLATE_ALLOWLIST: an address
+        # confirmation may reach a 13 to 17 account holder alone). Best-effort,
+        # never blocks the issue.
+        from routes.auth import _send_verification_email  # local: routes.auth is heavy to import
+        resp: Dict[str, Any] = {"ok": True, "user_id": new_user_id, "verification_email_sent": False}
+        try:
+            verify_ttl = email_verify_ttl_hours()
+            raw_verify = await issue_token(db, new_user_id, PURPOSE_EMAIL_VERIFY, verify_ttl)
+            await _send_verification_email(new_user, raw_verify, verify_ttl)
+            resp["verification_email_sent"] = True
+            if not is_production():
+                resp["dev_verification_token"] = raw_verify
+        except Exception:  # pragma: no cover - logged, the login still exists
+            import logging
+            logging.getLogger(__name__).exception("issue-login verification email failed for user=%s", new_user_id)
+        return resp
 
     @router.post("/{student_id}/guardian-links/{link_id}/revoke")
     async def revoke_guardian_link(

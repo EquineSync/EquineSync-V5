@@ -618,6 +618,7 @@ DELIVERY_CHANNELS = (CHANNEL_EMAIL, CHANNEL_SMS)
 HELD_MINOR_RULE = "held_minor_rule"                     # under 13 or unknown age: guardians in place
 HELD_GUARDIAN_UNDELIVERABLE = "held_guardian_undeliverable"  # canon §27: nothing goes to the minor alone
 HELD_NO_ADDRESS = "held_no_address"
+HELD_DUPLICATE_ADDRESS = "held_duplicate_address"  # a different user already delivered at this address
 HELD_CONTACT_RESTRICTION = "guardian_contact_restriction"   # Requirement A, refused before delivery
 AS_RECIPIENT = "recipient"
 AS_GUARDIAN_COPY = "guardian_copy"
@@ -687,20 +688,39 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
     held: List[Dict[str, Any]] = []
     applied: List[Dict[str, Any]] = []
     seen_addresses: set = set()
+    delivered_users: set = set()
+    hold_reason: Dict[str, str] = {}
 
-    async def _deliver(user_id: str, role: str) -> bool:
+    async def _deliver(user_id: str, role: str, *, hold: bool = True) -> bool:
+        """One delivery per user per channel (Directive 19 finding F-19-4). A
+        guardian who is both a listed recipient and the copy target is
+        delivered once and counts as delivered on the second pass, never as
+        held. A recipient with no address, or whose address a different user
+        already received at, is recorded in ``held`` under its own reason;
+        guardian copies (``hold=False``) are not recipients and are never
+        listed as held, the minor's outcome says what became of them."""
+        if user_id in delivered_users:
+            return True
         address = await _address_for(db, user_id, channel)
-        if not address or address.lower() in seen_addresses:
+        reason = None
+        if not address:
+            reason = HELD_NO_ADDRESS
+        elif address.lower() in seen_addresses:
+            reason = HELD_DUPLICATE_ADDRESS
+        if reason:
+            if hold:
+                held.append({"user_id": user_id, "reason": reason})
+                hold_reason[user_id] = reason
             return False
         seen_addresses.add(address.lower())
+        delivered_users.add(user_id)
         deliveries.append({"user_id": user_id, "address": address, "as": role})
         return True
 
     for uid in ids:
         minor = by_user.get(uid)
         if minor is None:
-            if not await _deliver(uid, AS_RECIPIENT):
-                held.append({"user_id": uid, "reason": HELD_NO_ADDRESS})
+            await _deliver(uid, AS_RECIPIENT)
             continue
         sid = minor.get("student_profile_id")
         if sid in restricted_students:
@@ -713,23 +733,23 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
         if rule == RULE_GUARDIAN_COPY and notice_allowlisted:
             delivered = await _deliver(uid, AS_RECIPIENT)
             applied.append({"user_id": uid, "student_profile_id": sid, "minor_status": minor.get("minor_status"),
-                            "rule": rule, "outcome": "notice_allowlisted" if delivered else HELD_NO_ADDRESS,
+                            "rule": rule, "outcome": "notice_allowlisted" if delivered else hold_reason.get(uid, HELD_NO_ADDRESS),
                             "guardian_user_ids": guardians})
-            if not delivered:
-                held.append({"user_id": uid, "reason": HELD_NO_ADDRESS})
             continue
-        already = {d["user_id"] for d in deliveries}
         copied = []
         for g in guardians:
-            # a guardian who is already a listed recipient counts as copied;
-            # otherwise they are added on this channel if deliverable
-            if g in already or await _deliver(g, AS_GUARDIAN_COPY if rule == RULE_GUARDIAN_COPY else AS_GUARDIAN_IN_PLACE):
+            # a guardian who is already delivered counts as copied; otherwise
+            # they are added on this channel if deliverable
+            if await _deliver(g, AS_GUARDIAN_COPY if rule == RULE_GUARDIAN_COPY else AS_GUARDIAN_IN_PLACE, hold=False):
                 copied.append(g)
         if rule == RULE_GUARDIAN_COPY:
             if copied:
-                if not await _deliver(uid, AS_RECIPIENT):
-                    held.append({"user_id": uid, "reason": HELD_NO_ADDRESS})
-                outcome = "delivered_with_guardian_copy"
+                if await _deliver(uid, AS_RECIPIENT):
+                    outcome = "delivered_with_guardian_copy"
+                else:
+                    # F-19-4: the outcome says what happened to the minor on
+                    # this channel; the guardian copies still went (S1 on staging).
+                    outcome = hold_reason.get(uid, HELD_NO_ADDRESS)
             else:
                 held.append({"user_id": uid, "reason": HELD_GUARDIAN_UNDELIVERABLE})
                 outcome = HELD_GUARDIAN_UNDELIVERABLE

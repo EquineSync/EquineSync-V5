@@ -1,0 +1,96 @@
+{
+  "minorUnknown": {
+    "student_profile_id": "9438bb92-ca04-4747-87ba-2643da89c185",
+    "minor_status": "unknown",
+    "guardian_link_id": "ae9fbc6f-6826-482e-a574-824382ffdd62",
+    "guardian_link_http": 500,
+    "consent_id": null,
+    "consent_http": 500,
+    "issue_http": 403,
+    "link_revoked_http": 200
+  },
+  "sms_guardian": {
+    "sms_http": 200,
+    "sms_status": "opted_in",
+    "user_id": "ede3462f-3a65-4775-ae64-c7b8953f2f73"
+  },
+  "minor13_orphan": {
+    "student_profile_id": "38111e9f-14f2-4e67-bdd4-decb8cf6da2f",
+    "minor_status": "minor_13_to_17",
+    "guardian_link_id": "4ee158e6-f6f0-4c16-93eb-b7d92df02dea",
+    "guardian_link_http": 200,
+    "consent_id": null,
+    "consent_http": 500,
+    "issue_http": 200,
+    "user_id": "4c7ee521-37a8-4e5e-b9e1-faba4efefebb",
+    "vault": "NOT stored"
+  },
+  "minor13": {
+    "student_profile_id": "06eeefa3-2ca8-4515-8a35-101d4da63f04",
+    "minor_status": "minor_13_to_17",
+    "guardian_link_id": "ce576b60-76b8-4151-8bd6-a98fde89021a",
+    "guardian_link_http": 500,
+    "consent_id": null,
+    "consent_http": 500,
+    "issue_http": 200,
+    "user_id": "360787fa-06d5-4f5c-aede-7f2ef31b67c6",
+    "vault": "UAT_MINOR_LOGIN_STAGING"
+  },
+  "sms_minor": {
+    "sms_http": 401
+  },
+  "E1": {
+    "http": 200,
+    "message_id": "285ccfbe-2ce7-4122-bfcb-0a2372baec51",
+    "recipient_rule": "guardian_copy",
+    "detail_kind": "undefined"
+  },
+  "E2": {
+    "skipped": "no account: issue-login 403 MINOR_STATUS_UNKNOWN"
+  },
+  "R1": {
+    "restriction_id": "0a75edef-d31e-4124-9931-49a339c67896",
+    "form_shot": "R1_stop-contact-form_GU.png",
+    "active_shot": "R1_restriction-active_GU.png",
+    "blocked_http": 403,
+    "blocked_reason": "guardian_contact_restriction",
+    "withdraw_via": "api",
+    "withdraw_http": 200,
+    "withdrawn_status": "withdrawn",
+    "withdrawn_shot": "R1_restriction-withdrawn_GU.png",
+    "after_http": 200,
+    "after_message_id": "93677dc4-d13e-4121-8e33-913819411287"
+  },
+  "R1_blocked": {
+    "http": 403,
+    "reason_code": "guardian_contact_restriction",
+    "detail_kind": "object"
+  },
+  "R1_after": {
+    "http": 200,
+    "message_id": "93677dc4-d13e-4121-8e33-913819411287",
+    "recipient_rule": "guardian_copy",
+    "detail_kind": "undefined"
+  },
+  "R1_cleanup": [
+    {
+      "id": "6e123423-2a4b-4f94-a901-434632063755",
+      "http": 200
+    }
+  ],
+  "D1": {
+    "horse_id": "eba2a5c6-314e-4fb1-964d-3d810c4d97b6",
+    "previous_owner_id": "507efdbe-d05b-482c-b62b-42fb66c399d2",
+    "task_id": "4d7bc372-af45-472c-97d7-28e679dc7356",
+    "skip_http": 200,
+    "skipped_at": "2026-09-20T18:26:18.394Z"
+  },
+  "D1_run1": {
+    "horse_id": "eba2a5c6-314e-4fb1-964d-3d810c4d97b6",
+    "previous_owner_id": "507efdbe-d05b-482c-b62b-42fb66c399d2",
+    "task_id": "d0d4f4df-a342-4bea-8468-2e40ec50e547",
+    "skip_http": 200,
+    "skipped_at": "2026-09-20T18:25:00.103Z",
+    "task_event_id": "7bf32db7-cef2-477a-8ebc-9d0c3b7fcfc5"
+  }
+}
