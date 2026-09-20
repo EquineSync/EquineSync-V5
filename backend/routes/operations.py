@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from core.minor_communication import (
     apply_message_minor_recipient_rules,
+    delivery_policy_record,
     audit_safe_minor_communication_metadata,
     message_guardian_minor_safeguarding_gate,
     message_minor_communication_gate,
@@ -851,6 +852,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "created_at": _iso(_now_utc()),
             "read": False,
         })
+        # FD-2026-09-20-03: the record carries what email and SMS delivery
+        # would do today (ids, rules, holds; never an address). Nothing is
+        # sent: no delivery provider is live for messages.
+        recipient_ids = set(doc.get("participant_user_ids") or [])
+        if doc.get("to_user_id"):
+            recipient_ids.add(str(doc["to_user_id"]))
+        recipient_ids.discard(str(user.get("id") or ""))
+        doc["delivery_recipient_policy"] = await delivery_policy_record(
+            db, recipient_user_ids=sorted(recipient_ids), source={"kind": "message", "id": doc["id"]},
+            actor_user=user, request=request)
         stamp_barn(user, doc)
         await db.messages.insert_one(doc)
         return message_response_projection(doc)

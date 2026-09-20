@@ -174,41 +174,50 @@ async def active_for_students(db, student_profile_ids: Iterable[Any]) -> List[Di
     return await _rows(db[COLLECTION], {"student_profile_id": {"$in": ids}, "status": STATUS_ACTIVE})
 
 
+async def find_violations(db, *, actor_user: Dict[str, Any], resolved: Iterable[Dict[str, Any]]
+                          ) -> List[Dict[str, Any]]:
+    """The active restrictions this sender would breach by reaching these
+    resolved minors: scope ``adult`` naming the sender, or scope
+    ``organization`` for the sender's barn. The guardian's own messages and a
+    minor sender are exempt. Never raises; the callers decide what refusal
+    looks like on their path."""
+    sender_id = str(actor_user.get("id") or "")
+    minors = [r for r in resolved if r.get("student_profile_id") and str(r.get("user_id")) != sender_id]
+    if not minors:
+        return []
+    if (actor_user.get("minor_status") or "").strip().lower() in ADULT_MINOR_STATUSES_EXEMPT:
+        return []
+    restrictions = await active_for_students(db, [m["student_profile_id"] for m in minors])
+    if not restrictions:
+        return []
+    guarded = {str(l.get("student_profile_id")) for l in await active_guardian_links_for(db, sender_id)}
+    sender_barn = actor_user.get("barn_id") or "primary"
+    hits: List[Dict[str, Any]] = []
+    for rule in restrictions:
+        if rule["student_profile_id"] in guarded:
+            continue
+        if rule.get("scope") == SCOPE_ADULT and str(rule.get("adult_user_id")) == sender_id:
+            hits.append(rule)
+        elif rule.get("scope") == SCOPE_ORGANIZATION and (rule.get("barn_id") or "primary") == sender_barn:
+            hits.append(rule)
+    return hits
+
+
 async def enforce_for_sender(db, *, actor_user: Dict[str, Any], resolved: Iterable[Dict[str, Any]],
                              request=None) -> None:
     """Refuse the write when the sender is a restricted adult (or any adult
     in a restricted barn) and a resolved recipient is the restricted minor.
-    Runs before the minor recipient rule. The guardian's own messages and a
-    minor sender are exempt.
-    """
-    sender_id = str(actor_user.get("id") or "")
-    minors = [r for r in resolved if r.get("student_profile_id") and str(r.get("user_id")) != sender_id]
-    if not minors:
+    Runs before the minor recipient rule."""
+    hits = await find_violations(db, actor_user=actor_user, resolved=list(resolved))
+    if not hits:
         return
-    sender_status = (actor_user.get("minor_status") or "").strip().lower()
-    if sender_status in ADULT_MINOR_STATUSES_EXEMPT:
-        return
-    restrictions = await active_for_students(db, [m["student_profile_id"] for m in minors])
-    if not restrictions:
-        return
-    guarded = {str(l.get("student_profile_id")) for l in await active_guardian_links_for(db, sender_id)}
-    sender_barn = actor_user.get("barn_id") or "primary"
-    for rule in restrictions:
-        sid = rule["student_profile_id"]
-        if sid in guarded:
-            continue  # the guardian's own messages are unaffected
-        hit = False
-        if rule.get("scope") == SCOPE_ADULT and str(rule.get("adult_user_id")) == sender_id:
-            hit = True
-        elif rule.get("scope") == SCOPE_ORGANIZATION and (rule.get("barn_id") or "primary") == sender_barn:
-            hit = True
-        if not hit:
-            continue
-        await audit.record(
-            action="minor_communication.blocked", user=actor_user, request=request,
-            resource_type="student_profile", resource_id=sid, outcome="denied", status_code=403,
-            metadata={"reason": REASON_CODE, "student_profile_id": sid, "scope": rule.get("scope"),
-                      "restriction_id": rule.get("id"), "actor_user_id": sender_id},
-        )
-        raise HTTPException(status_code=403, detail={"code": REASON_CODE, "message": REFUSAL_MESSAGE,
-                                                     "student_profile_id": sid, "scope": rule.get("scope")})
+    rule = hits[0]
+    sid = rule["student_profile_id"]
+    await audit.record(
+        action="minor_communication.blocked", user=actor_user, request=request,
+        resource_type="student_profile", resource_id=sid, outcome="denied", status_code=403,
+        metadata={"reason": REASON_CODE, "student_profile_id": sid, "scope": rule.get("scope"),
+                  "restriction_id": rule.get("id"), "actor_user_id": str(actor_user.get("id") or "")},
+    )
+    raise HTTPException(status_code=403, detail={"code": REASON_CODE, "message": REFUSAL_MESSAGE,
+                                                 "student_profile_id": sid, "scope": rule.get("scope")})
