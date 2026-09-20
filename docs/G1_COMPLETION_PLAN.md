@@ -57,7 +57,7 @@ Section 06 assigned 33 `V5F` rows and 4 AI-boundary rows to G1 with the note "ex
 
 | # | Item | Blocked on | Engineering once unblocked | Est. |
 | --- | --- | --- | --- | --- |
-| D1 | SMS (FD-18, FD-2026-09-18-07) | A2P registration approval; tracked with status, submission date, campaign id, next action, blocking party, approval date | `activate TWILIO_SMS_ENABLED=true`, the founder-controlled STOP/HELP proof, activation evidence recorded | 0.5 d |
+| D1 | SMS (FD-18, FD-2026-09-18-07) | A2P registration approval; tracked with status, submission date, campaign id, next action, blocking party, approval date; **and FD-2026-09-20-03 (the minor recipient rule in every email and SMS delivery path) merged and proven on staging** | `activate TWILIO_SMS_ENABLED=true`, the founder-controlled STOP/HELP proof, activation evidence recorded | 0.5 d |
 | D2 | DocuSign production gate (FD-19, FD-21). **Moved to G8 by FD-2026-09-18-07**; only the in-app copy audit stays in G1. | G8: production credentials, legal template approval, signer policy | G1: audit in-app copy so nothing claims a live legal signature | 0.5 d |
 | D3 | QuickBooks. **Moved to G9 by FD-2026-09-18-04.** The G1 criterion now reads "one accounting interoperability path live through native Excel/PDF exports" (FD-14, shipped). | None | None in G1 | 0 |
 | D4 | Field reliability (FD-22 narrow field core) | None; needs a short design note on which writes join the queued-retry pattern | Extend the accepted queue to daily care checks, feed/medication/incident notes and owner requests; conflict rule is last-write-wins with an audit row; no full offline | 1 wk |
