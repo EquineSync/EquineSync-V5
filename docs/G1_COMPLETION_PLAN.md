@@ -1,0 +1,127 @@
+# G1 completion plan: Core Platform Functionality
+
+Written 18 September 2026, decisions applied 19 September (FD-2026-09-18-02 to -08), from the Flight Plan's G1 section, the 9 and 10 September founder decisions, the section 06 catalog addendum (130 rows assigned to G1 on 16 September), and the state of `main` after the V5 production cutover (FD-2026-09-18-01). Every item below is either already in the Flight Plan or is a finding recorded in a repo document; nothing here is new scope. Weeks are working estimates for the current team (the engineering session, Cowork, the founder), not commitments.
+
+## 1. Where G1 stands
+
+Of the fourteen exit criteria in the Flight Plan:
+
+| State | Count | Criteria |
+| --- | --- | --- |
+| Done | 4 | Stripe live checkout, portal and webhook proof; two-tier refund/void; dunning; known-failure baseline (at zero since PR #108) |
+| Built, awaiting a live or pilot proof | 7 | Provider payments; trainer packages; barn platform fee; community help; community-help alerts and escalation; practice-aware KYC (KYC-1/2/3 merged); Service Provider Premium (two capabilities verified) |
+| Not started | 3 | Push iOS parity close-out; QuickBooks live; certification path mismatch |
+
+Five task-list items have no code yet: SMS activation (waits on A2P), the DocuSign production gate, field-reliability extension, the CSV import expansion, and the privacy nudge. Five smaller items from the 9 September "still not started" list are open: the F-2 training-log decision, the tier-assignment UI, the bookkeeping refund's non-atomic update, trainer-package and community-help front ends, and the remaining Premium capabilities. And the 130 catalog rows are placed but unestimated, which is the single largest unknown in the gate.
+
+The cutover changes one thing about how the rest of G1 is proven: "live" now means on production under the staged-automation rules of cutover plan 4.5, one surface at a time, each with the founder's proof, after the two-week freeze that began 18 September.
+
+## 2. Workstreams
+
+### WS-A. Close out what is built (weeks 1 to 2, engineering) — A1 to A6 done 19 Sep; A7 and A8 wait on founder proofs
+
+Small, independent, all on `main` through normal PRs.
+
+| # | Item | Source | Work | Est. |
+| --- | --- | --- | --- | --- |
+| A1 | **F-2 training log to owner.** Decided FD-2026-09-18-02: per-session "Share with owner" control setting `owner_visible`; Owner Updates stays the narrative channel; internal records stay internal. **Built 19 Sep** (share route, create-time flag, Training page toggle, owner-ledger note, six tests). | Rehearsal finding F-2 | Done | |
+| A2 | Certification path mismatch. **Done 19 Sep (#138):** RF18 read 50 V4-archive paths and was permanently blocked; it now certifies each phase, evidence area and overclaim guard from the readiness rubric (FD-29); V5 RF18 doc added; its tests back in CI. | G1 exit criterion | Done | |
+| A3 | Bookkeeping refund atomicity. **Done 19 Sep (#137):** compare-and-set on the value read, re-validated on a miss, two race tests. | 9 Sep not-started list | Done | |
+| A4 | Privacy nudge. **Done 19 Sep (#139):** `PrivacyNudge` before the form on the staff invite, leasee grant and ledger grant flows, linking location sharing and settings; component test in #144. G3 keeps the visual pass. | G1 task | Done | |
+| A5 | Tier-assignment UI. **Done 19 Sep (#140):** fee-tier tab on the admin billing page over the KYC roster; component test in #144. | 9 Sep not-started list | Done | |
+| A6 | API-only front ends. **Done 19 Sep (#141):** community help already had its page; trainer packages got the trainer offerings panel, the owner shop with hosted Checkout, and the return page; component test in #144. | 9 Sep not-started list | Done | |
+| A7 | Push iOS parity. **Engineering done 19 Sep (#142):** no V5 document calls push deferred; RF13's next action now records FD-2026-09-11-02 (FCM at parity on both platforms) and that live delivery is gated on the founder's on-device proof after the TestFlight and Play builds. Criterion closes with that proof. | G1 exit criterion | Founder proof | |
+| A8 | Premium, remaining capabilities. Storage proof: bucket half **PASS 19 Sep 11:24Z** (Cowork, `docs/evidence/storage-proof-20260919T112426Z.json`); seven `STORAGE_*` names on staging; `document_uploads` added to `VERIFIED_CAPABILITIES` with the app-half script `backend/scripts/storage_app_proof.py`; app half **PASS 20 Sep 03:20Z** on staging (`docs/evidence/storage-app-proof-20260920T032056Z.json`); the next promotion carries the capability to production. Owner visibility per FD-28 remains the next build. Provider messaging: not built; needs the RF13 delivery truth, permissions, notification rules and safeguarding boundaries before its gate, UI, audit and tests; sized separately. | G1 exit criterion; 8 Sep decision (1) | Founder gate, then 1 PR; messaging 1 wk | 1 wk |
+
+### WS-B. Live proofs on production (weeks 2 to 6, founder-gated)
+
+Nothing here is engineering work; it is the pilot and the founder's activation sequence under cutover plan 4.5. Each row closes a G1 criterion from "built" to "live".
+
+| # | Surface | Flag or switch | Proof that closes it |
+| --- | --- | --- | --- |
+| B1 | Checkout and Customer Portal | `STRIPE_LIVE_CHECKOUT_ENABLED`, `STRIPE_LIVE_PORTAL_ENABLED` | One pilot subscription purchased and cancelled through the portal; webhook rows `ok` |
+| B2 | Provider payments | `STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED` | **Evidence complete 20 Sep (FD-2026-09-19-01):** all four slots recorded in `docs/PROVIDER_PAYMENTS_SANDBOX_PROOF_2026-09-20.md` (test Express onboarding with `account.updated` verified; KYC-1 `eligible`; destination-charge invoice with the application fee; payout `po_1UHfBuR2OkUKoeZZRbECbzhQ` recorded by the app through `core/provider_payouts.py`). Activation in its FD-2026-09-18-08 turn after 2 Oct on the founder's go, after the pre-activation checklist in that document (live key Connect permissions, "Accounts v1 support" policy, live endpoint payout events). First real provider observed within 14 days; tripwire on Admin → Billing → KYC & payouts.
+| B3 | Trainer packages | `STRIPE_LIVE_TRAINER_PACKAGES_ENABLED` | One package bought, one lesson completed, credit decremented |
+| B4 | Barn invoice collection and platform fee | `STRIPE_LIVE_BARN_INVOICES_ENABLED` | One owner invoice collected with the 0.75%/$25 fee visible in the revenue report |
+| B5 | Community help and alerts | Barn or trainer switch; `DISABLE_COMMUNITY_HELP_ESCALATION` stays `true` for two weeks | Pilot barn turns it on; one report approved through the review queue; one alert acknowledged; escalation loop enabled after clean evidence |
+| B6 | Practice-aware KYC | `PROVIDER_PRACTICE_ACCOUNTS_ENABLED` only if a cohort provider is a practice | The sandbox test-mode proof in `docs/PROVIDER_KYC_PRACTICE_ARCHITECTURE.md` section 5, run by Cowork; individual KYC-1 proven by B2 |
+| B7 | Premium | Live Prices already set | One provider on Premium sees the verified capabilities and is refused the unverified ones |
+
+Prerequisite for B2 to B4: the seven webhook secrets already match the vault (Directive 9b), Connect is enabled on the live account, and each flag is set explicitly on the service by the Mac script, one at a time, with the activation recorded in the decisions log.
+
+### WS-C. Verify the 37 "exists in source" rows (weeks 1 to 3, Cowork with engineering)
+
+Section 06 assigned 33 `V5F` rows and 4 AI-boundary rows to G1 with the note "exists in V5 source; verify, not assume". None needs a build unless verification fails. The work is an audit pass in the shape the readiness rubric (FD-29) already requires: for each row, a test that exercises it or a captured evidence entry, and a row in the readiness evaluation report. Rows that fail verification become WS-A items. Cowork captures evidence on staging from the hosted front end; engineering writes the tests.
+
+### WS-D. External-dependency items (parallel, each blocked on something outside the repo)
+
+| # | Item | Blocked on | Engineering once unblocked | Est. |
+| --- | --- | --- | --- | --- |
+| D1 | SMS (FD-18, FD-2026-09-18-07) | A2P registration approval; tracked with status, submission date, campaign id, next action, blocking party, approval date | `activate TWILIO_SMS_ENABLED=true`, the founder-controlled STOP/HELP proof, activation evidence recorded | 0.5 d |
+| D2 | DocuSign production gate (FD-19, FD-21). **Moved to G8 by FD-2026-09-18-07**; only the in-app copy audit stays in G1. | G8: production credentials, legal template approval, signer policy | G1: audit in-app copy so nothing claims a live legal signature | 0.5 d |
+| D3 | QuickBooks. **Moved to G9 by FD-2026-09-18-04.** The G1 criterion now reads "one accounting interoperability path live through native Excel/PDF exports" (FD-14, shipped). | None | None in G1 | 0 |
+| D4 | Field reliability (FD-22 narrow field core) | None; needs a short design note on which writes join the queued-retry pattern | Extend the accepted queue to daily care checks, feed/medication/incident notes and owner requests; conflict rule is last-write-wins with an audit row; no full offline | 1 wk |
+| D5 | CSV import expansion. **Done 19 Sep:** riders (adults only; under 18 or unknown age held for guardian review), staff (pending invitations, unsent), feed templates, medications, inventory and supplies, recurring schedules (calendars), training logs and service providers; every kind previews row by row and commit re-checks each row; Bulk import page at `/settings/import`; `docs/CSV_IMPORT_KINDS.md`. Guardian links stay out of bulk import. | Done | | |
+
+### WS-E. The 130 catalog rows: triage decided (FD-2026-09-18-03), build the 24
+
+This is what sets G1's end date. The 130 rows split into:
+
+| Bucket | Rows | What they are | Recommendation |
+| --- | --- | --- | --- |
+| Verify only | 37 | `V5F` and AI-boundary rows that exist in source | WS-C, no build |
+| Safeguarding and security detail | 6 | Four `HLF` rows (conflicting guardian authority, protected reporting, emergency vet authorization limits, claim review and appeal) and two identity rows (passkeys/MFA, delegation) | Launch scope by G8's no-go rule; build in G1 (see E-list) |
+| Historical catalog, never named | 87 | `ES-FEAT-*` rows across shows and events (14), inventory (11), incidents and welfare (11), facility operations (8), horse lifecycle (7), relationships (6), media (6), care (5), documents (5), tasks (4), communications (4), lessons (3), reporting (3), financial (2) | **Founder triages into launch-required and G9** using the rule below |
+
+**Triage rule (accepted):** a row is launch-required if a pilot barn would hit its absence in the first month of daily use or if it protects a horse, a minor, or a legal record. By that rule engineering's proposed launch-required list is 24 rows, about 4 to 6 weeks of build:
+
+- Incidents and welfare: emergency contacts, escalation, medication error, loose horse, evidence preservation.
+- Care: missed care, care-plan changes, stall rest.
+- Tasks: quiet hours, time zones, schedule conflict handling.
+- Documents: requests, expiration, decline, revocation, correction.
+- Communications: read acknowledgment, attachments.
+- Horse lifecycle: passport (V5F-028 covers it; verify), transfer, retirement.
+- Financial: add-ons (V5F-097 covers it; verify), estimates.
+- Lessons: safety interruption (V5F-073 covers it; verify).
+- Plus the 6 safeguarding and security rows above.
+
+The other 67, listed by id with reason and dependency in `docs/G9_DEFERRED_CATALOG_ROWS.md` (shows, events, travel and transport; purchasing, receiving, lots, vendors and AI identification in inventory; capital improvements, contractors and business operations; media derivation, OCR and search indexing; reporting lineage and confidence; historical and cross-tenant relationships; memorialization; and similar) move to G9 as the tracked backlog the Flight Plan already describes. If the founder keeps all 87 in G1, the build is 12 to 20 weeks and G1 cannot close before the end of the year.
+
+## 3. Sequence and critical path
+
+```text
+Week 1-2   WS-A close-outs (A1..A8)        WS-C audit starts        Founder: F-2, QuickBooks, catalog triage, Premium workspace definition
+Week 2-3   WS-D4 field reliability, D5 CSV  WS-C continues           Freeze ends 2 Oct: B1 checkout/portal
+Week 3-6   WS-E launch-required builds      B2..B5 one surface at a time (B2 on sandbox evidence, FD-2026-09-19-01); B6 sandbox proof
+Week 6-8   WS-E finishes; D2 DocuSign and D1 SMS when unblocked; D3 QuickBooks if launch-required
+Close      Section 4 checklist all true
+```
+
+Critical path: the pilot's provider onboarding (B2, which needs a real provider willing to complete Express onboarding). Everything in WS-A and WS-C runs regardless.
+
+With the recommended triage, G1 closes in the week of 2 to 6 November 2026. QuickBooks as launch-required adds two weeks; the full catalog adds three months or more.
+
+## 4. Closing checklist
+
+G1 is closed when every line reads true, with the evidence named:
+
+1. All fourteen Flight Plan exit criteria show Done, each with a PR, a proof record, or a founder activation entry in `docs/FOUNDER_DECISIONS_2026-09-09.md`.
+2. Every `STRIPE_LIVE_*_ENABLED` surface in WS-B has one recorded live proof, or a written founder deferral to G8.
+3. The 37 verify-only rows each have a test or an evidence row in the readiness evaluation report; failures were built and re-verified.
+4. The launch-required catalog subset is merged with tests; the remainder is listed in the Flight Plan's G9 backlog by row id.
+5. WS-D items are either done or carry a written external blocker with an owner and date (A2P, DocuSign legal, QuickBooks decision).
+6. The known-failure baseline is still zero, and the readiness rubric report has no G1 row marked not launch-ready.
+
+## 5. Founder decisions (all seven accepted 18 to 19 September; register rows FD-2026-09-18-02 to -08)
+
+1. **F-2 path**: share-with-owner control on the Training Log, or Owner Updates only. (Unblocks A1.)
+2. **Catalog triage**: accept the 24-row launch-required list, amend it, or keep all 87. (Sets the end date.)
+3. **QuickBooks**: launch-required in G1, or G9. (Adds 2 weeks if G1.)
+4. **Premium workspace features**: what they are, or drop the capability from the launch set. (Unblocks A8.)
+5. **Cohort providers**: name the first provider willing to complete Express onboarding, and whether any is a practice. (Unblocks B2, B6.) *Superseded 19 Sep by FD-2026-09-19-01: no cohort provider was available; B2's evidence is the sandbox proof on staging, and the first real provider is a post-activation observation. B6 still needs a practice in the cohort.*
+6. **External items**: A2P status; DocuSign credentials and legal approval date.
+
+
+## 6. Progress log
+
+- **19 Sep 2026.** WS-A: A1 (#136/#143), A2 (#138), A3 (#137), A4 (#139), A5 (#140), A6 (#141) merged; A7 wording and the A8 storage-proof tooling merged (#142). Front-end component tests exist from #144 (React Testing Library under CRACO Jest, `frontend-tests` CI job, to be made required after a week of green runs). F-12 closed: the GitHub `production` environment carries `PRODUCTION_RENDER_SERVICE_ID`, `RENDER_API_KEY` and `PRODUCTION_HEALTH_URL`, so the next promotion deploys through the workflow's readiness gate (Directive 12 item 3). Open on the founder: R2 bucket and token for the storage proof (item 1); the primary and backup cohort provider and the onboarding window (item 2); A2P status; the on-device push proof.

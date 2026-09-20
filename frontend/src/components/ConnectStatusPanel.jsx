@@ -110,6 +110,13 @@ export default function ConnectStatusPanel({ surface, testid = "connect-status-p
           {status === "admin_hold" && (
             <div className="text-[12.5px] text-equine-clay mt-2">Payments to this account are on hold by EquineSync; contact support.</div>
           )}
+          {data.payouts?.last && (
+            <div className="text-[12.5px] text-equine-inkSoft mt-2" data-testid={`${testid}-last-payout`}>
+              Last payout: {(data.payouts.last.amount_cents / 100).toFixed(2)} {(data.payouts.last.currency || "").toUpperCase()} · {data.payouts.last.status}
+              {data.payouts.last.arrival_date ? ` · arrives ${data.payouts.last.arrival_date.slice(0, 10)}` : ""}
+              {data.payouts.last.failure_code ? ` · ${data.payouts.last.failure_code}` : ""}
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <StatusPill tone={TONE[status] || "neutral"} testid={`${testid}-pill`}>{labelFor(status)}</StatusPill>
