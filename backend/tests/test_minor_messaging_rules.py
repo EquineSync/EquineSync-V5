@@ -122,11 +122,14 @@ def test_rule_table_is_guardian_only_under_13_guardian_copy_13_to_17_and_fails_c
     assert mc.RECIPIENT_RULES == ("guardian_only", "guardian_copy", "direct")
 
 
-def test_resolver_finds_minors_by_user_id_with_only_active_guardians_and_same_barn():
+def test_resolver_finds_minors_by_user_id_in_any_barn_with_only_active_guardians():
     db = _db()
     resolved = _resolve(db, "kid-1", "teen-1", "grown-1", "mystery-1", "far-kid", "nobody", "kid-1")
     by_user = {r["user_id"]: r for r in resolved}
-    assert list(by_user) == ["kid-1", "teen-1", "mystery-1"]  # adults, other barns, unknown ids, duplicates drop
+    # adults, unknown ids and duplicates drop; a minor in another barn is still
+    # a minor (C2, FD-2026-09-20-02/03), with guardians from their own barn
+    assert list(by_user) == ["kid-1", "teen-1", "mystery-1", "far-kid"]
+    assert by_user["far-kid"]["rule"] == "guardian_only" and by_user["far-kid"]["guardian_user_ids"] == []
     assert by_user["kid-1"] == {"user_id": "kid-1", "student_profile_id": "sp-kid", "minor_status": "under_13",
                                 "rule": "guardian_only", "guardian_user_ids": ["mom-1", "dad-1"]}  # revoked ex-1 absent
     assert by_user["teen-1"]["rule"] == "guardian_copy" and by_user["teen-1"]["minor_status"] == "minor_13_to_17"

@@ -416,24 +416,58 @@ def recipient_rule_for(minor_status: Any) -> str:
 
 
 async def _student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[Dict[str, Any]]:
-    """The student profile (or rider-derived stand-in) behind a same-barn
-    user id, the same lookups the V1.1 evaluator uses."""
+    """The minor classification behind a user id, from the recipient's own
+    records, never from the sender's barn (FD-2026-09-20-02/03, C2).
+
+    Order: the user account's own minor status or birthdate (issue-login and
+    rider sign-up write them); then the student profile linked to the user
+    id in any barn; then a rider row in any barn. ``barn_id`` is the sender's
+    barn and is only a fallback for a stand-in that has no barn of its own.
+    An id with no user, profile or rider anywhere is an adult by the 6 Sep
+    account rule and is not listed.
+    """
+    users = getattr(db, "users", None)
+    user_row = await _find_one(users, {"id": user_id}, {"_id": 0}) if users is not None else None
+    if user_row and (user_row.get("minor_status") or user_row.get("birthdate")):
+        linked = None
+        if user_row.get("student_profile_id"):
+            linked = await _find_one(db[STUDENT_PROFILE_COLLECTION], {"id": str(user_row["student_profile_id"])}, {"_id": 0})
+        student = dict(linked) if linked else {
+            "id": str(user_row.get("student_profile_id") or ""),
+            "barn_id": user_row.get("barn_id") or barn_id,
+        }
+        # The account's own status never loosens a linked profile's; the
+        # stricter of the two wins through minor_status_for_student.
+        student["minor_status"] = _stricter(student.get("minor_status"), user_row.get("minor_status"))
+        student["birthdate"] = student.get("birthdate") or user_row.get("birthdate")
+        return student
     for field in _STUDENT_USER_FIELDS:
-        student = await _find_one(db[STUDENT_PROFILE_COLLECTION], {"barn_id": barn_id, field: user_id}, {"_id": 0})
+        student = await _find_one(db[STUDENT_PROFILE_COLLECTION], {field: user_id}, {"_id": 0})
         if student:
             return student
     riders = getattr(db, "riders", None)
     for field in _RIDER_USER_FIELDS:
-        rider = await _find_one(riders, {"barn_id": barn_id, field: user_id}, {"_id": 0})
+        rider = await _find_one(riders, {field: user_id}, {"_id": 0})
         if rider:
-            return await _student_from_rider_row(db, barn_id=barn_id, rider=rider)
+            return await _student_from_rider_row(db, barn_id=rider.get("barn_id") or barn_id, rider=rider)
     return None
+
+
+def _stricter(a: Any, b: Any) -> str:
+    """The more protective of two minor statuses (unknown counts as protective)."""
+    rank = {MINOR_STATUS_UNDER_13: 3, MINOR_STATUS_UNKNOWN: 2, "minor_13_to_17": 1, "adult": 0}
+    candidates = [normalize_minor_status(v) for v in (a, b) if v]
+    if not candidates:
+        return MINOR_STATUS_UNKNOWN
+    return max(candidates, key=lambda v: rank.get(v, 2))
 
 
 async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[Any]) -> List[Dict[str, Any]]:
     """For every user id that belongs to a minor (or an unknown-age student):
     the rule that applies and the active guardians who stand in or are
-    copied. Adults and unknown user ids are not listed."""
+    copied. Adults and unknown user ids are not listed. The recipient is
+    classified from their own records in any barn (C2, FD-2026-09-20-02/03);
+    ``barn_id`` is the sender's barn, used only as a last-resort stand-in."""
     out: List[Dict[str, Any]] = []
     for uid in _clean_ids(user_ids):
         student = await _student_for_user(db, barn_id=barn_id, user_id=uid)
@@ -444,7 +478,8 @@ async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[
         if rule == RULE_DIRECT:
             continue
         links, _consents = await load_guardian_minor_authority_rows(
-            db, barn_id=barn_id, student_profile_ids=[student.get("id")], workflow=WORKFLOW_MESSAGING,
+            db, barn_id=student.get("barn_id") or barn_id, student_profile_ids=[student.get("id")],
+            workflow=WORKFLOW_MESSAGING,
         )
         out.append({
             "user_id": uid,
