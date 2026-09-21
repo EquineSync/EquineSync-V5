@@ -1,6 +1,6 @@
 # EquineSync Stead: options note for the founder (FD-2026-09-20-09)
 
-Status: options put to the founder, 20 September 2026. Nothing is built until the founder answers the six choices below; the decision note authorizing V5 scope (prerequisite 1) is the founder's, and the accession-or-supersession record (`docs/STEAD_DECISION_NOTE.md`, prerequisite 3) is unchanged: the V0.3.1 component is accessioned by exact bytes through `backend/scripts/stead_accession.py` or the fresh build proceeds under the recorded supersession. Stead is functional before the pilot opens, on production, behind `REACT_APP_ENABLE_STEAD`, and is never readiness evidence.
+Status: **answered 20 September 2026, FD-2026-09-20-29: recommendations accepted with implementation clarifications** (below the table). Built the same day as V5 Stead 1.0.0; the V0.3.1 material arrived that evening and is accessioned, so the badge is the canonical mascot (`docs/STEAD_DECISION_NOTE.md` section 4). Original text: options put to the founder, 20 September 2026. Nothing is built until the founder answers the six choices below; the decision note authorizing V5 scope (prerequisite 1) is the founder's, and the accession-or-supersession record (`docs/STEAD_DECISION_NOTE.md`, prerequisite 3) is unchanged: the V0.3.1 component is accessioned by exact bytes through `backend/scripts/stead_accession.py` or the fresh build proceeds under the recorded supersession. Stead is functional before the pilot opens, on production, behind `REACT_APP_ENABLE_STEAD`, and is never readiness evidence.
 
 The hard constraints are not options and are restated at the end; every option below is chosen inside them.
 
@@ -14,6 +14,17 @@ The hard constraints are not options and are restated at the end; every option b
 | 4 | **Flag scope** | per environment; per tenant; global | **Per environment (`REACT_APP_ENABLE_STEAD` at build time), Gate D first, production on before pilot open** | A per-tenant flag needs a settings surface and a backend read, and the decision says no backend involvement. Per environment matches how every other front-end flag is handled and gives the screenshot pass on Gate D before production. |
 | 5 | **Analytics** | none; a single impression event; per-surface events | **None in G1** | Stead is not readiness evidence and must never become a reason to advance a gate; an impression counter invites exactly that reading. Revisit with the marketing gate if a brand metric is wanted. |
 | 6 | **Accession approver** | founder; founder plus the engineering session as witness; the multi-round expert review | **Founder, with the engineering session producing the manifest** | The accession script produces the byte-exact manifest and the founder approves the record; the expert review is for privacy and security under D-V12, not for a decorative asset. If the V0.3.1 artifact is not supplied, the build proceeds under the recorded supersession and the note says so. |
+
+## The founder's clarifications (FD-2026-09-20-29)
+
+1. The badge is canonical; the animation is presentational, carries no product meaning, needs no backend and no durable cross-session state, and is suppressed under reduced motion. (Build: the reveal cap is per browser session in `sessionStorage`, not `localStorage`.)
+2. "Dashboard empty state" means a successfully loaded, non-error empty state; never in place of or beside loading, offline, permission-denied, API-failure or other failure messaging.
+3. Decorative only: non-focusable, non-clickable, hidden from assistive technology, no accessible name, no action, no information needed to use EquineSync.
+4. Per-environment front-end flag; staging first; production before the pilot after the visual, accessibility, reduced-motion, approved-surface and denylist checks pass. No per-barn setting, no backend.
+5. No analytics in G1; Stead is evidence for no release, product, adoption or gate decision.
+6. Founder approval suffices; engineering produces the byte-exact manifest and verification evidence. No expert review.
+
+The denylist remains controlling; accession evidence confirms decorative accessibility, reduced-motion behaviour, and that dashboard Stead appears only in a valid successful empty state. V0.3.1 artwork not supplied: a fresh superseding version proceeds under the existing supersession record. Nothing beyond this narrow scope is authorized.
 
 ## What the build is, on those answers
 

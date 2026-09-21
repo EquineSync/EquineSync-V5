@@ -17,6 +17,7 @@ import OperationalProofPanel from "../components/OperationalProofPanel";
 import FounderWalkthrough, { walkthroughSeen } from "../components/FounderWalkthrough";
 import LastSyncedBadge from "../components/today/LastSyncedBadge";
 import { BrandLoader } from "../components/BrandLoader";
+import EmptyBarnCard from "../components/dashboard/EmptyBarnCard";
 import { canManageBilling } from "../lib/permissions";
 import { RESUMABLE_STATUSES, STATUS_LABEL } from "../lib/subscriptionBilling";
 import { UsageMeter } from "../components/UsageMeter";
@@ -31,6 +32,7 @@ export default function Dashboard() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [summary, setSummary] = useState(null);
+  const [summaryFailed, setSummaryFailed] = useState(false);
   const [progress, setProgress] = useState(null);
   const [steps, setSteps] = useState([]);
   const [upcoming, setUpcoming] = useState([]);
@@ -50,7 +52,8 @@ export default function Dashboard() {
         api.get("/onboarding/steps"),
         api.get("/tasks", { params: { start: today.toISOString(), end: in7.toISOString(), limit: 200 } }),
       ]);
-      if (summaryRes.status === "fulfilled") setSummary(summaryRes.value.data);
+      if (summaryRes.status === "fulfilled") { setSummary(summaryRes.value.data); setSummaryFailed(false); }
+      else setSummaryFailed(true);
       if (progressRes.status === "fulfilled") setProgress(progressRes.value.data);
       if (stepsRes.status === "fulfilled") setSteps(stepsRes.value.data.steps);
       else setSteps([]);
@@ -126,6 +129,8 @@ export default function Dashboard() {
       />
 
       <SubscriptionResumeBanner user={user} />
+
+      <EmptyBarnCard summary={summary} summaryFailed={summaryFailed} refreshing={refreshing} />
 
       <SubscriptionUsageSnapshot />
 
