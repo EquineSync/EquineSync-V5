@@ -88,7 +88,7 @@
 **Decision.** Three invited facilities, approximately 12–20 active users, three weeks, paying on web Stripe and using EquineSync for daily work rather than scripted tests:
 - **Abby Road Eventing** — boarding facility (barn admin/manager, staff, owners/boarders).
 - **Bridget Mason Eventing** — individual trainer with a training and riding program (trainer, riders, guardians).
-- **LVM Riding** — boutique riding program (program admin, instructors, riders, guardians).
+- **LVM Riding** — boutique riding program (Program Director (Barn Admin role), instructors, riders, guardians). *Erratum, FD-2026-09-20-28: the original text read "program admin"; that is a client role, not a platform role, and the decision is unchanged.*
 
 Together they exercise barn invoicing, trainer packages and per-lesson credits, lesson programs, the rider and guardian paths (minor-safety, guardian consent, guardian-copy messaging), and the leasee model. Outside-provider payments are proven separately under FD-2026-09-19; no cohort provider is required.
 

@@ -88,6 +88,7 @@ export const canAccessAdminPortal = (user) => isPlatformAdmin(user);
 export const ADMIN_SECTION_CAPS = {
   dashboard:     ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
   users:         ["super_admin", "platform_admin", "support_admin"],
+  platform_roles: ["super_admin"],
   facilities:    ["super_admin", "platform_admin", "support_admin"],
   horses:        ["super_admin", "platform_admin", "support_admin"],
   approvals:     ["super_admin", "platform_admin"],

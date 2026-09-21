@@ -154,7 +154,7 @@ PILOT_COHORT: tuple[Dict[str, Any], ...] = (
     {
         "facility": "LVM Riding",
         "kind": "boutique riding program",
-        "roles": ("program admin", "instructors", "riders", "guardians"),
+        "roles": ("Program Director (Barn Admin role)", "instructors", "riders", "guardians"),  # FD-2026-09-20-28 PA-07
         "exercises": ("lesson programs", "minor-safety rules: guardian consent, guardian-copy messaging, "
                       "stop-contact requests, delivery guard", "rider and guardian paths"),
     },

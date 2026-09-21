@@ -1,4 +1,4 @@
-<!-- Filed 20 Sep 2026 by the engineering session from the founder's attachment. The draft's issuance id FD-2026-09-20-02 is already taken by the minor-communication controls directive; this directive enters the register as FD-2026-09-20-28. Status at filing: draft for founder issuance, not yet issued. -->
+<!-- Filed 20 Sep 2026 by the engineering session from the founder's attachment. The draft's issuance id FD-2026-09-20-02 is already taken by the minor-communication controls directive; this directive enters the register as FD-2026-09-20-28. Status at filing: draft for founder issuance. Issued by the founder 20 Sep 2026 ("issued - draft supplied is founder approved"); engineering items 2 to 4 delivered the same day. -->
 
 # EquineSync V5 — Platform Administrator Terminology and Assignment Directive
 
@@ -76,6 +76,6 @@ The platform has two separate role axes, and the code keeps them apart:
 
 | Field | Recorded value |
 | --- | --- |
-| Directive issued by / date | Pending |
+| Directive issued by / date | Founder, 20 September 2026 |
 | Production platform-role attestation (item 1) | Pending |
-| Erratum to FD-2026-09-20-17 recorded | Pending |
+| Erratum to FD-2026-09-20-17 recorded | 20 September 2026, `docs/FOUNDER_DECISIONS_2026-09-20.md` and the -09 register row |

@@ -154,7 +154,7 @@ The closed pilot is three invited facilities, about 12 to 20 active users, three
 | --- | --- | --- | --- |
 | Abby Road Eventing | boarding facility | barn admin/manager, staff, owners/boarders | barn invoicing, owner portal and updates, daily care and tasks, the leasee model |
 | Bridget Mason Eventing | individual trainer with a training and riding program | trainer, riders, guardians | trainer packages and per-lesson credits, lesson programs, the rider and guardian paths; the expected first trainer Connect onboarding under B1 to B7 |
-| LVM Riding | boutique riding program | program admin, instructors, riders, guardians | lesson programs; the minor-safety rules (guardian consent, guardian-copy messaging, stop-contact requests, the email and SMS delivery guard) |
+| LVM Riding | boutique riding program | Program Director (Barn Admin role), instructors, riders, guardians | lesson programs; the minor-safety rules (guardian consent, guardian-copy messaging, stop-contact requests, the email and SMS delivery guard) |
 
 Outside-provider payments are proven separately under FD-2026-09-19-01; no cohort provider is required. The open date is TBD: under FD-2026-09-20-26 the pilot opens only when G1 to G7 are closed or explicitly deferred in writing, including the B1 to B7 live activations after the 2 October freeze, and hard launch follows the pilot and its close-of-pilot review. The minors rules above apply with full force to the Bridget Mason and LVM rosters: evidence about a rider or guardian uses the minimum necessary proof, and the assist surface's minor flag is honoured on every read.
 
