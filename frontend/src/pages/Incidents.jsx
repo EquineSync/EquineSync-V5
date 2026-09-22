@@ -6,8 +6,12 @@ import QuickAddSheet from "../components/QuickAddSheet";
 import PendingWrites from "../components/PendingWrites";
 import { subscribe as subscribeWriteQueue } from "../lib/writeQueue";
 import SyncConflictsCard from "../components/SyncConflictsCard";
+import IncidentDetail from "../components/IncidentDetail";
 
-const INCIDENT_TYPES = ["injury", "loose_horse", "kick", "fall", "trailer", "fence", "facility", "other"];
+// G1 WS-E: medication error and loose horse carry their own facts (ES-FEAT-INCIDENT-004, -005).
+const INCIDENT_TYPES = ["injury", "loose_horse", "medication_error", "kick", "fall", "trailer", "fence", "facility", "other"];
+const isMedError = (form) => form.type === "medication_error";
+const isLoose = (form) => form.type === "loose_horse";
 const SEVERITIES = ["mild", "moderate", "severe"];
 
 function defaultOccurredAt() {
@@ -48,18 +52,27 @@ export default function Incidents() {
     { key: "type", label: "Type", kind: "select", opts: INCIDENT_TYPES, required: true },
     { key: "severity", label: "Severity", kind: "select", opts: SEVERITIES, required: true },
     { key: "horse_id", label: "Horse", kind: "select", opts: horseOptions, full: true },
+    { key: "medication_name", label: "Medication", showWhen: isMedError, placeholder: "What was involved" },
+    { key: "dose_given", label: "Dose actually given", showWhen: isMedError, placeholder: "e.g. 2 scoops" },
+    { key: "dose_expected", label: "Dose that was due", showWhen: isMedError, placeholder: "e.g. 1 scoop" },
+    { key: "route", label: "Route", showWhen: isMedError, placeholder: "oral, IM, topical" },
+    { key: "last_seen_location", label: "Last seen", showWhen: isLoose, placeholder: "Where the horse was last seen" },
+    { key: "containment", label: "Contained?", kind: "select", showWhen: isLoose, opts: [{ v: "loose", l: "Still loose" }, { v: "contained", l: "Contained" }, { v: "unknown", l: "Unknown" }] },
     { key: "title", label: "Title", required: true, full: true, placeholder: "Incident title" },
     { key: "occurred_at", label: "Occurred at", type: "datetime-local", required: true, full: true },
     { key: "description", label: "What happened", required: true, kind: "textarea", rows: 4, full: true, placeholder: "Brief, factual account. Who was there, what was observed, action taken." },
     { key: "follow_up", label: "Follow-up", kind: "textarea", rows: 2, full: true, placeholder: "Optional: vet called, monitoring plan, follow-up date." },
   ], [horseOptions]);
 
-  const transform = (form) => ({
+  const transform = ({ medication_name, dose_given, dose_expected, route, last_seen_location, containment, ...form }) => ({
     ...form,
     // datetime-local → ISO with seconds
     occurred_at: form.occurred_at ? new Date(form.occurred_at).toISOString() : new Date().toISOString(),
     horse_id: form.horse_id && form.horse_id !== "__none__" ? form.horse_id : null,
+    medication_error: form.type === "medication_error" ? { medication_name, dose_given, dose_expected, route } : null,
+    loose_horse: form.type === "loose_horse" ? { last_seen_location, containment: containment || "unknown" } : null,
   });
+  const [openId, setOpenId] = useState(null);
 
   return (
     <div data-testid="incidents-page">
@@ -93,11 +106,15 @@ export default function Incidents() {
         <Card hover={false}>
           {items.map((i) => (
             <div key={i.id} data-testid={`incident-${i.id}`} className="py-4 hairline">
-              <div className="flex items-center justify-between gap-3 mb-1">
+              <div className="flex items-center justify-between gap-3 mb-1 flex-wrap">
                 <div className="font-display text-xl text-equine-ivory">{i.title}</div>
-                <StatusPill tone={i.severity === "severe" ? "critical" : i.severity === "moderate" ? "warning" : "neutral"}>
-                  {i.severity || "moderate"}
-                </StatusPill>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {i.status && i.status !== "open" && <StatusPill tone={i.status === "resolved" ? "success" : "critical"} data-testid={`incident-status-${i.id}`}>{i.status === "escalated" ? `escalated · ${String(i.escalation_level || "").replace(/_/g, " ")}` : i.status}</StatusPill>}
+                  {i.preserved_at && <StatusPill tone="neutral">evidence preserved</StatusPill>}
+                  <StatusPill tone={i.severity === "severe" ? "critical" : i.severity === "moderate" ? "warning" : "neutral"}>
+                    {i.severity || "moderate"}
+                  </StatusPill>
+                </div>
               </div>
               <div className="text-[12.5px] text-equine-platinum/60">
                 {fmtDate(i.occurred_at)} · {fmtTime(i.occurred_at)}
@@ -106,6 +123,12 @@ export default function Incidents() {
               </div>
               <div className="text-equine-silver/80 text-[14px] mt-2">{i.description}</div>
               {i.follow_up && <div className="text-[13px] text-equine-lilac mt-2">Follow-up: {i.follow_up}</div>}
+              {i.medication_error && <div className="text-[13px] text-equine-platinum/70 mt-1">Medication error: {i.medication_error.medication_name} · given {i.medication_error.dose_given || "?"}{i.medication_error.dose_expected ? `, due ${i.medication_error.dose_expected}` : ""}{i.medication_error.route ? ` · ${i.medication_error.route}` : ""}</div>}
+              {i.loose_horse && <div className="text-[13px] text-equine-platinum/70 mt-1">Loose horse: last seen {i.loose_horse.last_seen_location} · {String(i.loose_horse.containment || "unknown").replace(/_/g, " ")}</div>}
+              <button type="button" onClick={() => setOpenId(openId === i.id ? null : i.id)} data-testid={`incident-open-${i.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 mt-3">
+                {openId === i.id ? "Close" : "Contacts, escalation and evidence"}
+              </button>
+              {openId === i.id && <IncidentDetail incidentId={i.id} onChanged={load} />}
             </div>
           ))}
         </Card>

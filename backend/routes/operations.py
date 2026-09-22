@@ -12,7 +12,7 @@ Note: invoice/billing routes were extracted to `routes/billing.py` in Phase 3F.
 from __future__ import annotations
 
 from datetime import datetime, time, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from core import field_reliability as _fr
@@ -226,6 +226,31 @@ class IncidentIn(BaseModel):
     # WS-D4 (FD-2026-09-20-06): the initial report may arrive from the queue.
     client_write_id: Optional[str] = None
     queued_at: Optional[str] = None
+    # G1 WS-E (ES-FEAT-INCIDENT-004, -005): two incident types carry their own
+    # facts, because "what was given instead of what" and "where the horse
+    # was last seen" are what the vet and the search party need first.
+    medication_error: Optional[Dict[str, Any]] = None
+    loose_horse: Optional[Dict[str, Any]] = None
+
+
+INCIDENT_ESCALATION_LEVELS = ("manager", "owner", "vet", "emergency_services")
+INCIDENT_EVIDENCE_KINDS = ("statement", "link", "document")
+
+
+class IncidentEscalateIn(BaseModel):
+    level: str
+    note: Optional[str] = None
+
+
+class IncidentResolveIn(BaseModel):
+    resolution: str
+
+
+class IncidentEvidenceIn(BaseModel):
+    kind: str
+    text: Optional[str] = None
+    url: Optional[str] = None
+    document_id: Optional[str] = None
 
 
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
@@ -1146,6 +1171,160 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def list_incidents(user=Depends(get_current_user)):
         return await list_collection("incidents", barn_filter(user), sort_field="occurred_at")
 
+    # ---- G1 WS-E incidents and welfare (ES-FEAT-INCIDENT-004, -005, -011, -012, -013) ----
+
+    def _validate_incident_facts(body: IncidentIn) -> None:
+        if body.type == "medication_error":
+            facts = body.medication_error or {}
+            if not (facts.get("medication_name") or "").strip():
+                raise HTTPException(422, "A medication error names the medication involved")
+            if not (facts.get("dose_given") or "").strip():
+                raise HTTPException(422, "A medication error records what was actually given")
+        if body.type == "loose_horse":
+            facts = body.loose_horse or {}
+            if not (facts.get("last_seen_location") or "").strip():
+                raise HTTPException(422, "A loose-horse report records where the horse was last seen")
+            if facts.get("containment") not in ("loose", "contained", "unknown"):
+                raise HTTPException(422, "A loose-horse report says whether the horse is contained")
+
+    async def _incident_or_404(incident_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+        row = await db.incidents.find_one(barn_filter(user, {"id": incident_id}), {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Incident not found")
+        return row
+
+    async def _emergency_contacts_for(user: Dict[str, Any], horse_name: Optional[str]) -> List[Dict[str, Any]]:
+        """The barn's emergency contacts (feature-module records), the incident's
+        horse's own contacts first, then the barn-wide ones, by priority."""
+        rows = await db.emergency_contacts.find(barn_filter(user, {"archived_at": {"$exists": False}}), {"_id": 0}).to_list(200)
+        wanted = (horse_name or "").strip().lower()
+        out = []
+        for row in rows:
+            data = row.get("data") or {}
+            contact_horse = (data.get("horse_name") or "").strip().lower()
+            scope = "horse" if wanted and contact_horse == wanted else ("barn" if not contact_horse else None)
+            if scope is None:
+                continue
+            out.append({"id": row.get("id"), "scope": scope, "person_name": data.get("person_name"), "relationship": data.get("relationship"),
+                        "phone": data.get("phone"), "priority": data.get("priority"), "notes": data.get("notes")})
+        return sorted(out, key=lambda c: (0 if c["scope"] == "horse" else 1, float(c["priority"]) if isinstance(c.get("priority"), (int, float)) else 99))
+
+    def _evidence_hash(entry: Dict[str, Any]) -> str:
+        import hashlib
+        material = "|".join(str(entry.get(k) or "") for k in ("kind", "text", "url", "document_id", "recorded_by_user_id", "recorded_at"))
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    @router.get("/incidents/{incident_id}")
+    async def read_incident(incident_id: str, user=Depends(get_current_user)):
+        row = await _incident_or_404(incident_id, user)
+        evidence = await db.incident_evidence.find(barn_filter(user, {"incident_id": incident_id}), {"_id": 0}).sort("recorded_at", 1).to_list(500)
+        return {
+            **clean(row),
+            "evidence": evidence,
+            "emergency_contacts": await _emergency_contacts_for(user, row.get("horse_name")),
+            "escalation_levels": list(INCIDENT_ESCALATION_LEVELS),
+        }
+
+    @router.post(
+        "/incidents/{incident_id}/escalate",
+        dependencies=[Depends(require_capability("incident:escalate", get_current_user))],
+    )
+    async def escalate_incident(incident_id: str, body: IncidentEscalateIn, request: Request, user=Depends(get_current_user)):
+        """ES-FEAT-INCIDENT-012: an escalation is a recorded step (who, when,
+        to whom, why) and every admin and barn manager in the barn is told."""
+        row = await _incident_or_404(incident_id, user)
+        if body.level not in INCIDENT_ESCALATION_LEVELS:
+            raise HTTPException(422, "Escalation level must be manager, owner, vet or emergency_services")
+        if row.get("status") == "resolved":
+            raise HTTPException(409, "A resolved incident cannot be escalated; reopen it by reporting a new one")
+        now = _iso(_now_utc())
+        step = {"id": new_id(), "level": body.level, "note": (body.note or "").strip()[:1000], "by_user_id": user["id"],
+                "by_name": user.get("full_name"), "at": now}
+        await db.incidents.update_one(barn_filter(user, {"id": incident_id}), {
+            "$push": {"escalations": step},
+            "$set": {"status": "escalated", "escalation_level": body.level, "escalated_at": now, "updated_at": now},
+        })
+        managers = await db.users.find(barn_filter(user, {"role": {"$in": ["admin", "barn_manager"]}}), {"_id": 0, "id": 1}).to_list(200)
+        from core.community_help import notify_users
+        told = await notify_users(
+            db, [m["id"] for m in managers if m.get("id") != user["id"]],
+            event_type="incident.escalated", title=f"Incident escalated to {body.level.replace('_', ' ')}: {row.get('title')}",
+            summary=(step["note"] or row.get("description") or "")[:240], resource_id=incident_id,
+            horse_ids=[row["horse_id"]] if row.get("horse_id") else None,
+        )
+        await audit.record(action="incident.escalated", user=user, request=request, resource_type="incident", resource_id=incident_id,
+                           outcome="success", status_code=200, metadata={"level": body.level, "managers_notified": told}, _db=db)
+        return {**clean(await _incident_or_404(incident_id, user)), "managers_notified": told}
+
+    @router.post(
+        "/incidents/{incident_id}/resolve",
+        dependencies=[Depends(require_capability("incident:resolve", get_current_user))],
+    )
+    async def resolve_incident(incident_id: str, body: IncidentResolveIn, request: Request, user=Depends(get_current_user)):
+        row = await _incident_or_404(incident_id, user)
+        if not (body.resolution or "").strip():
+            raise HTTPException(422, "A resolution is required")
+        if row.get("status") == "resolved":
+            raise HTTPException(409, "Incident is already resolved")
+        now = _iso(_now_utc())
+        await db.incidents.update_one(barn_filter(user, {"id": incident_id}), {"$set": {
+            "status": "resolved", "resolution": body.resolution.strip()[:2000], "resolved_at": now,
+            "resolved_by_user_id": user["id"], "resolved_by_name": user.get("full_name"), "updated_at": now}})
+        await audit.record(action="incident.resolved", user=user, request=request, resource_type="incident", resource_id=incident_id,
+                           outcome="success", status_code=200, metadata={"had_escalations": bool(row.get("escalations"))}, _db=db)
+        return clean(await _incident_or_404(incident_id, user))
+
+    @router.post(
+        "/incidents/{incident_id}/evidence",
+        dependencies=[Depends(require_capability("incident:evidence", get_current_user))],
+    )
+    async def add_incident_evidence(incident_id: str, body: IncidentEvidenceIn, request: Request, user=Depends(get_current_user)):
+        """ES-FEAT-INCIDENT-013: evidence is append-only. Each entry is hashed
+        with who recorded it and when; there is no route to edit or delete
+        one, and preservation seals the set as it stood."""
+        await _incident_or_404(incident_id, user)
+        if body.kind not in INCIDENT_EVIDENCE_KINDS:
+            raise HTTPException(422, "Evidence is a statement, a link or a document")
+        text, url, doc_id = (body.text or "").strip(), (body.url or "").strip(), (body.document_id or "").strip()
+        if body.kind == "statement" and not text:
+            raise HTTPException(422, "A statement needs its text")
+        if body.kind == "link" and not url.startswith(("http://", "https://")):
+            raise HTTPException(422, "A link must start with http:// or https://")
+        if body.kind == "document" and not doc_id:
+            raise HTTPException(422, "A document reference needs the document id")
+        now = _iso(_now_utc())
+        entry = {"id": new_id(), "incident_id": incident_id, "kind": body.kind, "text": text[:5000] or None, "url": url or None,
+                 "document_id": doc_id or None, "recorded_by_user_id": user["id"], "recorded_by_name": user.get("full_name"), "recorded_at": now}
+        entry["sha256"] = _evidence_hash(entry)
+        stamp_barn(user, entry)
+        await db.incident_evidence.insert_one(entry)
+        await db.incidents.update_one(barn_filter(user, {"id": incident_id}), {"$inc": {"evidence_count": 1}, "$set": {"updated_at": now}})
+        await audit.record(action="incident.evidence_added", user=user, request=request, resource_type="incident", resource_id=incident_id,
+                           outcome="success", status_code=200, metadata={"kind": body.kind, "sha256": entry["sha256"]}, _db=db)
+        return clean(entry)
+
+    @router.post(
+        "/incidents/{incident_id}/preserve",
+        dependencies=[Depends(require_capability("incident:resolve", get_current_user))],
+    )
+    async def preserve_incident_evidence(incident_id: str, request: Request, user=Depends(get_current_user)):
+        """Seal the evidence as it stands: a chain hash over every entry's
+        hash in order, the count, who sealed it and when. Later entries are
+        still accepted and shown as recorded after the seal."""
+        import hashlib
+        row = await _incident_or_404(incident_id, user)
+        if row.get("preserved_at"):
+            raise HTTPException(409, "Evidence was already preserved for this incident")
+        entries = await db.incident_evidence.find(barn_filter(user, {"incident_id": incident_id}), {"_id": 0, "sha256": 1, "id": 1}).sort("recorded_at", 1).to_list(500)
+        chain = hashlib.sha256("|".join(e["sha256"] for e in entries).encode("utf-8")).hexdigest()
+        now = _iso(_now_utc())
+        seal = {"preserved_at": now, "preserved_by_user_id": user["id"], "preserved_by_name": user.get("full_name"),
+                "preserved_evidence_count": len(entries), "preserved_evidence_ids": [e["id"] for e in entries], "preserved_chain_sha256": chain}
+        await db.incidents.update_one(barn_filter(user, {"id": incident_id}), {"$set": {**seal, "updated_at": now}})
+        await audit.record(action="incident.evidence_preserved", user=user, request=request, resource_type="incident", resource_id=incident_id,
+                           outcome="success", status_code=200, metadata={"count": len(entries), "chain_sha256": chain}, _db=db)
+        return clean(await _incident_or_404(incident_id, user))
+
     @router.post("/incidents")
     async def create_incident(body: IncidentIn, user=Depends(get_current_user)):
         if body.client_write_id is not None and not _fr.valid_client_write_id(body.client_write_id):
@@ -1155,6 +1334,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if repeat:
             return {**clean(repeat), "duplicate": True}
         doc = body.model_dump()
+        _validate_incident_facts(body)
         queued = _fr.is_queued_write(doc)
         if not queued:
             doc.pop("client_write_id", None)
@@ -1167,6 +1347,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc.update({"id": new_id(),
                     "status": "open",
                     "reported_by": user["full_name"],
+                    "reported_by_user_id": user["id"],
+                    "escalations": [],
                     "created_at": _iso(_now_utc())})
         stamp_barn(user, doc)
         # WS-D4: a safety report is never dropped. A queued report that matches
