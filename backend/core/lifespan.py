@@ -492,6 +492,16 @@ def register_lifecycle(app, *, send_nudges):
                         logger.info("Task engine: rolling materialization created %d tasks.", n)
                 except Exception:
                     logger.exception("Materialization loop failed")
+                # G1 WS-E (ES-FEAT-CARE-017): care that was not done is recorded
+                # and the managers told, once per task.
+                try:
+                    from core.care_lifecycle import sweep_missed_care
+                    from task_engine import DEFAULT_TENANT_ID as _tenant
+                    missed = await sweep_missed_care(db, tenant_id=_tenant)
+                    if missed:
+                        logger.info("Missed-care sweep stamped %d tasks.", missed)
+                except Exception:
+                    logger.exception("Missed-care sweep failed")
                 await asyncio.sleep(15 * 60)
 
         if os.environ.get("DISABLE_TASK_MATERIALIZER", "").lower() not in ("1", "true", "yes"):

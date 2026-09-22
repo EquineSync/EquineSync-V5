@@ -1,0 +1,121 @@
+"""G1 WS-E care (ES-FEAT-CARE-007 stall rest, -016 care-plan changes, -017
+missed care). In-process against the real app."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from core.auth import create_token
+
+BARN = "barn_e2"
+
+
+def _headers(user_id: str, role: str):
+    return {"Authorization": f"Bearer {create_token(user_id, role, BARN)}"}
+
+
+def _seed(db):
+    db.barns.insert_one({"id": BARN, "name": "E2 Barn", "status": "active"})
+    for uid, role, name in (("e2_admin", "admin", "Ada Admin"), ("e2_mgr", "barn_manager", "Max Manager"), ("e2_groom", "groom", "Gus Groom"),
+                            ("e2_owner", "horse_owner", "Olive Owner"), ("e2_other", "horse_owner", "Oscar Other")):
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": name, "role": role, "barn_id": BARN,
+                             "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.horses.insert_one({"id": "h_comet", "barn_id": BARN, "name": "Comet", "status": "active", "owner_id": "e2_owner"})
+
+
+def _iso(dt):
+    return dt.isoformat()
+
+
+def test_missed_care_is_recorded_once_managers_told_and_acknowledged(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    admin, groom = _headers("e2_admin", "admin"), _headers("e2_groom", "groom")
+    now = datetime.now(timezone.utc)
+    # one task whose window closed three hours ago, one still in its window, one done late
+    for tid, offset, status in (("t_missed", -4, "scheduled"), ("t_live", 0, "scheduled"), ("t_done", -4, "completed")):
+        sched = now + timedelta(hours=offset)
+        db.tasks.insert_one({"id": tid, "tenant_id": "default", "barn_id": BARN, "category": "medication", "title": f"Bute for Comet {tid}",
+                             "linked_horse_ids": ["h_comet"], "scheduled_at": _iso(sched), "window_start": _iso(sched - timedelta(minutes=30)),
+                             "window_end": _iso(sched + timedelta(minutes=120)), "status": status, "priority": "standard", "created_at": _iso(now), "updated_at": _iso(now)})
+    assert client.post("/api/care/missed/sweep", headers=groom).status_code == 403
+    first = client.post("/api/care/missed/sweep", headers=admin)
+    assert first.status_code == 200 and first.json()["stamped"] == 1
+    assert client.post("/api/care/missed/sweep", headers=admin).json()["stamped"] == 0  # once
+    assert db.tasks.find_one({"id": "t_missed"})["missed_at"] and db.tasks.find_one({"id": "t_live"}).get("missed_at") is None
+    told = list(db.notifications.find({"event_type": "care.missed"}))
+    assert sorted(n["user_id"] for n in told) == ["e2_admin", "e2_mgr"] and "1 care task missed" in told[0]["title"]
+
+    listed = client.get("/api/care/missed", headers=groom)
+    assert listed.status_code == 200
+    miss = listed.json()["misses"][0]
+    assert miss["task_id"] == "t_missed" and miss["horse_names"] == ["Comet"] and miss["acknowledged_at"] is None
+    assert client.post(f"/api/care/missed/{miss['id']}/acknowledge", headers=groom, json={"reason": "x", "action_taken": "y"}).status_code == 403
+    assert client.post(f"/api/care/missed/{miss['id']}/acknowledge", headers=admin, json={"reason": "", "action_taken": "y"}).status_code == 422
+    ack = client.post(f"/api/care/missed/{miss['id']}/acknowledge", headers=admin, json={"reason": "Staff short at evening feed", "action_taken": "Given at 21:00, vet told"})
+    assert ack.status_code == 200 and ack.json()["acknowledged_by_name"] == "Ada Admin"
+    assert client.get("/api/care/missed", headers=admin).json()["misses"] == []
+    assert len(client.get("/api/care/missed?include_acknowledged=true", headers=admin).json()["misses"]) == 1
+    assert client.post(f"/api/care/missed/{miss['id']}/acknowledge", headers=admin, json={"reason": "a", "action_taken": "b"}).status_code == 409
+    assert db.audit_log.count_documents({"action": "care.miss_acknowledged"}) == 1
+
+
+def test_stall_rest_order_drives_the_horse_status_and_the_owner_reads_it(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    admin, groom, owner, other = _headers("e2_admin", "admin"), _headers("e2_groom", "groom"), _headers("e2_owner", "horse_owner"), _headers("e2_other", "horse_owner")
+    assert client.post("/api/horses/h_comet/stall-rest", headers=groom, json={"reason": "x"}).status_code == 403
+    assert client.post("/api/horses/h_comet/stall-rest", headers=admin, json={"reason": " "}).status_code == 422
+    assert client.post("/api/horses/h_comet/stall-rest", headers=admin, json={"reason": "Suspensory strain", "turnout": "hand_walk"}).status_code == 422
+    started = client.post("/api/horses/h_comet/stall-rest", headers=admin, json={"reason": "Suspensory strain", "turnout": "hand_walk", "hand_walk_minutes": 10, "review_date": "2026-10-07", "restrictions_notes": "cold hose twice daily"})
+    assert started.status_code == 200, started.text
+    assert started.json()["restrictions"] == {"turnout": "hand_walk", "hand_walk_minutes": 10, "notes": "cold hose twice daily"}
+    horse = db.horses.find_one({"id": "h_comet"})
+    assert horse["status"] == "stall_rest" and horse["stall_rest"]["review_date"] == "2026-10-07"
+    assert client.post("/api/horses/h_comet/stall-rest", headers=admin, json={"reason": "again", "turnout": "none"}).status_code == 409
+
+    assert [o["horse_id"] for o in client.get("/api/care/stall-rest", headers=groom).json()["orders"]] == ["h_comet"]
+    mine = client.get("/api/horses/h_comet/stall-rest", headers=owner)
+    assert mine.status_code == 200 and mine.json()["current"]["reason"] == "Suspensory strain" and mine.json()["status"] == "stall_rest"
+    assert client.get("/api/horses/h_comet/stall-rest", headers=other).status_code == 404
+
+    assert client.post("/api/horses/h_comet/stall-rest/end", headers=admin, json={"reason": "", "outcome": "returned_to_work"}).status_code == 422
+    ended = client.post("/api/horses/h_comet/stall-rest/end", headers=admin, json={"reason": "Vet cleared on review", "outcome": "returned_to_work"})
+    assert ended.status_code == 200 and ended.json()["ended_by_name"] == "Ada Admin"
+    horse = db.horses.find_one({"id": "h_comet"})
+    assert horse["status"] == "active" and "stall_rest" not in horse
+    assert client.post("/api/horses/h_comet/stall-rest/end", headers=admin, json={"reason": "x"}).status_code == 409
+    view = client.get("/api/horses/h_comet/stall-rest", headers=owner).json()
+    assert view["current"] is None and len(view["history"]) == 1 and view["history"][0]["end_reason"] == "Vet cleared on review"
+    assert db.audit_log.count_documents({"action": {"$in": ["stall_rest.started", "stall_rest.ended"]}}) == 2
+
+
+def test_care_plan_change_keeps_prior_values_tells_the_owner_and_projects_owner_safe_fields(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    admin, groom, owner, other = _headers("e2_admin", "admin"), _headers("e2_groom", "groom"), _headers("e2_owner", "horse_owner"), _headers("e2_other", "horse_owner")
+    db.horse_care_profiles.insert_one({"id": "hcp_1", "horse_id": "h_comet", "barn_id": BARN, "feeding": {"grain_feed_type": "Senior", "amount_value": 1, "amount_unit": "scoop", "staff_only_warnings": "bolts feed"}})
+    body = {"sections": {"feeding": {"grain_feed_type": "Senior low-starch", "staff_only_warnings": "bolts feed; use slow bowl"}}, "reason": "Vet advised lower starch after the laminitis scare", "effective_date": "2026-09-24", "notify_owner": True}
+    assert client.post("/api/horse-ledger/h_comet/care-plan-changes", headers=groom, json=body).status_code == 403
+    assert client.post("/api/horse-ledger/h_comet/care-plan-changes", headers=admin, json={**body, "reason": ""}).status_code == 422
+    assert client.post("/api/horse-ledger/h_comet/care-plan-changes", headers=admin, json={**body, "sections": {"feeding": {"not_a_field": 1}}}).status_code == 422
+    made = client.post("/api/horse-ledger/h_comet/care-plan-changes", headers=admin, json=body)
+    assert made.status_code == 200, made.text
+    change = made.json()
+    assert change["previous"] == {"feeding": {"grain_feed_type": "Senior", "staff_only_warnings": "bolts feed"}} and change["effective_date"] == "2026-09-24"
+    profile = db.horse_care_profiles.find_one({"horse_id": "h_comet"})
+    assert profile["feeding"]["grain_feed_type"] == "Senior low-starch" and profile["feeding"]["amount_value"] == 1  # untouched keys stay
+    update = db.owner_updates.find_one({"id": change["owner_update_id"]})
+    assert update["status"] == "published" and "feeding" in update["body"] and "lower starch" in update["body"] and "slow bowl" not in update["body"]
+    assert db.horse_ledger_audit.count_documents({"horse_id": "h_comet", "action": "care_plan_changed"}) == 1
+
+    staff = client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=groom).json()
+    assert staff["owner_view"] is False and staff["changes"][0]["previous"]["feeding"]["staff_only_warnings"] == "bolts feed"
+    mine = client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=owner)
+    assert mine.status_code == 200 and mine.json()["owner_view"] is True
+    row = mine.json()["changes"][0]
+    assert row["fields"] == {"feeding": ["grain_feed_type"]} and "previous" not in row and "sections" not in row and row["reason"].startswith("Vet advised")
+    assert client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=other).status_code == 404
+    # a change touching only staff-only keys is not shown to the owner at all
+    client.post("/api/horse-ledger/h_comet/care-plan-changes", headers=admin, json={"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "New stall", "notify_owner": False})
+    assert len(client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=owner).json()["changes"]) == 1
+    assert len(client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=admin).json()["changes"]) == 2
