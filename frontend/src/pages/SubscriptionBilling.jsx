@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 
 import { api, fmtDate as fmtDateShared } from "../lib/api";
+import AddOnCatalogCard from "../components/AddOnCatalogCard";
 import { isNativeShell, NATIVE_BILLING_NOTE, STORE_BILLING_UNAVAILABLE_NOTE, storeManagedNote } from "../lib/nativeShell";
 import {
   STORE_PROVIDERS, storeBillingAvailable, presentStorePaywall, restoreStorePurchases,
@@ -513,6 +514,9 @@ export default function SubscriptionBilling() {
           testid="usage-storage"
         />
       </div>
+
+      {/* G1 A15 (V5F-097): the add-on catalog, read-only. */}
+      <AddOnCatalogCard className="mb-12" />
 
       {/* CHANGE PLAN — inside the native shell the priced tiers are bought
           through store billing; a web-bought subscription shows a neutral

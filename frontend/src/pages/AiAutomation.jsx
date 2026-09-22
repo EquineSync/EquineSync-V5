@@ -1,8 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, ClipboardCheck, Edit3, FileSearch, FileUp, PackageCheck, RefreshCw, ShieldCheck, Sparkles, XCircle } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "../lib/api";
+import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
+import OfficialRecordsSection from "../components/OfficialRecordsSection";
+
+// G1 A15 (V5F-137): where a draft came from, without the filename or the text.
+const provenanceLine = (source) => {
+  if (!source) return null;
+  const bits = [
+    source.filename_extension ? `.${source.filename_extension}` : source.mime_type || null,
+    source.byte_size ? `${Math.max(1, Math.round(source.byte_size / 1024))} KB` : null,
+    source.sha256 ? `sha256 ${String(source.sha256).slice(0, 12)}…` : null,
+    source.uploaded_at ? `uploaded ${fmtDate(source.uploaded_at)}` : null,
+  ].filter(Boolean);
+  return bits.length ? bits.join(" · ") : null;
+};
 
 const SOURCE_TYPES = [
   ["invoice", "Invoice"],
@@ -783,6 +796,11 @@ export default function AiAutomation() {
                 <div className="min-w-0">
                   <div className="font-display text-2xl text-equine-ink truncate">{labelFor(job.source_type)}</div>
                   <div className="text-[12.5px] text-equine-inkMuted">{job.id}</div>
+                  {provenanceLine(job.source) && (
+                    <div className="text-[12px] text-equine-inkSoft mt-0.5" data-testid={`ai-draft-provenance-${job.id}`}>
+                      Source: {provenanceLine(job.source)}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-2 flex-wrap justify-end">
                   <StatusPill tone={STATUS_TONE[job.status] || "neutral"}>{labelFor(job.status)}</StatusPill>
@@ -1236,6 +1254,9 @@ export default function AiAutomation() {
           ))}
         </div>
       )}
+
+      {/* G1 A15 (V5F-143, AI-012): what the official saves wrote, with provenance. */}
+      <OfficialRecordsSection refreshKey={jobs.map((job) => `${job.id}:${job.review_status}`).join("|")} />
     </div>
   );
 }

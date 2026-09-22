@@ -343,6 +343,38 @@ def _source_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _official_record_projection(doc: Dict[str, Any], lane: str) -> Dict[str, Any]:
+    """G1 A15 (V5F-143, AI-012): a reviewed official record with its
+    provenance, and nothing private (the reviewer note is stored only as
+    presence, hash and length; even those stay off this projection)."""
+    row = {
+        "id": doc.get("id"),
+        "lane": lane,
+        "name": doc.get("name") or doc.get("title"),
+        "status": doc.get("status"),
+        "review_status": doc.get("review_status"),
+        "provenance": {
+            "ai_assisted": bool(doc.get("ai_assisted")),
+            "source_draft_job_id": doc.get("source_draft_job_id"),
+            "source_id": doc.get("source_id"),
+            "source_type": doc.get("source_type"),
+            "source_hash": doc.get("source_hash"),
+            "reviewer_role": doc.get("reviewer_role"),
+            "reviewed_at": doc.get("created_at"),
+        },
+        "created_at": doc.get("created_at"),
+        "updated_at": doc.get("updated_at"),
+    }
+    if lane == "inventory_supply":
+        row.update({"category": doc.get("category"), "quantity": doc.get("quantity"), "unit": doc.get("unit"),
+                    "storage_location": doc.get("storage_location")})
+    else:
+        row.update({"title": doc.get("title"), "type": doc.get("type"), "details": doc.get("details"),
+                    "priority": doc.get("priority"), "due_date": doc.get("due_date"),
+                    "assigned_role": doc.get("assigned_role"), "assigned_user_id": doc.get("assigned_user_id")})
+    return row
+
+
 def _job_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": doc["id"],
@@ -809,7 +841,38 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             query["review_status"] = review_status.strip()
         cursor = db[AI_JOB_COLLECTION].find(query, {"_id": 0, "prompt": 0}).sort("created_at", -1).limit(limit)
         jobs = await cursor.to_list(length=limit)
-        return {"jobs": [_job_projection(job) for job in jobs]}
+        return {"jobs": [await _with_source(job) for job in jobs]}
+
+    async def _with_source(job: Dict[str, Any]) -> Dict[str, Any]:
+        """G1 A15 (V5F-137): the job carries its source's provenance (type,
+        file extension, size, sha256, upload time; never the filename or
+        the text) so the page can show where a draft came from."""
+        out = _job_projection(job)
+        source = None
+        if job.get("source_id"):
+            source = await db[AI_SOURCE_COLLECTION].find_one({"id": job["source_id"]}, {"_id": 0})
+        out["source"] = _source_projection(source) if source else None
+        return out
+
+    @router.get("/official-records")
+    async def list_official_records(
+        lane: str = Query(..., max_length=40),
+        limit: int = Query(default=50, ge=1, le=200),
+        user=Depends(get_current_user),
+    ):
+        """G1 A15 (V5F-143): the reviewed records an official save wrote
+        (work, task and repair tickets; inventory) were written and never
+        read. Barn-scoped: anyone who may review drafts sees the barn's."""
+        _require_ai_draft_role(user)
+        if lane not in AI_OFFICIAL_SAVE_COLLECTIONS:
+            raise HTTPException(422, "Unknown official-save lane")
+        collection = AI_OFFICIAL_SAVE_COLLECTIONS[lane]
+        cursor = db[collection].find(
+            {"barn_id": resolve_barn_id(user), "ai_assisted": True, "deleted_at": None},
+            {"_id": 0},
+        ).sort("created_at", -1).limit(limit)
+        rows = await cursor.to_list(length=limit)
+        return {"lane": lane, "collection": collection, "records": [_official_record_projection(r, lane) for r in rows]}
 
     @router.get("/{job_id}")
     async def get_draft_job(job_id: str, user=Depends(get_current_user)):
@@ -820,7 +883,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         )
         if not job:
             raise HTTPException(404, "AI draft job not found")
-        return {"job": _job_projection(job)}
+        return {"job": await _with_source(job)}
 
     @router.post("/{job_id}/review")
     async def review_draft_job(
