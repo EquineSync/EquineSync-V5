@@ -203,13 +203,16 @@ def test_unverified_capabilities_are_granted_to_nobody_premium_included(monkeypa
             assert ent["capabilities"][flag] == "granted", flag
         else:
             assert ent["capabilities"][flag] == "disabled_pending_verification", flag
-    assert ent["verified_capabilities"] == ["advanced_reporting", "client_notes", "document_uploads"]
-    assert set(ent["unverified_capabilities"]) == {"messaging", "premium_provider_features"}
+    assert ent["verified_capabilities"] == ["advanced_reporting", "client_notes", "document_uploads", "messaging"]
+    # FD-2026-09-18-05: the four launch capabilities are all verified since G1 A8;
+    # no placeholder is kept, so nothing is left unverified.
+    assert ent["unverified_capabilities"] == []
 
+    free_user = _provider(FREE)
     with pytest.raises(HTTPException) as ex:
-        asyncio.run(pe.require_provider_capability(db, premium_user, "messaging"))
+        asyncio.run(pe.require_provider_capability(_DB(), free_user, "messaging"))  # no subscription row
     assert ex.value.status_code == 403
-    assert ex.value.detail["state"] == "disabled_pending_verification"
+    assert ex.value.detail["state"] == "locked"
     assert captured[-1]["action"] == "provider.capability_denied"
 
     with pytest.raises(KeyError):
@@ -222,6 +225,8 @@ def test_every_verified_capability_has_a_route_gate_and_a_ui_gate():
     # provider_documents.py gates through the module constant pdocs.CAPABILITY.
     route_src += (BACKEND / "routes" / "provider_documents.py").read_text(encoding="utf-8").replace(
         "pdocs.CAPABILITY", '"document_uploads"')
+    route_src += (BACKEND / "routes" / "provider_messaging.py").read_text(encoding="utf-8").replace(
+        "pm.CAPABILITY", '"messaging"')
     ui_src = (ROOT / "frontend" / "src" / "features" / "dashboards" / "ServiceProviderDashboard.jsx").read_text(encoding="utf-8")
     for capability in pe.VERIFIED_CAPABILITIES:
         assert re.search(rf'require_provider_capability\([^)]*"{capability}"', route_src), capability
@@ -230,10 +235,10 @@ def test_every_verified_capability_has_a_route_gate_and_a_ui_gate():
     # (core/provider_reports.py, test_service_provider_advanced_reporting.py).
     # document_uploads: provider documents, verified 19 Sep 2026 after the
     # Gate D bucket proof (test_service_provider_document_uploads.py).
-    assert pe.VERIFIED_CAPABILITIES == frozenset({"client_notes", "advanced_reporting", "document_uploads"})
-    # The catalog flags the founder approved for Premium, all accounted for.
-    assert set(pe.PREMIUM_CAPABILITIES) == {
-        "client_notes", "advanced_reporting", "premium_provider_features", "document_uploads", "messaging"}
+    # messaging: provider messaging (core/provider_messaging.py, test_service_provider_messaging.py), G1 A8.
+    assert pe.VERIFIED_CAPABILITIES == frozenset({"client_notes", "advanced_reporting", "document_uploads", "messaging"})
+    # The four launch capabilities (FD-2026-09-18-05), no placeholder.
+    assert set(pe.PREMIUM_CAPABILITIES) == {"client_notes", "advanced_reporting", "document_uploads", "messaging"}
 
 
 def test_non_provider_users_resolve_to_free_without_touching_subscriptions():

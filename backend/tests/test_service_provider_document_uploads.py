@@ -159,7 +159,7 @@ def test_capability_is_locked_for_free_plans_and_refused_for_non_providers(monke
     assert _client(OWNER, db).get("/api/service-provider/documents").status_code == 403
     assert _client(PROVIDER, db).get("/api/service-provider/documents").status_code == 200
     # The facility route works but has nothing to show.
-    assert _client(ADMIN, db).get("/api/horses/horse-1/provider-documents").json() == {"items": []}
+    assert _client(ADMIN, db).get("/api/horses/horse-1/provider-documents").json() == {"items": [], "viewer": "facility"}
 
 
 # ---------------------------------------------------------------------------
@@ -291,7 +291,9 @@ def test_document_uploads_is_verified_with_its_gate_ui_and_proof_recorded():
     assert pe.PREMIUM_CAPABILITIES["document_uploads"].startswith("Provider document uploads")
     route_src = (BACKEND / "routes" / "provider_documents.py").read_text(encoding="utf-8")
     assert route_src.count("await _gate(user, request") == 5
-    assert 'require_capability(HEALTH_READ, get_current_user)' in route_src
+    # FD-2026-09-09-28 (G1 A8): the owner reads too, so the facility check runs
+    # inside _facility_horse after the owner is recognised.
+    assert 'require_permission(user, HEALTH_READ)' in route_src and 'is_owner_of(user, horse)' in route_src
     ui_src = (ROOT / "frontend" / "src" / "features" / "dashboards" / "ServiceProviderDashboard.jsx").read_text(
         encoding="utf-8")
     for needle in ("capabilities.document_uploads", "provider-documents-locked", "not yet available",

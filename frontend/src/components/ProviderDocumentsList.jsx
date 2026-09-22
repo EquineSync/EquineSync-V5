@@ -1,0 +1,44 @@
+// FD-2026-09-09-28 (G1 A8): the owner sees every provider report on their
+// horse; the facility's staff see them under health:read. Read-only: the
+// provider who uploaded a report is the only one who can archive it.
+import React, { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
+import { FileText, Download } from "lucide-react";
+import { api, fmtDate } from "../lib/api";
+
+const KIND_LABEL = { vet_report: "Vet report", farrier_report: "Farrier report", lab_result: "Lab result",
+  treatment_plan: "Treatment plan", invoice_attachment: "Invoice attachment", other: "Other" };
+
+export default function ProviderDocumentsList({ horseId, testid = "provider-documents-list", title = "Provider reports" }) {
+  const [data, setData] = useState(null);
+  const load = useCallback(() => {
+    if (!horseId) return;
+    api.get(`/horses/${horseId}/provider-documents`).then((r) => setData(r.data)).catch(() => setData(null));
+  }, [horseId]);
+  useEffect(() => { load(); }, [load]);
+  const open = async (doc) => {
+    try { const r = await api.get(`/horses/${horseId}/provider-documents/${doc.id}/download`); window.open(r.data.url, "_blank", "noopener"); }
+    catch (err) { toast.error(err?.response?.data?.detail || "Could not open the report."); }
+  };
+  if (!data || (data.items || []).length === 0) return null;
+  return (
+    <section data-testid={testid} data-viewer={data.viewer || ""} className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
+      <div className="flex items-center gap-2 mb-2">
+        <FileText className="w-4 h-4 text-equine-lilac" />
+        <div className="label-eyebrow">{title}</div>
+      </div>
+      <p className="text-[12px] text-equine-platinum/60 mb-3">Reports and results your providers have filed on this horse. Only the provider who filed one can remove it.</p>
+      <ul className="space-y-1.5">
+        {data.items.map((d) => (
+          <li key={d.id} data-testid={`${testid}-row-${d.id}`} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[13px] py-2.5 border-b border-equine-silver/5 last:border-b-0">
+            <div className="min-w-0">
+              <div className="text-equine-ivory">{d.title || d.filename}</div>
+              <div className="text-[11.5px] text-equine-platinum/55">{KIND_LABEL[d.kind] || d.kind}{d.provider_name ? ` · ${d.provider_name}` : ""}{d.uploaded_at ? ` · ${fmtDate(d.uploaded_at)}` : ""}</div>
+            </div>
+            <button type="button" onClick={() => open(d)} data-testid={`${testid}-open-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded inline-flex items-center gap-1 shrink-0"><Download className="w-3 h-3" />Open</button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}

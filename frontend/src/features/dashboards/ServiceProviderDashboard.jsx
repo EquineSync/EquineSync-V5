@@ -65,6 +65,7 @@ export default function ServiceProviderDashboard() {
   const notesGranted = capabilities.client_notes === "granted";
   const reportingState = capabilities.advanced_reporting || "locked";
   const documentsState = capabilities.document_uploads || "locked";
+  const messagingState = capabilities.messaging || "locked";
   const isPremium = Boolean(entitlements.premium);
 
   return (
@@ -165,6 +166,7 @@ export default function ServiceProviderDashboard() {
 
           <ProviderDocumentsCard state={documentsState} horses={data.shared_horses || []} />
           <HorseCertificatesCard horses={data.shared_horses || []} />
+          <ProviderMessagesCard state={messagingState} horses={data.shared_horses || []} />
 
           <Panel
             title="Recent Visit Notes"
@@ -314,6 +316,102 @@ const sha256Hex = async (file) => {
   } catch (_) {
     return null;
   }
+};
+
+// G1 A8 (FD-2026-09-09-17, RF13): Premium messaging, grant- and ID-scoped. A
+// provider writes only about a granted horse, only to its owner, trainer or
+// the barn's admin and managers; delivery is in-app until the founder enables
+// email or SMS, and the card says so.
+const MESSAGING_COPY = {
+  locked: "Messaging with a horse's owner and barn staff is a Service Provider Premium capability. Upgrade from Billing to write about the horses you hold grants for.",
+  disabled_pending_verification: "Provider messaging is not yet available.",
+};
+
+const ProviderMessagesCard = ({ state, horses }) => {
+  const granted = state === "granted";
+  const [items, setItems] = useState([]);
+  const [horseId, setHorseId] = useState("");
+  const [recipients, setRecipients] = useState([]);
+  const [toUserId, setToUserId] = useState("");
+  const [subject, setSubject] = useState("");
+  const [body, setBody] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    if (!granted) return;
+    api.get("/service-provider/messages").then((r) => setItems(r.data?.items || [])).catch(() => setItems([]));
+  }, [granted]);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!granted || !horseId) { setRecipients([]); setToUserId(""); return; }
+    api.get("/service-provider/messages/recipients", { params: { horse_id: horseId } })
+      .then((r) => { const list = r.data?.recipients || []; setRecipients(list); setToUserId(list[0]?.user_id || ""); })
+      .catch(() => { setRecipients([]); setToUserId(""); });
+  }, [granted, horseId]);
+
+  const send = async (event) => {
+    event.preventDefault();
+    if (!horseId || !toUserId || !subject.trim() || !body.trim()) { toast.error("Choose a horse and a person, then write a subject and a message."); return; }
+    setBusy(true);
+    try {
+      await api.post("/service-provider/messages", { horse_id: horseId, to_user_id: toUserId, subject: subject.trim(), body: body.trim() });
+      toast.success("Sent. It is in their EquineSync inbox now.");
+      setSubject(""); setBody("");
+      load();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error((detail && (detail.message || detail)) || err?.message || "Could not send the message.");
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <Card hover={false} className="mb-10" data-testid="provider-messages" data-messaging-state={state}>
+      <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
+        <div className="flex items-center gap-2">
+          <FileText className="w-4 h-4 text-equine-lilac" />
+          <h2 className="font-display text-2xl text-equine-ink">Messages</h2>
+        </div>
+        <StatusPill tone={granted ? "success" : "neutral"} testid="provider-messages-pill">
+          {granted ? "Included in Premium" : labelFor(state)}
+        </StatusPill>
+      </div>
+      {!granted && (
+        <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-messages-locked">
+          {MESSAGING_COPY[state] || MESSAGING_COPY.locked}
+        </div>
+      )}
+      {granted && (
+        <>
+          <p className="text-[12.5px] text-equine-inkMuted mb-3">Write about a horse you hold a grant for, to its owner, trainer or the barn's admin and managers. Messages are delivered in EquineSync; email or text delivery is enabled by EquineSync separately.</p>
+          <form onSubmit={send} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4" data-testid="provider-message-form">
+            <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-message-horse">
+              <option value="">Horse</option>
+              {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+            </select>
+            <select value={toUserId} onChange={(e) => setToUserId(e.target.value)} className="input-luxe" data-testid="provider-message-to" disabled={!recipients.length}>
+              {recipients.length === 0 ? <option value="">Choose a horse first</option> : recipients.map((p) => <option key={p.user_id} value={p.user_id}>{p.name} · {labelFor(p.relation)}</option>)}
+            </select>
+            <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" className="input-luxe md:col-span-2" data-testid="provider-message-subject" />
+            <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Message" rows={3} className="input-luxe md:col-span-2" data-testid="provider-message-body" />
+            <div><button type="submit" disabled={busy} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-message-send">{busy ? "Sending" : "Send"}</button></div>
+          </form>
+          {items.length === 0 ? (
+            <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-messages-empty">No messages yet.</div>
+          ) : (
+            <ul className="space-y-2" data-testid="provider-messages-list">
+              {items.map((m) => (
+                <li key={m.id} data-testid={`provider-message-${m.id}`} className="rounded border border-equine-cloud px-3 py-2 text-[13px]">
+                  <div className="flex items-center justify-between gap-3"><span className="text-equine-ink font-medium">{m.subject}</span><span className="text-[11px] text-equine-inkMuted">{fmtDate(m.created_at)}</span></div>
+                  <div className="text-[11.5px] text-equine-inkMuted">{m.from_name || "You"}{m.horse_name ? ` · ${m.horse_name}` : ""}</div>
+                  <div className="mt-1 text-equine-inkMuted whitespace-pre-wrap">{m.body}</div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </Card>
+  );
 };
 
 // G1 A9 (D-V11): certificates a provider files on the owner's behalf into the

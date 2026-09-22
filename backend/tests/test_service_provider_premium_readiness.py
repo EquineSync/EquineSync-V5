@@ -56,8 +56,7 @@ PREMIUM = "service_provider_premium"
 FREE = "service_provider_free"
 PREMIUM_MONTHLY_ENV = "STRIPE_PRICE_SERVICE_PROVIDER_PREMIUM_MONTHLY"
 PREMIUM_ANNUAL_ENV = "STRIPE_PRICE_SERVICE_PROVIDER_PREMIUM_ANNUAL"
-PREMIUM_ONLY_FLAGS = ("client_notes", "document_uploads", "premium_provider_features",
-                      "advanced_reporting", "messaging")
+PREMIUM_ONLY_FLAGS = ("client_notes", "document_uploads", "advanced_reporting", "messaging")
 
 
 # ---------------------------------------------------------------------------

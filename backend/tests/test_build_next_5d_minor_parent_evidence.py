@@ -38,6 +38,8 @@ from core.minor_safety import (
 ROOT = Path(__file__).resolve().parents[2]
 STUDENT_GUARDIANS_SRC = (ROOT / "backend/routes/student_guardians.py").read_text(encoding="utf-8")
 OPERATIONS_SRC = (ROOT / "backend/routes/operations.py").read_text(encoding="utf-8")
+# G1 A8: the message chokepoint (gate, audit on block, insert, projection).
+PROVIDER_MESSAGING_SRC = (ROOT / "backend/core/provider_messaging.py").read_text(encoding="utf-8")
 
 
 def _actor():
@@ -200,9 +202,11 @@ def test_bn5d_guardian_invite_and_lesson_ready_source_evidence():
 
 
 def test_bn5d_messages_route_keeps_bn5c_guard_and_response_projection():
-    create_section = OPERATIONS_SRC.split('@router.post("/messages")', 1)[1].split("# ---------------- Service Requests", 1)[0]
+    route_section = OPERATIONS_SRC.split('@router.post("/messages")', 1)[1].split("# ---------------- Service Requests", 1)[0]
+    create_section = PROVIDER_MESSAGING_SRC.split("async def compose_message", 1)[1].split("async def recipients_for_horse", 1)[0]
     list_section = OPERATIONS_SRC.split('@router.get("/messages")', 1)[1].split('@router.post("/messages")', 1)[0]
 
+    assert "compose_message(" in route_section and "db.messages.insert_one" not in route_section
     assert "message_minor_communication_gate" in create_section
     assert create_section.index("message_minor_communication_gate") < create_section.index("db.messages.insert_one")
     assert "minor_communication.blocked" in create_section
