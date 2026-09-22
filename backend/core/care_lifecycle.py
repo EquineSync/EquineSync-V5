@@ -1,0 +1,160 @@
+"""G1 WS-E care (ES-FEAT-CARE-007 stall rest, -016 care-plan changes,
+-017 missed care).
+
+Missed care: the task engine derives "overdue" on read and nothing records
+that a horse's care was missed or tells anyone. The sweep (run from the
+materialize loop) stamps `missed_at` on a live task once its window has
+closed plus a grace period, writes one `care_misses` row per task, and puts
+one inbox notification per barn in front of every admin and barn manager.
+A manager or trainer acknowledges a miss with what was done about it.
+
+Stall rest: an order with a reason, restrictions and a review date; the
+horse's status becomes stall_rest for its duration and the order is history
+when it ends. Owners read their own horse's order.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from core.community_help import notify_users
+
+LIVE_TASK_STATUSES = ["scheduled", "due", "overdue", "in_progress"]
+MISS_GRACE_MINUTES = 60
+STALL_REST_TURNOUT = ("none", "hand_walk", "small_paddock")
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(dt: datetime) -> str:
+    return dt.isoformat()
+
+
+def _parse(s: str) -> Optional[datetime]:
+    try:
+        dt = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:24]}"
+
+
+async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = None,
+                            grace_minutes: int = MISS_GRACE_MINUTES) -> int:
+    """Stamp every live task whose window closed more than `grace_minutes`
+    ago, write its miss row, and tell each barn's managers once. Idempotent:
+    a task is stamped once."""
+    now = now or _now()
+    cutoff = _iso(now - timedelta(minutes=grace_minutes))
+    rows = await db.tasks.find(
+        {"tenant_id": tenant_id, "status": {"$in": LIVE_TASK_STATUSES}, "missed_at": None, "window_end": {"$lt": cutoff}},
+        {"_id": 0},
+    ).sort("scheduled_at", 1).to_list(2000)
+    by_barn: Dict[str, List[Dict[str, Any]]] = {}
+    for task in rows:
+        stamp = _iso(now)
+        await db.tasks.update_one({"id": task["id"]}, {"$set": {"missed_at": stamp, "updated_at": stamp}})
+        miss = {
+            "id": new_id("miss"),
+            "barn_id": task.get("barn_id"),
+            "tenant_id": tenant_id,
+            "task_id": task["id"],
+            "task_title": task.get("title"),
+            "category": task.get("category"),
+            "horse_ids": list(task.get("linked_horse_ids") or []),
+            "scheduled_at": task.get("scheduled_at"),
+            "window_end": task.get("window_end"),
+            "assignee_user_id": task.get("assignee_user_id"),
+            "missed_at": stamp,
+            "acknowledged_at": None,
+        }
+        await db.care_misses.insert_one(miss)
+        by_barn.setdefault(task.get("barn_id") or "primary", []).append(miss)
+    for barn_id, misses in by_barn.items():
+        managers = await db.users.find({"barn_id": barn_id, "role": {"$in": ["admin", "barn_manager"]}}, {"_id": 0, "id": 1}).to_list(200)
+        titles = ", ".join(m["task_title"] or m["category"] or "care task" for m in misses[:4])
+        more = f" and {len(misses) - 4} more" if len(misses) > 4 else ""
+        await notify_users(
+            db, [m["id"] for m in managers],
+            event_type="care.missed",
+            title=f"{len(misses)} care task{'s' if len(misses) != 1 else ''} missed",
+            summary=f"{titles}{more}. Open Today to acknowledge each one.",
+            resource_id=misses[0]["id"],
+            horse_ids=sorted({h for m in misses for h in m["horse_ids"]}),
+            now=now,
+        )
+    return len(rows)
+
+
+async def list_misses(db, barn_id: str, *, include_acknowledged: bool = False, limit: int = 200) -> List[Dict[str, Any]]:
+    q: Dict[str, Any] = {"barn_id": barn_id}
+    if not include_acknowledged:
+        q["acknowledged_at"] = None
+    rows = await db.care_misses.find(q, {"_id": 0}).sort("missed_at", -1).to_list(limit)
+    horse_ids = sorted({h for r in rows for h in (r.get("horse_ids") or [])})
+    names = {}
+    if horse_ids:
+        for h in await db.horses.find({"id": {"$in": horse_ids}}, {"_id": 0, "id": 1, "name": 1}).to_list(500):
+            names[h["id"]] = h.get("name")
+    for r in rows:
+        r["horse_names"] = [names.get(h) or h for h in (r.get("horse_ids") or [])]
+    return rows
+
+
+async def acknowledge_miss(db, miss: Dict[str, Any], user: Dict[str, Any], *, reason: str, action_taken: str) -> Dict[str, Any]:
+    now = _iso(_now())
+    await db.care_misses.update_one({"id": miss["id"]}, {"$set": {
+        "acknowledged_at": now, "acknowledged_by_user_id": user.get("id"), "acknowledged_by_name": user.get("full_name"),
+        "reason": reason[:1000], "action_taken": action_taken[:1000],
+    }})
+    return await db.care_misses.find_one({"id": miss["id"]}, {"_id": 0})
+
+
+async def current_stall_rest(db, horse_id: str) -> Optional[Dict[str, Any]]:
+    return await db.stall_rest_orders.find_one({"horse_id": horse_id, "ended_at": None}, {"_id": 0})
+
+
+async def start_stall_rest(db, horse: Dict[str, Any], user: Dict[str, Any], *, reason: str, review_date: Optional[str],
+                           turnout: str, hand_walk_minutes: Optional[int], restrictions_notes: Optional[str],
+                           started_at: Optional[str]) -> Dict[str, Any]:
+    now = _iso(_now())
+    order = {
+        "id": new_id("sro"),
+        "barn_id": horse.get("barn_id"),
+        "horse_id": horse["id"],
+        "horse_name": horse.get("name"),
+        "reason": reason[:1000],
+        "review_date": review_date,
+        "restrictions": {"turnout": turnout, "hand_walk_minutes": hand_walk_minutes, "notes": (restrictions_notes or "")[:1000]},
+        "previous_status": horse.get("status"),
+        "started_at": started_at or now,
+        "started_by_user_id": user.get("id"),
+        "started_by_name": user.get("full_name"),
+        "ended_at": None,
+        "created_at": now,
+    }
+    await db.stall_rest_orders.insert_one(order)
+    await db.horses.update_one({"id": horse["id"]}, {"$set": {
+        "status": "stall_rest",
+        "stall_rest": {"order_id": order["id"], "reason": order["reason"], "review_date": review_date, "restrictions": order["restrictions"], "started_at": order["started_at"]},
+        "updated_at": now,
+    }})
+    order.pop("_id", None)
+    return order
+
+
+async def end_stall_rest(db, horse: Dict[str, Any], order: Dict[str, Any], user: Dict[str, Any], *, reason: str, outcome: str) -> Dict[str, Any]:
+    now = _iso(_now())
+    await db.stall_rest_orders.update_one({"id": order["id"]}, {"$set": {
+        "ended_at": now, "ended_by_user_id": user.get("id"), "ended_by_name": user.get("full_name"),
+        "end_reason": reason[:1000], "outcome": outcome,
+    }})
+    restored = order.get("previous_status") if order.get("previous_status") not in (None, "stall_rest") else "active"
+    await db.horses.update_one({"id": horse["id"]}, {"$set": {"status": "rehab" if outcome == "to_rehab" else restored, "updated_at": now}, "$unset": {"stall_rest": ""}})
+    return await db.stall_rest_orders.find_one({"id": order["id"]}, {"_id": 0})

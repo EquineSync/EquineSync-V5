@@ -1,0 +1,32 @@
+// G1 WS-E: staff record a reasoned change and see the prior value; the owner sees fields, not values.
+import React from "react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
+import { api } from "../lib/api";
+import CarePlanChangesPanel from "./CarePlanChangesPanel";
+
+test("staff see the prior value and record a change with a reason, telling the owner", async () => {
+  api.get.mockResolvedValue({ data: { owner_view: false, changes: [{ id: "c1", sections: { feeding: { grain_feed_type: "Senior low-starch" } }, previous: { feeding: { grain_feed_type: "Senior" } }, reason: "Vet advised", effective_date: "2026-09-24", created_by_name: "Ada", owner_update_id: "ou1" }] } });
+  api.post.mockResolvedValue({ data: {} });
+  render(<CarePlanChangesPanel horseId="h1" canEdit />);
+  expect(await screen.findByTestId("care-plan-change-c1")).toHaveTextContent("Senior");
+  expect(screen.getByTestId("care-plan-change-c1")).toHaveTextContent("Senior low-starch");
+  expect(screen.getByTestId("care-plan-change-c1")).toHaveTextContent("owner told");
+  await userEvent.selectOptions(screen.getByTestId("care-plan-section"), "turnout");
+  await userEvent.selectOptions(screen.getByTestId("care-plan-field"), "turnout_group");
+  await userEvent.type(screen.getByTestId("care-plan-value"), "Quiet paddock");
+  expect(screen.getByTestId("care-plan-submit")).toBeDisabled();
+  await userEvent.type(screen.getByTestId("care-plan-reason"), "Bullied in the big group");
+  await userEvent.click(screen.getByTestId("care-plan-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horse-ledger/h1/care-plan-changes", { sections: { turnout: { turnout_group: "Quiet paddock" } }, reason: "Bullied in the big group", effective_date: null, notify_owner: true }));
+});
+
+test("the owner sees which fields changed, when and why, and no form", async () => {
+  api.get.mockResolvedValue({ data: { owner_view: true, changes: [{ id: "c1", fields: { feeding: ["grain_feed_type"] }, reason: "Vet advised", effective_date: "2026-09-24", created_by_name: "Ada" }] } });
+  render(<CarePlanChangesPanel horseId="h1" ownerView />);
+  expect(await screen.findByTestId("care-plan-change-c1")).toHaveTextContent("Feeding: grain feed type");
+  expect(screen.getByTestId("care-plan-change-c1")).toHaveTextContent("Vet advised");
+  expect(screen.queryByTestId("care-plan-change-form")).not.toBeInTheDocument();
+});

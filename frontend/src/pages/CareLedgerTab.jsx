@@ -26,6 +26,7 @@ import { enqueue as enqueueWrite, subscribe as subscribeWriteQueue } from "../li
 import PendingWrites from "../components/PendingWrites";
 import SyncConflictsCard from "../components/SyncConflictsCard";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
+import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
 import { useAuth } from "../context/AuthContext";
 import { buildHorseOpsDraftKey, clearHorseOpsDraft, loadHorseOpsDraft, saveHorseOpsDraft } from "../lib/horseOpsDrafts";
@@ -620,6 +621,11 @@ export default function CareLedgerTab({ horseId }) {
           role={role}
           onTransition={() => refetch()}
         />
+      ) : null}
+
+      {/* G1 WS-E (ES-FEAT-CARE-016): reasoned care-plan changes with the prior values kept */}
+      {STAFF_ROLES.has(role) && !isOwner ? (
+        <CarePlanChangesPanel horseId={horseId} canEdit={canEdit} className="mt-6" />
       ) : null}
 
       {/* History — Phase HorseOps-1D. Staff-only. */}
