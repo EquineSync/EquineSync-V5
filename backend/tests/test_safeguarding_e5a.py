@@ -1,0 +1,141 @@
+"""G1 WS-E safeguarding (HLF-114 restricted or disputed guardian authority,
+HLF-115 protected reporting and the guardian-notice exception, HLF-116
+emergency veterinary authorization limits). HLF-118 is in
+test_community_help_hlf118.py on that router's harness. In-process."""
+from __future__ import annotations
+
+from core.auth import create_token
+from core.minor_safety import WORKFLOW_LESSON_READY, guardian_minor_workflow_gate
+
+BARN = "barn_e5"
+
+
+def _headers(user_id: str, role: str, barn: str = BARN):
+    return {"Authorization": f"Bearer {create_token(user_id, role, barn)}"}
+
+
+def _seed(db):
+    db.barns.insert_one({"id": BARN, "name": "E5 Barn", "status": "active"})
+    for uid, role, name, barn in (("e5_admin", "admin", "Ada Admin", BARN), ("e5_mgr", "barn_manager", "Max Manager", BARN),
+                                  ("e5_trainer", "trainer", "Tess Trainer", BARN), ("e5_groom", "groom", "Gus Groom", BARN),
+                                  ("e5_parent", "parent", "Pat Parent", BARN), ("e5_parent2", "parent", "Perry Parent", BARN),
+                                  ("e5_owner", "horse_owner", "Olive Owner", BARN), ("e5_other", "horse_owner", "Oscar Other", BARN),
+                                  ("e5_teen", "rider", "Tina Teen", BARN)):
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": name, "role": role, "barn_id": barn,
+                             "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.horses.insert_one({"id": "h_comet", "barn_id": BARN, "name": "Comet", "status": "active", "owner_id": "e5_owner"})
+
+
+def _student(db, sid="stu_teen", user_id="e5_teen", birth="2011-05-01"):
+    db.student_profiles.insert_one({"id": sid, "barn_id": BARN, "full_name": "Tina Teen", "birthdate": birth, "minor_status": "minor_13_17",
+                                    "user_id": user_id, "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
+    db.riders.insert_one({"id": "rider_teen", "barn_id": BARN, "full_name": "Tina Teen", "student_profile_id": sid, "minor_status": "minor_13_17"})
+
+
+def test_guardian_authority_can_be_restricted_and_the_gate_honours_it(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db); _student(db)
+    admin, groom = _headers("e5_admin", "admin"), _headers("e5_groom", "groom")
+    link = client.post("/api/student-profiles/stu_teen/guardian-links", headers=admin, json={"guardian_user_id": "e5_parent", "relationship": "parent", "is_primary": True})
+    assert link.status_code in (200, 201), link.text
+    link_id = link.json().get("id") or link.json().get("link", {}).get("id")
+    assert link_id
+    listed = client.get("/api/student-profiles/stu_teen/guardian-links", headers=admin)
+    assert listed.status_code == 200 and listed.json()["links"][0]["guardian_name"] == "Pat Parent" and "LESSON_PARTICIPATION" in listed.json()["authority_scopes"]
+
+    assert client.post(f"/api/student-profiles/stu_teen/guardian-links/{link_id}/restrict", headers=groom, json={"restricted_scopes": ["LESSON_PARTICIPATION"], "reason": "x"}).status_code == 403
+    assert client.post(f"/api/student-profiles/stu_teen/guardian-links/{link_id}/restrict", headers=admin, json={"reason": "no scope"}).status_code == 422
+    assert client.post(f"/api/student-profiles/stu_teen/guardian-links/{link_id}/restrict", headers=admin, json={"restricted_scopes": ["NOT_A_SCOPE"], "reason": "x"}).status_code == 422
+    restricted = client.post(f"/api/student-profiles/stu_teen/guardian-links/{link_id}/restrict", headers=admin,
+                             json={"restricted_scopes": ["LESSON_PARTICIPATION"], "reason": "Family court order of 12 Sep limits lesson decisions to the other parent", "evidence_reference": "FC-2026-0912"})
+    assert restricted.status_code == 200, restricted.text
+    assert restricted.json()["link"]["restricted_scopes"] == ["LESSON_PARTICIPATION"] and restricted.json()["link"]["restriction"]["evidence_reference"] == "FC-2026-0912"
+    assert restricted.json()["lesson_ready_decision"] != "allow"
+    # the only guardian is restricted for lessons: the authority gate refuses the student for lessons, for that reason
+    def authority():
+        student = db.student_profiles.find_one({"id": "stu_teen"}, {"_id": 0})
+        links = list(db.guardian_links.find({"student_profile_id": "stu_teen", "status": "active"}, {"_id": 0}))
+        return guardian_minor_workflow_gate(workflow=WORKFLOW_LESSON_READY, students=[student], guardian_links=links, barn_id=BARN, consent_required=False)
+    gate = authority()
+    assert gate["decision"] != "allow" and gate["internal_reason_code"] == "GUARDIAN_AUTHORITY_RESTRICTED"
+    assert db.audit_log.count_documents({"action": "student_guardian.link_restricted", "resource_id": link_id}) == 1
+
+    # a dispute alone blocks too; lifting needs a reason and restores the authority
+    disputed = client.post(f"/api/student-profiles/stu_teen/guardian-links/{link_id}/restrict", headers=admin, json={"disputed": True, "reason": "Conflicting instructions from the two parents"})
+    assert disputed.status_code == 200 and disputed.json()["link"]["disputed"] is True
+    assert client.post(f"/api/student-profiles/stu_teen/guardian-links/{link_id}/restrict/lift", headers=admin, json={"reason": ""}).status_code == 422
+    lifted = client.post(f"/api/student-profiles/stu_teen/guardian-links/{link_id}/restrict/lift", headers=admin, json={"reason": "Order lifted 20 Sep"})
+    assert lifted.status_code == 200 and lifted.json()["link"]["disputed"] is False and lifted.json()["link"]["restricted_scopes"] == []
+    assert len(lifted.json()["link"]["restriction_history"]) == 3
+    assert authority()["decision"] == "allow"
+    disputed_again = client.post(f"/api/student-profiles/stu_teen/guardian-links/{link_id}/restrict", headers=admin, json={"disputed": True, "reason": "Court date pending"})
+    assert disputed_again.status_code == 200 and authority()["internal_reason_code"] == "GUARDIAN_LINK_DISPUTED"
+
+
+def test_protected_report_is_read_by_leads_only_never_its_subject_and_withholds_the_guardian_copy(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db); _student(db)
+    admin, mgr, groom, parent = _headers("e5_admin", "admin"), _headers("e5_mgr", "barn_manager"), _headers("e5_groom", "groom"), _headers("e5_parent", "parent")
+    for gid in ("e5_parent", "e5_parent2"):
+        r = client.post("/api/student-profiles/stu_teen/guardian-links", headers=admin, json={"guardian_user_id": gid, "relationship": "parent", "is_primary": gid == "e5_parent"})
+        assert r.status_code in (200, 201), r.text
+
+    # before any report, a staff message to the teen copies both guardians
+    before = client.post("/api/messages", headers=admin, json={"subject": "Lesson time", "body": "Moved to 4pm", "to_user_id": "e5_teen", "student_profile_id": "stu_teen", "guardian_user_ids": ["e5_parent", "e5_parent2"], "visibility": "staff_only"})
+    assert before.status_code == 200, before.text
+    row = db.messages.find_one({"id": before.json()["id"]})
+    assert set(row.get("guardian_user_ids") or []) == {"e5_parent", "e5_parent2"}
+
+    # a groom opens a protected report about the manager, naming the student
+    assert client.post("/api/safeguarding/reports", headers=groom, json={"details": "short"}).status_code == 422
+    assert client.post("/api/safeguarding/reports", headers=groom, json={"details": "I have a concern about myself, oddly.", "about_user_id": "e5_groom"}).status_code == 422
+    opened = client.post("/api/safeguarding/reports", headers=groom, json={"details": "Pat Parent shouted at Tina after the lesson and grabbed her arm in the aisle.", "about_user_id": "e5_parent", "student_profile_id": "stu_teen"})
+    assert opened.status_code == 201, opened.text
+    rid = opened.json()["id"]
+    assert opened.json()["guardian_notice_exception"] is True and opened.json()["status"] == "open"
+    # leads are told, never the subject or the reporter
+    told = sorted(n["user_id"] for n in db.notifications.find({"event_type": "safeguarding.report_opened"}))
+    assert told == ["e5_admin", "e5_mgr"]
+    audit = db.audit_log.find_one({"action": "safeguarding.report_opened", "resource_id": rid})
+    assert audit and "shouted" not in str(audit) and "e5_parent" not in str(audit.get("metadata"))
+
+    # the reporter sees their own; a lead sees it; the subject (a parent, not a lead) sees nothing; a lead who is the subject would not
+    mine = client.get("/api/safeguarding/reports", headers=groom).json()
+    assert mine["is_lead"] is False and [r["id"] for r in mine["mine"]] == [rid] and mine["reports"] == []
+    leads = client.get("/api/safeguarding/reports", headers=mgr).json()
+    assert leads["is_lead"] is True and [r["id"] for r in leads["reports"]] == [rid] and leads["reports"][0]["reported_by_name"] == "Gus Groom"
+    assert client.get("/api/safeguarding/reports", headers=parent).json()["reports"] == []
+
+    # while it is open, Pat is not copied on messages to Tina; Perry still is
+    during = client.post("/api/messages", headers=admin, json={"subject": "Reminder", "body": "Helmet check", "to_user_id": "e5_teen", "student_profile_id": "stu_teen", "guardian_user_ids": ["e5_parent", "e5_parent2"], "visibility": "staff_only"})
+    assert during.status_code == 200, during.text
+    row = db.messages.find_one({"id": during.json()["id"]})
+    assert row["minor_recipient_policy"]["guardian_notice_exceptions"] == ["e5_parent"] and "e5_parent" not in (row.get("participant_user_ids") or [])
+    assert set(row.get("guardian_user_ids") or []) == {"e5_parent2"}
+
+    # closing needs a lead who is not the reporter, an outcome and a note
+    assert client.post(f"/api/safeguarding/reports/{rid}/close", headers=groom, json={"outcome": "referred_externally", "note": "x"}).status_code == 403
+    assert client.post(f"/api/safeguarding/reports/{rid}/close", headers=mgr, json={"outcome": "made_up", "note": "x"}).status_code == 422
+    closed = client.post(f"/api/safeguarding/reports/{rid}/close", headers=mgr, json={"outcome": "referred_externally", "note": "Referred to the safeguarding officer; contact restriction recorded."})
+    assert closed.status_code == 200 and closed.json()["status"] == "closed" and closed.json()["closed_by_name"] == "Max Manager"
+    assert client.post(f"/api/safeguarding/reports/{rid}/close", headers=mgr, json={"outcome": "withdrawn", "note": "again"}).status_code == 409
+    after = client.post("/api/messages", headers=admin, json={"subject": "Later", "body": "All clear", "to_user_id": "e5_teen", "student_profile_id": "stu_teen", "guardian_user_ids": ["e5_parent", "e5_parent2"], "visibility": "staff_only"})
+    assert set(db.messages.find_one({"id": after.json()["id"]}).get("guardian_user_ids") or []) == {"e5_parent", "e5_parent2"}
+
+
+def test_emergency_vet_authorization_is_the_owners_and_staff_read_it(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    owner, other, mgr = _headers("e5_owner", "horse_owner"), _headers("e5_other", "horse_owner"), _headers("e5_mgr", "barn_manager")
+    assert client.get("/api/horses/h_comet/emergency-authorization", headers=mgr).json() == {"horse_id": "h_comet", "horse_name": "Comet", "viewer": "facility", "can_edit": False, "set": False,
+        "authorized": None, "max_amount": None, "currency": None, "call_owner_first": None, "conditions": None, "preferred_vet": None, "preferred_vet_phone": None, "notes": None, "updated_at": None, "updated_by_name": None}
+    assert client.put("/api/horses/h_comet/emergency-authorization", headers=mgr, json={"authorized": True, "max_amount": 500}).status_code == 403
+    assert client.put("/api/horses/h_comet/emergency-authorization", headers=other, json={"authorized": True, "max_amount": 500}).status_code == 404
+    assert client.put("/api/horses/h_comet/emergency-authorization", headers=owner, json={"authorized": True}).status_code == 422
+    assert client.put("/api/horses/h_comet/emergency-authorization", headers=owner, json={"authorized": True, "max_amount": "lots"}).status_code == 422
+    saved = client.put("/api/horses/h_comet/emergency-authorization", headers=owner, json={"authorized": True, "max_amount": 2500, "call_owner_first": True, "conditions": "Colic or laceration; no surgery without me", "preferred_vet": "Dr Vet", "preferred_vet_phone": "555-0200"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["set"] is True and saved.json()["max_amount"] == 2500.0 and saved.json()["currency"] == "USD" and saved.json()["updated_by_name"] == "Olive Owner"
+    seen = client.get("/api/horses/h_comet/emergency-authorization", headers=mgr).json()
+    assert seen["authorized"] is True and seen["conditions"].startswith("Colic") and seen["can_edit"] is False
+    assert db.audit_log.count_documents({"action": "horse.emergency_authorization_set", "resource_id": "h_comet"}) == 1

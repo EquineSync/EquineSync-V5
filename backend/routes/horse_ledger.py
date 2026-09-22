@@ -40,7 +40,7 @@ from datetime import datetime, timezone
 import uuid
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from core import field_reliability as _fr
 
@@ -906,6 +906,122 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return uid in (horse.get("secondary_owner_ids") or [])
 
     # ---------------- PATCH care-profile (section-scoped) ----------------
+    def _validate_care_profile_body(body: Any):
+        """Shared by the section PATCH and the reasoned care-plan change
+        (G1 WS-E, ES-FEAT-CARE-016): the same sections, keys and shapes."""
+        if not isinstance(body, dict) or not body:
+            raise HTTPException(422, "Empty body.")
+        unknown_sections = [s for s in body if s not in _SECTION_WRITABLE]
+        if unknown_sections:
+            raise HTTPException(422, f"Unknown section: {unknown_sections[0]!r}")
+        updates = {}
+        changed_paths = []
+        for section, section_body in body.items():
+            if not isinstance(section_body, dict):
+                raise HTTPException(422, f"Section {section!r} must be an object.")
+            allowed = _SECTION_WRITABLE[section]
+            for k in section_body:
+                if k not in allowed:
+                    raise HTTPException(422, f"Field {section}.{k!r} not editable.")
+            if section == "hay_access" and "hay_nets" in section_body:
+                if not _hay_nets_ok(section_body["hay_nets"]):
+                    raise HTTPException(422, "Max 6 hay nets per horse.")
+            for nested_key, validator in _NESTED_VALIDATORS.get(section, {}).items():
+                if nested_key in section_body and not validator(section_body[nested_key]):
+                    raise HTTPException(422, f"Invalid shape for {section}.{nested_key}.")
+            updates[section] = section_body
+            for k in section_body:
+                changed_paths.append(f"{section}.{k}")
+        return updates, changed_paths
+
+    def _owner_visible_change_labels(updates: Dict[str, Any]) -> set:
+        out = set()
+        for section, section_body in updates.items():
+            safe = _OWNER_SAFE_KEYS.get(section)
+            if safe and any(k in safe for k in section_body):
+                out.add(section.replace("_", " "))
+        return out
+
+    @router.post("/horse-ledger/{horse_id}/care-plan-changes")
+    async def create_care_plan_change(horse_id: str, body: Dict[str, Any], request: Request,
+                                      user=Depends(get_current_user)):
+        """G1 WS-E (ES-FEAT-CARE-016): a care-plan change is the section PATCH
+        with a reason, an effective date, the values it replaced kept on the
+        record, and (when asked) a published owner update. Owners read the
+        history through GET; staff see the values, owners the fields."""
+        horse = await _load_horse_or_404(horse_id, user)
+        _require_mutator(user, horse)
+        reason = str((body or {}).get("reason") or "").strip()
+        if not reason:
+            raise HTTPException(422, "A care-plan change needs its reason.")
+        updates, changed_paths = _validate_care_profile_body((body or {}).get("sections"))
+        existing = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
+        previous = {section: {k: (existing.get(section) or {}).get(k) for k in section_body}
+                    for section, section_body in updates.items()}
+        now_iso = datetime.now(timezone.utc).isoformat()
+        import uuid as _uuid
+        await db.horse_care_profiles.update_one(
+            {"horse_id": horse_id},
+            {"$set": {**{f"{s}.{k}": v for s, sb in updates.items() for k, v in sb.items()},
+                      "updated_at": now_iso, "updated_by": user.get("id"), "barn_id": horse["barn_id"]},
+             "$setOnInsert": {"id": f"hcp_{_uuid.uuid4().hex[:24]}", "horse_id": horse_id, "created_at": now_iso}},
+            upsert=True,
+        )
+        change = {
+            "id": f"cpc_{_uuid.uuid4().hex[:24]}",
+            "horse_id": horse_id, "barn_id": horse["barn_id"],
+            "sections": updates, "previous": previous, "changed_paths": changed_paths,
+            "reason": reason[:1000],
+            "effective_date": (body or {}).get("effective_date") or now_iso[:10],
+            "notify_owner": bool((body or {}).get("notify_owner")),
+            "created_at": now_iso, "created_by_user_id": user.get("id"), "created_by_name": user.get("full_name"),
+        }
+        await db.care_plan_changes.insert_one(change)
+        for section in updates:
+            await _emit_audit(horse_id, horse["barn_id"], user, section=section, action="care_plan_changed",
+                              field_paths=[p for p in changed_paths if p.startswith(section + ".")],
+                              sensitivity=_SECTION_SENSITIVITY.get(section, "staff_only"))
+        if change["notify_owner"]:
+            labels = ", ".join(sorted(_owner_visible_change_labels(updates)))
+            update_doc = {
+                "id": f"ou_{_uuid.uuid4().hex[:24]}", "horse_id": horse_id, "barn_id": horse["barn_id"],
+                "body": f"Care plan updated ({labels or 'care routine'}) from {change['effective_date']}: {reason[:400]}",
+                "kind": "routine", "visibility": "owner_facing", "sensitive": False,
+                "author_user_id": user.get("id"), "status": "published", "published_at": now_iso, "published_by": user.get("id"),
+                "reviewed_by": None, "review_note": None, "archived_at": None, "archived_by": None,
+                "source": {"kind": "care_plan_change", "id": change["id"]},
+                "created_at": now_iso, "updated_at": now_iso,
+            }
+            await db.owner_updates.insert_one(update_doc)
+            change["owner_update_id"] = update_doc["id"]
+            await db.care_plan_changes.update_one({"id": change["id"]}, {"$set": {"owner_update_id": update_doc["id"]}})
+        change.pop("_id", None)
+        return change
+
+    @router.get("/horse-ledger/{horse_id}/care-plan-changes")
+    async def list_care_plan_changes(horse_id: str, user=Depends(get_current_user)):
+        horse = await _load_horse_or_404(horse_id, user)
+        role = (user.get("role") or "").strip().lower()
+        owner_view = role in {"horse_owner", "parent"}
+        if owner_view and not _owner_of(user, horse) and user.get("id") not in (horse.get("lessee_user_ids") or []):
+            raise HTTPException(404, "Horse not found")
+        rows = await db.care_plan_changes.find({"horse_id": horse_id, "barn_id": horse["barn_id"]}, {"_id": 0}).sort("created_at", -1).to_list(200)
+        if not owner_view:
+            return {"owner_view": False, "changes": rows}
+        projected = []
+        for r in rows:
+            fields = {}
+            for section, section_body in (r.get("sections") or {}).items():
+                safe = _OWNER_SAFE_KEYS.get(section) or frozenset()
+                keys = [k for k in section_body if k in safe]
+                if keys:
+                    fields[section] = keys
+            if not fields:
+                continue  # nothing the owner may see changed
+            projected.append({"id": r["id"], "effective_date": r.get("effective_date"), "reason": r.get("reason"),
+                              "created_at": r.get("created_at"), "created_by_name": r.get("created_by_name"), "fields": fields})
+        return {"owner_view": True, "changes": projected}
+
     @router.patch("/horse-ledger/{horse_id}/care-profile")
     async def patch_care_profile(horse_id: str, body: Dict[str, Any],
                                  user=Depends(get_current_user)):

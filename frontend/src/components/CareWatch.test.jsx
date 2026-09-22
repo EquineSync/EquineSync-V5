@@ -1,0 +1,41 @@
+// G1 WS-E: missed care is acknowledged with a reason and an action; stall-rest restrictions are on Today.
+import React from "react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s, fmtTime: () => "" }));
+jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
+import { api } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import CareWatch, { restrictionText } from "./CareWatch";
+
+function mockLoads() {
+  api.get.mockImplementation((url) => {
+    if (url === "/care/missed") return Promise.resolve({ data: { misses: [{ id: "m1", task_title: "Bute for Comet", horse_names: ["Comet"], scheduled_at: "2026-09-23", missed_at: "2026-09-23" }] } });
+    if (url === "/care/stall-rest") return Promise.resolve({ data: { orders: [{ id: "o1", horse_id: "h1", horse_name: "Comet", reason: "Suspensory", review_date: "2026-10-07", restrictions: { turnout: "hand_walk", hand_walk_minutes: 10, notes: "cold hose" } }] } });
+    return Promise.resolve({ data: {} });
+  });
+}
+
+test("a manager acknowledges a miss with reason and action; stall-rest restrictions are shown", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  mockLoads();
+  api.post.mockResolvedValue({ data: {} });
+  render(<CareWatch />);
+  expect(await screen.findByTestId("care-stall-rest-h1")).toHaveTextContent("hand walk 10 min/day · cold hose");
+  await userEvent.click(screen.getByTestId("care-miss-ack-m1"));
+  expect(screen.getByTestId("care-miss-confirm-m1")).toBeDisabled();
+  await userEvent.type(screen.getByTestId("care-miss-reason-m1"), "Short-staffed");
+  await userEvent.type(screen.getByTestId("care-miss-action-m1"), "Given at 21:00");
+  await userEvent.click(screen.getByTestId("care-miss-confirm-m1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/care/missed/m1/acknowledge", { reason: "Short-staffed", action_taken: "Given at 21:00" }));
+});
+
+test("a groom sees the miss but has no acknowledge control", async () => {
+  useAuth.mockReturnValue({ user: { role: "groom" } });
+  mockLoads();
+  render(<CareWatch />);
+  expect(await screen.findByTestId("care-miss-m1")).toHaveTextContent("Bute for Comet · Comet");
+  expect(screen.queryByTestId("care-miss-ack-m1")).not.toBeInTheDocument();
+  expect(restrictionText({ turnout: "none" })).toBe("no turnout");
+});

@@ -1,0 +1,45 @@
+// G1 WS-E communications: attachments ride the send, and a reader acknowledges once.
+import React from "react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: () => "today" }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "me", role: "barn_manager" } }) }));
+jest.mock("../lib/uploads", () => ({ sha256Hex: jest.fn().mockResolvedValue("abc"), putToIntent: jest.fn().mockResolvedValue(undefined) }));
+import { api } from "../lib/api";
+import Messaging from "./Messaging";
+
+const inbox = [
+  { id: "m1", subject: "Farrier Friday", body: "Bring Comet in", visibility: "staff_only", from_user_id: "other", from_name: "Max", created_at: "x", read_by: [], attachments: [{ id: "a1", filename: "schedule.pdf" }] },
+  { id: "m2", subject: "Mine", body: "Sent by me", visibility: "staff_only", from_user_id: "me", from_name: "Me", created_at: "x", read_by: [{ user_id: "other", name: "Max", at: "x" }], attachments: [] },
+];
+
+test("a reader acknowledges another's message; the sender sees who read theirs", async () => {
+  api.get.mockResolvedValue({ data: inbox });
+  api.post.mockResolvedValue({ data: {} });
+  render(<Messaging />);
+  expect(await screen.findByTestId("message-ack-m1")).toBeInTheDocument();
+  expect(screen.getByTestId("message-read-by-m2")).toHaveTextContent("Read by Max");
+  expect(screen.queryByTestId("message-ack-m2")).not.toBeInTheDocument();
+  expect(screen.getByTestId("message-attachment-a1")).toHaveTextContent("schedule.pdf");
+  fireEvent.click(screen.getByTestId("message-ack-m1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages/m1/read"));
+});
+
+test("sending with a file mints an intent, confirms it and sends the attachment id", async () => {
+  api.get.mockResolvedValue({ data: [] });
+  api.post.mockImplementation((url) => {
+    if (url === "/messages/attachments/upload-intent") return Promise.resolve({ data: { attachment: { id: "att1" }, upload: { upload_url: "stub", upload_method: "STUB" } } });
+    return Promise.resolve({ data: {} });
+  });
+  render(<Messaging />);
+  await screen.findByTestId("message-form");
+  fireEvent.change(screen.getByPlaceholderText("Subject"), { target: { value: "Vet report" } });
+  fireEvent.change(screen.getByPlaceholderText("Message…"), { target: { value: "Attached" } });
+  const file = new File(["%PDF"], "report.pdf", { type: "application/pdf" });
+  fireEvent.change(screen.getByTestId("message-attachments"), { target: { files: [file] } });
+  expect(screen.getByTestId("message-attachment-names")).toHaveTextContent("report.pdf");
+  fireEvent.click(screen.getByTestId("message-send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages/attachments/upload-intent", { filename: "report.pdf", mime_type: "application/pdf", byte_size: 4 }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages/attachments/att1/confirm", expect.objectContaining({ byte_size: 4 })));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages", { subject: "Vet report", body: "Attached", visibility: "staff_only", attachment_ids: ["att1"] }));
+});

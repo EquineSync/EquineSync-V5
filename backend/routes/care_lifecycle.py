@@ -1,0 +1,135 @@
+"""G1 WS-E care routes: missed care, stall rest (ES-FEAT-CARE-017, -007)."""
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+
+from core import audit
+from core import care_lifecycle as cl
+from core.horse_scope import horse_read_filter
+from core.leasee_grants import is_owner_of
+from core.permissions import require_capability
+from core.tenancy import barn_filter, resolve_barn_id
+
+STAFF = {"admin", "barn_manager", "trainer", "groom", "working_student"}
+
+
+class AcknowledgeMissIn(BaseModel):
+    reason: str
+    action_taken: str
+
+
+class StallRestIn(BaseModel):
+    reason: str
+    review_date: Optional[str] = None
+    turnout: str = "none"
+    hand_walk_minutes: Optional[int] = None
+    restrictions_notes: Optional[str] = None
+    started_at: Optional[str] = None
+
+
+class EndStallRestIn(BaseModel):
+    reason: str
+    outcome: str = "returned_to_work"  # returned_to_work | to_rehab
+
+
+def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
+    router = APIRouter(tags=["care-lifecycle"])
+
+    async def _horse_for_reader(horse_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+        """Staff in the barn, or the horse's own owner; anyone else 404s."""
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
+        if not horse:
+            raise HTTPException(404, "Horse not found")
+        role = (user.get("role") or "").strip().lower()
+        if role in STAFF or is_owner_of(user, horse) or user.get("id") in (horse.get("lessee_user_ids") or []):
+            return horse
+        raise HTTPException(404, "Horse not found")
+
+    @router.get("/care/missed")
+    async def list_missed_care(include_acknowledged: bool = False, user=Depends(get_current_user)):
+        if (user.get("role") or "").strip().lower() not in STAFF:
+            raise HTTPException(403, "Staff only")
+        return {"misses": await cl.list_misses(db, resolve_barn_id(user), include_acknowledged=include_acknowledged)}
+
+    @router.post(
+        "/care/missed/{miss_id}/acknowledge",
+        dependencies=[Depends(require_capability("care:acknowledge_miss", get_current_user))],
+    )
+    async def acknowledge_missed_care(miss_id: str, body: AcknowledgeMissIn, request: Request, user=Depends(get_current_user)):
+        miss = await db.care_misses.find_one(barn_filter(user, {"id": miss_id}), {"_id": 0})
+        if not miss:
+            raise HTTPException(404, "Missed-care record not found")
+        if miss.get("acknowledged_at"):
+            raise HTTPException(409, "Already acknowledged")
+        if not (body.reason or "").strip() or not (body.action_taken or "").strip():
+            raise HTTPException(422, "Say why it was missed and what was done about it")
+        out = await cl.acknowledge_miss(db, miss, user, reason=body.reason.strip(), action_taken=body.action_taken.strip())
+        await audit.record(action="care.miss_acknowledged", user=user, request=request, resource_type="care_miss", resource_id=miss_id,
+                           outcome="success", status_code=200, metadata={"task_id": miss.get("task_id"), "category": miss.get("category")}, _db=db)
+        return out
+
+    @router.post("/care/missed/sweep", dependencies=[Depends(require_capability("care:acknowledge_miss", get_current_user))])
+    async def run_sweep_now(user=Depends(get_current_user)):
+        """The loop runs this every fifteen minutes; a manager may run it now."""
+        return {"stamped": await cl.sweep_missed_care(db, tenant_id=tenant_id)}
+
+    @router.get("/care/stall-rest")
+    async def list_stall_rest(user=Depends(get_current_user)):
+        if (user.get("role") or "").strip().lower() not in STAFF:
+            raise HTTPException(403, "Staff only")
+        rows = await db.stall_rest_orders.find(barn_filter(user, {"ended_at": None}), {"_id": 0}).sort("started_at", -1).to_list(500)
+        return {"orders": rows}
+
+    @router.get("/horses/{horse_id}/stall-rest")
+    async def read_stall_rest(horse_id: str, user=Depends(get_current_user)):
+        horse = await _horse_for_reader(horse_id, user)
+        history = await db.stall_rest_orders.find({"horse_id": horse["id"]}, {"_id": 0}).sort("started_at", -1).to_list(100)
+        current = next((o for o in history if not o.get("ended_at")), None)
+        return {"horse_id": horse["id"], "status": horse.get("status"), "current": current, "history": [o for o in history if o.get("ended_at")]}
+
+    @router.post(
+        "/horses/{horse_id}/stall-rest",
+        dependencies=[Depends(require_capability("stall_rest:manage", get_current_user))],
+    )
+    async def start_stall_rest(horse_id: str, body: StallRestIn, request: Request, user=Depends(get_current_user)):
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
+        if not horse:
+            raise HTTPException(404, "Horse not found")
+        if not (body.reason or "").strip():
+            raise HTTPException(422, "A stall-rest order needs its reason")
+        if body.turnout not in cl.STALL_REST_TURNOUT:
+            raise HTTPException(422, "Turnout under stall rest is none, hand_walk or small_paddock")
+        if body.turnout == "hand_walk" and not (body.hand_walk_minutes and body.hand_walk_minutes > 0):
+            raise HTTPException(422, "Hand walking needs the minutes per day")
+        if await cl.current_stall_rest(db, horse_id):
+            raise HTTPException(409, "This horse is already on stall rest; end that order first")
+        order = await cl.start_stall_rest(db, horse, user, reason=body.reason.strip(), review_date=body.review_date, turnout=body.turnout,
+                                          hand_walk_minutes=body.hand_walk_minutes, restrictions_notes=body.restrictions_notes, started_at=body.started_at)
+        await audit.record(action="stall_rest.started", user=user, request=request, resource_type="horse", resource_id=horse_id,
+                           outcome="success", status_code=200, metadata={"order_id": order["id"], "turnout": body.turnout, "review_date": body.review_date}, _db=db)
+        return order
+
+    @router.post(
+        "/horses/{horse_id}/stall-rest/end",
+        dependencies=[Depends(require_capability("stall_rest:manage", get_current_user))],
+    )
+    async def end_stall_rest(horse_id: str, body: EndStallRestIn, request: Request, user=Depends(get_current_user)):
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
+        if not horse:
+            raise HTTPException(404, "Horse not found")
+        order = await cl.current_stall_rest(db, horse_id)
+        if not order:
+            raise HTTPException(409, "This horse is not on stall rest")
+        if not (body.reason or "").strip():
+            raise HTTPException(422, "Say why stall rest ends")
+        if body.outcome not in ("returned_to_work", "to_rehab"):
+            raise HTTPException(422, "Outcome is returned_to_work or to_rehab")
+        out = await cl.end_stall_rest(db, horse, order, user, reason=body.reason.strip(), outcome=body.outcome)
+        await audit.record(action="stall_rest.ended", user=user, request=request, resource_type="horse", resource_id=horse_id,
+                           outcome="success", status_code=200, metadata={"order_id": order["id"], "outcome": body.outcome}, _db=db)
+        return out
+
+    return router

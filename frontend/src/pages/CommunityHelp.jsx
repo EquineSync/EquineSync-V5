@@ -273,7 +273,7 @@ const MemberBoard = ({ board, settings, onChange }) => {
         </div>
         <div className="space-y-6">
           <AlertComposer board={board} active={active} onChange={onChange} />
-          <MyActivity board={board} horseName={horseName} />
+          <MyActivity board={board} horseName={horseName} onChange={load} />
         </div>
       </div>
     </>
@@ -396,9 +396,16 @@ const AlertComposer = ({ board, active, onChange }) => {
   );
 };
 
-const MyActivity = ({ board, horseName }) => {
+const MyActivity = ({ board, horseName, onChange }) => {
   const reports = board.my_reports || [];
   const alerts = board.my_alerts || [];
+  // G1 WS-E (HLF-118): the reporter appeals a rejection once; a different reviewer decides.
+  const appeal = async (r) => {
+    const why = window.prompt("Why should this decision be reviewed again?");
+    if (!why || !why.trim()) return;
+    try { await api.post(`/community-help/reports/${r.id}/appeal`, { note: why.trim() }); toast.success("Appeal sent to a different reviewer"); onChange?.(); }
+    catch (err) { toast.error(errorText(err, "Could not appeal.")); }
+  };
   if (!reports.length && !alerts.length) return null;
   return (
     <Card hover={false} data-testid="community-help-my-activity">
@@ -409,8 +416,11 @@ const MyActivity = ({ board, horseName }) => {
       <div className="space-y-2">
         {reports.slice(0, 8).map((r) => (
           <div key={r.id} className="flex items-center justify-between gap-3 text-[12.5px]">
-            <span className="text-equine-ink truncate">{r.task_title}</span>
-            <ReportPill status={r.status} />
+            <span className="text-equine-ink truncate">{r.task_title}{r.appeal ? " · appealed" : ""}</span>
+            <span className="flex items-center gap-2">
+              {r.status === "rejected" && !r.appeal && <button type="button" onClick={() => appeal(r)} data-testid={`community-help-appeal-${r.id}`} className="text-[11.5px] underline text-equine-lilac">Appeal</button>}
+              <ReportPill status={r.status} />
+            </span>
           </div>
         ))}
         {alerts.slice(0, 8).map((a) => (
@@ -475,8 +485,12 @@ const ReviewQueue = ({ queue, onChange }) => {
                       </div>
                       {r.notes && <div className="text-[12.5px] text-equine-ink mt-2">“{r.notes}”</div>}
                     </div>
-                    <StatusPill tone="warning" data-testid="community-help-pending">Pending staff review</StatusPill>
+                    <StatusPill tone="warning" data-testid="community-help-pending">{r.appeal ? "Appeal: second review" : "Pending staff review"}</StatusPill>
                   </div>
+                  {r.appeal && <div className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`community-help-appeal-note-${r.id}`}>Appeal: “{r.appeal.reason}” · first decision {labelFor(r.appeal.previous_decision)}{r.appeal.previous_note ? ` (“${r.appeal.previous_note}”)` : ""}</div>}
+                  {r.can_review === false ? (
+                    <div className="mt-3 text-[12.5px] text-equine-inkMuted" data-testid={`community-help-barred-${r.id}`}>Someone else must decide this one: you reported it, recused yourself, or made the first decision.</div>
+                  ) : (
                   <div className="mt-3 flex flex-col sm:flex-row gap-2">
                     <input className="input-field flex-1" placeholder="Optional reviewer note" value={notes[r.id] || ""} onChange={(e) => setNotes((n) => ({ ...n, [r.id]: e.target.value }))} maxLength={2000} />
                     <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id} onClick={() => act(r.id, `/community-help/reports/${r.id}/approve`, "Approved and written to the official record.", { note: notes[r.id] || null })}>
@@ -485,7 +499,11 @@ const ReviewQueue = ({ queue, onChange }) => {
                     <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id} onClick={() => act(r.id, `/community-help/reports/${r.id}/reject`, "Not approved. The task is back on the board.", { note: notes[r.id] || null })}>
                       <X className="w-4 h-4" /> Not approved
                     </button>
+                    <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id} data-testid={`community-help-recuse-${r.id}`} onClick={() => { const why = window.prompt("Why are you recusing yourself?"); if (why && why.trim()) act(r.id, `/community-help/reports/${r.id}/recuse`, "Recused. Another reviewer will decide.", { note: why.trim() }); }}>
+                      Recuse
+                    </button>
                   </div>
+                  )}
                 </div>
               ))}
             </div>

@@ -16,6 +16,9 @@ import { buildHorseOpsDraftKey, clearHorseOpsDraft, loadHorseOpsDraft, saveHorse
 import LeaseeGrantsPanel from "../components/LeaseeGrantsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
+import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizationCard";
+import StallRestPanel from "../components/StallRestPanel";
+import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
 
 const CARE_STATUS_COPY = {
@@ -182,6 +185,10 @@ export default function OwnerCareLedger() {
         onOpenTransfer={() => setTransferOpen(true)}
       />
 
+      {/* G1 WS-E: stall rest and care-plan changes, as the owner may see them */}
+      <StallRestPanel horseId={horseId} readOnly />
+      <CarePlanChangesPanel horseId={horseId} ownerView />
+
       {/* FD-2026-09-09-08: leasee access, owner oversight (hidden unless the viewer may see it) */}
       <section
         data-testid="owner-leasee-access-section"
@@ -200,6 +207,9 @@ export default function OwnerCareLedger() {
 
       {/* G1 A9 (D-V11): the horse's certificates, the owner's documents */}
       <HorseDocumentsSection horseId={horseId} testid="owner-horse-documents" />
+
+      {/* G1 WS-E (HLF-116): the owner's standing emergency vet authorization */}
+      <EmergencyVetAuthorizationCard horseId={horseId} />
 
       {/* FD-2026-09-09-28 (A8): the owner sees every provider report on their horse */}
       <ProviderDocumentsList horseId={horseId} testid="owner-provider-documents" />

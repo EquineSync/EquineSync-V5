@@ -76,6 +76,7 @@ from routes.leasee_grants import build_router as build_leasee_grants_router
 from routes.horse_ledger_grants import build_router as build_horse_ledger_grants_router
 from routes.operations import build_router as build_operations_router
 from routes.sync_conflicts import build_router as build_sync_conflicts_router
+from routes.care_lifecycle import build_router as build_care_lifecycle_router
 from routes.billing import build_router as build_billing_router
 from routes.membership import build_router as build_membership_router
 from routes.admin_review import build_router as build_admin_review_router
@@ -114,6 +115,8 @@ from routes.service_provider_center import build_router as build_service_provide
 from routes.provider_documents import build_router as build_provider_documents_router
 from routes.provider_messaging import build_router as build_provider_messaging_router
 from routes.horse_documents import build_router as build_horse_documents_router
+from routes.delegations import build_router as build_delegations_router
+from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
@@ -217,6 +220,18 @@ api_router.include_router(build_provider_messaging_router(
 # Coggins/EIA, CVIs and vaccination certificates, the owner's documents,
 # uploaded by the owner or a granted provider, outside the Premium gate.
 api_router.include_router(build_horse_documents_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# G1 WS-E safeguarding: protected reports and emergency vet authorization (routes/safeguarding.py).
+api_router.include_router(build_safeguarding_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# G1 WS-E identity: delegation (routes/delegations.py).
+api_router.include_router(build_delegations_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -432,6 +447,13 @@ api_router.include_router(build_operations_router(
 api_router.include_router(build_sync_conflicts_router(
     db=db,
     get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# G1 WS-E care: missed care and stall rest (routes/care_lifecycle.py).
+api_router.include_router(build_care_lifecycle_router(
+    db=db,
+    get_current_user=get_current_user,
+    tenant_id=TASK_TENANT_ID,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Billing — invoices (routes/billing.py) — Phase 9 read path.

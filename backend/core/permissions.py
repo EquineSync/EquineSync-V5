@@ -66,6 +66,14 @@ CAPABILITIES: Dict[str, Set[str]] = {
     # D4 sync-conflict review).
     "safety_stop:raise": {"admin", "barn_manager", "trainer"},
     "safety_stop:lift": {"admin", "barn_manager"},
+    # G1 WS-E care (ES-FEAT-CARE-007, -016, -017).
+    "care:acknowledge_miss": {"admin", "barn_manager", "trainer"},
+    "stall_rest:manage": {"admin", "barn_manager", "trainer"},
+    # G1 WS-E incidents and welfare (ES-FEAT-INCIDENT-012/-013): anyone on
+    # staff escalates or adds evidence; a manager or trainer resolves.
+    "incident:escalate": STAFF_ROLES,
+    "incident:evidence": STAFF_ROLES,
+    "incident:resolve": {"admin", "barn_manager", "trainer"},
     "ai_draft:review": {"admin", "barn_manager", "trainer"},
     "staff:read": ADMIN_ROLES,
     "staff:write": ADMIN_ROLES,
@@ -162,7 +170,11 @@ def has_capability(user: Dict[str, Any], capability: str) -> bool:
     allowed = CAPABILITIES.get(capability)
     if allowed is None:
         return False  # fail closed on unknown capability
-    return user_role(user) in allowed
+    if user_role(user) in allowed:
+        return True
+    # G1 WS-E (ES-FEAT-IDENTITY-012): a capability delegated to this user for
+    # a window, merged into the session by the auth dependency each request.
+    return capability in (user.get("delegated_capabilities") or ())
 
 
 def can(user: Dict[str, Any], capability: str) -> bool:

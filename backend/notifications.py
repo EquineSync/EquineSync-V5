@@ -499,9 +499,20 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
     return list(recipients)
 
 
+async def _quiet_hold(db, event: dict) -> Optional[str]:
+    """G1 WS-E (ES-FEAT-TASKS-011): during the barn's quiet hours a
+    non-critical event's email is held until they end. Returns the ISO
+    instant to hold until, or None to send now."""
+    from core.barn_clock import barn_settings, quiet_hours_state
+    if (event.get("payload_snapshot") or {}).get("priority") == "critical":
+        return None
+    state = quiet_hours_state(await barn_settings(db, event.get("barn_id")))
+    return _iso(state["until"]) if state.get("active") and state.get("until") else None
+
+
 async def _dispatch_event(db, event: dict, mailer):
     recipients = await _candidate_recipients(db, event)
-    channels_used = []
+    channels_used = list(event.get("dispatched_channels") or []) if event.get("inbox_delivered_at") else []
     email_wanted: list[str] = []
     for uid in recipients:
         prefs = await _get_user_prefs(db, uid)
@@ -513,11 +524,19 @@ async def _dispatch_event(db, event: dict, mailer):
         email_ok = prefs.get("email_enabled") and _rule_matches(
             prefs.get("email_rules"), et, cat,
         )
-        if inbox_ok:
+        if inbox_ok and not event.get("inbox_delivered_at"):
             await _deliver_inbox(db, uid, event)
             channels_used.append("inbox")
         if email_ok:
             email_wanted.append(uid)
+    if email_wanted:
+        hold_until = await _quiet_hold(db, event)
+        if hold_until:
+            # the inbox went out; the email waits for morning
+            await db.task_events.update_one({"id": event["id"]}, {"$set": {
+                "inbox_delivered_at": _iso(_now()), "dispatched_channels": list(set(channels_used)),
+                "hold_until": hold_until, "held_channels": ["email"], "recipient_count": len(recipients)}})
+            return
     delivery_policy = None
     if email_wanted:
         # FD-2026-09-20-03: every email with a user-addressed recipient goes
@@ -544,6 +563,9 @@ async def _dispatch_event(db, event: dict, mailer):
         "dispatched_channels": list(set(channels_used)),
         "recipient_count": len(recipients),
     }
+    if event.get("hold_until"):
+        update["held_until"] = event["hold_until"]
+        update["hold_until"] = None
     if delivery_policy is not None:
         update["delivery_recipient_policy"] = delivery_policy
     await db.task_events.update_one({"id": event["id"]}, {"$set": update})
@@ -559,7 +581,8 @@ async def drain_once(db, mailer=None) -> int:
     an in-app notification.
     """
     cursor = db.task_events.find(
-        {"dispatched_at": {"$exists": False}},
+        {"dispatched_at": {"$exists": False},
+         "$or": [{"hold_until": {"$exists": False}}, {"hold_until": None}, {"hold_until": {"$lte": _iso(_now())}}]},
         {"_id": 0},
     ).sort("occurred_at", 1).limit(BATCH_SIZE)
     events = await cursor.to_list(BATCH_SIZE)

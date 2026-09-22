@@ -7,6 +7,7 @@ import CuratedTimeline from "../components/CuratedTimeline";
 import HorseOwnerUpdates from "../components/HorseOwnerUpdates";
 import LeaseeGrantsPanel from "../components/LeaseeGrantsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
+import StallRestPanel from "../components/StallRestPanel";
 import HorseIdentityPanel from "../components/HorseIdentityPanel";
 import CareLedgerTab from "./CareLedgerTab";
 import { useAuth } from "../context/AuthContext";
@@ -102,6 +103,8 @@ export default function HorseProfile() {
 
       {tab === "Overview" && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {/* G1 WS-E (ES-FEAT-CARE-007): stall rest with reason, restrictions and review date */}
+          <StallRestPanel horseId={id} canManage={canManage} className="md:col-span-2" />
           <Card><h3 className="font-display text-2xl mb-3">Feed Plan</h3><p className="text-equine-silver/80 text-[14px] leading-relaxed">{horse.feed_plan}</p></Card>
           <Card><h3 className="font-display text-2xl mb-3">Recent Wellness</h3>
             {wellness.slice(0, 3).map((w) => (

@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import SessionsCard from "../components/SessionsCard";
+import MfaCard from "../components/MfaCard";
+import DelegationCard from "../components/DelegationCard";
+import GuardianAuthorityPanel from "../components/GuardianAuthorityPanel";
+import QuietHoursCard from "../components/QuietHoursCard";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { api } from "../lib/api";
 import { useNavigate } from "react-router-dom";
@@ -131,6 +135,13 @@ export default function Settings() {
 
       {/* G1 A11 (V5F-014): sign out everywhere */}
       <SessionsCard />
+      {/* G1 WS-E identity: second factor, delegation */}
+      <MfaCard className="mt-6" />
+      {["admin", "barn_manager", "trainer", "groom", "working_student"].includes(user?.role) && <DelegationCard className="mt-6" />}
+      {/* G1 WS-E (HLF-114): restricted or disputed guardian authority */}
+      {["admin", "barn_manager", "trainer"].includes(user?.role) && <GuardianAuthorityPanel className="mt-6" />}
+      {/* G1 WS-E: barn time zone and quiet hours */}
+      {["admin", "barn_manager"].includes(user?.role) && <QuietHoursCard className="mt-6" />}
 
       {canBulkImport && (
         <Card className="mt-6" data-testid="bulk-import-card">

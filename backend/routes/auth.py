@@ -172,6 +172,9 @@ def make_current_user_dependency(db):
             raise HTTPException(status_code=403, detail="Email not verified")
         # Phase 4A: attach authoritative barn scope from the user doc.
         user["barn_id"] = resolve_barn_id(user)
+        # G1 WS-E (ES-FEAT-IDENTITY-012): capabilities delegated to this user right now.
+        from core.delegation import active_delegated_capabilities
+        user["delegated_capabilities"] = await active_delegated_capabilities(db, user)
         return user
     return _get
 
@@ -228,6 +231,16 @@ class UserCreate(BaseModel):
     # NOTE: `role` is intentionally accepted-but-ignored on public registration.
     # Any client-supplied value is discarded; the server forces a safe default.
     role: Optional[str] = None
+
+
+class MfaVerifyBody(BaseModel):
+    """G1 WS-E (ES-FEAT-IDENTITY-004): second step of sign-in."""
+    challenge: str
+    code: str
+
+
+class MfaCodeBody(BaseModel):
+    code: str
 
 
 class LoginBody(BaseModel):
@@ -701,6 +714,14 @@ def build_router(db) -> APIRouter:
                 403,
                 "Email not verified. Please check your inbox for the verification link.",
             )
+        # G1 WS-E (ES-FEAT-IDENTITY-004): a second factor, when the account has one.
+        if user.get("mfa_enabled"):
+            challenge = pyjwt.encode({"sub": user["id"], "purpose": "mfa", "jti": uuid.uuid4().hex, "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}, JWT_SECRET, algorithm=JWT_ALG)
+            await audit.record(action="auth.login.mfa_required", user=user, request=request, resource_type="session", resource_id=user["id"])
+            return {"mfa_required": True, "challenge": challenge, "expires_in_seconds": 300}
+        return await _issue_session(user, request, ua, ip)
+
+    async def _issue_session(user, request: Request, ua, ip):
         token = create_token(user["id"], user["role"], resolve_barn_id(user), session_version=user.get("session_version") or 0)
         refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip)
         await audit.record(
@@ -713,6 +734,91 @@ def build_router(db) -> APIRouter:
             "expires_in_seconds": JWT_EXP_HOURS * 3600,
             "user": await user_safe_with_context(db, user),
         }
+
+    MFA_MAX_ATTEMPTS = 5
+
+    @router.post("/auth/mfa/verify", dependencies=[Depends(auth_rate_limiter)])
+    async def mfa_verify(request: Request, body: MfaVerifyBody):
+        """Second step of sign-in: the authenticator code or a recovery code."""
+        from core import mfa as mfa_core
+        try:
+            claims = pyjwt.decode(body.challenge, JWT_SECRET, algorithms=[JWT_ALG])
+        except Exception:
+            raise HTTPException(401, "Sign in again")
+        if claims.get("purpose") != "mfa":
+            raise HTTPException(401, "Sign in again")
+        user = await db.users.find_one({"id": claims.get("sub")})
+        if not user or not user.get("mfa_enabled") or (user.get("account_status") or "").lower() == "suspended":
+            raise HTTPException(401, "Sign in again")
+        attempts_key = {"user_id": user["id"], "challenge_id": claims.get("jti")}
+        tries = await db.mfa_attempts.find_one(attempts_key, {"_id": 0, "count": 1}) or {"count": 0}
+        if tries["count"] >= MFA_MAX_ATTEMPTS:
+            raise HTTPException(423, "Too many codes tried. Sign in again.")
+        ua, ip = await client_meta(request)
+        code = (body.code or "").strip()
+        ok = mfa_core.verify_totp(user.get("mfa_secret") or "", code)
+        used_recovery = False
+        if not ok:
+            remaining = mfa_core.consume_recovery(user.get("mfa_recovery_hashes") or [], code)
+            if remaining is not None:
+                ok, used_recovery = True, True
+                await db.users.update_one({"id": user["id"]}, {"$set": {"mfa_recovery_hashes": remaining}})
+        if not ok:
+            await db.mfa_attempts.update_one(attempts_key, {"$inc": {"count": 1}}, upsert=True)
+            await audit.record(action="auth.mfa.failure", user=user, request=request, resource_type="session", outcome="failure", status_code=401)
+            raise HTTPException(401, "That code did not match")
+        await db.mfa_attempts.delete_many({"user_id": user["id"]})
+        await audit.record(action="auth.mfa.success", user=user, request=request, resource_type="session", resource_id=user["id"],
+                           metadata={"recovery_code_used": used_recovery, "recovery_codes_left": len(user.get("mfa_recovery_hashes") or []) - (1 if used_recovery else 0)})
+        out = await _issue_session(user, request, ua, ip)
+        out["recovery_code_used"] = used_recovery
+        return out
+
+    @router.get("/auth/mfa")
+    async def mfa_status(user=Depends(get_current_user)):
+        row = await db.users.find_one({"id": user["id"]}, {"_id": 0, "mfa_enabled": 1, "mfa_enrolled_at": 1, "mfa_recovery_hashes": 1})
+        return {"enabled": bool(row.get("mfa_enabled")), "enrolled_at": row.get("mfa_enrolled_at"), "recovery_codes_left": len(row.get("mfa_recovery_hashes") or [])}
+
+    @router.post("/auth/mfa/enroll")
+    async def mfa_enroll(request: Request, user=Depends(get_current_user)):
+        """Start enrolment: a fresh secret the app scans; nothing changes until confirmed."""
+        from core import mfa as mfa_core
+        secret = mfa_core.generate_secret()
+        await db.users.update_one({"id": user["id"]}, {"$set": {"mfa_pending_secret": secret}})
+        return {"secret": secret, "otpauth_uri": mfa_core.otpauth_uri(user.get("email") or user["id"], secret), "issuer": "EquineSync"}
+
+    @router.post("/auth/mfa/confirm")
+    async def mfa_confirm(body: MfaCodeBody, request: Request, user=Depends(get_current_user)):
+        """Turn the second factor on once a code from the app matches; recovery codes are shown once."""
+        from core import mfa as mfa_core
+        row = await db.users.find_one({"id": user["id"]}, {"_id": 0, "mfa_pending_secret": 1})
+        secret = (row or {}).get("mfa_pending_secret")
+        if not secret:
+            raise HTTPException(409, "Start enrolment first")
+        if not mfa_core.verify_totp(secret, body.code):
+            raise HTTPException(422, "That code did not match; check the app and try again")
+        plain, hashes = mfa_core.new_recovery_codes()
+        now = datetime.now(timezone.utc).isoformat()
+        await db.users.update_one({"id": user["id"]}, {"$set": {"mfa_enabled": True, "mfa_secret": secret, "mfa_recovery_hashes": hashes, "mfa_enrolled_at": now},
+                                                       "$unset": {"mfa_pending_secret": ""}})
+        await audit.record(action="auth.mfa.enabled", user=user, request=request, resource_type="user", resource_id=user["id"])
+        return {"enabled": True, "recovery_codes": plain}
+
+    @router.post("/auth/mfa/disable")
+    async def mfa_disable(body: MfaCodeBody, request: Request, user=Depends(get_current_user)):
+        """Turning it off takes a current code (or a recovery code), then every other session ends."""
+        from core import mfa as mfa_core
+        row = await db.users.find_one({"id": user["id"]}, {"_id": 0, "mfa_enabled": 1, "mfa_secret": 1, "mfa_recovery_hashes": 1})
+        if not row or not row.get("mfa_enabled"):
+            raise HTTPException(409, "The second factor is not on")
+        code = (body.code or "").strip()
+        if not (mfa_core.verify_totp(row.get("mfa_secret") or "", code) or mfa_core.consume_recovery(row.get("mfa_recovery_hashes") or [], code) is not None):
+            raise HTTPException(422, "That code did not match")
+        await db.users.update_one({"id": user["id"]}, {"$set": {"mfa_enabled": False}, "$unset": {"mfa_secret": "", "mfa_recovery_hashes": "", "mfa_pending_secret": ""},
+                                                       "$inc": {"session_version": 1}})
+        await revoke_all_user_refresh_tokens(db, user["id"])
+        await audit.record(action="auth.mfa.disabled", user=user, request=request, resource_type="user", resource_id=user["id"])
+        return {"enabled": False}
 
     @router.post("/auth/refresh", dependencies=[Depends(auth_rate_limiter)])
     async def refresh(request: Request, body: RefreshBody):

@@ -12,6 +12,8 @@ import { toast } from "sonner";
 import { CATEGORY_META, GROUP_ORDER } from "../lib/todayMeta";
 import { SyncHeaderBadge } from "../components/today/SyncBadges";
 import SyncConflictsCard from "../components/SyncConflictsCard";
+import ScheduleConflictsCard from "../components/ScheduleConflictsCard";
+import CareWatch from "../components/CareWatch";
 import PendingWrites from "../components/PendingWrites";
 import LastSyncedBadge from "../components/today/LastSyncedBadge";
 import TodayGroup from "../components/today/TodayGroup";
@@ -243,6 +245,10 @@ export default function Today() {
 
       <PendingWrites kinds={["daily_check", "daily_check_amend", "incident", "medication_log"]} testid="today-pending-writes" />
       <SyncConflictsCard />
+      {/* G1 WS-E (ES-FEAT-TASKS-013): tasks scheduled over a conflict, with the reason */}
+      <ScheduleConflictsCard className="mb-6" />
+      {/* G1 WS-E: missed care to acknowledge, horses on stall rest */}
+      <CareWatch />
 
       {loading && !data ? (
         <div className="grid place-items-center py-24 text-equine-inkSoft text-[13px]">

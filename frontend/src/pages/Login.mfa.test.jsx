@@ -1,0 +1,27 @@
+// G1 WS-E (ES-FEAT-IDENTITY-004): the sign-in page asks for the code when the account has a second factor.
+import React from "react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, tokens: { get: jest.fn(), set: jest.fn() } }));
+const mockNavigate = jest.fn();
+jest.mock("react-router-dom", () => ({ ...jest.requireActual("react-router-dom"), useNavigate: () => mockNavigate }));
+const mockLogin = jest.fn();
+const mockVerifyMfa = jest.fn();
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ login: mockLogin, verifyMfa: mockVerifyMfa, user: null }) }));
+import Login from "./Login";
+
+test("a challenge turns the form into the code step, then the code signs in", async () => {
+  mockLogin.mockResolvedValue({ mfa_required: true, challenge: "chal" });
+  mockVerifyMfa.mockResolvedValue({ id: "u1", role: "barn_manager" });
+  render(<MemoryRouter><Login /></MemoryRouter>);
+  fireEvent.change(screen.getByTestId("login-email"), { target: { value: "ada@example.test" } });
+  fireEvent.change(screen.getByTestId("login-password"), { target: { value: "securepass1" } });
+  fireEvent.click(screen.getByTestId("login-submit"));
+  expect(await screen.findByTestId("login-mfa")).toBeInTheDocument();
+  expect(mockNavigate).not.toHaveBeenCalled();
+  expect(screen.getByTestId("login-submit")).toBeDisabled();
+  fireEvent.change(screen.getByTestId("login-mfa-code"), { target: { value: "123456" } });
+  fireEvent.click(screen.getByTestId("login-submit"));
+  await waitFor(() => expect(mockVerifyMfa).toHaveBeenCalledWith("chal", "123456"));
+  await waitFor(() => expect(mockNavigate).toHaveBeenCalled());
+});

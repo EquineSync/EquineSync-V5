@@ -84,6 +84,9 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
     # Phase 4A: attach the authoritative barn scope from the user doc
     # (source of truth — never the JWT claim; missing => primary, legacy-safe).
     user["barn_id"] = resolve_barn_id(user)
+    # G1 WS-E (ES-FEAT-IDENTITY-012): capabilities delegated to this user right now.
+    from core.delegation import active_delegated_capabilities
+    user["delegated_capabilities"] = await active_delegated_capabilities(db, user)
     # Phase 10A: best-effort log correlation (opaque ids only; never affects auth).
     set_user_context(user_id=user.get("id"), barn_id=user.get("barn_id"))
     return user
