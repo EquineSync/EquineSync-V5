@@ -133,14 +133,15 @@ def test_no_locked_route_is_orphaned():
 
 
 def test_route_lock_total_count_matches_founder_decision():
-    """Belt-and-braces: the locked surface is 46 endpoints exactly
-    (35 GET + 10 POST + 1 PATCH = 27 legacy Admin-1..6 + 7 Admin-7B + 3 Admin-4b
-    + 2 HorseOps-1G + 1 G1 dunning view + 6 FD-2026-09-09-31 assist reads)."""
+    """Belt-and-braces: the locked surface is 47 endpoints exactly
+    (36 GET + 10 POST + 1 PATCH = 27 legacy Admin-1..6 + 7 Admin-7B + 3 Admin-4b
+    + 2 HorseOps-1G + 1 G1 dunning view + 6 FD-2026-09-09-31 assist reads
+    + 1 FD-2026-09-20-28 platform-role holders read)."""
     locked_get, locked_post, locked_patch = _load_locked_lists()
-    assert len(locked_get) == 35, (
-        f"LOCKED_GET_ROUTES has {len(locked_get)} entries; expected 35 "
+    assert len(locked_get) == 36, (
+        f"LOCKED_GET_ROUTES has {len(locked_get)} entries; expected 36 "
         "(19 legacy Admin-1..6 + 7 Admin-7B + 2 HorseOps-1G + 1 G1 dunning view "
-        "+ 6 FD-2026-09-09-31 assist reads)."
+        "+ 6 FD-2026-09-09-31 assist reads + 1 FD-2026-09-20-28 platform-role holders read)."
     )
     assert len(locked_post) == 10, (
         f"LOCKED_POST_ROUTES has {len(locked_post)} entries; expected 10 "

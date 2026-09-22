@@ -42,6 +42,7 @@ from fastapi import HTTPException
 SECTION_CAPABILITIES: Dict[str, List[str]] = {
     "dashboard":     ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
     "users":         ["super_admin", "platform_admin", "support_admin"],
+    "platform_roles": ["super_admin"],  # FD-2026-09-20-28 PA-04: the holders page
     "facilities":    ["super_admin", "platform_admin", "support_admin"],
     "horses":        ["super_admin", "platform_admin", "support_admin"],
     "approvals":     ["super_admin", "platform_admin"],

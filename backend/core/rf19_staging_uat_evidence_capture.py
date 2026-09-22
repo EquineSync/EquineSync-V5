@@ -132,6 +132,85 @@ UAT_ROWS: tuple[UatEvidenceRow, ...] = (
 )
 
 
+# FD-2026-09-20-17: the pilot cohort and the roster shape the evidence rows
+# are captured against. Three invited facilities, about 12 to 20 active users,
+# three weeks, paying on web Stripe and using EquineSync for daily work.
+# Outside-provider payments are proven separately under FD-2026-09-19-01; no
+# cohort provider is required. Open date TBD per FD-2026-09-20-26.
+PILOT_COHORT: tuple[Dict[str, Any], ...] = (
+    {
+        "facility": "Abby Road Eventing",
+        "kind": "boarding facility",
+        "roles": ("barn admin/manager", "staff", "owners/boarders"),
+        "exercises": ("barn invoicing", "owner portal and updates", "daily care and tasks", "leasee model"),
+    },
+    {
+        "facility": "Bridget Mason Eventing",
+        "kind": "individual trainer with a training and riding program",
+        "roles": ("trainer", "riders", "guardians"),
+        "exercises": ("trainer packages and per-lesson credits", "lesson programs", "rider and guardian paths",
+                      "expected first trainer Connect onboarding under B1 to B7"),
+    },
+    {
+        "facility": "LVM Riding",
+        "kind": "boutique riding program",
+        "roles": ("Program Director (Barn Admin role)", "instructors", "riders", "guardians"),  # FD-2026-09-20-28 PA-07
+        "exercises": ("lesson programs", "minor-safety rules: guardian consent, guardian-copy messaging, "
+                      "stop-contact requests, delivery guard", "rider and guardian paths"),
+    },
+)
+
+# FD-2026-09-20-19: close-of-pilot criteria, set before the pilot opens. A
+# blocker means hard launch waits; the RF19 rows are accepted, failed, deferred
+# or rerun at the close-of-pilot review against this list.
+CLOSE_OF_PILOT_CRITERIA: Dict[str, tuple[str, ...]] = {
+    "hard_launch_blockers": (
+        "P0 or P1 security defect",
+        "cross-tenant, role or permission leakage",
+        "wrong or missing money movement",
+        "data loss or corruption",
+        "lost or duplicated medication, care or incident record",
+        "a core horse-care journey that cannot be completed",
+        "a pilot role that cannot onboard, authenticate or use its permissions",
+        "an unresolved legal or privacy launch blocker",
+        "a repeatable crash or failure on a core journey",
+    ),
+    "non_blocking": (
+        "visual polish",
+        "terminology",
+        "low-frequency friction with a documented safe manual workaround",
+        "reporting and filter enhancements",
+        "convenience automation",
+    ),
+    "close_requires": (
+        "every RF19 journey passed with evidence",
+        "production observability operating",
+        "pilot users completing real workflows",
+        "an explicit founder pilot-close decision",
+    ),
+    "not_pilot_close_blockers": (
+        "the 14-day first real provider observation (FD-2026-09-19-01), a post-activation event on its own clock",
+        "the 14-day first real veterinarian sign-up observation (D-V13), a post-activation event on its own clock",
+    ),
+}
+
+
+def classify_pilot_finding(description: str) -> str:
+    """Where a pilot finding lands under FD-2026-09-20-19: ``blocker`` when it
+    names any hard-launch blocker class, ``non_blocking`` when it names only a
+    non-blocking class, else ``review`` for the founder."""
+    text = (description or "").lower()
+    blocker_terms = ("security", "leak", "cross-tenant", "permission", "money", "payment", "data loss", "corrupt",
+                     "duplicate", "duplicated", "lost", "medication", "incident", "cannot complete", "cannot onboard",
+                     "cannot authenticate", "legal", "privacy", "crash")
+    if any(term in text for term in blocker_terms):
+        return "blocker"
+    non_blocking_terms = ("polish", "terminology", "wording", "workaround", "filter", "report", "convenience")
+    if any(term in text for term in non_blocking_terms):
+        return "non_blocking"
+    return "review"
+
+
 FOUNDER_DECISION_ROWS: tuple[Dict[str, str], ...] = (
     {
         "decision": "Reset/seed or correct the official online UAT account roster.",
@@ -211,6 +290,8 @@ def build_rf19_staging_uat_evidence_capture(root: Path = ROOT) -> Dict[str, Any]
         "issue_counts": dict(sorted(issue_counts.items())),
         "uat_blocker_count": sum(1 for row in uat_rows if row["status"].startswith("blocked")),
         "founder_decisions": list(FOUNDER_DECISION_ROWS),
+        "pilot_cohort": [dict(f) for f in PILOT_COHORT],
+        "close_of_pilot_criteria": {k: list(v) for k, v in CLOSE_OF_PILOT_CRITERIA.items()},
     }
 
 
@@ -250,6 +331,22 @@ def render_rf19_report(report: Dict[str, Any]) -> str:
         _table(
             ["Severity", "Category", "Key", "Message"],
             [[item["severity"], item["category"], item["key"], item["message"]] for item in report["issues"]],
+        ),
+        "",
+        "## Pilot Cohort and Roster Shape (FD-2026-09-20-17)",
+        "",
+        _table(
+            ["Facility", "Kind", "Roles", "Exercises"],
+            [[f["facility"], f["kind"], ", ".join(f["roles"]), "; ".join(f["exercises"])] for f in report["pilot_cohort"]],
+        ),
+        "",
+        "Open date TBD: the pilot opens only when G1 to G7 are closed or deferred in writing (FD-2026-09-20-26).",
+        "",
+        "## Close-of-Pilot Criteria (FD-2026-09-20-19)",
+        "",
+        _table(
+            ["Class", "Items"],
+            [[key.replace("_", " "), "; ".join(items)] for key, items in report["close_of_pilot_criteria"].items()],
         ),
         "",
         "## Founder Decision Rows",

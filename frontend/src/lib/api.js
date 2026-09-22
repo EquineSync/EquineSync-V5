@@ -67,15 +67,26 @@ api.interceptors.response.use(
   },
 );
 
+// A date-only value ("2026-09-17") is a calendar day, not an instant. `new
+// Date("2026-09-17")` parses it as UTC midnight, which every US timezone shows
+// as the day before (WS-C audit, 20 Sep 2026). Parse it as a local day instead;
+// anything with a time part keeps the instant it carries.
+const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+export const parseDate = (s) => {
+  if (s instanceof Date) return s;
+  const m = typeof s === "string" ? DATE_ONLY.exec(s.trim()) : null;
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return new Date(s);
+};
 export const fmtDate = (s) => {
   if (!s) return "—";
-  const d = new Date(s);
+  const d = parseDate(s);
   if (isNaN(d)) return s;
   return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 };
 export const fmtTime = (s) => {
   if (!s) return "—";
-  const d = new Date(s);
+  const d = parseDate(s);
   if (isNaN(d)) return s;
   return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 };

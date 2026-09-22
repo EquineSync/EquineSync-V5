@@ -138,6 +138,7 @@ LOCKED_GET_ROUTES = [
     "/api/admin/portal/activity",
     # Admin-3
     "/api/admin/portal/users",
+    "/api/admin/portal/platform-roles",  # FD-2026-09-20-28 PA-04, super_admin only
     "/api/admin/portal/users/{user_id}",
     "/api/admin/portal/approvals",
     # Admin-4

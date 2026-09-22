@@ -16,7 +16,7 @@ The rules live in `core/minor_communication.py` (the BN5-C minor-communication g
 | under 13 | `guardian_only` | the minor is **not** a recipient; every active guardian is, in their place |
 | of unknown age | `guardian_only` | as under 13: every minor rule fails closed |
 
-A recipient is "a minor" when a same-barn student profile (or a rider row) is found for their user id, by the same lookups the V1.1 safeguarding evaluator uses; the minor status comes from `minor_status_for_student` (explicit status and birthdate, the more restrictive wins). Active guardians are the `active` rows in `guardian_links` for that student profile. When the **sender** is a minor, their guardians are copied too, and the sender is never held.
+A recipient is "a minor" from their own records, whatever barn the sender is in (C2 of FD-2026-09-20-02/03, fixed 20 Sep 2026): first the user account's own `minor_status` or `birthdate` (written by issue-login and rider sign-up; the account status never loosens a linked profile's), then the student profile linked to the user id in any barn, then a rider row in any barn; guardians are loaded from the minor's own barn. Before the fix the lookup was scoped to the sender's barn, so an adult from another barn (a provider with a grant, a trainer elsewhere, a second barn's admin) saw the minor as an adult. An id with no user, profile or rider anywhere is an adult by the 6 Sep account rule.
 
 The rule is applied **after** the existing guards have allowed the message (BN5-C: a guarded student needs an active guardian included; V1.1: a guardian must be a participant), so a minor with no active guardian is still refused before anything is written. The rule decides who receives a message the guards have already allowed; it never widens who may send one.
 
@@ -40,3 +40,63 @@ A Group Messaging record whose `status` is `sent` carries `data.delivery_state: 
 - It does not create a new messaging system, thread model, channel, or provider call.
 - It does not approve direct minor messaging: a message that names only an under-13 minor reaches only their guardians.
 - It does not read or store birthdates on the message row; only the classification and the ids the guards already use.
+
+
+## Guardian stop-contact requests (FD-2026-09-20-02, Requirement A)
+
+A verified active guardian may record, in EquineSync, that a named adult or the barn as a whole is not to contact their minor electronically. The row (`minor_contact_restrictions`: student profile id, requesting guardian, scope `adult` with the adult's user id or `organization` with the barn id, optional reason, status `active` or `withdrawn` with `withdrawn_at` and `withdrawn_by`) is the written request. Only an active guardian of that student creates or withdraws it (`POST /minor-contact-restrictions`, `POST /minor-contact-restrictions/{id}/withdraw`); Barn Admins and EquineSync Admins read that one exists for their barn (`GET`), never the reason, and never create or withdraw. The guardian dashboard lists the guardian's own requests with a withdraw action.
+
+**Enforcement** (`core/minor_contact_restrictions.py`, `enforce_for_sender`): on `POST /messages` and on Group Messaging custom audiences the write is refused, before the minor recipient rule runs so guardian copying is never a workaround, with 403 and reason code `guardian_contact_restriction`, when the sender is the restricted adult, or any adult in a restricted barn, and a recipient is the restricted minor. The guardian's own messages and non-conversational system notices are unaffected; a minor sender is exempt. Emergency communication (canon §31) is not built in pilot: the refusal text says an adult with an emergency contacts the guardian or the Barn Admin off-platform. The same check runs on the Requirement B delivery paths.
+
+**Audit and records:** `minor_contact_restriction.created`, `minor_contact_restriction.withdrawn`, and `minor_communication.blocked` with reason `guardian_contact_restriction`, each carrying the student profile id, scope and actor and never the message body or the reason text. Rows are never deleted; withdrawal is a state change; the retention job names the collection as safeguarding evidence (`docs/DATA_RETENTION_JOB.md`). Tests: `backend/tests/test_minor_contact_restrictions.py`, `frontend/src/components/GuardianContactRestrictions.test.jsx`.
+
+
+## The recipient rule in email and SMS delivery (FD-2026-09-20-03, Requirement B)
+
+No email (Resend) or SMS (Twilio) that carries conversational content to or about a minor leaves EquineSync unless the FD-2026-09-09-16 recipient rule and the guardian stop-contact rule have been applied to the delivered recipient list. This is a pilot prerequisite for turning on any delivery provider (cutover plan 4.5), including releasing Group Messaging from `logged_and_held`.
+
+**One chokepoint.** `resolve_delivery_recipients(db, channel=, recipient_user_ids=, source=, template=, actor_user=)` in `core/minor_communication.py` is the only function that may turn user ids into addresses for Resend or Twilio. It returns the deliveries (user id, address, and whether they are the recipient, a guardian copy, or a guardian in the minor's place), the held recipients with a reason, and a `policy` record that names ids, rules and counts and never an address or content. `backend/tests/test_minor_delivery_recipient_rules.py` scans the backend: every call site of the mailer or the Twilio client is either the chokepoint's consumer (the notification dispatcher) or a registered notice template on `NOTICE_TEMPLATE_ALLOWLIST`; anything else fails the build.
+
+**Same rule, same outcome, per channel.** A 13 to 17 recipient receives the delivery and every active guardian receives a copy on the same channel (the guardian's email for email, the guardian's opted-in phone for SMS). An under-13 or unknown-age recipient is dropped (`held_minor_rule`) and the guardians receive it in their place. A restricted adult-minor pair is held before delivery (`guardian_contact_restriction`). Deliverability: email is the account address; SMS needs an enabled preference, consent `opted_in`, and a number.
+
+**Guardian delivery failure (canon §27).** If no active guardian has a deliverable address on that channel (missing, opted out), the delivery to the minor on that channel is held as `held_guardian_undeliverable`; in-app delivery is unaffected. Nothing is ever sent to the minor alone.
+
+**Non-conversational notices (canon §29).** `NOTICE_TEMPLATE_ALLOWLIST` in `core/minor_communication.py` is the founder-approved list of account and schedule notice templates that may reach a 13 to 17 recipient without a guardian copy: address verification, the post-verification app link, password reset, the accept-invite link, the setup nudge, the provider KYC notice, subscription lifecycle mail, the dispatcher's task and care event summaries, and the founder's privacy-safe SMS proof text. Every one is addressed to the account holder from a no-reply sender whose replies route to a guarded channel. An allowlisted notice never reaches an under-13 or unknown-age recipient alone. Adding a template is a founder decision recorded here.
+
+**Evidence on the record.** A message and a Group Messaging record carry `delivery_recipient_policy` (per channel: policy version, template, per-minor rule and outcome, held recipients, guardian copies) beside `minor_recipient_policy`; the notification dispatcher writes the same on the task event it delivered. The audit entry `minor_communication.delivery_resolved` records counts and held reasons, never content or addresses. `delivery_recipient_policy` is private on the wire like `minor_recipient_policy`.
+
+**Group Messaging state.** `logged_and_held` remains the only state. Releasing it needs this gate merged and proven on staging with one minor-recipient case per channel (the Directive 7 evidence pattern) before any provider flag is set on production.
+
+## Staging proof (Cowork Directive 19, 20 Sep 2026)
+
+The directive's last acceptance box, one email and one SMS minor-recipient case each on staging before any provider flag is set on production, was run on 20 Sep 2026 against staging commit 4696e14 (PR #159 on top of #155) and is recorded in `docs/evidence/minor-comms-staging-proof-20260920.md` (ids only) with the ids file beside it. Staging has no mail or SMS provider, so the proof records what the chokepoint resolved and would have sent, which is what the guard governs; the first real provider send is proven at that provider's activation.
+
+| Case | Result |
+|---|---|
+| E1, email, 13 to 17 with guardian copy | Verified. `recipient_rule` guardian_copy; `delivery_recipient_policy.email` delivered the minor with the guardian copied. |
+| S1, SMS, 13 to 17 with guardian copy | Verified in the hold form. The guardian (opted in) was the only SMS delivery; the minor was held `held_no_address` because the issued login carries no SMS preference (F-19-3 below). Nothing to the minor alone. |
+| E2, held: unknown age | Not reachable through product flows: issue-login refuses an unknown-age profile (403, `MINOR_STATUS_UNKNOWN`), so no account exists to message. Covered by `test_minor_delivery_recipient_rules.py`. |
+| R1, stop-contact request | Verified. Restriction recorded from the guardian dashboard; the named adult's message refused 403 `guardian_contact_restriction` with no row written; withdrawn; the next message went through. Three audit actions, none carrying reason text or body. |
+| D1, dispatcher notice | Chokepoint governed the dispatch (`task_event_notice`, allowlisted, three adults). The minor owner was not a candidate (F-19-2). |
+
+**Ticked with two annotations.** The box is ticked as written for E1, S1 and R1. The unknown-age hold (E2) and a notice reaching a minor owner (D1) are test-covered and, after the F-19-2 fix below, reachable; they are re-proven at the D1 SMS activation in cutover plan 4.5, not before.
+
+**Findings and their disposition.**
+
+| Id | Finding | Disposition |
+|---|---|---|
+| F-19-1 | `POST /student-profiles/{id}/guardian-links` and `/guardian-consents` wrote the row and returned HTTP 500 (the inserted dict carried Mongo's `_id`). | Fixed: the handlers insert a copy. Regression in `test_minor_account_policy.py`, whose fake now sets `_id` like Motor. |
+| F-19-2 | The dispatcher's owner audience filtered on role `horse_owner`; a rider-role minor who owns a horse was never a candidate. | Fixed: ownership is the horse's `owner_id` within the barn; the chokepoint decides what a minor owner receives. Regression in `test_minor_delivery_recipient_rules.py`. |
+| F-19-3 | Issue-login created the account unverified and sent no verification mail, so the minor could not sign in where verification is enforced. | Fixed: issue-login issues the same token and `verify_email` notice as registration (allowlisted; may reach a 13 to 17 holder alone) and reports `verification_email_sent`; a dev token is returned outside production. Staging still has no mailer, so the minor login there stays unverified until a mail provider exists. |
+| F-19-4 | The delivery record listed a guardian as delivered and `held_no_address` on the same channel when they were both participant and copy; `applied[].outcome` said `delivered_with_guardian_copy` when the minor was held. | Fixed: one delivery per user per channel, a guardian already delivered counts as copied, the minor's outcome names the hold; two different users at one address is `held_duplicate_address`. |
+| F-19-5 | One active guardian link to an unknown-age profile blocks every message that includes that guardian, for the guardian's other minors too (fail-closed). | Founder decision: recommended keep as designed; an unknown age is resolved by the Barn Admin entering the birthdate, and the block names the profile. |
+| F-19-6 | The guardian dashboard's Withdraw button did not withdraw in the automated session. | No product defect found: the button asks with a browser confirm dialog, which Playwright dismisses by default; the API withdraw it calls is the one that worked. A manual click confirms; re-check at the pilot usability pass. |
+
+
+## When a message is refused, the sender is told why (FD-2026-09-20-27)
+
+Founder decision, 20 Sep 2026, on Directive 19 finding F-19-5: the fail-closed rule stays. One active guardian link to a student of unknown age blocks every message that includes that guardian, including messages about the guardian's other students, until a Barn Admin enters the birthdate. What changed is that the refusal explains itself.
+
+Every minor-safety refusal on `POST /messages` (the guardian-must-be-included rule and the V1.1 guardian gate) now returns its unchanged public `code` and `message` plus a `notice`: a plain-language title, why the message was refused, what resolves it, and who resolves it (`barn_admin` or `sender`). The same notice is written to the sender's in-app inbox as a `message.blocked` notification in the `safeguarding` category, so it is still there after the composer closes. `core/minor_block_notice.py` holds the wording; the composer shows the notice inline.
+
+Disclosure: staff who manage students (Barn Admin, barn manager, trainer) are told which student needs attention by display name, since they can already open that profile; for an unknown-age block, only the students whose age is unknown. Anyone else is told what kind of thing is wrong and that the Barn Admin fixes it. No notice carries a birthdate, a relationship-state word (pending, revoked, disputed), the message subject or body, or the gate's internal code. `backend/tests/test_minor_block_sender_notice.py` holds the cases.

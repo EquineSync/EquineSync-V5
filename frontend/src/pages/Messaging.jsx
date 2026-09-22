@@ -1,19 +1,32 @@
 import React, { useEffect, useState } from "react";
+import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 
 export default function Messaging() {
   const [messages, setMessages] = useState([]);
   const [form, setForm] = useState({ subject: "", body: "", visibility: "staff_only" });
+  // FD-2026-09-20-27: a minor-safety refusal explains itself to the sender.
+  const [blocked, setBlocked] = useState(null);
 
   const load = () => api.get("/messages").then((r) => setMessages(r.data));
   useEffect(() => { load(); }, []);
 
   const send = async (e) => {
     e.preventDefault();
-    await api.post("/messages", form);
-    setForm({ subject: "", body: "", visibility: "staff_only" });
-    load();
+    setBlocked(null);
+    try {
+      await api.post("/messages", form);
+      setForm({ subject: "", body: "", visibility: "staff_only" });
+      load();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      if (detail && typeof detail === "object" && detail.notice) {
+        setBlocked(detail.notice);
+        return;
+      }
+      toast.error(typeof detail === "string" ? detail : detail?.message || "The message could not be sent.");
+    }
   };
 
   return (
@@ -34,6 +47,20 @@ export default function Messaging() {
             </select>
             <button className="btn-primary w-full" data-testid="message-send">Send</button>
           </form>
+          {blocked && (
+            <div role="alert" data-testid="message-blocked-notice" className="mt-4 rounded-lg border border-amber-400/50 bg-amber-400/10 p-3 text-[13px] space-y-1.5">
+              <div className="font-medium text-equine-ivory">{blocked.title}</div>
+              <div className="text-equine-silver/80">{blocked.why}</div>
+              <div className="text-equine-ivory">{blocked.how_to_resolve}</div>
+              {Array.isArray(blocked.students) && blocked.students.length > 0 && (
+                <ul className="list-disc pl-5 text-equine-silver/90" data-testid="message-blocked-students">
+                  {blocked.students.map((st) => <li key={st.id}>{st.display_name}</li>)}
+                </ul>
+              )}
+              <div className="text-[12px] text-equine-silver/60">This notice is also in your inbox.</div>
+              <button type="button" className="text-[12px] underline" onClick={() => setBlocked(null)} data-testid="message-blocked-dismiss">Dismiss</button>
+            </div>
+          )}
         </Card>
 
         <Card className="lg:col-span-2">

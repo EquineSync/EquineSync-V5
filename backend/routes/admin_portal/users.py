@@ -207,6 +207,42 @@ def register(router, ctx) -> None:
         )
         return after or before
 
+    @router.get("/admin/portal/platform-roles")
+    async def list_platform_role_holders(request: Request, user=Depends(get_current_user)):
+        """FD-2026-09-20-28 PA-04: who holds a platform role, readable by
+        super_admin only, so the founder can attest the list without a
+        database query. Email, role, set-at and set-by (the bootstrap
+        script's audit entry); nothing else about the account. No route
+        sets a platform role; the only path is scripts/bootstrap_platform_admin.py."""
+        require_platform_role(user, "super_admin")
+        rows = await db.users.find(
+            {"platform_role": {"$in": sorted(PLATFORM_ROLES)}},
+            {"_id": 0, "id": 1, "email": 1, "platform_role": 1, "platform_role_updated_at": 1, "full_name": 1},
+        ).sort("email", 1).to_list(200)
+        items = []
+        for row in rows:
+            audit_rows = await db.audit_log.find(
+                {"action": "admin.platform_role.bootstrap", "resource_id": row.get("id")},
+                {"_id": 0, "ts": 1, "actor_email": 1, "metadata": 1},
+            ).sort("ts", -1).to_list(1)
+            last = audit_rows[0] if audit_rows else {}
+            items.append({
+                "user_id": row.get("id"),
+                "email": row.get("email"),
+                "full_name": row.get("full_name"),
+                "platform_role": row.get("platform_role"),
+                "set_at": row.get("platform_role_updated_at") or last.get("ts"),
+                "set_by": last.get("actor_email") or "(not recorded)",
+                "set_from": (last.get("metadata") or {}).get("previous_platform_role"),
+            })
+        await audit.record(
+            action="admin.platform_roles.listed", user=user, request=request,
+            resource_type="platform_roles", resource_id=None, outcome="success", status_code=200,
+            metadata={"count": len(items), "roles": sorted({i["platform_role"] for i in items})},
+        )
+        return {"items": items, "count": len(items), "roles": sorted(PLATFORM_ROLES),
+                "assignment_path": "scripts/bootstrap_platform_admin.py", "policy": "FD-2026-09-20-28"}
+
     @router.get("/admin/portal/users")
     async def list_users(
         request: Request,

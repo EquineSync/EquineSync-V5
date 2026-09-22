@@ -1,6 +1,6 @@
 # Stead: decision note and accession-or-supersession record (FD-2026-09-09-04)
 
-Status: `RECORDED, SUPERSESSION IN EFFECT` — founder decision, 9 Sep 2026: Stead is authorized as V5 scope. The V0.3.1 component must be accessioned by exact bytes if used; otherwise it is explicitly superseded by the V5 implementation record before any launch claim references Stead.
+Status: `ACCESSIONED` — founder decision, 9 Sep 2026 (FD-2026-09-09-04): Stead is authorized as V5 scope; the V0.3.1 component must be accessioned by exact bytes if used, otherwise it is explicitly superseded by the V5 implementation record before any launch claim references Stead. The supersession was in effect from 9 to 20 Sep 2026 while no artifact existed in the repository. **20 Sep 2026 (evening):** the founder supplied the V0.3.1 material (the founder-approved Core Navigation Visual-System PIA section V0.3.1 and the found Stead asset set) and it is accessioned by exact bytes in section 4; V5 Stead 1.0.0 (FD-2026-09-20-29) is the implementation of that artifact's default pose, accessioned beside it. No launch claim may reference Stead by name beyond what these two records cover.
 
 ## 1. What the repository holds
 
@@ -40,7 +40,8 @@ The record, and the artifact bytes themselves, are committed under `docs/stead/`
 
 | Version | Accession record | Manifest SHA-256 | Status |
 | --- | --- | --- | --- |
-| 0.3.1 | none yet | none | **superseded by the V5 implementation record** (section 2) |
+| 0.3.1 | `docs/stead/STEAD_V0.3.1_ACCESSION.json` (bytes under `docs/stead/v0.3.1/`) | `f215f83ee8b8dedbd46a6bdaedacc4253b22fe66177980afb3a476d66e46890f` | accessioned 20 Sep 2026: 8 files, 4564748 bytes (Equine Sync Stead Canter Left.jpeg, Equine Sync Stead Canter Right.jpeg, Equine Sync Stead Jump.jpeg, Equine Sync Stead Wave.jpeg, Equine Sync Stead.jpeg, EquineSync Brand Identity Board.png, EquineSync Brand Identity Style Guide.png, EquineSync_Core_Navigation_Visual_System_PIA_Section_V0_3_1_Founder_Approved.md). Supersession lifted. |
+| 1.0.0 (V5) | `docs/stead/STEAD_V5_1.0.0_ACCESSION.json` | `c1b3799906c49c0cec8818abfc5962ce480f916cf51a97b6330fe32ffaca4eb0` | accessioned 20 Sep 2026 over `frontend/src/components/stead/` (Stead.jsx, stead-default.png, stead.css); the badge is the V0.3.1 default pose with the campaign yellow removed; founder approval is the merge of the accession PR (FD-2026-09-20-29, answer 6) |
 
 ## What this note does not do
 

@@ -11,6 +11,7 @@ Exclusions are explicit (per OWNER_VISIBLE_CATEGORIES in task_engine):
 from __future__ import annotations
 
 import logging
+import inspect
 import os
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
@@ -371,6 +372,31 @@ def render_digest_text(payload: dict) -> str:
 # Sending
 # ---------------------------------------------------------------------------
 
+async def _resolve_owner_email(db, owner_user_id: str, kind: str) -> dict:
+    """FD-2026-09-20-03: the digest is conversational content about the
+    owner's horses, so it goes through the delivery chokepoint. A 13 to 17
+    owner receives it with their guardians copied; an under-13 or
+    unknown-age owner's guardians receive it in their place; a held owner
+    gets nothing on this channel and the reason is returned."""
+    from core.minor_communication import resolve_delivery_recipients
+    result = await resolve_delivery_recipients(
+        db, channel="email", recipient_user_ids=[owner_user_id],
+        source={"kind": kind, "id": owner_user_id}, template=None)
+    return result
+
+
+async def _send_to_all(mailer, deliveries, *, subject: str, html: str, text: str):
+    """Send to every resolved delivery. mailer.send is a coroutine function;
+    the digest called it without awaiting until 20 Sep 2026, so no digest
+    had ever left (Directive 19 finding)."""
+    last = None
+    for d in deliveries:
+        last = mailer["send"](to=d["address"], subject=subject, html=html, text=text)
+        if inspect.isawaitable(last):
+            last = await last
+    return last
+
+
 async def send_digest_to_owner(db, mailer, owner_user_id: str,
                                 now: Optional[datetime] = None,
                                 dry_run: bool = False) -> dict:
@@ -385,8 +411,12 @@ async def send_digest_to_owner(db, mailer, owner_user_id: str,
     if dry_run:
         return {"sent": False, "reason": "dry_run", "preview": {"html": html, "text": text, "payload": payload}}
     subject = f"Equine-Sync · Today's update on {'your horses' if payload['horse_count'] > 1 else payload['sections'][0]['horse_name']}"
+    resolution = await _resolve_owner_email(db, owner_user_id, "owner_digest")
+    if not resolution["deliveries"]:
+        return {"sent": False, "reason": (resolution["held"] or [{"reason": "held_no_address"}])[0]["reason"],
+                "delivery_recipient_policy": resolution["policy"]}
     try:
-        send_res = mailer["send"](to=owner["email"], subject=subject, html=html, text=text)
+        send_res = await _send_to_all(mailer, resolution["deliveries"], subject=subject, html=html, text=text)
         await db.notification_digest_log.insert_one({
             "id": __import__("uuid").uuid4().hex,
             "owner_user_id": owner_user_id,
@@ -644,8 +674,12 @@ async def send_weekly_recap_to_owner(db, mailer, owner_user_id: str,
         return {"sent": False, "reason": "dry_run",
                 "preview": {"html": html, "text": text, "payload": payload}}
     subject = "Equine-Sync · This week at the barn"
+    resolution = await _resolve_owner_email(db, owner_user_id, "owner_weekly_recap")
+    if not resolution["deliveries"]:
+        return {"sent": False, "reason": (resolution["held"] or [{"reason": "held_no_address"}])[0]["reason"],
+                "delivery_recipient_policy": resolution["policy"]}
     try:
-        send_res = mailer["send"](to=owner["email"], subject=subject, html=html, text=text)
+        send_res = await _send_to_all(mailer, resolution["deliveries"], subject=subject, html=html, text=text)
         await db.notification_digest_log.insert_one({
             "id": __import__("uuid").uuid4().hex,
             "owner_user_id": owner_user_id,

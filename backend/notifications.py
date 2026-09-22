@@ -18,6 +18,7 @@ import base64
 import hmac
 import hashlib
 import logging
+import inspect
 import os
 import re
 from datetime import datetime, timezone, timedelta
@@ -411,8 +412,11 @@ def _summarize(event: dict) -> str:
     return title
 
 
-async def _deliver_email(db, recipient_user_id: str, event: dict, mailer):
-    """Send an email digest entry (very lightweight in P1)."""
+async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_email: Optional[str] = None):
+    """Send an email digest entry (very lightweight in P1). ``to_email`` is
+    the address the delivery-resolution chokepoint returned
+    (FD-2026-09-20-03); the account address is used only when no chokepoint
+    ran, which the source-scan test forbids for user-addressed sends."""
     if mailer is None:
         return
     user = await db.users.find_one({"id": recipient_user_id}, {"_id": 0, "email": 1, "full_name": 1})
@@ -422,8 +426,11 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer):
         subject = f"Equine-Sync · {_summarize(event)}"
         body_text = f"Hi {user.get('full_name','there')},\n\n{_summarize(event)}\n\n— Equine-Sync"
         # Use the existing render+send pipeline; fall back to plain text body.
-        mailer["send"](
-            to=user["email"],
+        # mailer.send is a coroutine function; until 20 Sep 2026 this call was
+        # never awaited, so no dispatcher email had ever left (Directive 19
+        # finding). Await whatever the configured mailer returns.
+        result = mailer["send"](
+            to=to_email or user["email"],
             subject=subject,
             html=(
                 f"<p>Hi {user.get('full_name','there')},</p>"
@@ -434,6 +441,8 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer):
             ),
             text=body_text,
         )
+        if inspect.isawaitable(result):
+            await result
     except Exception:
         logger.exception("notification email failed for user=%s", recipient_user_id)
 
@@ -471,7 +480,13 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
         ).to_list(200)
         owner_ids = [h.get("owner_id") for h in horses if h.get("owner_id")]
         if owner_ids:
-            owner_q = {"id": {"$in": owner_ids}, "role": "horse_owner"}
+            # Directive 19 finding F-19-2: ownership is the horse's owner_id, not
+            # the user's role. A login issued from a student profile is role
+            # "rider" and a minor who owns a horse never became a candidate, so
+            # the guardian-copy path for owner notices was unreachable. Any
+            # same-barn user the horse names as owner is a candidate; the
+            # delivery chokepoint decides what a minor owner may receive.
+            owner_q = {"id": {"$in": owner_ids}}
             if barn_id:
                 owner_q["barn_id"] = barn_id
             owner_users = await db.users.find(
@@ -487,6 +502,7 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
 async def _dispatch_event(db, event: dict, mailer):
     recipients = await _candidate_recipients(db, event)
     channels_used = []
+    email_wanted: list[str] = []
     for uid in recipients:
         prefs = await _get_user_prefs(db, uid)
         cat = event.get("category")
@@ -501,16 +517,36 @@ async def _dispatch_event(db, event: dict, mailer):
             await _deliver_inbox(db, uid, event)
             channels_used.append("inbox")
         if email_ok:
-            await _deliver_email(db, uid, event, mailer)
+            email_wanted.append(uid)
+    delivery_policy = None
+    if email_wanted:
+        # FD-2026-09-20-03: every email with a user-addressed recipient goes
+        # through the delivery-resolution chokepoint. The event summary is a
+        # schedule or system notice on the founder's allowlist, so a 13 to 17
+        # recipient receives it without a guardian copy; an under-13 or
+        # unknown-age recipient is replaced by their guardians; a restricted
+        # adult-minor pair is held.
+        from core.minor_communication import resolve_delivery_recipients
+        actor = None
+        if event.get("actor_user_id"):
+            actor = await db.users.find_one({"id": event["actor_user_id"]}, {"_id": 0, "id": 1, "barn_id": 1,
+                                                                             "role": 1, "minor_status": 1})
+        resolution = await resolve_delivery_recipients(
+            db, channel="email", recipient_user_ids=email_wanted,
+            source={"kind": "task_event", "id": event.get("id")}, template="task_event_notice", actor_user=actor,
+        )
+        for delivery in resolution["deliveries"]:
+            await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
             channels_used.append("email")
-    await db.task_events.update_one(
-        {"id": event["id"]},
-        {"$set": {
-            "dispatched_at": _iso(_now()),
-            "dispatched_channels": list(set(channels_used)),
-            "recipient_count": len(recipients),
-        }},
-    )
+        delivery_policy = resolution["policy"]
+    update = {
+        "dispatched_at": _iso(_now()),
+        "dispatched_channels": list(set(channels_used)),
+        "recipient_count": len(recipients),
+    }
+    if delivery_policy is not None:
+        update["delivery_recipient_policy"] = delivery_policy
+    await db.task_events.update_one({"id": event["id"]}, {"$set": update})
 
 
 async def drain_once(db, mailer=None) -> int:

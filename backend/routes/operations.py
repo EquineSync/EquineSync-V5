@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from core.minor_communication import (
     apply_message_minor_recipient_rules,
+    delivery_policy_record,
     audit_safe_minor_communication_metadata,
     message_guardian_minor_safeguarding_gate,
     message_minor_communication_gate,
@@ -45,6 +46,7 @@ from core.permissions import require, require_capability
 from core.horse_scope import horse_read_filter
 from core.tenancy import barn_filter, stamp_barn
 from core import audit
+from core import minor_block_notice as block_notice
 from routes.backlog import _classify_arena_conflicts
 
 
@@ -820,7 +822,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 status_code=403,
                 metadata=audit_safe_minor_communication_metadata(gate),
             )
-            raise HTTPException(status_code=403, detail="Guardian must be included")
+            # FD-2026-09-20-27: the sender is told why and what resolves it,
+            # on the response and in their inbox; the refusal itself is unchanged.
+            notice = await block_notice.notify_sender(
+                db, actor_user=user, internal_reason=gate.get("reason_code"),
+                student_profile_ids=gate.get("student_profile_ids") or [])
+            raise HTTPException(status_code=403, detail={
+                "code": "COMMUNICATION_BLOCKED", "message": "Guardian must be included", "notice": notice})
         v11_gate = await message_guardian_minor_safeguarding_gate(db=db, actor_user=user, message=doc)
         if v11_gate["decision"] != "allow":
             await audit.record(
@@ -832,11 +840,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 metadata=audit_safe_guardian_minor_metadata(v11_gate),
                 _db=db,
             )
-            raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(v11_gate))
+            detail = dict(guardian_minor_public_error_detail(v11_gate))
+            detail["notice"] = await block_notice.notify_sender(  # FD-2026-09-20-27
+                db, actor_user=user, internal_reason=v11_gate.get("internal_reason_code"),
+                student_profile_ids=v11_gate.get("student_profile_ids") or [])
+            raise HTTPException(status_code=403, detail=detail)
         # FD-2026-09-09-16: guardian-only under 13, guardian-copy for 13 to 17.
         # The guards above decided the message may exist; this decides who
         # receives it, and the row records what was held and who was copied.
-        doc, recipient_policy = await apply_message_minor_recipient_rules(db=db, actor_user=user, message=doc)
+        doc, recipient_policy = await apply_message_minor_recipient_rules(db=db, actor_user=user, message=doc, request=request)
         if recipient_policy:
             await audit.record(
                 action="minor_communication.recipients_adjusted", user=user, request=request,
@@ -851,6 +863,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "created_at": _iso(_now_utc()),
             "read": False,
         })
+        # FD-2026-09-20-03: the record carries what email and SMS delivery
+        # would do today (ids, rules, holds; never an address). Nothing is
+        # sent: no delivery provider is live for messages.
+        recipient_ids = set(doc.get("participant_user_ids") or [])
+        if doc.get("to_user_id"):
+            recipient_ids.add(str(doc["to_user_id"]))
+        recipient_ids.discard(str(user.get("id") or ""))
+        doc["delivery_recipient_policy"] = await delivery_policy_record(
+            db, recipient_user_ids=sorted(recipient_ids), source={"kind": "message", "id": doc["id"]},
+            actor_user=user, request=request)
         stamp_barn(user, doc)
         await db.messages.insert_one(doc)
         return message_response_projection(doc)
