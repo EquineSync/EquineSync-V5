@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from core import field_reliability as _fr
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from core.minor_communication import (
     apply_message_minor_recipient_rules,
@@ -49,6 +49,7 @@ from core.leasee_grants import is_owner_of
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
 from core import audit
 from core import minor_block_notice as block_notice
+from core import provider_messaging as pm
 from core.provider_messaging import compose_message
 from routes.backlog import _classify_arena_conflicts
 
@@ -194,6 +195,19 @@ class MessageIn(BaseModel):
     student_profile_ids: Optional[list[str]] = None
     participant_user_ids: Optional[list[str]] = None
     guardian_user_ids: Optional[list[str]] = None
+    # G1 WS-E (ES-FEAT-COMMUNICATIONS-010): the sender's confirmed uploads.
+    attachment_ids: Optional[list[str]] = None
+
+
+class AttachmentIntentIn(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=200)
+    mime_type: str = Field(..., min_length=1, max_length=120)
+    byte_size: int = Field(..., ge=1)
+
+
+class AttachmentConfirmIn(BaseModel):
+    byte_size: Optional[int] = None
+    sha256: Optional[str] = Field(None, max_length=64)
 
 
 class ServiceRequestIn(BaseModel):
@@ -959,6 +973,56 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # live in core/provider_messaging.compose_message since G1 A8, so the
         # provider send path and this one cannot drift apart.
         return await compose_message(db, user, body.model_dump(), request, new_id=new_id)
+
+    # ---- G1 WS-E communications (ES-FEAT-COMMUNICATIONS-009 read acknowledgment, -010 attachments) ----
+
+    @router.post("/messages/{message_id}/read")
+    async def acknowledge_message(message_id: str, user=Depends(get_current_user)):
+        return await pm.acknowledge_message(db, user, message_id)
+
+    @router.post("/messages/attachments/upload-intent", status_code=201)
+    async def message_attachment_intent(body: AttachmentIntentIn, user=Depends(get_current_user)):
+        """Mint a storage PUT for a message attachment (PDF, JPEG or PNG, up to
+        the document limit). The attachment binds to a message when sent."""
+        from storage import build_key, get_provider, validate_upload
+        validate_upload("document", body.mime_type, body.byte_size)
+        filename = body.filename.strip().replace("/", "_")[:200] or "attachment"
+        key = build_key("default", "document", f"message-attachments/{user['id']}", filename, barn_id=resolve_barn_id(user))
+        intent = get_provider().prepare_upload(key=key, mime=body.mime_type, byte_size=body.byte_size, ttl_minutes=15)
+        row = {"id": new_id(), "barn_id": resolve_barn_id(user), "uploader_user_id": user["id"], "filename": filename,
+               "mime_type": body.mime_type, "byte_size": int(body.byte_size), "storage_key": intent.storage_key,
+               "storage_provider": get_provider().name(), "status": "upload_pending", "message_id": None, "created_at": _iso(_now_utc())}
+        await db.message_attachments.insert_one(dict(row))
+        return {"attachment": {k: row[k] for k in ("id", "filename", "mime_type", "byte_size", "status")},
+                "upload": {"upload_url": intent.upload_url, "upload_method": intent.upload_method, "expires_at": intent.expires_at, "mime_type": body.mime_type}}
+
+    @router.post("/messages/attachments/{attachment_id}/confirm")
+    async def message_attachment_confirm(attachment_id: str, body: AttachmentConfirmIn, user=Depends(get_current_user)):
+        row = await db.message_attachments.find_one({"id": attachment_id, "uploader_user_id": user["id"]}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Attachment not found")
+        if body.byte_size is not None and int(body.byte_size) != int(row["byte_size"]):
+            raise HTTPException(409, "Uploaded size does not match the intent")
+        update = {"status": "uploaded", "uploaded_at": _iso(_now_utc())}
+        if body.sha256:
+            update["sha256"] = body.sha256.strip().lower()
+        await db.message_attachments.update_one({"id": attachment_id}, {"$set": update})
+        return {"attachment": {**{k: row[k] for k in ("id", "filename", "mime_type", "byte_size")}, "status": "uploaded"}}
+
+    @router.get("/messages/{message_id}/attachments/{attachment_id}/download")
+    async def message_attachment_download(message_id: str, attachment_id: str, request: Request, user=Depends(get_current_user)):
+        """A short-lived signed read for anyone who can read the message (the barn's inbox)."""
+        from storage import get_provider
+        message = await db.messages.find_one(barn_filter(user, {"id": message_id}), {"_id": 0, "id": 1, "attachments": 1})
+        if not message or not any(a.get("id") == attachment_id for a in (message.get("attachments") or [])):
+            raise HTTPException(404, "Attachment not found")
+        row = await db.message_attachments.find_one({"id": attachment_id, "message_id": message_id, "status": "uploaded"}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Attachment not found")
+        url = get_provider().prepare_read(key=row["storage_key"], ttl_minutes=15)
+        await audit.record(action="message.attachment.read", user=user, request=request, resource_type="message", resource_id=message_id,
+                           outcome="success", status_code=200, metadata={"attachment_id": attachment_id, "mime_type": row["mime_type"]}, _db=db)
+        return {"url": url, "ttl_minutes": 15, "mime_type": row["mime_type"], "filename": row["filename"]}
 
     # ---------------- Service Requests ----------------
 

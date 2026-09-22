@@ -87,10 +87,13 @@ def test_task_create_rejects_same_barn_overlap_and_accepts_explicit_override(
         json={
             **_task_payload(scheduled_at=_iso_at(8, 30), title="Accepted overlap"),
             "allow_schedule_conflict": True,
+            # G1 WS-E (ES-FEAT-TASKS-013): an override is recorded with its reason.
+            "conflict_override_reason": "Same groom covers both; the second waits ten minutes",
         },
     )
     assert override.status_code == 200, override.text
     task = override.json()["task"]
+    assert task["schedule_conflict_override_reason"].startswith("Same groom")
     assert task["schedule_conflict_state"] == "override_accepted"
     assert task["schedule_conflict_details"]["overlaps"][0]["id"] == first.json()["task"]["id"]
 

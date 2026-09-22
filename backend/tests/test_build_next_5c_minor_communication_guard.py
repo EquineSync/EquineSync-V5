@@ -288,6 +288,15 @@ def test_messages_route_calls_guard_before_insert_and_adds_no_new_message_routes
     assert "minor_communication.blocked" in compose_section
     assert "audit_safe_minor_communication_metadata" in compose_section
     assert "return message_response_projection(doc)" in compose_section
-    assert router_lines == ['@router.get("/messages")', '@router.post("/messages")']
+    # G1 WS-E communications: the acknowledgment and attachment routes read or
+    # annotate an existing message; none of them creates one (the insert check
+    # below covers every route file).
+    assert router_lines == [
+        '@router.get("/messages")', '@router.post("/messages")',
+        '@router.post("/messages/{message_id}/read")',
+        '@router.post("/messages/attachments/upload-intent", status_code=201)',
+        '@router.post("/messages/attachments/{attachment_id}/confirm")',
+        '@router.get("/messages/{message_id}/attachments/{attachment_id}/download")',
+    ]
     for route_file in sorted((ROOT / "backend/routes").glob("*.py")):
         assert "db.messages.insert_one" not in route_file.read_text(encoding="utf-8"), route_file.name
