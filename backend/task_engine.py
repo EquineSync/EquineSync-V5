@@ -19,6 +19,7 @@ import logging
 from dateutil.rrule import rrulestr
 
 from core.account_route_context import resolve_read_facility_barn_id
+from core.barn_clock import barn_zone, local_day_bounds
 from core.schedule_conflict import classify_schedule_conflict
 from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
 
@@ -153,6 +154,8 @@ class AdHocTaskIn(BaseModel):
     window_minutes_after: int = 120
     notes: Optional[str] = None
     allow_schedule_conflict: bool = False
+    # G1 WS-E (ES-FEAT-TASKS-013): an override is recorded with its reason.
+    conflict_override_reason: Optional[str] = None
 
 
 class TaskPatch(BaseModel):
@@ -164,6 +167,8 @@ class TaskPatch(BaseModel):
     notes: Optional[str] = None
     payload: Optional[Dict[str, Any]] = None
     allow_schedule_conflict: bool = False
+    # G1 WS-E (ES-FEAT-TASKS-013): an override is recorded with its reason.
+    conflict_override_reason: Optional[str] = None
 
 
 class CompleteBody(BaseModel):
@@ -246,7 +251,7 @@ class TaskEngine:
         await self.db.farrier_history.create_index([("linked_task_id", 1)])
 
     # -- materialization --------------------------------------------------
-    def _expand_rrule(self, template: dict, horizon: datetime) -> List[datetime]:
+    def _expand_rrule(self, template: dict, horizon: datetime, tz=None) -> List[datetime]:
         rule = template.get("rrule")
         dtstart_raw = template.get("dtstart")
         if not rule:
@@ -255,6 +260,10 @@ class TaskEngine:
                 return [parse_iso(dtstart_raw)]
             return []
         dtstart = parse_iso(dtstart_raw) if dtstart_raw else now_utc()
+        # G1 WS-E (ES-FEAT-TASKS-014): a template's clock time is the barn's
+        # local time, so "07:00 daily" stays 07:00 across a DST change.
+        if tz is not None:
+            dtstart = dtstart.astimezone(tz) if dtstart.tzinfo else dtstart.replace(tzinfo=tz)
         rrule_str = rule if rule.upper().startswith("RRULE") else f"RRULE:{rule}"
         try:
             rule_obj = rrulestr(rrule_str, dtstart=dtstart)
@@ -312,7 +321,8 @@ class TaskEngine:
         if not template.get("active", True):
             return 0
         horizon = now_utc() + timedelta(days=MATERIALIZE_HORIZON_DAYS)
-        occurrences = self._expand_rrule(template, horizon)
+        tz = await barn_zone(self.db, template.get("barn_id") or PRIMARY_BARN_ID)
+        occurrences = [o.astimezone(timezone.utc) for o in self._expand_rrule(template, horizon, tz)]
         if not occurrences:
             return 0
 
@@ -917,15 +927,30 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             items = [t for t in items if t["status"] == status_]
         return {"items": items, "total": len(items)}
 
+    @router.get("/tasks/conflicts")
+    async def list_schedule_conflicts(user=Depends(get_current_user), account_id: Optional[str] = None):
+        """G1 WS-E (ES-FEAT-TASKS-013): live tasks scheduled over a conflict, with the override reason."""
+        barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
+        rows = await db.tasks.find(
+            {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "schedule_conflict_state": {"$in": ["override_accepted", "review_required"]},
+             "status": {"$nin": list(TERMINAL_TASK_STATUSES)}},
+            {"_id": 0},
+        ).sort("scheduled_at", 1).to_list(200)
+        now = now_utc()
+        for t in rows:
+            t["status"] = engine._derive_status(t, now)
+        return {"items": rows}
+
     @router.get("/tasks/today")
     async def today_view(user=Depends(get_current_user),
                          account_id: Optional[str] = None,
                          date: Optional[str] = None):
-        """Returns urgency-grouped Today view."""
+        """Returns urgency-grouped Today view. The day is the barn's local
+        day (G1 WS-E, ES-FEAT-TASKS-014), not the UTC day."""
         anchor = parse_iso(date) if date else now_utc()
-        start = anchor.replace(hour=0, minute=0, second=0, microsecond=0)
-        end = start + timedelta(days=1)
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
+        tz = await barn_zone(db, barn_id)
+        start, end = local_day_bounds(anchor, tz)
         items = await db.tasks.find(
             {
                 "tenant_id": DEFAULT_TENANT_ID,
@@ -976,8 +1001,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                 groups["upcoming_next_4h"].append(t)
             else:
                 groups["later_today"].append(t)
-        return {"anchor_date": iso(start), "groups": groups,
-                "counts": {k: len(v) for k, v in groups.items()}}
+        return {"anchor_date": iso(start), "timezone": str(tz.key), "local_date": start.astimezone(tz).date().isoformat(),
+                "groups": groups, "counts": {k: len(v) for k, v in groups.items()}}
 
     @router.post("/tasks")
     async def create_task(body: AdHocTaskIn, user=Depends(get_current_user),
@@ -995,6 +1020,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         )
         if conflict["requires_review"]:
             raise HTTPException(409, {"code": "schedule_conflict_review_required", **conflict})
+        if conflict["state"] == "override_accepted" and not (body.conflict_override_reason or "").strip():
+            raise HTTPException(422, "Scheduling over a conflict needs its reason")
         doc = {
             "id": new_id(),
             "tenant_id": DEFAULT_TENANT_ID,
@@ -1026,6 +1053,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         if conflict["state"] != "clear":
             doc["schedule_conflict_state"] = conflict["state"]
             doc["schedule_conflict_details"] = conflict
+            doc["schedule_conflict_override_reason"] = (body.conflict_override_reason or "").strip()[:1000]
+            doc["schedule_conflict_override_by_user_id"] = user["id"]
+            doc["schedule_conflict_override_by_name"] = user.get("full_name")
         await db.tasks.insert_one(doc)
         await engine.emit_event(
             tenant_id=DEFAULT_TENANT_ID,

@@ -78,6 +78,12 @@ class BarnSettings(BaseModel):
     contact_phone: Optional[str] = None
     logo_url: Optional[str] = None
     banner_url: Optional[str] = None
+    # G1 WS-E (ES-FEAT-TASKS-011): email and SMS notices are held during
+    # quiet hours (barn local time) and sent when they end; the inbox and
+    # critical tasks are never held.
+    quiet_hours_enabled: Optional[bool] = False
+    quiet_hours_start: Optional[str] = "21:00"
+    quiet_hours_end: Optional[str] = "06:30"
 
 
 class LocationIn(BaseModel):
@@ -434,6 +440,14 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         require_setup_role(user)
         barn_id = resolve_barn_id(user)
         doc = body.model_dump()
+        from core.barn_clock import valid_hhmm, valid_timezone
+        if doc.get("timezone") and not valid_timezone(doc["timezone"]):
+            raise HTTPException(422, "timezone must be an IANA zone such as America/Chicago")
+        if doc.get("quiet_hours_enabled"):
+            if not (valid_hhmm(doc.get("quiet_hours_start")) and valid_hhmm(doc.get("quiet_hours_end"))):
+                raise HTTPException(422, "Quiet hours need start and end as HH:MM")
+            if doc["quiet_hours_start"] == doc["quiet_hours_end"]:
+                raise HTTPException(422, "Quiet hours cannot start and end at the same time")
         doc["id"] = barn_id
         doc["updated_at"] = _iso(_now_utc())
         await db.barn.update_one({"id": barn_id}, {"$set": doc}, upsert=True)

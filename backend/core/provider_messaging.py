@@ -87,7 +87,18 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
             metadata=recipient_policy,
         )
     doc.update({"id": new_id(), "from_user_id": user["id"], "from_name": user.get("full_name") or user.get("email"),
-                "created_at": _now_iso(), "read": False})
+                "created_at": _now_iso(), "read": False, "read_by": []})
+    # G1 WS-E (ES-FEAT-COMMUNICATIONS-010): attachments are the sender's own
+    # confirmed uploads, bound to this message once and never re-usable.
+    attachment_ids = [str(a) for a in (doc.pop("attachment_ids", None) or []) if a]
+    doc["attachments"] = []
+    if attachment_ids:
+        rows = await db.message_attachments.find(
+            {"id": {"$in": attachment_ids}, "uploader_user_id": user["id"], "status": "uploaded", "message_id": None}, {"_id": 0}
+        ).to_list(50)
+        if len(rows) != len(set(attachment_ids)):
+            raise HTTPException(422, "An attachment was not found, not finished uploading, or already sent")
+        doc["attachments"] = [{"id": r["id"], "filename": r["filename"], "mime_type": r["mime_type"], "byte_size": r["byte_size"]} for r in rows]
     recipient_ids = set(doc.get("participant_user_ids") or [])
     if doc.get("to_user_id"):
         recipient_ids.add(str(doc["to_user_id"]))
@@ -100,7 +111,28 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     else:
         stamp_barn(user, doc)
     await db.messages.insert_one(doc)
+    if attachment_ids:
+        await db.message_attachments.update_many({"id": {"$in": attachment_ids}}, {"$set": {"message_id": doc["id"], "barn_id": doc.get("barn_id")}})
     return message_response_projection(doc)
+
+
+async def acknowledge_message(db, user: Dict[str, Any], message_id: str) -> Dict[str, Any]:
+    """ES-FEAT-COMMUNICATIONS-009: a reader acknowledges a message once; the
+    sender sees who read it and when. The sender's own message is not
+    acknowledged by the sender."""
+    row = await db.messages.find_one({"id": message_id, "barn_id": user.get("barn_id")}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Message not found")
+    if row.get("from_user_id") == user.get("id"):
+        raise HTTPException(409, "You sent this message")
+    if any(r.get("user_id") == user.get("id") for r in (row.get("read_by") or [])):
+        return message_response_projection(row)
+    entry = {"user_id": user.get("id"), "name": user.get("full_name") or user.get("email"), "role": user.get("role"), "at": _now_iso()}
+    update = {"$push": {"read_by": entry}}
+    if not row.get("to_user_id") or row.get("to_user_id") == user.get("id"):
+        update["$set"] = {"read": True}
+    await db.messages.update_one({"id": message_id}, update)
+    return message_response_projection(await db.messages.find_one({"id": message_id}, {"_id": 0}))
 
 
 async def recipients_for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
