@@ -492,6 +492,15 @@ def register_lifecycle(app, *, send_nudges):
                         logger.info("Task engine: rolling materialization created %d tasks.", n)
                 except Exception:
                     logger.exception("Materialization loop failed")
+                # G1 WS-E (ES-FEAT-DOCUMENTS-010): expiring and expired horse
+                # documents are announced once each to the owner and the managers.
+                try:
+                    from core.horse_documents import sweep_document_expiry
+                    counts = await sweep_document_expiry(db)
+                    if any(counts.values()):
+                        logger.info("Document expiry sweep: %s", counts)
+                except Exception:
+                    logger.exception("Document expiry sweep failed")
                 # G1 WS-E (ES-FEAT-CARE-017): care that was not done is recorded
                 # and the managers told, once per task.
                 try:

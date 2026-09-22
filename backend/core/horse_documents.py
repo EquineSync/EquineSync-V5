@@ -29,11 +29,12 @@ Access:
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
+from core.community_help import notify_users
 from core.leasee_grants import is_owner_of
 from core.permissions import has_capability
 from core.provider_access import is_provider_user, require_provider_horse_access
@@ -55,6 +56,16 @@ GATE_B_KINDS = ("lab_result", "imaging", "clinical_result", "vet_report", "treat
 
 STATUS_PENDING = "upload_pending"
 STATUS_UPLOADED = "uploaded"
+# G1 WS-E documents (ES-FEAT-DOCUMENTS-009, -011, -012): a document the barn
+# declined (with a reason), one its owner or the barn revoked (no longer
+# served), and one replaced by a correction (kept as history).
+STATUS_DECLINED = "declined"
+STATUS_REVOKED = "revoked"
+STATUS_SUPERSEDED = "superseded"
+LISTED_STATUSES = (STATUS_UPLOADED, STATUS_DECLINED)
+HISTORY_STATUSES = (STATUS_REVOKED, STATUS_SUPERSEDED)
+REQUESTS_COLLECTION = "horse_document_requests"
+EXPIRY_SOON_DAYS = 30
 READ_TTL_MINUTES = 15
 UPLOAD_TTL_MINUTES = 15
 
@@ -64,7 +75,40 @@ SAFE_FIELDS = (
     "id", "horse_id", "horse_name", "barn_id", "owner_user_id", "kind", "kind_label", "title", "filename",
     "mime_type", "byte_size", "status", "sha256", "issued_at", "expires_at", "issuer",
     "uploaded_by_user_id", "uploaded_by_role", "uploaded_by_name", "created_at", "uploaded_at", "archived_at",
+    "declined_at", "declined_by_name", "decline_reason", "revoked_at", "revoked_by_name", "revoked_by_role", "revoke_reason",
+    "supersedes_document_id", "superseded_by_document_id", "superseded_at", "correction_reason", "request_id", "expiry_state",
 )
+
+
+def expiry_state(row: Dict[str, Any], now: Optional[datetime] = None) -> Optional[str]:
+    """ES-FEAT-DOCUMENTS-010: none, valid, expiring_soon (within 30 days) or expired."""
+    value = row.get("expires_at")
+    if not value:
+        return None
+    try:
+        exp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    if exp < now:
+        return "expired"
+    if exp <= now + timedelta(days=EXPIRY_SOON_DAYS):
+        return "expiring_soon"
+    return "valid"
+
+
+def owner_user_ids(horse: Dict[str, Any]) -> List[str]:
+    ids = [horse.get(k) for k in ("owner_id", "primary_owner_id", "owner_user_id")]
+    for k in ("secondary_owner_ids", "owner_user_ids"):
+        ids.extend(horse.get(k) or [])
+    return sorted({i for i in ids if i})
+
+
+async def manager_user_ids(db, barn_id: str) -> List[str]:
+    rows = await db.users.find({"barn_id": barn_id, "role": {"$in": ["admin", "barn_manager"]}}, {"_id": 0, "id": 1}).to_list(200)
+    return [r["id"] for r in rows if r.get("id")]
 
 
 def _now_iso() -> str:
@@ -80,6 +124,7 @@ def new_id() -> str:
 
 
 def safe_document(row: Dict[str, Any]) -> Dict[str, Any]:
+    row = {**row, "expiry_state": expiry_state(row)}
     """Every response uses this projection: never the storage key or URLs."""
     out = {field: row.get(field) for field in SAFE_FIELDS}
     out["kind_label"] = KIND_LABELS.get(row.get("kind"), row.get("kind"))
@@ -126,9 +171,19 @@ def require_uploader(viewer: str) -> None:
 async def create_upload_intent(
     db, user: Dict[str, Any], horse: Dict[str, Any], viewer: str, *, kind: str, filename: str, mime_type: str,
     byte_size: int, title: Optional[str] = None, issued_at: Optional[str] = None, expires_at: Optional[str] = None,
-    issuer: Optional[str] = None,
+    issuer: Optional[str] = None, supersedes_document_id: Optional[str] = None, correction_reason: Optional[str] = None,
 ) -> Dict[str, Any]:
     require_uploader(viewer)
+    supersedes = None
+    if supersedes_document_id:
+        # ES-FEAT-DOCUMENTS-012: a correction replaces a document with a
+        # reason; the replaced one stays as history.
+        supersedes = await _coll(db).find_one({"id": supersedes_document_id, "horse_id": horse.get("id"), "archived_at": {"$exists": False}}, {"_id": 0})
+        if not supersedes or supersedes.get("status") not in (STATUS_UPLOADED, STATUS_DECLINED):
+            raise HTTPException(404, "The document to correct was not found on this horse")
+        if not (correction_reason or "").strip():
+            raise HTTPException(422, "A correction needs its reason")
+        kind = supersedes.get("kind") or kind
     if kind in GATE_B_KINDS:
         raise HTTPException(422, "Laboratory reports, imaging and clinical results are part of the veterinary record, not a horse document.")
     if kind not in DOCUMENT_KINDS:
@@ -164,6 +219,8 @@ async def create_upload_intent(
         "sha256": None,
         "created_at": now,
         "uploaded_at": None,
+        "supersedes_document_id": supersedes["id"] if supersedes else None,
+        "correction_reason": (correction_reason or "").strip()[:1000] or None,
     }
     await _coll(db).insert_one(dict(row))
     return {
@@ -196,9 +253,139 @@ async def confirm_upload(db, user: Dict[str, Any], horse: Dict[str, Any], docume
     update = {"status": STATUS_UPLOADED, "uploaded_at": _now_iso()}
     if sha256:
         update["sha256"] = sha256.strip().lower()
+    # a correction retires the document it replaces
+    if row.get("supersedes_document_id"):
+        await _coll(db).update_one({"id": row["supersedes_document_id"], "status": {"$in": [STATUS_UPLOADED, STATUS_DECLINED]}},
+                                   {"$set": {"status": STATUS_SUPERSEDED, "superseded_by_document_id": document_id, "superseded_at": update["uploaded_at"]}})
+    # an open request for this kind is fulfilled by the upload
+    request = await db[REQUESTS_COLLECTION].find_one({"horse_id": horse.get("id"), "kind": row.get("kind"), "status": "open"}, {"_id": 0})
+    if request:
+        await db[REQUESTS_COLLECTION].update_one({"id": request["id"]}, {"$set": {"status": "fulfilled", "fulfilled_at": update["uploaded_at"], "fulfilled_by_document_id": document_id}})
+        update["request_id"] = request["id"]
+        await notify_users(db, await manager_user_ids(db, row.get("barn_id")), event_type="document.request_fulfilled",
+                           title=f"{KIND_LABELS.get(row.get('kind'), 'Document')} received for {horse.get('name')}",
+                           summary=f"{user.get('full_name') or 'The owner'} uploaded the document the barn asked for.", resource_id=document_id, horse_ids=[horse.get("id")])
     await _coll(db).update_one({"id": document_id}, {"$set": update})
     row.update(update)
     return safe_document(row)
+
+
+async def decline_document(db, user: Dict[str, Any], horse: Dict[str, Any], viewer: str, document_id: str, *, reason: str) -> Dict[str, Any]:
+    """ES-FEAT-DOCUMENTS-009: the barn declines a document with a reason;
+    the owner is told and any request for that kind reopens."""
+    if viewer != VIEWER_FACILITY or not has_capability(user, "health:write"):
+        raise HTTPException(403, "Only barn staff can decline a horse document.")
+    row = await _document_on_horse(db, horse, document_id)
+    if row.get("status") != STATUS_UPLOADED:
+        raise HTTPException(409, "Only an uploaded document can be declined")
+    if not (reason or "").strip():
+        raise HTTPException(422, "A reason is required to decline a document")
+    stamp = _now_iso()
+    update = {"status": STATUS_DECLINED, "declined_at": stamp, "declined_by_user_id": user.get("id"),
+              "declined_by_name": user.get("full_name"), "decline_reason": reason.strip()[:1000]}
+    await _coll(db).update_one({"id": document_id}, {"$set": update})
+    if row.get("request_id"):
+        await db[REQUESTS_COLLECTION].update_one({"id": row["request_id"]}, {"$set": {"status": "open", "fulfilled_at": None, "fulfilled_by_document_id": None}})
+    await notify_users(db, owner_user_ids(horse), event_type="document.declined",
+                       title=f"{row.get('title') or KIND_LABELS.get(row.get('kind'), 'Document')} for {horse.get('name')} was declined",
+                       summary=update["decline_reason"][:240], resource_id=document_id, horse_ids=[horse.get("id")])
+    row.update(update)
+    return safe_document(row)
+
+
+async def revoke_document(db, user: Dict[str, Any], horse: Dict[str, Any], viewer: str, document_id: str, *, reason: str) -> Dict[str, Any]:
+    """ES-FEAT-DOCUMENTS-011: the owner or the barn revokes a document; it is
+    no longer served, stays as history, and the other party is told."""
+    if viewer == VIEWER_FACILITY and not has_capability(user, "health:write"):
+        raise HTTPException(403, "Only barn staff or the owner can revoke a horse document.")
+    if viewer == VIEWER_PROVIDER:
+        raise HTTPException(403, "A provider cannot revoke a horse document.")
+    row = await _document_on_horse(db, horse, document_id)
+    if row.get("status") not in (STATUS_UPLOADED, STATUS_DECLINED):
+        raise HTTPException(409, "This document cannot be revoked in its current state")
+    if not (reason or "").strip():
+        raise HTTPException(422, "A reason is required to revoke a document")
+    stamp = _now_iso()
+    update = {"status": STATUS_REVOKED, "revoked_at": stamp, "revoked_by_user_id": user.get("id"),
+              "revoked_by_name": user.get("full_name"), "revoked_by_role": viewer, "revoke_reason": reason.strip()[:1000]}
+    await _coll(db).update_one({"id": document_id}, {"$set": update})
+    told = await manager_user_ids(db, row.get("barn_id")) if viewer == VIEWER_OWNER else owner_user_ids(horse)
+    await notify_users(db, [t for t in told if t != user.get("id")], event_type="document.revoked",
+                       title=f"{row.get('title') or KIND_LABELS.get(row.get('kind'), 'Document')} for {horse.get('name')} was revoked",
+                       summary=update["revoke_reason"][:240], resource_id=document_id, horse_ids=[horse.get("id")])
+    row.update(update)
+    return safe_document(row)
+
+
+async def request_document(db, user: Dict[str, Any], horse: Dict[str, Any], viewer: str, *, kind: str, note: Optional[str], due_date: Optional[str]) -> Dict[str, Any]:
+    """ES-FEAT-DOCUMENTS-006: the barn asks the owner for a document by kind."""
+    if viewer != VIEWER_FACILITY or not has_capability(user, "health:write"):
+        raise HTTPException(403, "Only barn staff can request a horse document.")
+    if kind not in DOCUMENT_KINDS:
+        raise HTTPException(422, f"kind must be one of: {', '.join(DOCUMENT_KINDS)}")
+    if await db[REQUESTS_COLLECTION].find_one({"horse_id": horse.get("id"), "kind": kind, "status": "open"}):
+        raise HTTPException(409, "A request for this document is already open")
+    now = _now_iso()
+    row = {"id": new_id(), "barn_id": horse.get("barn_id"), "horse_id": horse.get("id"), "horse_name": horse.get("name"), "kind": kind,
+           "kind_label": KIND_LABELS.get(kind, kind), "note": (note or "").strip()[:1000] or None, "due_date": _clean_date(due_date, "due_date"),
+           "status": "open", "requested_by_user_id": user.get("id"), "requested_by_name": user.get("full_name"), "created_at": now}
+    await db[REQUESTS_COLLECTION].insert_one(dict(row))
+    await notify_users(db, owner_user_ids(horse), event_type="document.requested",
+                       title=f"{row['kind_label']} requested for {horse.get('name')}",
+                       summary=(row["note"] or f"Please upload {horse.get('name')}'s {row['kind_label']}") + (f" by {row['due_date'][:10]}" if row["due_date"] else ""),
+                       resource_id=row["id"], horse_ids=[horse.get("id")])
+    return row
+
+
+async def cancel_request(db, user: Dict[str, Any], horse: Dict[str, Any], viewer: str, request_id: str, *, reason: str) -> Dict[str, Any]:
+    if viewer != VIEWER_FACILITY or not has_capability(user, "health:write"):
+        raise HTTPException(403, "Only barn staff can cancel a document request.")
+    row = await db[REQUESTS_COLLECTION].find_one({"id": request_id, "horse_id": horse.get("id")}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Request not found")
+    if row.get("status") != "open":
+        raise HTTPException(409, "Only an open request can be cancelled")
+    if not (reason or "").strip():
+        raise HTTPException(422, "A reason is required to cancel a request")
+    await db[REQUESTS_COLLECTION].update_one({"id": request_id}, {"$set": {"status": "cancelled", "cancelled_at": _now_iso(), "cancelled_by_user_id": user.get("id"), "cancel_reason": reason.strip()[:1000]}})
+    return await db[REQUESTS_COLLECTION].find_one({"id": request_id}, {"_id": 0})
+
+
+async def list_requests_for_horse(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return await db[REQUESTS_COLLECTION].find({"horse_id": horse.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(100)
+
+
+async def list_expiring_for_barn(db, barn_id: str, *, days: int = 60, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    now = now or datetime.now(timezone.utc)
+    horizon = (now + timedelta(days=days)).isoformat()
+    rows = await _coll(db).find({"barn_id": barn_id, "status": STATUS_UPLOADED, "archived_at": {"$exists": False},
+                                 "expires_at": {"$ne": None, "$lte": horizon}}, {"_id": 0}).sort("expires_at", 1).to_list(500)
+    return [safe_document(r) for r in rows]
+
+
+async def sweep_document_expiry(db, *, now: Optional[datetime] = None) -> Dict[str, int]:
+    """ES-FEAT-DOCUMENTS-010: once when a document enters its last 30 days,
+    once when it expires, the owner and the barn's managers are told."""
+    now = now or datetime.now(timezone.utc)
+    horizon = (now + timedelta(days=EXPIRY_SOON_DAYS)).isoformat()
+    rows = await _coll(db).find({"status": STATUS_UPLOADED, "archived_at": {"$exists": False}, "expires_at": {"$ne": None, "$lte": horizon}}, {"_id": 0}).to_list(2000)
+    counts = {"expiring_soon": 0, "expired": 0}
+    for row in rows:
+        state = expiry_state(row, now)
+        flag = "expiry_notice_soon_at" if state == "expiring_soon" else "expiry_notice_expired_at" if state == "expired" else None
+        if not flag or row.get(flag):
+            continue
+        horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0}) or {}
+        told = owner_user_ids(horse) + await manager_user_ids(db, row.get("barn_id"))
+        label = row.get("title") or KIND_LABELS.get(row.get("kind"), "Document")
+        when = str(row.get("expires_at"))[:10]
+        await notify_users(db, told, event_type=f"document.{state}",
+                           title=f"{label} for {horse.get('name') or 'a horse'} {'expired' if state == 'expired' else 'expires soon'}",
+                           summary=f"{'Expired' if state == 'expired' else 'Expires'} {when}. Upload the renewed document to replace it.",
+                           resource_id=row["id"], horse_ids=[row.get("horse_id")], now=now)
+        await _coll(db).update_one({"id": row["id"]}, {"$set": {flag: now.isoformat()}})
+        counts["expiring_soon" if state == "expiring_soon" else "expired"] += 1
+    return counts
 
 
 async def archive_document(db, user: Dict[str, Any], horse: Dict[str, Any], viewer: str, document_id: str) -> Dict[str, Any]:
@@ -216,15 +403,22 @@ async def list_for_horse(db, horse: Dict[str, Any], *, include_pending_for: Opti
     own pending intents are included so an interrupted upload is visible."""
     query: Dict[str, Any] = {"horse_id": horse.get("id"), "archived_at": {"$exists": False}}
     if include_pending_for:
-        query["$or"] = [{"status": STATUS_UPLOADED}, {"uploaded_by_user_id": include_pending_for}]
+        query["$or"] = [{"status": {"$in": list(LISTED_STATUSES)}}, {"uploaded_by_user_id": include_pending_for, "status": STATUS_PENDING}]
     else:
-        query["status"] = STATUS_UPLOADED
+        query["status"] = {"$in": list(LISTED_STATUSES)}
     rows = await _coll(db).find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
     return [safe_document(r) for r in rows]
 
 
+async def list_history_for_horse(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = await _coll(db).find({"horse_id": horse.get("id"), "archived_at": {"$exists": False}, "status": {"$in": list(HISTORY_STATUSES)}}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    return [safe_document(r) for r in rows]
+
+
 def read_url(row: Dict[str, Any]) -> Dict[str, Any]:
-    if row.get("status") != STATUS_UPLOADED:
+    if row.get("status") == STATUS_REVOKED:
+        raise HTTPException(409, "This document was revoked and is no longer served")
+    if row.get("status") not in (STATUS_UPLOADED, STATUS_DECLINED, STATUS_SUPERSEDED):
         raise HTTPException(409, "Document upload has not been confirmed")
     url = get_provider().prepare_read(key=row["storage_key"], ttl_minutes=READ_TTL_MINUTES)
     return {"document": safe_document(row), "url": url, "ttl_minutes": READ_TTL_MINUTES, "mime_type": row.get("mime_type")}
@@ -238,4 +432,5 @@ async def ensure_horse_document_indexes(db) -> None:
     await _coll(db).create_index([("horse_id", 1), ("status", 1), ("created_at", -1)])
     await _coll(db).create_index([("owner_user_id", 1), ("created_at", -1)])
     await _coll(db).create_index([("archived_at", 1)])
+    await db[REQUESTS_COLLECTION].create_index([("horse_id", 1), ("status", 1)])
     await _coll(db).create_index([("expires_at", 1)])
