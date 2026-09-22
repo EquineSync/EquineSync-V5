@@ -45,6 +45,7 @@ from core.minor_safety import (
 )
 from core.permissions import require, require_capability
 from core.horse_scope import horse_read_filter
+from core.leasee_grants import is_owner_of
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
 from core import audit
 from core import minor_block_notice as block_notice
@@ -974,6 +975,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         horse = await db.horses.find_one(horse_read_filter(user, {"id": body.horse_id}), {"_id": 0})
         if not horse:
             raise HTTPException(404, "Horse not found")
+        # G1 A14 (V5F-068): an owner's arena request comes through this route
+        # (structured, so approval books the arena) and only for a horse that
+        # is theirs: owner, guardian or active lessee. Others 404, no leak.
+        if (user.get("role") or "").strip().lower() in {"horse_owner", "parent"}:
+            uid = user.get("id")
+            mine = (
+                is_owner_of(user, horse)
+                or horse.get("guardian_user_id") == uid
+                or uid in (horse.get("guardian_user_ids") or [])
+                or uid in (horse.get("lessee_user_ids") or [])
+            )
+            if not mine:
+                raise HTTPException(404, "Horse not found")
         doc["horse_name"] = horse["name"] if horse else None
         doc.update({
             "id": new_id(),

@@ -157,7 +157,7 @@ export default function BarnLocations() {
       ) : (
         <>
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-            <Metric label="Sharing" value={board.share?.enabled ? "Live" : "Paused"} tone={board.share?.enabled ? "success" : "warning"} />
+            <Metric label="Sharing" value={board.share?.enabled ? "Live" : board.share?.updated_at ? "Paused" : "Not published"} tone={board.share?.enabled ? "success" : "warning"} />
             <Metric label="Horses located" value={board.stats?.horses_located || 0} />
             <Metric label="Stalls" value={board.stats?.stalls || 0} />
             <Metric label="Pasture blocks" value={board.stats?.pasture_blocks || 0} />
