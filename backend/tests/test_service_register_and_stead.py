@@ -154,6 +154,8 @@ def test_repository_holds_no_stead_component():
                "docs/GATE_CLOSE_DATES_PROPOSAL_2026-09-20.md",
                "docs/stead/STEAD_V5_1.0.0_ACCESSION.json", "docs/stead/STEAD_V5_ACCESSION_EVIDENCE_2026-09-20.md",
                "docs/stead/STEAD_V0.3.1_ACCESSION.json",
+               "docs/stead/GATE_D_SCREENSHOTS_2026-09-21.md", "docs/stead/gate_d_2026-09-21/results.json",
+               "backend/scripts/stead_gate_d_capture.py",
                "docs/stead/v0.3.1/EquineSync_Core_Navigation_Visual_System_PIA_Section_V0_3_1_Founder_Approved.md",
                "backend/scripts/stead_accession.py", "backend/tests/test_service_register_and_stead.py",
                # the authorized implementation (FD-2026-09-20-29)

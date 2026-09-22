@@ -1,0 +1,137 @@
+{
+  "api": "https://equine-sync-financial-assurance-staging.onrender.com/api",
+  "frontend": "https://equine-sync-v5-git-main-equine-sync.vercel.app",
+  "account_id_prefix": "cf3718ec",
+  "summary_at_start": {
+    "total_horses": 0,
+    "meds_missed": 0,
+    "active_injuries": 0,
+    "overdue_invoices": 0
+  },
+  "setup_actor": "uat_admin_reset",
+  "shots": [
+    {
+      "file": "C5_dashboard_empty_desktop_motion.png",
+      "path": "/dashboard/facility",
+      "viewport": "1440x900",
+      "reduced_motion": false,
+      "data-stead-surface": "dashboard_empty_state",
+      "data-stead-reveal": "once",
+      "aria-hidden": "true",
+      "img_alt": "",
+      "focusable": 0,
+      "second_load_reveal": "still"
+    },
+    {
+      "file": "C6_dashboard_empty_desktop_reduced.png",
+      "path": "/dashboard/facility",
+      "viewport": "1440x900",
+      "reduced_motion": true,
+      "data-stead-surface": "dashboard_empty_state",
+      "data-stead-reveal": "still",
+      "aria-hidden": "true",
+      "img_alt": "",
+      "focusable": 0
+    },
+    {
+      "file": "C7_dashboard_empty_mobile_motion.png",
+      "path": "/dashboard/facility",
+      "viewport": "390x844",
+      "reduced_motion": false,
+      "data-stead-surface": "dashboard_empty_state",
+      "data-stead-reveal": "once",
+      "aria-hidden": "true",
+      "img_alt": "",
+      "focusable": 0,
+      "second_load_reveal": "still"
+    },
+    {
+      "file": "C8_dashboard_empty_mobile_reduced.png",
+      "path": "/dashboard/facility",
+      "viewport": "390x844",
+      "reduced_motion": true,
+      "data-stead-surface": "dashboard_empty_state",
+      "data-stead-reveal": "still",
+      "aria-hidden": "true",
+      "img_alt": "",
+      "focusable": 0
+    },
+    {
+      "file": "C1_onboarding_complete_desktop_motion.png",
+      "path": "/setup/facility",
+      "viewport": "1440x900",
+      "reduced_motion": false,
+      "data-stead-surface": "onboarding_completion",
+      "data-stead-reveal": "once",
+      "aria-hidden": "true",
+      "img_alt": "",
+      "focusable": 0,
+      "second_load_reveal": "still"
+    },
+    {
+      "file": "C2_onboarding_complete_desktop_reduced.png",
+      "path": "/setup/facility",
+      "viewport": "1440x900",
+      "reduced_motion": true,
+      "data-stead-surface": "onboarding_completion",
+      "data-stead-reveal": "still",
+      "aria-hidden": "true",
+      "img_alt": "",
+      "focusable": 0
+    },
+    {
+      "file": "C3_onboarding_complete_mobile_motion.png",
+      "path": "/setup/facility",
+      "viewport": "390x844",
+      "reduced_motion": false,
+      "data-stead-surface": "onboarding_completion",
+      "data-stead-reveal": "once",
+      "aria-hidden": "true",
+      "img_alt": "",
+      "focusable": 0,
+      "second_load_reveal": "still"
+    },
+    {
+      "file": "C4_onboarding_complete_mobile_reduced.png",
+      "path": "/setup/facility",
+      "viewport": "390x844",
+      "reduced_motion": true,
+      "data-stead-surface": "onboarding_completion",
+      "data-stead-reveal": "still",
+      "aria-hidden": "true",
+      "img_alt": "",
+      "focusable": 0
+    },
+    {
+      "file": "C9_denied_route_medications_desktop.png",
+      "path": "/medications",
+      "viewport": "1440x900",
+      "reduced_motion": false,
+      "badge": null
+    }
+  ],
+  "log": [
+    "owner login: role barn_owner role_status approved barn primary onboarding_completed False",
+    "summary: 200 total_horses 0 meds_missed 0 active_injuries 0 overdue_invoices 0 alerts 0",
+    "shot C5_dashboard_empty_desktop_motion.png {'data-stead-surface': 'dashboard_empty_state', 'data-stead-reveal': 'once', 'aria-hidden': 'true', 'img_alt': '', 'focusable': 0, 'second_load_reveal': 'still'}",
+    "shot C6_dashboard_empty_desktop_reduced.png {'data-stead-surface': 'dashboard_empty_state', 'data-stead-reveal': 'still', 'aria-hidden': 'true', 'img_alt': '', 'focusable': 0}",
+    "shot C7_dashboard_empty_mobile_motion.png {'data-stead-surface': 'dashboard_empty_state', 'data-stead-reveal': 'once', 'aria-hidden': 'true', 'img_alt': '', 'focusable': 0, 'second_load_reveal': 'still'}",
+    "shot C8_dashboard_empty_mobile_reduced.png {'data-stead-surface': 'dashboard_empty_state', 'data-stead-reveal': 'still', 'aria-hidden': 'true', 'img_alt': '', 'focusable': 0}",
+    "owner blockers before: ['barn', 'locations', 'owners', 'horses', 'feed_templates', 'review']",
+    "owner write barn PUT /barn 403",
+    "owner cannot name the barn (barn:manage); falling back to the UAT facility admin for the setup-complete surface",
+    "uat_admin blockers before: ['barn', 'locations', 'owners', 'feed_templates', 'review']",
+    "uat_admin write barn PUT /barn 200",
+    "uat_admin write locations POST /locations 200",
+    "uat_admin write owners POST /owners 200",
+    "uat_admin write feed_templates POST /feed-templates 200",
+    "uat_admin write review PATCH /onboarding/progress 200",
+    "uat_admin complete: 200 ok",
+    "shot C1_onboarding_complete_desktop_motion.png {'data-stead-surface': 'onboarding_completion', 'data-stead-reveal': 'once', 'aria-hidden': 'true', 'img_alt': '', 'focusable': 0, 'second_load_reveal': 'still'}",
+    "shot C2_onboarding_complete_desktop_reduced.png {'data-stead-surface': 'onboarding_completion', 'data-stead-reveal': 'still', 'aria-hidden': 'true', 'img_alt': '', 'focusable': 0}",
+    "shot C3_onboarding_complete_mobile_motion.png {'data-stead-surface': 'onboarding_completion', 'data-stead-reveal': 'once', 'aria-hidden': 'true', 'img_alt': '', 'focusable': 0, 'second_load_reveal': 'still'}",
+    "shot C4_onboarding_complete_mobile_reduced.png {'data-stead-surface': 'onboarding_completion', 'data-stead-reveal': 'still', 'aria-hidden': 'true', 'img_alt': '', 'focusable': 0}",
+    "uat_admin progress reset: 200",
+    "shot C9_denied_route_medications_desktop.png {'badge': None}"
+  ]
+}
