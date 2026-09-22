@@ -27,14 +27,25 @@ export const AuthProvider = ({ children }) => {
       .finally(() => setLoading(false));
   }, []);
 
-  const login = useCallback(async (email, password) => {
-    const { data } = await api.post("/auth/login", { email, password });
+  const finishSession = useCallback((data) => {
     tokens.set({ token: data.token, refresh_token: data.refresh_token });
     setUser(data.user);
     registerNativePush();
     configureStoreBilling(data.user?.id);
     return data.user;
   }, []);
+
+  const login = useCallback(async (email, password) => {
+    const { data } = await api.post("/auth/login", { email, password });
+    // G1 WS-E (ES-FEAT-IDENTITY-004): the account has a second factor; no session yet.
+    if (data?.mfa_required) return { mfa_required: true, challenge: data.challenge };
+    return finishSession(data);
+  }, [finishSession]);
+
+  const verifyMfa = useCallback(async (challenge, code) => {
+    const { data } = await api.post("/auth/mfa/verify", { challenge, code });
+    return finishSession(data);
+  }, [finishSession]);
 
   const logout = useCallback(async () => {
     const refresh_token = tokens.getRefresh();
@@ -67,8 +78,8 @@ export const AuthProvider = ({ children }) => {
   const setSession = useCallback((newUser) => setUser(newUser), []);
 
   const value = useMemo(
-    () => ({ user, login, logout, loading, setSession, refreshMe }),
-    [user, login, logout, loading, setSession, refreshMe],
+    () => ({ user, login, verifyMfa, logout, loading, setSession, refreshMe }),
+    [user, login, verifyMfa, logout, loading, setSession, refreshMe],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

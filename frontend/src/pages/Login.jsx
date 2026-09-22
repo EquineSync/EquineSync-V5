@@ -6,12 +6,15 @@ import { api } from "../lib/api";
 import { resolvePostLoginPath } from "../lib/roleLanding";
 
 export default function Login() {
-  const { login, user } = useAuth();
+  const { login, verifyMfa, user } = useAuth();
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(false);
+  // G1 WS-E (ES-FEAT-IDENTITY-004): second-factor step
+  const [mfa, setMfa] = useState(null);
+  const [code, setCode] = useState("");
   const [showForgot, setShowForgot] = useState(false);
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotSent, setForgotSent] = useState(false);
@@ -38,7 +41,13 @@ export default function Login() {
     if (e?.preventDefault) e.preventDefault();
     setErr(""); setLoading(true);
     try {
+      if (mfa) {
+        const u = await verifyMfa(mfa.challenge, code);
+        navigate(resolvePostLoginPath(u), { replace: true });
+        return;
+      }
       const u = await login(email, password);
+      if (u?.mfa_required) { setMfa({ challenge: u.challenge }); setCode(""); return; }
       navigate(resolvePostLoginPath(u), { replace: true });
     } catch (err2) {
       const d = err2?.response?.data?.detail;
@@ -114,10 +123,18 @@ export default function Login() {
                 </button>
               </div>
             </div>
+            {mfa && (
+              <div data-testid="login-mfa">
+                <label className="label-eyebrow block mb-2">Code from your authenticator app</label>
+                <input type="text" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} autoFocus
+                  placeholder="6 digits, or a recovery code" data-testid="login-mfa-code" className="input-field" />
+                <div className="text-[12px] text-equine-silver/70 mt-2">Lost the app? A recovery code works once. <button type="button" onClick={() => { setMfa(null); setCode(""); }} className="underline" data-testid="login-mfa-back">Start over</button></div>
+              </div>
+            )}
             {err && <div className="text-equine-clay text-sm" data-testid="login-error">{err}</div>}
-            <button type="submit" onClick={submit} disabled={loading} data-testid="login-submit"
+            <button type="submit" onClick={submit} disabled={loading || (mfa && !code.trim())} data-testid="login-submit"
               className="btn-primary w-full disabled:opacity-60">
-              {loading ? "Signing in…" : "Enter the barn"}
+              {loading ? "Signing in…" : mfa ? "Verify code" : "Enter the barn"}
             </button>
           </form>
 
