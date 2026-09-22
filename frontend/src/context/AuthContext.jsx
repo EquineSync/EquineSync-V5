@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, tokens } from "../lib/api";
+import { clearAll as clearWriteQueue } from "../lib/writeQueue";
 import { disableNativePush, registerNativePush } from "../native/pushRegistration";
 import { configureStoreBilling, logOutStoreBilling } from "../native/storeBilling";
 
@@ -49,6 +50,7 @@ export const AuthProvider = ({ children }) => {
       }
     }
     tokens.clear();
+    clearWriteQueue();
     setUser(null);
   }, []);
 

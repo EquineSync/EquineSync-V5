@@ -41,6 +41,8 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
+from core import field_reliability as _fr
 
 from core.provider_access import service_provider_user_exists
 from core.onboarding_import_kinds import PROVIDER_CATEGORIES
@@ -1385,9 +1387,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # =================================================================
     _CHECK_TYPES  = {"feed", "hay", "hay_net", "water", "bedding", "general"}
     _CHECK_STATUS = {"ok", "needs_attention", "missed", "not_applicable"}
+    # WS-D4 (FD-2026-09-20-06): a queued field write carries a client id and
+    # the time it was queued; an amendment may carry the amended_at it was
+    # based on so a late write can be audited.
     _CHECK_TOP_WRITABLE = {"check_type", "status", "notes", "payload",
-                           "task_id", "checked_at"}
-    _CHECK_PATCH_WRITABLE = {"status", "notes", "payload"}
+                           "task_id", "checked_at", "client_write_id", "queued_at"}
+    _CHECK_PATCH_WRITABLE = {"status", "notes", "payload",
+                             "client_write_id", "queued_at", "base_amended_at"}
 
     # Per-check_type payload subkey whitelists. Anything outside →
     # 422. Defense-in-depth on read also drops unknown keys via
@@ -1752,7 +1758,34 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # body), not 404 (the parent resource). Cross-barn task
                 # ids are treated as malformed input.
                 raise HTTPException(422, "task_id not in this barn.")
+        # WS-D4: idempotent repeat on the client key, then the duplicate
+        # check for a queued write (same horse, same check type, same window).
+        client_write_id = body.get("client_write_id")
+        if client_write_id is not None and not _fr.valid_client_write_id(client_write_id):
+            raise HTTPException(422, "client_write_id must be a stable id of 6 to 128 characters.")
+        repeat = await _fr.find_repeat(db, "horse_daily_check_logs", horse["barn_id"], client_write_id)
+        if repeat:
+            return {"ok": True, "id": repeat["id"], "duplicate": True}
         now_iso = datetime.now(timezone.utc).isoformat()
+        checked_at = body.get("checked_at") or now_iso
+        if _fr.is_queued_write(body):
+            window = _fr.window_bounds(checked_at, _fr.DAILY_CHECK_WINDOW_MINUTES)
+            match_q: Dict[str, Any] = {"horse_id": horse_id, "barn_id": horse["barn_id"],
+                                       "check_type": body["check_type"],
+                                       "client_write_id": {"$ne": client_write_id}}
+            if task_id:
+                match_q["$or"] = [{"task_id": task_id}, {"checked_at": window}] if window else [{"task_id": task_id}]
+            elif window:
+                match_q["checked_at"] = window
+            match = await db.horse_daily_check_logs.find_one(match_q, {"_id": 0})
+            if match:
+                conflict = await _fr.open_sync_conflict(
+                    db, kind="daily_check", barn_id=horse["barn_id"], horse_id=horse_id,
+                    existing=match, incoming={**body, "checked_at": checked_at},
+                    client_write_id=client_write_id, queued_at=body.get("queued_at"), user=user,
+                    compare_keys=("status", "notes", "payload"), item_label=body["check_type"],
+                )
+                return JSONResponse(status_code=202, content=_fr.conflict_response(conflict))
         import uuid as _uuid
         check_id = f"hdcl_{_uuid.uuid4().hex[:24]}"
         doc = {
@@ -1765,10 +1798,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "notes":      body.get("notes"),
             "payload":    body.get("payload") or {},
             "created_at": now_iso,
-            "checked_at": body.get("checked_at") or now_iso,
+            "checked_at": checked_at,
             "checked_by_user_id": user.get("id"),
             "amended_at": None,
         }
+        if client_write_id:
+            doc["client_write_id"] = client_write_id
+            if body.get("queued_at"):
+                doc["queued_at"] = body["queued_at"]
         await db.horse_daily_check_logs.insert_one(doc)
         sensitivity = "operational" if body["check_type"] == "feed" else "staff_only"
         await _emit_audit(
@@ -1825,6 +1862,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                 check_type=existing.get("check_type"))
         # Experience gate also applies to PATCH amend.
         await _enforce_experience_gate(user, horse, existing["check_type"])
+        # WS-D4: an amendment repeated with the same client key is a no-op.
+        client_write_id = body.get("client_write_id")
+        if client_write_id is not None and not _fr.valid_client_write_id(client_write_id):
+            raise HTTPException(422, "client_write_id must be a stable id of 6 to 128 characters.")
+        if client_write_id and existing.get("last_amend_client_write_id") == client_write_id:
+            return {"ok": True, "duplicate": True}
         updates: Dict[str, Any] = {}
         for k in ("status", "notes"):
             if k in body:
@@ -1841,10 +1884,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
             updates["payload"] = merged
         if not updates:
             raise HTTPException(422, "No editable fields supplied.")
+        # WS-D4: last write wins, but a queued amendment that lands over a
+        # newer server state is audited (field names only).
+        late = _fr.is_queued_write(body) and (
+            _fr.landed_late(body.get("queued_at"), existing.get("amended_at"))
+            or (body.get("base_amended_at") and existing.get("amended_at")
+                and body["base_amended_at"] != existing["amended_at"])
+        )
         updates["amended_at"] = datetime.now(timezone.utc).isoformat()
+        if client_write_id:
+            updates["last_amend_client_write_id"] = client_write_id
         await db.horse_daily_check_logs.update_one(
             {"id": check_id}, {"$set": updates},
         )
+        if late:
+            await _fr.record_late_write(
+                db, record="daily_check", barn_id=horse["barn_id"], resource_id=check_id, user=user,
+                client_write_id=client_write_id, queued_at=body.get("queued_at"),
+                changed_fields=[k for k in updates if k not in ("amended_at", "last_amend_client_write_id")],
+            )
         sensitivity = "operational" if existing.get("check_type") == "feed" else "staff_only"
         await _emit_audit(
             horse_id, horse["barn_id"], user,
