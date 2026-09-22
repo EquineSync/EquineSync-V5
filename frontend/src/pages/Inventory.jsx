@@ -138,6 +138,11 @@ export default function Inventory() {
                         {" "}
                         <span className="text-[11px] text-equine-platinum/50 ml-1" data-testid={`inventory-unit-${it.id}`}>{quantityParts(it.quantity, it.unit).unit}</span>
                       </div>
+                      {it.ai_assisted && (
+                        <div className="mt-1" title={`Saved from AI draft ${it.source_draft_job_id || ""} after ${String(it.reviewer_role || "staff").replace(/_/g, " ")} review`}>
+                          <StatusPill tone="info" dot data-testid={`inventory-ai-provenance-${it.id}`}>AI-assisted · reviewed</StatusPill>
+                        </div>
+                      )}
                       {it.low_stock && (
                         <div className="mt-1">
                           <StatusPill tone="warning" dot>low stock</StatusPill>
