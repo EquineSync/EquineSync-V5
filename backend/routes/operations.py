@@ -15,6 +15,7 @@ from datetime import datetime, time, timedelta, timezone
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from core import field_reliability as _fr
 from pydantic import BaseModel
 
 from core.minor_communication import (
@@ -44,7 +45,7 @@ from core.minor_safety import (
 )
 from core.permissions import require, require_capability
 from core.horse_scope import horse_read_filter
-from core.tenancy import barn_filter, stamp_barn
+from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
 from core import audit
 from core import minor_block_notice as block_notice
 from routes.backlog import _classify_arena_conflicts
@@ -204,6 +205,9 @@ class IncidentIn(BaseModel):
     severity: str = "moderate"
     occurred_at: str
     follow_up: Optional[str] = None
+    # WS-D4 (FD-2026-09-20-06): the initial report may arrive from the queue.
+    client_write_id: Optional[str] = None
+    queued_at: Optional[str] = None
 
 
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
@@ -1077,7 +1081,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/incidents")
     async def create_incident(body: IncidentIn, user=Depends(get_current_user)):
+        if body.client_write_id is not None and not _fr.valid_client_write_id(body.client_write_id):
+            raise HTTPException(422, "client_write_id must be a stable id of 6 to 128 characters.")
+        barn_id = resolve_barn_id(user)
+        repeat = await _fr.find_repeat(db, "incidents", barn_id, body.client_write_id)
+        if repeat:
+            return {**clean(repeat), "duplicate": True}
         doc = body.model_dump()
+        queued = _fr.is_queued_write(doc)
+        if not queued:
+            doc.pop("client_write_id", None)
+            doc.pop("queued_at", None)
         if body.horse_id:
             horse = await db.horses.find_one(horse_read_filter(user, {"id": body.horse_id}), {"_id": 0, "name": 1})
             doc["horse_name"] = horse["name"] if horse else None
@@ -1088,7 +1102,26 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     "reported_by": user["full_name"],
                     "created_at": _iso(_now_utc())})
         stamp_barn(user, doc)
+        # WS-D4: a safety report is never dropped. A queued report that matches
+        # one for the same horse within five minutes is written and also
+        # flagged for review as a possible duplicate.
+        possible = None
+        if queued and body.horse_id:
+            window = _fr.window_bounds(body.occurred_at, _fr.INCIDENT_WINDOW_MINUTES)
+            if window:
+                possible = await db.incidents.find_one(
+                    barn_filter(user, {"horse_id": body.horse_id, "occurred_at": window,
+                                       "client_write_id": {"$ne": body.client_write_id}}), {"_id": 0})
         await db.incidents.insert_one(doc)
-        return clean(doc)
+        out = clean(doc)
+        if possible:
+            held = await _fr.open_sync_conflict(
+                db, kind="incident", barn_id=barn_id, horse_id=body.horse_id, existing=possible,
+                incoming={k: v for k, v in doc.items() if k != "_id"}, client_write_id=body.client_write_id,
+                queued_at=body.queued_at, user=user, compare_keys=("type", "title", "severity", "description"),
+                incoming_written_id=doc["id"], item_label=body.type,
+            )
+            out["possible_duplicate_conflict_id"] = held["id"]
+        return out
 
     return router

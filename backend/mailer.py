@@ -105,12 +105,18 @@ async def send(
     if html: params["html"] = html
     if text: params["text"] = text
 
+    # Directive 21 finding (21 Sep 2026): a successful send left no log line at
+    # all, so an operator reading the service logs could not tell "sent" from
+    # "never attempted". One line each way, address masked to its first three
+    # characters like the audit metadata.
+    masked_to = (to or "").split("@")[0][:3] + "…@" + ((to or "").split("@")[1] if "@" in (to or "") else "")
     try:
         result = await asyncio.to_thread(resend.Emails.send, params)
+        logger.info("[mailer] sent to=%s subject=%s id=%s", masked_to, subject, result.get("id"))
         return {"status": "sent", "id": result.get("id"), "dev": False}
     except Exception as e:
         msg = str(e)
-        logger.warning("Resend send failed: %s", msg)
+        logger.warning("[mailer] send failed to=%s subject=%s error=%s", masked_to, subject, msg)
         # Sandbox mode: API works but recipient not allowed. Treat like dev mode so the
         # caller surfaces the magic link to the inviter for manual sharing.
         sandbox = "verify a domain" in msg.lower() or "testing emails" in msg.lower()

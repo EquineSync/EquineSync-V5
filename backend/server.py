@@ -75,6 +75,7 @@ from routes.horses import build_router as build_horses_router
 from routes.leasee_grants import build_router as build_leasee_grants_router
 from routes.horse_ledger_grants import build_router as build_horse_ledger_grants_router
 from routes.operations import build_router as build_operations_router
+from routes.sync_conflicts import build_router as build_sync_conflicts_router
 from routes.billing import build_router as build_billing_router
 from routes.membership import build_router as build_membership_router
 from routes.admin_review import build_router as build_admin_review_router
@@ -406,6 +407,13 @@ api_router.include_router(build_operations_router(
     list_collection=list_collection,
     clean=clean,
     new_id=new_id,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# WS-D4 field reliability (FD-2026-09-20-06): staff review of queued writes
+# held on arrival as duplicates (routes/sync_conflicts.py).
+api_router.include_router(build_sync_conflicts_router(
+    db=db,
+    get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Billing — invoices (routes/billing.py) — Phase 9 read path.

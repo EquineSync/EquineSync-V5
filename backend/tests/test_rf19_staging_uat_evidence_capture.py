@@ -26,7 +26,7 @@ def test_rf19_locked_rf18_inputs_are_ready():
 def test_rf19_blocks_until_official_staging_evidence_is_supplied():
     report = build_rf19_staging_uat_evidence_capture(ROOT)
     assert report["overall_status"] == "blocked_pending_official_staging_evidence"
-    assert report["uat_blocker_count"] == len(UAT_ROWS) == 7
+    assert report["uat_blocker_count"] == len(UAT_ROWS) == 8
     assert all(row["status"] == "blocked_pending_official_staging_evidence" for row in report["uat_rows"])
     assert all(row["status"] == "ready" for row in report["precondition_rows"])
     issue_categories = {issue["category"] for issue in report["issues"]}

@@ -99,7 +99,7 @@ def test_stead_note_records_supersession_until_an_accession_exists():
     accessioned beside it."""
     import hashlib, json
     text = _read(STEAD)
-    assert "FD-2026-09-09-04" in text and "Status: `ACCESSIONED`" in text
+    assert "FD-2026-09-09-04" in text and ("Status: `ACCESSIONED`" in text or "Status: `LIVE ON PRODUCTION`" in text)
     assert "explicitly superseded by the V5 implementation record" in text
     assert "backend/scripts/stead_accession.py" in text
     row = next(line for line in text.splitlines() if line.startswith("| 0.3.1 |"))

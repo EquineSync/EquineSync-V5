@@ -11,6 +11,8 @@ import { toast } from "sonner";
 
 import { CATEGORY_META, GROUP_ORDER } from "../lib/todayMeta";
 import { SyncHeaderBadge } from "../components/today/SyncBadges";
+import SyncConflictsCard from "../components/SyncConflictsCard";
+import PendingWrites from "../components/PendingWrites";
 import LastSyncedBadge from "../components/today/LastSyncedBadge";
 import TodayGroup from "../components/today/TodayGroup";
 
@@ -238,6 +240,9 @@ export default function Today() {
           </div>
         </div>
       </div>
+
+      <PendingWrites kinds={["daily_check", "daily_check_amend", "incident", "medication_log"]} testid="today-pending-writes" />
+      <SyncConflictsCard />
 
       {loading && !data ? (
         <div className="grid place-items-center py-24 text-equine-inkSoft text-[13px]">

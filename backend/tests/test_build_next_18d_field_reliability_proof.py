@@ -20,6 +20,7 @@ def test_bn18d_source_evidence_is_present():
     statuses = {item["key"]: item["status"] for item in report["source_evidence"]}
     assert statuses == {
         "task_queue": "present",
+        "write_queue": "present",
         "task_idempotency": "present",
         "today_filter_recovery": "present",
         "quick_add_drafts": "present",
@@ -47,7 +48,9 @@ def test_bn18d_workflow_matrix_classifies_narrow_and_partial_paths():
     assert rows["Task skip/refuse"]["current_state"] == "queued_write"
     assert rows["Bulk task complete"]["current_state"] == "queued_write"
     assert rows["QuickAdd task or event draft"]["current_state"] == "draft_only"
-    assert rows["Daily care check"]["current_state"] == "partial"
+    assert rows["Daily care check"]["current_state"] == "queued_write"  # WS-D4, FD-2026-09-20-06
+    assert rows["Medication log"]["current_state"] == "queued_write"
+    assert rows["Incident report"]["current_state"] == "queued_write"
     assert rows["Billing checkout / customer portal"]["current_state"] == "provider_online_only"
     assert rows["Admin portal operations"]["current_state"] == "online_only"
 

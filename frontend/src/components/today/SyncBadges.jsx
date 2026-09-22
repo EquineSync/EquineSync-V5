@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { subscribeSyncState, retryFailed } from "../../lib/taskSync";
+import { subscribe as subscribeWriteQueue, retryFailed } from "../../lib/writeQueue";
 import { CloudOff, RotateCw } from "lucide-react";
 
 /** Per-task sync indicator (queued / syncing / retry / failed / synced). */
@@ -10,6 +10,7 @@ export const SyncDot = ({ state }) => {
     syncing: { cls: "bg-equine-lavender", label: "Syncing", pulse: true },
     retry:   { cls: "bg-equine-amber", label: "Retrying", pulse: true },
     failed:  { cls: "bg-equine-clay", label: "Sync failed", pulse: false, ring: true },
+    held:    { cls: "bg-equine-amber", label: "Held for review", pulse: false, ring: true },
   };
   const it = map[state] || map.synced;
   return (
@@ -25,10 +26,11 @@ export const SyncDot = ({ state }) => {
 /** Header badge that surfaces aggregate queue state + manual retry. */
 export const SyncHeaderBadge = () => {
   const [q, setQ] = useState([]);
-  useEffect(() => subscribeSyncState(setQ), []);
+  useEffect(() => subscribeWriteQueue(setQ), []);
   const pending = q.filter((x) => x.state === "queued" || x.state === "syncing").length;
   const failed  = q.filter((x) => x.state === "failed").length;
-  if (pending === 0 && failed === 0) return null;
+  const held    = q.filter((x) => x.state === "held").length;
+  if (pending === 0 && failed === 0 && held === 0) return null;
   return (
     <div
       data-testid="sync-header-badge"
@@ -42,7 +44,7 @@ export const SyncHeaderBadge = () => {
       <span>
         {failed > 0
           ? `${failed} sync issue${failed > 1 ? "s" : ""}`
-          : `Syncing ${pending}…`}
+          : pending > 0 ? `Syncing ${pending}…` : `${held} held for review`}
       </span>
       {failed > 0 && (
         <button
