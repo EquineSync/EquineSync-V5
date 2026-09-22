@@ -144,6 +144,22 @@ class LessonCancelIn(BaseModel):
     cancelled_at: Optional[str] = None
 
 
+class SafetyStopIn(BaseModel):
+    """G1 A16 (V5F-073): raise a safety stop from a lesson on its horse or
+    its rider. The stop outlives the lesson: _enforce_safety_stop refuses
+    every later lesson or training entry for that subject until a manager
+    lifts it with a reason."""
+    subject: str  # "horse" | "rider"
+    reason: str
+
+
+class SafetyStopLiftIn(BaseModel):
+    reason: str
+
+
+SAFETY_STOP_ACTIVE = ["active", "hard_stop"]
+
+
 class LessonSubstitutionIn(BaseModel):
     substitute_trainer_id: Optional[str] = None
     substitute_horse_id: Optional[str] = None
@@ -519,6 +535,103 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             {"reason": body.reason[:500], "cancelled_at": cancelled_at},
         )
         return clean(await db.lessons.find_one(scope, {"_id": 0}))
+
+    @router.post(
+        "/lessons/{lesson_id}/safety-stop",
+        dependencies=[Depends(require_capability("safety_stop:raise", get_current_user))],
+    )
+    async def raise_safety_stop(lesson_id: str, body: SafetyStopIn, request: Request, user=Depends(get_current_user)):
+        """G1 A16 (V5F-073). The lesson itself ends now (cancelled with the
+        stop as its reason) and the subject is blocked from later lessons and
+        training by the existing enforcement, which reads `safety_stops`."""
+        scope = barn_filter(user, {"id": lesson_id})
+        lesson = await db.lessons.find_one(scope, {"_id": 0})
+        if not lesson:
+            raise HTTPException(404, "Lesson not found")
+        subject = (body.subject or "").strip().lower()
+        if subject not in {"horse", "rider"}:
+            raise HTTPException(422, "Subject must be the lesson's horse or rider")
+        reason = (body.reason or "").strip()
+        if not reason:
+            raise HTTPException(422, "A reason is required to raise a safety stop")
+        subject_id = lesson.get(f"{subject}_id")
+        if not subject_id:
+            raise HTTPException(409, f"This lesson has no {subject} to stop")
+        already = await db.safety_stops.find_one(
+            barn_filter(user, {"subject_id": subject_id, "status": {"$in": SAFETY_STOP_ACTIVE}}), {"_id": 0, "id": 1}
+        )
+        if already:
+            raise HTTPException(409, f"A safety stop is already active for this {subject}")
+        now = _iso(_now_utc())
+        stop = {
+            "id": new_id(),
+            "subject_type": subject,
+            "subject_id": subject_id,
+            "subject_name": lesson.get(f"{subject}_name"),
+            "lesson_id": lesson_id,
+            "reason": reason[:500],
+            "status": "active",
+            "raised_by_user_id": user["id"],
+            "raised_by_name": user.get("full_name"),
+            "raised_at": now,
+        }
+        stamp_barn(user, stop)
+        await db.safety_stops.insert_one(stop)
+        if not (lesson.get("cancelled") or lesson.get("status") == "cancelled"):
+            await db.lessons.update_one(scope, {"$set": {
+                "status": "cancelled",
+                "cancelled": True,
+                "cancelled_at": now,
+                "cancelled_by_user_id": user["id"],
+                "cancel_reason": f"Safety stop: {reason[:480]}",
+                "safety_stop": True,
+                "safety_stop_id": stop["id"],
+                "updated_at": now,
+            }})
+        await _record_lesson_training_event(
+            "lessons", lesson_id, "lesson.safety_stop", user,
+            {"safety_stop_id": stop["id"], "subject_type": subject, "subject_id": subject_id, "reason": reason[:500]},
+        )
+        await audit.record(
+            action="safety_stop.raised", user=user, request=request,
+            resource_type="safety_stop", resource_id=stop["id"], outcome="success", status_code=200,
+            metadata={"subject_type": subject, "subject_id": subject_id, "lesson_id": lesson_id}, _db=db,
+        )
+        return clean(stop)
+
+    @router.get(
+        "/safety-stops",
+        dependencies=[Depends(require_capability("training:read", get_current_user))],
+    )
+    async def list_safety_stops(status: str = "active", user=Depends(get_current_user)):
+        extra = {"status": {"$in": SAFETY_STOP_ACTIVE}} if status == "active" else {}
+        return await list_collection("safety_stops", barn_filter(user, extra), sort_field="raised_at")
+
+    @router.post(
+        "/safety-stops/{stop_id}/lift",
+        dependencies=[Depends(require_capability("safety_stop:lift", get_current_user))],
+    )
+    async def lift_safety_stop(stop_id: str, body: SafetyStopLiftIn, request: Request, user=Depends(get_current_user)):
+        reason = (body.reason or "").strip()
+        if not reason:
+            raise HTTPException(422, "A reason is required to lift a safety stop")
+        scope = barn_filter(user, {"id": stop_id})
+        stop = await db.safety_stops.find_one(scope, {"_id": 0})
+        if not stop:
+            raise HTTPException(404, "Safety stop not found")
+        if stop.get("status") not in SAFETY_STOP_ACTIVE:
+            raise HTTPException(409, "This safety stop is not active")
+        now = _iso(_now_utc())
+        await db.safety_stops.update_one(scope, {"$set": {
+            "status": "lifted", "lifted_at": now, "lifted_by_user_id": user["id"],
+            "lifted_by_name": user.get("full_name"), "lift_reason": reason[:500],
+        }})
+        await audit.record(
+            action="safety_stop.lifted", user=user, request=request,
+            resource_type="safety_stop", resource_id=stop_id, outcome="success", status_code=200,
+            metadata={"subject_type": stop.get("subject_type"), "subject_id": stop.get("subject_id")}, _db=db,
+        )
+        return clean(await db.safety_stops.find_one(scope, {"_id": 0}))
 
     @router.post("/lessons/{lesson_id}/substitute")
     async def substitute_lesson(lesson_id: str, body: LessonSubstitutionIn, user=Depends(get_current_user)):
