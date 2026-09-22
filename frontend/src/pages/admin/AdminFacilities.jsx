@@ -6,7 +6,7 @@
  * strictly read-only per the locked plan (1a).
  */
 import React, { useEffect, useState } from "react";
-import { api } from "../../lib/api";
+import { api, fmtDate } from "../../lib/api";
 import { PLAN_ORDER } from "../../lib/subscriptionBilling";
 import UserStatusBadge from "./UserStatusBadge";
 import AdminFacilityDrawer from "./AdminFacilityDrawer";
@@ -18,11 +18,7 @@ const planLabel = (tier) => (tier || "")
   .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
   .join(" ");
 
-const formatTs = (iso) => {
-  if (!iso) return "—";
-  try { return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }); }
-  catch { return iso; }
-};
+const formatTs = (iso) => fmtDate(iso); // G1 A17: shared, date-only safe
 
 const usageLabel = (used, limit) => {
   if (limit == null) return `${used} / ∞`;

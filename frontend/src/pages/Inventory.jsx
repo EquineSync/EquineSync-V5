@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback } from "react";
 import { Plus, Trash2, AlertTriangle, Package } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "../lib/api";
+import { api, quantityParts, fmtQuantity } from "../lib/api";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import SoftWarning from "../components/SoftWarning";
@@ -129,13 +129,14 @@ export default function Inventory() {
                       <div className="text-equine-ivory text-[14px] truncate">{it.name}</div>
                       <div className="text-[11.5px] text-equine-platinum/55 mt-0.5 truncate">
                         {it.vendor ? `${it.vendor} · ` : ""}
-                        {it.reorder_at > 0 ? `Reorder at ${it.reorder_at} ${it.unit || ""}` : "No reorder threshold"}
+                        {it.reorder_at > 0 ? `Reorder at ${fmtQuantity(it.reorder_at, it.unit)}` : "No reorder threshold"}
                       </div>
                     </div>
                     <div className="text-right">
                       <div className="font-display text-xl text-equine-ivory leading-none">
-                        {it.quantity ?? 0}
-                        <span className="text-[11px] text-equine-platinum/50 ml-1">{it.unit}</span>
+                        {quantityParts(it.quantity, it.unit).quantity}
+                        {" "}
+                        <span className="text-[11px] text-equine-platinum/50 ml-1" data-testid={`inventory-unit-${it.id}`}>{quantityParts(it.quantity, it.unit).unit}</span>
                       </div>
                       {it.low_stock && (
                         <div className="mt-1">

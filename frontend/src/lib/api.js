@@ -90,6 +90,26 @@ export const fmtTime = (s) => {
   if (isNaN(d)) return s;
   return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 };
+// G1 A17 (WS-C sweep): one date-time formatter for every page that used to
+// build its own on `new Date(s)`; `empty` is the page's own wording for a
+// missing value ("TBD", "Open", "No due time").
+export const fmtDateTime = (s, empty = "—") => {
+  if (!s) return empty;
+  const d = parseDate(s);
+  if (isNaN(d)) return s;
+  return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+};
+// G1 A17: quantity and unit are two values. "12" and "50lb bags" must never
+// read as "1250lb bags", so a unit that starts with a digit is joined with ×.
+export const quantityParts = (quantity, unit) => {
+  const n = Number(quantity ?? 0);
+  const u = String(unit || "").trim();
+  return { quantity: Number.isFinite(n) ? String(n) : String(quantity ?? 0), unit: u && /^\d/.test(u) ? `× ${u}` : u };
+};
+export const fmtQuantity = (quantity, unit) => {
+  const parts = quantityParts(quantity, unit);
+  return parts.unit ? `${parts.quantity} ${parts.unit}` : parts.quantity;
+};
 export const money = (n) => `$${(Number(n) || 0).toLocaleString()}`;
 
 /** Fire-and-forget analytics event. Silently no-ops on failure. */

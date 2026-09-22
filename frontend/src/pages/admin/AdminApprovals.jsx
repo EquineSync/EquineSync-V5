@@ -6,17 +6,13 @@
  * only renders users with role_status="pending_review".
  */
 import React, { useCallback, useEffect, useState } from "react";
-import { api } from "../../lib/api";
+import { api, fmtDate } from "../../lib/api";
 import { useAuth } from "../../context/AuthContext";
 import UserStatusBadge from "./UserStatusBadge";
 import UserDetailDrawer from "./UserDetailDrawer";
 import ConfirmActionModal from "./ConfirmActionModal";
 
-const formatTs = (iso) => {
-  if (!iso) return "—";
-  try { return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }); }
-  catch { return iso; }
-};
+const formatTs = (iso) => fmtDate(iso); // G1 A17: shared, date-only safe
 
 export default function AdminApprovals() {
   const { user: actor } = useAuth();

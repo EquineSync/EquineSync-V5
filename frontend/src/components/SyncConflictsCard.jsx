@@ -2,7 +2,7 @@
 // because a matching record already existed. Nothing was duplicated; a staff
 // member decides. Admin and barn manager resolve; other staff see the list.
 import React, { useCallback, useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, fmtDateTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 
 const KIND_LABEL = { daily_check: "Daily check", medication_log: "Medication note", incident: "Incident report" };
@@ -60,7 +60,7 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
             <div className="text-[11.5px] text-equine-platinum/60 mt-0.5">
               {c.incoming_written_id ? "Written and flagged as a possible duplicate. " : "Held, not written. "}
               {c.differences?.length ? `Differs in: ${c.differences.join(", ")}.` : "No field differences."}
-              {c.queued_at ? ` Queued ${new Date(c.queued_at).toLocaleString()}.` : ""}
+              {c.queued_at ? ` Queued ${fmtDateTime(c.queued_at)}.` : ""}
             </div>
             {canResolve ? (
               <div className="flex flex-wrap gap-2 mt-2">

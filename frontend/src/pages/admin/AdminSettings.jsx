@@ -10,7 +10,7 @@ import {
   Settings as SettingsIcon, RefreshCcw, AlertOctagon,
   ShieldCheck, Mail, CreditCard, Globe, Clock,
 } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, fmtDateTime } from "../../lib/api";
 
 const Pill = ({ truthy, trueLabel = "On", falseLabel = "Off", testid }) => (
   <span
@@ -213,7 +213,7 @@ export default function AdminSettings() {
 
       {data?._generated_at && (
         <div className="mt-6 text-[11.5px] text-equinesync-graphite/45 text-right">
-          Snapshot generated {new Date(data._generated_at).toLocaleString()}
+          Snapshot generated {fmtDateTime(data._generated_at)}
         </div>
       )}
     </div>

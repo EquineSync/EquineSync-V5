@@ -1,7 +1,7 @@
 import React from "react";
 import { Card } from "../Primitives";
 import { GraduationCap } from "lucide-react";
-import { money } from "../../lib/api";
+import { money, parseDate } from "../../lib/api";
 
 /** Operational counters — engine-derived. Calm, no fake percentages. */
 export const OperationsCard = ({ summary }) => (
@@ -76,7 +76,7 @@ export const UpcomingCareCard = ({ upcoming = [], loading = false }) => {
 const fmtDay = (iso) => {
   if (!iso) return "";
   try {
-    const d = new Date(iso);
+    const d = parseDate(iso);
     return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
   } catch { return ""; }
 };

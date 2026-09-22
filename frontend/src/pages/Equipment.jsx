@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Plus, RefreshCw, Search, Wrench } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "../lib/api";
+import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 
@@ -188,7 +188,7 @@ export default function Equipment() {
                   <Field label="Assigned" value={data.assigned_to || "Unassigned"} />
                   <Field label="Location" value={data.location || "—"} />
                   <Field label="Serial / tag" value={data.serial_number || "—"} />
-                  <Field label="Updated" value={record.updated_at ? new Date(record.updated_at).toLocaleDateString() : "—"} />
+                  <Field label="Updated" value={fmtDate(record.updated_at)} />
                 </div>
                 {data.notes && <div className="mt-4 text-[13px] text-equine-inkMuted leading-relaxed">{data.notes}</div>}
                 <div className="hairline mt-4 pt-3 flex flex-wrap items-center gap-2">

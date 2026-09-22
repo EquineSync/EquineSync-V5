@@ -21,7 +21,7 @@
  * the read view is unchanged from 1-A.
  */
 import React, { useCallback, useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, fmtDateTime } from "../lib/api";
 import { enqueue as enqueueWrite, subscribe as subscribeWriteQueue } from "../lib/writeQueue";
 import PendingWrites from "../components/PendingWrites";
 import SyncConflictsCard from "../components/SyncConflictsCard";
@@ -1316,13 +1316,7 @@ const StatusBadge = ({ status }) => {
   );
 };
 
-const fmtWhen = (iso) => {
-  if (!iso) return "—";
-  try {
-    const d = new Date(iso);
-    return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  } catch { return iso; }
-};
+const fmtWhen = (iso) => fmtDateTime(iso); // G1 A17: shared, date-only safe
 
 function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExperience, callerExperience, onAddCheck, onAmend }) {
   const canAmend = (c) => MUTATOR_ROLES.has(role) || c?.checked_by_user_id === currentUserId;
@@ -1932,7 +1926,7 @@ function HistorySection({ horseId }) {
                   : `${it.section}.${it.action}`}
               </span>
               <span className="ml-auto text-[11.5px] text-equine-platinum/55 shrink-0">
-                {it.ts ? new Date(it.ts).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "—"}
+                {fmtDateTime(it.ts)}
               </span>
             </li>
           ))}

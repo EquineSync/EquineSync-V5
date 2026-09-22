@@ -1,13 +1,13 @@
 import React from "react";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Check, UtensilsCrossed, Clock, AlertTriangle, CheckCircle2 } from "lucide-react";
-import { fmtTime } from "../lib/api";
+import { fmtTime, fmtQuantity } from "../lib/api";
 import { useEngineTasksToday, horseLabel, bucketByTimeOfDay } from "../lib/engineTasks";
 
 const FeedRow = ({ task, horses, onComplete, onSkip, syncState }) => {
   const done = task.status === "completed" || task.status === "skipped";
   const payload = task.payload || {};
-  const detail = [payload.feed_type, payload.amount && `${payload.amount} ${payload.unit || ""}`]
+  const detail = [payload.feed_type, payload.amount && fmtQuantity(payload.amount, payload.unit)]
     .filter(Boolean).join(" · ");
 
   return (
