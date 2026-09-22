@@ -269,15 +269,25 @@ def test_message_response_omits_minor_guardian_linkage_fields():
 
 
 def test_messages_route_calls_guard_before_insert_and_adds_no_new_message_routes():
+    # G1 A8: the gate, the audit on block, the insert and the projection moved
+    # from the /messages route body into the one shared chokepoint,
+    # core/provider_messaging.compose_message. Every message sink (the staff
+    # route here and the provider route) composes through it; no route file
+    # may insert into `messages` on its own.
     src = _read("backend/routes/operations.py")
+    chokepoint = _read("backend/core/provider_messaging.py")
     create_section = src.split('@router.post("/messages")', 1)[1].split("# ---------------- Service Requests", 1)[0]
+    compose_section = chokepoint.split("async def compose_message", 1)[1].split("async def recipients_for_horse", 1)[0]
     list_section = src.split('@router.get("/messages")', 1)[1].split('@router.post("/messages")', 1)[0]
     router_lines = [line.strip() for line in src.splitlines() if "@router." in line and "message" in line.lower()]
 
     assert "message_response_projection(row)" in list_section
-    assert "message_minor_communication_gate" in create_section
-    assert create_section.index("message_minor_communication_gate") < create_section.index("db.messages.insert_one")
-    assert "minor_communication.blocked" in create_section
-    assert "audit_safe_minor_communication_metadata" in create_section
-    assert "return message_response_projection(doc)" in create_section
+    assert "compose_message(" in create_section and "db.messages.insert_one" not in create_section
+    assert "message_minor_communication_gate" in compose_section
+    assert compose_section.index("message_minor_communication_gate") < compose_section.index("db.messages.insert_one")
+    assert "minor_communication.blocked" in compose_section
+    assert "audit_safe_minor_communication_metadata" in compose_section
+    assert "return message_response_projection(doc)" in compose_section
     assert router_lines == ['@router.get("/messages")', '@router.post("/messages")']
+    for route_file in sorted((ROOT / "backend/routes").glob("*.py")):
+        assert "db.messages.insert_one" not in route_file.read_text(encoding="utf-8"), route_file.name
