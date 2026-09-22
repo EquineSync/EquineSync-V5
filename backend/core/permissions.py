@@ -61,6 +61,11 @@ CAPABILITIES: Dict[str, Set[str]] = {
     "communication:write": STAFF_ROLES,
     "training:read": STAFF_ROLES | OWNER_ROLES,
     "training:write": {"admin", "barn_manager", "trainer"},
+    # G1 A16 (V5F-073): a trainer or manager raises a safety stop from a
+    # lesson; only a manager lifts one (the same "manager decides" line as
+    # D4 sync-conflict review).
+    "safety_stop:raise": {"admin", "barn_manager", "trainer"},
+    "safety_stop:lift": {"admin", "barn_manager"},
     "ai_draft:review": {"admin", "barn_manager", "trainer"},
     "staff:read": ADMIN_ROLES,
     "staff:write": ADMIN_ROLES,
