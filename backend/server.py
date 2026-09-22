@@ -112,6 +112,7 @@ from routes.trainer_intake import build_router as build_trainer_intake_router
 from routes.trainer_operating_center import build_router as build_trainer_operating_center_router
 from routes.service_provider_center import build_router as build_service_provider_center_router
 from routes.provider_documents import build_router as build_provider_documents_router
+from routes.provider_messaging import build_router as build_provider_messaging_router
 from routes.horse_documents import build_router as build_horse_documents_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
@@ -202,6 +203,14 @@ api_router.include_router(build_service_provider_center_router(
 api_router.include_router(build_provider_documents_router(
     db=db,
     get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# Service Provider Premium messaging (core/provider_messaging.py; G1 A8,
+# FD-2026-09-09-17): grant- and ID-scoped, gated by the ``messaging`` capability.
+api_router.include_router(build_provider_messaging_router(
+    db=db,
+    get_current_user=get_current_user,
+    new_id=new_id,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Owner horse documents (core/horse_documents.py; D-V11, FD-2026-09-20-12, G1 A9):

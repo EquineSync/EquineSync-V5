@@ -26,6 +26,7 @@ import { enqueue as enqueueWrite, subscribe as subscribeWriteQueue } from "../li
 import PendingWrites from "../components/PendingWrites";
 import SyncConflictsCard from "../components/SyncConflictsCard";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
+import ProviderDocumentsList from "../components/ProviderDocumentsList";
 import { useAuth } from "../context/AuthContext";
 import { buildHorseOpsDraftKey, clearHorseOpsDraft, loadHorseOpsDraft, saveHorseOpsDraft } from "../lib/horseOpsDrafts";
 
@@ -597,6 +598,7 @@ export default function CareLedgerTab({ horseId }) {
         <>
         {/* G1 A9 (D-V11): the horse's certificates; staff read, the owner or a provider adds */}
         <HorseDocumentsSection horseId={horseId} testid="staff-horse-documents" />
+        <ProviderDocumentsList horseId={horseId} testid="staff-provider-documents" />
         <DailyChecksSection
           horseId={horseId}
           checks={data.daily_checks_recent || []}

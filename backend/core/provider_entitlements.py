@@ -57,10 +57,11 @@ PROVIDER_PREMIUM_PLAN = "service_provider_premium"
 PREMIUM_CAPABILITIES: Dict[str, str] = {
     "client_notes": "Provider visit notes and client notes (POST /service-provider/visit-notes)",
     "advanced_reporting": "Provider reporting (POST /service-provider/reports/{family}/export)",
-    "premium_provider_features": "Premium provider workspace features (not built)",
     "document_uploads": "Provider document uploads (routes/provider_documents.py; R2 bucket proof passed 19 Sep 2026, docs/STORAGE_PROOF_RUNBOOK.md)",
-    "messaging": "Provider messaging (not built; needs verified permissions, notification rules, safeguarding boundaries)",
+    "messaging": "Provider messaging (routes/provider_messaging.py; grant- and ID-scoped, through the shared minor-safety path, in-app delivery)",
 }
+# FD-2026-09-18-05 (19 Sep 2026): the undefined "workspace features" placeholder
+# is removed; a future workspace capability returns as its own G9 row.
 
 # The launch constraint, as code: only capabilities with a route gate, a UI
 # gate, audit coverage, and tests may ever be granted. Add a capability here
@@ -68,7 +69,9 @@ PREMIUM_CAPABILITIES: Dict[str, str] = {
 # document_uploads joined on 19 Sep 2026 after the Gate D bucket proof
 # (docs/evidence/storage-proof-20260919T112426Z.json); the app half runs on
 # staging with this build before it is promoted (docs/STORAGE_PROOF_RUNBOOK.md).
-VERIFIED_CAPABILITIES: frozenset = frozenset({"client_notes", "advanced_reporting", "document_uploads"})
+# messaging joined on 22 Sep 2026 (G1 A8): route gate, UI card, audit and tests in
+# routes/provider_messaging.py, core/provider_messaging.py, test_service_provider_messaging.py.
+VERIFIED_CAPABILITIES: frozenset = frozenset({"client_notes", "advanced_reporting", "document_uploads", "messaging"})
 
 STATE_GRANTED = "granted"
 STATE_LOCKED = "locked"                       # verified capability, plan does not include it

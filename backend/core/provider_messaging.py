@@ -1,0 +1,157 @@
+"""core/provider_messaging.py — Service Provider Premium messaging (G1 A8).
+
+FD-2026-09-09-17: provider and trainer messaging is grant- and ID-scoped.
+A provider may write only about a horse they hold an active grant for, and
+only to that horse's owner, the horse's assigned trainer, or the barn's
+admin and managers. The message is stamped with the horse's barn so the
+barn's inbox shows it; the provider reads replies by their own id.
+
+Every send runs the same safeguarding path as any other message
+(core/minor_communication.py: the minor-communication gate, the
+guardian-minor gate, the recipient rules, the delivery record), through
+``compose_message`` below, which routes/operations.py's POST /messages also
+uses. Delivery truth (RF13, FD-2026-09-09-15): a message is delivered
+in-app; email or SMS only when the founder enables that channel, and the
+row records what delivery would do. The route gate is the Premium
+capability ``messaging`` (core/provider_entitlements.py).
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException, Request
+
+from core import audit
+from core import minor_block_notice as block_notice
+from core.minor_communication import (
+    apply_message_minor_recipient_rules,
+    audit_safe_minor_communication_metadata,
+    delivery_policy_record,
+    message_guardian_minor_safeguarding_gate,
+    message_minor_communication_gate,
+    message_response_projection,
+)
+from core.minor_safety import (
+    audit_safe_guardian_minor_metadata,
+    guardian_minor_public_error_detail,
+)
+from core.provider_access import require_provider_horse_access
+from core.tenancy import stamp_barn
+
+CAPABILITY = "messaging"
+RECIPIENT_ROLES = {"admin", "barn_manager"}
+MAX_SUBJECT, MAX_BODY = 160, 4000
+
+
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
+async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request: Optional[Request], *,
+                          new_id, barn_id: Optional[str] = None) -> Dict[str, Any]:
+    """The one send path: gates, recipient rules, delivery record, insert.
+    ``barn_id`` pins the message to a barn other than the sender's (a
+    provider writing about a horse in the horse's barn); the gates then see
+    the sender in that barn's context."""
+    actor = {**user, "barn_id": barn_id} if barn_id else user
+    gate = await message_minor_communication_gate(db=db, actor_user=actor, message=doc)
+    if gate["decision"] != "allow":
+        await audit.record(
+            action="minor_communication.blocked", user=user, request=request,
+            resource_type="student_profile", resource_id=(doc.get("student_profile_id") or None),
+            outcome="denied", status_code=403, metadata=audit_safe_minor_communication_metadata(gate),
+        )
+        notice = await block_notice.notify_sender(
+            db, actor_user=user, internal_reason=gate.get("reason_code"),
+            student_profile_ids=gate.get("student_profile_ids") or [])
+        raise HTTPException(status_code=403, detail={
+            "code": "COMMUNICATION_BLOCKED", "message": "Guardian must be included", "notice": notice})
+    v11_gate = await message_guardian_minor_safeguarding_gate(db=db, actor_user=actor, message=doc)
+    if v11_gate["decision"] != "allow":
+        await audit.record(
+            action="minor_communication.blocked", user=user, request=request,
+            resource_type="student_profile", resource_id=(doc.get("student_profile_id") or None),
+            outcome="denied", status_code=403, metadata=audit_safe_guardian_minor_metadata(v11_gate), _db=db,
+        )
+        detail = dict(guardian_minor_public_error_detail(v11_gate))
+        detail["notice"] = await block_notice.notify_sender(
+            db, actor_user=user, internal_reason=v11_gate.get("internal_reason_code"),
+            student_profile_ids=v11_gate.get("student_profile_ids") or [])
+        raise HTTPException(status_code=403, detail=detail)
+    doc, recipient_policy = await apply_message_minor_recipient_rules(db=db, actor_user=actor, message=doc, request=request)
+    if recipient_policy:
+        await audit.record(
+            action="minor_communication.recipients_adjusted", user=user, request=request,
+            resource_type="student_profile", resource_id=(doc.get("student_profile_id") or None),
+            metadata=recipient_policy,
+        )
+    doc.update({"id": new_id(), "from_user_id": user["id"], "from_name": user.get("full_name") or user.get("email"),
+                "created_at": _now_iso(), "read": False})
+    recipient_ids = set(doc.get("participant_user_ids") or [])
+    if doc.get("to_user_id"):
+        recipient_ids.add(str(doc["to_user_id"]))
+    recipient_ids.discard(str(user.get("id") or ""))
+    doc["delivery_recipient_policy"] = await delivery_policy_record(
+        db, recipient_user_ids=sorted(recipient_ids), source={"kind": "message", "id": doc["id"]},
+        actor_user=actor, request=request)
+    if barn_id:
+        doc["barn_id"] = barn_id
+    else:
+        stamp_barn(user, doc)
+    await db.messages.insert_one(doc)
+    return message_response_projection(doc)
+
+
+async def recipients_for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
+    """The horse (grant required) and the people a provider may write to about it."""
+    horse = await require_provider_horse_access(db, user, horse_id)
+    ids: List[str] = []
+    people: List[Dict[str, Any]] = []
+    seen = set()
+
+    async def add(uid: Optional[str], relation: str):
+        if not uid or uid in seen or uid == user.get("id"):
+            return
+        row = await db.users.find_one({"id": uid}, {"_id": 0, "id": 1, "full_name": 1, "role": 1})
+        if not row:
+            return
+        seen.add(uid); ids.append(uid)
+        people.append({"user_id": uid, "name": row.get("full_name") or "Member", "role": row.get("role"), "relation": relation})
+
+    await add(horse.get("owner_id"), "owner")
+    await add(horse.get("trainer_id"), "trainer")
+    staff = db.users.find({"barn_id": horse.get("barn_id"), "role": {"$in": sorted(RECIPIENT_ROLES)}},
+                          {"_id": 0, "id": 1}).sort("full_name", 1)
+    async for row in staff:
+        await add(row.get("id"), "barn_staff")
+    return {"horse": {"id": horse.get("id"), "name": horse.get("name"), "barn_id": horse.get("barn_id")},
+            "recipients": people, "recipient_ids": ids}
+
+
+async def send_provider_message(db, user: Dict[str, Any], *, horse_id: str, to_user_id: str, subject: str, body: str,
+                                request: Optional[Request], new_id) -> Dict[str, Any]:
+    subject = (subject or "").strip()[:MAX_SUBJECT]
+    body = (body or "").strip()[:MAX_BODY]
+    if not subject or not body:
+        raise HTTPException(422, "subject and body are required")
+    scope = await recipients_for_horse(db, user, horse_id)
+    if to_user_id not in scope["recipient_ids"]:
+        raise HTTPException(403, "You can write only to this horse's owner, trainer, or the barn's admin and managers.")
+    doc = {
+        "to_user_id": to_user_id, "subject": subject, "body": body, "visibility": "provider",
+        "participant_user_ids": [to_user_id, user["id"]],
+        "horse_id": scope["horse"]["id"], "horse_name": scope["horse"]["name"],
+        "provider_user_id": user["id"], "provider_message": True,
+    }
+    return await compose_message(db, user, doc, request, new_id=new_id, barn_id=scope["horse"]["barn_id"])
+
+
+async def list_provider_messages(db, user: Dict[str, Any], *, horse_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
+    """Messages the provider sent or received, by id, never by barn."""
+    uid = user.get("id")
+    query: Dict[str, Any] = {"$or": [{"from_user_id": uid}, {"to_user_id": uid}, {"participant_user_ids": uid}]}
+    if horse_id:
+        query["horse_id"] = horse_id
+    rows = await db.messages.find(query, {"_id": 0}).sort("created_at", -1).to_list(max(1, min(int(limit or 200), 500)))
+    return [message_response_projection(r) for r in rows]
