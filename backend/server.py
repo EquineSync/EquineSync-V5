@@ -224,10 +224,14 @@ api_router.include_router(build_horse_documents_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
-# G1 WS-E identity: delegation (routes/delegations.py).
-api_router.include_router(build_delegations_router(
 # G1 WS-E safeguarding: protected reports and emergency vet authorization (routes/safeguarding.py).
 api_router.include_router(build_safeguarding_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# G1 WS-E identity: delegation (routes/delegations.py).
+api_router.include_router(build_delegations_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
