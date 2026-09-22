@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
+import SessionsCard from "../components/SessionsCard";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { api } from "../lib/api";
 import { useNavigate } from "react-router-dom";
@@ -127,6 +128,9 @@ export default function Settings() {
           </button>
         </div>
       </Card>
+
+      {/* G1 A11 (V5F-014): sign out everywhere */}
+      <SessionsCard />
 
       {canBulkImport && (
         <Card className="mt-6" data-testid="bulk-import-card">

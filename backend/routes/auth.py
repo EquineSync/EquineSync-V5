@@ -25,6 +25,8 @@ from auth_security import (
     consume_refresh_token,
     revoke_refresh_token,
     revoke_all_user_refresh_tokens,
+    session_revoked,
+    SESSION_VERSION_CLAIM,
 )
 from core.config import (
     JWT_SECRET,
@@ -114,11 +116,17 @@ def verify_pwd(p: str, h: str) -> bool:
         return False
 
 
-def create_token(user_id: str, role: str, barn_id: Optional[str] = None) -> str:
+def create_token(user_id: str, role: str, barn_id: Optional[str] = None, session_version: int = 0) -> str:
+    now = datetime.now(timezone.utc)
     payload = {
         "sub": user_id,
         "role": role,
-        "exp": datetime.now(timezone.utc) + timedelta(hours=JWT_EXP_HOURS),
+        "iat": now,
+        "exp": now + timedelta(hours=JWT_EXP_HOURS),
+        # G1 A12 (V5F-014): the user's session_version at mint time; "sign out
+        # everywhere" bumps it and auth_security.session_revoked refuses older
+        # tokens on their next request, not at expiry.
+        SESSION_VERSION_CLAIM: int(session_version or 0),
     }
     # Phase 4A: forward-compat barn_id claim (never used for authorization).
     if barn_id is not None:
@@ -155,6 +163,9 @@ def make_current_user_dependency(db):
         # to avoid disclosing the reason to a probing client.
         if (user.get("account_status") or "").strip().lower() == "suspended":
             raise HTTPException(status_code=401, detail="Session unavailable")
+        # G1 A12 (V5F-014): sign-out-everywhere ends older tokens now (auth_security).
+        if session_revoked(user, payload):
+            raise HTTPException(status_code=401, detail="Session ended")
         # Defense-in-depth: block unverified users when enforcement is on, even
         # if they hold a pre-issued token. Missing field => treated as verified.
         if not user_verification_ok(user):
@@ -403,7 +414,7 @@ def build_router(db) -> APIRouter:
                 resp["dev_verification_token"] = raw_verify
             return resp
 
-        token = create_token(user["id"], user["role"], resolve_barn_id(user))
+        token = create_token(user["id"], user["role"], resolve_barn_id(user), session_version=user.get("session_version") or 0)
         ua, ip = await client_meta(request)
         refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip)
         resp = {
@@ -615,7 +626,7 @@ def build_router(db) -> APIRouter:
                 resp["dev_verification_token"] = raw_verify
             return resp
 
-        token = create_token(user["id"], user["role"], resolve_barn_id(user))
+        token = create_token(user["id"], user["role"], resolve_barn_id(user), session_version=user.get("session_version") or 0)
         ua, ip = await client_meta(request)
         refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip)
         await audit.record(
@@ -690,7 +701,7 @@ def build_router(db) -> APIRouter:
                 403,
                 "Email not verified. Please check your inbox for the verification link.",
             )
-        token = create_token(user["id"], user["role"], resolve_barn_id(user))
+        token = create_token(user["id"], user["role"], resolve_barn_id(user), session_version=user.get("session_version") or 0)
         refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip)
         await audit.record(
             action="auth.login.success", user=user, request=request,
@@ -721,7 +732,7 @@ def build_router(db) -> APIRouter:
             )
             raise HTTPException(401, "Session unavailable")
         await revoke_refresh_token(db, body.refresh_token)
-        token = create_token(user["id"], user["role"], resolve_barn_id(user))
+        token = create_token(user["id"], user["role"], resolve_barn_id(user), session_version=user.get("session_version") or 0)
         ua, ip = await client_meta(request)
         new_refresh = await issue_refresh_token(db, user["id"], user_agent=ua, ip=ip)
         await db.refresh_tokens.update_one(
@@ -753,6 +764,10 @@ def build_router(db) -> APIRouter:
     @router.post("/auth/logout-all")
     async def logout_all(request: Request, user=Depends(get_current_user)):
         await revoke_all_user_refresh_tokens(db, user["id"])
+        # G1 A12 (V5F-014): every access token minted before this bump, on
+        # every device, is refused by both JWT dependencies from the next
+        # request on (auth_security.session_revoked).
+        await db.users.update_one({"id": user["id"]}, {"$inc": {"session_version": 1}})
         await audit.record(
             action="auth.logout_all", user=user, request=request,
             resource_type="session", resource_id=user["id"],
