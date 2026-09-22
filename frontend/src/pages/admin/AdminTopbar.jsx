@@ -1,6 +1,8 @@
 import React from "react";
-import { Search } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { LogOut, Search } from "lucide-react";
 import { getPlatformRole } from "../../lib/permissions";
+import { useAuth } from "../../context/AuthContext";
 
 /**
  * Admin-1 — command bar / topbar.
@@ -12,6 +14,13 @@ import { getPlatformRole } from "../../lib/permissions";
  */
 export default function AdminTopbar({ user }) {
   const platformRole = getPlatformRole(user);
+  const { logout } = useAuth();
+  const navigate = useNavigate();
+  // The portal had no way out (found 23 Sep by the founder's first super_admin
+  // sign-in): the sign-out lived only in the barn shell's sidebar.
+  const signOut = async () => {
+    try { await logout(); } finally { navigate("/admin/portal/login", { replace: true }); }
+  };
   return (
     <header
       data-testid="admin-topbar"
@@ -51,6 +60,15 @@ export default function AdminTopbar({ user }) {
           >
             {(user?.full_name || user?.email || "?").slice(0, 1).toUpperCase()}
           </div>
+          <button
+            type="button"
+            onClick={signOut}
+            data-testid="admin-topbar-sign-out"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-equinesync-graphite/15 px-3 py-2 text-[12.5px] text-equinesync-graphite hover:bg-equinesync-frost"
+            title="Sign out of the admin portal"
+          >
+            <LogOut className="w-4 h-4" strokeWidth={1.6} /> <span className="hidden sm:inline">Sign out</span>
+          </button>
         </div>
       </div>
     </header>
