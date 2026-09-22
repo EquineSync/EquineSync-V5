@@ -202,7 +202,8 @@ export default function ArenaSchedule() {
       ) : (
         <>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-            <Metric label="Sharing" value={board?.share?.enabled ? "Live" : "Paused"} tone={board?.share?.enabled ? "success" : "warning"} />
+            {/* G1 A14: "Live" only once the barn has published; before that, nothing is shared. */}
+            <Metric label="Sharing" value={board?.share?.enabled ? "Live" : board?.share?.updated_at ? "Paused" : "Not published"} tone={board?.share?.enabled ? "success" : "warning"} />
             <Metric label="Blocks" value={stats.blocks} />
             <Metric label="Open" value={stats.open} />
             <Metric label="Reserved" value={stats.reserved} />

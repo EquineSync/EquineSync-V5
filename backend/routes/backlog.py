@@ -1705,7 +1705,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             share = {
                 "id": "default",
                 "barn_id": barn_id,
-                "enabled": role in ADMIN_ROLES,
+                # G1 A14: before the barn publishes, the board is private for
+                # every role. (It read enabled for admins, so the admin page
+                # said "Live" while owners were refused.)
+                "enabled": False,
                 "title": "Barn Location Board",
                 "note": "",
                 "share_path": "/barn-locations",
@@ -1767,7 +1770,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             share = {
                 "id": "default",
                 "barn_id": barn_id,
-                "enabled": role in ADMIN_ROLES,
+                # G1 A14: before the barn publishes, the board is private for
+                # every role. (It read enabled for admins, so the admin page
+                # said "Live" while owners were refused.)
+                "enabled": False,
                 "title": "Arena Schedule",
                 "note": "",
                 "share_path": "/arena-schedule",

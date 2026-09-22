@@ -23,7 +23,17 @@ const DURATION_OPTIONS = [
 
 const DURATION_LABEL = Object.fromEntries(DURATION_OPTIONS.map((item) => [item.value, item.label]));
 const OWNER_PORTAL_HORSE_ROLES = new Set(["horse_owner", "parent"]);
-const OWNER_LEDGER_SERVICE_TYPES = new Set(["lesson", "arena_use", "hauling", "show_prep"]);
+// G1 A14 (V5F-068): arena use is not a care-ledger note. It goes to
+// /service-requests as a structured request so approval books the arena.
+const OWNER_LEDGER_SERVICE_TYPES = new Set(["lesson", "hauling", "show_prep"]);
+const ARENA_REQUEST_FIELDS = ["horse_id", "type", "details", "arena_name", "requested_date", "requested_time", "rental_duration"];
+const arenaRequestPayload = (form) => Object.fromEntries(ARENA_REQUEST_FIELDS.map((key) => [key, form[key] || null]));
+const mergeRequests = (ledgerRows, arenaRows) => {
+  const seen = new Set();
+  return [...arenaRows, ...ledgerRows]
+    .filter((row) => row && row.id && !seen.has(row.id) && seen.add(row.id))
+    .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+};
 
 const normalizeItems = (data) => (Array.isArray(data) ? data : data?.items || []);
 
@@ -79,13 +89,12 @@ export default function OwnerPortal() {
       if (rows.length && !activeHorseId) setActiveHorseId(rows[0].id);
     });
     if (usesOwnerCareRequests) {
-      if (activeHorseId) {
-        api.get(`/horse-ledger/${activeHorseId}/owner-service-requests`)
-          .then((r) => setRequests(normalizeItems(r.data)))
-          .catch(() => setRequests([]));
-      } else {
-        setRequests([]);
-      }
+      const ledger = activeHorseId
+        ? api.get(`/horse-ledger/${activeHorseId}/owner-service-requests`).then((r) => normalizeItems(r.data)).catch(() => [])
+        : Promise.resolve([]);
+      // the owner's own structured requests (arena use), listed by the same route the barn approves from
+      const arena = api.get("/service-requests").then((r) => normalizeItems(r.data)).catch(() => []);
+      Promise.all([ledger, arena]).then(([ledgerRows, arenaRows]) => setRequests(mergeRequests(ledgerRows, arenaRows)));
     } else {
       api.get("/service-requests").then((r) => setRequests(r.data));
     }
@@ -108,7 +117,15 @@ export default function OwnerPortal() {
         return;
       }
     }
-    if (usesOwnerCareRequests) {
+    if (usesOwnerCareRequests && form.type === "arena_use") {
+      try {
+        await api.post("/service-requests", arenaRequestPayload(form));
+        toast.success("Arena request sent to the barn for approval.");
+      } catch (err) {
+        toast.error(err?.response?.data?.detail || "Could not send the arena request.");
+        return;
+      }
+    } else if (usesOwnerCareRequests) {
       const message = ownerLedgerMessage(form);
       if (!message.trim()) {
         toast.error("Add request details before submitting.");
@@ -298,6 +315,8 @@ export default function OwnerPortal() {
               value={form.horse_id}
               onChange={(e) => setForm({ ...form, horse_id: e.target.value })}
               className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2"
+            
+              data-testid="sr-horse"
             >
               <option value="">Choose horse…</option>
               {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
@@ -306,6 +325,8 @@ export default function OwnerPortal() {
               value={form.type}
               onChange={(e) => setForm({ ...form, type: e.target.value })}
               className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2"
+            
+              data-testid="sr-type"
             >
               <option value="extra_ride">Extra Ride</option>
               <option value="grooming">Grooming</option>
