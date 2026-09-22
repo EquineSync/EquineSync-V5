@@ -134,3 +134,7 @@ Engineering reports back on the ticket with the PR link and what changed; suppor
 ## 9. Weekly review
 
 Each Friday the support owner gives the founder: tickets opened and resolved by severity, the oldest open ticket and why, the tickets waiting on the founder, any privacy incident, and the feature requests gathered. The feature usability report on the EquineSync Admin portal supplies the activity and failure counts per module.
+
+## Staging mail and verification (21 Sep 2026)
+
+Staging runs with `APP_ENV=production`, so it enforces email verification exactly as production does. Since Directive 21 it also sends real mail through its own Resend key (`RESEND_API_KEY_STAGING` in the vault, sender `EquineSync Staging <hello@equine-sync.com>`), so a tester who registers on staging receives the confirmation link. Consequences for support: any real address placed on a staging account receives mail from staging, so pilot participants' real addresses belong on production accounts only; the UAT mailboxes (`uat.*@equine-sync.com`) do not exist and are suppressed in Resend. If a verification mail is lost on production, the operator path is `backend/scripts/mark_email_verified.py --email <address> --reason "<why>"` run by the founder with the production connection string, which writes an `auth.email_verified.operator` audit entry. The mailer logs `[mailer] sent` or `[mailer] send failed` per message with the address masked; a message with neither line was never attempted.
