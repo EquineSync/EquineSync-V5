@@ -76,6 +76,22 @@ async def revoke_refresh_token(db, raw: str):
     await db.refresh_tokens.update_one({"token_hash": th}, {"$set": {"revoked": True}})
 
 
+SESSION_VERSION_CLAIM = "sv"
+
+
+def session_revoked(user: dict, payload: dict) -> bool:
+    """G1 A12 (V5F-014): "sign out everywhere" bumps the user's
+    session_version; an access token minted under an older version is
+    refused on its next request, not at expiry. A counter, not a
+    timestamp, so a sign-in in the same second as the revocation is still
+    told apart. A legacy token without the claim counts as version 0, so
+    it is refused only once the user has actually signed out everywhere.
+    Shared by both JWT dependencies (core.auth and the auth router's
+    factory) so the rule has one home."""
+    current = int(user.get("session_version") or 0)
+    return current > int(payload.get(SESSION_VERSION_CLAIM) or 0)
+
+
 async def revoke_all_user_refresh_tokens(db, user_id: str):
     await db.refresh_tokens.update_many(
         {"user_id": user_id, "revoked": False},

@@ -116,7 +116,9 @@ def test_latest_founder_limits_are_in_plan_catalog():
     assert plans["service_provider_premium"]["monthly_price_cents"] == 1500
     assert plans["service_provider_premium"]["annual_price_cents"] == 17999
     assert plans["service_provider_premium"]["stripe_provisioned"] is True
-    assert plans["service_provider_premium"]["feature_limits"]["premium_provider_features"] is True
+    # FD-2026-09-18-05: no "workspace features" placeholder in the catalog.
+    assert "premium_provider_features" not in plans["service_provider_premium"]["feature_limits"]
+    assert plans["service_provider_premium"]["feature_limits"]["messaging"] is True
     assert plans["private_owner_plus"]["feature_limits"]["horses"] == 5
     assert plans["private_owner_plus"]["feature_limits"]["users"] == 2
     assert plans["private_owner_plus"]["feature_limits"]["staff_seats"] == 0

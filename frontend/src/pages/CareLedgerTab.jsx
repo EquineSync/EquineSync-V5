@@ -21,10 +21,12 @@
  * the read view is unchanged from 1-A.
  */
 import React, { useCallback, useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, fmtDateTime } from "../lib/api";
 import { enqueue as enqueueWrite, subscribe as subscribeWriteQueue } from "../lib/writeQueue";
 import PendingWrites from "../components/PendingWrites";
 import SyncConflictsCard from "../components/SyncConflictsCard";
+import HorseDocumentsSection from "../components/HorseDocumentsSection";
+import ProviderDocumentsList from "../components/ProviderDocumentsList";
 import { useAuth } from "../context/AuthContext";
 import { buildHorseOpsDraftKey, clearHorseOpsDraft, loadHorseOpsDraft, saveHorseOpsDraft } from "../lib/horseOpsDrafts";
 
@@ -593,6 +595,10 @@ export default function CareLedgerTab({ horseId }) {
 
       {/* Daily Checks — Phase HorseOps-1C. Staff-only, owner UI gets nothing. */}
       {STAFF_ROLES.has(role) && !isOwner ? (
+        <>
+        {/* G1 A9 (D-V11): the horse's certificates; staff read, the owner or a provider adds */}
+        <HorseDocumentsSection horseId={horseId} testid="staff-horse-documents" />
+        <ProviderDocumentsList horseId={horseId} testid="staff-provider-documents" />
         <DailyChecksSection
           horseId={horseId}
           checks={data.daily_checks_recent || []}
@@ -603,6 +609,7 @@ export default function CareLedgerTab({ horseId }) {
           onAddCheck={(type) => openDrawer("daily_check_new", { check_type: type })}
           onAmend={(check) => openDrawer("daily_check_amend", { check })}
         />
+        </>
       ) : null}
 
       {/* Alerts — Phase HorseOps-1D. Staff-only, owner UI gets nothing. */}
@@ -1309,13 +1316,7 @@ const StatusBadge = ({ status }) => {
   );
 };
 
-const fmtWhen = (iso) => {
-  if (!iso) return "—";
-  try {
-    const d = new Date(iso);
-    return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  } catch { return iso; }
-};
+const fmtWhen = (iso) => fmtDateTime(iso); // G1 A17: shared, date-only safe
 
 function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExperience, callerExperience, onAddCheck, onAmend }) {
   const canAmend = (c) => MUTATOR_ROLES.has(role) || c?.checked_by_user_id === currentUserId;
@@ -1925,7 +1926,7 @@ function HistorySection({ horseId }) {
                   : `${it.section}.${it.action}`}
               </span>
               <span className="ml-auto text-[11.5px] text-equine-platinum/55 shrink-0">
-                {it.ts ? new Date(it.ts).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "—"}
+                {fmtDateTime(it.ts)}
               </span>
             </li>
           ))}

@@ -7,14 +7,14 @@
  */
 import React, { useEffect, useState } from "react";
 import { Activity, AlertTriangle, Search, Shield, X } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, parseDate } from "../../lib/api";
 import UserStatusBadge from "./UserStatusBadge";
 
 const STATUS_OPTIONS = ["", "active", "inactive", "archived"];
 
 const formatTs = (iso) => {
   if (!iso) return "-";
-  try { return new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }); }
+  try { return parseDate(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }); }
   catch { return iso; }
 };
 

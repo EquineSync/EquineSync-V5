@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { api, fmtDate, fmtTime } from "../lib/api";
+import { api, fmtDate, fmtTime, parseDate } from "../lib/api";
 import { Card } from "./Primitives";
 import {
   UtensilsCrossed, Pill, Hammer, Stethoscope, Activity, Sparkles, Calendar,
@@ -29,7 +29,7 @@ const OUTCOME_PHRASING = {
 const fmtFollowUp = (raw) => {
   if (!raw) return null;
   try {
-    const d = new Date(raw);
+    const d = parseDate(raw);
     if (isNaN(d)) return null;
     return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
   } catch { return null; }

@@ -303,7 +303,13 @@ def test_page_labels_say_logged_and_held_and_docs_record_both_decisions():
     assert "group-message-minor-policy" in page
     assert "delivered" not in page.replace("(not delivered)", "")  # no delivery claim anywhere else on the page
     ops = (BACKEND / "routes" / "operations.py").read_text(encoding="utf-8")
-    create = ops.split('@router.post("/messages")', 1)[1].split("# ---------------- Service Requests", 1)[0]
+    route = ops.split('@router.post("/messages")', 1)[1].split("# ---------------- Service Requests", 1)[0]
+    # G1 A8: the gates, the recipient rules and the insert live in one shared
+    # send path (core/provider_messaging.compose_message) that POST /messages
+    # and the provider route both use; the order is pinned there.
+    assert "compose_message(db, user, body.model_dump(), request" in route
+    core_src = (BACKEND / "core" / "provider_messaging.py").read_text(encoding="utf-8")
+    create = core_src.split("async def compose_message", 1)[1].split("async def recipients_for_horse", 1)[0]
     guard_at = create.index("message_guardian_minor_safeguarding_gate")
     assert guard_at < create.index("apply_message_minor_recipient_rules")
     assert create.index("apply_message_minor_recipient_rules") < create.index("db.messages.insert_one")

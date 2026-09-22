@@ -33,7 +33,8 @@ import {
   AlertTriangle, CalendarClock,
 } from "lucide-react";
 
-import { api } from "../lib/api";
+import { api, fmtDate as fmtDateShared } from "../lib/api";
+import AddOnCatalogCard from "../components/AddOnCatalogCard";
 import { isNativeShell, NATIVE_BILLING_NOTE, STORE_BILLING_UNAVAILABLE_NOTE, storeManagedNote } from "../lib/nativeShell";
 import {
   STORE_PROVIDERS, storeBillingAvailable, presentStorePaywall, restoreStorePurchases,
@@ -53,12 +54,8 @@ import {
 // backend's LOCAL_FREE_TIERS in routes/subscriptions.py.
 const LOCAL_FREE_TIERS = new Set(["free", "service_provider_free"]);
 
-const fmtDate = (iso) => {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-};
+// G1 A17: the shared formatter reads a date-only value as a local day.
+const fmtDate = (iso) => (iso ? fmtDateShared(iso) : "—");
 
 export default function SubscriptionBilling() {
   const [loading, setLoading] = useState(true);
@@ -517,6 +514,9 @@ export default function SubscriptionBilling() {
           testid="usage-storage"
         />
       </div>
+
+      {/* G1 A15 (V5F-097): the add-on catalog, read-only. */}
+      <AddOnCatalogCard className="mb-12" />
 
       {/* CHANGE PLAN — inside the native shell the priced tiers are bought
           through store billing; a web-bought subscription shows a neutral

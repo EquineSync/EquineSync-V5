@@ -7,6 +7,7 @@ import CuratedTimeline from "../components/CuratedTimeline";
 import HorseOwnerUpdates from "../components/HorseOwnerUpdates";
 import LeaseeGrantsPanel from "../components/LeaseeGrantsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
+import HorseIdentityPanel from "../components/HorseIdentityPanel";
 import CareLedgerTab from "./CareLedgerTab";
 import { useAuth } from "../context/AuthContext";
 
@@ -16,7 +17,9 @@ export default function HorseProfile() {
   const { id } = useParams();
   const { user } = useAuth();
   const canManage = ["admin", "barn_manager", "trainer"].includes(user?.role);
-  const TABS = canManage ? [...BASE_TABS, "Updates", "Leasee access", "Ledger access"] : BASE_TABS;
+  // G1 A13: identity records (passport, corrections, reconciliation) are managed by admins and barn managers.
+  const canManageIdentity = ["admin", "barn_manager"].includes(user?.role);
+  const TABS = canManage ? [...BASE_TABS, ...(canManageIdentity ? ["Identity"] : []), "Updates", "Leasee access", "Ledger access"] : BASE_TABS;
   const [horse, setHorse] = useState(null);
   const [meds, setMeds] = useState([]);
   const [vet, setVet] = useState([]);
@@ -25,6 +28,7 @@ export default function HorseProfile() {
   const [training, setTraining] = useState([]);
   const [tab, setTab] = useState("Overview");
 
+  const reloadHorse = () => api.get(`/horses/${id}`).then((r) => setHorse(r.data));
   useEffect(() => {
     api.get(`/horses/${id}`).then((r) => setHorse(r.data));
     api.get(`/medications?horse_id=${id}`).then((r) => setMeds(r.data));
@@ -51,6 +55,7 @@ export default function HorseProfile() {
             <div className="text-equine-silver/70 mt-1">{horse.breed} · {horse.age} yrs · {horse.color} · {horse.height_hands}hh</div>
             <div className="mt-4 flex gap-2 flex-wrap">
               <StatusPill tone={horse.status === "active" ? "success" : horse.status === "stall_rest" ? "critical" : "warning"}>{horse.status.replace('_', ' ')}</StatusPill>
+              {horse.lifecycle_state === "merged" && <StatusPill tone="neutral" data-testid="horse-merged-pill">merged into another profile</StatusPill>}
               <StatusPill tone="neutral">{horse.stall}</StatusPill>
               {horse.behavior_flags?.map((f) => <StatusPill key={f} tone="warning">{f}</StatusPill>)}
             </div>
@@ -115,6 +120,7 @@ export default function HorseProfile() {
       {tab === "Feed" && <Card><p className="text-equine-silver/80">{horse.feed_plan}</p></Card>}
       {tab === "Billing" && <Card hover={false}><p className="text-equine-platinum/60">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
       {tab === "Owner" && <Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p></Card>}
+      {tab === "Identity" && canManageIdentity && <HorseIdentityPanel horseId={id} onChanged={reloadHorse} />}
       {tab === "Updates" && canManage && <HorseOwnerUpdates horseId={id} />}
       {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel horseId={id} /></Card>}
       {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel horseId={id} /></Card>}

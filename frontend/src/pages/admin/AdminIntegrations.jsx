@@ -12,7 +12,7 @@ import React, { useEffect, useState } from "react";
 import {
   Plug, RefreshCcw, AlertOctagon, CheckCircle2, Pause, AlertTriangle,
 } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, parseDate } from "../../lib/api";
 import AdminIntegrationDrawer from "./AdminIntegrationDrawer";
 
 const STATUS_TONE = {
@@ -55,7 +55,7 @@ const StatusPill = ({ status }) => {
 const formatTs = (iso) => {
   if (!iso) return "—";
   try {
-    return new Date(iso).toLocaleString("en-US", {
+    return parseDate(iso).toLocaleString("en-US", {
       dateStyle: "medium", timeStyle: "short",
     });
   } catch { return iso; }

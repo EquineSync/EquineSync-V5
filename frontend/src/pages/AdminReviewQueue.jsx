@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, fmtDateTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { CheckCircle2, XCircle, Clock, AlertCircle, Loader2, KeyRound, X } from "lucide-react";
 
@@ -193,7 +193,7 @@ export default function AdminReviewQueue() {
                 )}
                 {u.review_decided_at && (
                   <div className="text-[11px] text-equine-platinum/40 mt-1">
-                    Decided {new Date(u.review_decided_at).toLocaleString()}
+                    Decided {fmtDateTime(u.review_decided_at)}
                   </div>
                 )}
                 {u.role === "barn_manager" && u.barn_id && (

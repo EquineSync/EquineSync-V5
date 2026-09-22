@@ -45,9 +45,11 @@ from core.minor_safety import (
 )
 from core.permissions import require, require_capability
 from core.horse_scope import horse_read_filter
+from core.leasee_grants import is_owner_of
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
 from core import audit
 from core import minor_block_notice as block_notice
+from core.provider_messaging import compose_message
 from routes.backlog import _classify_arena_conflicts
 
 
@@ -141,6 +143,22 @@ class TrainingShareIn(BaseModel):
 class LessonCancelIn(BaseModel):
     reason: str
     cancelled_at: Optional[str] = None
+
+
+class SafetyStopIn(BaseModel):
+    """G1 A16 (V5F-073): raise a safety stop from a lesson on its horse or
+    its rider. The stop outlives the lesson: _enforce_safety_stop refuses
+    every later lesson or training entry for that subject until a manager
+    lifts it with a reason."""
+    subject: str  # "horse" | "rider"
+    reason: str
+
+
+class SafetyStopLiftIn(BaseModel):
+    reason: str
+
+
+SAFETY_STOP_ACTIVE = ["active", "hard_stop"]
 
 
 class LessonSubstitutionIn(BaseModel):
@@ -519,6 +537,103 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         )
         return clean(await db.lessons.find_one(scope, {"_id": 0}))
 
+    @router.post(
+        "/lessons/{lesson_id}/safety-stop",
+        dependencies=[Depends(require_capability("safety_stop:raise", get_current_user))],
+    )
+    async def raise_safety_stop(lesson_id: str, body: SafetyStopIn, request: Request, user=Depends(get_current_user)):
+        """G1 A16 (V5F-073). The lesson itself ends now (cancelled with the
+        stop as its reason) and the subject is blocked from later lessons and
+        training by the existing enforcement, which reads `safety_stops`."""
+        scope = barn_filter(user, {"id": lesson_id})
+        lesson = await db.lessons.find_one(scope, {"_id": 0})
+        if not lesson:
+            raise HTTPException(404, "Lesson not found")
+        subject = (body.subject or "").strip().lower()
+        if subject not in {"horse", "rider"}:
+            raise HTTPException(422, "Subject must be the lesson's horse or rider")
+        reason = (body.reason or "").strip()
+        if not reason:
+            raise HTTPException(422, "A reason is required to raise a safety stop")
+        subject_id = lesson.get(f"{subject}_id")
+        if not subject_id:
+            raise HTTPException(409, f"This lesson has no {subject} to stop")
+        already = await db.safety_stops.find_one(
+            barn_filter(user, {"subject_id": subject_id, "status": {"$in": SAFETY_STOP_ACTIVE}}), {"_id": 0, "id": 1}
+        )
+        if already:
+            raise HTTPException(409, f"A safety stop is already active for this {subject}")
+        now = _iso(_now_utc())
+        stop = {
+            "id": new_id(),
+            "subject_type": subject,
+            "subject_id": subject_id,
+            "subject_name": lesson.get(f"{subject}_name"),
+            "lesson_id": lesson_id,
+            "reason": reason[:500],
+            "status": "active",
+            "raised_by_user_id": user["id"],
+            "raised_by_name": user.get("full_name"),
+            "raised_at": now,
+        }
+        stamp_barn(user, stop)
+        await db.safety_stops.insert_one(stop)
+        if not (lesson.get("cancelled") or lesson.get("status") == "cancelled"):
+            await db.lessons.update_one(scope, {"$set": {
+                "status": "cancelled",
+                "cancelled": True,
+                "cancelled_at": now,
+                "cancelled_by_user_id": user["id"],
+                "cancel_reason": f"Safety stop: {reason[:480]}",
+                "safety_stop": True,
+                "safety_stop_id": stop["id"],
+                "updated_at": now,
+            }})
+        await _record_lesson_training_event(
+            "lessons", lesson_id, "lesson.safety_stop", user,
+            {"safety_stop_id": stop["id"], "subject_type": subject, "subject_id": subject_id, "reason": reason[:500]},
+        )
+        await audit.record(
+            action="safety_stop.raised", user=user, request=request,
+            resource_type="safety_stop", resource_id=stop["id"], outcome="success", status_code=200,
+            metadata={"subject_type": subject, "subject_id": subject_id, "lesson_id": lesson_id}, _db=db,
+        )
+        return clean(stop)
+
+    @router.get(
+        "/safety-stops",
+        dependencies=[Depends(require_capability("training:read", get_current_user))],
+    )
+    async def list_safety_stops(status: str = "active", user=Depends(get_current_user)):
+        extra = {"status": {"$in": SAFETY_STOP_ACTIVE}} if status == "active" else {}
+        return await list_collection("safety_stops", barn_filter(user, extra), sort_field="raised_at")
+
+    @router.post(
+        "/safety-stops/{stop_id}/lift",
+        dependencies=[Depends(require_capability("safety_stop:lift", get_current_user))],
+    )
+    async def lift_safety_stop(stop_id: str, body: SafetyStopLiftIn, request: Request, user=Depends(get_current_user)):
+        reason = (body.reason or "").strip()
+        if not reason:
+            raise HTTPException(422, "A reason is required to lift a safety stop")
+        scope = barn_filter(user, {"id": stop_id})
+        stop = await db.safety_stops.find_one(scope, {"_id": 0})
+        if not stop:
+            raise HTTPException(404, "Safety stop not found")
+        if stop.get("status") not in SAFETY_STOP_ACTIVE:
+            raise HTTPException(409, "This safety stop is not active")
+        now = _iso(_now_utc())
+        await db.safety_stops.update_one(scope, {"$set": {
+            "status": "lifted", "lifted_at": now, "lifted_by_user_id": user["id"],
+            "lifted_by_name": user.get("full_name"), "lift_reason": reason[:500],
+        }})
+        await audit.record(
+            action="safety_stop.lifted", user=user, request=request,
+            resource_type="safety_stop", resource_id=stop_id, outcome="success", status_code=200,
+            metadata={"subject_type": stop.get("subject_type"), "subject_id": stop.get("subject_id")}, _db=db,
+        )
+        return clean(await db.safety_stops.find_one(scope, {"_id": 0}))
+
     @router.post("/lessons/{lesson_id}/substitute")
     async def substitute_lesson(lesson_id: str, body: LessonSubstitutionIn, user=Depends(get_current_user)):
         scope = barn_filter(user, {"id": lesson_id})
@@ -815,71 +930,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/messages")
     async def create_message(body: MessageIn, request: Request, user=Depends(get_current_user)):
-        doc = body.model_dump()
-        gate = await message_minor_communication_gate(db=db, actor_user=user, message=doc)
-        if gate["decision"] != "allow":
-            await audit.record(
-                action="minor_communication.blocked", user=user, request=request,
-                resource_type="student_profile",
-                resource_id=(doc.get("student_profile_id") or None),
-                outcome="denied",
-                status_code=403,
-                metadata=audit_safe_minor_communication_metadata(gate),
-            )
-            # FD-2026-09-20-27: the sender is told why and what resolves it,
-            # on the response and in their inbox; the refusal itself is unchanged.
-            notice = await block_notice.notify_sender(
-                db, actor_user=user, internal_reason=gate.get("reason_code"),
-                student_profile_ids=gate.get("student_profile_ids") or [])
-            raise HTTPException(status_code=403, detail={
-                "code": "COMMUNICATION_BLOCKED", "message": "Guardian must be included", "notice": notice})
-        v11_gate = await message_guardian_minor_safeguarding_gate(db=db, actor_user=user, message=doc)
-        if v11_gate["decision"] != "allow":
-            await audit.record(
-                action="minor_communication.blocked", user=user, request=request,
-                resource_type="student_profile",
-                resource_id=(doc.get("student_profile_id") or None),
-                outcome="denied",
-                status_code=403,
-                metadata=audit_safe_guardian_minor_metadata(v11_gate),
-                _db=db,
-            )
-            detail = dict(guardian_minor_public_error_detail(v11_gate))
-            detail["notice"] = await block_notice.notify_sender(  # FD-2026-09-20-27
-                db, actor_user=user, internal_reason=v11_gate.get("internal_reason_code"),
-                student_profile_ids=v11_gate.get("student_profile_ids") or [])
-            raise HTTPException(status_code=403, detail=detail)
-        # FD-2026-09-09-16: guardian-only under 13, guardian-copy for 13 to 17.
-        # The guards above decided the message may exist; this decides who
-        # receives it, and the row records what was held and who was copied.
-        doc, recipient_policy = await apply_message_minor_recipient_rules(db=db, actor_user=user, message=doc, request=request)
-        if recipient_policy:
-            await audit.record(
-                action="minor_communication.recipients_adjusted", user=user, request=request,
-                resource_type="student_profile",
-                resource_id=(doc.get("student_profile_id") or None),
-                metadata=recipient_policy,
-            )
-        doc.update({
-            "id": new_id(),
-            "from_user_id": user["id"],
-            "from_name": user["full_name"],
-            "created_at": _iso(_now_utc()),
-            "read": False,
-        })
-        # FD-2026-09-20-03: the record carries what email and SMS delivery
-        # would do today (ids, rules, holds; never an address). Nothing is
-        # sent: no delivery provider is live for messages.
-        recipient_ids = set(doc.get("participant_user_ids") or [])
-        if doc.get("to_user_id"):
-            recipient_ids.add(str(doc["to_user_id"]))
-        recipient_ids.discard(str(user.get("id") or ""))
-        doc["delivery_recipient_policy"] = await delivery_policy_record(
-            db, recipient_user_ids=sorted(recipient_ids), source={"kind": "message", "id": doc["id"]},
-            actor_user=user, request=request)
-        stamp_barn(user, doc)
-        await db.messages.insert_one(doc)
-        return message_response_projection(doc)
+        # The gates, the recipient rules, the delivery record and the insert
+        # live in core/provider_messaging.compose_message since G1 A8, so the
+        # provider send path and this one cannot drift apart.
+        return await compose_message(db, user, body.model_dump(), request, new_id=new_id)
 
     # ---------------- Service Requests ----------------
 
@@ -921,6 +975,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         horse = await db.horses.find_one(horse_read_filter(user, {"id": body.horse_id}), {"_id": 0})
         if not horse:
             raise HTTPException(404, "Horse not found")
+        # G1 A14 (V5F-068): an owner's arena request comes through this route
+        # (structured, so approval books the arena) and only for a horse that
+        # is theirs: owner, guardian or active lessee. Others 404, no leak.
+        if (user.get("role") or "").strip().lower() in {"horse_owner", "parent"}:
+            uid = user.get("id")
+            mine = (
+                is_owner_of(user, horse)
+                or horse.get("guardian_user_id") == uid
+                or uid in (horse.get("guardian_user_ids") or [])
+                or uid in (horse.get("lessee_user_ids") or [])
+            )
+            if not mine:
+                raise HTTPException(404, "Horse not found")
         doc["horse_name"] = horse["name"] if horse else None
         doc.update({
             "id": new_id(),

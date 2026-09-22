@@ -45,3 +45,13 @@ The 8 Sep founder decision keeps these apart: payment fee tiers stay admin-assig
 | 8 | Stale provider-center label | Engineering | done |
 | 8 | Readiness docs separating the three layers | Engineering | this document |
 | 9 | Gate D / staging verification with test objects → production IDs → production-shaped rehearsal → cutover | Founder + Engineering | sequenced in the cutover plan |
+
+## Horse documents are not Premium (D-V11, G1 A9, 22 Sep 2026)
+
+Coggins/EIA results, certificates of veterinary inspection and vaccination certificates are the horse owner's documents (`core/horse_documents.py`, routes under `/horses/{horse_id}/documents`). They use the same storage plumbing and limits as provider document uploads (PDF, JPEG, PNG up to 20 MB; presigned PUT; 15-minute signed reads; the storage key never leaves the server) but no Premium check applies to them on any plan: the owner uploads, or a provider on the owner's behalf under an active grant; the owner, the facility's staff with `health:read` and the granted provider read; only the owner archives. Laboratory reports, imaging and other clinical results are refused by kind and remain the Premium provider-document class (Gate B material).
+
+## Provider messaging, verified 23 Sep 2026 (G1 A8)
+
+The fourth launch capability. A Premium provider writes only about a horse they hold an active grant for, and only to that horse's owner, its assigned trainer, or the barn's admin and managers (FD-2026-09-09-17: grant- and ID-scoped). Routes: `GET /service-provider/messages` (the provider's own threads, by id), `GET /service-provider/messages/recipients?horse_id=`, `POST /service-provider/messages`; every one gated by `require_provider_capability("messaging")` and audited (`provider.message.sent`). The send goes through `core/provider_messaging.compose_message`, the same path as `POST /messages`, so the minor-communication gate, the guardian-minor gate, the recipient rules and the delivery record apply unchanged; the message is stamped with the horse's barn so the barn inbox shows it, and a barn user replies through the ordinary route with the provider's id. Delivery truth (RF13, FD-2026-09-09-15): in-app; email and SMS only when the founder enables that channel, and the card says so. A Free provider is refused with `premium_required`, state `locked`.
+
+With this, `VERIFIED_CAPABILITIES` holds all four capabilities of FD-2026-09-18-05 (visit and client notes, advanced reporting, document uploads, messaging) and the catalog carries no "workspace features" placeholder.

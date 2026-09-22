@@ -2,7 +2,7 @@
 import React from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 
-jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDateTime: (s) => s }));
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
 
 import { api } from "../lib/api";

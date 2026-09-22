@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 from core import audit
 from core import provider_documents as pdocs
 from core.permissions import require_capability, require_permission
+from core.leasee_grants import is_owner_of
 from core.provider_access import is_provider_user
 from core.provider_entitlements import require_provider_capability
 from core.tenancy import resolve_barn_id
@@ -67,13 +68,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
 
     async def _facility_horse(user, horse_id: str):
-        # Care-partner roles hold health:read too, but a provider's reads are
-        # grant-scoped through /service-provider/documents, never barn-wide.
+        """The horse for a facility read (health:read in its barn) or, per
+        FD-2026-09-09-28, for its owner, who sees everything about their
+        horse. A provider's reads stay grant-scoped through
+        /service-provider/documents, never barn-wide."""
         if is_provider_user(user):
             raise HTTPException(403, "Providers read their documents through /service-provider/documents")
-        horse = await db.horses.find_one({"id": horse_id, "barn_id": resolve_barn_id(user)}, {"_id": 0})
-        if not horse:
+        horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+        if horse and is_owner_of(user, horse):
+            return horse
+        if not horse or horse.get("barn_id") != resolve_barn_id(user):
             raise HTTPException(404, "Horse not found")
+        require_permission(user, HEALTH_READ)
         return horse
 
     # ---- provider side ---------------------------------------------------
@@ -137,29 +143,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     # ---- facility side ---------------------------------------------------
 
-    @router.get(
-        "/horses/{horse_id}/provider-documents",
-        dependencies=[Depends(require_capability(HEALTH_READ, get_current_user))],
-    )
+    # FD-2026-09-09-28 (G1 A8): the owner reads too, so the capability check
+    # moved inside _facility_horse where the owner is recognised first.
+    @router.get("/horses/{horse_id}/provider-documents")
     async def list_horse_provider_documents(horse_id: str, user=Depends(get_current_user)):
-        require_permission(user, HEALTH_READ)
         horse = await _facility_horse(user, horse_id)
-        return {"items": await pdocs.list_for_horse(db, horse)}
+        return {"items": await pdocs.list_for_horse(db, horse),
+                "viewer": "owner" if is_owner_of(user, horse) else "facility"}
 
-    @router.get(
-        "/horses/{horse_id}/provider-documents/{document_id}/download",
-        dependencies=[Depends(require_capability(HEALTH_READ, get_current_user))],
-    )
+    @router.get("/horses/{horse_id}/provider-documents/{document_id}/download")
     async def download_horse_provider_document(horse_id: str, document_id: str, request: Request,
                                                user=Depends(get_current_user)):
-        require_permission(user, HEALTH_READ)
         horse = await _facility_horse(user, horse_id)
         row = await pdocs.facility_document(db, user, horse, document_id)
         result = pdocs.read_url(row)
         await audit.record(
             action="provider.document.read", user=user, request=request,
             resource_type="provider_document", resource_id=document_id,
-            metadata={"horse_id": horse_id, "viewer": "facility"},
+            metadata={"horse_id": horse_id, "viewer": "owner" if is_owner_of(user, horse) else "facility"},
         )
         return result
 

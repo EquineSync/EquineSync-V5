@@ -12,13 +12,13 @@
  */
 import React, { useEffect, useState } from "react";
 import { X, CreditCard, Building2, History, Mail, ListChecks } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, parseDate } from "../../lib/api";
 import UserStatusBadge from "./UserStatusBadge";
 import { isStoreManaged, sourceLabel, storeManagedAdminNote } from "../../lib/subscriptionSource";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
-  try { return new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }); }
+  try { return parseDate(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }); }
   catch { return iso; }
 };
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, GraduationCap, RotateCcw, XCircle } from "lucide-react";
+import { Plus, GraduationCap, RotateCcw, XCircle, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -24,6 +24,10 @@ function defaultStart() {
 export default function Lessons() {
   const { user } = useAuth();
   const isTrainer = user?.role === "trainer";
+  // G1 A16 (V5F-073): a trainer or manager raises a safety stop; a manager lifts one.
+  const canLiftStop = ["admin", "barn_manager"].includes(user?.role);
+  const canRaiseStop = canLiftStop || isTrainer;
+  const [stops, setStops] = useState([]);
   const [lessons, setLessons] = useState([]);
   const [riders, setRiders] = useState([]);
   const [horses, setHorses] = useState([]);
@@ -32,8 +36,10 @@ export default function Lessons() {
   const [action, setAction] = useState(null);
 
   const load = useCallback(() => api.get("/lessons").then((r) => setLessons(r.data)), []);
+  const loadStops = useCallback(() => api.get("/safety-stops").then((r) => setStops(r.data || [])).catch(() => setStops([])), []);
   useEffect(() => {
     load().catch((err) => toast.error(err?.response?.data?.detail || "Could not load lessons"));
+    loadStops();
     api.get("/riders")
       .then((r) => setRiders(r.data))
       .catch(() => setRiders([]));
@@ -43,7 +49,9 @@ export default function Lessons() {
     api.get("/staff-portal/staff-directory")
       .then((r) => setStaff(normalizeStaffDirectory(r.data)))
       .catch(() => setStaff([]));
-  }, [load]);
+  }, [load, loadStops]);
+
+  const stoppedSubjects = useMemo(() => new Set(stops.map((st) => st.subject_id)), [stops]);
 
   const fields = useMemo(() => [
     {
@@ -124,9 +132,10 @@ export default function Lessons() {
   const mutateLesson = async (lesson, type, payload) => {
     try {
       await api.post(`/lessons/${lesson.id}/${type}`, payload);
-      toast.success(type === "cancel" ? "Lesson cancelled" : "Lesson substitution recorded");
+      toast.success(type === "cancel" ? "Lesson cancelled" : type === "safety-stop" ? "Safety stop raised" : "Lesson substitution recorded");
       setAction(null);
       load();
+      if (type === "safety-stop") loadStops();
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Could not update lesson");
     }
@@ -174,6 +183,7 @@ export default function Lessons() {
           ) : (
             lessons.map((l) => {
               const inactive = l.cancelled || l.status === "cancelled";
+              const underStop = l.safety_stop || stoppedSubjects.has(l.horse_id) || stoppedSubjects.has(l.rider_id);
               return (
               <div key={l.id} data-testid={`lesson-${l.id}`} className="py-3 hairline flex items-center gap-4">
                 <div className="font-display text-xl text-equine-lilac w-28 shrink-0">{fmtDate(l.start_time)} · {fmtTime(l.start_time)}</div>
@@ -186,6 +196,7 @@ export default function Lessons() {
                       .filter(Boolean).join(" · ")}
                   </div>
                 </div>
+                {underStop && <StatusPill tone="critical" data-testid={`lesson-safety-stop-badge-${l.id}`}>safety stop</StatusPill>}
                 <StatusPill tone={inactive ? "critical" : l.completed ? "success" : "info"}>{inactive ? "cancelled" : l.completed ? "done" : "scheduled"}</StatusPill>
                 {!inactive && (
                   <div className="flex items-center gap-2 shrink-0">
@@ -205,6 +216,17 @@ export default function Lessons() {
                     >
                       <XCircle className="w-3.5 h-3.5" /> Cancel
                     </button>
+                    {canRaiseStop && (
+                      <button
+                        type="button"
+                        onClick={() => setAction({ type: "safety-stop", lesson: l })}
+                        className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5 text-equine-clay"
+                        data-testid={`lesson-safety-stop-${l.id}`}
+                        title="Stop this lesson and block the horse or rider until a manager lifts the stop"
+                      >
+                        <ShieldAlert className="w-3.5 h-3.5" /> Safety stop
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -213,6 +235,8 @@ export default function Lessons() {
           )}
         </Card>
 
+        <div className="space-y-6">
+        <SafetyStopsCard stops={stops} canLift={canLiftStop} onLifted={() => { loadStops(); load(); }} />
         <Card>
           <h2 className="font-display text-2xl mb-4">Riders</h2>
           {riders.length === 0 ? (
@@ -224,6 +248,7 @@ export default function Lessons() {
             </div>
           ))}
         </Card>
+        </div>
       </div>
 
       <QuickAddSheet
@@ -277,6 +302,8 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
   const [substituteHorseId, setSubstituteHorseId] = useState(action.lesson.horse_id || "");
   const [saving, setSaving] = useState(false);
   const isCancel = action.type === "cancel";
+  const isStop = action.type === "safety-stop";
+  const [stopSubject, setStopSubject] = useState(action.lesson.horse_id ? "horse" : "rider");
   const canSubmit = reason.trim().length > 0 && !saving;
   const trainerOptions = staffOptions((staff || []).filter((person) => person.role === "trainer"));
 
@@ -284,7 +311,10 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
     e.preventDefault();
     if (!canSubmit) return;
     setSaving(true);
-    await onSubmit(isCancel ? {
+    await onSubmit(isStop ? {
+      subject: stopSubject,
+      reason: reason.trim(),
+    } : isCancel ? {
       reason: reason.trim(),
       cancelled_at: new Date().toISOString(),
     } : {
@@ -303,12 +333,27 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
         <div className="flex items-start justify-between gap-3">
           <div>
             <div className="label-eyebrow mb-1">Lesson workflow</div>
-            <h2 className="font-display text-2xl text-equine-ivory">{isCancel ? "Cancel lesson" : "Record substitution"}</h2>
+            <h2 className="font-display text-2xl text-equine-ivory">{isStop ? "Raise a safety stop" : isCancel ? "Cancel lesson" : "Record substitution"}</h2>
           </div>
           <button type="button" onClick={onClose} className="text-equine-platinum/60 hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05]" aria-label="Close">×</button>
         </div>
 
-        {!isCancel && (
+        {isStop && (
+          <div className="space-y-3">
+            <p className="text-[13px] text-equine-platinum/70">
+              This lesson ends now. The horse or rider you choose is blocked from every later lesson and training entry until an admin or barn manager lifts the stop.
+            </p>
+            <label className="block">
+              <div className="label-eyebrow mb-1.5">Who is stopped</div>
+              <select value={stopSubject} onChange={(e) => setStopSubject(e.target.value)} data-testid="lesson-safety-stop-subject" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]">
+                {action.lesson.horse_id && <option value="horse">{action.lesson.horse_name || "The horse"} (horse)</option>}
+                {action.lesson.rider_id && <option value="rider">{action.lesson.rider_name || "The rider"} (rider)</option>}
+              </select>
+            </label>
+          </div>
+        )}
+
+        {!isCancel && !isStop && (
           <div className="grid grid-cols-1 gap-4">
             <label className="block">
               <div className="label-eyebrow mb-1.5">Substitute trainer</div>
@@ -341,10 +386,61 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
         <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">
           <button type="button" onClick={onClose} className="btn-secondary tap-44" data-testid={`lesson-${action.type}-close`}>Close</button>
           <button type="submit" disabled={!canSubmit} className="btn-primary tap-44" data-testid={`lesson-${action.type}-submit`}>
-            {saving ? "Saving..." : isCancel ? "Cancel lesson" : "Save substitution"}
+            {saving ? "Saving..." : isStop ? "Raise safety stop" : isCancel ? "Cancel lesson" : "Save substitution"}
           </button>
         </div>
       </form>
     </div>
+  );
+};
+
+// G1 A16 (V5F-073): the barn's active safety stops, with a manager-only lift.
+const SafetyStopsCard = ({ stops, canLift, onLifted }) => {
+  const [lifting, setLifting] = useState(null);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const lift = async (stop) => {
+    if (!reason.trim() || busy) return;
+    setBusy(true);
+    try {
+      await api.post(`/safety-stops/${stop.id}/lift`, { reason: reason.trim() });
+      toast.success("Safety stop lifted");
+      setLifting(null);
+      setReason("");
+      onLifted();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not lift the safety stop");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card data-testid="safety-stops-card">
+      <h2 className="font-display text-2xl mb-1 flex items-center gap-2"><ShieldAlert className="w-5 h-5 text-equine-clay" /> Safety stops</h2>
+      <div className="text-[12.5px] text-equine-platinum/60 mb-3">A stopped horse or rider cannot be scheduled until a manager lifts the stop.</div>
+      {stops.length === 0 ? (
+        <div className="text-[13px] text-equine-platinum/60 py-2" data-testid="safety-stops-empty">No active safety stops.</div>
+      ) : stops.map((st) => (
+        <div key={st.id} className="py-3 hairline" data-testid={`safety-stop-${st.id}`}>
+          <div className="text-equine-ivory">{st.subject_name || st.subject_id} <span className="text-equine-platinum/50 text-[12px]">({st.subject_type})</span></div>
+          <div className="text-[12.5px] text-equine-platinum/70 mt-0.5">{st.reason}</div>
+          <div className="text-[12px] text-equine-platinum/50 mt-0.5">Raised {st.raised_at ? fmtDate(st.raised_at) : ""}{st.raised_by_name ? ` by ${st.raised_by_name}` : ""}</div>
+          {canLift && lifting !== st.id && (
+            <button type="button" onClick={() => { setLifting(st.id); setReason(""); }} data-testid={`safety-stop-lift-${st.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 mt-2">Lift stop</button>
+          )}
+          {canLift && lifting === st.id && (
+            <div className="mt-2 space-y-2">
+              <textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why it is safe to resume" data-testid={`safety-stop-lift-reason-${st.id}`} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13px] resize-y" />
+              <div className="flex gap-2">
+                <button type="button" onClick={() => lift(st)} disabled={!reason.trim() || busy} data-testid={`safety-stop-lift-confirm-${st.id}`} className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-40">{busy ? "Lifting…" : "Confirm lift"}</button>
+                <button type="button" onClick={() => setLifting(null)} className="btn-secondary text-[12px] !py-1.5 !px-3">Keep stop</button>
+              </div>
+            </div>
+          )}
+        </div>
+      ))}
+    </Card>
   );
 };

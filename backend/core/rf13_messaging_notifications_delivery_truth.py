@@ -91,6 +91,23 @@ def build_rf13_messaging_notifications_delivery_truth(root: Path = ROOT) -> Dict
 
     rows = [
         RF13Row(
+            key="provider_messaging_scope",
+            area="Provider messaging (Premium, G1 A8)",
+            status="ready"
+            if _contains_all(
+                _read(root, "backend/core/provider_messaging.py"),
+                ["require_provider_horse_access", "compose_message", "delivery_policy_record",
+                 "message_minor_communication_gate", "RECIPIENT_ROLES"],
+            )
+            and _contains_all(
+                _read(root, "backend/routes/provider_messaging.py"),
+                ["require_provider_capability", "pm.CAPABILITY", "provider.message.sent"],
+            )
+            else "blocked",
+            evidence="FD-2026-09-09-17: a provider writes only about a granted horse, only to its owner, trainer or the barn's admin and managers, through the shared minor-safety send path; in-app delivery, email and SMS only when the founder enables the channel.",
+            next_action="None; the capability is verified in core/provider_entitlements.py.",
+        ),
+        RF13Row(
             key="communication_surface_inventory",
             area="Communication surface inventory",
             status="ready"
