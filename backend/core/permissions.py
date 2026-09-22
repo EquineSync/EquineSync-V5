@@ -66,6 +66,11 @@ CAPABILITIES: Dict[str, Set[str]] = {
     # D4 sync-conflict review).
     "safety_stop:raise": {"admin", "barn_manager", "trainer"},
     "safety_stop:lift": {"admin", "barn_manager"},
+    # G1 WS-E incidents and welfare (ES-FEAT-INCIDENT-012/-013): anyone on
+    # staff escalates or adds evidence; a manager or trainer resolves.
+    "incident:escalate": STAFF_ROLES,
+    "incident:evidence": STAFF_ROLES,
+    "incident:resolve": {"admin", "barn_manager", "trainer"},
     "ai_draft:review": {"admin", "barn_manager", "trainer"},
     "staff:read": ADMIN_ROLES,
     "staff:write": ADMIN_ROLES,

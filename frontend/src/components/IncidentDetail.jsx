@@ -1,0 +1,119 @@
+// G1 WS-E incidents and welfare (ES-FEAT-INCIDENT-011, -012, -013): on one
+// incident, who to call now, the escalation steps taken, and the evidence
+// (append-only, hashed, sealable). Staff escalate and add evidence; a
+// manager or trainer resolves and preserves.
+import React, { useCallback, useEffect, useState } from "react";
+import { Phone, ShieldCheck, ArrowUpRight, CheckCircle2, Paperclip } from "lucide-react";
+import { toast } from "sonner";
+import { api, fmtDate, fmtTime } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { StatusPill } from "./Primitives";
+
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13.5px]";
+const when = (iso) => (iso ? `${fmtDate(iso)} ${fmtTime(iso)}` : "");
+const humanize = (v) => String(v || "").replace(/_/g, " ");
+
+export default function IncidentDetail({ incidentId, onChanged }) {
+  const { user } = useAuth();
+  const canResolve = ["admin", "barn_manager", "trainer"].includes(user?.role);
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [level, setLevel] = useState("manager");
+  const [note, setNote] = useState("");
+  const [resolution, setResolution] = useState("");
+  const [evKind, setEvKind] = useState("statement");
+  const [evText, setEvText] = useState("");
+  const [busy, setBusy] = useState("");
+
+  const load = useCallback(() => api.get(`/incidents/${incidentId}`).then((r) => { setData(r.data); setError(null); })
+    .catch((err) => setError(err?.response?.data?.detail || "Could not load the incident.")), [incidentId]);
+  useEffect(() => { load(); }, [load]);
+
+  const act = async (key, fn, okText) => {
+    setBusy(key);
+    try { await fn(); toast.success(okText); await load(); onChanged?.(); }
+    catch (err) { toast.error(err?.response?.data?.detail || "That did not go through."); }
+    finally { setBusy(""); }
+  };
+
+  if (error) return <div className="mt-3 text-[13px] text-equine-platinum/60" data-testid="incident-detail-error">{error}</div>;
+  if (!data) return <div className="mt-3 text-[13px] text-equine-platinum/60">Loading…</div>;
+  const resolved = data.status === "resolved";
+  const preservedIds = new Set(data.preserved_evidence_ids || []);
+
+  return (
+    <div className="mt-4 grid grid-cols-1 lg:grid-cols-3 gap-4" data-testid={`incident-detail-${incidentId}`}>
+      <section className="rounded-xl border border-equine-hairline bg-equine-soft/40 p-4" data-testid="incident-emergency-contacts">
+        <div className="label-eyebrow mb-2 flex items-center gap-2"><Phone className="w-3.5 h-3.5" /> Who to call</div>
+        {data.emergency_contacts.length === 0 ? (
+          <div className="text-[13px] text-equine-platinum/60">No emergency contacts recorded for this barn. Add them under Communication → Emergency Contacts.</div>
+        ) : data.emergency_contacts.map((c) => (
+          <div key={c.id} className="py-2 hairline flex items-center justify-between gap-3" data-testid={`incident-contact-${c.id}`}>
+            <div className="min-w-0">
+              <div className="text-equine-ivory text-[13.5px] truncate">{c.person_name} <span className="text-equine-platinum/50 text-[12px]">{c.relationship || ""}</span></div>
+              <div className="text-[12px] text-equine-platinum/55">{c.scope === "horse" ? `${data.horse_name}'s contact` : "Barn contact"}{c.notes ? ` · ${c.notes}` : ""}</div>
+            </div>
+            {c.phone && <a href={`tel:${c.phone}`} className="btn-secondary text-[12px] !py-1.5 !px-3 whitespace-nowrap" data-testid={`incident-call-${c.id}`}>Call {c.phone}</a>}
+          </div>
+        ))}
+      </section>
+
+      <section className="rounded-xl border border-equine-hairline bg-equine-soft/40 p-4" data-testid="incident-escalation">
+        <div className="label-eyebrow mb-2 flex items-center gap-2"><ArrowUpRight className="w-3.5 h-3.5" /> Escalation</div>
+        {(data.escalations || []).length === 0 ? <div className="text-[13px] text-equine-platinum/60 mb-2">Not escalated.</div>
+          : (data.escalations || []).map((s) => (
+            <div key={s.id} className="py-1.5 hairline text-[13px]" data-testid={`incident-escalation-${s.id}`}>
+              <span className="text-equine-ivory">To {humanize(s.level)}</span> <span className="text-equine-platinum/55">· {s.by_name} · {when(s.at)}</span>
+              {s.note && <div className="text-equine-platinum/70">{s.note}</div>}
+            </div>
+          ))}
+        {!resolved && (
+          <div className="mt-2 space-y-2">
+            <select value={level} onChange={(e) => setLevel(e.target.value)} data-testid="incident-escalate-level" className={input}>
+              {(data.escalation_levels || []).map((l) => <option key={l} value={l}>{humanize(l)}</option>)}
+            </select>
+            <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why, and what you need" data-testid="incident-escalate-note" className={input} />
+            <button type="button" disabled={busy === "escalate"} onClick={() => act("escalate", () => api.post(`/incidents/${incidentId}/escalate`, { level, note }).then(() => setNote("")), "Escalated; managers notified")} data-testid="incident-escalate-submit" className="btn-primary text-[12px] !py-2 w-full disabled:opacity-50">Escalate</button>
+          </div>
+        )}
+        {resolved ? (
+          <div className="mt-3 text-[13px] text-equine-platinum/70" data-testid="incident-resolution"><CheckCircle2 className="w-3.5 h-3.5 inline mr-1 text-equine-sage" />Resolved {when(data.resolved_at)}{data.resolved_by_name ? ` by ${data.resolved_by_name}` : ""}: {data.resolution}</div>
+        ) : canResolve && (
+          <div className="mt-3 space-y-2">
+            <input value={resolution} onChange={(e) => setResolution(e.target.value)} placeholder="How it was resolved" data-testid="incident-resolve-text" className={input} />
+            <button type="button" disabled={!resolution.trim() || busy === "resolve"} onClick={() => act("resolve", () => api.post(`/incidents/${incidentId}/resolve`, { resolution: resolution.trim() }), "Incident resolved")} data-testid="incident-resolve-submit" className="btn-secondary text-[12px] !py-2 w-full disabled:opacity-40">Mark resolved</button>
+          </div>
+        )}
+      </section>
+
+      <section className="rounded-xl border border-equine-hairline bg-equine-soft/40 p-4" data-testid="incident-evidence">
+        <div className="label-eyebrow mb-2 flex items-center gap-2"><Paperclip className="w-3.5 h-3.5" /> Evidence</div>
+        {data.preserved_at && (
+          <div className="text-[12px] text-equine-platinum/70 mb-2" data-testid="incident-preserved">
+            <ShieldCheck className="w-3.5 h-3.5 inline mr-1 text-equine-sage" />Preserved {when(data.preserved_at)} by {data.preserved_by_name}: {data.preserved_evidence_count} item{data.preserved_evidence_count === 1 ? "" : "s"}, seal {String(data.preserved_chain_sha256 || "").slice(0, 12)}…
+          </div>
+        )}
+        {(data.evidence || []).length === 0 ? <div className="text-[13px] text-equine-platinum/60 mb-2">No evidence recorded.</div>
+          : (data.evidence || []).map((e) => (
+            <div key={e.id} className="py-1.5 hairline text-[13px]" data-testid={`incident-evidence-${e.id}`}>
+              <div className="text-equine-ivory">{e.kind === "link" ? <a href={e.url} target="_blank" rel="noreferrer" className="text-equine-lilac break-all">{e.url}</a> : e.kind === "document" ? `Document ${e.document_id}` : e.text}</div>
+              <div className="text-[12px] text-equine-platinum/55">{e.recorded_by_name} · {when(e.recorded_at)} · {String(e.sha256 || "").slice(0, 10)}…{data.preserved_at && !preservedIds.has(e.id) ? " · after the seal" : ""}</div>
+            </div>
+          ))}
+        <div className="mt-2 space-y-2">
+          <select value={evKind} onChange={(e) => { setEvKind(e.target.value); setEvText(""); }} data-testid="incident-evidence-kind" className={input}>
+            <option value="statement">Statement</option><option value="link">Link (photo, video, file)</option>
+          </select>
+          <textarea rows={2} value={evText} onChange={(e) => setEvText(e.target.value)} placeholder={evKind === "link" ? "https://…" : "What you saw, in your own words"} data-testid="incident-evidence-text" className={input} />
+          <div className="flex gap-2">
+            <button type="button" disabled={!evText.trim() || busy === "evidence"} onClick={() => act("evidence", () => api.post(`/incidents/${incidentId}/evidence`, evKind === "link" ? { kind: "link", url: evText.trim() } : { kind: "statement", text: evText.trim() }).then(() => setEvText("")), "Evidence recorded")} data-testid="incident-evidence-submit" className="btn-primary text-[12px] !py-2 flex-1 disabled:opacity-40">Add evidence</button>
+            {canResolve && !data.preserved_at && (
+              <button type="button" disabled={busy === "preserve"} onClick={() => act("preserve", () => api.post(`/incidents/${incidentId}/preserve`), "Evidence preserved and sealed")} data-testid="incident-preserve" className="btn-secondary text-[12px] !py-2 disabled:opacity-50" title="Seal the evidence as it stands with a hash">Preserve</button>
+            )}
+          </div>
+          <div className="text-[11.5px] text-equine-platinum/50">Evidence cannot be edited or deleted. Each entry is hashed with who recorded it and when.</div>
+        </div>
+      </section>
+    </div>
+  );
+}

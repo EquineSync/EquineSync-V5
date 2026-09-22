@@ -241,6 +241,8 @@ export default function QuickAddSheet({
           {typeof renderTop === "function" && renderTop(form, { prefix })}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {fields.map((f) => {
+              // G1 WS-E: a field may depend on the rest of the form (incident facts by type).
+              if (typeof f.showWhen === "function" && !f.showWhen(form)) return null;
               const wrapperCls = f.full ? "sm:col-span-2" : "";
               if (f.kind === "select") {
                 const opts = f.opts
