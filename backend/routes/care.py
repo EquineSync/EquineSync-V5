@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
+from core import field_reliability as _fr
 from pydantic import BaseModel, EmailStr
 
 from core.provider_access import (
@@ -82,6 +84,10 @@ class MedLogIn(BaseModel):
     # posts with the same (barn, client_log_id) return the same log instead of
     # inserting a duplicate. Omitting it preserves the original insert behavior.
     client_log_id: Optional[str] = None
+    # WS-D4 (FD-2026-09-20-06): the shared queue sends client_write_id and
+    # queued_at; client_write_id doubles as client_log_id when that is absent.
+    client_write_id: Optional[str] = None
+    queued_at: Optional[str] = None
 
 
 class MedLogPatchIn(BaseModel):
@@ -373,23 +379,51 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def create_med_log(body: MedLogIn, user=Depends(get_current_user)):
         _reject_provider_care_write(user)
         med = await _require_medication(user, body.medication_id)
+        if body.client_write_id and not body.client_log_id:
+            body.client_log_id = body.client_write_id
+        queued = bool(body.client_write_id and body.queued_at)
         if body.client_log_id:
             existing = await db.medication_logs.find_one(
                 barn_filter(user, {"client_log_id": body.client_log_id}),
                 {"_id": 0},
             )
             if existing:
-                return clean(existing)
+                return {**clean(existing), "duplicate": True} if queued else clean(existing)
+        if queued:
+            # A queued dose that lands after the slot was voided is refused, not replayed.
+            voided = await db.medication_logs.find_one(
+                barn_filter(user, {"medication_id": body.medication_id,
+                                   "scheduled_time": body.scheduled_time, "status": "voided"}),
+                {"_id": 0, "id": 1})
+            if voided:
+                raise HTTPException(409, {"code": "medication_log_slot_voided", "voided_log_id": voided["id"],
+                                          "message": "This dose was voided after your note was queued; it was not recorded again."})
         conflict = await _classify_medication_log_conflict(
             barn_id=med["barn_id"],
             medication_id=body.medication_id,
             scheduled_time=body.scheduled_time,
             allow_override=body.allow_schedule_conflict,
         )
+        if conflict["requires_review"] and queued:
+            # WS-D4: a queued note cannot answer a review prompt; hold it.
+            overlaps = conflict.get("overlaps") or []
+            match = await db.medication_logs.find_one(
+                barn_filter(user, {"id": overlaps[0]["id"]}), {"_id": 0}) if overlaps and overlaps[0].get("id") else None
+            match = match or {"id": None}
+            held = await _fr.open_sync_conflict(
+                db, kind="medication_log", barn_id=med["barn_id"], horse_id=med.get("horse_id"),
+                existing=match, incoming={k: v for k, v in body.model_dump().items() if k != "allow_schedule_conflict"},
+                client_write_id=body.client_write_id, queued_at=body.queued_at, user=user,
+                compare_keys=("status", "notes", "scheduled_time"), item_label=body.medication_id,
+            )
+            return JSONResponse(status_code=202, content=_fr.conflict_response(held))
         if conflict["requires_review"]:
             raise HTTPException(409, {"code": "schedule_conflict_review_required", **conflict})
         doc = body.model_dump()
         doc.pop("allow_schedule_conflict", None)
+        if not queued:
+            doc.pop("client_write_id", None)
+            doc.pop("queued_at", None)
         doc["status"] = _validate_med_log_status(doc.get("status"))
         doc.update({"id": new_id(), "completed_by": user["id"], "completed_at": _iso(_now_utc())})
         if not is_provider_user(user):

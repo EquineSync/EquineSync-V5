@@ -60,9 +60,15 @@ def test_rf15_sensitive_and_provider_workflows_stay_online_only():
     report = build_rf15_offline_lock_screen_field_reliability(ROOT)
     rows = {row["key"]: row for row in report["workflow_rows"]}
 
-    for key in ["medication_log", "incident_report", "owner_request", "provider_visit_note", "admin_portal"]:
+    # WS-D4 (FD-2026-09-20-06) moved the field notes to queued_write with the
+    # duplicate review; requests, provider notes and the admin portal stay online-only.
+    for key in ["owner_request", "provider_visit_note", "admin_portal"]:
         assert rows[key]["capability"] == ONLINE_ONLY
         assert "offline" not in rows[key]["launch_boundary"].lower() or "do not claim" in rows[key]["launch_boundary"].lower()
+    for key in ["daily_care_check", "feed_note", "water_note", "hay_bedding_notes", "medication_log", "incident_report"]:
+        assert rows[key]["capability"] == QUEUED_WRITE
+        assert "FD-2026-09-20-06" in rows[key]["founder_decision"]
+        assert "cached read" not in rows[key]["launch_boundary"].lower() or "never" in rows[key]["launch_boundary"].lower()
 
     assert rows["docusign_documents"]["capability"] == PROVIDER_ONLINE_ONLY
     assert rows["billing_checkout"]["capability"] == PROVIDER_ONLINE_ONLY

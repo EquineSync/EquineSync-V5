@@ -22,6 +22,9 @@
  */
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { enqueue as enqueueWrite, subscribe as subscribeWriteQueue } from "../lib/writeQueue";
+import PendingWrites from "../components/PendingWrites";
+import SyncConflictsCard from "../components/SyncConflictsCard";
 import { useAuth } from "../context/AuthContext";
 import { buildHorseOpsDraftKey, clearHorseOpsDraft, loadHorseOpsDraft, saveHorseOpsDraft } from "../lib/horseOpsDrafts";
 
@@ -385,6 +388,18 @@ export default function CareLedgerTab({ horseId }) {
       .catch((e) => setErr(e?.response?.data?.detail || "Could not load Care Ledger."))
       .finally(() => setLoading(false));
   };
+
+  // WS-D4: when a queued daily check for this horse finishes sending, refetch
+  // so the recent list shows it and the pending chip retires. Subscribed once
+  // per horse; the count resets with the subscription.
+  useEffect(() => {
+    let synced = 0;
+    return subscribeWriteQueue((q) => {
+      const n = q.filter((x) => x.meta?.horse_id === horseId && x.state === "synced").length;
+      if (n > synced) { synced = n; refetch(); }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [horseId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1366,6 +1381,10 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
         </button>
       </div>
 
+      {/* WS-D4: unsent, sending, not-saved and held items for this horse, then the held-for-review list */}
+      <PendingWrites kinds={["daily_check", "daily_check_amend"]} horseId={horseId} testid="daily-check-pending" />
+      <SyncConflictsCard horseId={horseId} title="Daily checks held for review" />
+
       {/* Recent list */}
       {checks.length === 0 ? (
         <div className="text-[12.5px] text-equine-platinum/55 italic"
@@ -1592,6 +1611,10 @@ function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved 
     }
   }, [cleanedPayload, draftKey, draftReady, status, notes, payload, seedStatus, seedNotes]);
 
+  // WS-D4 (FD-2026-09-20-06): the write joins the shared queue. It shows as
+  // unsent until the server confirms, retries on its own, is idempotent on
+  // its client id, and a same-window duplicate is held for review rather
+  // than written twice. A 4xx stays visible with its reason.
   const save = async () => {
     setError(null); setSaving(true);
     try {
@@ -1599,16 +1622,19 @@ function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved 
       if (notes) body.notes = notes;
       const pl = cleanedPayload();
       if (Object.keys(pl).length > 0) body.payload = pl;
+      const label = `${CHECK_TYPE_LABELS[checkType] || checkType} check`;
       if (isAmend) {
-        await api.patch(`/horse-ledger/${horseId}/daily-checks/${check.id}`, body);
+        body.base_amended_at = check?.amended_at || null;
+        enqueueWrite("daily_check_amend", { method: "patch", path: `/horse-ledger/${horseId}/daily-checks/${check.id}`, body, meta: { horse_id: horseId, label: `${label} amendment` } });
       } else {
         body.check_type = checkType;
-        await api.post(`/horse-ledger/${horseId}/daily-checks`, body);
+        body.checked_at = new Date().toISOString();
+        enqueueWrite("daily_check", { path: `/horse-ledger/${horseId}/daily-checks`, body, meta: { horse_id: horseId, label } });
       }
       clearHorseOpsDraft(draftKey);
       onSaved();
     } catch (e) {
-      setError(e?.response?.data?.detail || "Could not save daily check.");
+      setError(e?.message || "Could not queue the daily check.");
     } finally { setSaving(false); }
   };
 

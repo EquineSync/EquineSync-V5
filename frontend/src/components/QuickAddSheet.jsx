@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { X, AlertCircle } from "lucide-react";
 import { toast } from "sonner";
+import { enqueue as enqueueWrite } from "../lib/writeQueue";
 import { api } from "../lib/api";
 import { Select } from "./onboarding/FormPrimitives";
 
@@ -44,6 +45,8 @@ const shallowEqual = (a, b) => {
  *   initialValues?  object merged BEFORE any restored draft. Use for smart defaults.
  *   transform?      (form) => payload remap before POST
  *   onCreated(doc)  called after successful POST
+ *   queueKind?      WS-D4: when set, the POST goes through lib/writeQueue (unsent state shown, retried,
+ *                   idempotent on client_write_id); onCreated receives null and the item id
  *   submitLabel?    default "Add"
  *   testidPrefix?   default derived from endpoint
  */
@@ -57,6 +60,8 @@ export default function QuickAddSheet({
   initialValues,
   transform,
   onCreated,
+  queueKind,
+  queueMeta,
   renderWarnings,
   renderTop,
   submitLabel = "Add",
@@ -177,6 +182,14 @@ export default function QuickAddSheet({
         }
       });
       if (typeof transform === "function") payload = transform(payload);
+      if (queueKind) {
+        const id = enqueueWrite(queueKind, { path: endpoint, body: payload, meta: { ...(queueMeta || {}), horse_id: payload.horse_id || null } });
+        try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
+        toast.success("Saved. It will send when you have signal.");
+        onCreated?.(null, id);
+        onClose?.();
+        return;
+      }
       const r = await api.post(endpoint, payload);
       // Successful submit → clear draft + dismiss.
       try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
