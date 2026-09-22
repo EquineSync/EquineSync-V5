@@ -64,6 +64,22 @@ module.exports = {
         // palette above. These four tokens are an exact, locked match of
         // the master spec for the platform control center.
         // ------------------------------------------------------------------
+        // ------------------------------------------------------------------
+        // `brand-*` alias (23 Sep 2026). Signup, Enrollment, RoleIntake and
+        // AppShell were written against these names, which were never
+        // defined: the classes silently produced nothing, so signup inputs
+        // kept the browser's white background under white text and the
+        // white buttons had no text colour. Same values as the palettes above.
+        // ------------------------------------------------------------------
+        brand: {
+          graphite: '#232734',
+          slate:    '#2E3448',
+          frost:    '#F7F8FA',
+          lilac:    '#B8AECF',
+          lavender: '#D8D2E3',
+          mist:     '#EAE7F2',
+          disabled: '#9A98A8',
+        },
         equinesync: {
           graphite: '#232734', // Midnight Graphite — primary surface for nav rail
           slate:    '#2E3448', // Slate Navy — accents, hovers, brand pills
