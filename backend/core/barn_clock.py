@@ -38,7 +38,10 @@ def valid_hhmm(value: Optional[str]) -> bool:
 async def barn_settings(db, barn_id: Optional[str]) -> Dict[str, Any]:
     if not barn_id:
         return {}
-    return await db.barn.find_one({"id": barn_id}, {"_id": 0}) or {}
+    try:
+        return await db.barn.find_one({"id": barn_id}, {"_id": 0}) or {}
+    except Exception:  # a store that cannot answer means the default zone and no quiet hours
+        return {}
 
 
 async def barn_zone(db, barn_id: Optional[str]) -> ZoneInfo:
