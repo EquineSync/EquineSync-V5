@@ -106,6 +106,14 @@ UAT_ROWS: tuple[UatEvidenceRow, ...] = (
         "Service-provider free and premium public entries are captured, but the official provider UAT account did not authenticate; grant/revocation/visit-note evidence remains pending.",
     ),
     UatEvidenceRow(
+        "uat_field_reliability",
+        "Field reliability: a medication note entered offline twice",
+        "groom or barn manager on a phone with no signal, then a second person on another device",
+        "Official staging capture for WS-D4 (FD-2026-09-20-06): a medication note queued offline shows its unsent state, syncs once when signal returns, a retry of the same note returns the original record, and a second note for the same horse, medication and window from another device is held as a sync conflict for staff review rather than written twice; the review decision is recorded.",
+        "blocked_pending_official_staging_evidence",
+        "Built and unit-tested (backend/tests/test_field_reliability_d4.py, frontend/src/lib/writeQueue.test.js); the staging capture with two devices remains pending.",
+    ),
+    UatEvidenceRow(
         "uat_billing",
         "Billing/payment/export truth",
         "owner, barn admin/manager, platform/admin role where applicable",

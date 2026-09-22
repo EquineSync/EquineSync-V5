@@ -278,15 +278,13 @@ SOURCE_CHECKS: tuple[SourceCheck, ...] = (
         "Narrow task queue",
         "frontend/src/lib/taskSync.js",
         (
-            "equine_task_completion_queue_v1",
             "enqueueComplete",
             "enqueueSkip",
             "enqueueBulkComplete",
             "retryFailed",
             "localStorage",
-            'window.addEventListener("online"',
         ),
-        "Task queue supports complete, skip, bulk complete, retry, and online drain only.",
+        "Since WS-D4 taskSync.js is an adapter over writeQueue.js: one localStorage queue (the legacy task key is migrated), one retry ladder, one online drain.",
     ),
     SourceCheck(
         "field_write_idempotency_and_review",
@@ -301,6 +299,14 @@ SOURCE_CHECKS: tuple[SourceCheck, ...] = (
         "backend/routes/horse_ledger.py",
         ("client_write_id", "open_sync_conflict", "record_late_write"),
         "POST answers a repeat with duplicate: True and holds a same-window match; PATCH audits a late amendment.",
+    ),
+    SourceCheck(
+        "write_queue_shared",
+        "One queued-retry engine for task completion and the field writes",
+        "frontend/src/lib/writeQueue.js",
+        ("client_write_id", "queued_at", "held", "never silently lost, never silently duplicated",
+         "equine_task_completion_queue_v1", 'window.addEventListener("online"'),
+        "writeQueue.js stamps the client id and queued-at time, keeps a failed item visible with its reason, and marks a 202 conflict as held for review.",
     ),
     SourceCheck(
         "sync_conflict_review",
@@ -395,8 +401,9 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
         "broad_conflict_review_ui",
         "Broad conflict-review UI",
         ("frontend/src",),
-        ("offline conflict", "sync conflict", "conflict review", "sync-review"),
-        "RF15 does not add broad conflict-review UI.",
+        ("offline conflict", "conflict review", "sync-review", "merge conflict"),
+        "No broad merge or conflict-review UI. WS-D4 (FD-2026-09-20-06) adds only the narrow held-write review "
+        "(SyncConflictsCard: keep existing, both distinct) for daily checks, medication notes and incident reports.",
     ),
 )
 

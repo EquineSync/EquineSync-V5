@@ -3,6 +3,9 @@ import { Plus, AlertTriangle } from "lucide-react";
 import { api, fmtDate, fmtTime } from "../lib/api";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import PendingWrites from "../components/PendingWrites";
+import { subscribe as subscribeWriteQueue } from "../lib/writeQueue";
+import SyncConflictsCard from "../components/SyncConflictsCard";
 
 const INCIDENT_TYPES = ["injury", "loose_horse", "kick", "fall", "trailer", "fence", "facility", "other"];
 const SEVERITIES = ["mild", "moderate", "severe"];
@@ -20,6 +23,14 @@ export default function Incidents() {
   const [addOpen, setAddOpen] = useState(false);
 
   const load = useCallback(() => api.get("/incidents").then((r) => setItems(r.data)), []);
+  // WS-D4: reload the list when a queued report finishes sending.
+  useEffect(() => {
+    let synced = 0;
+    return subscribeWriteQueue((q) => {
+      const n = q.filter((x) => x.kind === "incident" && x.state === "synced").length;
+      if (n > synced) { synced = n; load(); }
+    });
+  }, [load]);
   useEffect(() => {
     load();
     api.get("/horses").then((r) => setHorses(r.data));
@@ -52,6 +63,8 @@ export default function Incidents() {
 
   return (
     <div data-testid="incidents-page">
+      <PendingWrites kinds={["incident"]} testid="incidents-pending-writes" />
+      <SyncConflictsCard title="Incident reports flagged as possible duplicates" />
       <PageHeader
         eyebrow="Safety"
         title="Incident Reports"
@@ -105,6 +118,8 @@ export default function Incidents() {
         eyebrow="Safety"
         fields={fields}
         endpoint="/incidents"
+        queueKind="incident"
+        queueMeta={{ label: "Incident report" }}
         initialValues={{ occurred_at: defaultOccurredAt(), severity: "moderate" }}
         transform={transform}
         submitLabel="Save report"
