@@ -59,3 +59,17 @@ def test_a_legacy_token_without_the_version_claim_keeps_working_until_the_user_s
     assert client.get("/api/auth/me", headers=h).status_code == 200
     client.post("/api/auth/logout-all", headers={"Authorization": f"Bearer {s['token']}"})
     assert client.get("/api/auth/me", headers=h).status_code == 401
+
+
+def test_both_token_minters_carry_the_session_version_claim():
+    """server.py hands core.auth.create_token to the invites router while the
+    auth router mints with its own copy; both must embed the claim or an
+    invite-accepted session would be refused after any sign-out-everywhere."""
+    import jwt as pyjwt
+    from auth_security import SESSION_VERSION_CLAIM
+    from core import auth as core_auth
+    from routes import auth as routes_auth
+    for minter in (core_auth.create_token, routes_auth.create_token):
+        token = minter("u1", "horse_owner", "primary", session_version=3)
+        claims = pyjwt.decode(token, options={"verify_signature": False})
+        assert claims[SESSION_VERSION_CLAIM] == 3 and claims["iat"] <= claims["exp"]

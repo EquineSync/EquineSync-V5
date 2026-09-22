@@ -18,7 +18,7 @@ from core.db import db
 from core.permissions import require
 from core.tenancy import resolve_barn_id
 from core.logging_config import set_user_context
-from auth_security import JWT_EXP_HOURS, session_revoked
+from auth_security import JWT_EXP_HOURS, SESSION_VERSION_CLAIM, session_revoked
 
 security = HTTPBearer(auto_error=False)
 
@@ -34,11 +34,17 @@ def verify_pwd(p: str, h: str) -> bool:
         return False
 
 
-def create_token(user_id: str, role: str, barn_id: Optional[str] = None) -> str:
+def create_token(user_id: str, role: str, barn_id: Optional[str] = None, session_version: int = 0) -> str:
+    """Mints an access token. Same claims as routes/auth.create_token (this
+    copy is handed to the invites router by server.py), including the
+    G1 A12 session_version claim that "sign out everywhere" invalidates."""
+    now = datetime.now(timezone.utc)
     payload = {
         'sub': user_id,
         'role': role,
-        'exp': datetime.now(timezone.utc) + timedelta(hours=JWT_EXP_HOURS),
+        'iat': now,
+        'exp': now + timedelta(hours=JWT_EXP_HOURS),
+        SESSION_VERSION_CLAIM: int(session_version or 0),
     }
     # Phase 4A: forward-compat barn_id claim. Authorization/scoping always reads
     # the fresh user document, never this claim.
