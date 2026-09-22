@@ -1,0 +1,70 @@
+// G1 A13: passport, reasoned corrections with the prior value, and duplicate reconciliation with a reason.
+import React from "react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
+import { api } from "../lib/api";
+import HorseIdentityPanel from "./HorseIdentityPanel";
+
+const identity = (over = {}) => ({
+  horse: { id: "h1", name: "Comet", breed: "Warmblood", microchip_number: "985", tattoo_number: null, registry_numbers: ["KWPN 1"], lifecycle_state: null },
+  identity_fields: ["name", "breed", "color", "age", "height_hands", "microchip_number", "tattoo_number", "registry_numbers", "date_of_birth", "sex"],
+  passport: null,
+  corrections: [{ id: "c1", updates: { breed: "Warmblood" }, previous: { breed: "Thoroughbred" }, reason: "Registry paper checked", created_at: "2026-09-20", created_by_name: "Ada" }],
+  merged_from: [],
+  merged_into: null,
+  duplicate_candidates: [{ id: "h2", name: "Comet", breed: "Warmblood", match: "name" }],
+  ...over,
+});
+
+function mockLoads(payload) {
+  api.get.mockImplementation((url) => {
+    if (url === "/horses/h1/identity") return Promise.resolve({ data: payload });
+    if (url === "/horses") return Promise.resolve({ data: [{ id: "h1", name: "Comet" }, { id: "h2", name: "Comet" }, { id: "h3", name: "Star" }] });
+    return Promise.resolve({ data: [] });
+  });
+}
+
+test("shows identity, a correction with its prior value, and records a new correction with a reason", async () => {
+  mockLoads(identity());
+  api.post.mockResolvedValue({ data: {} });
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  expect(await screen.findByTestId("horse-identity-microchip_number")).toHaveTextContent("985");
+  expect(screen.getByTestId("horse-identity-registry_numbers")).toHaveTextContent("KWPN 1");
+  expect(screen.getByTestId("horse-correction-c1")).toHaveTextContent("Thoroughbred");
+  expect(screen.getByTestId("horse-correction-c1")).toHaveTextContent("Warmblood");
+  expect(screen.getByTestId("horse-passport-empty")).toBeInTheDocument();
+
+  await userEvent.selectOptions(screen.getByTestId("horse-correction-field"), "tattoo_number");
+  await userEvent.type(screen.getByTestId("horse-correction-value"), "T-77");
+  expect(screen.getByTestId("horse-correction-submit")).toBeDisabled();
+  await userEvent.type(screen.getByTestId("horse-correction-reason"), "Lip tattoo read at the vet check");
+  await userEvent.click(screen.getByTestId("horse-correction-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/corrections", { reason: "Lip tattoo read at the vet check", updates: { tattoo_number: "T-77" }, evidence_url: null }));
+});
+
+test("records a passport and reconciles a likely duplicate with a reason", async () => {
+  mockLoads(identity());
+  api.post.mockResolvedValue({ data: {} });
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-passport-edit"));
+  await userEvent.type(screen.getByTestId("horse-passport-input-passport_number"), "P-123");
+  await userEvent.click(screen.getByTestId("horse-passport-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/passport", expect.objectContaining({ passport_number: "P-123" })));
+
+  await userEvent.click(screen.getByTestId("horse-duplicate-candidate-h2"));
+  expect(screen.getByTestId("horse-reconcile-submit")).toBeDisabled();
+  await userEvent.type(screen.getByTestId("horse-reconcile-reason"), "Entered twice at intake");
+  await userEvent.click(screen.getByTestId("horse-reconcile-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/merge", { source_horse_id: "h2", reason: "Entered twice at intake" }));
+});
+
+test("a merged profile shows where it went and offers no writes", async () => {
+  mockLoads(identity({ horse: { id: "h1", name: "Comet", lifecycle_state: "merged" }, merged_into: { target_horse_id: "h9", target_horse_name: "Comet (kept)", reason: "Duplicate", created_at: "2026-09-21" }, duplicate_candidates: [] }));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  expect(await screen.findByTestId("horse-identity-merged-banner")).toHaveTextContent("Comet (kept)");
+  expect(screen.queryByTestId("horse-passport-edit")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("horse-correction-submit")).not.toBeInTheDocument();
+});

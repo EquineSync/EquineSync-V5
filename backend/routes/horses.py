@@ -197,15 +197,21 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         user=Depends(get_current_user),
         _active=Depends(enforce_active_facility),
     ):
-        await _managed_horse(horse_id, user)
+        horse = await _managed_horse(horse_id, user)
         blocked = {"id", "barn_id", "_id"}
         updates = {key: value for key, value in (body.updates or {}).items() if key not in blocked}
+        if not (body.reason or "").strip():
+            raise HTTPException(422, "A reason is required for a correction")
         correction = {
             "id": new_id(),
             "horse_id": horse_id,
             "barn_id": user.get("barn_id") or "primary",
             "reason": body.reason,
             "updates": updates,
+            # G1 A13 (V5F-029, founder 20 Sep): the prior value stays in the
+            # horse's history; a correction never erases what was recorded.
+            "previous": {key: horse.get(key) for key in updates},
+            "created_by_name": user.get("full_name"),
             "evidence_url": body.evidence_url,
             "status": "applied" if updates else "recorded",
             "created_at": _iso(_now_utc()),
@@ -234,16 +240,25 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         target = await _managed_horse(horse_id, user)
         if body.source_horse_id == horse_id:
             raise HTTPException(422, "Source and target horses must be different")
+        if not (body.reason or "").strip():
+            raise HTTPException(422, "A reason is required to reconcile duplicates")
+        if target.get("lifecycle_state") == "merged":
+            raise HTTPException(409, "This profile was itself merged into another horse")
         source = await db.horses.find_one(horse_read_filter(user, {"id": body.source_horse_id}), {"_id": 0})
         if not source:
             raise HTTPException(404, "Source horse not found")
+        if source.get("lifecycle_state") == "merged":
+            raise HTTPException(409, "That horse was already merged")
         now = _iso(_now_utc())
         merge = {
             "id": new_id(),
             "barn_id": user.get("barn_id") or "primary",
             "target_horse_id": target["id"],
             "source_horse_id": source["id"],
+            "target_horse_name": target.get("name"),
+            "source_horse_name": source.get("name"),
             "reason": body.reason,
+            "created_by_name": user.get("full_name"),
             "status": "applied",
             "created_at": now,
             "created_by_user_id": user.get("id"),
@@ -259,6 +274,47 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "payload": merge,
         })
         return clean(merge)
+
+    IDENTITY_FIELDS = ("name", "breed", "color", "age", "height_hands", "microchip_number", "tattoo_number", "registry_numbers", "date_of_birth", "sex")
+
+    @router.get(
+        "/horses/{horse_id}/identity",
+        dependencies=[Depends(require_capability("barn:manage", get_current_user))],
+    )
+    async def read_horse_identity(horse_id: str, user=Depends(get_current_user)):
+        """G1 A13 (V5F-028/029/030): the passport, the identity fields, the
+        reasoned corrections with their prior values, the merges, and the
+        duplicate candidates (same name or same microchip in the barn).
+        The writes existed since Gate 6; nothing read them back."""
+        horse = await _managed_horse(horse_id, user)
+        scope = barn_filter(user)
+        passport = await db.horse_passports.find_one(barn_filter(user, {"horse_id": horse_id}), {"_id": 0})
+        corrections = await db.horse_corrections.find(barn_filter(user, {"horse_id": horse_id}), {"_id": 0}).sort("created_at", -1).to_list(200)
+        merged_from = await db.horse_merges.find(barn_filter(user, {"target_horse_id": horse_id}), {"_id": 0}).sort("created_at", -1).to_list(200)
+        merged_into = await db.horse_merges.find_one(barn_filter(user, {"source_horse_id": horse_id}), {"_id": 0})
+        candidates = []
+        if horse.get("lifecycle_state") != "merged":
+            name = (horse.get("name") or "").strip().lower()
+            chip = (horse.get("microchip_number") or "").strip()
+            others = await db.horses.find(horse_read_filter(user, {"id": {"$ne": horse_id}}), {"_id": 0, "id": 1, "name": 1, "breed": 1, "color": 1, "microchip_number": 1, "lifecycle_state": 1, "created_at": 1}).to_list(2000)
+            for other in others:
+                if other.get("lifecycle_state") == "merged":
+                    continue
+                same_name = name and (other.get("name") or "").strip().lower() == name
+                same_chip = chip and (other.get("microchip_number") or "").strip() == chip
+                if same_name or same_chip:
+                    candidates.append({**other, "match": "microchip" if same_chip else "name"})
+        return {
+            "horse": {"id": horse["id"], **{k: horse.get(k) for k in IDENTITY_FIELDS},
+                      "lifecycle_state": horse.get("lifecycle_state"), "merged_into_horse_id": horse.get("merged_into_horse_id")},
+            "identity_fields": list(IDENTITY_FIELDS),
+            "passport": passport,
+            "corrections": corrections,
+            "merged_from": merged_from,
+            "merged_into": merged_into,
+            "duplicate_candidates": candidates,
+            "barn_id": scope.get("barn_id"),
+        }
 
     @router.post(
         "/horses/{horse_id}/transfer",
