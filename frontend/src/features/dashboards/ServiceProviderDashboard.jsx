@@ -9,6 +9,7 @@ import LastSyncedBadge from "../../components/today/LastSyncedBadge";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import ProviderAccessPanel from "../../components/ProviderAccessPanel";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
+import HorseDocumentsSection from "../../components/HorseDocumentsSection";
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
@@ -163,6 +164,7 @@ export default function ServiceProviderDashboard() {
           <ProviderReportsCard state={reportingState} />
 
           <ProviderDocumentsCard state={documentsState} horses={data.shared_horses || []} />
+          <HorseCertificatesCard horses={data.shared_horses || []} />
 
           <Panel
             title="Recent Visit Notes"
@@ -312,6 +314,29 @@ const sha256Hex = async (file) => {
   } catch (_) {
     return null;
   }
+};
+
+// G1 A9 (D-V11): certificates a provider files on the owner's behalf into the
+// horse's own documents. Not a Premium capability; grant-scoped by the API.
+const HorseCertificatesCard = ({ horses }) => {
+  const [horseId, setHorseId] = useState(horses[0]?.id || "");
+  useEffect(() => { if (!horseId && horses[0]?.id) setHorseId(horses[0].id); }, [horses, horseId]);
+  if (horses.length === 0) return null;
+  return (
+    <Card hover={false} className="mb-10" data-testid="provider-horse-certificates">
+      <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
+        <div className="flex items-center gap-2">
+          <FileText className="w-4 h-4 text-equine-lilac" />
+          <h2 className="font-display text-2xl text-equine-ink">Horse certificates</h2>
+        </div>
+        <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-horse-certificates-horse">
+          {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+        </select>
+      </div>
+      <p className="text-[12.5px] text-equine-inkMuted mb-3">Coggins/EIA results, CVIs and vaccination certificates you file here go into the horse's own documents, owned by the horse owner. Included with every plan.</p>
+      {horseId && <HorseDocumentsSection horseId={horseId} testid="provider-horse-documents" title="Documents on file" />}
+    </Card>
+  );
 };
 
 const ProviderDocumentsCard = ({ state, horses }) => {

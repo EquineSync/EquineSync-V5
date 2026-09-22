@@ -25,6 +25,7 @@ import { api } from "../lib/api";
 import { enqueue as enqueueWrite, subscribe as subscribeWriteQueue } from "../lib/writeQueue";
 import PendingWrites from "../components/PendingWrites";
 import SyncConflictsCard from "../components/SyncConflictsCard";
+import HorseDocumentsSection from "../components/HorseDocumentsSection";
 import { useAuth } from "../context/AuthContext";
 import { buildHorseOpsDraftKey, clearHorseOpsDraft, loadHorseOpsDraft, saveHorseOpsDraft } from "../lib/horseOpsDrafts";
 
@@ -593,6 +594,9 @@ export default function CareLedgerTab({ horseId }) {
 
       {/* Daily Checks — Phase HorseOps-1C. Staff-only, owner UI gets nothing. */}
       {STAFF_ROLES.has(role) && !isOwner ? (
+        <>
+        {/* G1 A9 (D-V11): the horse's certificates; staff read, the owner or a provider adds */}
+        <HorseDocumentsSection horseId={horseId} testid="staff-horse-documents" />
         <DailyChecksSection
           horseId={horseId}
           checks={data.daily_checks_recent || []}
@@ -603,6 +607,7 @@ export default function CareLedgerTab({ horseId }) {
           onAddCheck={(type) => openDrawer("daily_check_new", { check_type: type })}
           onAmend={(check) => openDrawer("daily_check_amend", { check })}
         />
+        </>
       ) : null}
 
       {/* Alerts — Phase HorseOps-1D. Staff-only, owner UI gets nothing. */}
