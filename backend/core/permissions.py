@@ -170,7 +170,11 @@ def has_capability(user: Dict[str, Any], capability: str) -> bool:
     allowed = CAPABILITIES.get(capability)
     if allowed is None:
         return False  # fail closed on unknown capability
-    return user_role(user) in allowed
+    if user_role(user) in allowed:
+        return True
+    # G1 WS-E (ES-FEAT-IDENTITY-012): a capability delegated to this user for
+    # a window, merged into the session by the auth dependency each request.
+    return capability in (user.get("delegated_capabilities") or ())
 
 
 def can(user: Dict[str, Any], capability: str) -> bool:

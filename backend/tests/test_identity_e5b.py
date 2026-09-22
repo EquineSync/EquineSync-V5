@@ -1,0 +1,124 @@
+"""G1 WS-E identity (ES-FEAT-IDENTITY-004 second factor, -012 delegation). In-process."""
+from __future__ import annotations
+
+import sys
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parents[1]
+for p in (BACKEND, BACKEND / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+from _signup_fixtures import signup_fields  # noqa: E402
+
+from core import mfa  # noqa: E402
+from core.auth import create_token  # noqa: E402
+
+
+def _signup(client):
+    email = f"e5b_{uuid.uuid4().hex[:10]}@example.com"
+    r = client.post("/api/auth/signup", json={"email": email, "password": "securepass1", "full_name": "E5b", "role": "horse_owner", **signup_fields("horse_owner")})
+    assert r.status_code == 200, r.text
+    return email, r.json()
+
+
+def test_second_factor_enrolment_challenge_recovery_and_disable(client, isolated_app_database):
+    db = isolated_app_database
+    email, s = _signup(client)
+    h = {"Authorization": f"Bearer {s['token']}"}
+    assert client.get("/api/auth/mfa", headers=h).json() == {"enabled": False, "enrolled_at": None, "recovery_codes_left": 0}
+    first = client.post("/api/auth/mfa/confirm", headers=h, json={"code": "123456"})
+    assert first.status_code == 409, first.text
+    enrol = client.post("/api/auth/mfa/enroll", headers=h)
+    assert enrol.status_code == 200 and enrol.json()["otpauth_uri"].startswith("otpauth://totp/EquineSync:")
+    secret = enrol.json()["secret"]
+    assert client.post("/api/auth/mfa/confirm", headers=h, json={"code": "000000"}).status_code == 422
+    confirmed = client.post("/api/auth/mfa/confirm", headers=h, json={"code": mfa.totp_now(secret)})
+    assert confirmed.status_code == 200 and len(confirmed.json()["recovery_codes"]) == 8
+    codes = confirmed.json()["recovery_codes"]
+    assert client.get("/api/auth/mfa", headers=h).json()["recovery_codes_left"] == 8
+    row = db.users.find_one({"email": email})
+    assert row["mfa_enabled"] is True and "mfa_pending_secret" not in row and codes[0] not in str(row)
+
+    # sign-in now returns a challenge, not a session
+    login = client.post("/api/auth/login", json={"email": email, "password": "securepass1"})
+    assert login.status_code == 200 and login.json()["mfa_required"] is True and "token" not in login.json()
+    challenge = login.json()["challenge"]
+    assert client.post("/api/auth/mfa/verify", json={"challenge": "junk", "code": "1"}).status_code == 401
+    assert client.post("/api/auth/mfa/verify", json={"challenge": challenge, "code": "000000"}).status_code == 401
+    ok = client.post("/api/auth/mfa/verify", json={"challenge": challenge, "code": mfa.totp_now(secret)})
+    assert ok.status_code == 200 and ok.json()["token"] and ok.json()["recovery_code_used"] is False
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {ok.json()['token']}"}).status_code == 200
+
+    # a recovery code works once
+    challenge2 = client.post("/api/auth/login", json={"email": email, "password": "securepass1"}).json()["challenge"]
+    rec = client.post("/api/auth/mfa/verify", json={"challenge": challenge2, "code": codes[0]})
+    assert rec.status_code == 200 and rec.json()["recovery_code_used"] is True
+    assert client.get("/api/auth/mfa", headers=h).json()["recovery_codes_left"] == 7
+    challenge3 = client.post("/api/auth/login", json={"email": email, "password": "securepass1"}).json()["challenge"]
+    assert client.post("/api/auth/mfa/verify", json={"challenge": challenge3, "code": codes[0]}).status_code == 401
+
+    # five wrong codes end the challenge
+    challenge4 = client.post("/api/auth/login", json={"email": email, "password": "securepass1"}).json()["challenge"]
+    for _ in range(5):
+        client.post("/api/auth/mfa/verify", json={"challenge": challenge4, "code": "111111"})
+    assert client.post("/api/auth/mfa/verify", json={"challenge": challenge4, "code": mfa.totp_now(secret)}).status_code == 423
+
+    # turning it off takes a code and ends other sessions
+    other = client.post("/api/auth/mfa/verify", json={"challenge": client.post("/api/auth/login", json={"email": email, "password": "securepass1"}).json()["challenge"], "code": mfa.totp_now(secret)}).json()
+    assert client.post("/api/auth/mfa/disable", headers=h, json={"code": "000000"}).status_code == 422
+    assert client.post("/api/auth/mfa/disable", headers=h, json={"code": mfa.totp_now(secret)}).status_code == 200
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {other['token']}"}).status_code == 401
+    plain = client.post("/api/auth/login", json={"email": email, "password": "securepass1"})
+    assert plain.status_code == 200 and plain.json().get("token") and not plain.json().get("mfa_required")
+    assert {a["action"] for a in db.audit_log.find({"action": {"$regex": "^auth.mfa"}})} >= {"auth.mfa.enabled", "auth.mfa.success", "auth.mfa.failure", "auth.mfa.disabled"}
+
+
+BARN = "barn_e5b"
+
+
+def _headers(user_id: str, role: str):
+    return {"Authorization": f"Bearer {create_token(user_id, role, BARN)}"}
+
+
+def test_delegation_grants_a_capability_for_a_window_and_the_session_honours_it(client, isolated_app_database):
+    db = isolated_app_database
+    db.barns.insert_one({"id": BARN, "name": "E5b Barn", "status": "active"})
+    for uid, role, name in (("d_admin", "admin", "Ada Admin"), ("d_trainer", "trainer", "Tess Trainer"), ("d_groom", "groom", "Gus Groom"), ("d_owner", "horse_owner", "Olive Owner")):
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": name, "role": role, "barn_id": BARN,
+                             "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.users.insert_one({"id": "d_elsewhere", "email": "x@example.test", "full_name": "Elsewhere", "role": "groom", "barn_id": "barn_other",
+                         "email_verified": True, "account_status": "active", "role_status": "active"})
+    admin, trainer, groom, owner = _headers("d_admin", "admin"), _headers("d_trainer", "trainer"), _headers("d_groom", "groom"), _headers("d_owner", "horse_owner")
+    db.incidents.insert_one({"id": "inc1", "barn_id": BARN, "type": "injury", "title": "Cut", "description": "x", "severity": "mild", "occurred_at": "2026-09-23T06:00:00Z", "status": "open", "escalations": []})
+    end = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+
+    # a groom cannot resolve an incident; a groom cannot delegate; an admin cannot delegate what is not delegable, or to another barn
+    assert client.post("/api/incidents/inc1/resolve", headers=groom, json={"resolution": "x"}).status_code == 403
+    assert client.post("/api/delegations", headers=groom, json={"to_user_id": "d_owner", "capabilities": ["incident:resolve"], "ends_at": end, "reason": "x"}).status_code == 403
+    assert client.post("/api/delegations", headers=admin, json={"to_user_id": "d_groom", "capabilities": ["billing:write"], "ends_at": end, "reason": "x"}).status_code == 422
+    assert client.post("/api/delegations", headers=admin, json={"to_user_id": "d_elsewhere", "capabilities": ["incident:resolve"], "ends_at": end, "reason": "x"}).status_code == 404
+    assert client.post("/api/delegations", headers=admin, json={"to_user_id": "d_groom", "capabilities": ["incident:resolve"], "ends_at": (datetime.now(timezone.utc) + timedelta(days=120)).isoformat(), "reason": "x"}).status_code == 422
+    # a trainer cannot delegate staff:read, which they do not hold
+    assert client.post("/api/delegations", headers=trainer, json={"to_user_id": "d_groom", "capabilities": ["staff:read"], "ends_at": end, "reason": "x"}).status_code == 403
+
+    granted = client.post("/api/delegations", headers=admin, json={"to_user_id": "d_groom", "capabilities": ["incident:resolve"], "ends_at": end, "reason": "Ada away at the show; Gus closes incidents"})
+    assert granted.status_code == 201, granted.text
+    did = granted.json()["id"]
+    mine = client.get("/api/delegations", headers=groom).json()
+    assert mine["active_for_me"] == ["incident:resolve"] and mine["can_delegate"] is False and mine["delegations"][0]["live"] is True
+    # the session carries it and the permission core honours it on the next request
+    assert client.get("/api/auth/me", headers=groom).status_code == 200
+    resolved = client.post("/api/incidents/inc1/resolve", headers=groom, json={"resolution": "Vet stitched it"})
+    assert resolved.status_code == 200, resolved.text
+
+    # a future window is not live yet; revoking needs a reason and takes effect at once
+    later = client.post("/api/delegations", headers=admin, json={"to_user_id": "d_owner", "capabilities": ["incident:resolve"], "starts_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(), "ends_at": (datetime.now(timezone.utc) + timedelta(days=3)).isoformat(), "reason": "next week"})
+    assert later.status_code == 201 and client.get("/api/delegations", headers=owner).json()["active_for_me"] == []
+    assert client.post(f"/api/delegations/{did}/revoke", headers=trainer, json={"reason": "x"}).status_code == 403
+    assert client.post(f"/api/delegations/{did}/revoke", headers=admin, json={"reason": ""}).status_code == 422
+    assert client.post(f"/api/delegations/{did}/revoke", headers=admin, json={"reason": "Back early"}).json()["status"] == "revoked"
+    db.incidents.insert_one({"id": "inc2", "barn_id": BARN, "type": "injury", "title": "Kick", "description": "x", "severity": "mild", "occurred_at": "2026-09-23T07:00:00Z", "status": "open", "escalations": []})
+    assert client.post("/api/incidents/inc2/resolve", headers=groom, json={"resolution": "x"}).status_code == 403
+    assert {a["action"] for a in db.audit_log.find({"resource_type": "delegation"})} == {"delegation.granted", "delegation.revoked"}
