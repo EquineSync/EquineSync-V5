@@ -1,0 +1,182 @@
+"""core/field_reliability.py — WS-D4 field reliability (FD-2026-09-20-06).
+
+Rule: a field write is *never silently lost, never silently duplicated*.
+
+Three server-side properties the joined routes share:
+
+1. **Idempotency on a client-generated key.** A write carrying
+   ``client_write_id`` is stored with it; a repeat with the same id (a retry
+   after a lost response) returns the original record with ``duplicate: True``
+   and writes nothing.
+2. **Duplicate check on sync.** A *queued* write (one that also carries
+   ``queued_at``, meaning it left the device after the fact) is compared with
+   records for the same horse, the same item and the same administration
+   window. A match under a *different* client id is not written as a second
+   record: it is held as a ``sync_conflicts`` row carrying both ids and the
+   names of the fields that differ (never the values), for staff review.
+3. **Late-write audit.** A queued amendment that lands over newer server
+   state still wins (last write wins, no merge UI in G1) and adds an audit
+   row ``<record>.late_write`` with the client id, the queued-at time and the
+   field names that changed, never the values.
+
+Interactive (non-queued) writes keep their existing behaviour; only the
+idempotent repeat applies to them when they choose to send a client id.
+See docs/FIELD_RELIABILITY_D4_DESIGN.md.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional
+
+from core import audit
+
+SYNC_CONFLICTS = "sync_conflicts"
+SYNC_CONFLICT_KINDS = ("daily_check", "medication_log", "incident")
+SYNC_CONFLICT_DECISIONS = ("keep_existing", "write_incoming", "both_distinct")
+DAILY_CHECK_WINDOW_MINUTES = 30
+MEDICATION_WINDOW_MINUTES = 30
+INCIDENT_WINDOW_MINUTES = 5
+
+
+def _parse(ts: Any) -> Optional[datetime]:
+    if not ts or not isinstance(ts, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def is_queued_write(body: Dict[str, Any]) -> bool:
+    """A queued write carries both the client id and the time it was queued."""
+    return bool((body or {}).get("client_write_id")) and bool((body or {}).get("queued_at"))
+
+
+def valid_client_write_id(value: Any) -> bool:
+    return isinstance(value, str) and 6 <= len(value.strip()) <= 128
+
+
+def window_bounds(ts: Any, minutes: int) -> Optional[Dict[str, str]]:
+    """``{"$gte": lo, "$lte": hi}`` around ``ts`` (ISO), or None when unparseable."""
+    dt = _parse(ts)
+    if dt is None:
+        return None
+    delta = timedelta(minutes=minutes)
+    return {"$gte": (dt - delta).isoformat(), "$lte": (dt + delta).isoformat()}
+
+
+def field_differences(existing: Dict[str, Any], incoming: Dict[str, Any], keys: Iterable[str]) -> List[str]:
+    """Names of the fields that differ between two payloads. Names only."""
+    out = []
+    for k in keys:
+        if (existing or {}).get(k) != (incoming or {}).get(k):
+            out.append(k)
+    return sorted(out)
+
+
+async def find_repeat(db, collection: str, barn_id: str, client_write_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The record already written for this client id in this barn, if any."""
+    if not client_write_id:
+        return None
+    return await db[collection].find_one({"barn_id": barn_id, "client_write_id": client_write_id}, {"_id": 0})
+
+
+async def open_sync_conflict(
+    db,
+    *,
+    kind: str,
+    barn_id: str,
+    horse_id: Optional[str],
+    existing: Dict[str, Any],
+    incoming: Dict[str, Any],
+    client_write_id: str,
+    queued_at: Optional[str],
+    user: Dict[str, Any],
+    compare_keys: Iterable[str],
+    incoming_written_id: Optional[str] = None,
+    item_label: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Hold a queued write that matches an existing record for staff review.
+
+    ``incoming`` is stored in full so a reviewer can choose ``write_incoming``
+    later; it is the same payload the route would have written. For incidents
+    (``incoming_written_id`` set) the record was written anyway, because a
+    safety report is never dropped, and the row only flags a possible
+    duplicate.
+    """
+    assert kind in SYNC_CONFLICT_KINDS, kind
+    doc = {
+        "id": f"sc_{uuid.uuid4().hex[:24]}",
+        "kind": kind,
+        "status": "open",
+        "barn_id": barn_id,
+        "horse_id": horse_id,
+        "item_label": item_label,
+        "existing_id": existing.get("id"),
+        "existing_client_write_id": existing.get("client_write_id"),
+        "incoming_client_write_id": client_write_id,
+        "incoming_written_id": incoming_written_id,
+        "incoming": incoming,
+        "differences": field_differences(existing, incoming, compare_keys),
+        "queued_at": queued_at,
+        "queued_by_user_id": user.get("id"),
+        "created_at": now_iso(),
+        "resolved_at": None,
+        "resolved_by_user_id": None,
+        "decision": None,
+    }
+    await db[SYNC_CONFLICTS].insert_one(doc)
+    doc.pop("_id", None)
+    await audit.record(
+        action="sync_conflict.opened", user=user, barn_id=barn_id,
+        resource_type="sync_conflict", resource_id=doc["id"],
+        metadata={"kind": kind, "horse_id": horse_id, "existing_id": doc["existing_id"],
+                  "differences": doc["differences"], "incoming_written": bool(incoming_written_id)},
+    )
+    return doc
+
+
+def conflict_response(conflict: Dict[str, Any]) -> Dict[str, Any]:
+    """The body a queued client receives instead of a second record."""
+    return {
+        "ok": False,
+        "conflict": True,
+        "code": "sync_conflict_review_required",
+        "sync_conflict_id": conflict["id"],
+        "kind": conflict["kind"],
+        "existing_id": conflict.get("existing_id"),
+        "differences": conflict.get("differences") or [],
+        "message": "A matching record already exists for this horse and window. It is held for staff review; nothing was duplicated.",
+    }
+
+
+async def record_late_write(
+    db,
+    *,
+    record: str,
+    barn_id: str,
+    resource_id: str,
+    user: Dict[str, Any],
+    client_write_id: Optional[str],
+    queued_at: Optional[str],
+    changed_fields: Iterable[str],
+) -> None:
+    """Audit a queued write that landed over newer server state. Names only."""
+    await audit.record(
+        action=f"{record}.late_write", user=user, barn_id=barn_id,
+        resource_type=record, resource_id=resource_id,
+        metadata={"client_write_id": client_write_id, "queued_at": queued_at,
+                  "fields": sorted(set(changed_fields))},
+    )
+
+
+def landed_late(queued_at: Optional[str], server_stamp: Optional[str]) -> bool:
+    """True when the write was queued before the server's record last changed."""
+    q, s = _parse(queued_at), _parse(server_stamp)
+    return bool(q and s and q < s)
