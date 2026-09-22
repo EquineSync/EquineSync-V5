@@ -7,6 +7,7 @@ import PendingWrites from "../components/PendingWrites";
 import { subscribe as subscribeWriteQueue } from "../lib/writeQueue";
 import SyncConflictsCard from "../components/SyncConflictsCard";
 import IncidentDetail from "../components/IncidentDetail";
+import ProtectedReportCard from "../components/ProtectedReportCard";
 
 // G1 WS-E: medication error and loose horse carry their own facts (ES-FEAT-INCIDENT-004, -005).
 const INCIDENT_TYPES = ["injury", "loose_horse", "medication_error", "kick", "fall", "trailer", "fence", "facility", "other"];
@@ -78,6 +79,8 @@ export default function Incidents() {
     <div data-testid="incidents-page">
       <PendingWrites kinds={["incident"]} testid="incidents-pending-writes" />
       <SyncConflictsCard title="Incident reports flagged as possible duplicates" />
+      {/* G1 WS-E (HLF-115): protected reporting, read by safeguarding leads only */}
+      <ProtectedReportCard className="mb-6" />
       <PageHeader
         eyebrow="Safety"
         title="Incident Reports"

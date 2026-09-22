@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { StatusPill } from "./Primitives";
+import { authorizationSummary } from "./EmergencyVetAuthorizationCard";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13.5px]";
 const when = (iso) => (iso ? `${fmtDate(iso)} ${fmtTime(iso)}` : "");
@@ -24,10 +25,13 @@ export default function IncidentDetail({ incidentId, onChanged }) {
   const [evKind, setEvKind] = useState("statement");
   const [evText, setEvText] = useState("");
   const [busy, setBusy] = useState("");
+  const [authorization, setAuthorization] = useState(null);
 
   const load = useCallback(() => api.get(`/incidents/${incidentId}`).then((r) => { setData(r.data); setError(null); })
     .catch((err) => setError(err?.response?.data?.detail || "Could not load the incident.")), [incidentId]);
   useEffect(() => { load(); }, [load]);
+  // G1 WS-E (HLF-116): the owner's emergency vet authorization, read here where the vet decision is made
+  useEffect(() => { if (data?.horse_id) api.get(`/horses/${data.horse_id}/emergency-authorization`).then((r) => setAuthorization(r.data)).catch(() => setAuthorization(null)); }, [data?.horse_id]);
 
   const act = async (key, fn, okText) => {
     setBusy(key);
@@ -45,6 +49,11 @@ export default function IncidentDetail({ incidentId, onChanged }) {
     <div className="mt-4 grid grid-cols-1 lg:grid-cols-3 gap-4" data-testid={`incident-detail-${incidentId}`}>
       <section className="rounded-xl border border-equine-hairline bg-equine-soft/40 p-4" data-testid="incident-emergency-contacts">
         <div className="label-eyebrow mb-2 flex items-center gap-2"><Phone className="w-3.5 h-3.5" /> Who to call</div>
+        {data.horse_id && authorization && (
+          <div className={`text-[12.5px] mb-2 rounded-lg px-2.5 py-2 ${authorization.authorized ? "bg-equine-sage/10 text-equine-ivory" : "bg-equine-clay/10 text-equine-ivory"}`} data-testid="incident-vet-authorization">
+            <span className="text-equine-platinum/60">Vet authorization: </span>{authorizationSummary(authorization)}{authorization.preferred_vet ? ` · ${authorization.preferred_vet}${authorization.preferred_vet_phone ? ` ${authorization.preferred_vet_phone}` : ""}` : ""}
+          </div>
+        )}
         {data.emergency_contacts.length === 0 ? (
           <div className="text-[13px] text-equine-platinum/60">No emergency contacts recorded for this barn. Add them under Communication → Emergency Contacts.</div>
         ) : data.emergency_contacts.map((c) => (

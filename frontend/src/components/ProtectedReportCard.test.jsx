@@ -1,0 +1,46 @@
+// G1 WS-E (HLF-115): a groom opens a protected report; a lead closes one with an outcome.
+import React from "react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
+jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
+import { api } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import ProtectedReportCard from "./ProtectedReportCard";
+
+function mockLoads(reports) {
+  api.get.mockImplementation((url) => {
+    if (url === "/safeguarding/reports") return Promise.resolve({ data: reports });
+    if (url === "/student-profiles") return Promise.resolve({ data: [{ id: "s1", full_name: "Tina Teen" }] });
+    if (url === "/student-profiles/s1/guardian-links") return Promise.resolve({ data: { links: [{ id: "l1", status: "active", guardian_user_id: "p1", guardian_name: "Pat Parent" }] } });
+    return Promise.resolve({ data: [] });
+  });
+}
+
+test("a groom names the student and the guardian and opens the report", async () => {
+  useAuth.mockReturnValue({ user: { role: "groom" } });
+  mockLoads({ is_lead: false, reports: [], mine: [] });
+  api.post.mockResolvedValue({ data: {} });
+  render(<ProtectedReportCard />);
+  fireEvent.click(await screen.findByTestId("protected-report-open"));
+  fireEvent.change(screen.getByTestId("protected-report-details"), { target: { value: "Pat shouted at Tina and grabbed her arm in the aisle." } });
+  fireEvent.change(await screen.findByTestId("protected-report-student"), { target: { value: "s1" } });
+  fireEvent.change(await screen.findByTestId("protected-report-guardian"), { target: { value: "p1" } });
+  fireEvent.click(screen.getByTestId("protected-report-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/safeguarding/reports", { details: "Pat shouted at Tina and grabbed her arm in the aisle.", about_user_id: "p1", about_description: undefined, student_profile_id: "s1", anonymous: false }));
+  expect(screen.queryByTestId("protected-report-leads")).not.toBeInTheDocument();
+});
+
+test("a lead reads open reports and closes one with an outcome and a note", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  mockLoads({ is_lead: true, mine: [], reports: [{ id: "r1", status: "open", details: "Concern text", created_at: "2026-09-23", reported_by_name: "Gus", about_role: "parent", guardian_notice_exception: true }] });
+  api.post.mockResolvedValue({ data: {} });
+  render(<ProtectedReportCard />);
+  expect(await screen.findByTestId("protected-report-r1")).toHaveTextContent("guardian-notice exception in force");
+  fireEvent.click(screen.getByTestId("protected-report-close-r1"));
+  expect(screen.getByTestId("protected-report-confirm-r1")).toBeDisabled();
+  fireEvent.change(screen.getByTestId("protected-report-outcome-r1"), { target: { value: "substantiated" } });
+  fireEvent.change(screen.getByTestId("protected-report-note-r1"), { target: { value: "Contact restriction recorded" } });
+  fireEvent.click(screen.getByTestId("protected-report-confirm-r1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/safeguarding/reports/r1/close", { outcome: "substantiated", note: "Contact restriction recorded" }));
+});

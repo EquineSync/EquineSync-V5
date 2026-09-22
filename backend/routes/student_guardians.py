@@ -104,6 +104,16 @@ class GuardianLinkRevoke(BaseModel):
     reason: Optional[str] = Field(default=None, max_length=200)
 
 
+class GuardianLinkRestrict(BaseModel):
+    """G1 WS-E (HLF-114): narrow or dispute a guardian's authority with a reason
+    and, where there is one, the reference of the order or agreement."""
+    restricted_scopes: list[str] = Field(default_factory=list)
+    restricted_workflows: list[str] = Field(default_factory=list)
+    disputed: bool = False
+    reason: str = Field(..., min_length=1, max_length=1000)
+    evidence_reference: Optional[str] = Field(default=None, max_length=300)
+
+
 class StudentIssueLoginBody(BaseModel):
     """Founder decision, 6 Sep 2026: a 13-17 rider's own login can be created
     only once a qualifying guardian has granted WORKFLOW_ACCOUNT_CREATION
@@ -754,6 +764,91 @@ def build_router(
             import logging
             logging.getLogger(__name__).exception("issue-login verification email failed for user=%s", new_user_id)
         return resp
+
+    @router.get("/{student_id}/guardian-links")
+    async def list_guardian_links(student_id: str, user=Depends(get_current_user)):
+        _require_student_manager(user)
+        await _load_student_or_404(db, user, student_id)
+        rows = await db.guardian_links.find({"barn_id": resolve_barn_id(user), "student_profile_id": student_id}, {"_id": 0}).sort("created_at", 1).to_list(50)
+        names = {}
+        ids = [r.get("guardian_user_id") for r in rows if r.get("guardian_user_id")]
+        if ids:
+            for u in await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(50):
+                names[u["id"]] = u.get("full_name")
+        for r in rows:
+            r["guardian_name"] = names.get(r.get("guardian_user_id"))
+        return {"student_profile_id": student_id, "links": rows, "authority_scopes": sorted(GUARDIAN_AUTHORITY_SCOPES)}
+
+    @router.post("/{student_id}/guardian-links/{link_id}/restrict")
+    async def restrict_guardian_link(student_id: str, link_id: str, body: GuardianLinkRestrict, request: Request, user=Depends(get_current_user)):
+        """G1 WS-E (HLF-114): the gate already honours restricted_scopes,
+        restricted_workflows and disputed on a link; this is the route that
+        sets them, with the reason kept, and re-evaluates the student."""
+        _require_student_manager(user)
+        student = await _load_student_or_404(db, user, student_id)
+        barn_id = resolve_barn_id(user)
+        existing = await db.guardian_links.find_one({"id": link_id, "barn_id": barn_id, "student_profile_id": student_id}, {"_id": 0})
+        if not existing:
+            raise HTTPException(status_code=404, detail="Guardian relationship not found")
+        if existing.get("status") != GUARDIAN_LINK_ACTIVE:
+            raise HTTPException(status_code=409, detail="Only an active relationship can be restricted")
+        scopes = sorted({s.strip().upper() for s in body.restricted_scopes if s and s.strip()})
+        unknown = [s for s in scopes if s not in GUARDIAN_AUTHORITY_SCOPES]
+        if unknown:
+            raise HTTPException(status_code=422, detail=f"Unknown authority scope: {unknown[0]}")
+        workflows = sorted({w.strip().lower() for w in body.restricted_workflows if w and w.strip()})
+        if not scopes and not workflows and not body.disputed:
+            raise HTTPException(status_code=422, detail="Restrict at least one scope or workflow, or mark the authority disputed")
+        now = _iso(_now_utc())
+        restriction = {"reason": body.reason.strip(), "evidence_reference": (body.evidence_reference or "").strip() or None,
+                       "set_by_user_id": user.get("id"), "set_by_name": user.get("full_name"), "set_at": now}
+        await db.guardian_links.update_one(
+            {"id": link_id, "barn_id": barn_id, "student_profile_id": student_id},
+            {"$set": {"restricted_scopes": scopes, "restricted_workflows": workflows, "disputed": bool(body.disputed),
+                      "restriction": restriction, "updated_at": now},
+             "$push": {"restriction_history": {**restriction, "restricted_scopes": scopes, "restricted_workflows": workflows, "disputed": bool(body.disputed), "action": "restricted"}},
+             "$inc": {"version": 1}},
+        )
+        await _touch_guardian_safeguarding_version(db, barn_id, student_id)
+        gate = guardian_minor_workflow_gate(
+            workflow=WORKFLOW_LESSON_READY, students=[student],
+            guardian_links=await _active_guardian_links(db, barn_id, student_id), workflow_consents=[],
+            barn_id=barn_id, scope_reference=f"student_profile:{student_id}:lesson_ready", policy_version="lesson-ready-v1",
+            action="relationship_restricted",
+        )
+        await audit.record(action="student_guardian.link_restricted", user=user, request=request, resource_type="guardian_link",
+                           resource_id=link_id, outcome="success",
+                           metadata={**audit_safe_guardian_minor_metadata(gate), "restricted_scopes": scopes, "restricted_workflows": workflows,
+                                     "disputed": bool(body.disputed), "evidence_reference_present": bool(restriction["evidence_reference"])}, _db=db)
+        return {"ok": True, "link": await db.guardian_links.find_one({"id": link_id}, {"_id": 0}), "lesson_ready_decision": gate.get("decision")}
+
+    @router.post("/{student_id}/guardian-links/{link_id}/restrict/lift")
+    async def lift_guardian_link_restriction(student_id: str, link_id: str, body: GuardianLinkRevoke, request: Request, user=Depends(get_current_user)):
+        _require_student_manager(user)
+        student = await _load_student_or_404(db, user, student_id)
+        barn_id = resolve_barn_id(user)
+        existing = await db.guardian_links.find_one({"id": link_id, "barn_id": barn_id, "student_profile_id": student_id}, {"_id": 0})
+        if not existing:
+            raise HTTPException(status_code=404, detail="Guardian relationship not found")
+        if not (body.reason or "").strip():
+            raise HTTPException(status_code=422, detail="Say why the restriction is lifted")
+        now = _iso(_now_utc())
+        await db.guardian_links.update_one(
+            {"id": link_id, "barn_id": barn_id, "student_profile_id": student_id},
+            {"$set": {"restricted_scopes": [], "restricted_workflows": [], "disputed": False, "restriction": None, "updated_at": now},
+             "$push": {"restriction_history": {"action": "lifted", "reason": body.reason.strip(), "set_by_user_id": user.get("id"), "set_by_name": user.get("full_name"), "set_at": now}},
+             "$inc": {"version": 1}},
+        )
+        await _touch_guardian_safeguarding_version(db, barn_id, student_id)
+        gate = guardian_minor_workflow_gate(
+            workflow=WORKFLOW_LESSON_READY, students=[student],
+            guardian_links=await _active_guardian_links(db, barn_id, student_id), workflow_consents=[],
+            barn_id=barn_id, scope_reference=f"student_profile:{student_id}:lesson_ready", policy_version="lesson-ready-v1",
+            action="relationship_restriction_lifted",
+        )
+        await audit.record(action="student_guardian.link_restriction_lifted", user=user, request=request, resource_type="guardian_link",
+                           resource_id=link_id, outcome="success", metadata=audit_safe_guardian_minor_metadata(gate), _db=db)
+        return {"ok": True, "link": await db.guardian_links.find_one({"id": link_id}, {"_id": 0}), "lesson_ready_decision": gate.get("decision")}
 
     @router.post("/{student_id}/guardian-links/{link_id}/revoke")
     async def revoke_guardian_link(
