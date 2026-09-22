@@ -8,7 +8,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { RefreshCw, AlertTriangle, Search, ChevronRight, X } from "lucide-react";
 
-import { api } from "../lib/api";
+import { api, fmtDate, fmtDateTime } from "../lib/api";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import { formatCents, PLAN_ORDER, STATUS_LABEL, STATUS_TONE } from "../lib/subscriptionBilling";
@@ -249,7 +249,7 @@ export default function AdminBillingDashboard() {
                   <td className="px-2 py-3 text-equine-inkMuted" data-testid={`admin-billing-source-${s.subscription_id}`}>{sourceLabel(s)}</td>
                   <td className="px-2 py-3 text-right tabular-nums">{formatCents(s.monthly_equivalent_cents)}</td>
                   <td className="px-2 py-3 text-equine-inkMuted">
-                    {s.current_period_end ? new Date(s.current_period_end).toLocaleDateString() : "—"}
+                    {fmtDate(s.current_period_end)}
                   </td>
                   <td className="px-2 py-3 text-right text-equine-inkSoft"><ChevronRight className="w-3.5 h-3.5 inline" /></td>
                 </tr>
@@ -367,7 +367,7 @@ function RowKey({ label, subLabel, time }) {
         <div className="text-equine-ink truncate">{label}</div>
         <div className="text-equine-inkSoft text-[11px] truncate">{subLabel}</div>
       </div>
-      <div className="text-equine-inkSoft text-[11px] flex-shrink-0">{time ? new Date(time).toLocaleString() : ""}</div>
+      <div className="text-equine-inkSoft text-[11px] flex-shrink-0">{fmtDateTime(time, "")}</div>
     </div>
   );
 }
@@ -427,8 +427,8 @@ function SubscriptionDetailDrawer({ subscriptionId, onClose }) {
               </Detail>
               <Detail label="Cycle" value={data.subscription.billing_cycle} />
               <Detail label="MRR" value={formatCents(data.subscription.monthly_equivalent_cents)} />
-              <Detail label="Period end" value={data.subscription.current_period_end ? new Date(data.subscription.current_period_end).toLocaleDateString() : "—"} />
-              <Detail label="Trial end" value={data.subscription.trial_end ? new Date(data.subscription.trial_end).toLocaleDateString() : "—"} />
+              <Detail label="Period end" value={fmtDate(data.subscription.current_period_end)} />
+              <Detail label="Trial end" value={fmtDate(data.subscription.trial_end)} />
               <Detail label="Source" value={sourceLabel(data.subscription)} />
               {isStoreManaged(data.subscription) && (
                 <Detail label="Store environment" value={data.subscription.store_environment} />

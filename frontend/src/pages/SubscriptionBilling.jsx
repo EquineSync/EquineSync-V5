@@ -33,7 +33,7 @@ import {
   AlertTriangle, CalendarClock,
 } from "lucide-react";
 
-import { api } from "../lib/api";
+import { api, fmtDate as fmtDateShared } from "../lib/api";
 import { isNativeShell, NATIVE_BILLING_NOTE, STORE_BILLING_UNAVAILABLE_NOTE, storeManagedNote } from "../lib/nativeShell";
 import {
   STORE_PROVIDERS, storeBillingAvailable, presentStorePaywall, restoreStorePurchases,
@@ -53,12 +53,8 @@ import {
 // backend's LOCAL_FREE_TIERS in routes/subscriptions.py.
 const LOCAL_FREE_TIERS = new Set(["free", "service_provider_free"]);
 
-const fmtDate = (iso) => {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-};
+// G1 A17: the shared formatter reads a date-only value as a local day.
+const fmtDate = (iso) => (iso ? fmtDateShared(iso) : "—");
 
 export default function SubscriptionBilling() {
   const [loading, setLoading] = useState(true);

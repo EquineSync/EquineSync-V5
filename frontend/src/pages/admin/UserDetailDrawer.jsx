@@ -6,12 +6,12 @@
  */
 import React, { useEffect, useState } from "react";
 import { X, Mail, Building2, Heart, History } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, parseDate } from "../../lib/api";
 import UserStatusBadge from "./UserStatusBadge";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
-  try { return new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }); }
+  try { return parseDate(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }); }
   catch { return iso; }
 };
 

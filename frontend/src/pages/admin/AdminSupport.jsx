@@ -13,7 +13,7 @@
  *     assert the audit row carries only `note_present: true`).
  */
 import React, { useEffect, useState } from "react";
-import { api } from "../../lib/api";
+import { api, parseDate } from "../../lib/api";
 import UserStatusBadge from "./UserStatusBadge";
 import AdminSupportDrawer from "./AdminSupportDrawer";
 import OperationalProofPanel from "../../components/OperationalProofPanel";
@@ -22,7 +22,7 @@ const STATUS_OPTIONS = ["", "new", "in_progress", "waiting", "resolved"];
 
 const formatTs = (iso) => {
   if (!iso) return "—";
-  try { return new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }); }
+  try { return parseDate(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }); }
   catch { return iso; }
 };
 

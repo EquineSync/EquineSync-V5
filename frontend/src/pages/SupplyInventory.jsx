@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Package, Plus, RefreshCw, Search } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "../lib/api";
+import { api, fmtQuantity } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 
@@ -183,7 +183,7 @@ export default function SupplyInventory() {
                 <div className="grid grid-cols-3 gap-3 mb-4">
                   <div>
                     <div className="label-eyebrow-muted mb-1">On hand</div>
-                    <div className="text-[14px] text-equine-ink">{data.quantity ?? 0} {data.unit || ""}</div>
+                    <div className="text-[14px] text-equine-ink">{fmtQuantity(data.quantity, data.unit)}</div>
                   </div>
                   <div>
                     <div className="label-eyebrow-muted mb-1">Reorder</div>

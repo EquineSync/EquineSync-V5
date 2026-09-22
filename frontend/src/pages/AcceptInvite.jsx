@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { api, tokens } from "../lib/api";
+import { api, tokens, fmtDate } from "../lib/api";
 import { Logo } from "../components/Logo";
 import { useAuth } from "../context/AuthContext";
 import { SETUP_ROUTE } from "../lib/roleLanding";
@@ -115,7 +115,7 @@ export default function AcceptInvite() {
                 <button disabled={submitting} data-testid="accept-submit" className="btn-primary w-full disabled:opacity-60 inline-flex items-center justify-center gap-2">
                   <ShieldCheck className="w-4 h-4" /> {submitting ? "Setting up…" : "Accept & enter the barn"}
                 </button>
-                <div className="text-[11px] text-equine-platinum/60 text-center">This invitation expires on {new Date(invite.expires_at).toLocaleDateString()}.</div>
+                <div className="text-[11px] text-equine-platinum/60 text-center">This invitation expires on {fmtDate(invite.expires_at)}.</div>
               </form>
             </>
           )}

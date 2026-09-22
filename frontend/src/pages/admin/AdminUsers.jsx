@@ -4,7 +4,7 @@
  * role, with confirmation modals for every sensitive action).
  */
 import React, { useCallback, useEffect, useState } from "react";
-import { api } from "../../lib/api";
+import { api, fmtDate } from "../../lib/api";
 import { useAuth } from "../../context/AuthContext";
 import UserStatusBadge from "./UserStatusBadge";
 import UserDetailDrawer from "./UserDetailDrawer";
@@ -13,11 +13,7 @@ import ConfirmActionModal from "./ConfirmActionModal";
 const ROLE_OPTIONS = ["", "horse_owner", "rider", "trainer", "barn_owner", "service_provider", "admin"];
 const STATUS_OPTIONS = ["", "active", "pending_review", "rejected"];
 
-const formatTs = (iso) => {
-  if (!iso) return "—";
-  try { return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }); }
-  catch { return iso; }
-};
+const formatTs = (iso) => fmtDate(iso); // G1 A17: shared, date-only safe
 
 export default function AdminUsers() {
   const { user: actor } = useAuth();

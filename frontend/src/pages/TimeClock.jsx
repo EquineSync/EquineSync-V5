@@ -1,17 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Clock3, Download, LogOut, Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "../lib/api";
+import { api, fmtDateTime as fmtDateTimeShared } from "../lib/api";
 import { normalizeStaffDirectory, staffNameById, staffOptions } from "../lib/staffDirectory";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 
-const fmtDateTime = (value) => {
-  if (!value) return "Open";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return value;
-  return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-};
+const fmtDateTime = (value) => fmtDateTimeShared(value, "Open"); // G1 A17: shared, date-only safe
 
 const hoursFor = (data) => {
   const start = new Date(data.clock_in || "").getTime();
