@@ -112,6 +112,7 @@ from routes.trainer_intake import build_router as build_trainer_intake_router
 from routes.trainer_operating_center import build_router as build_trainer_operating_center_router
 from routes.service_provider_center import build_router as build_service_provider_center_router
 from routes.provider_documents import build_router as build_provider_documents_router
+from routes.horse_documents import build_router as build_horse_documents_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
@@ -199,6 +200,14 @@ api_router.include_router(build_service_provider_center_router(
 # until document_uploads joins VERIFIED_CAPABILITIES after the Gate D
 # storage proof (docs/SERVICE_PROVIDER_PREMIUM_READINESS.md).
 api_router.include_router(build_provider_documents_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# Owner horse documents (core/horse_documents.py; D-V11, FD-2026-09-20-12, G1 A9):
+# Coggins/EIA, CVIs and vaccination certificates, the owner's documents,
+# uploaded by the owner or a granted provider, outside the Premium gate.
+api_router.include_router(build_horse_documents_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)

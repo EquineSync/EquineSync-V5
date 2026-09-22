@@ -98,6 +98,9 @@ SOFT_DELETE_COLLECTIONS: tuple = (
     # PR #70): archived rows carry ``archived_at`` and a ``storage_key``, so
     # the object is removed from R2 first and the row thirty days later.
     "provider_documents",
+    # Owner horse documents (core/horse_documents.py, G1 A9): same archive and
+    # object-first removal contract.
+    "horse_documents",
 )
 
 # Legal and audit records: collection -> timestamp field the seven-year

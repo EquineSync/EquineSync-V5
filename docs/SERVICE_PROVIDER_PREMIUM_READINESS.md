@@ -45,3 +45,7 @@ The 8 Sep founder decision keeps these apart: payment fee tiers stay admin-assig
 | 8 | Stale provider-center label | Engineering | done |
 | 8 | Readiness docs separating the three layers | Engineering | this document |
 | 9 | Gate D / staging verification with test objects → production IDs → production-shaped rehearsal → cutover | Founder + Engineering | sequenced in the cutover plan |
+
+## Horse documents are not Premium (D-V11, G1 A9, 22 Sep 2026)
+
+Coggins/EIA results, certificates of veterinary inspection and vaccination certificates are the horse owner's documents (`core/horse_documents.py`, routes under `/horses/{horse_id}/documents`). They use the same storage plumbing and limits as provider document uploads (PDF, JPEG, PNG up to 20 MB; presigned PUT; 15-minute signed reads; the storage key never leaves the server) but no Premium check applies to them on any plan: the owner uploads, or a provider on the owner's behalf under an active grant; the owner, the facility's staff with `health:read` and the granted provider read; only the owner archives. Laboratory reports, imaging and other clinical results are refused by kind and remain the Premium provider-document class (Gate B material).

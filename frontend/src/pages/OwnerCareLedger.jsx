@@ -15,6 +15,7 @@ import { useAuth } from "../context/AuthContext";
 import { buildHorseOpsDraftKey, clearHorseOpsDraft, loadHorseOpsDraft, saveHorseOpsDraft } from "../lib/horseOpsDrafts";
 import LeaseeGrantsPanel from "../components/LeaseeGrantsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
+import HorseDocumentsSection from "../components/HorseDocumentsSection";
 
 const CARE_STATUS_COPY = {
   all_clear:            { label: "All clear", message: "Your horse's care is on track today." },
@@ -195,6 +196,9 @@ export default function OwnerCareLedger() {
       >
         <HorseLedgerAccessPanel horseId={horseId} />
       </section>
+
+      {/* G1 A9 (D-V11): the horse's certificates, the owner's documents */}
+      <HorseDocumentsSection horseId={horseId} testid="owner-horse-documents" />
 
       {/* recent owner requests */}
       {(data.recent_owner_requests || []).length > 0 ? (
