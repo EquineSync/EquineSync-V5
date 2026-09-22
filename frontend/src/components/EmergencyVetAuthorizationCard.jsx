@@ -1,0 +1,58 @@
+// G1 WS-E (HLF-116): the owner's standing emergency veterinary authorization
+// for their horse. The owner writes it; staff read it on the incident.
+import React, { useCallback, useEffect, useState } from "react";
+import { Stethoscope } from "lucide-react";
+import { toast } from "sonner";
+import { api, fmtDate } from "../lib/api";
+import { Card, StatusPill } from "./Primitives";
+
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13.5px]";
+export const authorizationSummary = (a) => {
+  if (!a || !a.set) return "No emergency authorization on file: reach the owner before the vet treats.";
+  if (!a.authorized) return "The owner has not authorized treatment without being reached first.";
+  return `Authorized up to ${a.currency || "USD"} ${Number(a.max_amount || 0).toLocaleString()}${a.call_owner_first ? ", try the owner first" : ", no need to reach the owner first"}${a.conditions ? ` · ${a.conditions}` : ""}`;
+};
+
+export default function EmergencyVetAuthorizationCard({ horseId, className = "" }) {
+  const [data, setData] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState({});
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => api.get(`/horses/${horseId}/emergency-authorization`).then((r) => setData(r.data)).catch(() => setData(null)), [horseId]);
+  useEffect(() => { load(); }, [load]);
+  if (!data) return null;
+  const begin = () => { setForm({ authorized: data.authorized ?? true, max_amount: data.max_amount ?? "", call_owner_first: data.call_owner_first ?? true, conditions: data.conditions || "", preferred_vet: data.preferred_vet || "", preferred_vet_phone: data.preferred_vet_phone || "", notes: data.notes || "" }); setEditing(true); };
+  const save = async (e) => {
+    e.preventDefault(); setBusy(true);
+    try { const r = await api.put(`/horses/${horseId}/emergency-authorization`, form); setData(r.data); setEditing(false); toast.success("Emergency authorization saved"); }
+    catch (err) { toast.error(err?.response?.data?.detail || "Could not save"); }
+    finally { setBusy(false); }
+  };
+  return (
+    <Card className={className} data-testid="emergency-authorization-card">
+      <div className="flex items-start justify-between gap-3">
+        <div><div className="label-eyebrow mb-1">Emergency vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Emergency authorization</h3></div>
+        {data.set && <StatusPill tone={data.authorized ? "success" : "warning"}>{data.authorized ? "authorized" : "reach owner first"}</StatusPill>}
+      </div>
+      {!editing ? (
+        <div className="mt-3 text-[13.5px]">
+          <div className="text-equine-ivory" data-testid="emergency-authorization-summary">{authorizationSummary(data)}</div>
+          {data.preferred_vet && <div className="text-equine-platinum/70 mt-1">Preferred vet: {data.preferred_vet}{data.preferred_vet_phone ? ` · ${data.preferred_vet_phone}` : ""}</div>}
+          {data.notes && <div className="text-equine-platinum/60 mt-1">{data.notes}</div>}
+          {data.updated_at && <div className="text-[12px] text-equine-platinum/50 mt-1">Set {fmtDate(data.updated_at)} by {data.updated_by_name}</div>}
+          {data.can_edit && <button type="button" onClick={begin} data-testid="emergency-authorization-edit" className="btn-secondary text-[12px] !py-2 !px-3 mt-3">{data.set ? "Update" : "Set authorization"}</button>}
+        </div>
+      ) : (
+        <form onSubmit={save} className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="emergency-authorization-form">
+          <label className="flex items-center gap-2 text-[13.5px] text-equine-ivory md:col-span-2"><input type="checkbox" checked={!!form.authorized} onChange={(e) => setForm({ ...form, authorized: e.target.checked })} data-testid="emergency-authorization-authorized" /> The barn may authorize emergency treatment before reaching me</label>
+          <label className="block"><div className="label-eyebrow mb-1.5">Up to (USD)</div><input type="number" min="0" value={form.max_amount} onChange={(e) => setForm({ ...form, max_amount: e.target.value })} data-testid="emergency-authorization-amount" className={input} /></label>
+          <label className="flex items-end gap-2 text-[12.5px] text-equine-platinum/70 pb-3"><input type="checkbox" checked={!!form.call_owner_first} onChange={(e) => setForm({ ...form, call_owner_first: e.target.checked })} data-testid="emergency-authorization-call-first" /> Try to reach me first</label>
+          <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Conditions</div><input value={form.conditions} onChange={(e) => setForm({ ...form, conditions: e.target.value })} placeholder="e.g. colic or laceration; no surgery without me" data-testid="emergency-authorization-conditions" className={input} /></label>
+          <label className="block"><div className="label-eyebrow mb-1.5">Preferred vet</div><input value={form.preferred_vet} onChange={(e) => setForm({ ...form, preferred_vet: e.target.value })} className={input} /></label>
+          <label className="block"><div className="label-eyebrow mb-1.5">Vet phone</div><input value={form.preferred_vet_phone} onChange={(e) => setForm({ ...form, preferred_vet_phone: e.target.value })} className={input} /></label>
+          <div className="md:col-span-2 flex justify-end gap-2"><button type="button" onClick={() => setEditing(false)} className="btn-secondary">Cancel</button><button type="submit" disabled={busy} data-testid="emergency-authorization-save" className="btn-primary disabled:opacity-50">Save</button></div>
+        </form>
+      )}
+    </Card>
+  );
+}

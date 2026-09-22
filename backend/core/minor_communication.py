@@ -483,13 +483,23 @@ async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[
             db, barn_id=student.get("barn_id") or barn_id, student_profile_ids=[student.get("id")],
             workflow=WORKFLOW_MESSAGING,
         )
-        out.append({
+        guardians = _active_guardian_ids(links)
+        # G1 WS-E (HLF-115): a guardian who is the subject of an open protected
+        # report naming this student is not copied on messages to the student.
+        from core.safeguarding import guardian_notice_exceptions
+        excluded = await guardian_notice_exceptions(db, str(student.get("id") or ""))
+        withheld = [g for g in guardians if g in excluded]
+        item = {
             "user_id": uid,
             "student_profile_id": str(student.get("id") or ""),
             "minor_status": status,
             "rule": rule,
-            "guardian_user_ids": _active_guardian_ids(links),
-        })
+            "guardian_user_ids": [g for g in guardians if g not in excluded],
+        }
+        if withheld:
+            item["guardian_notice_exception_applied"] = True
+            item["withheld_guardian_user_ids"] = withheld
+        out.append(item)
     return out
 
 
@@ -509,6 +519,16 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
     held: List[str] = []
     added: List[str] = []
     applied: List[Dict[str, Any]] = []
+    # G1 WS-E (HLF-115): a guardian under an open protected report about this
+    # student is withheld even when the sender named them.
+    withheld_guardians: List[str] = []
+    for item in items:
+        for gid in _clean_ids(item.get("withheld_guardian_user_ids")):
+            if gid not in withheld_guardians:
+                withheld_guardians.append(gid)
+    if withheld_guardians:
+        guardians = [g for g in guardians if g not in withheld_guardians]
+        participants = [p for p in participants if p not in withheld_guardians]
     for item in items:
         uid = str(item.get("user_id") or "")
         for gid in _clean_ids(item.get("guardian_user_ids")):
@@ -544,6 +564,7 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
         "applied": applied,
         "held_from_user_ids": held,
         "guardian_copies_added": added,
+        "guardian_notice_exceptions": withheld_guardians,
     }
     summary = {
         "policy_version": RECIPIENT_POLICY_VERSION,

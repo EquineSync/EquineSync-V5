@@ -95,7 +95,9 @@ def _safe_report(row: Dict[str, Any]) -> Dict[str, Any]:
     keys = ("id", "barn_id", "task_id", "task_title", "task_category", "linked_horse_ids",
             "reported_by_user_id", "reported_by_name", "reported_by_role", "reported_at", "outcome",
             "notes", "payload_actual", "status", "reviewed_at", "reviewed_by_user_id", "review_note",
-            "completion_id", "created_at", "updated_at")
+            "completion_id", "created_at", "updated_at",
+            # G1 WS-E (HLF-118): who stepped aside, and the appeal if there was one
+            "reviewed_by_name", "recused_reviewer_ids", "recusals", "appeal")
     return {k: row.get(k) for k in keys}
 
 
@@ -395,13 +397,82 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         return {
             "counts": {"pending_reports": len(reports), "open_alerts": len(open_alerts),
                        "escalated_alerts": sum(1 for a in open_alerts if a.get("escalated_at"))},
-            "reports": [_safe_report(r) for r in reports],
+            "reports": [{**_safe_report(r), "can_review": _reviewer_barred(r, user) is None} for r in reports],
             "alerts": [_safe_alert(a) for a in open_alerts + acknowledged],
             "recent_decisions": [_safe_report(r) for r in history],
             "horses": horses,
             "escalation": {"hours": ch.ESCALATION_HOURS,
                            "automation_enabled": ch.escalation_automation_enabled()},
         }
+
+    # ---- G1 WS-E (HLF-118): independent review, recusal and appeal ----
+
+    def _reviewer_barred(report: Dict[str, Any], user: Dict[str, Any]) -> Optional[str]:
+        if report.get("reported_by_user_id") == user["id"]:
+            return "The reporter cannot review their own report"
+        if user["id"] in (report.get("recused_reviewer_ids") or []):
+            return "You recused yourself from this report"
+        if report.get("appeal") and report["appeal"].get("previous_reviewer_user_id") == user["id"]:
+            return "An appeal is reviewed by someone other than the first reviewer"
+        return None
+
+    @router.post("/reports/{report_id}/recuse")
+    async def recuse_from_report(report_id: str, request: Request, body: Optional[ReviewIn] = None, user=Depends(get_current_user)):
+        _require_reviewer(user, request, "report.recuse")
+        barn_id = resolve_barn_id(user)
+        report = await db[ch.REPORTS_COLLECTION].find_one({"id": report_id, "barn_id": barn_id}, {"_id": 0})
+        if not report:
+            raise HTTPException(404, "Report not found")
+        if report.get("status") != ch.REPORT_PENDING:
+            raise HTTPException(409, "Only a pending report takes a recusal")
+        reason = ((body.note if body else None) or "").strip()
+        if not reason:
+            raise HTTPException(422, "Say why you are recusing")
+        ts = ch.iso(ch.now_utc())
+        recused = list(report.get("recused_reviewer_ids") or [])
+        if user["id"] not in recused:
+            recused.append(user["id"])
+        recusals = list(report.get("recusals") or []) + [{"user_id": user["id"], "name": user.get("full_name"), "reason": reason[:500], "at": ts}]
+        await db[ch.REPORTS_COLLECTION].update_one({"id": report_id, "barn_id": barn_id}, {"$set": {"recused_reviewer_ids": recused, "recusals": recusals}})
+        await audit.record(action="community_help.report_recused", user=user, request=request, resource_type="community_help_report",
+                           resource_id=report_id, outcome="success", metadata={"reason_present": True}, _db=db)
+        return {"ok": True, "recused": True}
+
+    @router.post("/reports/{report_id}/appeal")
+    async def appeal_report(report_id: str, request: Request, body: Optional[ReviewIn] = None, user=Depends(get_current_user)):
+        """The reporter appeals a rejection once; the report returns to the
+        queue for a different reviewer and the second decision is final."""
+        barn_id = resolve_barn_id(user)
+        report = await db[ch.REPORTS_COLLECTION].find_one({"id": report_id, "barn_id": barn_id}, {"_id": 0})
+        if not report:
+            raise HTTPException(404, "Report not found")
+        if report.get("reported_by_user_id") != user["id"]:
+            raise HTTPException(403, "Only the reporter can appeal")
+        if report.get("status") != ch.REPORT_REJECTED:
+            raise HTTPException(409, "Only a rejected report can be appealed")
+        if report.get("appeal"):
+            raise HTTPException(409, "This report was already appealed; the second decision is final")
+        reason = ((body.note if body else None) or "").strip()
+        if not reason:
+            raise HTTPException(422, "Say why the decision should be reviewed again")
+        ts = ch.iso(ch.now_utc())
+        appeal = {"reason": reason[:1000], "at": ts, "previous_reviewer_user_id": report.get("reviewed_by_user_id"),
+                  "previous_decision": report.get("status"), "previous_note": report.get("review_note")}
+        recused = list(report.get("recused_reviewer_ids") or [])
+        if report.get("reviewed_by_user_id") and report["reviewed_by_user_id"] not in recused:
+            recused.append(report["reviewed_by_user_id"])
+        await db[ch.REPORTS_COLLECTION].update_one({"id": report_id, "barn_id": barn_id}, {
+            "$set": {"status": ch.REPORT_PENDING, "appeal": appeal, "reviewed_at": None, "reviewed_by_user_id": None, "review_note": None,
+                     "recused_reviewer_ids": recused}})
+        await db.tasks.update_one({"id": report.get("task_id"), "barn_id": barn_id}, {"$set": {"community_review_state": "pending", "updated_at": ts}})
+        reviewers = await db.users.find({"barn_id": barn_id, "role": {"$in": sorted(ch.REVIEWER_ROLES)}, "id": {"$ne": report.get("reviewed_by_user_id")}}, {"_id": 0, "id": 1}).to_list(200)
+        await ch.notify_users(db, [r["id"] for r in reviewers], event_type="community_help.report_appealed",
+                           title=f"{report.get('reported_by_name')} appealed a rejected report",
+                           summary="A different reviewer must decide; the first reviewer is recused.", resource_id=report_id,
+                           task_id=report.get("task_id"), horse_ids=report.get("linked_horse_ids"))
+        await audit.record(action="community_help.report_appealed", user=user, request=request, resource_type="community_help_report",
+                           resource_id=report_id, outcome="success", metadata={"previous_reviewer_user_id": appeal["previous_reviewer_user_id"]}, _db=db)
+        return {"ok": True, "report": _safe_report(await db[ch.REPORTS_COLLECTION].find_one({"id": report_id}, {"_id": 0}))}
 
     @router.post("/reports/{report_id}/approve")
     async def approve_report(report_id: str, request: Request, body: Optional[ReviewIn] = None,
@@ -416,6 +487,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if report.get("reported_by_user_id") == user["id"]:
             _deny(user, "report.approve", "You cannot approve your own community report", request,
                   report_id=report_id)
+        barred = _reviewer_barred(report, user)
+        if barred:
+            raise HTTPException(409, barred)
         note = ((body.note if body else None) or "").strip() or None
         # The official record is written HERE, by the reviewer, through the
         # ordinary task-engine completion path — not by the member's report.
@@ -482,6 +556,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             raise HTTPException(404, "Report not found")
         if report.get("status") != ch.REPORT_PENDING:
             raise HTTPException(409, f"Report is not pending review (current: {report.get('status')})")
+        barred = _reviewer_barred(report, user)
+        if barred:
+            raise HTTPException(409, barred)
         note = ((body.note if body else None) or "").strip() or None
         ts = ch.iso(ch.now_utc())
         update = {"status": ch.REPORT_REJECTED, "reviewed_at": ts, "reviewed_by_user_id": user["id"],

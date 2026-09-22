@@ -1,0 +1,180 @@
+"""G1 WS-E safeguarding (HLF-115 protected reporting and guardian-notice
+exceptions; HLF-116 emergency veterinary authorization limits).
+
+A protected report is a concern about an adult (a guardian, a member of
+staff, a provider, anyone) raised by anyone in the barn. It is read only by
+the barn's safeguarding leads (admins and barn managers) who are not its
+subject; it is never copied to a guardian; and while it is open and names a
+student, that guardian is not copied on the platform's messages to the
+student (the guardian-notice exception), so a report about a guardian does
+not reach the guardian through the child's inbox.
+
+An emergency veterinary authorization is the owner's standing instruction
+for their horse: whether the barn may call the vet and authorize treatment
+without reaching them first, up to what amount, and under what conditions.
+Staff read it on the incident; only the owner writes it.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Set
+
+from fastapi import HTTPException
+
+from core.community_help import notify_users
+
+REPORTS_COLLECTION = "safeguarding_reports"
+LEAD_ROLES = {"admin", "barn_manager"}
+REPORT_OPEN, REPORT_CLOSED = "open", "closed"
+CLOSE_OUTCOMES = ("substantiated", "unsubstantiated", "referred_externally", "withdrawn")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:24]}"
+
+
+def is_lead(user: Dict[str, Any]) -> bool:
+    return (user.get("role") or "").strip().lower() in LEAD_ROLES
+
+
+def safe_report(row: Dict[str, Any], *, for_reporter: bool = False) -> Dict[str, Any]:
+    out = {k: row.get(k) for k in ("id", "barn_id", "status", "created_at", "about_user_id", "about_description", "about_role",
+                                  "student_profile_id", "guardian_notice_exception", "closed_at", "outcome", "close_note",
+                                  "closed_by_name", "evidence_urls", "details")}
+    out["reported_by_name"] = row.get("reported_by_name") if not row.get("anonymous") else None
+    out["reported_by_user_id"] = row.get("reported_by_user_id") if (for_reporter or not row.get("anonymous")) else None
+    out["anonymous"] = bool(row.get("anonymous"))
+    return out
+
+
+async def leads_for(db, barn_id: str, *, excluding: Optional[Set[str]] = None) -> List[str]:
+    rows = await db.users.find({"barn_id": barn_id, "role": {"$in": sorted(LEAD_ROLES)}}, {"_id": 0, "id": 1}).to_list(200)
+    return [r["id"] for r in rows if r.get("id") and r["id"] not in (excluding or set())]
+
+
+async def create_report(db, user: Dict[str, Any], *, details: str, about_user_id: Optional[str], about_description: Optional[str],
+                        student_profile_id: Optional[str], anonymous: bool, evidence_urls: List[str]) -> Dict[str, Any]:
+    details = (details or "").strip()
+    if len(details) < 10:
+        raise HTTPException(422, "Describe the concern in a sentence or more")
+    barn_id = user.get("barn_id")
+    about = None
+    if about_user_id:
+        about = await db.users.find_one({"id": about_user_id}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1})
+        if not about or about.get("barn_id") != barn_id:
+            raise HTTPException(404, "That person was not found in this barn")
+        if about_user_id == user.get("id"):
+            raise HTTPException(422, "A protected report is about someone else")
+    student = None
+    if student_profile_id:
+        student = await db.student_profiles.find_one({"id": student_profile_id, "barn_id": barn_id}, {"_id": 0, "id": 1})
+        if not student:
+            raise HTTPException(404, "Student not found")
+    is_guardian_of_student = False
+    if about_user_id and student_profile_id:
+        is_guardian_of_student = bool(await db.guardian_links.find_one(
+            {"student_profile_id": student_profile_id, "guardian_user_id": about_user_id, "status": "active"}, {"_id": 0, "id": 1}))
+    row = {
+        "id": new_id("sgr"), "barn_id": barn_id, "status": REPORT_OPEN,
+        "details": details[:5000], "evidence_urls": [u for u in (evidence_urls or []) if isinstance(u, str) and u.startswith(("http://", "https://"))][:10],
+        "about_user_id": about_user_id, "about_role": (about or {}).get("role"), "about_description": (about_description or "").strip()[:300] or None,
+        "student_profile_id": student_profile_id,
+        # the exception applies when the subject is a guardian of the named student
+        "guardian_notice_exception": is_guardian_of_student,
+        "reported_by_user_id": user.get("id"), "reported_by_name": user.get("full_name") or user.get("email"), "reported_by_role": user.get("role"),
+        "anonymous": bool(anonymous), "created_at": _now_iso(), "closed_at": None,
+    }
+    await db[REPORTS_COLLECTION].insert_one(dict(row))
+    told = await leads_for(db, barn_id, excluding={about_user_id, user.get("id")} - {None})
+    await notify_users(db, told, event_type="safeguarding.report_opened",
+                       title="A protected safeguarding report was opened",
+                       summary="Open Incident Reports to read it. It is visible to safeguarding leads only.",
+                       resource_id=row["id"])
+    return row
+
+
+async def list_reports(db, user: Dict[str, Any], *, include_closed: bool = False) -> Dict[str, Any]:
+    barn_id = user.get("barn_id")
+    q: Dict[str, Any] = {"barn_id": barn_id}
+    if not include_closed:
+        q["status"] = REPORT_OPEN
+    rows = await db[REPORTS_COLLECTION].find(q, {"_id": 0}).sort("created_at", -1).to_list(500)
+    uid = user.get("id")
+    mine = [safe_report(r, for_reporter=True) for r in rows if r.get("reported_by_user_id") == uid]
+    lead_rows = []
+    if is_lead(user):
+        # a lead never reads a report about themselves
+        lead_rows = [safe_report(r) for r in rows if r.get("about_user_id") != uid]
+    return {"is_lead": is_lead(user), "reports": lead_rows, "mine": mine}
+
+
+async def close_report(db, user: Dict[str, Any], report_id: str, *, outcome: str, note: str) -> Dict[str, Any]:
+    if not is_lead(user):
+        raise HTTPException(403, "Safeguarding leads only")
+    row = await db[REPORTS_COLLECTION].find_one({"id": report_id, "barn_id": user.get("barn_id")}, {"_id": 0})
+    if not row or row.get("about_user_id") == user.get("id"):
+        raise HTTPException(404, "Report not found")
+    if row.get("reported_by_user_id") == user.get("id"):
+        raise HTTPException(409, "The reporter cannot close their own report; another lead must")
+    if row.get("status") != REPORT_OPEN:
+        raise HTTPException(409, "Report is already closed")
+    if outcome not in CLOSE_OUTCOMES:
+        raise HTTPException(422, f"outcome must be one of: {', '.join(CLOSE_OUTCOMES)}")
+    if not (note or "").strip():
+        raise HTTPException(422, "A closing note is required")
+    now = _now_iso()
+    await db[REPORTS_COLLECTION].update_one({"id": report_id}, {"$set": {
+        "status": REPORT_CLOSED, "closed_at": now, "closed_by_user_id": user.get("id"), "closed_by_name": user.get("full_name"),
+        "outcome": outcome, "close_note": note.strip()[:2000]}})
+    return safe_report(await db[REPORTS_COLLECTION].find_one({"id": report_id}, {"_id": 0}))
+
+
+async def guardian_notice_exceptions(db, student_profile_id: Optional[str]) -> Set[str]:
+    """Guardians who must not be copied on messages to this student: the
+    subjects of open protected reports that name the student."""
+    if not student_profile_id:
+        return set()
+    rows = await db[REPORTS_COLLECTION].find(
+        {"student_profile_id": student_profile_id, "status": REPORT_OPEN, "guardian_notice_exception": True, "about_user_id": {"$ne": None}},
+        {"_id": 0, "about_user_id": 1},
+    ).to_list(50)
+    return {r["about_user_id"] for r in rows if r.get("about_user_id")}
+
+
+# ---- HLF-116 emergency veterinary authorization ----
+
+AUTHORIZATION_FIELDS = ("authorized", "max_amount", "currency", "call_owner_first", "conditions", "preferred_vet", "preferred_vet_phone", "notes")
+
+
+def authorization_view(horse: Dict[str, Any]) -> Dict[str, Any]:
+    row = horse.get("emergency_vet_authorization") or {}
+    return {"set": bool(row), **{k: row.get(k) for k in AUTHORIZATION_FIELDS},
+            "updated_at": row.get("updated_at"), "updated_by_name": row.get("updated_by_name")}
+
+
+def validate_authorization(body: Dict[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    out["authorized"] = bool(body.get("authorized"))
+    amount = body.get("max_amount")
+    if amount is not None and amount != "":
+        try:
+            amount = float(amount)
+        except (TypeError, ValueError):
+            raise HTTPException(422, "max_amount must be a number")
+        if amount < 0 or amount > 1_000_000:
+            raise HTTPException(422, "max_amount is out of range")
+    else:
+        amount = None
+    if out["authorized"] and amount is None:
+        raise HTTPException(422, "Set the amount the barn may authorize before reaching you")
+    out["max_amount"] = amount
+    out["currency"] = (body.get("currency") or "USD").strip().upper()[:3]
+    out["call_owner_first"] = bool(body.get("call_owner_first", True))
+    for k in ("conditions", "preferred_vet", "preferred_vet_phone", "notes"):
+        out[k] = (str(body.get(k) or "").strip()[:1000]) or None
+    return out
