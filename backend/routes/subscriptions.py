@@ -82,6 +82,11 @@ SELF_SERVICE_ROLE_TIERS = {
 }
 OWNER_BILLING_TIERS = {"individual_owner", "private_owner_plus"}
 TRIAL_DAYS = 14
+
+# Platform roles that may open a live-money Stripe session. The same triple the
+# admin billing actions use (`routes/admin_billing_actions.py`): the founder's
+# super_admin counts as billing authority, not only a dedicated billing_admin.
+_BILLING_PLATFORM_ROLES = ("super_admin", "platform_admin", "billing_admin")
 BILLABLE_STAFF_ROLES = ["trainer", "groom", "working_student", "veterinarian", "farrier"]
 BILLABLE_OWNER_MANAGER_ROLES = ["admin", "barn_manager", "barn_owner"]
 
@@ -610,7 +615,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # requires platform billing authority — money movement, not ordinary
         # barn:manage territory.
         is_live_session = _require_stripe_session_guard("checkout")
-        if is_live_session and not has_platform_role(user, "billing_admin"):
+        if is_live_session and not has_platform_role(user, *_BILLING_PLATFORM_ROLES):
             raise HTTPException(403, "Platform billing authority required for live checkout sessions.")
 
         # Mutating endpoint — barn row may need to be created so we can
@@ -623,6 +628,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         trial_days: Optional[int] = TRIAL_DAYS
         prior_sub_count = await db.subscriptions.count_documents({"barn_id": barn["id"]})
         if prior_sub_count > 0:
+            trial_days = None
+        # The founder's live proof (Directive 23, FD-2026-09-23-31) must produce
+        # one real charge, so a live session opened under the temporary proof
+        # flag carries no trial. Only platform billing roles can reach this
+        # branch, so no pilot barn ever loses its trial to it.
+        if is_live_session and stripe_env_flag_enabled("STRIPE_LIVE_FOUNDER_CHECKOUT_PROOF_ENABLED"):
             trial_days = None
 
         success_url = f"{normalized_origin}/billing/success?session_id={{CHECKOUT_SESSION_ID}}"
