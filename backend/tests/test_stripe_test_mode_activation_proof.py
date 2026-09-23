@@ -364,6 +364,63 @@ def test_live_checkout_requires_platform_billing_authority_even_when_flags_enabl
     assert db.barns.rows[0]["stripe_customer_id"] is None
 
 
+def test_live_checkout_founder_proof_accepts_super_admin_and_skips_the_trial(monkeypatch):
+    """The founder's super_admin is billing authority (same triple as the admin
+    billing actions), and a live session under the proof flag has no trial so the
+    proof yields one real charge (Directive 23)."""
+    monkeypatch.setenv("STRIPE_API_KEY", "rk_live_activation_guard")
+    monkeypatch.setenv("APP_BASE_URL", "https://app.equine-sync.test")
+    monkeypatch.setenv("ALLOWED_BILLING_ORIGINS", "https://app.equine-sync.test")
+    monkeypatch.setenv("STRIPE_LIVE_CHECKOUT_ENABLED", "true")
+    monkeypatch.setenv("STRIPE_LIVE_FOUNDER_CHECKOUT_PROOF_ENABLED", "true")
+    calls = []
+
+    def fake_stripe_client(api_key=None):
+        return _FakeStripeClient(calls)
+
+    monkeypatch.setattr("routes.subscriptions.stripe_client", fake_stripe_client)
+    db = _FakeDB()
+    client, _ = _client({
+        "id": "founder-1",
+        "barn_id": "barn-stripe-proof",
+        "role": "admin",
+        "platform_role": "super_admin",
+    }, db)
+
+    checkout = client.post("/api/subscriptions/checkout", json={
+        "plan_tier_code": "starter_barn",
+        "billing_cycle": "monthly",
+        "origin_url": "https://app.equine-sync.test/dashboard",
+    })
+
+    assert checkout.status_code == 200, checkout.text
+    assert checkout.json()["trial_days"] is None
+    checkout_params = calls[-1]["params"]
+    assert checkout_params["mode"] == "subscription"
+    assert not checkout_params.get("subscription_data")
+
+
+def test_test_key_checkout_keeps_the_trial_even_with_the_proof_flag_set(monkeypatch):
+    """The no-trial rule is bound to a live session; a test key ignores it."""
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_activation_guard")
+    monkeypatch.setenv("APP_BASE_URL", "https://app.equine-sync.test")
+    monkeypatch.setenv("ALLOWED_BILLING_ORIGINS", "https://app.equine-sync.test")
+    monkeypatch.setenv("STRIPE_LIVE_FOUNDER_CHECKOUT_PROOF_ENABLED", "true")
+    calls = []
+    monkeypatch.setattr("routes.subscriptions.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    client, _ = _client({"id": "manager-1", "barn_id": "barn-stripe-proof", "role": "barn_manager"}, _FakeDB())
+
+    checkout = client.post("/api/subscriptions/checkout", json={
+        "plan_tier_code": "starter_barn",
+        "billing_cycle": "monthly",
+        "origin_url": "https://app.equine-sync.test/dashboard",
+    })
+
+    assert checkout.status_code == 200, checkout.text
+    assert checkout.json()["trial_days"] == 14
+    assert calls[-1]["params"]["subscription_data"] == {"trial_period_days": 14}
+
+
 def test_live_checkout_founder_proof_path_uses_hosted_checkout_and_integration_identifier(monkeypatch):
     monkeypatch.setenv("STRIPE_API_KEY", "rk_live_activation_guard")
     monkeypatch.setenv("APP_BASE_URL", "https://app.equine-sync.test")
