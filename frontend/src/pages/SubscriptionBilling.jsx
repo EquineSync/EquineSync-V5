@@ -460,7 +460,13 @@ export default function SubscriptionBilling() {
             ) : (
               <Detail
                 label="Auto-renew"
-                value={sub?.cancel_at_period_end === false ? "On" : sub?.cancel_at_period_end === true ? "Off" : "—"}
+                value={
+                  sub?.cancel_at_period_end === true
+                    ? `Off · ends ${fmtDate(sub.cancel_at || sub.current_period_end)}`
+                    : sub?.cancel_at_period_end === false
+                      ? "On"
+                      : "—"
+                }
                 testid="sub-auto-renew"
               />
             )}

@@ -97,6 +97,26 @@ def _period_bounds(obj: dict) -> tuple[Optional[str], Optional[str]]:
     return _ts_to_iso(start), _ts_to_iso(end)
 
 
+def _cancel_state(obj: dict) -> dict:
+    """Cancellation fields of a Stripe Subscription under either API shape.
+
+    Older versions set the boolean `cancel_at_period_end` when a customer
+    cancels from the portal. Newer versions express the same intent as a
+    `cancel_at` timestamp (the period end) and may omit or zero the boolean.
+    Either one means "ends at the scheduled date, no renewal" (Directive 23
+    finding, 24 Sep 2026: the founder's portal cancellation landed with the
+    page still saying Auto-renew On).
+    """
+    cancel_at = obj.get("cancel_at")
+    canceled_at = obj.get("canceled_at")
+    scheduled = bool(obj.get("cancel_at_period_end")) or bool(cancel_at)
+    return {
+        "cancel_at_period_end": scheduled,
+        "cancel_at": _ts_to_iso(cancel_at),
+        "canceled_at": _ts_to_iso(canceled_at),
+    }
+
+
 def _invoice_subscription_id(invoice_obj: dict) -> Optional[str]:
     """The subscription an invoice belongs to, under either API shape.
 
@@ -476,7 +496,7 @@ async def _h_checkout_session_completed(db, event):
         "billing_cycle": billing_cycle,
         "current_period_start": _period_bounds(stripe_sub)[0],
         "current_period_end": _period_bounds(stripe_sub)[1],
-        "cancel_at_period_end": bool(stripe_sub.get("cancel_at_period_end")),
+        **_cancel_state(stripe_sub),
         "trial_end": _ts_to_iso(stripe_sub.get("trial_end")),
         "entitlements_snapshot": snapshot,
         "pending_emails": [],
@@ -537,7 +557,7 @@ async def _h_subscription_created(db, event):
         "status": obj.get("status"),
         "current_period_start": _period_bounds(obj)[0],
         "current_period_end": _period_bounds(obj)[1],
-        "cancel_at_period_end": bool(obj.get("cancel_at_period_end")),
+        **_cancel_state(obj),
         "trial_end": _ts_to_iso(obj.get("trial_end")),
         "entitlements_snapshot": snapshot,
         "updated_at": _now_iso(),
@@ -626,7 +646,7 @@ async def _h_subscription_updated(db, event):
             "status": obj.get("status"),
             "current_period_start": _period_bounds(obj)[0],
             "current_period_end": _period_bounds(obj)[1],
-            "cancel_at_period_end": bool(obj.get("cancel_at_period_end")),
+            **_cancel_state(obj),
             "trial_end": _ts_to_iso(obj.get("trial_end")),
             "entitlements_snapshot": snapshot,
             "updated_at": _now_iso(),
@@ -673,7 +693,7 @@ async def _h_subscription_updated(db, event):
         "status": obj.get("status"),
         "current_period_start": _period_bounds(obj)[0],
         "current_period_end": _period_bounds(obj)[1],
-        "cancel_at_period_end": bool(obj.get("cancel_at_period_end")),
+        **_cancel_state(obj),
         "trial_end": _ts_to_iso(obj.get("trial_end")),
         "stripe_price_id": new_price_id,
         "updated_at": _now_iso(),
