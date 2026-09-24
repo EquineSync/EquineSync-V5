@@ -10,8 +10,12 @@ from __future__ import annotations
 
 import asyncio
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from routes.admin_billing_actions import build_router as build_admin_billing_actions_router
 from routes.subscriptions_webhook_handlers import process_event
-from tests.test_stripe_test_mode_activation_proof import _FakeDB
+from tests.test_stripe_test_mode_activation_proof import _Collection, _FakeDB
 
 
 def _event(event_type: str, obj: dict, event_id: str) -> dict:
@@ -130,3 +134,51 @@ def test_subscription_updated_without_any_cancellation_reads_as_renewing():
     row = db.subscriptions.rows[0]
     assert row["cancel_at_period_end"] is False
     assert row["cancel_at"] is None
+
+
+def _admin_client(db: _FakeDB, user: dict) -> TestClient:
+    db.billing_actions = _Collection([])
+
+    async def get_current_user():
+        return dict(user)
+    app = FastAPI()
+    app.include_router(build_admin_billing_actions_router(db=db, get_current_user=get_current_user), prefix="/api")
+    return TestClient(app)
+
+
+def test_operator_resync_rewrites_a_wrongly_mapped_row_from_stripe(monkeypatch):
+    """The founder's case: the row says renewing, Stripe says cancels at
+    period end, and Stripe's resend is answered as already handled. The
+    resync reads Stripe and writes through the update handler."""
+    db = _FakeDB()
+    _seed_local_sub(db)
+    db.subscriptions.rows[0]["cancel_at_period_end"] = False
+    stripe_obj = {
+        "id": "sub_d23", "customer": "cus_d23", "status": "active",
+        "cancel_at": 1792592000, "cancel_at_period_end": False, "canceled_at": 1790010000,
+        "items": {"data": [{"price": {"id": "price_test_starter_monthly", "unit_amount": 1499},
+                             "current_period_start": 1790000000, "current_period_end": 1792592000}]},
+    }
+    monkeypatch.setattr("routes.subscriptions_webhook_handlers._retrieve_stripe_subscription", lambda sid: stripe_obj)
+    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "email": "f@x"})
+
+    r = client.post("/api/admin/billing/subscriptions/sub_d23/resync")
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["subscription"]["cancel_at_period_end"] is True
+    assert body["subscription"]["amount_cents"] == 1499
+    assert db.subscriptions.rows[0]["cancel_at_period_end"] is True
+    assert db.subscriptions.rows[0]["cancel_at"].startswith("2026-10")
+    assert any(row["action"] == "resync" for row in db.billing_actions.rows)
+
+
+def test_operator_resync_needs_platform_billing_authority(monkeypatch):
+    db = _FakeDB()
+    _seed_local_sub(db)
+    monkeypatch.setattr("routes.subscriptions_webhook_handlers._retrieve_stripe_subscription",
+                        lambda sid: (_ for _ in ()).throw(AssertionError("Stripe must not be called")))
+    client = _admin_client(db, {"id": "mgr-1", "role": "barn_manager", "email": "m@x"})
+    r = client.post("/api/admin/billing/subscriptions/sub_d23/resync")
+    assert r.status_code == 403, r.text
+    assert db.subscriptions.rows[0].get("cancel_at_period_end") is None
