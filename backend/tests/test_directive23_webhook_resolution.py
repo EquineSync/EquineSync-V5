@@ -95,3 +95,38 @@ def test_payment_intent_succeeded_with_null_last_payment_error_and_latest_charge
     assert pay["payment_method_last4"] == "4242"
     assert pay["barn_id"] == "barn-stripe-proof"
     assert db.billing_events.rows[0]["processing_status"] == "ok"
+
+
+def test_subscription_updated_with_cancel_at_timestamp_reads_as_cancel_at_period_end():
+    """A portal cancellation under the newer API shape: `cancel_at` set, the
+    boolean absent. The row must say the subscription ends at period end."""
+    db = _FakeDB()
+    _seed_local_sub(db)
+    obj = {
+        "id": "sub_d23", "customer": "cus_d23", "status": "active",
+        "cancel_at": 1792592000, "canceled_at": 1790010000,
+        "items": {"data": [{"price": {"id": "price_test_starter_monthly", "unit_amount": 1499},
+                             "current_period_start": 1790000000, "current_period_end": 1792592000}]},
+    }
+    status, body = asyncio.run(process_event(db, _event("customer.subscription.updated", obj, "evt_d23_cancel")))
+    assert status == 200, body
+    row = db.subscriptions.rows[0]
+    assert row["cancel_at_period_end"] is True
+    assert row["cancel_at"] and row["cancel_at"].startswith("2026-10")
+    assert row["canceled_at"] and row["canceled_at"].startswith("2026-09")
+    assert row["status"] == "active"
+
+
+def test_subscription_updated_without_any_cancellation_reads_as_renewing():
+    db = _FakeDB()
+    _seed_local_sub(db)
+    obj = {
+        "id": "sub_d23", "customer": "cus_d23", "status": "active",
+        "cancel_at": None, "cancel_at_period_end": False,
+        "items": {"data": [{"price": {"id": "price_test_starter_monthly", "unit_amount": 1499}}]},
+    }
+    status, body = asyncio.run(process_event(db, _event("customer.subscription.updated", obj, "evt_d23_renew")))
+    assert status == 200, body
+    row = db.subscriptions.rows[0]
+    assert row["cancel_at_period_end"] is False
+    assert row["cancel_at"] is None

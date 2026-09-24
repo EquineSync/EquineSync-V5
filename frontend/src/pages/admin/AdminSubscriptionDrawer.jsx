@@ -24,8 +24,10 @@ const formatTs = (iso) => {
 
 const formatMoney = (cents) => {
   if (cents == null) return "—";
-  const d = Math.floor(Number(cents) / 100);
-  return `$${d.toLocaleString("en-US")}`;
+  // Cents shown as cents: $14.99 is not $14 (founder, 24 Sep 2026).
+  return (Number(cents) / 100).toLocaleString("en-US", {
+    style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2,
+  });
 };
 
 const Tile = ({ label, value, testid }) => (
