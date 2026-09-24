@@ -80,6 +80,47 @@ def _now_iso() -> str:
     return _now().isoformat()
 
 
+def _period_bounds(obj: dict) -> tuple[Optional[str], Optional[str]]:
+    """Current period start and end of a Stripe Subscription, as ISO strings.
+
+    API versions from 2025-03-31 (basil) onward carry the period on each
+    subscription item rather than on the subscription; older versions carry
+    it at the top level. Read whichever shape the object has.
+    """
+    start = obj.get("current_period_start")
+    end = obj.get("current_period_end")
+    if start is None and end is None:
+        items = ((obj.get("items") or {}).get("data") or [])
+        first = items[0] if items else {}
+        start = first.get("current_period_start")
+        end = first.get("current_period_end")
+    return _ts_to_iso(start), _ts_to_iso(end)
+
+
+def _invoice_subscription_id(invoice_obj: dict) -> Optional[str]:
+    """The subscription an invoice belongs to, under either API shape.
+
+    Older versions: `invoice.subscription`. From basil onward:
+    `invoice.parent.subscription_details.subscription` (a string id or an
+    expanded object).
+    """
+    direct = invoice_obj.get("subscription")
+    if isinstance(direct, dict):
+        return direct.get("id")
+    if direct:
+        return direct
+    details = ((invoice_obj.get("parent") or {}).get("subscription_details") or {})
+    ref = details.get("subscription")
+    if isinstance(ref, dict):
+        return ref.get("id")
+    return ref or None
+
+
+def _invoice_subscription_metadata(invoice_obj: dict) -> dict:
+    details = ((invoice_obj.get("parent") or {}).get("subscription_details") or {})
+    return details.get("metadata") or (invoice_obj.get("subscription_details") or {}).get("metadata") or {}
+
+
 def _ts_to_iso(ts: Optional[int]) -> Optional[str]:
     if not ts:
         return None
@@ -433,8 +474,8 @@ async def _h_checkout_session_completed(db, event):
         "stripe_price_id": price_id,
         "status": stripe_sub.get("status"),
         "billing_cycle": billing_cycle,
-        "current_period_start": _ts_to_iso(stripe_sub.get("current_period_start")),
-        "current_period_end": _ts_to_iso(stripe_sub.get("current_period_end")),
+        "current_period_start": _period_bounds(stripe_sub)[0],
+        "current_period_end": _period_bounds(stripe_sub)[1],
         "cancel_at_period_end": bool(stripe_sub.get("cancel_at_period_end")),
         "trial_end": _ts_to_iso(stripe_sub.get("trial_end")),
         "entitlements_snapshot": snapshot,
@@ -494,8 +535,8 @@ async def _h_subscription_created(db, event):
         "stripe_price_id": price_id,
         "plan_tier_code": plan_tier_code,
         "status": obj.get("status"),
-        "current_period_start": _ts_to_iso(obj.get("current_period_start")),
-        "current_period_end": _ts_to_iso(obj.get("current_period_end")),
+        "current_period_start": _period_bounds(obj)[0],
+        "current_period_end": _period_bounds(obj)[1],
         "cancel_at_period_end": bool(obj.get("cancel_at_period_end")),
         "trial_end": _ts_to_iso(obj.get("trial_end")),
         "entitlements_snapshot": snapshot,
@@ -583,8 +624,8 @@ async def _h_subscription_updated(db, event):
             "plan_id": (plan or {}).get("id") or plan_tier_code,
             "plan_tier_code": plan_tier_code,
             "status": obj.get("status"),
-            "current_period_start": _ts_to_iso(obj.get("current_period_start")),
-            "current_period_end": _ts_to_iso(obj.get("current_period_end")),
+            "current_period_start": _period_bounds(obj)[0],
+            "current_period_end": _period_bounds(obj)[1],
             "cancel_at_period_end": bool(obj.get("cancel_at_period_end")),
             "trial_end": _ts_to_iso(obj.get("trial_end")),
             "entitlements_snapshot": snapshot,
@@ -630,8 +671,8 @@ async def _h_subscription_updated(db, event):
         "stripe_subscription_id": stripe_subscription_id,
         "stripe_customer_id": obj.get("customer"),
         "status": obj.get("status"),
-        "current_period_start": _ts_to_iso(obj.get("current_period_start")),
-        "current_period_end": _ts_to_iso(obj.get("current_period_end")),
+        "current_period_start": _period_bounds(obj)[0],
+        "current_period_end": _period_bounds(obj)[1],
         "cancel_at_period_end": bool(obj.get("cancel_at_period_end")),
         "trial_end": _ts_to_iso(obj.get("trial_end")),
         "stripe_price_id": new_price_id,
@@ -723,7 +764,7 @@ async def _h_subscription_trial_will_end(db, event):
 
 
 async def _resolve_invoice_barn(db, invoice_obj: dict) -> Optional[str]:
-    sub_id = invoice_obj.get("subscription")
+    sub_id = _invoice_subscription_id(invoice_obj)
     if sub_id:
         sub = await _resolve_subscription_local(db, sub_id)
         if sub:
@@ -733,12 +774,14 @@ async def _resolve_invoice_barn(db, invoice_obj: dict) -> Optional[str]:
         sub = await db.subscriptions.find_one({"stripe_customer_id": cust}, {"_id": 0})
         if sub:
             return sub.get("barn_id")
-    return None
+    # The subscription's own metadata rides on its invoices (basil onward);
+    # our Checkout stamps barn_id there since Directive 23.
+    return _invoice_subscription_metadata(invoice_obj).get("barn_id") or None
 
 
 async def _upsert_subscription_invoice(db, invoice_obj: dict, barn_id: str, *, extra_set: Optional[dict] = None) -> str:
     stripe_invoice_id = invoice_obj.get("id")
-    sub_id = invoice_obj.get("subscription")
+    sub_id = _invoice_subscription_id(invoice_obj)
     set_doc = {
         "barn_id": barn_id,
         "subscription_id": sub_id,
@@ -806,7 +849,7 @@ async def _h_invoice_paid(db, event):
             {
                 "$set": {
                     "barn_id": barn_id,
-                    "subscription_id": obj.get("subscription"),
+                    "subscription_id": _invoice_subscription_id(obj),
                     "stripe_invoice_id": iid,
                     "amount_cents": obj.get("amount_paid") or 0,
                     "currency": obj.get("currency"),
@@ -823,7 +866,7 @@ async def _h_invoice_paid(db, event):
             upsert=True,
         )
     # Pending-email flag (additive).
-    sub_id = obj.get("subscription")
+    sub_id = _invoice_subscription_id(obj)
     if sub_id:
         await db.subscriptions.update_one(
             {"stripe_subscription_id": sub_id},
@@ -842,7 +885,7 @@ async def _h_invoice_payment_failed(db, event):
     # Mirror Stripe's actual status — do NOT force uncollectible.
     set_doc = {
         "barn_id": barn_id,
-        "subscription_id": obj.get("subscription"),
+        "subscription_id": _invoice_subscription_id(obj),
         "stripe_invoice_id": iid,
         "stripe_customer_id": obj.get("customer"),
         "amount_cents": obj.get("amount_due") or 0,
@@ -873,7 +916,7 @@ async def _h_invoice_payment_failed(db, event):
         },
         upsert=True,
     )
-    sub_id = obj.get("subscription")
+    sub_id = _invoice_subscription_id(obj)
     if sub_id:
         await db.subscriptions.update_one(
             {"stripe_subscription_id": sub_id},
@@ -888,6 +931,8 @@ async def _h_payment_intent(db, event):
     obj = (event.get("data") or {}).get("object") or {}
     pi_id = obj.get("id")
     invoice_id = obj.get("invoice")
+    if isinstance(invoice_id, dict):
+        invoice_id = invoice_id.get("id")
     barn_id = None
     sub_id = None
     if invoice_id:
@@ -906,8 +951,12 @@ async def _h_payment_intent(db, event):
         raise _MetadataMissing(retryable=True, reason="invoice/subscription not synced for payment_intent")
     event_type = (event.get("type") or "")
     status = "succeeded" if event_type.endswith(".succeeded") else "failed"
-    charges = (obj.get("charges") or {}).get("data") or [{}]
-    payment_method = (charges[0].get("payment_method_details") or {}).get("card") or {}
+    charges = (obj.get("charges") or {}).get("data") or []
+    latest = obj.get("latest_charge")
+    if not charges and isinstance(latest, dict):
+        charges = [latest]
+    charge = charges[0] if charges else {}
+    payment_method = (charge.get("payment_method_details") or {}).get("card") or {}
     set_doc = {
         "barn_id": barn_id,
         "subscription_id": sub_id,
@@ -918,7 +967,9 @@ async def _h_payment_intent(db, event):
         "status": status,
         "payment_method_brand": payment_method.get("brand"),
         "payment_method_last4": payment_method.get("last4"),
-        "failure_message": obj.get("last_payment_error", {}).get("message"),
+        # Stripe sends `last_payment_error: null` on a succeeded intent; a bare
+        # .get on that None crashed the handler into retry_502 (Directive 23).
+        "failure_message": (obj.get("last_payment_error") or {}).get("message"),
         "processed_at": _now_iso(),
         "updated_at": _now_iso(),
     }
