@@ -277,6 +277,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ).sort([("processed_at", -1)]).to_list(length=1)
         return rows[0] if rows else None
 
+    @router.post("/admin/billing/subscriptions/{subscription_id}/resync")
+    async def resync_subscription(subscription_id: str, request: Request,
+                                  user=Depends(get_current_user)):
+        """Re-read one subscription from Stripe and rewrite the local row
+        through the webhook's own update handler (Directive 23 finding:
+        Stripe's resend of an already-processed event is answered as
+        handled, so a row a past handler mapped wrongly never heals on its
+        own). Reads Stripe, never writes to it; no money moves; no flag."""
+        _require_platform_billing_authority(user)
+        _refuse_store_managed(await _load_subscription(subscription_id), "resync")
+        from routes.subscriptions_webhook_handlers import resync_subscription_from_stripe
+        result = await resync_subscription_from_stripe(db, subscription_id)
+        entry = await _log_action(
+            db, action="resync", user=user, request=request, subscription_id=subscription_id,
+            metadata={"reason": "operator resync from Stripe", "result": result},
+        )
+        return {"ok": True, "subscription": result, "action": entry}
+
     @router.post("/admin/billing/subscriptions/{subscription_id}/refund")
     async def refund_subscription(subscription_id: str, body: RefundBody,
                                   request: Request, user=Depends(get_current_user)):
