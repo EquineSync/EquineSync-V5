@@ -397,7 +397,10 @@ def test_live_checkout_founder_proof_accepts_super_admin_and_skips_the_trial(mon
     assert checkout.json()["trial_days"] is None
     checkout_params = calls[-1]["params"]
     assert checkout_params["mode"] == "subscription"
-    assert not checkout_params.get("subscription_data")
+    sub_data = checkout_params["subscription_data"]
+    assert "trial_period_days" not in sub_data
+    assert sub_data["metadata"] == checkout_params["metadata"]
+    assert sub_data["metadata"]["barn_id"] == "barn-stripe-proof"
 
 
 def test_test_key_checkout_keeps_the_trial_even_with_the_proof_flag_set(monkeypatch):
@@ -418,7 +421,9 @@ def test_test_key_checkout_keeps_the_trial_even_with_the_proof_flag_set(monkeypa
 
     assert checkout.status_code == 200, checkout.text
     assert checkout.json()["trial_days"] == 14
-    assert calls[-1]["params"]["subscription_data"] == {"trial_period_days": 14}
+    sub_data = calls[-1]["params"]["subscription_data"]
+    assert sub_data["trial_period_days"] == 14
+    assert sub_data["metadata"]["barn_id"] == "barn-stripe-proof"
 
 
 def test_live_checkout_founder_proof_path_uses_hosted_checkout_and_integration_identifier(monkeypatch):
