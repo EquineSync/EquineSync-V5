@@ -639,7 +639,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
         success_url = f"{normalized_origin}/billing/success?session_id={{CHECKOUT_SESSION_ID}}"
         cancel_url = f"{normalized_origin}/billing/subscription?cancelled=1"
 
-        sub_data = {}
+        session_metadata = {
+            "barn_id": barn["id"],
+            "billing_scope": barn.get("billing_scope") or "facility",
+            "account_type": barn.get("account_type") or "facility",
+            "owner_user_id": user["id"],
+            "plan_tier_code": tier,
+            "billing_cycle": cycle,
+            "equinesync_managed": "true",
+        }
+        # The same metadata rides on the Subscription itself (Directive 23
+        # finding, 23 Sep 2026): Stripe delivers customer.subscription.created
+        # and the first invoice events in no fixed order relative to
+        # checkout.session.completed, and only the session carried the tenant.
+        # With the metadata on the subscription every downstream event
+        # resolves its barn on first delivery instead of waiting for a retry.
+        sub_data = {"metadata": dict(session_metadata)}
         if trial_days:
             sub_data["trial_period_days"] = trial_days
         checkout_params = {
@@ -648,18 +663,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "line_items": [{"price": price_id, "quantity": 1}],
             "success_url": success_url,
             "cancel_url": cancel_url,
-            "subscription_data": sub_data or None,
+            "subscription_data": sub_data,
             "allow_promotion_codes": True,
             "integration_identifier": _integration_identifier(),
-            "metadata": {
-                "barn_id": barn["id"],
-                "billing_scope": barn.get("billing_scope") or "facility",
-                "account_type": barn.get("account_type") or "facility",
-                "owner_user_id": user["id"],
-                "plan_tier_code": tier,
-                "billing_cycle": cycle,
-                "equinesync_managed": "true",
-            },
+            "metadata": session_metadata,
         }
         # Automatic tax is a separate, explicitly-flagged activation step —
         # never bundled in by default even once live checkout itself is on.
