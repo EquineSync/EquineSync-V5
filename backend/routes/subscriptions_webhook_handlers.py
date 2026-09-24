@@ -1007,6 +1007,41 @@ async def _h_payment_intent(db, event):
     return barn_id, ("payment_intent", status, pi_id)
 
 
+async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> dict:
+    """Operator repair path (Directive 23, 24 Sep 2026): read the subscription
+    from Stripe now and write the local row through the same code a
+    `customer.subscription.updated` webhook uses, bypassing the event
+    dedupe. Needed when an event processed successfully but an older handler
+    mapped it wrongly: Stripe's resend is (correctly) answered as already
+    handled, so the row never changes. Raises HTTPException: 404 when Stripe
+    has no such subscription or it cannot be tied to a barn, 502 on a Stripe
+    failure.
+    """
+    if not stripe_subscription_id:
+        raise HTTPException(status_code=404, detail="Subscription not found.")
+    try:
+        obj = _safe_stripe_retrieve(lambda: _retrieve_stripe_subscription(stripe_subscription_id))
+    except _TransientStripeError as ex:
+        raise HTTPException(status_code=502, detail=f"Stripe unavailable: {ex}")
+    if not obj or obj.get("id") != stripe_subscription_id:
+        raise HTTPException(status_code=404, detail="Subscription not found at Stripe.")
+    synthetic = {"type": "customer.subscription.updated", "data": {"object": obj}}
+    try:
+        barn_id, summary = await _h_subscription_updated(db, synthetic)
+    except _MetadataMissing as ex:
+        raise HTTPException(status_code=409, detail=f"Subscription cannot be tied to a barn: {ex.reason}")
+    row = await _resolve_subscription_local(db, stripe_subscription_id) or {}
+    return {
+        "barn_id": barn_id,
+        "summary": list(summary),
+        "status": row.get("status"),
+        "cancel_at_period_end": row.get("cancel_at_period_end"),
+        "cancel_at": row.get("cancel_at"),
+        "current_period_end": row.get("current_period_end"),
+        "amount_cents": row.get("amount_cents"),
+    }
+
+
 _HANDLERS = {
     "checkout.session.completed": _h_checkout_session_completed,
     "customer.subscription.created": _h_subscription_created,
