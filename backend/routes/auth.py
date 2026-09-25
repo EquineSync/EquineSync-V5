@@ -180,7 +180,9 @@ def make_current_user_dependency(db):
 
 
 def user_safe(user: dict) -> dict:
-    return {k: v for k, v in user.items() if k not in ("password_hash", "_id")}
+    """One serializer, one denylist (core.helpers.USER_SECRET_FIELDS)."""
+    from core.helpers import _user_safe
+    return _user_safe(user)
 
 
 async def user_safe_with_context(db, user: dict) -> dict:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import pathlib
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -165,3 +166,26 @@ def test_enrolment_returns_a_qr_and_a_remembered_device_skips_the_code(client, i
     h2 = {"Authorization": f"Bearer {ok['token']}"}
     assert client.post("/api/auth/mfa/disable", headers=h2, json={"code": mfa.totp_now(secret)}).status_code == 200
     assert "mfa_trusted_devices" not in db.users.find_one({"email": email})
+
+
+def test_second_factor_secrets_never_reach_the_browser(client, isolated_app_database):
+    """DEV-24-01 (Directive 24): the sign-in response and /auth/me carried the
+    account's own TOTP secret, recovery-code hashes and trusted devices. One
+    denylist strips every secret-bearing field from every user serializer."""
+    from core.helpers import USER_SECRET_FIELDS
+    email, s = _signup(client)
+    h = {"Authorization": f"Bearer {s['token']}"}
+    secret = client.post("/api/auth/mfa/enroll", headers=h).json()["secret"]
+    assert client.post("/api/auth/mfa/confirm", headers=h, json={"code": mfa.totp_now(secret)}).status_code == 200
+    challenge = client.post("/api/auth/login", json={"email": email, "password": "securepass1"}).json()["challenge"]
+    session = client.post("/api/auth/mfa/verify", json={"challenge": challenge, "code": mfa.totp_now(secret), "remember_device": True}).json()
+    me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {session['token']}"}).json()
+    for body in (session["user"], me):
+        for field in USER_SECRET_FIELDS:
+            assert field not in body, field
+        assert secret not in str(body)
+    assert me["mfa_enabled"] is True  # the non-secret flag still ships
+    # the serializer's denylist matches every secret field the auth module writes
+    src = (pathlib.Path(__file__).resolve().parents[1] / "routes" / "auth.py").read_text()
+    for field in ("mfa_secret", "mfa_pending_secret", "mfa_recovery_hashes", "mfa_trusted_devices", "session_version"):
+        assert field in src and field in USER_SECRET_FIELDS

@@ -15,8 +15,8 @@ const formatNumber = (n) => {
 
 const formatMrr = (cents) => {
   if (cents === null || cents === undefined) return "—";
-  const dollars = Math.floor(Number(cents) / 100);
-  return `$${dollars.toLocaleString("en-US")}`;
+  // Cents shown as cents (founder, 25 Sep 2026): one $14.99 subscription is not $14 of MRR.
+  return (Number(cents) / 100).toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
 
 const Card = ({ icon: Icon, label, value, trend, accent = false, testid }) => (

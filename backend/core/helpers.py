@@ -39,8 +39,25 @@ async def list_collection(coll, query=None, sort_field=None, limit=500):
     return await cursor.to_list(limit)
 
 
+# Every secret-bearing field a user document can carry. Any serializer that
+# hands a user document to a client strips these first (Directive 24 finding
+# DEV-24-01, 25 Sep 2026: the second-factor fields were reaching the browser on
+# every sign-in because the two serializers stripped only the password hash).
+# A field added here is stripped everywhere; a new secret field must be added
+# here before anything writes it.
+USER_SECRET_FIELDS = frozenset({
+    "_id",
+    "password_hash",
+    "mfa_secret",
+    "mfa_pending_secret",
+    "mfa_recovery_hashes",
+    "mfa_trusted_devices",
+    "session_version",
+})
+
+
 def _user_safe(user: dict) -> dict:
-    return {k: v for k, v in user.items() if k not in ("password_hash", "_id")}
+    return {k: v for k, v in (user or {}).items() if k not in USER_SECRET_FIELDS}
 
 
 async def _client_meta(request: Optional[Request]):
