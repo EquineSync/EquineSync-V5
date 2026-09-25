@@ -38,8 +38,7 @@ const formatTs = (iso) => {
 
 const formatMrr = (cents) => {
   if (cents == null) return "—";
-  const d = Math.floor(Number(cents) / 100);
-  return `$${d.toLocaleString("en-US")}`;
+  return (Number(cents) / 100).toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
 
 const Tile = ({ label, value, testid }) => (
