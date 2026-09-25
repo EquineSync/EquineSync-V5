@@ -84,6 +84,46 @@ const PROVIDER_TYPE_OPTIONS = [
   ["dentist", "Equine dentist"], ["hauler", "Hauler"], ["other", "Other service provider"],
 ];
 const BILLING_IDENTITY_OPTIONS = [["individual", "Individual"], ["business", "Business"]];
+
+// Founder finding 24 Sep 2026: country and state are chosen from lists, the
+// United States first and the states A to Z; outside the US and Canada the
+// state or province is typed.
+const COUNTRY_OPTIONS = [
+  "United States", "Australia", "Canada", "France", "Germany", "Ireland", "Mexico",
+  "Netherlands", "New Zealand", "United Kingdom",
+];
+const US_STATES = [
+  "Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado", "Connecticut", "Delaware",
+  "District of Columbia", "Florida", "Georgia", "Hawaii", "Idaho", "Illinois", "Indiana", "Iowa", "Kansas",
+  "Kentucky", "Louisiana", "Maine", "Maryland", "Massachusetts", "Michigan", "Minnesota", "Mississippi",
+  "Missouri", "Montana", "Nebraska", "Nevada", "New Hampshire", "New Jersey", "New Mexico", "New York",
+  "North Carolina", "North Dakota", "Ohio", "Oklahoma", "Oregon", "Pennsylvania", "Rhode Island",
+  "South Carolina", "South Dakota", "Tennessee", "Texas", "Utah", "Vermont", "Virginia", "Washington",
+  "West Virginia", "Wisconsin", "Wyoming",
+];
+const CA_PROVINCES = [
+  "Alberta", "British Columbia", "Manitoba", "New Brunswick", "Newfoundland and Labrador", "Northwest Territories",
+  "Nova Scotia", "Nunavut", "Ontario", "Prince Edward Island", "Quebec", "Saskatchewan", "Yukon",
+];
+const REGION_OPTIONS_BY_COUNTRY = { "United States": US_STATES, Canada: CA_PROVINCES };
+
+// Founder finding 24 Sep 2026: breed is chosen from an inclusive list, crosses
+// included, with Grade and Other for everything else. Values are the labels.
+const BREED_NAMES = [
+  "Akhal-Teke", "American Paint Horse", "American Quarter Horse", "American Saddlebred", "Andalusian",
+  "Appaloosa", "Appendix Quarter Horse", "Arabian", "Arabian Cross", "Belgian Draft", "Belgian Warmblood",
+  "Clydesdale", "Cob", "Connemara", "Connemara Cross", "Criollo", "Curly Horse", "Danish Warmblood",
+  "Draft Cross", "Dutch Warmblood (KWPN)", "Fell Pony", "Fjord", "Friesian", "Friesian Cross", "Gypsy Vanner",
+  "Gypsy Vanner Cross", "Hackney", "Haflinger", "Hanoverian", "Holsteiner", "Icelandic", "Irish Draught",
+  "Irish Sport Horse", "Knabstrupper", "Lipizzaner", "Lusitano", "Miniature Horse", "Missouri Fox Trotter",
+  "Morgan", "Mule", "Mustang", "National Show Horse", "New Forest Pony", "Oldenburg", "Paso Fino",
+  "Percheron", "Peruvian Paso", "Pony (unspecified)", "Pony of the Americas", "Quarter Horse Cross",
+  "Rocky Mountain Horse", "Selle Français", "Shetland Pony", "Shire", "Standardbred", "Suffolk Punch",
+  "Swedish Warmblood", "Tennessee Walking Horse", "Thoroughbred", "Thoroughbred Cross", "Trakehner",
+  "Warmblood (unspecified)", "Warmblood Cross", "Welsh Cob", "Welsh Pony", "Welsh Cross", "Westphalian",
+  "Grade / unknown", "Other",
+];
+const BREED_OPTIONS = BREED_NAMES.map((b) => [b, b]);
 const LICENSED_PROVIDER_TYPES = new Set(["veterinarian", "farrier"]);
 
 const ROLE_PROFILE_FIELDS = {
@@ -91,7 +131,8 @@ const ROLE_PROFILE_FIELDS = {
     { name: "horse_name", label: "Your horse's name", placeholder: "", required: true },
     { name: "horse_relationship", label: "Your relationship to the horse", options: HORSE_RELATIONSHIP_OPTIONS, required: true },
     { name: "facility_association", label: "Stable or facility (if applicable)", placeholder: "Where the horse is kept" },
-    { name: "horse_breed", label: "Breed", placeholder: "Optional" },
+    { name: "horse_breed", label: "Breed", options: BREED_OPTIONS },
+    { name: "horse_age", label: "Age (years)", type: "number", min: 0, max: 50, placeholder: "Optional" },
     { name: "discipline", label: "Discipline", placeholder: "Dressage, jumping, trail…" },
   ],
   rider: [
@@ -261,12 +302,13 @@ export default function Signup() {
 
   const [stepIdx, setStepIdx] = useState(0);
   const [form, setForm] = useState({
-    full_name: "",
+    first_name: "",
+    last_name: "",
     email: "",
     phone: "",
     password: "",
     location: "",
-    country: "",
+    country: "United States",
     state: "",
     accept_terms: false,
     accept_privacy: false,
@@ -318,7 +360,8 @@ export default function Signup() {
 
   const canProceedStep0 = useMemo(() => {
     const basics =
-      form.full_name.trim().length >= 2 &&
+      form.first_name.trim().length >= 1 &&
+      form.last_name.trim().length >= 1 &&
       /\S+@\S+\.\S+/.test(form.email) &&
       form.password.length >= 8 &&
       !!form.role;
@@ -341,7 +384,7 @@ export default function Signup() {
       const payload = {
         email: form.email.trim().toLowerCase(),
         password: form.password,
-        full_name: form.full_name.trim(),
+        full_name: `${form.first_name.trim()} ${form.last_name.trim()}`.trim(),
         role: form.role,
         phone: form.phone.trim() || null,
         location: form.location || null,
@@ -582,13 +625,24 @@ export default function Signup() {
               )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <Field label="Full name" required>
+                <Field label="First name" required>
                   <input
-                    value={form.full_name}
-                    onChange={(e) => updateForm("full_name", e.target.value)}
+                    value={form.first_name}
+                    onChange={(e) => updateForm("first_name", e.target.value)}
                     className={inputCls}
-                    data-testid="signup-full-name"
-                    placeholder="Jane Doe"
+                    data-testid="signup-first-name"
+                    autoComplete="given-name"
+                    placeholder="Jane"
+                  />
+                </Field>
+                <Field label="Last name" required>
+                  <input
+                    value={form.last_name}
+                    onChange={(e) => updateForm("last_name", e.target.value)}
+                    className={inputCls}
+                    data-testid="signup-last-name"
+                    autoComplete="family-name"
+                    placeholder="Doe"
                   />
                 </Field>
                 <Field label="Email" required>
@@ -610,32 +664,53 @@ export default function Signup() {
                     placeholder={requiresDecidedFields ? "Mobile or business phone" : "Optional"}
                   />
                 </Field>
-                <Field label="Location">
+                <Field label="City">
                   <input
                     value={form.location}
                     onChange={(e) => updateForm("location", e.target.value)}
                     className={inputCls}
                     data-testid="signup-location"
-                    placeholder="City, State"
+                    autoComplete="address-level2"
+                    placeholder="Optional"
                   />
                 </Field>
                 <Field label="Country" required={requiresDecidedFields}>
-                  <input
+                  <select
                     value={form.country}
-                    onChange={(e) => updateForm("country", e.target.value)}
+                    onChange={(e) => { updateForm("country", e.target.value); updateForm("state", ""); }}
                     className={inputCls}
                     data-testid="signup-country"
-                    placeholder="United States"
-                  />
+                    autoComplete="country-name"
+                  >
+                    {COUNTRY_OPTIONS.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
                 </Field>
-                <Field label="State or province" required={requiresDecidedFields}>
-                  <input
-                    value={form.state}
-                    onChange={(e) => updateForm("state", e.target.value)}
-                    className={inputCls}
-                    data-testid="signup-state"
-                    placeholder="Kentucky"
-                  />
+                <Field label={form.country === "Canada" ? "Province or territory" : "State or province"} required={requiresDecidedFields}>
+                  {REGION_OPTIONS_BY_COUNTRY[form.country] ? (
+                    <select
+                      value={form.state}
+                      onChange={(e) => updateForm("state", e.target.value)}
+                      className={inputCls}
+                      data-testid="signup-state"
+                      autoComplete="address-level1"
+                    >
+                      <option value="">Choose…</option>
+                      {REGION_OPTIONS_BY_COUNTRY[form.country].map((r) => (
+                        <option key={r} value={r}>{r}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      value={form.state}
+                      onChange={(e) => updateForm("state", e.target.value)}
+                      className={inputCls}
+                      data-testid="signup-state"
+                      autoComplete="address-level1"
+                      placeholder="State, province or region"
+                    />
+                  )}
                 </Field>
                 {needsBirthdate && (
                   <Field label="Date of birth" required full>
@@ -794,6 +869,10 @@ export default function Signup() {
                       />
                     ) : (
                       <input
+                        type={f.type || "text"}
+                        inputMode={f.type === "number" ? "numeric" : undefined}
+                        min={f.min}
+                        max={f.max}
                         value={profile[f.name] || ""}
                         onChange={(e) => updateProfile(f.name, e.target.value)}
                         className={inputCls}

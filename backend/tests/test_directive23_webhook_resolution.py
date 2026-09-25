@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 
+from bson import ObjectId
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -182,3 +184,71 @@ def test_operator_resync_needs_platform_billing_authority(monkeypatch):
     r = client.post("/api/admin/billing/subscriptions/sub_d23/resync")
     assert r.status_code == 403, r.text
     assert db.subscriptions.rows[0].get("cancel_at_period_end") is None
+
+
+# ---------------------------------------------------------------------------
+# FD-2026-09-24-33: the generic repair path and the operator note
+# ---------------------------------------------------------------------------
+
+def test_generic_resync_rewrites_a_paid_invoice_from_stripe(monkeypatch):
+    db = _FakeDB()
+    _seed_local_sub(db)
+    stripe_invoice = {
+        "id": "in_d23_paid", "customer": "cus_d23", "status": "paid", "amount_paid": 1499, "currency": "usd",
+        "parent": {"type": "subscription_details", "subscription_details": {"subscription": "sub_d23"}},
+        "status_transitions": {"paid_at": 1790000050},
+    }
+    monkeypatch.setattr("routes.subscriptions_webhook_handlers._retrieve_stripe_invoice", lambda iid: stripe_invoice)
+    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "email": "f@x"})
+    r = client.post("/api/admin/billing/resync", json={"kind": "invoice", "stripe_id": "in_d23_paid"})
+    assert r.status_code == 200, r.text
+    body = r.json()["object"]
+    assert body["kind"] == "invoice" and body["event_type"] == "invoice.paid" and body["paid_at"]
+    assert db.subscription_invoices.rows[0]["barn_id"] == "barn-stripe-proof"
+    assert any(row["action"] == "resync" and row["kind"] == "invoice" for row in db.billing_actions.rows)
+
+
+def test_generic_resync_rewrites_a_succeeded_payment_intent_and_refuses_an_unsettled_one(monkeypatch):
+    db = _FakeDB()
+    _seed_local_sub(db)
+    intents = {
+        "pi_d23_ok": {"id": "pi_d23_ok", "customer": "cus_d23", "status": "succeeded", "amount": 1499, "currency": "usd",
+                      "invoice": None, "last_payment_error": None,
+                      "latest_charge": {"id": "ch_x", "payment_method_details": {"card": {"brand": "visa", "last4": "4242"}}}},
+        "pi_d23_pending": {"id": "pi_d23_pending", "customer": "cus_d23", "status": "processing", "amount": 1499, "currency": "usd"},
+    }
+    monkeypatch.setattr("routes.subscriptions_webhook_handlers._retrieve_stripe_payment_intent", lambda pid: intents[pid])
+    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "email": "f@x"})
+    ok = client.post("/api/admin/billing/resync", json={"kind": "payment_intent", "stripe_id": "pi_d23_ok"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["object"]["status"] == "succeeded"
+    assert db.payments.rows[0]["payment_method_last4"] == "4242"
+    pending = client.post("/api/admin/billing/resync", json={"kind": "payment_intent", "stripe_id": "pi_d23_pending"})
+    assert pending.status_code == 409, pending.text
+    assert client.post("/api/admin/billing/resync", json={"kind": "charge", "stripe_id": "ch_x"}).status_code == 422
+
+
+def test_generic_resync_needs_platform_billing_authority(monkeypatch):
+    db = _FakeDB()
+    monkeypatch.setattr("routes.subscriptions_webhook_handlers._retrieve_stripe_invoice",
+                        lambda iid: (_ for _ in ()).throw(AssertionError("Stripe must not be called")))
+    client = _admin_client(db, {"id": "mgr-1", "role": "barn_manager", "email": "m@x"})
+    assert client.post("/api/admin/billing/resync", json={"kind": "invoice", "stripe_id": "in_x"}).status_code == 403
+
+
+def test_operator_note_on_a_webhook_event_row_is_stored_and_audited():
+    db = _FakeDB()
+    oid = ObjectId()
+    db.billing_events.rows.append({"_id": oid, "id": "evt_aug", "stripe_event_id": "evt_aug", "event_type": "invoice.voided",
+                                   "processing_status": "unknown_event", "retry_count": 0})
+    client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "email": "f@x"})
+    ref = f"ae_{oid}"
+    r = client.post(f"/api/admin/billing/webhook-events/{ref}/note", json={"note": "19 Aug: unknown event type at the time; no action."})
+    assert r.status_code == 200, r.text
+    row = db.billing_events.rows[0]
+    assert row["operator_note"].startswith("19 Aug") and row["operator_note_at"] and row["operator_note_by"] == "founder-1"
+    assert row["processing_status"] == "unknown_event"  # annotated, never cleared
+    assert client.post(f"/api/admin/billing/webhook-events/{ref}/note", json={"note": ""}).status_code == 422
+    assert client.post("/api/admin/billing/webhook-events/ae_nothex/note", json={"note": "x"}).status_code == 404
+    denied = _admin_client(db, {"id": "mgr-1", "role": "barn_manager", "email": "m@x"})
+    assert denied.post(f"/api/admin/billing/webhook-events/{ref}/note", json={"note": "x"}).status_code == 403

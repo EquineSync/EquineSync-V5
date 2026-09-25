@@ -150,6 +150,17 @@ def _require_live_provider_payments_guard() -> bool:
     return True
 
 
+class ResyncBody(BaseModel):
+    """FD-2026-09-24-33: one Stripe object, re-read and rewritten locally."""
+    kind: str
+    stripe_id: str
+
+
+class WebhookEventNoteBody(BaseModel):
+    """An audited operator note on a webhook event row (never a deletion)."""
+    note: str
+
+
 class RefundBody(BaseModel):
     amount_cents: Optional[int] = Field(
         None, gt=0, description="Partial refund amount; omit for a full refund of the latest payment.")
@@ -276,6 +287,55 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"subscription_id": subscription_id, "status": "succeeded"}, {"_id": 0},
         ).sort([("processed_at", -1)]).to_list(length=1)
         return rows[0] if rows else None
+
+    @router.post("/admin/billing/resync")
+    async def resync_object(body: ResyncBody, request: Request, user=Depends(get_current_user)):
+        """Generic operator resync (FD-2026-09-24-33): a subscription, invoice
+        or payment intent re-read from Stripe and rewritten through its
+        webhook handler, bypassing the event dedupe. Reads Stripe, never
+        writes to it; no money moves; no flag."""
+        _require_platform_billing_authority(user)
+        from routes.subscriptions_webhook_handlers import RESYNC_KINDS, resync_from_stripe
+        kind = (body.kind or "").strip().lower()
+        if kind not in RESYNC_KINDS:
+            raise HTTPException(422, f"kind must be one of {', '.join(RESYNC_KINDS)}.")
+        stripe_id = (body.stripe_id or "").strip()
+        if kind == "subscription":
+            _refuse_store_managed(await _load_subscription(stripe_id), "resync")
+        result = await resync_from_stripe(db, kind, stripe_id)
+        entry = await _log_action(
+            db, action="resync", user=user, request=request,
+            subscription_id=result.get("subscription_id") or (stripe_id if kind == "subscription" else ""),
+            metadata={"reason": f"operator resync of {kind} from Stripe", "kind": kind, "result": result},
+        )
+        return {"ok": True, "object": result, "action": entry}
+
+    @router.post("/admin/billing/webhook-events/{admin_ref}/note")
+    async def note_webhook_event(admin_ref: str, body: WebhookEventNoteBody, request: Request,
+                                 user=Depends(get_current_user)):
+        """An operator note on one webhook event row, shown on the Billing
+        control center (FD-2026-09-24-33: the August rows are annotated,
+        never cleared). Addressed by the same opaque admin_ref the portal
+        shows; the row's Stripe ids stay unexposed."""
+        _require_platform_billing_authority(user)
+        from routes.admin_portal._helpers import _resolve_admin_ref
+        note = (body.note or "").strip()
+        if not note or len(note) > 500:
+            raise HTTPException(422, "A note is 1 to 500 characters.")
+        oid = _resolve_admin_ref("ae", admin_ref)
+        now = _now_iso()
+        res = await db.billing_events.update_one(
+            {"_id": oid},
+            {"$set": {"operator_note": note, "operator_note_at": now, "operator_note_by": user.get("id")}},
+        )
+        if not getattr(res, "matched_count", 0):
+            raise HTTPException(404, "Not found.")
+        await audit.record(
+            action="admin.billing.webhook_event_note", user=user, request=request,
+            resource_type="billing_event", resource_id=admin_ref, outcome="success", status_code=200,
+            metadata={"note": note},
+        )
+        return {"ok": True, "admin_ref": admin_ref, "operator_note": note, "operator_note_at": now}
 
     @router.post("/admin/billing/subscriptions/{subscription_id}/resync")
     async def resync_subscription(subscription_id: str, request: Request,

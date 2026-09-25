@@ -309,6 +309,11 @@ function EventsTab() {
                   <td className="px-4 py-3 text-equinesync-graphite/75">{ev.facility_name || ev.barn_id || "—"}</td>
                   <td className="px-4 py-3">
                     {ev.processing_status ? <UserStatusBadge value={ev.processing_status} /> : <span className="text-equinesync-graphite/35">—</span>}
+                    {ev.operator_note ? (
+                      <div className="text-equinesync-graphite/65 text-[11.5px] mt-1" data-testid={`admin-billing-event-note-${ev.admin_ref}`}>
+                        Note: {ev.operator_note}
+                      </div>
+                    ) : null}
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell">{ev.retry_count ?? 0}</td>
                   <td className="px-4 py-3 text-equinesync-graphite/65 hidden lg:table-cell">{formatTs(ev.event_created_at)}</td>

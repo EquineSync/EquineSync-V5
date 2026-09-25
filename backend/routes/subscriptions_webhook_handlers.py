@@ -440,6 +440,14 @@ def _retrieve_stripe_subscription(stripe_subscription_id: str):
     return stripe_client().v1.subscriptions.retrieve(stripe_subscription_id)
 
 
+def _retrieve_stripe_invoice(stripe_invoice_id: str):
+    return stripe_client().v1.invoices.retrieve(stripe_invoice_id)
+
+
+def _retrieve_stripe_payment_intent(stripe_payment_intent_id: str):
+    return stripe_client().v1.payment_intents.retrieve(stripe_payment_intent_id)
+
+
 # ----------------------------------------------------------------------
 # Per-event handlers — each returns (barn_id, summary_parts_tuple)
 # ----------------------------------------------------------------------
@@ -1040,6 +1048,55 @@ async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> di
         "current_period_end": row.get("current_period_end"),
         "amount_cents": row.get("amount_cents"),
     }
+
+
+RESYNC_KINDS = ("subscription", "invoice", "payment_intent")
+
+
+async def resync_from_stripe(db, kind: str, stripe_id: str) -> dict:
+    """Operator repair path, generalised (FD-2026-09-24-33): read one Stripe
+    object now and write the local row through the same handler its webhook
+    would run, bypassing the event dedupe. `kind` is subscription, invoice or
+    payment_intent. Stripe is only read. Raises HTTPException: 422 for an
+    unknown kind, 404 when Stripe has no such object, 409 when it cannot be
+    tied to a barn or is not in a settled state, 502 on a Stripe failure.
+    """
+    if kind == "subscription":
+        return await resync_subscription_from_stripe(db, stripe_id)
+    if kind not in RESYNC_KINDS:
+        raise HTTPException(status_code=422, detail=f"kind must be one of {', '.join(RESYNC_KINDS)}.")
+    if not stripe_id:
+        raise HTTPException(status_code=404, detail="Object not found.")
+    retriever = _retrieve_stripe_invoice if kind == "invoice" else _retrieve_stripe_payment_intent
+    try:
+        obj = _safe_stripe_retrieve(lambda: retriever(stripe_id))
+    except _TransientStripeError as ex:
+        raise HTTPException(status_code=502, detail=f"Stripe unavailable: {ex}")
+    if not obj or obj.get("id") != stripe_id:
+        raise HTTPException(status_code=404, detail=f"{kind.replace('_', ' ').capitalize()} not found at Stripe.")
+    status = (obj.get("status") or "").lower()
+    if kind == "invoice":
+        # The handler that writes the most for the invoice's current state.
+        event_type = "invoice.paid" if status == "paid" else ("invoice.created" if status == "draft" else "invoice.finalized")
+    else:
+        if status == "succeeded":
+            event_type = "payment_intent.succeeded"
+        elif status in {"canceled", "requires_payment_method"} and obj.get("last_payment_error"):
+            event_type = "payment_intent.payment_failed"
+        else:
+            raise HTTPException(status_code=409, detail=f"Payment intent is {status or 'unsettled'}; only a succeeded or failed intent can be resynced.")
+    synthetic = {"type": event_type, "data": {"object": obj}}
+    try:
+        barn_id, summary = await _HANDLERS[event_type](db, synthetic)
+    except _MetadataMissing as ex:
+        raise HTTPException(status_code=409, detail=f"{kind.replace('_', ' ').capitalize()} cannot be tied to a barn: {ex.reason}")
+    if kind == "invoice":
+        row = await db.subscription_invoices.find_one({"stripe_invoice_id": stripe_id}, {"_id": 0}) or {}
+        fields = {k: row.get(k) for k in ("status", "amount_cents", "paid_at", "period_end", "subscription_id")}
+    else:
+        row = await db.payments.find_one({"stripe_payment_intent_id": stripe_id}, {"_id": 0}) or {}
+        fields = {k: row.get(k) for k in ("status", "amount_cents", "stripe_invoice_id", "subscription_id")}
+    return {"kind": kind, "event_type": event_type, "barn_id": barn_id, "summary": list(summary), **fields}
 
 
 _HANDLERS = {
