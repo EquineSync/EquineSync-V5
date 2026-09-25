@@ -118,6 +118,7 @@ _BILLING_EVENT_SAFE_FIELDS = {
     "barn_id": 1,
     "processing_status": 1, "processed_at": 1, "retry_count": 1,
     "last_error_class": 1, "created_at": 1, "updated_at": 1,
+    "operator_note": 1, "operator_note_at": 1,
     # `summary` intentionally omitted — it can include raw Stripe IDs
     # from various entity types (e.g. "payment_intent.succeeded ·
     # pi_xxxx"). Admin-5 surfaces event_type + status + retry_count
