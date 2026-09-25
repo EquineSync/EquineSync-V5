@@ -7,7 +7,7 @@ import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
 
 const fmtMoney = (value) => {
   const n = Number(value || 0);
-  return n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+  return n.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
 
 const csvCell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
