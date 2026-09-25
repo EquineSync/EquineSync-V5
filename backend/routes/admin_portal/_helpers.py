@@ -41,8 +41,11 @@ from fastapi import HTTPException
 # ----------------------------------------------------------------------
 SECTION_CAPABILITIES: Dict[str, List[str]] = {
     "dashboard":     ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
-    "users":         ["super_admin", "platform_admin", "support_admin"],
-    "platform_roles": ["super_admin"],  # FD-2026-09-20-28 PA-04: the holders page
+    # F-24-1 (25 Sep 2026, founder-accepted): the auditor role reads the Users
+    # view and the holders page so attestation reads need not be the
+    # super_admin's; it mutates nothing (users.py's actor matrix).
+    "users":         ["super_admin", "platform_admin", "support_admin", "read_only_auditor"],
+    "platform_roles": ["super_admin", "read_only_auditor"],  # FD-2026-09-20-28 PA-04, amended by F-24-1
     "facilities":    ["super_admin", "platform_admin", "support_admin"],
     "horses":        ["super_admin", "platform_admin", "support_admin"],
     "approvals":     ["super_admin", "platform_admin"],

@@ -176,7 +176,7 @@ def _seed_holders(db: _DB):
     return db
 
 
-def test_the_holders_page_lists_platform_roles_for_super_admin_only(monkeypatch):
+def test_the_holders_page_lists_platform_roles_for_super_admin_and_the_auditor(monkeypatch):
     seen = _capture_audit(monkeypatch)
     db = _seed_holders(_DB())
     r = _portal_client(db, db.users.rows[0]).get("/api/admin/portal/platform-roles")
@@ -191,16 +191,19 @@ def test_the_holders_page_lists_platform_roles_for_super_admin_only(monkeypatch)
     assert "client@barn.test" not in r.text and "password" not in r.text.lower()
     assert body["assignment_path"] == "scripts/bootstrap_platform_admin.py"
     assert any(rec["action"] == "admin.platform_roles.listed" for rec in seen["records"])
-    # every other platform role is refused
-    for role in sorted(PLATFORM_ROLES - {"super_admin"}):
+    # F-24-1: the auditor reads it too (attestation reads); every other role is refused
+    r_aud = _portal_client(db, {**db.users.rows[1], "platform_role": "read_only_auditor"}).get("/api/admin/portal/platform-roles")
+    assert r_aud.status_code == 200 and r_aud.json()["count"] == 2
+    for role in sorted(PLATFORM_ROLES - {"super_admin", "read_only_auditor"}):
         r2 = _portal_client(db, {**db.users.rows[1], "platform_role": role}).get("/api/admin/portal/platform-roles")
         assert r2.status_code == 403, (role, r2.text)
 
 
-def test_section_maps_and_sidebar_carry_the_page_for_super_admin_only():
-    assert SECTION_CAPABILITIES["platform_roles"] == ["super_admin"]
+def test_section_maps_and_sidebar_carry_the_page_for_super_admin_and_the_auditor():
+    assert SECTION_CAPABILITIES["platform_roles"] == ["super_admin", "read_only_auditor"]
+    assert "read_only_auditor" in SECTION_CAPABILITIES["users"]
     perms = (ROOT / "frontend" / "src" / "lib" / "permissions.js").read_text(encoding="utf-8")
-    assert 'platform_roles: ["super_admin"]' in perms
+    assert 'platform_roles: ["super_admin", "read_only_auditor"]' in perms
     sidebar = (ROOT / "frontend" / "src" / "pages" / "admin" / "AdminSidebar.jsx").read_text(encoding="utf-8")
     assert 'key: "platform_roles"' in sidebar and '"/admin/portal/platform-roles"' in sidebar
     app = (ROOT / "frontend" / "src" / "App.js").read_text(encoding="utf-8")

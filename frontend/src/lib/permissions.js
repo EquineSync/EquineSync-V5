@@ -87,8 +87,8 @@ export const canAccessAdminPortal = (user) => isPlatformAdmin(user);
 // (see test_admin_portal_admin7b.py::test_frontend_section_caps_mirror_matches_backend).
 export const ADMIN_SECTION_CAPS = {
   dashboard:     ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
-  users:         ["super_admin", "platform_admin", "support_admin"],
-  platform_roles: ["super_admin"],
+  users:         ["super_admin", "platform_admin", "support_admin", "read_only_auditor"],
+  platform_roles: ["super_admin", "read_only_auditor"],
   facilities:    ["super_admin", "platform_admin", "support_admin"],
   horses:        ["super_admin", "platform_admin", "support_admin"],
   approvals:     ["super_admin", "platform_admin"],
