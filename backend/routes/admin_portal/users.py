@@ -214,7 +214,7 @@ def register(router, ctx) -> None:
         database query. Email, role, set-at and set-by (the bootstrap
         script's audit entry); nothing else about the account. No route
         sets a platform role; the only path is scripts/bootstrap_platform_admin.py."""
-        require_platform_role(user, "super_admin")
+        require_platform_role(user, "super_admin", "read_only_auditor")
         rows = await db.users.find(
             {"platform_role": {"$in": sorted(PLATFORM_ROLES)}},
             {"_id": 0, "id": 1, "email": 1, "platform_role": 1, "platform_role_updated_at": 1, "full_name": 1},
