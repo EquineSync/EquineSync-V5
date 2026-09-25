@@ -22,6 +22,21 @@ test("a challenge turns the form into the code step, then the code signs in", as
   expect(screen.getByTestId("login-submit")).toBeDisabled();
   fireEvent.change(screen.getByTestId("login-mfa-code"), { target: { value: "123456" } });
   fireEvent.click(screen.getByTestId("login-submit"));
-  await waitFor(() => expect(mockVerifyMfa).toHaveBeenCalledWith("chal", "123456"));
+  await waitFor(() => expect(mockVerifyMfa).toHaveBeenCalledWith("chal", "123456", true));
   await waitFor(() => expect(mockNavigate).toHaveBeenCalled());
+});
+
+
+test("unticking remember-this-device sends false", async () => {
+  mockLogin.mockResolvedValue({ mfa_required: true, challenge: "chal" });
+  mockVerifyMfa.mockResolvedValue({ id: "u1", role: "barn_manager" });
+  render(<MemoryRouter><Login /></MemoryRouter>);
+  fireEvent.change(screen.getByTestId("login-email"), { target: { value: "ada@example.test" } });
+  fireEvent.change(screen.getByTestId("login-password"), { target: { value: "securepass1" } });
+  fireEvent.click(screen.getByTestId("login-submit"));
+  expect(await screen.findByTestId("login-mfa-remember")).toBeChecked();
+  fireEvent.click(screen.getByTestId("login-mfa-remember"));
+  fireEvent.change(screen.getByTestId("login-mfa-code"), { target: { value: "654321" } });
+  fireEvent.click(screen.getByTestId("login-submit"));
+  await waitFor(() => expect(mockVerifyMfa).toHaveBeenCalledWith("chal", "654321", false));
 });

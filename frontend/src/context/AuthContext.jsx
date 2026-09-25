@@ -6,6 +6,9 @@ import { configureStoreBilling, logOutStoreBilling } from "../native/storeBillin
 
 const AuthContext = createContext(null);
 
+// Trusted-device token for the second factor; the server decides whether it still counts.
+const DEVICE_KEY = "equine_mfa_device";
+
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -36,14 +39,20 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const login = useCallback(async (email, password) => {
-    const { data } = await api.post("/auth/login", { email, password });
+    // A remembered device (see verifyMfa) skips the second factor for 30 days.
+    let device_token = null;
+    try { device_token = localStorage.getItem(DEVICE_KEY); } catch { device_token = null; }
+    const { data } = await api.post("/auth/login", device_token ? { email, password, device_token } : { email, password });
     // G1 WS-E (ES-FEAT-IDENTITY-004): the account has a second factor; no session yet.
     if (data?.mfa_required) return { mfa_required: true, challenge: data.challenge };
     return finishSession(data);
   }, [finishSession]);
 
-  const verifyMfa = useCallback(async (challenge, code) => {
-    const { data } = await api.post("/auth/mfa/verify", { challenge, code });
+  const verifyMfa = useCallback(async (challenge, code, rememberDevice = false) => {
+    const { data } = await api.post("/auth/mfa/verify", { challenge, code, remember_device: !!rememberDevice });
+    try {
+      if (data?.device_token) localStorage.setItem(DEVICE_KEY, data.device_token);
+    } catch { /* storage unavailable: the code is asked again next time */ }
     return finishSession(data);
   }, [finishSession]);
 
