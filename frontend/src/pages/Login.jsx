@@ -14,6 +14,7 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   // G1 WS-E (ES-FEAT-IDENTITY-004): second-factor step
   const [mfa, setMfa] = useState(null);
+  const [rememberDevice, setRememberDevice] = useState(true);
   const [code, setCode] = useState("");
   const [showForgot, setShowForgot] = useState(false);
   const [forgotEmail, setForgotEmail] = useState("");
@@ -42,7 +43,7 @@ export default function Login() {
     setErr(""); setLoading(true);
     try {
       if (mfa) {
-        const u = await verifyMfa(mfa.challenge, code);
+        const u = await verifyMfa(mfa.challenge, code, rememberDevice);
         navigate(resolvePostLoginPath(u), { replace: true });
         return;
       }
@@ -128,6 +129,10 @@ export default function Login() {
                 <label className="label-eyebrow block mb-2">Code from your authenticator app</label>
                 <input type="text" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} autoFocus
                   placeholder="6 digits, or a recovery code" data-testid="login-mfa-code" className="input-field" />
+                <label className="flex items-center gap-2 mt-3 text-[13px] text-equine-ivory">
+                  <input type="checkbox" checked={rememberDevice} onChange={(e) => setRememberDevice(e.target.checked)} data-testid="login-mfa-remember" className="h-4 w-4" />
+                  Remember this device for 30 days
+                </label>
                 <div className="text-[12px] text-equine-silver/70 mt-2">Lost the app? A recovery code works once. <button type="button" onClick={() => { setMfa(null); setCode(""); }} className="underline" data-testid="login-mfa-back">Start over</button></div>
               </div>
             )}

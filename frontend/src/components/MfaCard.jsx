@@ -39,7 +39,7 @@ export default function MfaCard({ className = "" }) {
         <div>
           <div className="label-eyebrow">Sign-in</div>
           <h3 className="font-display text-2xl text-equine-ivory mt-1 flex items-center gap-2"><KeyRound className="w-5 h-5 text-equine-lilac" /> Second factor</h3>
-          <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">A code from an authenticator app (any that speaks TOTP) at every sign-in, with eight one-time recovery codes for a lost phone.</p>
+          <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">A code from an authenticator app (any that speaks TOTP) when you sign in on a new device, with eight one-time recovery codes for a lost phone. A device you choose to remember skips the code for 30 days.</p>
         </div>
         <StatusPill tone={status.enabled ? "success" : "neutral"} data-testid="mfa-status">{status.enabled ? `on · ${status.recovery_codes_left} recovery codes left` : "off"}</StatusPill>
       </div>
@@ -53,7 +53,14 @@ export default function MfaCard({ className = "" }) {
       {!status.enabled && !enrol && <button type="button" onClick={start} disabled={busy} data-testid="mfa-enrol" className="btn-primary mt-4 disabled:opacity-50">Turn on</button>}
       {enrol && (
         <form onSubmit={confirm} className="mt-4 space-y-3" data-testid="mfa-enrol-form">
-          <div className="text-[13px] text-equine-ivory">Add EquineSync to your authenticator app with this key, then enter the code it shows.</div>
+          <div className="text-[13px] text-equine-ivory">Scan this with your authenticator app, then enter the code it shows.</div>
+          {enrol.qr_svg ? (
+            <div className="inline-block rounded-lg bg-white p-2" data-testid="mfa-qr">
+              <img alt="QR code for your authenticator app" width={184} height={184}
+                src={`data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(enrol.qr_svg)))}`} />
+            </div>
+          ) : null}
+          <div className="text-[12px] text-equine-silver/70">Can't scan? Type this key into the app instead.</div>
           <div className="font-mono text-[14px] tracking-wider text-equine-ivory break-all" data-testid="mfa-secret">{enrol.secret}</div>
           <a href={enrol.otpauth_uri} className="text-[12px] text-equine-lilac underline break-all">Open in an authenticator app on this device</a>
           <input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" placeholder="6-digit code" data-testid="mfa-confirm-code" className={input} />

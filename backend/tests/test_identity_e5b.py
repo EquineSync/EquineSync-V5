@@ -122,3 +122,46 @@ def test_delegation_grants_a_capability_for_a_window_and_the_session_honours_it(
     db.incidents.insert_one({"id": "inc2", "barn_id": BARN, "type": "injury", "title": "Kick", "description": "x", "severity": "mild", "occurred_at": "2026-09-23T07:00:00Z", "status": "open", "escalations": []})
     assert client.post("/api/incidents/inc2/resolve", headers=groom, json={"resolution": "x"}).status_code == 403
     assert {a["action"] for a in db.audit_log.find({"resource_type": "delegation"})} == {"delegation.granted", "delegation.revoked"}
+
+
+def test_enrolment_returns_a_qr_and_a_remembered_device_skips_the_code(client, isolated_app_database):
+    """Founder findings 24 Sep 2026: the enrol card had no QR code, and every
+    sign-in asked for a code. The enrol response carries the otpauth URI as an
+    SVG QR; a verify with remember_device returns a device token that lets the
+    next sign-in skip the challenge; turning the factor off or signing out
+    everywhere forgets the device."""
+    db = isolated_app_database
+    email, s = _signup(client)
+    h = {"Authorization": f"Bearer {s['token']}"}
+    enrol = client.post("/api/auth/mfa/enroll", headers=h).json()
+    assert enrol["qr_svg"].startswith("<?xml") and "<svg" in enrol["qr_svg"]
+    secret = enrol["secret"]
+    assert client.post("/api/auth/mfa/confirm", headers=h, json={"code": mfa.totp_now(secret)}).status_code == 200
+
+    challenge = client.post("/api/auth/login", json={"email": email, "password": "securepass1"}).json()["challenge"]
+    plain = client.post("/api/auth/mfa/verify", json={"challenge": challenge, "code": mfa.totp_now(secret)}).json()
+    assert "device_token" not in plain
+    challenge = client.post("/api/auth/login", json={"email": email, "password": "securepass1"}).json()["challenge"]
+    remembered = client.post("/api/auth/mfa/verify", json={"challenge": challenge, "code": mfa.totp_now(secret), "remember_device": True}).json()
+    device = remembered["device_token"]
+    assert device and remembered["device_token_days"] == 30
+    assert len(db.users.find_one({"email": email})["mfa_trusted_devices"]) == 1
+    assert device not in str(db.users.find_one({"email": email}))  # only a hash of its id is stored
+
+    # the remembered device signs straight in; a forged or foreign token does not
+    direct = client.post("/api/auth/login", json={"email": email, "password": "securepass1", "device_token": device})
+    assert direct.status_code == 200 and direct.json().get("token") and not direct.json().get("mfa_required")
+    assert client.post("/api/auth/login", json={"email": email, "password": "securepass1", "device_token": "junk"}).json()["mfa_required"] is True
+    assert client.post("/api/auth/login", json={"email": email, "password": "securepass1", "device_token": remembered["token"]}).json()["mfa_required"] is True
+    assert db.audit_log.count_documents({"action": "auth.login.mfa_trusted_device"}) == 1
+
+    # sign out everywhere forgets the device
+    hh = {"Authorization": f"Bearer {direct.json()['token']}"}
+    assert client.post("/api/auth/logout-all", headers=hh).status_code == 200
+    again = client.post("/api/auth/login", json={"email": email, "password": "securepass1", "device_token": device}).json()
+    assert again["mfa_required"] is True
+    # and so does turning the factor off, after a fresh remembered device
+    ok = client.post("/api/auth/mfa/verify", json={"challenge": again["challenge"], "code": mfa.totp_now(secret), "remember_device": True}).json()
+    h2 = {"Authorization": f"Bearer {ok['token']}"}
+    assert client.post("/api/auth/mfa/disable", headers=h2, json={"code": mfa.totp_now(secret)}).status_code == 200
+    assert "mfa_trusted_devices" not in db.users.find_one({"email": email})

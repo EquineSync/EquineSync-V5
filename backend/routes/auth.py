@@ -237,6 +237,10 @@ class MfaVerifyBody(BaseModel):
     """G1 WS-E (ES-FEAT-IDENTITY-004): second step of sign-in."""
     challenge: str
     code: str
+    # Founder finding 24 Sep 2026: a code at every sign-in is too much for a
+    # phone in a barn. True asks for a device token that skips the second
+    # factor on this browser for TRUSTED_DEVICE_DAYS.
+    remember_device: bool = False
 
 
 class MfaCodeBody(BaseModel):
@@ -248,6 +252,9 @@ class LoginBody(BaseModel):
     # used by seed accounts + integration tests) aren't rejected upstream.
     email: str
     password: str
+    # A trusted-device token from an earlier "remember this device"; ignored
+    # unless it is valid, unexpired and still listed on the account.
+    device_token: Optional[str] = None
 
 
 class RefreshBody(BaseModel):
@@ -716,10 +723,39 @@ def build_router(db) -> APIRouter:
             )
         # G1 WS-E (ES-FEAT-IDENTITY-004): a second factor, when the account has one.
         if user.get("mfa_enabled"):
+            if body.device_token and await _trusted_device_ok(user, body.device_token):
+                await audit.record(action="auth.login.mfa_trusted_device", user=user, request=request, resource_type="session", resource_id=user["id"])
+                return await _issue_session(user, request, ua, ip)
             challenge = pyjwt.encode({"sub": user["id"], "purpose": "mfa", "jti": uuid.uuid4().hex, "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}, JWT_SECRET, algorithm=JWT_ALG)
             await audit.record(action="auth.login.mfa_required", user=user, request=request, resource_type="session", resource_id=user["id"])
             return {"mfa_required": True, "challenge": challenge, "expires_in_seconds": 300}
         return await _issue_session(user, request, ua, ip)
+
+    async def _trusted_device_ok(user, device_token: str) -> bool:
+        """A device token skips the second factor when it verifies, names this
+        user, has not expired, and its id is still listed on the account
+        (turning the factor off, signing out everywhere, or re-enrolling
+        clears the list)."""
+        from core import mfa as mfa_core
+        try:
+            claims = pyjwt.decode(device_token, JWT_SECRET, algorithms=[JWT_ALG])
+        except Exception:
+            return False
+        if claims.get("purpose") != "mfa_device" or claims.get("sub") != user["id"]:
+            return False
+        listed = {d.get("hash") for d in (user.get("mfa_trusted_devices") or [])}
+        return mfa_core.hash_device(str(claims.get("jti") or "")) in listed
+
+    async def _remember_device(user, ua, ip) -> str:
+        from core import mfa as mfa_core
+        jti = uuid.uuid4().hex
+        now = datetime.now(timezone.utc)
+        exp = now + timedelta(days=mfa_core.TRUSTED_DEVICE_DAYS)
+        entry = {"hash": mfa_core.hash_device(jti), "created_at": now.isoformat(), "expires_at": exp.isoformat(),
+                 "user_agent": (ua or "")[:200], "ip": ip}
+        kept = [d for d in (user.get("mfa_trusted_devices") or []) if (d.get("expires_at") or "") > now.isoformat()][-9:]
+        await db.users.update_one({"id": user["id"]}, {"$set": {"mfa_trusted_devices": kept + [entry]}})
+        return pyjwt.encode({"sub": user["id"], "purpose": "mfa_device", "jti": jti, "iat": now, "exp": exp}, JWT_SECRET, algorithm=JWT_ALG)
 
     async def _issue_session(user, request: Request, ua, ip):
         token = create_token(user["id"], user["role"], resolve_barn_id(user), session_version=user.get("session_version") or 0)
@@ -772,6 +808,9 @@ def build_router(db) -> APIRouter:
                            metadata={"recovery_code_used": used_recovery, "recovery_codes_left": len(user.get("mfa_recovery_hashes") or []) - (1 if used_recovery else 0)})
         out = await _issue_session(user, request, ua, ip)
         out["recovery_code_used"] = used_recovery
+        if body.remember_device:
+            out["device_token"] = await _remember_device(user, ua, ip)
+            out["device_token_days"] = mfa_core.TRUSTED_DEVICE_DAYS
         return out
 
     @router.get("/auth/mfa")
@@ -785,7 +824,8 @@ def build_router(db) -> APIRouter:
         from core import mfa as mfa_core
         secret = mfa_core.generate_secret()
         await db.users.update_one({"id": user["id"]}, {"$set": {"mfa_pending_secret": secret}})
-        return {"secret": secret, "otpauth_uri": mfa_core.otpauth_uri(user.get("email") or user["id"], secret), "issuer": "EquineSync"}
+        uri = mfa_core.otpauth_uri(user.get("email") or user["id"], secret)
+        return {"secret": secret, "otpauth_uri": uri, "qr_svg": mfa_core.otpauth_qr_svg(uri), "issuer": "EquineSync"}
 
     @router.post("/auth/mfa/confirm")
     async def mfa_confirm(body: MfaCodeBody, request: Request, user=Depends(get_current_user)):
@@ -799,7 +839,7 @@ def build_router(db) -> APIRouter:
             raise HTTPException(422, "That code did not match; check the app and try again")
         plain, hashes = mfa_core.new_recovery_codes()
         now = datetime.now(timezone.utc).isoformat()
-        await db.users.update_one({"id": user["id"]}, {"$set": {"mfa_enabled": True, "mfa_secret": secret, "mfa_recovery_hashes": hashes, "mfa_enrolled_at": now},
+        await db.users.update_one({"id": user["id"]}, {"$set": {"mfa_enabled": True, "mfa_secret": secret, "mfa_recovery_hashes": hashes, "mfa_enrolled_at": now, "mfa_trusted_devices": []},
                                                        "$unset": {"mfa_pending_secret": ""}})
         await audit.record(action="auth.mfa.enabled", user=user, request=request, resource_type="user", resource_id=user["id"])
         return {"enabled": True, "recovery_codes": plain}
@@ -814,7 +854,7 @@ def build_router(db) -> APIRouter:
         code = (body.code or "").strip()
         if not (mfa_core.verify_totp(row.get("mfa_secret") or "", code) or mfa_core.consume_recovery(row.get("mfa_recovery_hashes") or [], code) is not None):
             raise HTTPException(422, "That code did not match")
-        await db.users.update_one({"id": user["id"]}, {"$set": {"mfa_enabled": False}, "$unset": {"mfa_secret": "", "mfa_recovery_hashes": "", "mfa_pending_secret": ""},
+        await db.users.update_one({"id": user["id"]}, {"$set": {"mfa_enabled": False}, "$unset": {"mfa_secret": "", "mfa_recovery_hashes": "", "mfa_pending_secret": "", "mfa_trusted_devices": ""},
                                                        "$inc": {"session_version": 1}})
         await revoke_all_user_refresh_tokens(db, user["id"])
         await audit.record(action="auth.mfa.disabled", user=user, request=request, resource_type="user", resource_id=user["id"])
@@ -873,7 +913,7 @@ def build_router(db) -> APIRouter:
         # G1 A12 (V5F-014): every access token minted before this bump, on
         # every device, is refused by both JWT dependencies from the next
         # request on (auth_security.session_revoked).
-        await db.users.update_one({"id": user["id"]}, {"$inc": {"session_version": 1}})
+        await db.users.update_one({"id": user["id"]}, {"$inc": {"session_version": 1}, "$set": {"mfa_trusted_devices": []}})
         await audit.record(
             action="auth.logout_all", user=user, request=request,
             resource_type="session", resource_id=user["id"],

@@ -73,3 +73,29 @@ def consume_recovery(hashes: List[str], code: str) -> Optional[List[str]]:
     if h not in (hashes or []):
         return None
     return [x for x in hashes if x != h]
+
+
+def otpauth_qr_svg(uri: str) -> str:
+    """The otpauth URI as a compact SVG QR code (pure Python, no raster
+    library). Authenticator apps scan it; the secret stays typeable beside it
+    for phones that cannot scan their own screen. Empty string if the encoder
+    is unavailable, so enrolment never fails on a missing extra."""
+    try:
+        import io
+        import qrcode
+        from qrcode.image.svg import SvgPathImage
+    except Exception:  # pragma: no cover - dependency present in requirements
+        return ""
+    q = qrcode.QRCode(box_size=8, border=2, image_factory=SvgPathImage)
+    q.add_data(uri)
+    q.make(fit=True)
+    buf = io.BytesIO()
+    q.make_image().save(buf)
+    return buf.getvalue().decode("utf-8")
+
+
+TRUSTED_DEVICE_DAYS = 30
+
+
+def hash_device(token_id: str) -> str:
+    return hashlib.sha256(("device:" + token_id).encode()).hexdigest()
