@@ -17,7 +17,7 @@ from pydantic import BaseModel, EmailStr
 
 from core import horse_ledger_grants, leasee_grants
 from core.account_memberships import upsert_invite_membership
-from core.tenancy import PRIMARY_BARN_ID, barn_filter, resolve_barn_id
+from core.tenancy import find_barn_doc, PRIMARY_BARN_ID, barn_filter, resolve_barn_id
 from core import audit
 
 
@@ -102,7 +102,7 @@ def build_router(
             # Security: ignore any client-supplied barn_id and bind the invite to the
             # inviter's own barn (Phase 4D — a barn-2 admin can only invite into barn 2).
             invite_barn_id = resolve_barn_id(user)
-            barn = await db.barn.find_one({"id": invite_barn_id}, {"_id": 0, "name": 1}) or {}
+            barn = await find_barn_doc(db, invite_barn_id, {"_id": 0, "name": 1}) or {}
 
             invite = {
                 "id": new_id(),
@@ -176,7 +176,7 @@ def build_router(
                           "updated_at": _iso(_now_utc())}},
             )
 
-            barn = await db.barn.find_one({"id": inv.get("barn_id", "primary")}, {"_id": 0, "name": 1}) or {}
+            barn = await find_barn_doc(db, inv.get("barn_id", "primary"), {"_id": 0, "name": 1}) or {}
             accept_url = f"{base_url_from_request(request)}/accept-invite?token={raw_token}"
             mail = await mailer_send(
                 to=inv["email"],
@@ -244,8 +244,8 @@ def build_router(
                     raise HTTPException(410, "This invitation has expired")
             except KeyError:
                 pass
-            barn = await db.barn.find_one(
-                {"id": inv.get("barn_id", "primary")},
+            barn = await find_barn_doc(
+                db, inv.get("barn_id", "primary"),
                 {"_id": 0, "name": 1, "facility_type": 1},
             ) or {}
             inv["barn"] = barn
@@ -264,14 +264,17 @@ def build_router(
             if exp < _now_utc():
                 await db.invites.update_one({"id": inv["id"]}, {"$set": {"status": "expired"}})
                 raise HTTPException(410, "Invitation expired")
-            # Phase 4D: bind the new user to the INVITE's barn. Legacy-safe — if the
-            # invite stored a missing/malformed barn_id, or that barn was deleted,
-            # fall back to the primary barn so a valid invitee is never locked out.
+            # Phase 4D: bind the new user to the INVITE's barn. An invite with no
+            # barn at all (legacy) binds to the primary barn. An invite that names
+            # a barn which exists in neither barn collection is refused rather
+            # than silently rebound (F-25-2, 26 Sep 2026: the check read only the
+            # `barn` collection, the UAT barn lives in `barns`, and the invitee
+            # landed in a barn that does not exist).
             invite_barn = inv.get("barn_id") or PRIMARY_BARN_ID
             if invite_barn != PRIMARY_BARN_ID:
-                barn_exists = await db.barn.find_one({"id": invite_barn}, {"_id": 0, "id": 1})
+                barn_exists = await find_barn_doc(db, invite_barn, {"_id": 0, "id": 1})
                 if not barn_exists:
-                    invite_barn = PRIMARY_BARN_ID
+                    raise HTTPException(409, "This invitation's barn no longer exists. Ask the barn to send a new invitation.")
 
             existing_user = await db.users.find_one({"email": inv["email"]}, {"_id": 0})
             if existing_user:
