@@ -63,7 +63,15 @@ from core.stripe_client import (
 )
 from core.tenancy import barn_filter, stamp_barn
 from core.trainer_billing_packages import (
+    ACH_DISCOUNT_BPS,
+    ACH_SETTLEMENT_BUSINESS_DAYS,
     MIN_TRAINER_PROCEEDS_CENTS,
+    RAIL_BANK_TRANSFER,
+    RAIL_CARD,
+    RETURNED_PAYMENT_FEE_CENTS,
+    STRIPE_PAYMENT_METHOD_TYPES,
+    ach_authorisation_text,
+    charge_for_rail,
     package_pricing,
     proceeds_cents_for,
     total_cents,
@@ -105,6 +113,13 @@ def _money(x: Any) -> float:
 def _require_trainer(user: Dict[str, Any]) -> None:
     if (user.get("role") or "").strip().lower() != "trainer":
         raise HTTPException(403, "Trainer account required")
+
+
+def _bank_transfer_available() -> bool:
+    """Bank transfer is offered only when its own flag is on for a live key
+    (test keys are never gated). The platform endpoint must carry the two
+    async Checkout events before the flag is turned on (terms 7.7)."""
+    return stripe_live_session_enabled("trainer_package_ach")
 
 
 def _require_live_trainer_packages_guard() -> bool:
@@ -153,6 +168,10 @@ class TrainerPackageIn(BaseModel):
 
 class PurchaseIn(BaseModel):
     rider_id: str
+    # FD-2026-09-27-37 clause 7.1: the rail is chosen in EquineSync's own UI
+    # before the Checkout Session exists, because the amount and the
+    # application fee differ by rail and are fixed at Session creation.
+    payment_rail: Literal["card", "bank_transfer"] = "card"
     # Guardian/minor payment guard (same request shape routes/operations.py
     # uses for lesson creation): a consented flow passes back the scope and
     # state token it was issued; an adult rider needs neither.
@@ -418,6 +437,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(gate))
 
+    @router.get("/trainer-packages/payment-options")
+    async def payment_options(user=Depends(get_current_user)):
+        """What the buyer's rail chooser shows (terms section 6). Card is
+        always offered; bank transfer only when its flag is on."""
+        rails = [{"rail": RAIL_CARD, "label": "Card", "discount_bps": 0}]
+        if _bank_transfer_available():
+            rails.append({
+                "rail": RAIL_BANK_TRANSFER,
+                "label": "Bank transfer",
+                "discount_bps": ACH_DISCOUNT_BPS,
+                "settlement_business_days": ACH_SETTLEMENT_BUSINESS_DAYS,
+                "returned_payment_fee_cents": RETURNED_PAYMENT_FEE_CENTS,
+            })
+        return {"rails": rails}
+
     @router.post("/trainer-packages/{package_id}/purchase")
     async def purchase_package(package_id: str, body: PurchaseIn, request: Request,
                                user=Depends(get_current_user)):
@@ -460,8 +494,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # trainer receives their proceeds exactly. Same derivation as the
         # listing and the receipt.
         pricing = package_pricing(proceeds_cents_for(package))
-        amount_cents = pricing["package_price_cents"]
-        fee_cents = pricing["platform_service_fee_cents"]
+        if body.payment_rail == RAIL_BANK_TRANSFER and not _bank_transfer_available():
+            raise HTTPException(409, "Bank transfer is not available yet; pay by card.")
+        charge = charge_for_rail(pricing, body.payment_rail)
+        amount_cents = charge["amount_cents"]
+        fee_cents = charge["application_fee_cents"]
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
 
         purchase_doc = {
@@ -471,12 +508,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "trainer_user_id": package["trainer_user_id"],
             "rider_id": body.rider_id,
             "purchased_by_user_id": user.get("id"),
+            # What the buyer pays on the chosen rail; `package_price_cents` is
+            # the regular price and `discount_cents` the bank-transfer discount
+            # taken out of the fee (clause 2.9).
             "price": _money(amount_cents / 100),
-            "package_price_cents": amount_cents,
+            "amount_cents": amount_cents,
+            "package_price_cents": pricing["package_price_cents"],
+            "discount_cents": charge["discount_cents"],
             "trainer_proceeds_cents": pricing["trainer_proceeds_cents"],
             "platform_service_fee_cents": fee_cents,
             "platform_service_fee_bps": pricing["platform_service_fee_bps"],
-            "payment_rail": "card",
+            "payment_rail": body.payment_rail,
+            "settlement_status": "awaiting_authorization" if body.payment_rail == RAIL_BANK_TRANSFER else None,
             "lesson_credits_total": package["lesson_credits"],
             "lesson_credits_remaining": 0,
             "status": "pending",
@@ -487,8 +530,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         }
         stamp_barn(user, purchase_doc)
 
-        session = client.v1.checkout.sessions.create(params={
+        session_params = {
             "mode": "payment",
+            "payment_method_types": STRIPE_PAYMENT_METHOD_TYPES[body.payment_rail],
             "line_items": [{
                 "price_data": {
                     "currency": "usd",
@@ -505,7 +549,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "metadata": {"trainer_package_purchase_id": purchase_id},
             "success_url": f"{base_url}/billing/trainer-packages/{purchase_id}?paid=1",
             "cancel_url": f"{base_url}/billing/trainer-packages/{purchase_id}",
-        })
+        }
+        if body.payment_rail == RAIL_BANK_TRANSFER:
+            # Clauses 3.2 and 3.6: settlement wait and returned-payment fee
+            # disclosed beside the authorisation itself.
+            session_params["custom_text"] = {"submit": {"message": ach_authorisation_text(charge)}}
+        session = client.v1.checkout.sessions.create(params=session_params)
         session_obj = session if isinstance(session, dict) else session.to_dict()
         purchase_doc["stripe_checkout_session_id"] = session_obj.get("id")
 
@@ -522,6 +571,93 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # Webhook — anonymous, signature-verified. A separate Stripe webhook
     # endpoint/secret from subscriptions and provider payments alike.
     # =========================================================================
+
+    async def _activate_purchase(purchase_id: str, obj: Dict[str, Any], *, settled: bool = False):
+        """Credits issued: on card at checkout.session.completed (paid), on bank
+        transfer at checkout.session.async_payment_succeeded (clause 3.5)."""
+        purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
+        if not purchase:
+            return ledger.STATUS_FAILED, f"purchase_missing {purchase_id}", purchase_id
+        credits_total = purchase.get("lesson_credits_total") or 0
+        ts = _iso(_now())
+        update = {
+            "status": "active",
+            "lesson_credits_remaining": credits_total,
+            "activated_at": ts,
+            "stripe_payment_intent_id": obj.get("payment_intent") or purchase.get("stripe_payment_intent_id"),
+        }
+        if purchase.get("payment_rail") == RAIL_BANK_TRANSFER or settled:
+            update["settlement_status"] = "settled"
+            update["settled_at"] = ts
+        await db.trainer_package_purchases.update_one({"id": purchase_id}, {"$set": update})
+        # Founder finding 27 Sep 2026: the trainer learns of the purchase at
+        # once, with a link that opens the schedule sheet for that rider.
+        if purchase.get("trainer_user_id"):
+            rider = await db.riders.find_one({"id": purchase.get("rider_id")}, {"_id": 0, "full_name": 1}) or {}
+            rider_name = rider.get("full_name") or "a rider"
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()),
+                "user_id": purchase["trainer_user_id"],
+                "event_id": purchase_id,
+                "event_type": "trainer_package.purchased",
+                "category": "trainer_packages",
+                "title": f"{rider_name} bought {purchase.get('package_name') or 'a package'}",
+                "summary": (f"{rider_name} bought {purchase.get('package_name') or 'a package'} "
+                            f"({credits_total} lesson credit{'s' if credits_total != 1 else ''}). Schedule the first lesson, or send your open times."),
+                "link": f"/lessons?rider={purchase.get('rider_id')}",
+                "link_label": "Schedule now",
+                "task_id": None,
+                "subject_horse_ids": [],
+                "occurred_at": ts,
+                "read_at": None,
+                "created_at": ts,
+            })
+        return ledger.STATUS_OK, f"purchase_activated {purchase_id}", purchase_id
+
+    async def _fail_purchase(purchase_id: str, obj: Dict[str, Any]):
+        """Terms clause 3.4 and 3.6: a returned bank transfer cancels the
+        purchase, issues no credits, and records the returned-payment fee as
+        due (collection is a later directive). The buyer is told."""
+        purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
+        if not purchase:
+            return ledger.STATUS_FAILED, f"purchase_missing {purchase_id}", purchase_id
+        if purchase.get("status") == "active":
+            # Credits already issued on a settled payment; a late failure is a
+            # dispute-shaped event for an operator, not an automatic void.
+            return ledger.STATUS_FAILED, f"failure_after_activation {purchase_id}", purchase_id
+        ts = _iso(_now())
+        await db.trainer_package_purchases.update_one(
+            {"id": purchase_id},
+            {"$set": {
+                "status": "failed",
+                "settlement_status": "returned",
+                "failed_at": ts,
+                "lesson_credits_remaining": 0,
+                "returned_payment_fee_due_cents": RETURNED_PAYMENT_FEE_CENTS,
+                "returned_payment_fee_status": "uncollected",
+                "stripe_payment_intent_id": obj.get("payment_intent") or purchase.get("stripe_payment_intent_id"),
+            }},
+        )
+        if purchase.get("purchased_by_user_id"):
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()),
+                "user_id": purchase["purchased_by_user_id"],
+                "event_id": purchase_id,
+                "event_type": "trainer_package.payment_returned",
+                "category": "trainer_packages",
+                "title": f"Bank transfer returned for {purchase.get('package_name') or 'a package'}",
+                "summary": (f"Your bank transfer for {purchase.get('package_name') or 'a package'} was returned unpaid. "
+                            f"No lesson credits were issued and the purchase is cancelled. "
+                            f"A ${RETURNED_PAYMENT_FEE_CENTS / 100:.2f} returned-payment fee applies."),
+                "link": f"/billing/trainer-packages/{purchase_id}",
+                "link_label": "View purchase",
+                "task_id": None,
+                "subject_horse_ids": [],
+                "occurred_at": ts,
+                "read_at": None,
+                "created_at": ts,
+            })
+        return ledger.STATUS_OK, f"purchase_failed {purchase_id}", purchase_id
 
     @router.post("/webhook/stripe-trainer-packages")
     async def trainer_packages_webhook(request: Request):
@@ -568,42 +704,38 @@ def build_router(*, db, get_current_user) -> APIRouter:
         try:
             if event_type == "checkout.session.completed":
                 purchase_id = (obj.get("metadata") or {}).get("trainer_package_purchase_id")
-                if purchase_id:
-                    purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
-                    credits_total = (purchase or {}).get("lesson_credits_total") or 0
-                    await db.trainer_package_purchases.update_one(
+                if not purchase_id:
+                    summary = "checkout_without_purchase_metadata"
+                elif obj.get("payment_status") == "unpaid":
+                    # Terms clause 3.5: on bank transfer this event fires at
+                    # authorisation while the transfer is still processing.
+                    # Credits wait for checkout.session.async_payment_succeeded.
+                    matched = await db.trainer_package_purchases.update_one(
                         {"id": purchase_id},
                         {"$set": {
-                            "status": "active",
-                            "lesson_credits_remaining": credits_total,
-                            "activated_at": _iso(_now()),
+                            "settlement_status": "processing",
+                            "authorized_at": _iso(_now()),
                             "stripe_payment_intent_id": obj.get("payment_intent"),
                         }},
                     )
-                    # Founder finding 27 Sep 2026: the trainer learns of the purchase
-                    # at once, with a link that opens the schedule sheet for that rider.
-                    if purchase and purchase.get("trainer_user_id"):
-                        rider = await db.riders.find_one({"id": purchase.get("rider_id")}, {"_id": 0, "full_name": 1}) or {}
-                        rider_name = rider.get("full_name") or "a rider"
-                        ts = _iso(_now())
-                        await db.notifications.insert_one({
-                            "id": str(uuid.uuid4()),
-                            "user_id": purchase["trainer_user_id"],
-                            "event_id": purchase_id,
-                            "event_type": "trainer_package.purchased",
-                            "category": "trainer_packages",
-                            "title": f"{rider_name} bought {purchase.get('package_name') or 'a package'}",
-                            "summary": (f"{rider_name} bought {purchase.get('package_name') or 'a package'} "
-                                        f"({credits_total} lesson credit{'s' if credits_total != 1 else ''}). Schedule the first lesson, or send your open times."),
-                            "link": f"/lessons?rider={purchase.get('rider_id')}",
-                            "link_label": "Schedule now",
-                            "task_id": None,
-                            "subject_horse_ids": [],
-                            "occurred_at": ts,
-                            "read_at": None,
-                            "created_at": ts,
-                        })
-                    outcome, summary, resource_id = (ledger.STATUS_OK, f"purchase_activated {purchase_id}", purchase_id) if purchase else (ledger.STATUS_FAILED, f"purchase_missing {purchase_id}", purchase_id)
+                    found = getattr(matched, "matched_count", 1)
+                    outcome, summary, resource_id = (
+                        (ledger.STATUS_OK, f"purchase_awaiting_settlement {purchase_id}", purchase_id) if found
+                        else (ledger.STATUS_FAILED, f"purchase_missing {purchase_id}", purchase_id))
+                else:
+                    outcome, summary, resource_id = await _activate_purchase(purchase_id, obj)
+
+            elif event_type == "checkout.session.async_payment_succeeded":
+                purchase_id = (obj.get("metadata") or {}).get("trainer_package_purchase_id")
+                if purchase_id:
+                    outcome, summary, resource_id = await _activate_purchase(purchase_id, obj, settled=True)
+                else:
+                    summary = "checkout_without_purchase_metadata"
+
+            elif event_type == "checkout.session.async_payment_failed":
+                purchase_id = (obj.get("metadata") or {}).get("trainer_package_purchase_id")
+                if purchase_id:
+                    outcome, summary, resource_id = await _fail_purchase(purchase_id, obj)
                 else:
                     summary = "checkout_without_purchase_metadata"
 

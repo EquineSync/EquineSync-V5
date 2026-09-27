@@ -20,6 +20,7 @@ beforeEach(() => {
     if (url === "/trainer-packages") return Promise.resolve({ data: [pkg] });
     if (url === "/trainer-package-purchases") return Promise.resolve({ data: [] });
     if (url === "/riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Riley Rider" }] });
+    if (url === "/trainer-packages/payment-options") return Promise.resolve({ data: { rails: [{ rail: "card", label: "Card", discount_bps: 0 }] } });
     return Promise.resolve({ data: [] });
   });
   api.post.mockReset();
@@ -32,7 +33,7 @@ test("buying for a rider starts the API checkout and follows its URL", async () 
   render(<TrainerPackagesShop />);
   await userEvent.selectOptions(await screen.findByTestId("trainer-package-rider"), "r1");
   await userEvent.click(screen.getByTestId("shop-package-buy-tpkg_1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/trainer-packages/tpkg_1/purchase", { rider_id: "r1" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/trainer-packages/tpkg_1/purchase", { rider_id: "r1", payment_rail: "card" }));
   await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("https://checkout.stripe.test/s/abc"));
 });
 
@@ -59,4 +60,49 @@ test("the shop shows the one regular price with no fee line (FD-2026-09-27-37 cl
   expect(card).toHaveTextContent("$481.50");
   expect(card).not.toHaveTextContent("$450.00");
   expect(card).not.toHaveTextContent(/fee/i);
+});
+
+test("when bank transfer is offered, the rail is chosen here with both prices shown before anything is authorised", async () => {
+  api.get.mockImplementation((url) => {
+    if (url === "/trainer-packages") return Promise.resolve({ data: [pkg] });
+    if (url === "/riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Riley Rider" }] });
+    if (url === "/trainer-packages/payment-options") return Promise.resolve({ data: { rails: [
+      { rail: "card", label: "Card", discount_bps: 0 },
+      { rail: "bank_transfer", label: "Bank transfer", discount_bps: 200, settlement_business_days: 4, returned_payment_fee_cents: 2500 },
+    ] } });
+    return Promise.resolve({ data: [] });
+  });
+  api.post.mockResolvedValue({ data: { url: "https://checkout.stripe.test/s/ach" } });
+  render(<TrainerPackagesShop />);
+  await userEvent.selectOptions(await screen.findByTestId("trainer-package-rider"), "r1");
+  await userEvent.click(screen.getByTestId("shop-package-buy-tpkg_1"));
+  expect(api.post).not.toHaveBeenCalled();
+
+  const chooser = await screen.findByTestId("shop-rail-chooser-tpkg_1");
+  expect(screen.getByTestId("shop-rail-card-tpkg_1")).toHaveTextContent("$481.50");
+  const bank = screen.getByTestId("shop-rail-bank-tpkg_1");
+  expect(bank).toHaveTextContent("save $9.63");      // 2% of $481.50, rounded down
+  expect(bank).toHaveTextContent("$471.87");
+  expect(bank).toHaveTextContent("4 business days");
+  expect(bank).toHaveTextContent("$25.00 returned-payment fee");
+
+  await userEvent.click(bank.querySelector("input"));
+  await userEvent.click(screen.getByTestId("shop-rail-continue-tpkg_1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/trainer-packages/tpkg_1/purchase", { rider_id: "r1", payment_rail: "bank_transfer" }));
+  await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("https://checkout.stripe.test/s/ach"));
+  expect(chooser).toBeInTheDocument();
+});
+
+test("a pending bank-transfer purchase is labelled as awaiting the transfer", async () => {
+  api.get.mockImplementation((url) => {
+    if (url === "/trainer-packages") return Promise.resolve({ data: [pkg] });
+    if (url === "/trainer-package-purchases") return Promise.resolve({ data: [
+      { id: "tpp_1", package_name: "Ten lessons", price: 471.87, status: "pending", payment_rail: "bank_transfer", lesson_credits_total: 10, lesson_credits_remaining: 0 },
+      { id: "tpp_2", package_name: "Ten lessons", price: 471.87, status: "failed", payment_rail: "bank_transfer", lesson_credits_total: 10, lesson_credits_remaining: 0 },
+    ] });
+    return Promise.resolve({ data: [] });
+  });
+  render(<TrainerPackagesShop />);
+  expect(await screen.findByTestId("shop-purchase-tpp_1")).toHaveTextContent("awaiting bank transfer");
+  expect(screen.getByTestId("shop-purchase-tpp_2")).toHaveTextContent("payment returned");
 });
