@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { MIN_TRAINER_PROCEEDS_CENTS, centsToMoney, dollarsToCents, packagePricing } from "../lib/trainerPackagePricing";
+import { purchaseLabel } from "./TrainerPackagesShop";
 
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral" };
@@ -138,7 +139,7 @@ export default function TrainerPackagesPanel({ className = "" }) {
                 <div className="text-equine-silver/85">{s.package_name} <span className="text-equine-platinum/55">· {money(s.price)}</span></div>
                 <div className="flex items-center gap-2">
                   <span className="text-equine-platinum/65">{s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
-                  <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{s.status}</StatusPill>
+                  <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{purchaseLabel(s)}</StatusPill>
                 </div>
               </div>
             ))}

@@ -45,7 +45,7 @@ from __future__ import annotations
 
 from typing import Any
 
-PACKAGE_PURCHASE_STATUSES = {"pending", "active", "depleted", "void"}
+PACKAGE_PURCHASE_STATUSES = {"pending", "active", "depleted", "void", "failed"}
 
 
 def _money(x: Any) -> float:
@@ -116,3 +116,48 @@ def with_pricing(package: dict) -> dict:
     out.update(package_pricing(proceeds_cents_for(package)))
     out["price"] = _money(out["package_price_cents"] / 100)
     return out
+
+
+# --- payment rails (FD-2026-09-27-37 slice two) -----------------------------
+
+RAIL_CARD = "card"
+RAIL_BANK_TRANSFER = "bank_transfer"
+PAYMENT_RAILS = (RAIL_CARD, RAIL_BANK_TRANSFER)
+
+ACH_SETTLEMENT_BUSINESS_DAYS = 4
+"""Terms clause 3.2 (decision 3): credits on bank transfer wait for settlement,
+ordinarily within four business days."""
+
+RETURNED_PAYMENT_FEE_CENTS = 2500
+"""Terms clause 3.6 (decision 7): $25.00 on a returned bank transfer, disclosed
+in the authorisation the buyer gives at checkout. Recorded as due on failure;
+collecting it is a later directive."""
+
+STRIPE_PAYMENT_METHOD_TYPES = {RAIL_CARD: ["card"], RAIL_BANK_TRANSFER: ["us_bank_account"]}
+
+
+def charge_for_rail(pricing: dict, rail: str) -> dict:
+    """What the buyer pays and what the platform keeps on a given rail. The
+    bank-transfer discount comes out of the fee only (clause 2.9); the
+    trainer's proceeds are identical on both rails."""
+    if rail not in PAYMENT_RAILS:
+        raise ValueError(f"unknown payment rail {rail!r}")
+    discount = pricing["ach_discount_cents"] if rail == RAIL_BANK_TRANSFER else 0
+    return {
+        "payment_rail": rail,
+        "amount_cents": pricing["package_price_cents"] - discount,
+        "application_fee_cents": pricing["platform_service_fee_cents"] - discount,
+        "discount_cents": discount,
+        "trainer_proceeds_cents": pricing["trainer_proceeds_cents"],
+    }
+
+
+def ach_authorisation_text(charge: dict) -> str:
+    """Shown by Stripe Checkout beside the bank-transfer authorisation
+    (clauses 3.2 and 3.6): the settlement wait and the returned-payment fee
+    are disclosed where the buyer authorises, not only in the terms."""
+    return (
+        f"Lesson credits become available once your bank transfer settles, usually within "
+        f"{ACH_SETTLEMENT_BUSINESS_DAYS} business days. A transfer returned unpaid cancels the purchase "
+        f"and carries a ${RETURNED_PAYMENT_FEE_CENTS / 100:.2f} returned-payment fee."
+    )

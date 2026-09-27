@@ -144,6 +144,12 @@ def stripe_live_session_enabled(
     # owner-facing Checkout Session that buys a lesson package.
     if session_kind == "trainer_packages":
         return stripe_env_flag_enabled("STRIPE_LIVE_TRAINER_PACKAGES_ENABLED", env=source)
+    # Bank transfer (ACH Direct Debit) as a second rail for trainer packages
+    # (FD-2026-09-27-36/-37): its own kill switch because credits on this rail
+    # wait for settlement and the platform webhook endpoint must carry the two
+    # async Checkout events before it is turned on.
+    if session_kind == "trainer_package_ach":
+        return stripe_env_flag_enabled("STRIPE_LIVE_TRAINER_PACKAGE_ACH_ENABLED", env=source)
     # Barn invoice collection (G1) — the barn's own Stripe Connect onboarding
     # link and the owner-facing Checkout Session that pays a barn invoice
     # (routes/billing.py). Closes the founder-flagged gap that barn invoicing
