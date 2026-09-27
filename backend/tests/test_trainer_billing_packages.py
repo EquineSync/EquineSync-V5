@@ -550,6 +550,7 @@ def test_webhook_checkout_completed_activates_purchase(monkeypatch):
     db = _FakeDB()
     db.trainer_package_purchases.rows.append({
         "id": "tpp-1", "status": "pending", "lesson_credits_total": 10, "lesson_credits_remaining": 0,
+        "trainer_user_id": "trainer-1", "rider_id": "rider-1", "package_name": "Ten lessons",
     })
     client = _webhook_client(db)
 
@@ -562,6 +563,10 @@ def test_webhook_checkout_completed_activates_purchase(monkeypatch):
     assert row["status"] == "active"
     assert row["lesson_credits_remaining"] == 10
     assert row["stripe_payment_intent_id"] == "pi_1"
+    # Founder finding 27 Sep 2026: the trainer is told at once, with a link to schedule.
+    note = next(n for n in db.notifications.rows if n["event_type"] == "trainer_package.purchased")
+    assert note["user_id"] == row["trainer_user_id"] and note["read_at"] is None
+    assert note["link"] == f"/lessons?rider={row['rider_id']}" and note["link_label"] == "Schedule now"
 
 
 def test_webhook_account_updated_syncs_status(monkeypatch):
@@ -757,3 +762,61 @@ def test_complete_lesson_ignores_depleted_or_other_trainer_purchases():
     by_id = {row["id"]: row for row in db.trainer_package_purchases.rows}
     assert by_id["tpp-depleted"]["lesson_credits_remaining"] == 0
     assert by_id["tpp-other-trainer"]["lesson_credits_remaining"] == 5
+
+
+# ---------------------------------------------------------------------------
+# Founder findings 27 Sep 2026: reschedule until complete; undo a completion
+# ---------------------------------------------------------------------------
+
+def test_reschedule_moves_a_scheduled_lesson_and_keeps_history():
+    db = _FakeDB()
+    db.lessons.rows.append(_lesson_row(start_time="2026-01-01T10:00:00Z", duration_min=60))
+    client = _ops_client(_trainer(), db)
+    r = client.post("/api/lessons/lesson-1/reschedule", json={"start_time": "2026-01-02T15:30:00Z", "duration_min": 45, "reason": "rider request"})
+    assert r.status_code == 200, r.text
+    row = db.lessons.rows[0]
+    assert row["start_time"] == "2026-01-02T15:30:00Z" and row["duration_min"] == 45
+    assert row["reschedule_history"][0]["from"] == "2026-01-01T10:00:00Z" and row["reschedule_history"][0]["reason"] == "rider request"
+    assert client.post("/api/lessons/lesson-1/reschedule", json={"start_time": "not a date"}).status_code == 422
+
+
+def test_reschedule_is_refused_once_complete_or_cancelled():
+    db = _FakeDB()
+    db.lessons.rows.append(_lesson_row(completed=True))
+    db.lessons.rows.append(_lesson_row(id="lesson-2", cancelled=True, status="cancelled"))
+    client = _ops_client(_trainer(), db)
+    assert client.post("/api/lessons/lesson-1/reschedule", json={"start_time": "2026-01-02T15:30:00Z"}).status_code == 409
+    assert client.post("/api/lessons/lesson-2/reschedule", json={"start_time": "2026-01-02T15:30:00Z"}).status_code == 409
+
+
+def test_reopen_restores_the_credit_the_completion_spent():
+    db = _FakeDB()
+    db.lessons.rows.append(_lesson_row())
+    db.trainer_package_purchases.rows.append({
+        "id": "tpp-1", "barn_id": "barn-1", "rider_id": "rider-1", "trainer_user_id": "trainer-1",
+        "status": "active", "lesson_credits_total": 1, "lesson_credits_remaining": 1,
+        "activated_at": "2026-01-01T00:00:00Z",
+    })
+    client = _ops_client(_trainer(), db)
+    assert client.post("/api/lessons/lesson-1/complete", json={}).status_code == 200
+    purchase = db.trainer_package_purchases.rows[0]
+    assert purchase["status"] == "depleted" and purchase["lesson_credits_remaining"] == 0
+    assert db.lessons.rows[0]["package_credit_purchase_id"] == "tpp-1"
+
+    r = client.post("/api/lessons/lesson-1/reopen", json={"reason": "wrong rider"})
+    assert r.status_code == 200, r.text
+    lesson = db.lessons.rows[0]
+    assert lesson["completed"] is False and lesson["package_credit_purchase_id"] is None and lesson["reopen_reason"] == "wrong rider"
+    assert purchase["status"] == "active" and purchase["lesson_credits_remaining"] == 1 and purchase["depleted_at"] is None
+    # a second undo is refused; the credit is not restored twice
+    assert client.post("/api/lessons/lesson-1/reopen", json={}).status_code == 409
+    assert purchase["lesson_credits_remaining"] == 1
+
+
+def test_reopen_without_a_spent_credit_only_reopens():
+    db = _FakeDB()
+    db.lessons.rows.append(_lesson_row(completed=True, completed_at="2026-01-01T11:00:00Z"))
+    client = _ops_client(_trainer(), db)
+    r = client.post("/api/lessons/lesson-1/reopen", json={})
+    assert r.status_code == 200, r.text
+    assert db.lessons.rows[0]["completed"] is False and db.trainer_package_purchases.rows == []

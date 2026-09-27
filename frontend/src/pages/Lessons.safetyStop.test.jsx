@@ -32,6 +32,7 @@ test("a trainer raises a stop on the lesson's horse with a reason", async () => 
   mockLoads();
   api.post.mockResolvedValue({ data: stop });
   render(<MemoryRouter><Lessons /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("lesson-more-l1"));
   await userEvent.click(await screen.findByTestId("lesson-safety-stop-l1"));
   expect(screen.getByTestId("lesson-safety-stop-sheet")).toBeInTheDocument();
   expect(screen.getByTestId("lesson-safety-stop-submit")).toBeDisabled();
@@ -64,6 +65,7 @@ test("a groom gets no safety-stop action", async () => {
   useAuth.mockReturnValue({ user: { role: "groom" } });
   mockLoads();
   render(<MemoryRouter><Lessons /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("lesson-more-l1"));
   await screen.findByTestId("lesson-cancel-l1");
   expect(screen.queryByTestId("lesson-safety-stop-l1")).not.toBeInTheDocument();
 });

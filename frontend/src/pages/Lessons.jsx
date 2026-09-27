@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, GraduationCap, RotateCcw, XCircle, ShieldAlert, CheckCircle2 } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
+import { Plus, GraduationCap, RotateCcw, XCircle, ShieldAlert, CheckCircle2, CalendarClock, MoreHorizontal, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -34,6 +35,12 @@ export default function Lessons() {
   const [staff, setStaff] = useState([]);
   const [addOpen, setAddOpen] = useState(false);
   const [action, setAction] = useState(null);
+  const [menuFor, setMenuFor] = useState(null);
+  // A package-purchase notification links here with the rider; open the
+  // schedule sheet for them at once (founder finding 27 Sep 2026).
+  const [searchParams] = useSearchParams();
+  const riderParam = searchParams.get("rider");
+  useEffect(() => { if (riderParam) setAddOpen(true); }, [riderParam]);
 
   const load = useCallback(() => api.get("/lessons").then((r) => setLessons(r.data)), []);
   const loadStops = useCallback(() => api.get("/safety-stops").then((r) => setStops(r.data || [])).catch(() => setStops([])), []);
@@ -131,13 +138,25 @@ export default function Lessons() {
 
   // F-25-8 (27 Sep 2026): the completion route existed and nothing called it,
   // so no trainer could ever spend a package credit. One click, no sheet.
+  // Undo a completion marked on the wrong lesson: the lesson returns to
+  // scheduled and the package credit it spent is restored.
+  const reopenLesson = async (lesson) => {
+    try {
+      await api.post(`/lessons/${lesson.id}/reopen`, {});
+      toast.success("Completion undone · lesson is scheduled again");
+      load();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not undo the completion");
+    }
+  };
+
   const completeLesson = async (lesson) => {
     try {
       const { data } = await api.post(`/lessons/${lesson.id}/complete`, {});
       const spent = data?.package_credit_decremented || data?.lesson_credits_remaining != null;
       toast.success(spent
         ? `Lesson complete · package credit used${data?.lesson_credits_remaining != null ? ` (${data.lesson_credits_remaining} left)` : ""}`
-        : "Lesson marked complete");
+        : "Lesson marked complete", { action: { label: "Undo", onClick: () => reopenLesson(lesson) } });
       load();
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Could not mark the lesson complete");
@@ -147,7 +166,7 @@ export default function Lessons() {
   const mutateLesson = async (lesson, type, payload) => {
     try {
       await api.post(`/lessons/${lesson.id}/${type}`, payload);
-      toast.success(type === "cancel" ? "Lesson cancelled" : type === "safety-stop" ? "Safety stop raised" : "Lesson substitution recorded");
+      toast.success(type === "cancel" ? "Lesson cancelled" : type === "safety-stop" ? "Safety stop raised" : type === "reschedule" ? "Lesson rescheduled" : "Lesson substitution recorded");
       setAction(null);
       load();
       if (type === "safety-stop") loadStops();
@@ -200,59 +219,93 @@ export default function Lessons() {
               const inactive = l.cancelled || l.status === "cancelled";
               const underStop = l.safety_stop || stoppedSubjects.has(l.horse_id) || stoppedSubjects.has(l.rider_id);
               return (
-              <div key={l.id} data-testid={`lesson-${l.id}`} className="py-3 hairline flex items-center gap-4">
+              <div key={l.id} data-testid={`lesson-${l.id}`} className="py-3 hairline flex flex-wrap items-start gap-x-4 gap-y-2">
                 <div className="font-display text-xl text-equine-lilac w-28 shrink-0">{fmtDate(l.start_time)} · {fmtTime(l.start_time)}</div>
-                <div className="flex-1 min-w-0">
+                <div className="flex-1 min-w-[12rem]">
                   <div className="text-equine-ivory truncate">
                     {l.rider_name || "—"}{l.horse_name ? ` on ${l.horse_name}` : ""}
                   </div>
                   <div className="text-[12.5px] text-equine-platinum/60 truncate">
-                    {[l.focus, l.duration_min ? `${l.duration_min} min` : null, l.trainer_name, l.substitution_state === "substituted" ? "substituted" : null]
+                    {[l.focus, l.duration_min ? `${l.duration_min} min` : null, l.trainer_name, l.substitution_state === "substituted" ? "substituted" : null, l.rescheduled_at ? "rescheduled" : null]
                       .filter(Boolean).join(" · ")}
                   </div>
                 </div>
                 {underStop && <StatusPill tone="critical" data-testid={`lesson-safety-stop-badge-${l.id}`}>safety stop</StatusPill>}
                 <StatusPill tone={inactive ? "critical" : l.completed ? "success" : "info"}>{inactive ? "cancelled" : l.completed ? "done" : "scheduled"}</StatusPill>
-                {!inactive && (
-                  <div className="flex items-center gap-2 shrink-0">
-                    {!l.completed && (
-                      <button
-                        type="button"
-                        onClick={() => completeLesson(l)}
-                        className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
-                        data-testid={`lesson-complete-${l.id}`}
-                        title="Mark this lesson delivered; a package credit for this rider and trainer is spent if one is active"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Mark complete
-                      </button>
-                    )}
+                {!inactive && !l.completed && (
+                  <div className="relative flex flex-wrap items-center justify-end gap-2 basis-full sm:basis-auto">
                     <button
                       type="button"
-                      onClick={() => setAction({ type: "substitute", lesson: l })}
+                      onClick={() => completeLesson(l)}
                       className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
-                      data-testid={`lesson-substitute-${l.id}`}
+                      data-testid={`lesson-complete-${l.id}`}
+                      title="Mark this lesson delivered; a package credit for this rider and trainer is spent if one is active"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" /> Substitute
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Mark complete
                     </button>
                     <button
                       type="button"
-                      onClick={() => setAction({ type: "cancel", lesson: l })}
-                      className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5 text-equine-clay"
-                      data-testid={`lesson-cancel-${l.id}`}
+                      onClick={() => setAction({ type: "reschedule", lesson: l })}
+                      className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
+                      data-testid={`lesson-reschedule-${l.id}`}
+                      title="Move this lesson; allowed any time until it is marked complete"
                     >
-                      <XCircle className="w-3.5 h-3.5" /> Cancel
+                      <CalendarClock className="w-3.5 h-3.5" /> Reschedule
                     </button>
-                    {canRaiseStop && (
-                      <button
-                        type="button"
-                        onClick={() => setAction({ type: "safety-stop", lesson: l })}
-                        className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5 text-equine-clay"
-                        data-testid={`lesson-safety-stop-${l.id}`}
-                        title="Stop this lesson and block the horse or rider until a manager lifts the stop"
-                      >
-                        <ShieldAlert className="w-3.5 h-3.5" /> Safety stop
-                      </button>
+                    <button
+                      type="button"
+                      onClick={() => setMenuFor(menuFor === l.id ? null : l.id)}
+                      className="btn-secondary text-[12px] !py-2 !px-2.5 inline-flex items-center"
+                      data-testid={`lesson-more-${l.id}`}
+                      aria-label="More actions"
+                      aria-expanded={menuFor === l.id}
+                    >
+                      <MoreHorizontal className="w-3.5 h-3.5" />
+                    </button>
+                    {menuFor === l.id && (
+                      <div className="absolute right-0 top-full mt-1 z-20 min-w-[11rem] rounded-lg border border-equine-hairline bg-equine-card shadow-xl py-1" data-testid={`lesson-more-menu-${l.id}`}>
+                        <button
+                          type="button"
+                          onClick={() => { setMenuFor(null); setAction({ type: "substitute", lesson: l }); }}
+                          className="w-full text-left px-3 py-2 text-[12.5px] text-equine-ivory hover:bg-white/[0.05] inline-flex items-center gap-2"
+                          data-testid={`lesson-substitute-${l.id}`}
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" /> Substitute
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { setMenuFor(null); setAction({ type: "cancel", lesson: l }); }}
+                          className="w-full text-left px-3 py-2 text-[12.5px] text-equine-clay hover:bg-white/[0.05] inline-flex items-center gap-2"
+                          data-testid={`lesson-cancel-${l.id}`}
+                        >
+                          <XCircle className="w-3.5 h-3.5" /> Cancel lesson
+                        </button>
+                        {canRaiseStop && (
+                          <button
+                            type="button"
+                            onClick={() => { setMenuFor(null); setAction({ type: "safety-stop", lesson: l }); }}
+                            className="w-full text-left px-3 py-2 text-[12.5px] text-equine-clay hover:bg-white/[0.05] inline-flex items-center gap-2"
+                            data-testid={`lesson-safety-stop-${l.id}`}
+                            title="Stop this lesson and block the horse or rider until a manager lifts the stop"
+                          >
+                            <ShieldAlert className="w-3.5 h-3.5" /> Safety stop
+                          </button>
+                        )}
+                      </div>
                     )}
+                  </div>
+                )}
+                {!inactive && l.completed && (
+                  <div className="flex items-center gap-2 basis-full sm:basis-auto justify-end">
+                    <button
+                      type="button"
+                      onClick={() => reopenLesson(l)}
+                      className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
+                      data-testid={`lesson-reopen-${l.id}`}
+                      title="Undo the completion; the package credit it spent is restored"
+                    >
+                      <Undo2 className="w-3.5 h-3.5" /> Undo
+                    </button>
                   </div>
                 )}
               </div>
@@ -284,7 +337,7 @@ export default function Lessons() {
         eyebrow="Program"
         fields={fields}
         endpoint="/lessons"
-        initialValues={{ start_time: defaultStart(), duration_min: 60 }}
+        initialValues={{ start_time: defaultStart(), duration_min: 60, ...(riderParam ? { rider_id: riderParam } : {}) }}
         transform={transform}
         renderWarnings={renderWarnings}
         submitLabel="Schedule"
@@ -329,15 +382,29 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
   const [saving, setSaving] = useState(false);
   const isCancel = action.type === "cancel";
   const isStop = action.type === "safety-stop";
+  const isReschedule = action.type === "reschedule";
+  const toLocalInput = (iso) => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const [newStart, setNewStart] = useState(toLocalInput(action.lesson.start_time));
+  const [newDuration, setNewDuration] = useState(action.lesson.duration_min || 60);
   const [stopSubject, setStopSubject] = useState(action.lesson.horse_id ? "horse" : "rider");
-  const canSubmit = reason.trim().length > 0 && !saving;
+  const canSubmit = (isReschedule ? Boolean(newStart) : reason.trim().length > 0) && !saving;
   const trainerOptions = staffOptions((staff || []).filter((person) => person.role === "trainer"));
 
   const submit = async (e) => {
     e.preventDefault();
     if (!canSubmit) return;
     setSaving(true);
-    await onSubmit(isStop ? {
+    await onSubmit(isReschedule ? {
+      start_time: new Date(newStart).toISOString(),
+      duration_min: Number(newDuration) || null,
+      reason: reason.trim() || null,
+    } : isStop ? {
       subject: stopSubject,
       reason: reason.trim(),
     } : isCancel ? {
@@ -359,7 +426,7 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
         <div className="flex items-start justify-between gap-3">
           <div>
             <div className="label-eyebrow mb-1">Lesson workflow</div>
-            <h2 className="font-display text-2xl text-equine-ivory">{isStop ? "Raise a safety stop" : isCancel ? "Cancel lesson" : "Record substitution"}</h2>
+            <h2 className="font-display text-2xl text-equine-ivory">{isReschedule ? "Reschedule lesson" : isStop ? "Raise a safety stop" : isCancel ? "Cancel lesson" : "Record substitution"}</h2>
           </div>
           <button type="button" onClick={onClose} className="text-equine-platinum/60 hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05]" aria-label="Close">×</button>
         </div>
@@ -379,7 +446,21 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
           </div>
         )}
 
-        {!isCancel && !isStop && (
+        {isReschedule && (
+          <div className="space-y-3">
+            <p className="text-[13px] text-equine-platinum/70">A lesson can move at any time until it is marked complete. The rider keeps the credit.</p>
+            <label className="block">
+              <div className="label-eyebrow mb-1.5">New start</div>
+              <input type="datetime-local" value={newStart} onChange={(e) => setNewStart(e.target.value)} data-testid="lesson-reschedule-start" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]" />
+            </label>
+            <label className="block">
+              <div className="label-eyebrow mb-1.5">Duration (min)</div>
+              <input type="number" min={1} max={480} value={newDuration} onChange={(e) => setNewDuration(e.target.value)} data-testid="lesson-reschedule-duration" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]" />
+            </label>
+          </div>
+        )}
+
+        {!isCancel && !isStop && !isReschedule && (
           <div className="grid grid-cols-1 gap-4">
             <label className="block">
               <div className="label-eyebrow mb-1.5">Substitute trainer</div>
@@ -406,13 +487,13 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
         )}
 
         <label className="block">
-          <div className="label-eyebrow mb-1.5">Reason</div>
+          <div className="label-eyebrow mb-1.5">{isReschedule ? "Reason (optional)" : "Reason"}</div>
           <textarea rows={4} value={reason} onChange={(e) => setReason(e.target.value)} data-testid={`lesson-${action.type}-reason`} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] transition-colors resize-y" />
         </label>
         <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">
           <button type="button" onClick={onClose} className="btn-secondary tap-44" data-testid={`lesson-${action.type}-close`}>Close</button>
           <button type="submit" disabled={!canSubmit} className="btn-primary tap-44" data-testid={`lesson-${action.type}-submit`}>
-            {saving ? "Saving..." : isStop ? "Raise safety stop" : isCancel ? "Cancel lesson" : "Save substitution"}
+            {saving ? "Saving..." : isReschedule ? "Move lesson" : isStop ? "Raise safety stop" : isCancel ? "Cancel lesson" : "Save substitution"}
           </button>
         </div>
       </form>

@@ -546,6 +546,29 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         "stripe_payment_intent_id": obj.get("payment_intent"),
                     }},
                 )
+                # Founder finding 27 Sep 2026: the trainer learns of the purchase
+                # at once, with a link that opens the schedule sheet for that rider.
+                if purchase and purchase.get("trainer_user_id"):
+                    rider = await db.riders.find_one({"id": purchase.get("rider_id")}, {"_id": 0, "full_name": 1}) or {}
+                    rider_name = rider.get("full_name") or "a rider"
+                    ts = _iso(_now())
+                    await db.notifications.insert_one({
+                        "id": str(uuid.uuid4()),
+                        "user_id": purchase["trainer_user_id"],
+                        "event_id": purchase_id,
+                        "event_type": "trainer_package.purchased",
+                        "category": "trainer_packages",
+                        "title": f"{rider_name} bought {purchase.get('package_name') or 'a package'}",
+                        "summary": (f"{rider_name} bought {purchase.get('package_name') or 'a package'} "
+                                    f"({credits_total} lesson credit{'s' if credits_total != 1 else ''}). Schedule the first lesson, or send your open times."),
+                        "link": f"/lessons?rider={purchase.get('rider_id')}",
+                        "link_label": "Schedule now",
+                        "task_id": None,
+                        "subject_horse_ids": [],
+                        "occurred_at": ts,
+                        "read_at": None,
+                        "created_at": ts,
+                    })
 
         elif event_type == "account.updated":
             # KYC-1: writes the seven-state payout_eligibility object plus the
