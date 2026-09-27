@@ -535,6 +535,86 @@ def test_purchase_charges_stored_proceeds_when_present(monkeypatch):
     assert params["payment_intent_data"]["application_fee_amount"] == 1050
 
 
+def _purchase_db():
+    db = _FakeDB()
+    db.trainer_packages.rows.append(_package_row(price=150.0))  # legacy price = proceeds $150
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult"})
+    db.users.rows.append(_trainer(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
+    return db
+
+
+def test_payment_options_offers_card_only_until_the_ach_flag_is_on(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_live_x")
+    monkeypatch.delenv("STRIPE_LIVE_TRAINER_PACKAGE_ACH_ENABLED", raising=False)
+    client, _ = _client(_owner())
+    assert [r["rail"] for r in client.get("/api/trainer-packages/payment-options").json()["rails"]] == ["card"]
+
+    monkeypatch.setenv("STRIPE_LIVE_TRAINER_PACKAGE_ACH_ENABLED", "true")
+    rails = client.get("/api/trainer-packages/payment-options").json()["rails"]
+    bank = next(r for r in rails if r["rail"] == "bank_transfer")
+    assert bank["discount_bps"] == 200 and bank["settlement_business_days"] == 4
+    assert bank["returned_payment_fee_cents"] == 2500
+
+
+def test_card_purchase_restricts_the_session_to_card(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    client, db = _client(_owner(), _purchase_db())
+    r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"})
+    assert r.status_code == 200, r.text
+    params = calls[0]["params"]
+    assert params["payment_method_types"] == ["card"]
+    assert params["line_items"][0]["price_data"]["unit_amount"] == 16050
+    assert params["payment_intent_data"]["application_fee_amount"] == 1050
+    assert "custom_text" not in params
+    purchase = db.trainer_package_purchases.rows[0]
+    assert purchase["payment_rail"] == "card" and purchase["discount_cents"] == 0
+    assert purchase["settlement_status"] is None
+
+
+def test_bank_transfer_purchase_prices_the_discount_out_of_the_fee(monkeypatch):
+    """FD-2026-09-27-37 clauses 2.9, 3.2, 3.6, 7.1: the rail is chosen before
+    the Session exists; the buyer pays 2% less, the trainer's proceeds are
+    unchanged, and the settlement wait and returned-payment fee are shown
+    beside the authorisation."""
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    client, db = _client(_owner(), _purchase_db())
+    r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1", "payment_rail": "bank_transfer"})
+    assert r.status_code == 200, r.text
+    params = calls[0]["params"]
+    assert params["payment_method_types"] == ["us_bank_account"]
+    assert params["line_items"][0]["price_data"]["unit_amount"] == 15729   # $160.50 less $3.21
+    assert params["payment_intent_data"]["application_fee_amount"] == 729   # $10.50 less $3.21; trainer still nets $150.00
+    assert 15729 - 729 == 15000
+    msg = params["custom_text"]["submit"]["message"]
+    assert "4 business days" in msg and "$25.00" in msg
+    purchase = db.trainer_package_purchases.rows[0]
+    assert purchase["payment_rail"] == "bank_transfer" and purchase["discount_cents"] == 321
+    assert purchase["amount_cents"] == 15729 and purchase["package_price_cents"] == 16050
+    assert purchase["settlement_status"] == "awaiting_authorization" and purchase["status"] == "pending"
+
+
+def test_bank_transfer_refused_when_its_live_flag_is_off(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_live_trainer")
+    monkeypatch.setenv("STRIPE_LIVE_TRAINER_PACKAGES_ENABLED", "true")
+    monkeypatch.delenv("STRIPE_LIVE_TRAINER_PACKAGE_ACH_ENABLED", raising=False)
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    client, db = _client(_owner(), _purchase_db())
+    r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1", "payment_rail": "bank_transfer"})
+    assert r.status_code == 409
+    assert calls == [] and db.trainer_package_purchases.rows == []
+
+
+def test_purchase_rejects_an_unknown_rail():
+    client, _ = _client(_owner(), _purchase_db())
+    r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1", "payment_rail": "cheque"})
+    assert r.status_code == 422
+
+
 def test_purchase_404_for_unknown_rider():
     db = _FakeDB()
     db.trainer_packages.rows.append(_package_row())
@@ -824,6 +904,104 @@ def test_webhook_checkout_for_unknown_purchase_is_marked_failed(monkeypatch):
     assert client.post("/api/webhook/stripe-trainer-packages", json=body).json() == {"ok": True}
     assert db.trainer_package_purchases.rows[0]["status"] == "active"
     assert db.trainer_package_billing_events.rows[0]["processing_status"] == "ok"
+
+
+def _bank_purchase(**over):
+    row = {"id": "tpp-ach", "status": "pending", "lesson_credits_total": 4, "lesson_credits_remaining": 0,
+           "payment_rail": "bank_transfer", "settlement_status": "awaiting_authorization",
+           "trainer_user_id": "trainer-1", "purchased_by_user_id": "owner-1", "rider_id": "rider-1", "package_name": "Four lessons"}
+    row.update(over)
+    return row
+
+
+def _session_event(event_id, event_type, purchase_id="tpp-ach", **obj):
+    o = {"id": "cs_ach", "object": "checkout.session", "metadata": {"trainer_package_purchase_id": purchase_id}, "payment_intent": "pi_ach"}
+    o.update(obj)
+    return {"id": event_id, "type": event_type, "data": {"object": o}}
+
+
+def test_bank_transfer_completed_event_does_not_issue_credits(monkeypatch):
+    """Terms clause 3.5: checkout.session.completed with payment_status unpaid
+    is the authorisation, not the payment. The purchase waits."""
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_bank_purchase())
+    client = _webhook_client(db)
+    r = client.post("/api/webhook/stripe-trainer-packages", json=_session_event("evt_a1", "checkout.session.completed", payment_status="unpaid"))
+    assert r.status_code == 200
+    row = db.trainer_package_purchases.rows[0]
+    assert row["status"] == "pending" and row["lesson_credits_remaining"] == 0
+    assert row["settlement_status"] == "processing" and row["authorized_at"]
+    assert db.notifications.rows == []
+    assert db.trainer_package_billing_events.rows[0]["summary"] == "purchase_awaiting_settlement tpp-ach"
+
+
+def test_card_completed_event_with_paid_status_still_activates(monkeypatch):
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append({"id": "tpp-card", "status": "pending", "lesson_credits_total": 2, "payment_rail": "card"})
+    client = _webhook_client(db)
+    client.post("/api/webhook/stripe-trainer-packages", json=_session_event("evt_c1", "checkout.session.completed", purchase_id="tpp-card", payment_status="paid"))
+    row = db.trainer_package_purchases.rows[0]
+    assert row["status"] == "active" and row["lesson_credits_remaining"] == 2
+    assert "settlement_status" not in row
+
+
+def test_async_payment_succeeded_settles_and_issues_credits(monkeypatch):
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_bank_purchase(settlement_status="processing"))
+    db.riders.rows.append({"id": "rider-1", "full_name": "Sam Rider"})
+    client = _webhook_client(db)
+    r = client.post("/api/webhook/stripe-trainer-packages", json=_session_event("evt_a2", "checkout.session.async_payment_succeeded", payment_status="paid"))
+    assert r.status_code == 200
+    row = db.trainer_package_purchases.rows[0]
+    assert row["status"] == "active" and row["lesson_credits_remaining"] == 4
+    assert row["settlement_status"] == "settled" and row["settled_at"]
+    note = next(n for n in db.notifications.rows if n["event_type"] == "trainer_package.purchased")
+    assert note["user_id"] == "trainer-1"
+    assert db.trainer_package_billing_events.rows[0]["summary"] == "purchase_activated tpp-ach"
+
+
+def test_async_payment_failed_cancels_and_records_the_returned_fee(monkeypatch):
+    """Terms clauses 3.4 and 3.6: no credits, purchase failed, $25 recorded as
+    due, buyer told. The trainer is not notified of a sale that did not happen."""
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_bank_purchase(settlement_status="processing"))
+    client = _webhook_client(db)
+    r = client.post("/api/webhook/stripe-trainer-packages", json=_session_event("evt_a3", "checkout.session.async_payment_failed", payment_status="unpaid"))
+    assert r.status_code == 200
+    row = db.trainer_package_purchases.rows[0]
+    assert row["status"] == "failed" and row["lesson_credits_remaining"] == 0
+    assert row["settlement_status"] == "returned" and row["failed_at"]
+    assert row["returned_payment_fee_due_cents"] == 2500 and row["returned_payment_fee_status"] == "uncollected"
+    notes = db.notifications.rows
+    assert [n["event_type"] for n in notes] == ["trainer_package.payment_returned"]
+    assert notes[0]["user_id"] == "owner-1" and "$25.00" in notes[0]["summary"]
+    assert db.trainer_package_billing_events.rows[0]["summary"] == "purchase_failed tpp-ach"
+
+
+def test_async_payment_failed_after_activation_is_flagged_not_voided(monkeypatch):
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_bank_purchase(status="active", lesson_credits_remaining=3, settlement_status="settled"))
+    client = _webhook_client(db)
+    r = client.post("/api/webhook/stripe-trainer-packages", json=_session_event("evt_a4", "checkout.session.async_payment_failed"))
+    assert r.status_code == 200
+    assert db.trainer_package_purchases.rows[0]["status"] == "active"
+    row = db.trainer_package_billing_events.rows[0]
+    assert row["processing_status"] == "failed" and row["summary"] == "failure_after_activation tpp-ach"
+
+
+def test_charge_for_rail_never_lets_the_discount_exceed_the_fee():
+    for proceeds in (1000, 1001, 1337, 15000, 62500, 150000, 999999):
+        pricing = tbp.package_pricing(proceeds)
+        bank = tbp.charge_for_rail(pricing, "bank_transfer")
+        assert bank["application_fee_cents"] > 0
+        assert bank["amount_cents"] - bank["application_fee_cents"] == proceeds
+        card = tbp.charge_for_rail(pricing, "card")
+        assert card["amount_cents"] - card["application_fee_cents"] == proceeds
 
 
 # ---------------------------------------------------------------------------

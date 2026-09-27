@@ -23,20 +23,36 @@ export default function TrainerPackagesShop({ className = "" }) {
   const [riderId, setRiderId] = useState("");
   const [buying, setBuying] = useState(null);
   const [notice, setNotice] = useState(null);
+  // FD-2026-09-27-37 clause 7.1: the payment rail is chosen here, before the
+  // Checkout Session exists. Card is always offered; bank transfer (2% off,
+  // credits on settlement) only when the API lists it.
+  const [rails, setRails] = useState([{ rail: "card", label: "Card", discount_bps: 0 }]);
+  const [choosing, setChoosing] = useState(null);
+  const [rail, setRail] = useState("card");
 
   const load = useCallback(() => {
     api.get("/trainer-packages").then((r) => setPackages(r.data)).catch(() => setPackages([]));
     api.get("/trainer-package-purchases").then((r) => setPurchases(r.data)).catch(() => setPurchases([]));
     api.get("/riders").then((r) => setRiders(r.data || [])).catch(() => setRiders([]));
+    api.get("/trainer-packages/payment-options").then((r) => { if (r.data?.rails?.length) setRails(r.data.rails); }).catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
 
-  const buy = async (pkg) => {
+  const bankTransfer = rails.find((r) => r.rail === "bank_transfer");
+
+  const startBuy = (pkg) => {
+    if (!riderId) { toast.error("Choose the rider this package is for"); return; }
+    if (!bankTransfer) { buy(pkg, "card"); return; }
+    setRail("card");
+    setChoosing((cur) => (cur === pkg.id ? null : pkg.id));
+  };
+
+  const buy = async (pkg, chosenRail) => {
     if (!riderId) { toast.error("Choose the rider this package is for"); return; }
     setBuying(pkg.id);
     setNotice(null);
     try {
-      const { data } = await api.post(`/trainer-packages/${pkg.id}/purchase`, { rider_id: riderId });
+      const { data } = await api.post(`/trainer-packages/${pkg.id}/purchase`, { rider_id: riderId, payment_rail: chosenRail || "card" });
       if (data?.url) {
         window.location.assign(data.url);
         return;
@@ -80,7 +96,7 @@ export default function TrainerPackagesShop({ className = "" }) {
       {packages && packages.length > 0 && (
         <div className="space-y-2" data-testid="trainer-packages-available">
           {packages.map((p) => (
-            <div key={p.id} className="py-3 hairline flex items-start justify-between gap-3" data-testid={`shop-package-${p.id}`}>
+            <div key={p.id} className="py-3 hairline flex flex-wrap items-start justify-between gap-3" data-testid={`shop-package-${p.id}`}>
               <div>
                 <div className="text-equine-ivory text-[15px]">{p.name}</div>
                 <div className="text-[12px] text-equine-platinum/55 mt-0.5">{p.trainer_name || "Trainer"} · {p.lesson_credits} lesson credit{p.lesson_credits === 1 ? "" : "s"}</div>
@@ -88,10 +104,13 @@ export default function TrainerPackagesShop({ className = "" }) {
               </div>
               <div className="text-right shrink-0">
                 <div className="font-display text-xl text-equine-ivory mb-1">{money(p.price)}</div>
-                <button type="button" disabled={buying === p.id || riders.length === 0} onClick={() => buy(p)} className="btn-primary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5 disabled:opacity-40" data-testid={`shop-package-buy-${p.id}`} title={riders.length === 0 ? "No rider on record to buy for" : ""}>
+                <button type="button" disabled={buying === p.id || riders.length === 0} onClick={() => startBuy(p)} className="btn-primary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5 disabled:opacity-40" data-testid={`shop-package-buy-${p.id}`} title={riders.length === 0 ? "No rider on record to buy for" : ""}>
                   <ShoppingBag className="w-3.5 h-3.5" /> {buying === p.id ? "Opening checkout…" : "Buy"}
                 </button>
               </div>
+              {choosing === p.id && bankTransfer && (
+                <RailChooser pkg={p} bankTransfer={bankTransfer} rail={rail} setRail={setRail} busy={buying === p.id} onConfirm={() => buy(p, rail)} />
+              )}
             </div>
           ))}
         </div>
@@ -106,7 +125,7 @@ export default function TrainerPackagesShop({ className = "" }) {
                 <div className="text-equine-silver/85">{s.package_name} <span className="text-equine-platinum/55">· {money(s.price)}</span></div>
                 <div className="flex items-center gap-2">
                   <span className="text-equine-platinum/65">{s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
-                  <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{s.status}</StatusPill>
+                  <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{purchaseLabel(s)}</StatusPill>
                 </div>
               </div>
             ))}
@@ -114,5 +133,44 @@ export default function TrainerPackagesShop({ className = "" }) {
         </div>
       )}
     </Card>
+  );
+}
+
+export function purchaseLabel(s) {
+  if (s.status === "pending" && s.payment_rail === "bank_transfer") return "awaiting bank transfer";
+  if (s.status === "failed") return "payment returned";
+  return s.status;
+}
+
+function RailChooser({ pkg, bankTransfer, rail, setRail, busy, onConfirm }) {
+  const priceCents = pkg.package_price_cents ?? Math.round(Number(pkg.price || 0) * 100);
+  const discount = Math.floor((priceCents * (bankTransfer.discount_bps || 0)) / 10000);
+  const cents = (c) => `$${(c / 100).toFixed(2)}`;
+  const option = (value, label, amount, note, testId) => (
+    <label className={`flex items-start gap-3 rounded-lg border px-3 py-2.5 cursor-pointer ${rail === value ? "border-equine-lilac bg-equine-lilac/10" : "border-equine-graphite/60"}`} data-testid={testId}>
+      <input type="radio" name={`rail-${pkg.id}`} value={value} checked={rail === value} onChange={() => setRail(value)} className="mt-1" />
+      <span className="flex-1 min-w-0">
+        <span className="flex items-center justify-between gap-3 text-[13.5px] text-equine-ivory">
+          <span>{label}</span><span className="font-display">{cents(amount)}</span>
+        </span>
+        {note && <span className="block text-[12px] text-equine-platinum/60 mt-0.5">{note}</span>}
+      </span>
+    </label>
+  );
+  return (
+    <div className="basis-full mt-3 space-y-2" data-testid={`shop-rail-chooser-${pkg.id}`}>
+      <div className="text-[12.5px] text-equine-platinum/70">How would you like to pay?</div>
+      {option("card", "Card", priceCents, "Lesson credits are available right away.", `shop-rail-card-${pkg.id}`)}
+      {option(
+        "bank_transfer",
+        `Bank transfer — save ${cents(discount)}`,
+        priceCents - discount,
+        `Lesson credits become available once the transfer settles, usually within ${bankTransfer.settlement_business_days || 4} business days. A returned transfer carries a ${cents(bankTransfer.returned_payment_fee_cents || 2500)} returned-payment fee.`,
+        `shop-rail-bank-${pkg.id}`,
+      )}
+      <button type="button" disabled={busy} onClick={onConfirm} className="btn-primary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5 disabled:opacity-40" data-testid={`shop-rail-continue-${pkg.id}`}>
+        {busy ? "Opening checkout…" : "Continue to payment"}
+      </button>
+    </div>
   );
 }

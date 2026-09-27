@@ -11,7 +11,7 @@ import { CheckCircle2, ArrowRight, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 
-const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral" };
+const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral", failed: "danger" };
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 
 export default function TrainerPackagePurchase() {
@@ -32,7 +32,9 @@ export default function TrainerPackagePurchase() {
 
   useEffect(() => { load(); }, [load, tries]);
   useEffect(() => {
-    if (!paid || !row || row.status !== "pending" || tries >= 5) return undefined;
+    // A bank transfer stays pending for days by design (terms 3.2); only a card
+    // payment is worth re-reading for the webhook to land.
+    if (!paid || !row || row.status !== "pending" || row.payment_rail === "bank_transfer" || tries >= 5) return undefined;
     const t = setTimeout(() => setTries((n) => n + 1), 2000);
     return () => clearTimeout(t);
   }, [paid, row, tries]);
@@ -60,13 +62,31 @@ export default function TrainerPackagePurchase() {
               <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 text-[12.5px] mb-3 rounded-lg border border-equine-graphite/50 px-3 py-2" data-testid="trainer-package-receipt">
                 <dt className="text-equine-platinum/85">{row.package_name} — {row.lesson_credits_total} lesson credit{row.lesson_credits_total === 1 ? "" : "s"}</dt>
                 <dd className="text-equine-ivory text-right">{`$${(row.package_price_cents / 100).toFixed(2)}`}</dd>
+                {row.discount_cents > 0 && (
+                  <>
+                    <dt className="text-equine-platinum/60 pl-3">Bank transfer discount</dt>
+                    <dd className="text-equine-platinum/80 text-right">{`−$${(row.discount_cents / 100).toFixed(2)}`}</dd>
+                    <dt className="text-equine-platinum/85">You pay</dt>
+                    <dd className="text-equine-ivory text-right">{`$${((row.amount_cents ?? row.package_price_cents - row.discount_cents) / 100).toFixed(2)}`}</dd>
+                  </>
+                )}
                 <dt className="text-equine-platinum/60 pl-3">Trainer receives</dt>
                 <dd className="text-equine-platinum/80 text-right">{`$${(row.trainer_proceeds_cents / 100).toFixed(2)}`}</dd>
                 <dt className="text-equine-platinum/60 pl-3">EquineSync platform service fee</dt>
                 <dd className="text-equine-platinum/80 text-right">{`$${(row.platform_service_fee_cents / 100).toFixed(2)}`}</dd>
               </dl>
             )}
-            {row.status === "pending" && paid && (
+            {row.status === "pending" && row.payment_rail === "bank_transfer" && (
+              <div className="text-[13px] text-equine-platinum/70" data-testid="trainer-package-purchase-awaiting-settlement">
+                Your bank transfer is processing. Lesson credits become available once it settles, usually within 4 business days; you will see them here and your trainer will be told. Nothing further is needed from you.
+              </div>
+            )}
+            {row.status === "failed" && (
+              <div className="text-[13px] text-equine-platinum/70" data-testid="trainer-package-purchase-failed">
+                Your bank transfer was returned unpaid. No lesson credits were issued and this purchase is cancelled. A ${((row.returned_payment_fee_due_cents ?? 2500) / 100).toFixed(2)} returned-payment fee applies. You can buy the package again by card.
+              </div>
+            )}
+            {row.status === "pending" && row.payment_rail !== "bank_transfer" && paid && (
               <div className="text-[13px] text-equine-platinum/70" data-testid="trainer-package-purchase-pending">
                 {tries < 5 ? "Waiting for the payment confirmation…" : "The payment is still being confirmed. Your credits appear here as soon as it lands; nothing further is needed from you."}
               </div>
