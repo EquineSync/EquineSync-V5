@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, GraduationCap, RotateCcw, XCircle, ShieldAlert } from "lucide-react";
+import { Plus, GraduationCap, RotateCcw, XCircle, ShieldAlert, CheckCircle2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -129,6 +129,21 @@ export default function Lessons() {
 
   const ridersEmpty = riders.length === 0;
 
+  // F-25-8 (27 Sep 2026): the completion route existed and nothing called it,
+  // so no trainer could ever spend a package credit. One click, no sheet.
+  const completeLesson = async (lesson) => {
+    try {
+      const { data } = await api.post(`/lessons/${lesson.id}/complete`, {});
+      const spent = data?.package_credit_decremented || data?.lesson_credits_remaining != null;
+      toast.success(spent
+        ? `Lesson complete · package credit used${data?.lesson_credits_remaining != null ? ` (${data.lesson_credits_remaining} left)` : ""}`
+        : "Lesson marked complete");
+      load();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not mark the lesson complete");
+    }
+  };
+
   const mutateLesson = async (lesson, type, payload) => {
     try {
       await api.post(`/lessons/${lesson.id}/${type}`, payload);
@@ -200,6 +215,17 @@ export default function Lessons() {
                 <StatusPill tone={inactive ? "critical" : l.completed ? "success" : "info"}>{inactive ? "cancelled" : l.completed ? "done" : "scheduled"}</StatusPill>
                 {!inactive && (
                   <div className="flex items-center gap-2 shrink-0">
+                    {!l.completed && (
+                      <button
+                        type="button"
+                        onClick={() => completeLesson(l)}
+                        className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
+                        data-testid={`lesson-complete-${l.id}`}
+                        title="Mark this lesson delivered; a package credit for this rider and trainer is spent if one is active"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Mark complete
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setAction({ type: "substitute", lesson: l })}
