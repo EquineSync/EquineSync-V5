@@ -11,7 +11,9 @@ import { toast } from "sonner";
 import { api } from "../lib/api";
 import TrainerPackagesShop from "./TrainerPackagesShop";
 
-const pkg = { id: "tpkg_1", name: "Ten lessons", trainer_name: "Avery Trainer", price: 450, lesson_credits: 10, active: true };
+// The API's `price` is the Package Price (proceeds plus the 7% platform
+// service fee, FD-2026-09-27-37); the shop shows that one figure and no fee line.
+const pkg = { id: "tpkg_1", name: "Ten lessons", trainer_name: "Avery Trainer", price: 481.5, trainer_proceeds_cents: 45000, platform_service_fee_cents: 3150, package_price_cents: 48150, lesson_credits: 10, active: true };
 
 beforeEach(() => {
   api.get.mockImplementation((url) => {
@@ -49,4 +51,12 @@ test("buying without choosing a rider never reaches the API", async () => {
   await userEvent.click(screen.getByTestId("shop-package-buy-tpkg_1"));
   expect(api.post).not.toHaveBeenCalled();
   expect(toast.error).toHaveBeenCalled();
+});
+
+test("the shop shows the one regular price with no fee line (FD-2026-09-27-37 clause 2.1)", async () => {
+  render(<TrainerPackagesShop />);
+  const card = await screen.findByTestId("shop-package-tpkg_1");
+  expect(card).toHaveTextContent("$481.50");
+  expect(card).not.toHaveTextContent("$450.00");
+  expect(card).not.toHaveTextContent(/fee/i);
 });

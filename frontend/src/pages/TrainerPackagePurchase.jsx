@@ -53,6 +53,19 @@ export default function TrainerPackagePurchase() {
               </div>
               <StatusPill tone={PURCHASE_TONE[row.status] || "neutral"}>{row.status}</StatusPill>
             </div>
+            {row.trainer_proceeds_cents != null && (
+              // Terms section 6 (FD-2026-09-27-37): the receipt itemises what the
+              // buyer paid, the trainer's share and the platform service fee, so a
+              // refund conversation has the retained amount in dollars to point at.
+              <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 text-[12.5px] mb-3 rounded-lg border border-equine-graphite/50 px-3 py-2" data-testid="trainer-package-receipt">
+                <dt className="text-equine-platinum/85">{row.package_name} — {row.lesson_credits_total} lesson credit{row.lesson_credits_total === 1 ? "" : "s"}</dt>
+                <dd className="text-equine-ivory text-right">{`$${(row.package_price_cents / 100).toFixed(2)}`}</dd>
+                <dt className="text-equine-platinum/60 pl-3">Trainer receives</dt>
+                <dd className="text-equine-platinum/80 text-right">{`$${(row.trainer_proceeds_cents / 100).toFixed(2)}`}</dd>
+                <dt className="text-equine-platinum/60 pl-3">EquineSync platform service fee</dt>
+                <dd className="text-equine-platinum/80 text-right">{`$${(row.platform_service_fee_cents / 100).toFixed(2)}`}</dd>
+              </dl>
+            )}
             {row.status === "pending" && paid && (
               <div className="text-[13px] text-equine-platinum/70" data-testid="trainer-package-purchase-pending">
                 {tries < 5 ? "Waiting for the payment confirmation…" : "The payment is still being confirmed. Your credits appear here as soon as it lands; nothing further is needed from you."}

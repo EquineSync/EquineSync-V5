@@ -219,6 +219,45 @@ def test_platform_fee_cents_is_no_longer_defined_here():
     assert not hasattr(tbp, "platform_fee_cents")
 
 
+def test_platform_service_fee_rounds_up_to_the_cent():
+    """Terms clause 2.5 (FD-2026-09-27-37): 7% of proceeds in whole cents,
+    rounded up, no cap."""
+    assert tbp.platform_service_fee_cents(15000) == 1050      # $150.00 -> $10.50
+    assert tbp.platform_service_fee_cents(100) == 7            # $1.00 -> $0.07
+    assert tbp.platform_service_fee_cents(1001) == 71          # $10.01 -> 70.07c rounds UP to 71c
+    assert tbp.platform_service_fee_cents(1) == 1              # never rounds to zero
+    assert tbp.platform_service_fee_cents(150000) == 10500     # $1,500 -> $105.00, no cap
+    assert tbp.platform_service_fee_cents(0) == 0
+
+
+def test_package_pricing_derives_price_and_ach_figures():
+    pricing = tbp.package_pricing(15000)
+    assert pricing["package_price_cents"] == 16050
+    assert pricing["platform_service_fee_bps"] == 700
+    assert pricing["ach_discount_cents"] == 321       # 2% of $160.50, rounded down
+    assert pricing["ach_price_cents"] == 15729
+    # The discount comes out of the fee only: it is always smaller than the fee.
+    for proceeds in (1000, 1001, 15000, 62500, 150000):
+        p = tbp.package_pricing(proceeds)
+        assert p["ach_discount_cents"] < p["platform_service_fee_cents"]
+
+
+def test_with_pricing_reads_legacy_price_as_proceeds():
+    """FD-2026-09-27-37 decision 5: a package stored before the change keeps
+    its float `price`, which is the trainer's proceeds; every reader sees the
+    derived Package Price."""
+    legacy = {"id": "tpkg-old", "name": "Consult", "price": 1.0, "lesson_credits": 1}
+    out = tbp.with_pricing(legacy)
+    assert out["trainer_proceeds_cents"] == 100
+    assert out["platform_service_fee_cents"] == 7
+    assert out["package_price_cents"] == 107
+    assert out["price"] == 1.07
+    assert legacy["price"] == 1.0  # input untouched
+
+    stored = {"id": "tpkg-new", "price": 160.5, "trainer_proceeds_cents": 15000, "lesson_credits": 1}
+    assert tbp.with_pricing(stored)["package_price_cents"] == 16050
+
+
 def test_platform_fee_uses_shared_provider_payments_schedule():
     # Same $40-cap/1.5%-standard/tier math as provider invoices (D1).
     assert pp.platform_fee_cents(50000) == 750  # 1.5% of $500.00
@@ -340,16 +379,59 @@ def test_create_package_requires_trainer_role():
 def test_create_and_list_package():
     client, db = _client(_trainer())
     r = client.post("/api/trainer/packages", json={
-        "name": "10-Lesson Package", "price": 500, "lesson_credits": 10,
+        "name": "10-Lesson Package", "trainer_proceeds_cents": 50000, "lesson_credits": 10,
     })
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["trainer_user_id"] == "trainer-1"
     assert body["active"] is True
+    # FD-2026-09-27-37: proceeds stored in cents, fee and Package Price derived.
+    assert body["trainer_proceeds_cents"] == 50000
+    assert body["platform_service_fee_cents"] == 3500
+    assert body["package_price_cents"] == 53500
+    assert body["price"] == 535.0
+    stored = db.trainer_packages.rows[0]
+    assert stored["trainer_proceeds_cents"] == 50000 and stored["price"] == 535.0
+    assert stored["pricing_version"] == "fd37-fee-inclusive"
 
     listed = client.get("/api/trainer/packages")
     assert listed.status_code == 200
     assert len(listed.json()) == 1
+    assert listed.json()[0]["package_price_cents"] == 53500
+
+
+def test_create_package_accepts_legacy_price_as_proceeds():
+    client, db = _client(_trainer())
+    r = client.post("/api/trainer/packages", json={"name": "Pkg", "price": 100, "lesson_credits": 5})
+    assert r.status_code == 200, r.text
+    assert r.json()["trainer_proceeds_cents"] == 10000
+    assert r.json()["package_price_cents"] == 10700
+
+
+def test_create_package_enforces_the_ten_dollar_floor():
+    """FD-2026-09-27-37 decision 6: minimum Trainer Proceeds $10.00."""
+    client, db = _client(_trainer())
+    r = client.post("/api/trainer/packages", json={"name": "Tiny", "trainer_proceeds_cents": 999, "lesson_credits": 1})
+    assert r.status_code == 422
+    assert "$10.00" in r.json()["detail"]
+    assert db.trainer_packages.rows == []
+    ok = client.post("/api/trainer/packages", json={"name": "Floor", "trainer_proceeds_cents": 1000, "lesson_credits": 1})
+    assert ok.status_code == 200 and ok.json()["package_price_cents"] == 1070
+
+
+def test_create_package_requires_a_proceeds_figure():
+    client, _ = _client(_trainer())
+    r = client.post("/api/trainer/packages", json={"name": "Pkg", "lesson_credits": 5})
+    assert r.status_code == 422
+
+
+def test_owner_browse_shows_the_derived_package_price_for_legacy_rows():
+    db = _FakeDB()
+    db.trainer_packages.rows.append(_package_row(id="legacy-1", price=1.0))
+    client, _ = _client(_owner(), db)
+    row = client.get("/api/trainer-packages").json()[0]
+    assert row["price"] == 1.07 and row["package_price_cents"] == 107
+    assert row["trainer_proceeds_cents"] == 100 and row["platform_service_fee_cents"] == 7
 
 
 def test_owner_can_browse_active_packages_only():
@@ -395,15 +477,26 @@ def test_purchase_creates_destination_charge_session(monkeypatch):
     assert r.json()["url"] == "https://checkout.stripe.com/c/test_trainer"
     assert calls[0]["kind"] == "checkout_session"
     params = calls[0]["params"]
-    assert params["payment_intent_data"]["application_fee_amount"] == 750  # D1 standard 1.5% of $500
+    # FD-2026-09-27-36/-37: the legacy stored price ($500) is the trainer's
+    # proceeds; the buyer pays the derived Package Price ($535.00) as one
+    # line, and the 7% fee is the application fee, so the trainer nets $500.
+    assert params["line_items"][0]["price_data"]["unit_amount"] == 53500
+    assert len(params["line_items"]) == 1
+    assert params["payment_intent_data"]["application_fee_amount"] == 3500
     assert params["payment_intent_data"]["transfer_data"]["destination"] == "acct_1"
     purchase = db.trainer_package_purchases.rows[0]
     assert purchase["status"] == "pending"
     assert purchase["rider_id"] == "rider-1"
     assert purchase["lesson_credits_total"] == 10
+    assert purchase["price"] == 535.0 and purchase["package_price_cents"] == 53500
+    assert purchase["trainer_proceeds_cents"] == 50000 and purchase["platform_service_fee_cents"] == 3500
+    assert purchase["payment_rail"] == "card"
 
 
-def test_purchase_uses_trainers_billing_tier(monkeypatch):
+def test_purchase_ignores_provider_billing_tier(monkeypatch):
+    """The provider tier schedule (1.0% for pro, $40 cap) no longer applies
+    to trainer packages; the fee is 7% of proceeds whatever the trainer's
+    provider tier says (FD-2026-09-27-36)."""
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
     calls: List[Dict[str, Any]] = []
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
@@ -420,7 +513,26 @@ def test_purchase_uses_trainers_billing_tier(monkeypatch):
 
     assert r.status_code == 200, r.text
     params = calls[0]["params"]
-    assert params["payment_intent_data"]["application_fee_amount"] == 500  # Pro tier 1.0% of $500
+    assert params["payment_intent_data"]["application_fee_amount"] == 3500
+
+
+def test_purchase_charges_stored_proceeds_when_present(monkeypatch):
+    """A package written under the new shape charges from its stored cents,
+    not from the float `price`."""
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.trainer_packages.rows.append(_package_row(price=160.50, trainer_proceeds_cents=15000, package_price_cents=16050, platform_service_fee_cents=1050))
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult"})
+    db.users.rows.append(_trainer(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
+    client, _ = _client(_owner(), db)
+
+    r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"})
+    assert r.status_code == 200, r.text
+    params = calls[0]["params"]
+    assert params["line_items"][0]["price_data"]["unit_amount"] == 16050
+    assert params["payment_intent_data"]["application_fee_amount"] == 1050
 
 
 def test_purchase_404_for_unknown_rider():
