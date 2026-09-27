@@ -325,6 +325,16 @@ export default function NotificationsBell() {
                       <div className="text-[11px] text-equine-inkSoft mt-1">
                         {fmtDate(n.occurred_at)} · {fmtTime(n.occurred_at)}
                       </div>
+                      {n.link && (
+                        <Link
+                          to={n.link}
+                          onClick={(e) => { e.stopPropagation(); markOne(n.id); setOpen(false); }}
+                          className="inline-block mt-1.5 text-[12px] text-equine-lavenderDeep underline"
+                          data-testid={`notification-link-${n.id}`}
+                        >
+                          {n.link_label || "Open"}
+                        </Link>
+                      )}
                     </div>
                   </div>
                 </button>

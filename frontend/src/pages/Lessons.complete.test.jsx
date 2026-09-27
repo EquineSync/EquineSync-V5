@@ -44,3 +44,50 @@ test("a completed lesson offers no Mark complete button", async () => {
   await screen.findByText("done");
   expect(screen.queryByTestId("lesson-complete-l2")).toBeNull();
 });
+
+
+test("a scheduled lesson offers Reschedule and the sheet posts the new time", async () => {
+  useAuth.mockReturnValue({ user: { role: "trainer" } });
+  mockLoads([scheduled]);
+  api.post.mockResolvedValue({ data: { ...scheduled, start_time: "2026-10-02T15:30:00" } });
+  render(<MemoryRouter><Lessons /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("lesson-reschedule-l1"));
+  expect(screen.getByTestId("lesson-reschedule-sheet")).toBeInTheDocument();
+  const start = screen.getByTestId("lesson-reschedule-start");
+  expect(start.value).toBe("2026-10-01T10:00");
+  await userEvent.clear(start);
+  await userEvent.type(start, "2026-10-02T15:30");
+  await userEvent.click(screen.getByTestId("lesson-reschedule-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/lessons/l1/reschedule", expect.objectContaining({ duration_min: 60, reason: null })));
+  const body = api.post.mock.calls.find((c) => c[0] === "/lessons/l1/reschedule")[1];
+  expect(new Date(body.start_time).getTime()).toBe(new Date("2026-10-02T15:30").getTime());
+});
+
+test("a completed lesson offers Undo, which reopens it", async () => {
+  useAuth.mockReturnValue({ user: { role: "trainer" } });
+  mockLoads([done]);
+  api.post.mockResolvedValue({ data: { ...done, completed: false } });
+  render(<MemoryRouter><Lessons /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("lesson-reopen-l2"));
+  expect(api.post).toHaveBeenCalledWith("/lessons/l2/reopen", {});
+});
+
+test("Substitute, Cancel and Safety stop live in the More menu, not on the row", async () => {
+  useAuth.mockReturnValue({ user: { role: "trainer" } });
+  mockLoads([scheduled]);
+  render(<MemoryRouter><Lessons /></MemoryRouter>);
+  await screen.findByTestId("lesson-complete-l1");
+  expect(screen.queryByTestId("lesson-cancel-l1")).toBeNull();
+  await userEvent.click(screen.getByTestId("lesson-more-l1"));
+  expect(screen.getByTestId("lesson-cancel-l1")).toBeInTheDocument();
+  expect(screen.getByTestId("lesson-substitute-l1")).toBeInTheDocument();
+  expect(screen.getByTestId("lesson-safety-stop-l1")).toBeInTheDocument();
+});
+
+test("a rider query parameter opens the schedule sheet for that rider", async () => {
+  useAuth.mockReturnValue({ user: { role: "trainer" } });
+  mockLoads([scheduled]);
+  render(<MemoryRouter initialEntries={["/lessons?rider=r1"]}><Lessons /></MemoryRouter>);
+  await screen.findByTestId("lesson-complete-l1");
+  await waitFor(() => expect(document.querySelector('[data-testid="quick-add-sheet"], [role="dialog"]') || screen.queryByText(/Schedule lesson/)).toBeTruthy());
+});

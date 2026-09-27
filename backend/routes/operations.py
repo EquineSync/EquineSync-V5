@@ -174,6 +174,19 @@ class LessonCompleteIn(BaseModel):
     notes: Optional[str] = None
 
 
+class LessonRescheduleIn(BaseModel):
+    """Founder finding 27 Sep 2026: a lesson may move at any time until the
+    trainer marks it complete, including after its start time."""
+    start_time: str
+    duration_min: Optional[int] = None
+    reason: Optional[str] = None
+
+
+class LessonReopenIn(BaseModel):
+    """Undo a completion marked on the wrong lesson; the credit it spent is restored."""
+    reason: Optional[str] = None
+
+
 class TrainingCancelIn(BaseModel):
     reason: str
     cancelled_at: Optional[str] = None
@@ -721,7 +734,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         return clean(await db.lessons.find_one(scope, {"_id": 0}))
 
     @router.post("/lessons/{lesson_id}/complete")
-    async def complete_lesson(lesson_id: str, body: LessonCompleteIn, user=Depends(get_current_user)):
+    async def complete_lesson(lesson_id: str, body: LessonCompleteIn, request: Request, user=Depends(get_current_user)):
         """Mark a lesson delivered and, if the rider has an active trainer
         package purchase with this same trainer, decrement one lesson credit
         from it (FIFO across that rider+trainer's active purchases). A
@@ -785,14 +798,120 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     "trainer_package_purchase_id": purchase["id"],
                     "lesson_credits_remaining": remaining,
                 }
+                await db.lessons.update_one(scope, {"$set": {
+                    "package_credit_purchase_id": purchase["id"],
+                    "lesson_credits_remaining": remaining,
+                }})
 
         await _record_lesson_training_event(
             "lessons", lesson_id, "lesson.completed", user,
             {"completed_at": completed_at, **decrement_metadata},
         )
+        # F-25-9 (27 Sep 2026): the purchase had an audit row and its use had none.
+        await audit.record(
+            action="lesson.completed", user=user, request=request,
+            resource_type="lesson", resource_id=lesson_id, outcome="success", status_code=200,
+            metadata={"rider_id": rider_id, "trainer_id": trainer_id, **decrement_metadata},
+        )
         return clean(await db.lessons.find_one(scope, {"_id": 0}))
 
     # ---------------- Training ----------------
+
+    @router.post("/lessons/{lesson_id}/reschedule")
+    async def reschedule_lesson(lesson_id: str, body: LessonRescheduleIn, request: Request, user=Depends(get_current_user)):
+        """Move a lesson to a new time. Allowed until it is marked complete,
+        including after its original start; refused for cancelled lessons.
+        The previous time is kept in `reschedule_history`."""
+        scope = barn_filter(user, {"id": lesson_id})
+        existing = await db.lessons.find_one(scope, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Lesson not found")
+        if existing.get("cancelled") or existing.get("status") == "cancelled":
+            raise HTTPException(409, "Cancelled lessons cannot be rescheduled")
+        if existing.get("completed"):
+            raise HTTPException(409, "Completed lessons cannot be rescheduled; undo the completion first")
+        try:
+            new_start = datetime.fromisoformat(body.start_time.replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            raise HTTPException(422, "start_time must be an ISO-8601 date and time")
+        now = _iso(_now_utc())
+        entry = {
+            "from": existing.get("start_time"), "to": body.start_time,
+            "at": now, "by_user_id": user["id"], "reason": (body.reason or "")[:500] or None,
+        }
+        updates: Dict[str, Any] = {
+            "start_time": body.start_time,
+            "updated_at": now,
+            "reschedule_history": [*(existing.get("reschedule_history") or []), entry],
+            "rescheduled_at": now,
+        }
+        if body.duration_min is not None:
+            if body.duration_min <= 0 or body.duration_min > 480:
+                raise HTTPException(422, "duration_min must be between 1 and 480")
+            updates["duration_min"] = body.duration_min
+        await db.lessons.update_one(scope, {"$set": updates})
+        await _record_lesson_training_event(
+            "lessons", lesson_id, "lesson.rescheduled", user,
+            {"from": existing.get("start_time"), "to": body.start_time, "reason": entry["reason"]},
+        )
+        _ = new_start
+        await audit.record(
+            action="lesson.rescheduled", user=user, request=request,
+            resource_type="lesson", resource_id=lesson_id, outcome="success", status_code=200,
+            metadata={"from": existing.get("start_time"), "to": body.start_time},
+        )
+        return clean(await db.lessons.find_one(scope, {"_id": 0}))
+
+    @router.post("/lessons/{lesson_id}/reopen")
+    async def reopen_lesson(lesson_id: str, body: LessonReopenIn, request: Request, user=Depends(get_current_user)):
+        """Undo a completion. The lesson returns to scheduled and, when the
+        completion spent a package credit, that credit is restored to the
+        same purchase (a depleted purchase becomes active again)."""
+        scope = barn_filter(user, {"id": lesson_id})
+        existing = await db.lessons.find_one(scope, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Lesson not found")
+        if not existing.get("completed"):
+            raise HTTPException(409, "Lesson is not marked complete")
+        now = _iso(_now_utc())
+        restore: Dict[str, Any] = {}
+        purchase_id = existing.get("package_credit_purchase_id")
+        if purchase_id:
+            purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
+            if purchase:
+                restored = int(purchase.get("lesson_credits_remaining") or 0) + 1
+                total = int(purchase.get("lesson_credits_total") or restored)
+                await db.trainer_package_purchases.update_one(
+                    {"id": purchase_id},
+                    {"$set": {
+                        "lesson_credits_remaining": min(restored, total),
+                        "status": "active",
+                        "depleted_at": None,
+                        "updated_at": now,
+                    }},
+                )
+                restore = {"trainer_package_purchase_id": purchase_id, "lesson_credits_remaining": min(restored, total)}
+        await db.lessons.update_one(scope, {"$set": {
+            "completed": False,
+            "completed_at": None,
+            "completed_by_user_id": None,
+            "package_credit_purchase_id": None,
+            "lesson_credits_remaining": None,
+            "reopened_at": now,
+            "reopened_by_user_id": user["id"],
+            "reopen_reason": (body.reason or "")[:500] or None,
+            "updated_at": now,
+        }})
+        await _record_lesson_training_event(
+            "lessons", lesson_id, "lesson.reopened", user,
+            {"reason": (body.reason or "")[:500] or None, **restore},
+        )
+        await audit.record(
+            action="lesson.reopened", user=user, request=request,
+            resource_type="lesson", resource_id=lesson_id, outcome="success", status_code=200,
+            metadata={"reason": (body.reason or "")[:500] or None, **restore},
+        )
+        return clean(await db.lessons.find_one(scope, {"_id": 0}))
 
     @router.get("/training")
     async def list_training(horse_id: Optional[str] = None, user=Depends(get_current_user)):
