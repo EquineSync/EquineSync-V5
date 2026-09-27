@@ -42,7 +42,7 @@ class _DB(dict):
 
 
 def _run(coro):
-    return asyncio.get_event_loop().run_until_complete(coro)
+    return asyncio.run(coro)
 
 
 EVENT = {"id": "evt_1", "type": "checkout.session.completed", "account": "acct_9", "livemode": False,
