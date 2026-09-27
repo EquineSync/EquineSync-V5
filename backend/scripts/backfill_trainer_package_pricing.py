@@ -1,0 +1,85 @@
+"""Write the FD-2026-09-27-37 pricing fields onto trainer packages stored
+before fee-inclusive pricing.
+
+Decision 5 of FD-2026-09-27-37 (27 Sep 2026): a package created before the
+change stored a float `price` at the old provider schedule, and that stored
+price IS the trainer's proceeds. The API already reads such rows that way
+(core.trainer_billing_packages.with_pricing), so nothing is wrong before this
+runs; the backfill makes the stored document unambiguous by writing
+`trainer_proceeds_cents`, `platform_service_fee_cents`, `package_price_cents`
+and setting `price` to the Package Price in dollars.
+
+    python -m scripts.backfill_trainer_package_pricing            # dry run, prints the plan
+    python -m scripts.backfill_trainer_package_pricing --apply    # writes, audited
+
+Only rows with no `trainer_proceeds_cents` are touched; running it twice is a
+no-op. The floor ($10) is NOT applied to existing rows (decision 6
+grandfathers them until edited).
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+from dotenv import load_dotenv
+from motor.motor_asyncio import AsyncIOMotorClient
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+load_dotenv(ROOT / ".env")
+
+from core.trainer_billing_packages import package_pricing, proceeds_cents_for  # noqa: E402
+
+
+def plan_for(package: dict) -> dict:
+    pricing = package_pricing(proceeds_cents_for(package))
+    return {
+        "trainer_proceeds_cents": pricing["trainer_proceeds_cents"],
+        "platform_service_fee_cents": pricing["platform_service_fee_cents"],
+        "platform_service_fee_bps": pricing["platform_service_fee_bps"],
+        "package_price_cents": pricing["package_price_cents"],
+        "price": round(pricing["package_price_cents"] / 100, 2),
+        "legacy_price": package.get("price"),
+        "pricing_version": "fd37-fee-inclusive",
+        "pricing_backfilled_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+async def _main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--apply", action="store_true", help="Write the fields (default is a dry run).")
+    args = ap.parse_args()
+
+    client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+    db = client[os.environ.get("DB_NAME") or "equinesync"]
+    rows = await db.trainer_packages.find(
+        {"trainer_proceeds_cents": {"$exists": False}},
+        {"_id": 0, "id": 1, "name": 1, "price": 1, "trainer_user_id": 1},
+    ).to_list(length=10_000)
+    if not rows:
+        print("Nothing to backfill: every trainer package already stores trainer_proceeds_cents.")
+        return
+    for row in rows:
+        plan = plan_for(row)
+        print(f"{row['id']}  {row.get('name')!r}: stored price ${row.get('price')} -> proceeds "
+              f"{plan['trainer_proceeds_cents']}c, fee {plan['platform_service_fee_cents']}c, "
+              f"package price ${plan['price']:.2f}")
+        if args.apply:
+            await db.trainer_packages.update_one({"id": row["id"]}, {"$set": plan})
+            await db.audit_log.insert_one({
+                "action": "admin.trainer_package.pricing_backfilled",
+                "actor": "scripts/backfill_trainer_package_pricing.py",
+                "target_id": row["id"],
+                "details": {k: plan[k] for k in ("legacy_price", "trainer_proceeds_cents", "platform_service_fee_cents", "package_price_cents")},
+                "decision": "FD-2026-09-27-37 decision 5",
+                "at": datetime.now(timezone.utc).isoformat(),
+            })
+    print(f"{'Applied' if args.apply else 'Dry run:'} {len(rows)} package(s).{'' if args.apply else ' Re-run with --apply to write.'}")
+
+
+if __name__ == "__main__":
+    asyncio.run(_main())

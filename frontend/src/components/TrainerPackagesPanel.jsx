@@ -12,6 +12,7 @@ import { Package, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
+import { MIN_TRAINER_PROCEEDS_CENTS, centsToMoney, dollarsToCents, packagePricing } from "../lib/trainerPackagePricing";
 
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral" };
@@ -21,7 +22,12 @@ export default function TrainerPackagesPanel({ className = "" }) {
   const [purchases, setPurchases] = useState([]);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState({ name: "", description: "", price: "", lesson_credits: "" });
+  // FD-2026-09-27-37: the trainer types what they receive; the buyer-facing
+  // Package Price (proceeds plus the 7% platform service fee) is shown as
+  // they type, so nothing is a surprise after the first sale.
+  const [form, setForm] = useState({ name: "", description: "", proceeds: "", lesson_credits: "" });
+  const proceedsCents = dollarsToCents(form.proceeds);
+  const preview = packagePricing(proceedsCents);
 
   const load = useCallback(() => {
     api.get("/trainer/packages").then((r) => setPackages(r.data)).catch(() => setPackages([]));
@@ -31,10 +37,13 @@ export default function TrainerPackagesPanel({ className = "" }) {
 
   const submit = async (e) => {
     e.preventDefault();
-    const price = Number(form.price);
     const credits = Number(form.lesson_credits);
-    if (!form.name.trim() || !(price > 0) || !(credits > 0)) {
-      toast.error("Name, a price above zero, and at least one lesson credit are required");
+    if (!form.name.trim() || !(proceedsCents > 0) || !(credits > 0)) {
+      toast.error("Name, the amount you receive, and at least one lesson credit are required");
+      return;
+    }
+    if (proceedsCents < MIN_TRAINER_PROCEEDS_CENTS) {
+      toast.error(`The minimum you can receive for a package is ${centsToMoney(MIN_TRAINER_PROCEEDS_CENTS)}`);
       return;
     }
     setSaving(true);
@@ -42,11 +51,11 @@ export default function TrainerPackagesPanel({ className = "" }) {
       await api.post("/trainer/packages", {
         name: form.name.trim(),
         description: form.description.trim() || null,
-        price,
+        trainer_proceeds_cents: proceedsCents,
         lesson_credits: Math.floor(credits),
       });
       toast.success("Package published");
-      setForm({ name: "", description: "", price: "", lesson_credits: "" });
+      setForm({ name: "", description: "", proceeds: "", lesson_credits: "" });
       setOpen(false);
       load();
     } catch (err) {
@@ -75,9 +84,18 @@ export default function TrainerPackagesPanel({ className = "" }) {
       {open && (
         <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-5" data-testid="trainer-package-form">
           <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Package name" className={`${input} md:col-span-2`} data-testid="trainer-package-name" />
-          <input type="number" min="0.01" step="0.01" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} placeholder="Price (USD)" className={input} data-testid="trainer-package-price" />
+          <input type="number" min="10" step="0.01" value={form.proceeds} onChange={(e) => setForm({ ...form, proceeds: e.target.value })} placeholder="You receive (USD)" aria-label="You receive (USD)" className={input} data-testid="trainer-package-proceeds" />
           <input type="number" min="1" step="1" value={form.lesson_credits} onChange={(e) => setForm({ ...form, lesson_credits: e.target.value })} placeholder="Lesson credits" className={input} data-testid="trainer-package-credits" />
           <textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="What the package includes (optional)" rows={2} className={`${input} md:col-span-4`} data-testid="trainer-package-description" />
+          <dl className="md:col-span-4 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-[13px] rounded-lg border border-equine-graphite/50 px-3 py-2.5" data-testid="trainer-package-pricing-preview">
+            <dt className="text-equine-platinum/65">You receive</dt>
+            <dd className="text-equine-ivory text-right" data-testid="trainer-package-preview-proceeds">{centsToMoney(preview.trainer_proceeds_cents)}</dd>
+            <dt className="text-equine-platinum/65">Platform service fee (7%)</dt>
+            <dd className="text-equine-ivory text-right" data-testid="trainer-package-preview-fee">{centsToMoney(preview.platform_service_fee_cents)}</dd>
+            <dt className="text-equine-platinum/85">Buyers see</dt>
+            <dd className="text-equine-ivory text-right font-display text-[15px]" data-testid="trainer-package-preview-price">{centsToMoney(preview.package_price_cents)}</dd>
+            <dd className="col-span-2 text-[12px] text-equine-platinum/55">The price buyers see includes the platform service fee. You receive the full amount you enter; minimum {centsToMoney(MIN_TRAINER_PROCEEDS_CENTS)}.</dd>
+          </dl>
           <div className="md:col-span-4">
             <button type="submit" disabled={saving} className="btn-primary inline-flex items-center gap-2" data-testid="trainer-package-submit">
               <Package className="w-4 h-4" /> {saving ? "Publishing…" : "Publish package"}
@@ -100,7 +118,10 @@ export default function TrainerPackagesPanel({ className = "" }) {
                 <div className="text-[12px] text-equine-platinum/55 mt-1">{p.lesson_credits} lesson credit{p.lesson_credits === 1 ? "" : "s"}</div>
               </div>
               <div className="text-right shrink-0">
-                <div className="font-display text-xl text-equine-ivory">{money(p.price)}</div>
+                <div className="font-display text-xl text-equine-ivory" data-testid={`trainer-package-price-${p.id}`}>{money(p.price)}</div>
+                {p.trainer_proceeds_cents != null && (
+                  <div className="text-[12px] text-equine-platinum/55" data-testid={`trainer-package-proceeds-${p.id}`}>you receive {centsToMoney(p.trainer_proceeds_cents)}</div>
+                )}
                 <StatusPill tone={p.active ? "success" : "neutral"}>{p.active ? "on sale" : "inactive"}</StatusPill>
               </div>
             </div>

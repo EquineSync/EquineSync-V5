@@ -62,16 +62,21 @@ from core.stripe_client import (
     stripe_live_session_enabled,
 )
 from core.tenancy import barn_filter, stamp_barn
-from core.trainer_billing_packages import total_cents
+from core.trainer_billing_packages import (
+    MIN_TRAINER_PROCEEDS_CENTS,
+    package_pricing,
+    proceeds_cents_for,
+    total_cents,
+    with_pricing,
+)
 
-# Reuse the provider-payments Connect status mapping, and the shared
-# platform-fee math (D1: the fee policy's "Applies To" explicitly names
-# trainers, so this is the same commissioned business as provider
-# payments, not a separately-configured one) — both are pure functions
-# over a Stripe Account object / an amount, not role-specific.
+# Reuse the provider-payments Connect status mapping (a pure function over a
+# Stripe Account object). The fee schedule is NOT shared any more: since
+# FD-2026-09-27-36 trainer packages price with
+# core.trainer_billing_packages.package_pricing (7% of proceeds, rounded up,
+# no cap), while provider payments keep core.provider_payments.platform_fee_cents.
 from core.provider_payments import (
     CONNECT_STATUS_NOT_STARTED,
-    platform_fee_cents,
 )
 
 logger = logging.getLogger("equinesync.trainer_billing_packages")
@@ -128,10 +133,22 @@ class ConnectOnboardingIn(BaseModel):
 
 
 class TrainerPackageIn(BaseModel):
+    """FD-2026-09-27-37: the trainer enters what they are to receive. The
+    buyer-facing Package Price is derived (core.trainer_billing_packages).
+    `price` is accepted from older clients and read as proceeds in dollars,
+    the same reading decision 5 gives packages stored before the change."""
     name: str = Field(..., min_length=1, max_length=200)
     description: Optional[str] = None
-    price: float = Field(..., gt=0)
+    trainer_proceeds_cents: Optional[int] = Field(None, gt=0)
+    price: Optional[float] = Field(None, gt=0)
     lesson_credits: int = Field(..., gt=0)
+
+    def proceeds_cents(self) -> int:
+        if self.trainer_proceeds_cents is not None:
+            return int(self.trainer_proceeds_cents)
+        if self.price is not None:
+            return total_cents(self.price)
+        raise HTTPException(422, "trainer_proceeds_cents is required.")
 
 
 class PurchaseIn(BaseModel):
@@ -231,6 +248,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/trainer/packages")
     async def create_package(body: TrainerPackageIn, user=Depends(get_current_user)):
         _require_trainer(user)
+        proceeds = body.proceeds_cents()
+        if proceeds < MIN_TRAINER_PROCEEDS_CENTS:
+            raise HTTPException(
+                422,
+                f"The minimum you can receive for a package is ${MIN_TRAINER_PROCEEDS_CENTS / 100:.2f}.",
+            )
+        pricing = package_pricing(proceeds)
         package_id = f"tpkg_{uuid.uuid4().hex[:24]}"
         doc = {
             "id": package_id,
@@ -238,14 +262,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "trainer_name": user.get("full_name") or user.get("email"),
             "name": body.name,
             "description": body.description,
-            "price": _money(body.price),
+            # Package Price in dollars, the regular price shown everywhere (terms 1.5, 2.1).
+            "price": _money(pricing["package_price_cents"] / 100),
+            "trainer_proceeds_cents": pricing["trainer_proceeds_cents"],
+            "platform_service_fee_cents": pricing["platform_service_fee_cents"],
+            "platform_service_fee_bps": pricing["platform_service_fee_bps"],
+            "package_price_cents": pricing["package_price_cents"],
+            "pricing_version": "fd37-fee-inclusive",
             "lesson_credits": body.lesson_credits,
             "active": True,
             "created_at": _iso(_now()),
         }
         stamp_barn(user, doc)
         await db.trainer_packages.insert_one(doc)
-        return _safe_row(doc)
+        return with_pricing(_safe_row(doc))
 
     @router.get("/trainer/packages")
     async def list_own_packages(user=Depends(get_current_user)):
@@ -253,7 +283,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.trainer_packages.find(
             {"trainer_user_id": user["id"]}, {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=200)
-        return rows
+        return [with_pricing(r) for r in rows]
 
     @router.get("/trainer-packages")
     async def list_available_packages(user=Depends(get_current_user)):
@@ -261,7 +291,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.trainer_packages.find(
             barn_filter(user, {"active": True}), {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=200)
-        return rows
+        return [with_pricing(r) for r in rows]
 
     @router.get("/trainer/package-purchases")
     async def list_purchases_for_trainer(user=Depends(get_current_user)):
@@ -424,12 +454,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         is_live = _require_live_trainer_packages_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        amount_cents = total_cents(package["price"])
-        fee_cents = platform_fee_cents(
-            amount_cents,
-            tier=(trainer or {}).get("provider_billing_tier"),
-            override_bps=(trainer or {}).get("provider_billing_fee_bps_override"),
-        )
+        # FD-2026-09-27-36/-37: the buyer pays the Package Price, one amount
+        # with no fee line; the Platform Service Fee (7% of proceeds, rounded
+        # up) is the application fee on the destination charge, so the
+        # trainer receives their proceeds exactly. Same derivation as the
+        # listing and the receipt.
+        pricing = package_pricing(proceeds_cents_for(package))
+        amount_cents = pricing["package_price_cents"]
+        fee_cents = pricing["platform_service_fee_cents"]
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
 
         purchase_doc = {
@@ -439,7 +471,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "trainer_user_id": package["trainer_user_id"],
             "rider_id": body.rider_id,
             "purchased_by_user_id": user.get("id"),
-            "price": package["price"],
+            "price": _money(amount_cents / 100),
+            "package_price_cents": amount_cents,
+            "trainer_proceeds_cents": pricing["trainer_proceeds_cents"],
+            "platform_service_fee_cents": fee_cents,
+            "platform_service_fee_bps": pricing["platform_service_fee_bps"],
+            "payment_rail": "card",
             "lesson_credits_total": package["lesson_credits"],
             "lesson_credits_remaining": 0,
             "status": "pending",
