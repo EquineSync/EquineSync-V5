@@ -121,6 +121,8 @@ class _Collection:
             if _matches(row, query or {}):
                 for key, value in (update or {}).get("$set", {}).items():
                     row[key] = value
+                for key, value in (update or {}).get("$inc", {}).items():
+                    row[key] = (row.get(key) or 0) + value
                 return type("UpdateResult", (), {"matched_count": 1})()
         if upsert:
             doc = dict(query or {})
@@ -629,6 +631,87 @@ def test_webhook_is_idempotent(monkeypatch):
     }
     assert client.post("/api/webhook/stripe-trainer-packages", json=body).json() == {"ok": True}
     assert client.post("/api/webhook/stripe-trainer-packages", json=body).json() == {"ok": True, "duplicate": True}
+
+
+def test_webhook_ledger_row_records_account_object_and_outcome(monkeypatch):
+    """F-25-5 (27 Sep 2026): the ledger row names the connected account, the
+    Stripe object and the outcome, not just id, type and time."""
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append({"id": "tpp-1", "status": "pending", "lesson_credits_total": 5})
+    client = _webhook_client(db)
+    r = client.post("/api/webhook/stripe-trainer-packages", json={
+        "id": "evt_led", "type": "checkout.session.completed", "account": "acct_trainer", "livemode": True,
+        "data": {"object": {"id": "cs_1", "object": "checkout.session",
+                            "metadata": {"trainer_package_purchase_id": "tpp-1"}, "payment_intent": "pi_1"}},
+    })
+    assert r.status_code == 200
+    row = db.trainer_package_billing_events.rows[0]
+    assert row["processing_status"] == "ok" and row["summary"] == "purchase_activated tpp-1"
+    assert row["resource_id"] == "tpp-1" and row["account"] == "acct_trainer"
+    assert row["object_id"] == "cs_1" and row["object_type"] == "checkout.session" and row["livemode"] is True
+    assert row["processed_at"] and row["retry_count"] == 0 and row["last_error_class"] is None
+
+    ignored = client.post("/api/webhook/stripe-trainer-packages", json={"id": "evt_other", "type": "charge.refunded", "data": {"object": {}}})
+    assert ignored.json() == {"ok": True}
+    assert db.trainer_package_billing_events.rows[1]["processing_status"] == "ignored"
+    assert db.trainer_package_billing_events.rows[1]["summary"] == "ignored charge.refunded"
+
+
+def test_webhook_failed_delivery_is_recorded_and_replayable(monkeypatch):
+    """A handler exception closes the row as failed with the error class and
+    answers 500 so Stripe retries; the retry reprocesses instead of being
+    answered as a duplicate, and a later duplicate is still short-circuited."""
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    from routes import trainer_billing_packages as module
+    calls = {"n": 0}
+
+    async def flaky(db, obj, request=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("stripe hiccup")
+
+    monkeypatch.setattr(module.kyc, "apply_account_update", flaky)
+    db = _FakeDB()
+    client = _webhook_client(db)
+    body = {"id": "evt_fail", "type": "account.updated", "account": "acct_1",
+            "data": {"object": {"id": "acct_1", "object": "account"}}}
+
+    first = client.post("/api/webhook/stripe-trainer-packages", json=body)
+    assert first.status_code == 500
+    row = db.trainer_package_billing_events.rows[0]
+    assert row["processing_status"] == "failed" and row["last_error_class"] == "RuntimeError"
+    assert row["summary"] == "handler_exception account.updated"
+
+    second = client.post("/api/webhook/stripe-trainer-packages", json=body)
+    assert second.json() == {"ok": True}
+    assert calls["n"] == 2
+    row = db.trainer_package_billing_events.rows[0]
+    assert row["processing_status"] == "ok" and row["retry_count"] == 1
+    assert row["summary"] == "account_synced acct_1" and row["last_error_class"] is None
+
+    third = client.post("/api/webhook/stripe-trainer-packages", json=body)
+    assert third.json() == {"ok": True, "duplicate": True}
+    assert calls["n"] == 2 and len(db.trainer_package_billing_events.rows) == 1
+
+
+def test_webhook_checkout_for_unknown_purchase_is_marked_failed(monkeypatch):
+    """Metadata naming a purchase that does not exist is a defect to find, not
+    a silent 200: the row closes as failed so an operator can see it, and a
+    resend from Stripe replays it once the purchase row exists."""
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    client = _webhook_client(db)
+    body = {"id": "evt_missing", "type": "checkout.session.completed",
+            "data": {"object": {"metadata": {"trainer_package_purchase_id": "tpp-ghost"}, "payment_intent": "pi_1"}}}
+    assert client.post("/api/webhook/stripe-trainer-packages", json=body).status_code == 200
+    row = db.trainer_package_billing_events.rows[0]
+    assert row["processing_status"] == "failed" and row["summary"] == "purchase_missing tpp-ghost"
+
+    db.trainer_package_purchases.rows.append({"id": "tpp-ghost", "status": "pending", "lesson_credits_total": 3})
+    assert client.post("/api/webhook/stripe-trainer-packages", json=body).json() == {"ok": True}
+    assert db.trainer_package_purchases.rows[0]["status"] == "active"
+    assert db.trainer_package_billing_events.rows[0]["processing_status"] == "ok"
 
 
 # ---------------------------------------------------------------------------

@@ -108,6 +108,8 @@ class _Collection:
             if _matches(row, query or {}):
                 for key, value in (update or {}).get("$set", {}).items():
                     row[key] = value
+                for key, value in (update or {}).get("$inc", {}).items():
+                    row[key] = (row.get(key) or 0) + value
                 return type("UpdateResult", (), {"matched_count": 1})()
         if upsert:
             doc = dict(query or {})
@@ -606,3 +608,47 @@ def test_webhook_is_idempotent_on_duplicate_event_id(monkeypatch):
     second = client.post("/api/webhook/stripe-provider-payments", json=body)
     assert second.status_code == 200
     assert second.json() == {"ok": True, "duplicate": True}
+
+
+def test_webhook_ledger_row_records_outcome_and_object(monkeypatch):
+    """F-25-5 (27 Sep 2026): the provider ledger carries the processing record."""
+    monkeypatch.delenv("STRIPE_PROVIDER_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.provider_invoices.rows.append({"id": "pinv-1", "status": "open"})
+    client = _webhook_client(db)
+    r = client.post("/api/webhook/stripe-provider-payments", json={
+        "id": "evt_led", "type": "checkout.session.completed", "account": "acct_prov",
+        "data": {"object": {"id": "cs_9", "object": "checkout.session",
+                            "metadata": {"provider_invoice_id": "pinv-1"}, "payment_intent": "pi_1"}},
+    })
+    assert r.status_code == 200
+    row = db.provider_billing_events.rows[0]
+    assert row["processing_status"] == "ok" and row["summary"] == "invoice_paid pinv-1"
+    assert row["resource_id"] == "pinv-1" and row["account"] == "acct_prov"
+    assert row["object_id"] == "cs_9" and row["object_type"] == "checkout.session"
+
+
+def test_webhook_failed_delivery_is_recorded_and_replayable(monkeypatch):
+    monkeypatch.delenv("STRIPE_PROVIDER_WEBHOOK_SECRET", raising=False)
+    from routes import service_provider_payments as module
+    calls = {"n": 0}
+
+    async def flaky(db, obj, request=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ValueError("boom")
+
+    monkeypatch.setattr(module.kyc, "apply_account_update", flaky)
+    db = _FakeDB()
+    client = _webhook_client(db)
+    body = {"id": "evt_fail", "type": "account.updated", "data": {"object": {"id": "acct_1", "object": "account"}}}
+
+    assert client.post("/api/webhook/stripe-provider-payments", json=body).status_code == 500
+    row = db.provider_billing_events.rows[0]
+    assert row["processing_status"] == "failed" and row["last_error_class"] == "ValueError"
+
+    assert client.post("/api/webhook/stripe-provider-payments", json=body).json() == {"ok": True}
+    assert row["processing_status"] == "ok" and row["retry_count"] == 1 and calls["n"] == 2
+
+    assert client.post("/api/webhook/stripe-provider-payments", json=body).json() == {"ok": True, "duplicate": True}
+    assert calls["n"] == 2 and len(db.provider_billing_events.rows) == 1
