@@ -27,7 +27,10 @@ def test_trainer_side_publishes_and_lists_packages_and_sales():
 def test_owner_side_browses_buys_through_checkout_and_shows_credits():
     src = _read("components/TrainerPackagesShop.jsx")
     assert 'api.get("/trainer-packages")' in src and 'api.get("/trainer-package-purchases")' in src
-    assert "api.post(`/trainer-packages/${pkg.id}/purchase`, { rider_id: riderId })" in src
+    # FD-2026-09-27-37 clause 7.1: the rail is chosen in our UI and sent with
+    # the purchase; the API lists which rails are offered.
+    assert "api.post(`/trainer-packages/${pkg.id}/purchase`, { rider_id: riderId, payment_rail: chosenRail || \"card\" })" in src
+    assert 'api.get("/trainer-packages/payment-options")' in src
     assert "window.location.assign(data.url)" in src  # Stripe Checkout, hosted; no card data in the app
     assert "Nothing was charged." in src  # refusals (guardian, onboarding, live flag) are shown as returned
     portal = _read("pages/OwnerPortal.jsx")
