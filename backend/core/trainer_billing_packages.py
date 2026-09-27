@@ -16,18 +16,24 @@ provider payments already established) rather than reusing a barn-level
 account, because a package is sold by one specific trainer to one specific
 rider's family, not by the barn generally.
 
-Commission rate (D1, founder-adopted): the EquineSync Provider Payments
-and Platform Fee Policy's "Applies To" section explicitly names trainers
-alongside veterinarians, farriers, and other service providers -- a
-trainer selling a package is the same commissioned business the policy
-governs, not a separate one. So this module no longer keeps its own
-independent TRAINER_PACKAGE_PLATFORM_FEE_BPS rate; call sites
-(routes/trainer_billing_packages.py) import and call
-`core.provider_payments.platform_fee_cents()` directly, passing the
-trainer's own tier/override just like a provider invoice would. There is
-no `platform_fee_cents()` in this module anymore -- this is a deliberate
-removal, not an oversight, so a stale duplicate can't drift out of sync
-with the policy's actual math.
+Pricing (FD-2026-09-27-36 as amended by FD-2026-09-27-37, 27 Sep 2026):
+the trainer sets **Trainer Proceeds**, the amount they are to receive. The
+**Platform Service Fee** is 7% of that, in whole cents rounded UP, with no
+cap. The **Package Price** is proceeds plus fee and is the regular price,
+displayed everywhere the package appears; the fee is a disclosed component
+of that price, never a line added at checkout. Trainer Proceeds are stored
+in integer cents and the other two figures are derived, here and only here,
+so the trainer's form, the buyer's listing, the receipt and the Stripe
+Checkout amount cannot disagree by a cent. Packages created before this
+change stored a buyer-facing float `price` at the old provider schedule;
+per decision 5 of FD-37 that stored price IS the trainer's proceeds, and
+`proceeds_cents_for()` reads it that way until
+scripts/backfill_trainer_package_pricing.py writes the derived fields.
+
+Provider payments (B4) and barn invoices keep
+`core.provider_payments.platform_fee_cents()`; this module deliberately
+does not define a function of that name (see the test pinning that), so the
+two schedules cannot be confused.
 
 Still deliberately NOT decided here (flagged, not guessed at): a
 payout-cadence override, and guardian-consent gating for a minor rider's
@@ -48,3 +54,65 @@ def _money(x: Any) -> float:
 
 def total_cents(price_dollars: float) -> int:
     return int(round(float(price_dollars) * 100))
+
+
+# --- FD-2026-09-27-36 / -37 pricing -----------------------------------------
+
+PLATFORM_SERVICE_FEE_BPS = 700
+"""7% of Trainer Proceeds, no cap (FD-2026-09-27-36)."""
+
+MIN_TRAINER_PROCEEDS_CENTS = 1000
+"""$10.00 floor on new and edited packages (FD-2026-09-27-37 decision 6):
+below about $7.69 the processor's fixed 30 cents outruns the fee."""
+
+ACH_DISCOUNT_BPS = 200
+"""2% off the Package Price when the buyer pays by bank transfer
+(FD-2026-09-27-37 decision 2). Reduces the fee only; proceeds are untouched.
+Charged from slice two (rail chooser); defined here so the derivation has
+one home."""
+
+
+def platform_service_fee_cents(proceeds_cents: int) -> int:
+    """Whole cents, rounded up (terms clause 2.5)."""
+    proceeds_cents = int(proceeds_cents)
+    if proceeds_cents <= 0:
+        return 0
+    return -(-proceeds_cents * PLATFORM_SERVICE_FEE_BPS // 10_000)
+
+
+def ach_discount_cents(package_price_cents: int) -> int:
+    """Rounded down, so the discount never exceeds 2% of the price and the
+    fee can never go negative on a discounted purchase."""
+    return int(package_price_cents) * ACH_DISCOUNT_BPS // 10_000
+
+
+def package_pricing(proceeds_cents: int) -> dict:
+    proceeds_cents = int(proceeds_cents)
+    fee = platform_service_fee_cents(proceeds_cents)
+    price = proceeds_cents + fee
+    return {
+        "trainer_proceeds_cents": proceeds_cents,
+        "platform_service_fee_cents": fee,
+        "platform_service_fee_bps": PLATFORM_SERVICE_FEE_BPS,
+        "package_price_cents": price,
+        "ach_discount_cents": ach_discount_cents(price),
+        "ach_price_cents": price - ach_discount_cents(price),
+    }
+
+
+def proceeds_cents_for(package: dict) -> int:
+    """The stored proceeds, or the legacy `price` read as proceeds (FD-37 decision 5)."""
+    stored = package.get("trainer_proceeds_cents")
+    if stored is not None:
+        return int(stored)
+    return total_cents(package.get("price") or 0)
+
+
+def with_pricing(package: dict) -> dict:
+    """The package as every reader should see it: the derived figures added
+    and `price` meaning the Package Price in dollars, whatever shape the
+    document was stored in."""
+    out = dict(package)
+    out.update(package_pricing(proceeds_cents_for(package)))
+    out["price"] = _money(out["package_price_cents"] / 100)
+    return out
