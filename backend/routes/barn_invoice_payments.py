@@ -41,6 +41,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Request
 
 from core.barn_platform_fee import FEE_STATUS_COLLECTED, FEE_STATUS_PENDING
+from core import connect_webhook_ledger as ledger
 from core.provider_payments import connect_status_from_account
 from core.stripe_client import construct_webhook_event, construct_webhook_event_any
 
@@ -99,54 +100,60 @@ def build_router(*, db) -> APIRouter:
                 logger.warning("stripe-barn-invoices webhook parse failed (dev): %s", ex)
                 raise HTTPException(400, "Invalid webhook payload.")
 
-        event_id = event.get("id")
         event_type = event.get("type") or ""
-        if event_id:
-            already = await db.barn_invoice_billing_events.find_one({"id": event_id}, {"_id": 0, "id": 1})
-            if already:
-                return {"ok": True, "duplicate": True}
-            await db.barn_invoice_billing_events.insert_one({
-                "id": event_id, "type": event_type, "received_at": _iso(_now()),
-            })
+        claim = await ledger.claim(db, "barn_invoice_billing_events", event)
+        if claim == ledger.CLAIM_DUPLICATE:
+            return {"ok": True, "duplicate": True}
 
         obj = (event.get("data") or {}).get("object") or {}
+        outcome, summary, resource_id = ledger.STATUS_IGNORED, f"ignored {event_type}", None
+        try:
+            if event_type == "checkout.session.completed":
+                invoice_id = (obj.get("metadata") or {}).get("equinesync_invoice_id")
+                if invoice_id:
+                    paid_at = _iso(_now())
+                    update = {
+                        "status": "paid",
+                        "paid_at": paid_at,
+                        "paid_via": "stripe_connect",
+                        "stripe_payment_intent_id": obj.get("payment_intent"),
+                    }
+                    # The barn platform fee is charged only when payment actually
+                    # collects (core/barn_platform_fee.py). Checkout recorded it
+                    # as pending; this is the moment it becomes collected.
+                    existing = await db.invoices.find_one(
+                        {"id": invoice_id}, {"_id": 0, "platform_fee_cents": 1, "platform_fee_status": 1},
+                    ) or {}
+                    if existing.get("platform_fee_status") == FEE_STATUS_PENDING:
+                        update.update({
+                            "platform_fee_status": FEE_STATUS_COLLECTED,
+                            "platform_fee_collected_cents": int(existing.get("platform_fee_cents") or 0),
+                            "platform_fee_collected_at": paid_at,
+                        })
+                    await db.invoices.update_one({"id": invoice_id}, {"$set": update})
+                    outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
+                else:
+                    summary = "checkout_without_invoice_metadata"
 
-        if event_type == "checkout.session.completed":
-            invoice_id = (obj.get("metadata") or {}).get("equinesync_invoice_id")
-            if invoice_id:
-                paid_at = _iso(_now())
-                update = {
-                    "status": "paid",
-                    "paid_at": paid_at,
-                    "paid_via": "stripe_connect",
-                    "stripe_payment_intent_id": obj.get("payment_intent"),
-                }
-                # The barn platform fee is charged only when payment actually
-                # collects (core/barn_platform_fee.py). Checkout recorded it
-                # as pending; this is the moment it becomes collected.
-                existing = await db.invoices.find_one(
-                    {"id": invoice_id}, {"_id": 0, "platform_fee_cents": 1, "platform_fee_status": 1},
-                ) or {}
-                if existing.get("platform_fee_status") == FEE_STATUS_PENDING:
-                    update.update({
-                        "platform_fee_status": FEE_STATUS_COLLECTED,
-                        "platform_fee_collected_cents": int(existing.get("platform_fee_cents") or 0),
-                        "platform_fee_collected_at": paid_at,
-                    })
-                await db.invoices.update_one({"id": invoice_id}, {"$set": update})
+            elif event_type == "account.updated":
+                account_id = obj.get("id")
+                if account_id:
+                    status = connect_status_from_account(obj)
+                    await db.barns.update_one(
+                        {"stripe_connect_account_id": account_id},
+                        {"$set": {
+                            "stripe_connect_status": status,
+                            "stripe_connect_updated_at": _iso(_now()),
+                        }},
+                    )
+                    outcome, summary, resource_id = ledger.STATUS_OK, f"account_synced {account_id}", account_id
+        except Exception as ex:
+            logger.exception("stripe-barn-invoices webhook handler failed event=%s type=%s", event.get("id"), event_type)
+            await ledger.finalize(db, "barn_invoice_billing_events", event, ledger.STATUS_FAILED,
+                                  summary=f"handler_exception {event_type}", error_class=type(ex).__name__)
+            raise HTTPException(500, "Webhook handler failed; retry expected.")
 
-        elif event_type == "account.updated":
-            account_id = obj.get("id")
-            if account_id:
-                status = connect_status_from_account(obj)
-                await db.barns.update_one(
-                    {"stripe_connect_account_id": account_id},
-                    {"$set": {
-                        "stripe_connect_status": status,
-                        "stripe_connect_updated_at": _iso(_now()),
-                    }},
-                )
-
+        await ledger.finalize(db, "barn_invoice_billing_events", event, outcome, summary=summary, resource_id=resource_id)
         return {"ok": True}
 
     return router

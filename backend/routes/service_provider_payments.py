@@ -49,6 +49,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from core import audit
+from core import connect_webhook_ledger as ledger
 from core import provider_kyc as kyc
 from core import provider_payouts as payouts
 from core import provider_payee as payee_rules
@@ -599,43 +600,50 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 logger.warning("stripe-provider-payments webhook parse failed (dev): %s", ex)
                 raise HTTPException(400, "Invalid webhook payload.")
 
-        event_id = event.get("id")
         event_type = event.get("type") or ""
-        if event_id:
-            already = await db.provider_billing_events.find_one({"id": event_id}, {"_id": 0, "id": 1})
-            if already:
-                return {"ok": True, "duplicate": True}
-            await db.provider_billing_events.insert_one({
-                "id": event_id, "type": event_type, "received_at": _iso(_now()),
-            })
+        claim = await ledger.claim(db, "provider_billing_events", event)
+        if claim == ledger.CLAIM_DUPLICATE:
+            return {"ok": True, "duplicate": True}
 
         obj = (event.get("data") or {}).get("object") or {}
+        outcome, summary, resource_id = ledger.STATUS_IGNORED, f"ignored {event_type}", None
+        try:
+            if event_type == "checkout.session.completed":
+                invoice_id = (obj.get("metadata") or {}).get("provider_invoice_id")
+                if invoice_id:
+                    await db.provider_invoices.update_one(
+                        {"id": invoice_id},
+                        {"$set": {
+                            "status": "paid",
+                            "paid_at": _iso(_now()),
+                            "stripe_payment_intent_id": obj.get("payment_intent"),
+                        }},
+                    )
+                    outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
+                else:
+                    summary = "checkout_without_invoice_metadata"
 
-        if event_type == "checkout.session.completed":
-            invoice_id = (obj.get("metadata") or {}).get("provider_invoice_id")
-            if invoice_id:
-                await db.provider_invoices.update_one(
-                    {"id": invoice_id},
-                    {"$set": {
-                        "status": "paid",
-                        "paid_at": _iso(_now()),
-                        "stripe_payment_intent_id": obj.get("payment_intent"),
-                    }},
-                )
+            elif event_type == "account.updated":
+                # KYC-1: writes the seven-state payout_eligibility object plus the
+                # legacy four-value status, and handles step-up notification.
+                if obj.get("id"):
+                    await kyc.apply_account_update(db, obj, request=request)
+                    outcome, summary, resource_id = ledger.STATUS_OK, f"account_synced {obj.get('id')}", obj.get("id")
 
-        elif event_type == "account.updated":
-            # KYC-1: writes the seven-state payout_eligibility object plus the
-            # legacy four-value status, and handles step-up notification.
-            if obj.get("id"):
-                await kyc.apply_account_update(db, obj, request=request)
+            elif payouts.is_payout_event(event_type):
+                # FD-2026-09-19-01 slot (d) and its tripwire: Stripe reports the
+                # connected account's payouts here (the connected-account endpoint
+                # subscribes to payout.*); each one is recorded against the
+                # provider or practice that owns the account.
+                await payouts.record_payout_event(db, event, request=request)
+                outcome, summary, resource_id = ledger.STATUS_OK, f"payout_recorded {obj.get('id')}", obj.get("id")
+        except Exception as ex:
+            logger.exception("stripe-provider-payments webhook handler failed event=%s type=%s", event.get("id"), event_type)
+            await ledger.finalize(db, "provider_billing_events", event, ledger.STATUS_FAILED,
+                                  summary=f"handler_exception {event_type}", error_class=type(ex).__name__)
+            raise HTTPException(500, "Webhook handler failed; retry expected.")
 
-        elif payouts.is_payout_event(event_type):
-            # FD-2026-09-19-01 slot (d) and its tripwire: Stripe reports the
-            # connected account's payouts here (the connected-account endpoint
-            # subscribes to payout.*); each one is recorded against the
-            # provider or practice that owns the account.
-            await payouts.record_payout_event(db, event, request=request)
-
+        await ledger.finalize(db, "provider_billing_events", event, outcome, summary=summary, resource_id=resource_id)
         return {"ok": True}
 
     return router

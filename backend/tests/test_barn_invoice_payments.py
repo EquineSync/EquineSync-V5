@@ -586,6 +586,56 @@ def test_webhook_is_idempotent_on_duplicate_event_id(monkeypatch):
     assert len(db.barn_invoice_billing_events.rows) == 1
 
 
+def test_webhook_ledger_row_records_outcome_and_object(monkeypatch):
+    """F-25-5 (27 Sep 2026): the barn ledger carries the processing record."""
+    monkeypatch.delenv("STRIPE_BARN_INVOICE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.invoices.rows.append(_invoice())
+    client = _webhook_client(db)
+    r = client.post("/api/webhook/stripe-barn-invoices", json={
+        "id": "evt_led", "type": "checkout.session.completed", "account": "acct_barn",
+        "data": {"object": {"id": "cs_b", "object": "checkout.session",
+                            "metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
+    })
+    assert r.status_code == 200
+    row = db.barn_invoice_billing_events.rows[0]
+    assert row["processing_status"] == "ok" and row["summary"] == "invoice_paid inv-1"
+    assert row["resource_id"] == "inv-1" and row["account"] == "acct_barn"
+    assert row["object_id"] == "cs_b" and row["object_type"] == "checkout.session"
+
+
+def test_webhook_failed_delivery_is_recorded_and_replayable(monkeypatch):
+    monkeypatch.delenv("STRIPE_BARN_INVOICE_WEBHOOK_SECRET", raising=False)
+    from routes import barn_invoice_payments as module
+    calls = {"n": 0}
+    real = module.connect_status_from_account
+
+    def flaky(obj):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise KeyError("capabilities")
+        return real(obj)
+
+    monkeypatch.setattr(module, "connect_status_from_account", flaky)
+    db = _FakeDB()
+    db.barns.rows.append({"id": "barn-1", "stripe_connect_account_id": "acct_b1", "stripe_connect_status": "pending"})
+    client = _webhook_client(db)
+    body = {"id": "evt_fail", "type": "account.updated",
+            "data": {"object": {"id": "acct_b1", "object": "account", "charges_enabled": True, "payouts_enabled": True}}}
+
+    assert client.post("/api/webhook/stripe-barn-invoices", json=body).status_code == 500
+    row = db.barn_invoice_billing_events.rows[0]
+    assert row["processing_status"] == "failed" and row["last_error_class"] == "KeyError"
+    assert db.barns.rows[0]["stripe_connect_status"] == "pending"
+
+    assert client.post("/api/webhook/stripe-barn-invoices", json=body).json() == {"ok": True}
+    assert row["processing_status"] == "ok" and row["retry_count"] == 1
+    assert row["summary"] == "account_synced acct_b1" and db.barns.rows[0]["stripe_connect_status"] == "active"
+
+    assert client.post("/api/webhook/stripe-barn-invoices", json=body).json() == {"ok": True, "duplicate": True}
+    assert calls["n"] == 2 and len(db.barn_invoice_billing_events.rows) == 1
+
+
 def test_webhook_rejects_bad_signature_when_secret_configured(monkeypatch):
     monkeypatch.setenv("STRIPE_BARN_INVOICE_WEBHOOK_SECRET", "whsec_test")
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_barn_proof")
