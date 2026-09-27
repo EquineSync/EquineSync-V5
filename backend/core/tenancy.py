@@ -213,3 +213,21 @@ async def facility_status_for(db, user: Optional[Dict[str, Any]]) -> str:
     if not barn:
         return "active"
     return "disabled" if (barn.get("status") or "").strip().lower() == "disabled" else "active"
+
+
+async def find_barn_doc(db, barn_id, projection=None):
+    """The barn document for ``barn_id`` from whichever collection holds it.
+
+    Two collections exist (F-25-3, 26 Sep 2026): ``barns`` (subscriptions,
+    the admin portal, the UAT seed) and ``barn`` (the facility setup wizard,
+    invites, reports, the barn clock). Until they are unified every existence
+    check must consult both, or an invite into a ``barns``-only barn silently
+    binds its invitee to a barn that does not exist (F-25-2).
+    """
+    if not barn_id:
+        return None
+    proj = projection if projection is not None else {"_id": 0}
+    doc = await db.barns.find_one({"id": barn_id}, proj)
+    if doc:
+        return doc
+    return await db.barn.find_one({"id": barn_id}, proj)
