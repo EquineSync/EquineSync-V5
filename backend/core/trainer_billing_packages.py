@@ -43,7 +43,7 @@ here is left for a future slice rather than guessed at under this one.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 PACKAGE_PURCHASE_STATUSES = {"pending", "active", "depleted", "void", "failed"}
 
@@ -85,10 +85,14 @@ def platform_service_fee_cents(proceeds_cents: int) -> int:
     return -(-proceeds_cents * PLATFORM_SERVICE_FEE_BPS // 10_000)
 
 
-def ach_discount_cents(package_price_cents: int) -> int:
-    """Rounded down, so the discount never exceeds 2% of the price and the
-    fee can never go negative on a discounted purchase."""
-    return int(package_price_cents) * ACH_DISCOUNT_BPS // 10_000
+def ach_discount_cents(package_price_cents: int, fee_cents: Optional[int] = None) -> int:
+    """2% of the Package Price, rounded down, taken from the fee only. Zero-saving
+    rule (FD-2026-09-28-39): when the discount would take the fee below the
+    $2.00 minimum, there is no discount and both rails show the same price."""
+    discount = int(package_price_cents) * ACH_DISCOUNT_BPS // 10_000
+    if fee_cents is not None and int(fee_cents) - discount < MIN_PLATFORM_SERVICE_FEE_CENTS:
+        return 0
+    return discount
 
 
 def package_pricing(proceeds_cents: int) -> dict:
@@ -101,8 +105,8 @@ def package_pricing(proceeds_cents: int) -> dict:
         "platform_service_fee_bps": PLATFORM_SERVICE_FEE_BPS,
         "platform_service_fee_min_cents": MIN_PLATFORM_SERVICE_FEE_CENTS,
         "package_price_cents": price,
-        "ach_discount_cents": ach_discount_cents(price),
-        "ach_price_cents": price - ach_discount_cents(price),
+        "ach_discount_cents": ach_discount_cents(price, fee),
+        "ach_price_cents": price - ach_discount_cents(price, fee),
     }
 
 

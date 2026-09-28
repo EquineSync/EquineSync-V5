@@ -272,10 +272,23 @@ def test_package_pricing_derives_price_and_ach_figures():
     assert pricing["platform_service_fee_bps"] == 700
     assert pricing["ach_discount_cents"] == 321       # 2% of $160.50, rounded down
     assert pricing["ach_price_cents"] == 15729
-    # The discount comes out of the fee only: it is always smaller than the fee.
-    for proceeds in (1000, 1001, 15000, 62500, 150000):
+    # The discount comes out of the fee only and never takes it below the $2.00 minimum.
+    for proceeds in (1000, 1001, 2857, 15000, 62500, 150000):
         p = tbp.package_pricing(proceeds)
-        assert p["ach_discount_cents"] < p["platform_service_fee_cents"]
+        assert p["platform_service_fee_cents"] - p["ach_discount_cents"] >= 200
+
+
+def test_zero_saving_rule_when_the_minimum_fee_binds():
+    """FD-2026-09-28-39: at $10 proceeds the fee is the $2.00 minimum; a 24c
+    discount would take it below, so there is no discount and both rails price
+    the same. At $150 the discount applies in full."""
+    small = tbp.package_pricing(1000)
+    assert small["platform_service_fee_cents"] == 200 and small["ach_discount_cents"] == 0
+    assert small["ach_price_cents"] == small["package_price_cents"] == 1200
+    bank = tbp.charge_for_rail(small, "bank_transfer")
+    assert bank["amount_cents"] == 1200 and bank["application_fee_cents"] == 200 and bank["discount_cents"] == 0
+    big = tbp.package_pricing(15000)
+    assert big["ach_discount_cents"] == 321 and big["ach_price_cents"] == 15729
 
 
 def test_with_pricing_reads_legacy_price_as_proceeds():
@@ -1035,7 +1048,7 @@ def test_charge_for_rail_never_lets_the_discount_exceed_the_fee():
     for proceeds in (1000, 1001, 1337, 15000, 62500, 150000, 999999):
         pricing = tbp.package_pricing(proceeds)
         bank = tbp.charge_for_rail(pricing, "bank_transfer")
-        assert bank["application_fee_cents"] > 0
+        assert bank["application_fee_cents"] >= 200
         assert bank["amount_cents"] - bank["application_fee_cents"] == proceeds
         card = tbp.charge_for_rail(pricing, "card")
         assert card["amount_cents"] - card["application_fee_cents"] == proceeds
