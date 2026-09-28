@@ -464,7 +464,7 @@ def test_live_checkout_founder_proof_path_uses_hosted_checkout_and_integration_i
     assert len(suffix) == 8
     assert suffix.isalpha()
     assert suffix.islower()
-    assert "payment_method_types" not in checkout_params
+    assert checkout_params["payment_method_types"] == ["card"]  # 28 Sep 2026: explicit, so Dashboard toggles cannot widen this surface
     assert "automatic_tax" not in checkout_params
 
 
@@ -501,7 +501,7 @@ def test_live_checkout_founder_proof_path_enables_automatic_tax_only_with_tax_fl
     assert checkout_params["automatic_tax"] == {"enabled": True}
     assert checkout_params["customer_update"] == {"address": "auto"}
     assert checkout_params["billing_address_collection"] == "required"
-    assert "payment_method_types" not in checkout_params
+    assert checkout_params["payment_method_types"] == ["card"]  # 28 Sep 2026: explicit, so Dashboard toggles cannot widen this surface
 
 
 def test_stripe_test_mode_checkout_webhook_and_owner_safe_subscription_projection(monkeypatch):
@@ -566,7 +566,7 @@ def test_stripe_test_mode_checkout_webhook_and_owner_safe_subscription_projectio
     assert checkout_params["success_url"] == "https://app.equine-sync.test/billing/success?session_id={CHECKOUT_SESSION_ID}"
     assert checkout_params["cancel_url"] == "https://app.equine-sync.test/billing/subscription?cancelled=1"
     assert checkout_params["integration_identifier"].startswith("equinesync_checkout_")
-    assert "payment_method_types" not in checkout_params
+    assert checkout_params["payment_method_types"] == ["card"]  # 28 Sep 2026: explicit, so Dashboard toggles cannot widen this surface
     assert "automatic_tax" not in checkout_params
     assert "customer_update" not in checkout_params
     assert "billing_address_collection" not in checkout_params

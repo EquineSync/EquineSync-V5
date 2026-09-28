@@ -521,6 +521,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         session = client.v1.checkout.sessions.create(params={
             "mode": "payment",
+            # Card only, explicitly. The Dashboard's default payment-method configuration
+            # is not a decision surface: on 28 Sep 2026 Pay by Bank, Zip and Affirm were
+            # switched on there while enabling ACH for trainer packages (Directive 26), and
+            # without this line every such toggle would have reached this live surface.
+            "payment_method_types": ["card"],
             "line_items": [{
                 "price_data": {
                     "currency": "usd",
