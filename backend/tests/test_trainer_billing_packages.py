@@ -172,6 +172,32 @@ class _FakeStripeClient:
         self.calls.append({"kind": "checkout_session", "params": params})
         return _FakeStripeObj({"id": "cs_test_trainer_1", "url": "https://checkout.stripe.com/c/test_trainer"})
 
+    # Refunds (FD-2026-09-27-37 slice three): refunds.create, the PaymentIntent
+    # retrieve that finds the transfer, and transfers.reversals.create.
+    @property
+    def refunds(self):
+        return type("Refunds", (), {"create": self._refund_create})()
+
+    @property
+    def payment_intents(self):
+        return type("PaymentIntents", (), {"retrieve": self._intent_retrieve})()
+
+    @property
+    def transfers(self):
+        return type("Transfers", (), {"reversals": type("Reversals", (), {"create": self._reversal_create})()})()
+
+    def _refund_create(self, params):
+        self.calls.append({"kind": "refund", "params": params})
+        return _FakeStripeObj({"id": "re_test_1", "amount": params.get("amount")})
+
+    def _intent_retrieve(self, intent_id, params=None):
+        self.calls.append({"kind": "payment_intent_retrieve", "id": intent_id, "params": params})
+        return _FakeStripeObj({"id": intent_id, "latest_charge": {"id": "ch_1", "transfer": "tr_1"}})
+
+    def _reversal_create(self, transfer_id, params=None):
+        self.calls.append({"kind": "transfer_reversal", "transfer": transfer_id, "params": params})
+        return _FakeStripeObj({"id": "trr_test_1", "amount": (params or {}).get("amount")})
+
 
 def _client(user: Dict[str, Any], db: _FakeDB | None = None):
     fake_db = db or _FakeDB()
@@ -1193,3 +1219,155 @@ def test_reopen_without_a_spent_credit_only_reopens():
     r = client.post("/api/lessons/lesson-1/reopen", json={})
     assert r.status_code == 200, r.text
     assert db.lessons.rows[0]["completed"] is False and db.trainer_package_purchases.rows == []
+
+
+# ---------------------------------------------------------------------------
+# Refunds, Option C (FD-2026-09-27-37 decision 4; terms 4.1, 4.2, 4.2.1)
+# ---------------------------------------------------------------------------
+
+def _paid_purchase(**over):
+    row = {"id": "tpp-r", "status": "active", "trainer_user_id": "trainer-1", "purchased_by_user_id": "owner-1",
+           "rider_id": "rider-1", "package_name": "Ten lessons", "lesson_credits_total": 10, "lesson_credits_remaining": 10,
+           "price": 160.5, "amount_cents": 16050, "package_price_cents": 16050, "discount_cents": 0,
+           "trainer_proceeds_cents": 15000, "platform_service_fee_cents": 1050, "payment_rail": "card",
+           "stripe_payment_intent_id": "pi_r"}
+    row.update(over)
+    return row
+
+
+def test_refund_plan_returns_the_fee_only_on_a_full_unused_refund():
+    plan = tbp.refund_plan(_paid_purchase(), 10)
+    assert plan["full_unused_package"] is True
+    assert plan["refund_cents"] == 16050 and plan["fee_refunded_cents"] == 1050 and plan["fee_retained_cents"] == 0
+    assert "refunded in full because no lesson credit was used" in tbp.refund_disclosure(plan, "Ten lessons")
+    assert "$160.50" in tbp.refund_disclosure(plan, "Ten lessons") and "$10.50" in tbp.refund_disclosure(plan, "Ten lessons")
+
+
+def test_refund_plan_retains_the_fee_once_a_credit_was_used():
+    plan = tbp.refund_plan(_paid_purchase(lesson_credits_remaining=7), 7)
+    assert plan["full_unused_package"] is False and plan["credits_consumed"] == 3
+    assert plan["proceeds_refunded_cents"] == 10500     # 7/10 of $150.00
+    assert plan["fee_refunded_cents"] == 0 and plan["fee_retained_cents"] == 1050
+    assert plan["refund_cents"] == 10500
+    text = tbp.refund_disclosure(plan, "Ten lessons")
+    assert "$105.00" in text and "platform service fee of $10.50 is retained because a lesson credit was used" in text
+
+
+def test_refund_plan_retains_the_fee_on_a_partial_refund_of_an_unused_package():
+    plan = tbp.refund_plan(_paid_purchase(), 4)
+    assert plan["full_unused_package"] is False and plan["credits_consumed"] == 0
+    assert plan["refund_cents"] == 6000 and plan["fee_retained_cents"] == 1050
+    assert "not refunded in full" in tbp.refund_disclosure(plan, "Ten lessons")
+
+
+def test_refund_plan_on_a_bank_transfer_purchase_refunds_what_was_paid():
+    plan = tbp.refund_plan(_paid_purchase(amount_cents=15729, discount_cents=321, platform_service_fee_cents=729, payment_rail="bank_transfer"), 10)
+    assert plan["refund_cents"] == 15729 and plan["fee_refunded_cents"] == 729
+
+
+def test_refund_plan_rejects_bad_credit_counts():
+    import pytest
+    with pytest.raises(ValueError):
+        tbp.refund_plan(_paid_purchase(), 11)
+    with pytest.raises(ValueError):
+        tbp.refund_plan(_paid_purchase(), 0)
+    with pytest.raises(ValueError):
+        tbp.refund_plan(_paid_purchase(lesson_credits_remaining=0, status="depleted"), 1)
+
+
+def test_refund_plan_reads_a_legacy_purchase_row():
+    plan = tbp.refund_plan({"lesson_credits_total": 1, "lesson_credits_remaining": 1, "price": 1.0}, 1)
+    assert plan["paid_cents"] == 100 and plan["fee_cents"] == 0 and plan["refund_cents"] == 100
+
+
+def test_refund_preview_shows_the_disclosure_before_committing():
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_paid_purchase(lesson_credits_remaining=7))
+    client, _ = _client(_trainer(), db)
+    r = client.get("/api/trainer/package-purchases/tpp-r/refund-preview")
+    assert r.status_code == 200, r.text
+    assert r.json()["refund_cents"] == 10500 and r.json()["fee_retained_cents"] == 1050
+    assert "$10.50 is retained" in r.json()["disclosure"]
+    r2 = client.get("/api/trainer/package-purchases/tpp-r/refund-preview?lesson_credits=2")
+    assert r2.json()["refund_cents"] == 3000
+    assert client.get("/api/trainer/package-purchases/tpp-r/refund-preview?lesson_credits=8").status_code == 422
+
+
+def test_full_unused_refund_reverses_the_transfer_and_returns_the_fee(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_paid_purchase())
+    client, _ = _client(_trainer(), db)
+    r = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "Family moved away"})
+    assert r.status_code == 200, r.text
+    assert [c["kind"] for c in calls] == ["refund"]
+    params = calls[0]["params"]
+    assert params["payment_intent"] == "pi_r" and params["amount"] == 16050
+    assert params["reverse_transfer"] is True and params["refund_application_fee"] is True
+    row = db.trainer_package_purchases.rows[0]
+    assert row["status"] == "refunded" and row["lesson_credits_remaining"] == 0
+    assert row["refunded_amount_cents"] == 16050 and row["platform_fee_refunded_cents"] == 1050
+    assert row["refunds"][0]["stripe_refund_id"] == "re_test_1"
+    note = next(n for n in db.notifications.rows if n["event_type"] == "trainer_package.refunded")
+    assert note["user_id"] == "owner-1" and "$160.50" in note["summary"] and "$10.50" in note["summary"]
+    assert r.json()["disclosure"] == note["summary"]
+
+
+def test_refund_after_a_used_credit_refunds_proceeds_only_and_reverses_exactly_that(monkeypatch):
+    """Terms 4.2 Option C second limb and 4.2.1: the buyer gets the proceeds
+    share, the fee stays, and the exact refunded proceeds come back from the
+    trainer's transfer rather than a proportional slice that would leave the
+    platform paying part of the trainer's refund."""
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_paid_purchase(lesson_credits_remaining=7))
+    client, _ = _client(_trainer(), db)
+    r = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "Rider injured", "lesson_credits": 7})
+    assert r.status_code == 200, r.text
+    assert [c["kind"] for c in calls] == ["refund", "payment_intent_retrieve", "transfer_reversal"]
+    refund = calls[0]["params"]
+    assert refund["amount"] == 10500 and refund["reverse_transfer"] is False and refund["refund_application_fee"] is False
+    assert calls[1]["params"] == {"expand": ["latest_charge"]}
+    assert calls[2]["transfer"] == "tr_1" and calls[2]["params"]["amount"] == 10500
+    row = db.trainer_package_purchases.rows[0]
+    assert row["status"] == "refunded" and row["platform_fee_retained_cents"] == 1050
+    assert row["refunds"][0]["stripe_transfer_reversal_id"] == "trr_test_1"
+    assert "$105.00" in row["last_refund_disclosure"] and "$10.50 is retained" in row["last_refund_disclosure"]
+
+
+def test_partial_refund_leaves_the_purchase_active_with_fewer_credits(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_paid_purchase(lesson_credits_remaining=8))
+    client, _ = _client(_trainer(), db)
+    r = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "Two lessons back", "lesson_credits": 2})
+    assert r.status_code == 200, r.text
+    row = db.trainer_package_purchases.rows[0]
+    assert row["status"] == "active" and row["lesson_credits_remaining"] == 6 and row["refunded_credits"] == 2
+    assert row["refunded_amount_cents"] == 3000
+    # A second refund of the rest is proportional to the original ten credits.
+    r2 = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "And the rest"})
+    assert r2.status_code == 200, r2.text
+    assert row["status"] == "refunded" and row["refunded_amount_cents"] == 3000 + 9000 and row["refunded_credits"] == 8
+
+
+def test_refund_refusals():
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_paid_purchase(id="tpp-pending", status="pending", lesson_credits_remaining=0))
+    db.trainer_package_purchases.rows.append(_paid_purchase(id="tpp-depleted", status="depleted", lesson_credits_remaining=0))
+    db.trainer_package_purchases.rows.append(_paid_purchase(id="tpp-other", trainer_user_id="trainer-2"))
+    db.trainer_package_purchases.rows.append(_paid_purchase(id="tpp-nopi", stripe_payment_intent_id=None))
+    client, _ = _client(_trainer(), db)
+    body = {"reason": "x"}
+    assert client.post("/api/trainer/package-purchases/tpp-pending/refund", json=body).status_code == 409
+    assert client.post("/api/trainer/package-purchases/tpp-depleted/refund", json=body).status_code == 409
+    assert client.post("/api/trainer/package-purchases/tpp-other/refund", json=body).status_code == 404
+    assert client.post("/api/trainer/package-purchases/tpp-nopi/refund", json=body).status_code == 409
+    owner_client, _ = _client(_owner(), db)
+    assert owner_client.post("/api/trainer/package-purchases/tpp-r/refund", json=body).status_code == 403

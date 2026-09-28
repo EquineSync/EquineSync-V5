@@ -72,6 +72,8 @@ from core.trainer_billing_packages import (
     STRIPE_PAYMENT_METHOD_TYPES,
     ach_authorisation_text,
     charge_for_rail,
+    refund_disclosure,
+    refund_plan,
     package_pricing,
     proceeds_cents_for,
     total_cents,
@@ -177,6 +179,14 @@ class PurchaseIn(BaseModel):
     # state token it was issued; an adult rider needs neither.
     guardian_guard_scope_reference: Optional[str] = None
     guardian_state_token: Optional[str] = None
+
+
+class PurchaseRefundIn(BaseModel):
+    """Terms 4.1: the trainer's own cancellation policy decides whether and how
+    much of their proceeds go back; Option C decides the fee. `lesson_credits`
+    defaults to every remaining credit."""
+    lesson_credits: Optional[int] = Field(None, gt=0)
+    reason: str = Field(..., min_length=1, max_length=500)
 
 
 def _safe_row(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -436,6 +446,156 @@ def build_router(*, db, get_current_user) -> APIRouter:
             _db=db,
         )
         raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(gate))
+
+    async def _own_refundable_purchase(user, purchase_id: str) -> Dict[str, Any]:
+        purchase = await db.trainer_package_purchases.find_one(
+            {"id": purchase_id, "trainer_user_id": user["id"]}, {"_id": 0})
+        if not purchase:
+            raise HTTPException(404, "Purchase not found")
+        if purchase.get("status") not in ("active", "depleted"):
+            raise HTTPException(409, f"A {purchase.get('status')} purchase cannot be refunded.")
+        if int(purchase.get("lesson_credits_remaining") or 0) <= 0:
+            raise HTTPException(409, "No unused lesson credits remain to refund.")
+        if not purchase.get("stripe_payment_intent_id"):
+            raise HTTPException(409, "This purchase has no recorded payment to refund.")
+        return purchase
+
+    @router.get("/trainer/package-purchases/{purchase_id}/refund-preview")
+    async def refund_preview(purchase_id: str, lesson_credits: Optional[int] = None,
+                             user=Depends(get_current_user)):
+        """What a refund would do before the trainer commits: the buyer's
+        refund, the fee refunded or retained, and the disclosure the buyer
+        will read (terms 4.2, Option C)."""
+        _require_trainer(user)
+        purchase = await _own_refundable_purchase(user, purchase_id)
+        credits = lesson_credits or int(purchase.get("lesson_credits_remaining") or 0)
+        try:
+            plan = refund_plan(purchase, credits)
+        except ValueError as ex:
+            raise HTTPException(422, str(ex))
+        plan["disclosure"] = refund_disclosure(plan, purchase.get("package_name") or "the package")
+        return plan
+
+    @router.post("/trainer/package-purchases/{purchase_id}/refund")
+    async def refund_purchase(purchase_id: str, body: PurchaseRefundIn, request: Request,
+                              user=Depends(get_current_user)):
+        _require_trainer(user)
+        purchase = await _own_refundable_purchase(user, purchase_id)
+        credits = body.lesson_credits or int(purchase.get("lesson_credits_remaining") or 0)
+        try:
+            plan = refund_plan(purchase, credits)
+        except ValueError as ex:
+            raise HTTPException(422, str(ex))
+        if plan["refund_cents"] <= 0:
+            raise HTTPException(409, "Nothing is left to refund on this purchase.")
+
+        is_live = _require_live_trainer_packages_guard()
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        metadata = {
+            "trainer_package_purchase_id": purchase_id,
+            "equinesync_reason": body.reason[:500],
+            "equinesync_actor_user_id": str(user.get("id") or ""),
+            "credits_refunded": str(plan["credits_to_refund"]),
+            "fee_retained_cents": str(plan["fee_retained_cents"]),
+        }
+        reversal_id = None
+        if plan["full_unused_package"]:
+            # Option C, first limb: everything back. Stripe reverses the whole
+            # transfer and returns the whole application fee in one call.
+            refund = client.v1.refunds.create(params={
+                "payment_intent": purchase["stripe_payment_intent_id"],
+                "amount": plan["refund_cents"],
+                "reverse_transfer": True,
+                "refund_application_fee": True,
+                "reason": "requested_by_customer",
+                "metadata": metadata,
+            })
+        else:
+            # Option C, second limb: the fee stays with the platform and the
+            # refund is the trainer's proceeds for the refunded credits. A
+            # proportional reverse_transfer would make the platform absorb
+            # part of it, so the refund is created without one and exactly
+            # that amount is reversed from the trainer's transfer.
+            refund = client.v1.refunds.create(params={
+                "payment_intent": purchase["stripe_payment_intent_id"],
+                "amount": plan["refund_cents"],
+                "reverse_transfer": False,
+                "refund_application_fee": False,
+                "reason": "requested_by_customer",
+                "metadata": metadata,
+            })
+            intent = client.v1.payment_intents.retrieve(
+                purchase["stripe_payment_intent_id"], params={"expand": ["latest_charge"]})
+            intent_obj = intent if isinstance(intent, dict) else intent.to_dict()
+            charge = intent_obj.get("latest_charge") or {}
+            transfer_id = charge.get("transfer") if isinstance(charge, dict) else None
+            if transfer_id:
+                reversal = client.v1.transfers.reversals.create(
+                    transfer_id, params={"amount": plan["proceeds_refunded_cents"], "metadata": metadata})
+                reversal_obj = reversal if isinstance(reversal, dict) else reversal.to_dict()
+                reversal_id = reversal_obj.get("id")
+            else:
+                logger.warning("trainer package refund %s: no transfer on the charge to reverse", purchase_id)
+        refund_obj = refund if isinstance(refund, dict) else refund.to_dict()
+
+        ts = _iso(_now())
+        remaining_after = plan["credits_remaining_after"]
+        entry = {
+            "id": str(uuid.uuid4()),
+            "at": ts,
+            "by_user_id": user.get("id"),
+            "reason": body.reason,
+            "lesson_credits": plan["credits_to_refund"],
+            "refund_cents": plan["refund_cents"],
+            "proceeds_refunded_cents": plan["proceeds_refunded_cents"],
+            "fee_refunded_cents": plan["fee_refunded_cents"],
+            "fee_retained_cents": plan["fee_retained_cents"],
+            "stripe_refund_id": refund_obj.get("id"),
+            "stripe_transfer_reversal_id": reversal_id,
+            "is_live": is_live,
+        }
+        disclosure = refund_disclosure(plan, purchase.get("package_name") or "the package")
+        updates = {
+            "lesson_credits_remaining": remaining_after,
+            "refunded_credits": int(purchase.get("refunded_credits") or 0) + plan["credits_to_refund"],
+            "refunded_amount_cents": int(purchase.get("refunded_amount_cents") or 0) + plan["refund_cents"],
+            "platform_fee_retained_cents": plan["fee_retained_cents"],
+            "platform_fee_refunded_cents": int(purchase.get("platform_fee_refunded_cents") or 0) + plan["fee_refunded_cents"],
+            "last_refunded_at": ts,
+            "last_refund_disclosure": disclosure,
+            "refunds": list(purchase.get("refunds") or []) + [entry],
+        }
+        if remaining_after == 0:
+            updates["status"] = "refunded"
+            updates["refunded_at"] = ts
+        await db.trainer_package_purchases.update_one({"id": purchase_id}, {"$set": updates})
+
+        if purchase.get("purchased_by_user_id"):
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()),
+                "user_id": purchase["purchased_by_user_id"],
+                "event_id": entry["id"],
+                "event_type": "trainer_package.refunded",
+                "category": "trainer_packages",
+                "title": f"Refund for {purchase.get('package_name') or 'a package'}",
+                "summary": disclosure,
+                "link": f"/billing/trainer-packages/{purchase_id}",
+                "link_label": "View purchase",
+                "task_id": None,
+                "subject_horse_ids": [],
+                "occurred_at": ts,
+                "read_at": None,
+                "created_at": ts,
+            })
+        await audit.record(
+            action="trainer_package.refunded", user=user, request=request,
+            resource_type="trainer_package_purchase", resource_id=purchase_id,
+            metadata={k: entry[k] for k in ("lesson_credits", "refund_cents", "fee_refunded_cents", "fee_retained_cents",
+                                            "stripe_refund_id", "stripe_transfer_reversal_id", "is_live")},
+            _db=db,
+        )
+        row = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
+        return {"purchase": _safe_row(row or {}), "refund": entry, "disclosure": disclosure}
 
     @router.get("/trainer-packages/payment-options")
     async def payment_options(user=Depends(get_current_user)):

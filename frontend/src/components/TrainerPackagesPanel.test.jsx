@@ -63,3 +63,48 @@ test("the list shows the buyer price and what the trainer receives", async () =>
   expect(await screen.findByTestId("trainer-package-price-tpkg_old")).toHaveTextContent("$1.07");
   expect(screen.getByTestId("trainer-package-proceeds-tpkg_old")).toHaveTextContent("you receive $1.00");
 });
+
+test("the refund sheet shows the buyer's refund and the fee disclosure before the trainer commits", async () => {
+  const sale = { id: "tpp_1", package_name: "Ten lessons", price: 160.5, status: "active", lesson_credits_total: 10, lesson_credits_remaining: 7, stripe_payment_intent_id: "pi_1" };
+  api.get.mockImplementation((url, cfg) => {
+    if (url === "/trainer/packages") return Promise.resolve({ data: [legacyPkg] });
+    if (url === "/trainer/package-purchases") return Promise.resolve({ data: [sale] });
+    if (url === "/trainer/package-purchases/tpp_1/refund-preview") {
+      const n = cfg?.params?.lesson_credits;
+      return Promise.resolve({ data: { refund_cents: n * 1500, proceeds_refunded_cents: n * 1500, fee_retained_cents: 1050,
+        disclosure: `Refund of $${(n * 15).toFixed(2)} for Ten lessons (${n} lesson credits). The EquineSync platform service fee of $10.50 is retained because a lesson credit was used.` } });
+    }
+    return Promise.resolve({ data: [] });
+  });
+  api.post.mockResolvedValue({ data: { disclosure: "done" } });
+  render(<TrainerPackagesPanel />);
+  await userEvent.click(await screen.findByTestId("trainer-package-refund-tpp_1"));
+  const preview = await screen.findByTestId("trainer-package-refund-preview-tpp_1");
+  expect(preview).toHaveTextContent("Buyer receives $105.00");
+  expect(preview).toHaveTextContent("$10.50 is retained because a lesson credit was used");
+
+  await userEvent.clear(screen.getByTestId("trainer-package-refund-credits-tpp_1"));
+  await userEvent.type(screen.getByTestId("trainer-package-refund-credits-tpp_1"), "2");
+  await waitFor(() => expect(screen.getByTestId("trainer-package-refund-preview-tpp_1")).toHaveTextContent("Buyer receives $30.00"));
+
+  await userEvent.type(screen.getByTestId("trainer-package-refund-reason-tpp_1"), "Rider injured");
+  await userEvent.click(screen.getByTestId("trainer-package-refund-submit-tpp_1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/trainer/package-purchases/tpp_1/refund", { lesson_credits: 2, reason: "Rider injured" }));
+});
+
+test("no refund control on a depleted or pending purchase", async () => {
+  api.get.mockImplementation((url) => {
+    if (url === "/trainer/packages") return Promise.resolve({ data: [legacyPkg] });
+    if (url === "/trainer/package-purchases") return Promise.resolve({ data: [
+      { id: "tpp_d", package_name: "Consult", price: 1, status: "depleted", lesson_credits_total: 1, lesson_credits_remaining: 0, stripe_payment_intent_id: "pi_d" },
+      { id: "tpp_p", package_name: "Consult", price: 1.07, status: "pending", lesson_credits_total: 1, lesson_credits_remaining: 0 },
+      { id: "tpp_r", package_name: "Consult", price: 1.07, status: "refunded", lesson_credits_total: 1, lesson_credits_remaining: 0, refunded_amount_cents: 107, platform_fee_retained_cents: 0 },
+    ] });
+    return Promise.resolve({ data: [] });
+  });
+  render(<TrainerPackagesPanel />);
+  await screen.findByTestId("trainer-package-sale-tpp_d");
+  expect(screen.queryByTestId("trainer-package-refund-tpp_d")).toBeNull();
+  expect(screen.queryByTestId("trainer-package-refund-tpp_p")).toBeNull();
+  expect(screen.getByTestId("trainer-package-sale-refunded-tpp_r")).toHaveTextContent("Refunded $1.07");
+});

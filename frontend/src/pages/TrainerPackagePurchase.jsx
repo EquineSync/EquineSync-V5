@@ -76,6 +76,11 @@ export default function TrainerPackagePurchase() {
                 <dd className="text-equine-platinum/80 text-right">{`$${(row.platform_service_fee_cents / 100).toFixed(2)}`}</dd>
               </dl>
             )}
+            {row.last_refund_disclosure && (
+              <div className="text-[13px] text-equine-platinum/80 mb-3 rounded-lg border border-equine-graphite/50 px-3 py-2" data-testid="trainer-package-purchase-refund">
+                {row.last_refund_disclosure}
+              </div>
+            )}
             {row.status === "pending" && row.payment_rail === "bank_transfer" && (
               <div className="text-[13px] text-equine-platinum/70" data-testid="trainer-package-purchase-awaiting-settlement">
                 Your bank transfer is processing. Lesson credits become available once it settles, usually within 4 business days; you will see them here and your trainer will be told. Nothing further is needed from you.

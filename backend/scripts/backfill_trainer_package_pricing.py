@@ -70,13 +70,21 @@ async def _main() -> None:
               f"package price ${plan['price']:.2f}")
         if args.apply:
             await db.trainer_packages.update_one({"id": row["id"]}, {"$set": plan})
+            # F-26-1 (Directive 26, 27 Sep 2026): the same vocabulary the rest
+            # of audit_log uses (core/audit.build_entry, scripts/set_display_name.py).
             await db.audit_log.insert_one({
+                "ts": datetime.now(timezone.utc).isoformat(),
                 "action": "admin.trainer_package.pricing_backfilled",
-                "actor": "scripts/backfill_trainer_package_pricing.py",
-                "target_id": row["id"],
-                "details": {k: plan[k] for k in ("legacy_price", "trainer_proceeds_cents", "platform_service_fee_cents", "package_price_cents")},
-                "decision": "FD-2026-09-27-37 decision 5",
-                "at": datetime.now(timezone.utc).isoformat(),
+                "actor_email": "(cli)",
+                "actor_role": "(cli)",
+                "resource_type": "trainer_package",
+                "resource_id": row["id"],
+                "outcome": "success",
+                "metadata": {
+                    **{k: plan[k] for k in ("legacy_price", "trainer_proceeds_cents", "platform_service_fee_cents", "package_price_cents")},
+                    "decision": "FD-2026-09-27-37 decision 5",
+                    "script": "scripts/backfill_trainer_package_pricing.py",
+                },
             })
     print(f"{'Applied' if args.apply else 'Dry run:'} {len(rows)} package(s).{'' if args.apply else ' Re-run with --apply to write.'}")
 
