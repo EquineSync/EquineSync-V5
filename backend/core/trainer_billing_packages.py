@@ -61,6 +61,11 @@ def total_cents(price_dollars: float) -> int:
 PLATFORM_SERVICE_FEE_BPS = 700
 """7% of Trainer Proceeds, no cap (FD-2026-09-27-36)."""
 
+MIN_PLATFORM_SERVICE_FEE_CENTS = 200
+"""$2.00 minimum fee on any rail (FD-2026-09-28-39 decision 2): Stripe's fixed
+30 cents per charge and 25 cents per payout make every card ticket below about
+$21 a loss at 7%; the minimum, not a higher rate, is what covers small tickets."""
+
 MIN_TRAINER_PROCEEDS_CENTS = 1000
 """$10.00 floor on new and edited packages (FD-2026-09-27-37 decision 6):
 below about $7.69 the processor's fixed 30 cents outruns the fee."""
@@ -88,12 +93,13 @@ def ach_discount_cents(package_price_cents: int) -> int:
 
 def package_pricing(proceeds_cents: int) -> dict:
     proceeds_cents = int(proceeds_cents)
-    fee = platform_service_fee_cents(proceeds_cents)
+    fee = max(platform_service_fee_cents(proceeds_cents), MIN_PLATFORM_SERVICE_FEE_CENTS) if proceeds_cents > 0 else 0
     price = proceeds_cents + fee
     return {
         "trainer_proceeds_cents": proceeds_cents,
         "platform_service_fee_cents": fee,
         "platform_service_fee_bps": PLATFORM_SERVICE_FEE_BPS,
+        "platform_service_fee_min_cents": MIN_PLATFORM_SERVICE_FEE_CENTS,
         "package_price_cents": price,
         "ach_discount_cents": ach_discount_cents(price),
         "ach_price_cents": price - ach_discount_cents(price),

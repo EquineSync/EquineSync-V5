@@ -45,6 +45,13 @@ Record on the Directive 9 status sheet, tab `directive 26`. Evidence under `evid
 | 26.16 | Founder | As the trainer: the purchase appears active; Mark complete a lesson against it as in 25.15. | Screenshot. |
 | 26.17 | Cowork | Hand-back: findings numbered F-26-n; the settlement window observed; whether the platform's net on the $1.05 purchase is negative (expected: yes, about 26c, accepted under FD-37 decision 5 for this one grandfathered package). | Hand-back note. |
 
+## Corrections after Part A (28 Sep 2026)
+
+- **26.6, sandbox half.** There is no "sandbox twin" of the live endpoint. Staging's `STRIPE_API_KEY` belongs to the "Equine Sync sandbox" account (`acct_1Thn9FJLrkHFRDAg`), which holds the six Directive 7 endpoints pointing at staging; the live account's own sandbox (`acct_1Thn92JLyFSImf6Y`) is not the one staging talks to. The two async events go on `we_1UHNFkJLrkHFRDAgRGFuTs7N` there (done 28 Sep). Two destinations created in the wrong sandbox on 28 Sep are to be deleted (F-26-4).
+- **Account check before any secret is placed.** A key prefix proves mode, never account. Before writing a webhook secret, `GET /v1/account` with the environment's key must return the account that owns the destination. Readiness now reports `stripe_account.account_id` for the running instance, so the check is a read of `/api/health/ready`.
+- **26.7, what proves a secret.** Prefix and length read-backs and a mis-signed probe do not prove a secret; the router accepts either of its two secrets, so only a real signed delivery on each endpoint proves each: `checkout.session.completed` for the platform secret, `account.updated` for the connect secret.
+- **Staging does not redeploy on an env save** (F-26-2). After any staging variable change the session triggers the Render deploy and names the new instance's `started_at`.
+
 ## Boundaries
 
 Cowork does not set the Stripe payment method or the webhook events; the founder does (26.5, 26.6). Cowork does not move any flag but the one named in 26.10, and only on "apply". The returned-payment fee is recorded as due on a failed transfer; nothing collects it yet, and no one should attempt to. Refunds of bank-transfer purchases are slice three and are not part of this proof.

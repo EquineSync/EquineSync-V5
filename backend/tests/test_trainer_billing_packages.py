@@ -256,6 +256,16 @@ def test_platform_service_fee_rounds_up_to_the_cent():
     assert tbp.platform_service_fee_cents(0) == 0
 
 
+def test_package_pricing_applies_the_two_dollar_minimum_fee():
+    """FD-2026-09-28-39 decision 2: fee is 7% rounded up or $2.00, whichever is greater."""
+    assert tbp.package_pricing(1000)["platform_service_fee_cents"] == 200      # 7% would be 70c
+    assert tbp.package_pricing(1000)["package_price_cents"] == 1200
+    assert tbp.package_pricing(2857)["platform_service_fee_cents"] == 200      # 7% = 199.99c rounds up to 200
+    assert tbp.package_pricing(2858)["platform_service_fee_cents"] == 201
+    assert tbp.package_pricing(15000)["platform_service_fee_cents"] == 1050
+    assert tbp.package_pricing(0)["platform_service_fee_cents"] == 0
+
+
 def test_package_pricing_derives_price_and_ach_figures():
     pricing = tbp.package_pricing(15000)
     assert pricing["package_price_cents"] == 16050
@@ -275,9 +285,10 @@ def test_with_pricing_reads_legacy_price_as_proceeds():
     legacy = {"id": "tpkg-old", "name": "Consult", "price": 1.0, "lesson_credits": 1}
     out = tbp.with_pricing(legacy)
     assert out["trainer_proceeds_cents"] == 100
-    assert out["platform_service_fee_cents"] == 7
-    assert out["package_price_cents"] == 107
-    assert out["price"] == 1.07
+    # FD-2026-09-28-39: the $2.00 minimum fee applies below about $28.57 of proceeds.
+    assert out["platform_service_fee_cents"] == 200
+    assert out["package_price_cents"] == 300
+    assert out["price"] == 3.0
     assert legacy["price"] == 1.0  # input untouched
 
     stored = {"id": "tpkg-new", "price": 160.5, "trainer_proceeds_cents": 15000, "lesson_credits": 1}
@@ -442,7 +453,7 @@ def test_create_package_enforces_the_ten_dollar_floor():
     assert "$10.00" in r.json()["detail"]
     assert db.trainer_packages.rows == []
     ok = client.post("/api/trainer/packages", json={"name": "Floor", "trainer_proceeds_cents": 1000, "lesson_credits": 1})
-    assert ok.status_code == 200 and ok.json()["package_price_cents"] == 1070
+    assert ok.status_code == 200 and ok.json()["package_price_cents"] == 1200  # $10 + the $2.00 minimum fee
 
 
 def test_create_package_requires_a_proceeds_figure():
@@ -456,8 +467,8 @@ def test_owner_browse_shows_the_derived_package_price_for_legacy_rows():
     db.trainer_packages.rows.append(_package_row(id="legacy-1", price=1.0))
     client, _ = _client(_owner(), db)
     row = client.get("/api/trainer-packages").json()[0]
-    assert row["price"] == 1.07 and row["package_price_cents"] == 107
-    assert row["trainer_proceeds_cents"] == 100 and row["platform_service_fee_cents"] == 7
+    assert row["price"] == 3.0 and row["package_price_cents"] == 300
+    assert row["trainer_proceeds_cents"] == 100 and row["platform_service_fee_cents"] == 200
 
 
 def test_owner_can_browse_active_packages_only():
