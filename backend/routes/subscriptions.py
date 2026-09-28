@@ -659,6 +659,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             sub_data["trial_period_days"] = trial_days
         checkout_params = {
             "mode": "subscription",
+            # Card only, explicitly. The Dashboard's default payment-method configuration
+            # is not a decision surface: on 28 Sep 2026 Pay by Bank, Zip and Affirm were
+            # switched on there while enabling ACH for trainer packages (Directive 26), and
+            # without this line every such toggle would have reached this live surface.
+            "payment_method_types": ["card"],
             "customer": customer_id,
             "line_items": [{"price": price_id, "quantity": 1}],
             "success_url": success_url,
