@@ -161,3 +161,77 @@ def ach_authorisation_text(charge: dict) -> str:
         f"{ACH_SETTLEMENT_BUSINESS_DAYS} business days. A transfer returned unpaid cancels the purchase "
         f"and carries a ${RETURNED_PAYMENT_FEE_CENTS / 100:.2f} returned-payment fee."
     )
+
+
+# --- refunds, Option C (FD-2026-09-27-37 decision 4; terms 4.1, 4.2) -------
+
+def purchase_money(purchase: dict) -> dict:
+    """What was actually paid on a purchase row, in cents, whatever shape it
+    was stored in. Rows from before fee-inclusive pricing carry only a float
+    `price`; they are read as paid = price, fee = 0 (the old schedule's fee
+    was taken at the provider rate and is not reconstructed here)."""
+    paid = purchase.get("amount_cents")
+    if paid is None:
+        paid = purchase.get("package_price_cents")
+    if paid is None:
+        paid = total_cents(purchase.get("price") or 0)
+    fee = int(purchase.get("platform_service_fee_cents") or 0)
+    proceeds = purchase.get("trainer_proceeds_cents")
+    if proceeds is None:
+        proceeds = int(paid) - fee
+    return {"paid_cents": int(paid), "fee_cents": fee, "proceeds_cents": int(proceeds)}
+
+
+def refund_plan(purchase: dict, credits_to_refund: int) -> dict:
+    """Option C. A package refunded in full with no Credit consumed returns the
+    Platform Service Fee in full; once any Credit has been consumed (or the
+    refund is partial) the fee is retained and only the trainer's proceeds
+    for the refunded credits go back, in proportion to credits. The retained
+    amount is stated in cents so every disclosure can name it in dollars."""
+    total = int(purchase.get("lesson_credits_total") or 0)
+    remaining = int(purchase.get("lesson_credits_remaining") or 0)
+    already_refunded_credits = int(purchase.get("refunded_credits") or 0)
+    consumed = total - remaining - already_refunded_credits
+    credits_to_refund = int(credits_to_refund)
+    if total <= 0 or remaining <= 0:
+        raise ValueError("nothing left to refund on this purchase")
+    if credits_to_refund < 1 or credits_to_refund > remaining:
+        raise ValueError(f"credits to refund must be between 1 and {remaining}")
+    money = purchase_money(purchase)
+    already_refunded_cents = int(purchase.get("refunded_amount_cents") or 0)
+    full_unused = consumed == 0 and already_refunded_credits == 0 and credits_to_refund == remaining
+    if full_unused:
+        proceeds_refunded = money["proceeds_cents"]
+        fee_refunded = money["fee_cents"]
+    else:
+        proceeds_refunded = money["proceeds_cents"] * credits_to_refund // total
+        fee_refunded = 0
+    refund_cents = proceeds_refunded + fee_refunded
+    refund_cents = min(refund_cents, money["paid_cents"] - already_refunded_cents)
+    return {
+        "credits_to_refund": credits_to_refund,
+        "credits_consumed": consumed,
+        "full_unused_package": full_unused,
+        "refund_cents": refund_cents,
+        "proceeds_refunded_cents": proceeds_refunded,
+        "fee_refunded_cents": fee_refunded,
+        "fee_retained_cents": money["fee_cents"] - fee_refunded,
+        "paid_cents": money["paid_cents"],
+        "fee_cents": money["fee_cents"],
+        "proceeds_cents": money["proceeds_cents"],
+        "credits_remaining_after": remaining - credits_to_refund,
+    }
+
+
+def refund_disclosure(plan: dict, package_name: str) -> str:
+    """Terms 4.2.1: the buyer sees the retained fee in dollars, never a
+    silently short refund."""
+    d = lambda c: f"${c / 100:.2f}"  # noqa: E731
+    credits = plan["credits_to_refund"]
+    head = f"Refund of {d(plan['refund_cents'])} for {package_name} ({credits} lesson credit{'s' if credits != 1 else ''})."
+    if plan["fee_refunded_cents"] and not plan["fee_retained_cents"]:
+        return head + f" This includes the EquineSync platform service fee of {d(plan['fee_refunded_cents'])}, refunded in full because no lesson credit was used."
+    if plan["fee_retained_cents"]:
+        why = ("because a lesson credit was used" if plan["credits_consumed"] else "because the package was not refunded in full")
+        return head + f" The EquineSync platform service fee of {d(plan['fee_retained_cents'])} is retained {why}."
+    return head
