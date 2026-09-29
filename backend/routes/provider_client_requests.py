@@ -14,7 +14,7 @@ Owner side (any signed-in user; requests addressed to them by user id):
 from __future__ import annotations
 
 import os
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr, Field
@@ -23,6 +23,7 @@ from core import audit
 from core import provider_client_requests as pcr
 from core.provider_access import is_provider_user
 from core.provider_entitlements import require_provider_capability
+from core.minor_communication import resolve_delivery_recipients
 from core.provider_kyc import notify_inbox
 from mailer import send as mailer_send
 
@@ -72,23 +73,38 @@ def build_router(*, db, get_current_user) -> APIRouter:
             resource_id=row["id"], now=now,
         )
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+        # The email goes through the minor-safety chokepoint (FD-2026-09-20-03):
+        # an owner who is a minor has a guardian copied or written to instead,
+        # and a held recipient gets nothing on this channel. The inbox row above
+        # is the record; mail is a courtesy and never blocks the request.
+        mail: Dict[str, Any] = {"status": "not_sent", "deliveries": 0, "held": 0}
         try:
-            mail = await mailer_send(
-                owner["email"],
-                f"{row['provider_name']} would like to see your horse's records on EquineSync",
-                template="provider_client_request",
-                variables={
-                    "owner_name": owner.get("full_name") or "there",
-                    "provider_name": row["provider_name"],
-                    "category_label": category_label,
-                    "message_block": (f"Their note: {row['message']}" if row.get("message") else ""),
-                    "review_url": f"{base_url}/owner-portal",
-                    "ttl_days": pcr.TTL_DAYS,
-                },
+            resolved = await resolve_delivery_recipients(
+                db, channel="email", recipient_user_ids=[owner["id"]],
+                source={"kind": "provider_client_request", "id": row["id"]}, template=None,
+                actor_user=user, request=request,
             )
-        except Exception as ex:  # mail is a courtesy; the inbox row is the record
-            mail = {"status": "error", "error_class": type(ex).__name__}
-        await db[pcr.COLLECTION].update_one({"id": row["id"]}, {"$set": {"mail": {k: v for k, v in (mail or {}).items() if k in ("status", "id", "dev", "error_class")}}})
+            mail["held"] = len(resolved.get("held") or [])
+            for d in resolved.get("deliveries") or []:
+                sent = await mailer_send(
+                    d["address"],
+                    f"{row['provider_name']} would like to see your horse's records on EquineSync",
+                    template="provider_client_request",
+                    variables={
+                        "owner_name": owner.get("full_name") or "there",
+                        "provider_name": row["provider_name"],
+                        "category_label": category_label,
+                        "message_block": (f"Their note: {row['message']}" if row.get("message") else ""),
+                        "review_url": f"{base_url}/owner-portal",
+                        "ttl_days": pcr.TTL_DAYS,
+                    },
+                )
+                mail["deliveries"] += 1
+                mail["status"] = (sent or {}).get("status") or "sent"
+            mail["delivery_recipient_policy"] = resolved.get("policy")
+        except Exception as ex:
+            mail.update({"status": "error", "error_class": type(ex).__name__})
+        await db[pcr.COLLECTION].update_one({"id": row["id"]}, {"$set": {"mail": mail}})
         await audit.record(
             action="provider_client_request.created", user=user, request=request,
             resource_type="provider_client_request", resource_id=row["id"],

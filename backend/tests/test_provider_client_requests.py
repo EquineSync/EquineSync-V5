@@ -105,7 +105,11 @@ def test_request_notifies_the_owner_and_records_mail(monkeypatch):
     assert body["status"] == "pending" and body["owner_user_id"] == "owner-1" and body["provider_category"] == "vet"
     row = db.provider_client_requests.rows[0]
     assert row["owner_email"] == "owner@example.com" and row["expires_at"] > row["created_at"]
-    assert row["mail"]["status"] in ("dev_logged", "sent", "error")
+    # The email went through the minor-safety chokepoint: one delivery to the
+    # adult owner, nothing held, and the policy record kept beside the request.
+    assert row["mail"]["deliveries"] == 1 and row["mail"]["held"] == 0
+    assert row["mail"]["status"] in ("dev_logged", "sent")
+    assert row["mail"]["delivery_recipient_policy"] is not None
     note = db.notifications.rows[0]
     assert note["user_id"] == "owner-1" and note["event_type"] == "provider_client_request.received"
     assert "Dr. Vet" in note["title"] and "nothing is shared until you approve" in note["summary"].lower()
