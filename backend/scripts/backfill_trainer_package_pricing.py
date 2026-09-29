@@ -41,6 +41,27 @@ load_dotenv(ROOT / ".env")
 from core.trainer_billing_packages import package_pricing, proceeds_cents_for  # noqa: E402
 
 
+def promoted_tree_problem() -> str | None:
+    """SR-04 (Cowork, accepted by the founder 29 Sep 2026): a script that
+    writes to a production datastore runs only from code on
+    `release/production` at a deployed commit, never from a local working
+    tree. Returns a reason to refuse, or None when HEAD is an ancestor of
+    origin/release/production with a clean tree. F-26-8 is why: a dry run
+    from an unpromoted tree printed exactly the expected plan."""
+    import subprocess
+    try:
+        dirty = subprocess.run(["git", "status", "--porcelain", "--", "backend"], capture_output=True, text=True, cwd=ROOT, timeout=20).stdout.strip()
+        if dirty:
+            return "the working tree has uncommitted changes under backend/"
+        subprocess.run(["git", "fetch", "-q", "origin", "release/production"], capture_output=True, text=True, cwd=ROOT, timeout=60)
+        rc = subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "origin/release/production"], capture_output=True, text=True, cwd=ROOT, timeout=20).returncode
+        if rc != 0:
+            return "HEAD is not an ancestor of origin/release/production; check out the deployed commit first"
+        return None
+    except Exception as ex:  # git unavailable or no remote: refuse rather than guess
+        return f"could not verify the tree against release/production ({type(ex).__name__})"
+
+
 def plan_for(package: dict) -> dict:
     pricing = package_pricing(proceeds_cents_for(package))
     return {
@@ -60,7 +81,14 @@ async def _main() -> None:
     ap.add_argument("--apply", action="store_true", help="Write the fields (default is a dry run).")
     ap.add_argument("--recompute", action="store_true",
                     help="Re-derive fee and Package Price on every package from its proceeds under the current schedule (F-26-8).")
+    ap.add_argument("--allow-unpromoted", action="store_true",
+                    help="Staging only: apply from a tree that is not on release/production (SR-04 otherwise refuses).")
     args = ap.parse_args()
+    if args.apply and not args.allow_unpromoted:
+        refuse = promoted_tree_problem()
+        if refuse:
+            print(f"REFUSED (SR-04): {refuse}", file=sys.stderr)
+            sys.exit(3)
 
     client = AsyncIOMotorClient(os.environ["MONGO_URL"])
     db = client[os.environ.get("DB_NAME") or "equinesync"]

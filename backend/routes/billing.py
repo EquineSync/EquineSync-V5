@@ -454,6 +454,20 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         extra = {"owner_id": user["id"]} if user.get("role") == "horse_owner" else {}
         return await list_collection("invoices", barn_filter(user, extra), sort_field="due_date")
 
+    @router.get("/invoices/payers")
+    async def invoice_payers(user=Depends(get_current_user)):
+        """Who a barn invoice can be addressed to: the barn's owner-side
+        accounts (horse owners and parents) by user id, which is what
+        `invoices.owner_id` and the owner's own billing card key on. Staff only;
+        no secret fields (B4 prep, 29 Sep 2026)."""
+        if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
+            raise HTTPException(403, "Barn staff only")
+        rows = await db.users.find(
+            barn_filter(user, {"role": {"$in": ["horse_owner", "parent"]}}),
+            {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1},
+        ).sort([("full_name", 1)]).to_list(length=500)
+        return [{"id": r.get("id"), "full_name": r.get("full_name") or r.get("email"), "email": r.get("email"), "role": r.get("role")} for r in rows]
+
     @router.post("/invoices")
     async def create_invoice(body: InvoiceIn, request: Request, user=Depends(get_current_user)):
         if body.status not in _VALID_STATUS:
