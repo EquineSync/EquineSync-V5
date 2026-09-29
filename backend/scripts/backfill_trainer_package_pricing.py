@@ -11,10 +11,16 @@ and setting `price` to the Package Price in dollars.
 
     python -m scripts.backfill_trainer_package_pricing            # dry run, prints the plan
     python -m scripts.backfill_trainer_package_pricing --apply    # writes, audited
+    python -m scripts.backfill_trainer_package_pricing --recompute [--apply]
+        # F-26-8 (Directive 26, 29 Sep 2026): re-derive the stored fee and
+        # Package Price on EVERY package from its proceeds under the current
+        # schedule. Needed whenever the schedule changes (the $2.00 minimum of
+        # FD-2026-09-28-39 left Consult stored at $1.07 while it charged $3.00).
+        # Rows already matching are left alone and reported as unchanged.
 
-Only rows with no `trainer_proceeds_cents` are touched; running it twice is a
-no-op. The floor ($10) is NOT applied to existing rows (decision 6
-grandfathers them until edited).
+Without --recompute only rows with no `trainer_proceeds_cents` are touched;
+running it twice is a no-op. The floor ($10) is NOT applied to existing rows
+(decision 6 grandfathers them until edited).
 """
 from __future__ import annotations
 
@@ -52,19 +58,32 @@ def plan_for(package: dict) -> dict:
 async def _main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--apply", action="store_true", help="Write the fields (default is a dry run).")
+    ap.add_argument("--recompute", action="store_true",
+                    help="Re-derive fee and Package Price on every package from its proceeds under the current schedule (F-26-8).")
     args = ap.parse_args()
 
     client = AsyncIOMotorClient(os.environ["MONGO_URL"])
     db = client[os.environ.get("DB_NAME") or "equinesync"]
+    query = {} if args.recompute else {"trainer_proceeds_cents": {"$exists": False}}
     rows = await db.trainer_packages.find(
-        {"trainer_proceeds_cents": {"$exists": False}},
-        {"_id": 0, "id": 1, "name": 1, "price": 1, "trainer_user_id": 1},
+        query,
+        {"_id": 0, "id": 1, "name": 1, "price": 1, "trainer_user_id": 1, "trainer_proceeds_cents": 1,
+         "platform_service_fee_cents": 1, "package_price_cents": 1},
     ).to_list(length=10_000)
     if not rows:
         print("Nothing to backfill: every trainer package already stores trainer_proceeds_cents.")
         return
+    unchanged = 0
     for row in rows:
         plan = plan_for(row)
+        if args.recompute and row.get("trainer_proceeds_cents") is not None and \
+                row.get("platform_service_fee_cents") == plan["platform_service_fee_cents"] and \
+                row.get("package_price_cents") == plan["package_price_cents"]:
+            unchanged += 1
+            continue
+        if args.recompute and row.get("trainer_proceeds_cents") is not None:
+            plan["legacy_price"] = row.get("price")
+            plan["pricing_version"] = "fd39-fee-inclusive"
         print(f"{row['id']}  {row.get('name')!r}: stored price ${row.get('price')} -> proceeds "
               f"{plan['trainer_proceeds_cents']}c, fee {plan['platform_service_fee_cents']}c, "
               f"package price ${plan['price']:.2f}")
@@ -74,7 +93,7 @@ async def _main() -> None:
             # of audit_log uses (core/audit.build_entry, scripts/set_display_name.py).
             await db.audit_log.insert_one({
                 "ts": datetime.now(timezone.utc).isoformat(),
-                "action": "admin.trainer_package.pricing_backfilled",
+                "action": "admin.trainer_package.pricing_recomputed" if args.recompute else "admin.trainer_package.pricing_backfilled",
                 "actor_email": "(cli)",
                 "actor_role": "(cli)",
                 "resource_type": "trainer_package",
@@ -86,7 +105,9 @@ async def _main() -> None:
                     "script": "scripts/backfill_trainer_package_pricing.py",
                 },
             })
-    print(f"{'Applied' if args.apply else 'Dry run:'} {len(rows)} package(s).{'' if args.apply else ' Re-run with --apply to write.'}")
+    touched = len(rows) - unchanged
+    print(f"{'Applied' if args.apply else 'Dry run:'} {touched} package(s) {'recomputed' if args.recompute else 'backfilled'}"
+          f"{f', {unchanged} already current' if unchanged else ''}.{'' if args.apply else ' Re-run with --apply to write.'}")
 
 
 if __name__ == "__main__":
