@@ -54,6 +54,8 @@ Record on the Directive 9 status sheet, tab `directive 26`. Evidence under `evid
 
 - **26.9 repair path (F-26-5).** A settlement event that fired while the endpoint was not subscribed cannot be resent. `POST /admin/billing/trainer-package-purchases/{id}/resync` (platform billing roles) reads Stripe and applies the outcome. Part C's hand-back must confirm the route exists on production before the flag moves, and Cowork's daily read in 26.15 uses it if a settlement is seen in Stripe but not in the ledger.
 
+- **26.9 and 26.13, bank account entry (F-26-7).** Use the Link (Financial Connections) path on Stripe's page, which verifies instantly; manual account entry parks the payment on microdeposit verification for a day and debits nothing meanwhile. From promotion 32 the Sessions require instant verification, so manual entry is no longer offered.
+
 ## Boundaries
 
 Cowork does not set the Stripe payment method or the webhook events; the founder does (26.5, 26.6). Cowork does not move any flag but the one named in 26.10, and only on "apply". The returned-payment fee is recorded as due on a failed transfer; nothing collects it yet, and no one should attempt to. Refunds of bank-transfer purchases are slice three and are not part of this proof.

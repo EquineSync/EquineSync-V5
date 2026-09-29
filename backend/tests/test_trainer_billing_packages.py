@@ -624,7 +624,7 @@ def test_card_purchase_restricts_the_session_to_card(monkeypatch):
     assert params["payment_method_types"] == ["card"]
     assert params["line_items"][0]["price_data"]["unit_amount"] == 16050
     assert params["payment_intent_data"]["application_fee_amount"] == 1050
-    assert "custom_text" not in params
+    assert "custom_text" not in params and "payment_method_options" not in params
     purchase = db.trainer_package_purchases.rows[0]
     assert purchase["payment_rail"] == "card" and purchase["discount_cents"] == 0
     assert purchase["settlement_status"] is None
@@ -648,6 +648,7 @@ def test_bank_transfer_purchase_prices_the_discount_out_of_the_fee(monkeypatch):
     assert 15729 - 729 == 15000
     msg = params["custom_text"]["submit"]["message"]
     assert "4 business days" in msg and "$25.00" in msg
+    assert params["payment_method_options"] == {"us_bank_account": {"verification_method": "instant"}}  # F-26-7
     purchase = db.trainer_package_purchases.rows[0]
     assert purchase["payment_rail"] == "bank_transfer" and purchase["discount_cents"] == 321
     assert purchase["amount_cents"] == 15729 and purchase["package_price_cents"] == 16050
