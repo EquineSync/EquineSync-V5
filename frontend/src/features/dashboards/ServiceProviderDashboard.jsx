@@ -67,6 +67,7 @@ export default function ServiceProviderDashboard() {
   const documentsState = capabilities.document_uploads || "locked";
   const messagingState = capabilities.messaging || "locked";
   const clientInvitesState = capabilities.client_invites || "locked";
+  const careRemindersState = capabilities.care_reminders || "locked";
   const isPremium = Boolean(entitlements.premium);
 
   return (
@@ -168,6 +169,7 @@ export default function ServiceProviderDashboard() {
           <ProviderDocumentsCard state={documentsState} horses={data.shared_horses || []} />
           <HorseCertificatesCard horses={data.shared_horses || []} />
           <ProviderClientsCard state={clientInvitesState} />
+          <ProviderCareRemindersCard state={careRemindersState} horses={data.shared_horses || []} />
           <ProviderMessagesCard state={messagingState} horses={data.shared_horses || []} />
 
           <Panel
@@ -417,6 +419,111 @@ const ProviderClientsCard = ({ state }) => {
                     {row.status === "pending" && (
                       <button type="button" onClick={() => cancel(row.id)} className="btn-secondary text-[12px] !py-1 !px-2.5" data-testid={`provider-client-request-cancel-${row.id}`}>Cancel</button>
                     )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </Card>
+  );
+};
+
+// FD-2026-09-28-38 item 4: care schedules per granted horse. The owner is
+// reminded under the provider's name seven days before and on the due date;
+// the provider sees their upcoming visits here.
+const REMINDER_COPY = {
+  locked: "Care reminders to your clients are part of the Provider plan. Upgrade from Billing to keep a schedule per horse and have owners reminded under your name.",
+  disabled_pending_verification: "Care reminders are not yet available.",
+};
+const KIND_OPTIONS = [["farrier", "Farrier visit"], ["vaccine", "Vaccination"], ["dental", "Dental check"], ["deworming", "Deworming"], ["bodywork", "Bodywork"], ["other", "Other"]];
+const DEFAULT_INTERVAL = { farrier: 42, vaccine: 365, dental: 365, deworming: 90, bodywork: 28, other: 30 };
+
+const ProviderCareRemindersCard = ({ state, horses }) => {
+  const granted = state === "granted";
+  const [items, setItems] = useState([]);
+  const [horseId, setHorseId] = useState("");
+  const [kind, setKind] = useState("farrier");
+  const [interval, setInterval] = useState(String(DEFAULT_INTERVAL.farrier));
+  const [lastDate, setLastDate] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    if (!granted) return;
+    api.get("/service-provider/care-schedules").then((r) => setItems(Array.isArray(r.data) ? r.data : [])).catch(() => setItems([]));
+  }, [granted]);
+  useEffect(() => { load(); }, [load]);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (!horseId || !(Number(interval) >= 1)) { toast.error("Choose a horse and an interval in days."); return; }
+    setBusy(true);
+    try {
+      await api.post("/service-provider/care-schedules", { horse_id: horseId, kind, interval_days: Math.floor(Number(interval)), last_service_date: lastDate || null });
+      toast.success("Schedule saved. The owner will be reminded under your name seven days before and on the day.");
+      setHorseId(""); setLastDate("");
+      load();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error((detail && (detail.message || detail)) || err?.message || "Could not save the schedule.");
+    } finally { setBusy(false); }
+  };
+
+  const serviced = async (id) => {
+    try { await api.post(`/service-provider/care-schedules/${id}/serviced`, {}); toast.success("Marked serviced today; the next due date has moved on."); load(); }
+    catch (err) { toast.error(err?.response?.data?.detail || "Could not update the schedule."); }
+  };
+  const remove = async (id) => {
+    try { await api.delete(`/service-provider/care-schedules/${id}`); load(); }
+    catch (err) { toast.error(err?.response?.data?.detail || "Could not remove the schedule."); }
+  };
+
+  const active = items.filter((s) => s.active !== false);
+  return (
+    <Card hover={false} className="mb-10" data-testid="provider-care-reminders" data-care-reminders-state={state}>
+      <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
+        <div className="flex items-center gap-2">
+          <CalendarDays className="w-4 h-4 text-equine-lilac" />
+          <h2 className="font-display text-2xl text-equine-ink">Care schedules</h2>
+        </div>
+        <StatusPill tone={granted ? "success" : "neutral"} testid="provider-care-reminders-pill">
+          {granted ? "Included in the Provider plan" : labelFor(state)}
+        </StatusPill>
+      </div>
+      {!granted && (
+        <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-care-reminders-locked">
+          {REMINDER_COPY[state] || REMINDER_COPY.locked}
+        </div>
+      )}
+      {granted && (
+        <>
+          <p className="text-[12.5px] text-equine-inkMuted mb-3">Keep a schedule for each horse you look after. The owner is reminded under your name seven days before the due date and on the day; they can mute your reminders, which never changes what you can see.</p>
+          <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="provider-care-schedule-form">
+            <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-care-schedule-horse">
+              <option value="">Horse</option>
+              {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+            </select>
+            <select value={kind} onChange={(e) => { setKind(e.target.value); setInterval(String(DEFAULT_INTERVAL[e.target.value] || 30)); }} className="input-luxe" data-testid="provider-care-schedule-kind">
+              {KIND_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </select>
+            <input type="number" min="1" max="730" value={interval} onChange={(e) => setInterval(e.target.value)} placeholder="Every N days" className="input-luxe" data-testid="provider-care-schedule-interval" />
+            <input type="date" value={lastDate} onChange={(e) => setLastDate(e.target.value)} className="input-luxe" aria-label="Last service date" data-testid="provider-care-schedule-last" />
+            <div className="md:col-span-4"><button type="submit" disabled={busy} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-care-schedule-save">{busy ? "Saving" : "Save schedule"}</button></div>
+          </form>
+          {active.length === 0 ? (
+            <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-care-schedules-empty">No schedules yet.</div>
+          ) : (
+            <div className="space-y-2" data-testid="provider-care-schedules">
+              {active.map((s) => (
+                <div key={s.id} className="flex items-center justify-between gap-3 flex-wrap rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-2.5 text-[13px]" data-testid={`provider-care-schedule-${s.id}`}>
+                  <div>
+                    <div className="text-equine-ink">{s.horse_name} · {s.label}</div>
+                    <div className="text-[12px] text-equine-inkMuted">Every {s.interval_days} days · {s.next_due_date ? `next due ${s.next_due_date}` : "no last service date yet"}{s.muted_by_owner ? " · owner muted reminders" : ""}</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button type="button" onClick={() => serviced(s.id)} className="btn-secondary text-[12px] !py-1 !px-2.5" data-testid={`provider-care-schedule-serviced-${s.id}`}>Serviced today</button>
+                    <button type="button" onClick={() => remove(s.id)} className="text-[12px] text-equine-inkMuted underline" data-testid={`provider-care-schedule-remove-${s.id}`}>Remove</button>
                   </div>
                 </div>
               ))}

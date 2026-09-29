@@ -203,10 +203,10 @@ def test_unverified_capabilities_are_granted_to_nobody_premium_included(monkeypa
             assert ent["capabilities"][flag] == "granted", flag
         else:
             assert ent["capabilities"][flag] == "disabled_pending_verification", flag
-    assert ent["verified_capabilities"] == ["advanced_reporting", "client_invites", "client_notes", "document_uploads", "messaging"]
+    assert ent["verified_capabilities"] == ["advanced_reporting", "care_reminders", "client_invites", "client_notes", "document_uploads", "messaging"]
     # FD-2026-09-18-05 verified the four launch capabilities; FD-2026-09-28-38
     # approved four more for the Provider plan, each pending until built.
-    assert ent["unverified_capabilities"] == ["branded_invoices", "care_reminders", "recurring_invoices"]
+    assert ent["unverified_capabilities"] == ["branded_invoices", "recurring_invoices"]
 
     free_user = _provider(FREE)
     with pytest.raises(HTTPException) as ex:
@@ -229,6 +229,8 @@ def test_every_verified_capability_has_a_route_gate_and_a_ui_gate():
         "pm.CAPABILITY", '"messaging"')
     route_src += (BACKEND / "routes" / "provider_client_requests.py").read_text(encoding="utf-8").replace(
         "pcr.CAPABILITY", '"client_invites"')
+    route_src += (BACKEND / "routes" / "provider_care_reminders.py").read_text(encoding="utf-8").replace(
+        "pcr.CAPABILITY", '"care_reminders"')
     ui_src = (ROOT / "frontend" / "src" / "features" / "dashboards" / "ServiceProviderDashboard.jsx").read_text(encoding="utf-8")
     for capability in pe.VERIFIED_CAPABILITIES:
         assert re.search(rf'require_provider_capability\([^)]*"{capability}"', route_src), capability
@@ -239,7 +241,8 @@ def test_every_verified_capability_has_a_route_gate_and_a_ui_gate():
     # Gate D bucket proof (test_service_provider_document_uploads.py).
     # messaging: provider messaging (core/provider_messaging.py, test_service_provider_messaging.py), G1 A8.
     # client_invites verified 29 Sep 2026 (FD-2026-09-28-38 item 3, Phase A).
-    assert pe.VERIFIED_CAPABILITIES == frozenset({"client_notes", "advanced_reporting", "document_uploads", "messaging", "client_invites"})
+    # care_reminders verified 29 Sep 2026 (FD-2026-09-28-38 item 4).
+    assert pe.VERIFIED_CAPABILITIES == frozenset({"client_notes", "advanced_reporting", "document_uploads", "messaging", "client_invites", "care_reminders"})
     # The four launch capabilities (FD-2026-09-18-05) plus the four approved for
     # the Provider plan by FD-2026-09-28-38 (items 3 to 6), pending verification.
     assert set(pe.PREMIUM_CAPABILITIES) == {"client_notes", "advanced_reporting", "document_uploads", "messaging",
