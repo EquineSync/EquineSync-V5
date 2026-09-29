@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field
 from core import audit
 from core import connect_webhook_ledger as ledger
 from core import provider_kyc as kyc
+from core.permissions import has_platform_role
 from core.minor_safety import (
     DECISION_ALLOW,
     MINOR_STATUS_ADULT,
@@ -818,6 +819,69 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "created_at": ts,
             })
         return ledger.STATUS_OK, f"purchase_failed {purchase_id}", purchase_id
+
+    @router.post("/admin/billing/trainer-package-purchases/{purchase_id}/resync")
+    async def resync_purchase_from_stripe(purchase_id: str, request: Request, user=Depends(get_current_user)):
+        """Operator repair (Directive 26 F-26-5, 28 Sep 2026): a settlement
+        event that was never delivered, because the endpoint was not
+        subscribed when it fired, cannot be resent from Stripe, and Stripe's
+        own retries stop after three days. This reads the purchase's Checkout
+        Session and PaymentIntent from Stripe and applies the state the
+        webhooks would have applied: activated on a paid session, failed on a
+        failed intent, otherwise reported unchanged. Platform billing roles only;
+        audited; a real Stripe read, never a webhook replay."""
+        if not has_platform_role(user, "super_admin", "platform_admin", "billing_admin"):
+            raise HTTPException(403, "Platform billing authority required (super_admin, platform_admin, billing_admin).")
+        purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
+        if not purchase:
+            raise HTTPException(404, "Purchase not found")
+        if purchase.get("status") not in ("pending", "failed"):
+            raise HTTPException(409, f"A {purchase.get('status')} purchase is not resynced; it already reflects a payment outcome.")
+        session_id = purchase.get("stripe_checkout_session_id")
+        if not session_id:
+            raise HTTPException(409, "This purchase has no Checkout Session to read from Stripe.")
+
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        session = client.v1.checkout.sessions.retrieve(session_id)
+        session_obj = session if isinstance(session, dict) else session.to_dict()
+        payment_status = session_obj.get("payment_status")
+        intent_id = session_obj.get("payment_intent") or purchase.get("stripe_payment_intent_id")
+        intent_status = None
+        if intent_id:
+            intent = client.v1.payment_intents.retrieve(intent_id)
+            intent_obj = intent if isinstance(intent, dict) else intent.to_dict()
+            intent_status = intent_obj.get("status")
+
+        synthetic = {"id": session_obj.get("id"), "object": "checkout.session", "payment_intent": intent_id,
+                     "payment_status": payment_status, "metadata": session_obj.get("metadata") or {}}
+        if payment_status == "paid" or intent_status == "succeeded":
+            if purchase.get("status") == "failed":
+                raise HTTPException(409, "Stripe reports this payment succeeded but the purchase is recorded failed; review before changing it.")
+            outcome, summary, resource_id = await _activate_purchase(purchase_id, synthetic, settled=purchase.get("payment_rail") == RAIL_BANK_TRANSFER)
+            applied = "activated"
+        elif intent_status in ("canceled", "requires_payment_method") and purchase.get("status") == "pending" and purchase.get("settlement_status") in ("processing", "awaiting_authorization"):
+            outcome, summary, resource_id = await _fail_purchase(purchase_id, synthetic)
+            applied = "failed"
+        else:
+            outcome, summary, resource_id, applied = ledger.STATUS_IGNORED, f"resync_unchanged {purchase_id}", purchase_id, "unchanged"
+
+        # The resync is recorded in the same ledger as the webhooks, under its
+        # own synthetic event id, so the row shows what was applied and by whom.
+        resync_event = {"id": f"resync_{purchase_id}_{uuid.uuid4().hex[:8]}", "type": "operator.resync",
+                        "livemode": bool(session_obj.get("livemode", False)), "data": {"object": synthetic}}
+        await ledger.claim(db, "trainer_package_billing_events", resync_event)
+        await ledger.finalize(db, "trainer_package_billing_events", resync_event, outcome,
+                              summary=f"{summary} (operator resync by {user.get('email') or user.get('id')})", resource_id=resource_id)
+        await audit.record(
+            action="admin.billing.trainer_package_purchase.resync", user=user, request=request,
+            resource_type="trainer_package_purchase", resource_id=purchase_id,
+            metadata={"applied": applied, "session_payment_status": payment_status, "intent_status": intent_status,
+                      "ledger_event_id": resync_event["id"]},
+            _db=db,
+        )
+        row = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
+        return {"applied": applied, "session_payment_status": payment_status, "intent_status": intent_status,
+                "purchase": _safe_row(row or {})}
 
     @router.post("/webhook/stripe-trainer-packages")
     async def trainer_packages_webhook(request: Request):

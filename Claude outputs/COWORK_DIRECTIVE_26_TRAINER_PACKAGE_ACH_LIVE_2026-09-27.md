@@ -52,6 +52,8 @@ Record on the Directive 9 status sheet, tab `directive 26`. Evidence under `evid
 - **26.7, what proves a secret.** Prefix and length read-backs and a mis-signed probe do not prove a secret; the router accepts either of its two secrets, so only a real signed delivery on each endpoint proves each: `checkout.session.completed` for the platform secret, `account.updated` for the connect secret.
 - **Staging does not redeploy on an env save** (F-26-2). After any staging variable change the session triggers the Render deploy and names the new instance's `started_at`.
 
+- **26.9 repair path (F-26-5).** A settlement event that fired while the endpoint was not subscribed cannot be resent. `POST /admin/billing/trainer-package-purchases/{id}/resync` (platform billing roles) reads Stripe and applies the outcome. Part C's hand-back must confirm the route exists on production before the flag moves, and Cowork's daily read in 26.15 uses it if a settlement is seen in Stripe but not in the ledger.
+
 ## Boundaries
 
 Cowork does not set the Stripe payment method or the webhook events; the founder does (26.5, 26.6). Cowork does not move any flag but the one named in 26.10, and only on "apply". The returned-payment fee is recorded as due on a failed transfer; nothing collects it yet, and no one should attempt to. Refunds of bank-transfer purchases are slice three and are not part of this proof.
