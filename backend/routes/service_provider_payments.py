@@ -578,6 +578,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         }
         if rail == psf.RAIL_BANK_TRANSFER:
             session_params["custom_text"] = {"submit": {"message": psf.ach_authorisation_text("This payment")}}
+            session_params["payment_method_options"] = dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS)
         session = client.v1.checkout.sessions.create(params=session_params)
         session_obj = session if isinstance(session, dict) else session.to_dict()
 

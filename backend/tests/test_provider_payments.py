@@ -551,6 +551,7 @@ def test_bank_transfer_checkout_prices_the_discount_out_of_the_fee(monkeypatch):
     assert params["payment_intent_data"]["application_fee_amount"] == 1164
     assert 31164 - 1164 == 30000
     assert "4 business days" in params["custom_text"]["submit"]["message"] and "$25.00" in params["custom_text"]["submit"]["message"]
+    assert params["payment_method_options"] == {"us_bank_account": {"verification_method": "instant"}}  # F-26-7
     row = db.provider_invoices.rows[0]
     assert row["payment_rail"] == "bank_transfer" and row["settlement_status"] == "awaiting_authorization"
     assert row["discount_cents"] == 636 and row["buyer_price_cents"] == 31800

@@ -43,6 +43,13 @@ RAIL_BANK_TRANSFER = "bank_transfer"
 PAYMENT_RAILS = (RAIL_CARD, RAIL_BANK_TRANSFER)
 STRIPE_PAYMENT_METHOD_TYPES = {RAIL_CARD: ["card"], RAIL_BANK_TRANSFER: ["us_bank_account"]}
 
+# F-26-7 (Directive 26, 29 Sep 2026): a bank account added by manual entry parks
+# the payment on microdeposit verification for a day or more, during which the
+# buyer is told the transfer is "processing" and nothing has been debited. Every
+# bank-transfer Session requires instant verification; a bank that cannot verify
+# instantly means paying by card. Passed as payment_method_options.
+BANK_TRANSFER_PAYMENT_METHOD_OPTIONS = {"us_bank_account": {"verification_method": "instant"}}
+
 PRICING_VERSION = "fd39-fee-inclusive"
 
 

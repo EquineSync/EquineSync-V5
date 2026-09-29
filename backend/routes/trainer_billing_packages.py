@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field
 from core import audit
 from core import connect_webhook_ledger as ledger
 from core import provider_kyc as kyc
+from core import platform_service_fee as psf
 from core.permissions import has_platform_role
 from core.minor_safety import (
     DECISION_ALLOW,
@@ -715,6 +716,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # Clauses 3.2 and 3.6: settlement wait and returned-payment fee
             # disclosed beside the authorisation itself.
             session_params["custom_text"] = {"submit": {"message": ach_authorisation_text(charge)}}
+            # F-26-7: instant verification only; manual entry would park the purchase on microdeposits.
+            session_params["payment_method_options"] = dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS)
         session = client.v1.checkout.sessions.create(params=session_params)
         session_obj = session if isinstance(session, dict) else session.to_dict()
         purchase_doc["stripe_checkout_session_id"] = session_obj.get("id")
