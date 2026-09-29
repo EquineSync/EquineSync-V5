@@ -115,6 +115,7 @@ from routes.service_provider_center import build_router as build_service_provide
 from routes.provider_documents import build_router as build_provider_documents_router
 from routes.provider_messaging import build_router as build_provider_messaging_router
 from routes.provider_client_requests import build_router as build_provider_client_requests_router
+from routes.provider_care_reminders import build_router as build_provider_care_reminders_router
 from routes.horse_documents import build_router as build_horse_documents_router
 from routes.delegations import build_router as build_delegations_router
 from routes.safeguarding import build_router as build_safeguarding_router
@@ -213,6 +214,14 @@ api_router.include_router(build_provider_documents_router(
 # core/provider_client_requests.py): gated by the ``client_invites`` capability
 # on the provider side; the owner side approves or declines.
 api_router.include_router(build_provider_client_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# Care reminders under the provider's name (FD-2026-09-28-38 item 4;
+# core/provider_care_reminders.py): schedules per granted horse, a daily pass
+# reminds the owner seven days before and on the day, owner may mute.
+api_router.include_router(build_provider_care_reminders_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)

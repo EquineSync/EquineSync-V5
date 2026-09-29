@@ -62,7 +62,7 @@ PREMIUM_CAPABILITIES: Dict[str, str] = {
     # FD-2026-09-28-38 items 3 to 6: approved for the Provider plan, each
     # disabled_pending_verification until its slice is built and proved.
     "client_invites": "Provider-initiated client access requests: a provider adds a client by email, the owner approves choosing horses (FD-2026-09-28-38 item 3, Phase A, routes/provider_client_requests.py)",
-    "care_reminders": "Care reminders to clients under the provider's name, such as the farrier cycle or a vaccine due (item 4; not built)",
+    "care_reminders": "Care schedules per granted horse with reminders to the owner under the provider's name, seven days before and on the day (FD-2026-09-28-38 item 4, routes/provider_care_reminders.py)",
     "recurring_invoices": "Recurring invoices and automatic payment reminders (item 5; not built)",
     "branded_invoices": "Branded invoices and receipts with the provider's logo (item 6; not built)",
 }
@@ -79,7 +79,9 @@ PREMIUM_CAPABILITIES: Dict[str, str] = {
 # routes/provider_messaging.py, core/provider_messaging.py, test_service_provider_messaging.py.
 # client_invites verified 29 Sep 2026 (FD-2026-09-28-38 item 3, Phase A): routes/provider_client_requests.py
 # gates every provider route; the dashboard reads capabilities.client_invites.
-VERIFIED_CAPABILITIES: frozenset = frozenset({"client_notes", "advanced_reporting", "document_uploads", "messaging", "client_invites"})
+# care_reminders verified 29 Sep 2026 (FD-2026-09-28-38 item 4): routes/provider_care_reminders.py gates
+# every provider route; the dashboard reads capabilities.care_reminders.
+VERIFIED_CAPABILITIES: frozenset = frozenset({"client_notes", "advanced_reporting", "document_uploads", "messaging", "client_invites", "care_reminders"})
 
 STATE_GRANTED = "granted"
 STATE_LOCKED = "locked"                       # verified capability, plan does not include it
