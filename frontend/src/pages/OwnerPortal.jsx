@@ -8,6 +8,7 @@ import OwnerUpdatesFeed from "../components/OwnerUpdatesFeed";
 import OwnerBillingCard from "../components/OwnerBillingCard";
 import TrainerPackagesShop from "../components/TrainerPackagesShop";
 import OwnerProviderInvoicesCard from "../components/OwnerProviderInvoicesCard";
+import OwnerClientRequestsCard from "../components/OwnerClientRequestsCard";
 import OwnerUpcomingCard from "../components/OwnerUpcomingCard";
 import { MyLeaseeAccessCard } from "../components/LeaseeGrantsPanel";
 import { MyLedgerAccessCard } from "../components/HorseLedgerAccessPanel";
@@ -202,6 +203,9 @@ export default function OwnerPortal() {
 
       {/* ───── Looking ahead (owner only) — Phase 7D-2 ──────────────────── */}
       {isOwner && <OwnerUpcomingCard />}
+
+      {/* ───── Provider requests (FD-2026-09-28-38 item 3): approve or decline ── */}
+      {isOwner && <OwnerClientRequestsCard className="mb-8" />}
 
       {/* ───── Billing (owner only) — Phase 7D-1 ────────────────────────── */}
       {isOwner && <OwnerBillingCard />}
