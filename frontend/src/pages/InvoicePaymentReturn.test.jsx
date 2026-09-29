@@ -45,3 +45,10 @@ test("a closed checkout says nothing was charged", async () => {
   show("barn", { id: "inv-1", total: 800, status: "open" }, "");
   expect(await screen.findByTestId("invoice-payment-not-completed")).toHaveTextContent("nothing was charged");
 });
+
+test("F-26-6: a paid invoice opened without ?paid=1 still reads as paid", async () => {
+  show("barn", { id: "inv-1", total: 800, status: "paid", platform_service_fee_cents: 4000, amount_charged_cents: 84000 }, "");
+  await screen.findByTestId("invoice-payment-inv-1");
+  expect(screen.getByText("Paid — thank you.")).toBeInTheDocument();
+  expect(screen.queryByText("This payment was not completed.")).toBeNull();
+});
