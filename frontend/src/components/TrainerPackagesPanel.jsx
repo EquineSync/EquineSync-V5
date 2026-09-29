@@ -96,7 +96,7 @@ export default function TrainerPackagesPanel({ className = "" }) {
           <dl className="md:col-span-4 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-[13px] rounded-lg border border-equine-graphite/50 px-3 py-2.5" data-testid="trainer-package-pricing-preview">
             <dt className="text-equine-platinum/65">You receive</dt>
             <dd className="text-equine-ivory text-right" data-testid="trainer-package-preview-proceeds">{centsToMoney(preview.trainer_proceeds_cents)}</dd>
-            <dt className="text-equine-platinum/65">Platform service fee (7%)</dt>
+            <dt className="text-equine-platinum/65">Platform service fee (7%, minimum $2.00)</dt>
             <dd className="text-equine-ivory text-right" data-testid="trainer-package-preview-fee">{centsToMoney(preview.platform_service_fee_cents)}</dd>
             <dt className="text-equine-platinum/85">Buyers see</dt>
             <dd className="text-equine-ivory text-right font-display text-[15px]" data-testid="trainer-package-preview-price">{centsToMoney(preview.package_price_cents)}</dd>

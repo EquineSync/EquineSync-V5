@@ -13,7 +13,7 @@ import TrainerPackagesShop from "./TrainerPackagesShop";
 
 // The API's `price` is the Package Price (proceeds plus the 7% platform
 // service fee, FD-2026-09-27-37); the shop shows that one figure and no fee line.
-const pkg = { id: "tpkg_1", name: "Ten lessons", trainer_name: "Avery Trainer", price: 481.5, trainer_proceeds_cents: 45000, platform_service_fee_cents: 3150, package_price_cents: 48150, lesson_credits: 10, active: true };
+const pkg = { id: "tpkg_1", name: "Ten lessons", trainer_name: "Avery Trainer", price: 481.5, trainer_proceeds_cents: 45000, platform_service_fee_cents: 3150, package_price_cents: 48150, ach_discount_cents: 963, ach_price_cents: 47187, lesson_credits: 10, active: true };
 
 beforeEach(() => {
   api.get.mockImplementation((url) => {

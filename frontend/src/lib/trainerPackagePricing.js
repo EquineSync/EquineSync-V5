@@ -6,6 +6,8 @@
 // displayed once a package exists.
 export const PLATFORM_SERVICE_FEE_BPS = 700;
 export const MIN_TRAINER_PROCEEDS_CENTS = 1000;
+// FD-2026-09-28-39: $2.00 minimum fee on any rail.
+export const MIN_PLATFORM_SERVICE_FEE_CENTS = 200;
 
 export function platformServiceFeeCents(proceedsCents) {
   const p = Math.max(0, Math.trunc(Number(proceedsCents) || 0));
@@ -14,7 +16,7 @@ export function platformServiceFeeCents(proceedsCents) {
 
 export function packagePricing(proceedsCents) {
   const proceeds = Math.max(0, Math.trunc(Number(proceedsCents) || 0));
-  const fee = platformServiceFeeCents(proceeds);
+  const fee = proceeds > 0 ? Math.max(platformServiceFeeCents(proceeds), MIN_PLATFORM_SERVICE_FEE_CENTS) : 0;
   return { trainer_proceeds_cents: proceeds, platform_service_fee_cents: fee, package_price_cents: proceeds + fee };
 }
 
