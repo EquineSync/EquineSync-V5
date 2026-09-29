@@ -9,6 +9,7 @@ import OwnerBillingCard from "../components/OwnerBillingCard";
 import TrainerPackagesShop from "../components/TrainerPackagesShop";
 import OwnerProviderInvoicesCard from "../components/OwnerProviderInvoicesCard";
 import OwnerClientRequestsCard from "../components/OwnerClientRequestsCard";
+import OwnerCareRemindersCard from "../components/OwnerCareRemindersCard";
 import OwnerUpcomingCard from "../components/OwnerUpcomingCard";
 import { MyLeaseeAccessCard } from "../components/LeaseeGrantsPanel";
 import { MyLedgerAccessCard } from "../components/HorseLedgerAccessPanel";
@@ -206,6 +207,9 @@ export default function OwnerPortal() {
 
       {/* ───── Provider requests (FD-2026-09-28-38 item 3): approve or decline ── */}
       {isOwner && <OwnerClientRequestsCard className="mb-8" />}
+
+      {/* ───── Care schedules (FD-2026-09-28-38 item 4): reminders under the provider's name ── */}
+      {isOwner && <OwnerCareRemindersCard className="mb-8" />}
 
       {/* ───── Billing (owner only) — Phase 7D-1 ────────────────────────── */}
       {isOwner && <OwnerBillingCard />}

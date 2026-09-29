@@ -612,6 +612,23 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_AUTO_NUDGES", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_nudge_loop())
 
+        # ---------- FD-2026-09-28-38 item 4: provider care reminders ----------
+        # Daily pass: seven days before and on the due date, once each, under the
+        # provider's name, through the minor-safety chokepoint for email.
+        async def _care_reminders_loop():
+            await asyncio.sleep(20 * 60)  # let the server warm up
+            while True:
+                try:
+                    from routes.provider_care_reminders import run_daily_pass
+                    result = await run_daily_pass(db)
+                    logger.info("Care reminder pass: %s", result)
+                except Exception:
+                    logger.exception("Care reminder loop failed")
+                await asyncio.sleep(24 * 3600)
+
+        if os.environ.get("DISABLE_CARE_REMINDERS", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_care_reminders_loop())
+
         # ---------- Phase 15.D — Subscription email dispatcher ----------
         # Consumes `subscriptions.pending_emails` (populated by 15.B webhook
         # handlers via $addToSet). Runs every 15 minutes; per-row try/except

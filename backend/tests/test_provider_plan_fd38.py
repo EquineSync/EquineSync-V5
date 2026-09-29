@@ -32,9 +32,9 @@ def test_catalogue_has_one_purchasable_provider_plan_and_free_invited_access():
 def test_new_items_are_approved_and_pending_until_built():
     for flag in ("client_invites", "care_reminders", "recurring_invoices", "branded_invoices"):
         assert flag in ent.PREMIUM_CAPABILITIES
-    # client_invites shipped as Phase A on 29 Sep 2026; the other three wait for their slices.
-    assert "client_invites" in ent.VERIFIED_CAPABILITIES
-    for flag in ("care_reminders", "recurring_invoices", "branded_invoices"):
+    # client_invites (both phases) and care_reminders shipped 29 Sep 2026; the other two wait for their slices.
+    assert "client_invites" in ent.VERIFIED_CAPABILITIES and "care_reminders" in ent.VERIFIED_CAPABILITIES
+    for flag in ("recurring_invoices", "branded_invoices"):
         assert flag not in ent.VERIFIED_CAPABILITIES
 
 
