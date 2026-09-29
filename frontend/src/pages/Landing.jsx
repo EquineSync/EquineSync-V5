@@ -101,14 +101,14 @@ const LANDING_BULLETS_BY_TIER = {
     "Training notes, calendar, emergency profile",
   ],
   service_provider_free: [
-    "Basic horse info, calendar and appointment scheduling",
-    "Free profile for vets, farriers and care partners",
-    "Scoped access through client and barn connections",
+    "Granted horses, appointments and certificate uploads",
+    "Visit invoices paid through EquineSync",
+    "Free when a barn or owner invites you",
   ],
   service_provider_premium: [
-    "Everything in Service Provider Free",
-    "Premium scheduling, client notes and documents",
-    "Enhanced provider visibility and messaging",
+    "Everything in invited access",
+    "Client visit notes, documents, reporting and messaging",
+    "Client invites, care reminders, recurring and branded invoices",
   ],
   private_owner_plus: [
     null,

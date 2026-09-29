@@ -510,7 +510,7 @@ def test_landing_jsx_exposes_service_provider_pricing_and_cta_path():
     landing = (ROOT / "frontend" / "src" / "pages" / "Landing.jsx").read_text()
     assert "service_provider_free" in landing
     assert "service_provider_premium" in landing
-    assert "Basic horse info, calendar and appointment scheduling" in landing
+    assert "Granted horses, appointments and certificate uploads" in landing  # FD-2026-09-28-38 invited access
     assert "$15/month premium provider subscription" in landing
     assert 'startsWith("service_provider")' in landing
 
@@ -546,4 +546,4 @@ def test_signup_jsx_defaults_service_provider_to_provider_free_plan():
     assert 'service_provider: "service_provider_free"' in signup
     assert 'new Set(["free", "service_provider_free"])' in signup
     assert 'plan_tier_code: tier' in signup
-    assert "Start Service Provider Free" in signup
+    assert "Start with invited access" in signup  # FD-2026-09-28-38

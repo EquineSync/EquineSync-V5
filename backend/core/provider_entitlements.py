@@ -59,6 +59,12 @@ PREMIUM_CAPABILITIES: Dict[str, str] = {
     "advanced_reporting": "Provider reporting (POST /service-provider/reports/{family}/export)",
     "document_uploads": "Provider document uploads (routes/provider_documents.py; R2 bucket proof passed 19 Sep 2026, docs/STORAGE_PROOF_RUNBOOK.md)",
     "messaging": "Provider messaging (routes/provider_messaging.py; grant- and ID-scoped, through the shared minor-safety path, in-app delivery)",
+    # FD-2026-09-28-38 items 3 to 6: approved for the Provider plan, each
+    # disabled_pending_verification until its slice is built and proved.
+    "client_invites": "Provider-initiated client invites: a provider adds an owner and requests access (FD-2026-09-28-38 item 3; not built)",
+    "care_reminders": "Care reminders to clients under the provider's name, such as the farrier cycle or a vaccine due (item 4; not built)",
+    "recurring_invoices": "Recurring invoices and automatic payment reminders (item 5; not built)",
+    "branded_invoices": "Branded invoices and receipts with the provider's logo (item 6; not built)",
 }
 # FD-2026-09-18-05 (19 Sep 2026): the undefined "workspace features" placeholder
 # is removed; a future workspace capability returns as its own G9 row.
