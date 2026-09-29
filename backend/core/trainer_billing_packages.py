@@ -56,57 +56,48 @@ def total_cents(price_dollars: float) -> int:
     return int(round(float(price_dollars) * 100))
 
 
-# --- FD-2026-09-27-36 / -37 pricing -----------------------------------------
+# --- FD-2026-09-27-36 / -37 pricing, on the shared schedule (FD-2026-09-28-39) ---
 
-PLATFORM_SERVICE_FEE_BPS = 700
+from core import platform_service_fee as psf  # noqa: E402
+
+SURFACE = psf.SURFACE_TRAINER_PACKAGES
+PLATFORM_SERVICE_FEE_BPS = psf.rate_bps(SURFACE)
 """7% of Trainer Proceeds, no cap (FD-2026-09-27-36)."""
 
-MIN_PLATFORM_SERVICE_FEE_CENTS = 200
-"""$2.00 minimum fee on any rail (FD-2026-09-28-39 decision 2): Stripe's fixed
-30 cents per charge and 25 cents per payout make every card ticket below about
-$21 a loss at 7%; the minimum, not a higher rate, is what covers small tickets."""
+MIN_PLATFORM_SERVICE_FEE_CENTS = psf.MIN_FEE_CENTS
+"""$2.00 minimum fee on any rail (FD-2026-09-28-39 decision 2)."""
 
 MIN_TRAINER_PROCEEDS_CENTS = 1000
-"""$10.00 floor on new and edited packages (FD-2026-09-27-37 decision 6):
-below about $7.69 the processor's fixed 30 cents outruns the fee."""
+"""$10.00 floor on new and edited packages (FD-2026-09-27-37 decision 6)."""
 
-ACH_DISCOUNT_BPS = 200
-"""2% off the Package Price when the buyer pays by bank transfer
-(FD-2026-09-27-37 decision 2). Reduces the fee only; proceeds are untouched.
-Charged from slice two (rail chooser); defined here so the derivation has
-one home."""
+ACH_DISCOUNT_BPS = psf.ACH_DISCOUNT_BPS
+ACH_SETTLEMENT_BUSINESS_DAYS = psf.ACH_SETTLEMENT_BUSINESS_DAYS
+RETURNED_PAYMENT_FEE_CENTS = psf.RETURNED_PAYMENT_FEE_CENTS
+RAIL_CARD = psf.RAIL_CARD
+RAIL_BANK_TRANSFER = psf.RAIL_BANK_TRANSFER
+PAYMENT_RAILS = psf.PAYMENT_RAILS
+STRIPE_PAYMENT_METHOD_TYPES = psf.STRIPE_PAYMENT_METHOD_TYPES
 
 
 def platform_service_fee_cents(proceeds_cents: int) -> int:
-    """Whole cents, rounded up (terms clause 2.5)."""
-    proceeds_cents = int(proceeds_cents)
-    if proceeds_cents <= 0:
-        return 0
-    return -(-proceeds_cents * PLATFORM_SERVICE_FEE_BPS // 10_000)
+    """The 7% alone, whole cents rounded up (terms clause 2.5), before the minimum."""
+    return psf.raw_fee_cents(SURFACE, proceeds_cents)
 
 
 def ach_discount_cents(package_price_cents: int, fee_cents: Optional[int] = None) -> int:
-    """2% of the Package Price, rounded down, taken from the fee only. Zero-saving
-    rule (FD-2026-09-28-39): when the discount would take the fee below the
-    $2.00 minimum, there is no discount and both rails show the same price."""
-    discount = int(package_price_cents) * ACH_DISCOUNT_BPS // 10_000
-    if fee_cents is not None and int(fee_cents) - discount < MIN_PLATFORM_SERVICE_FEE_CENTS:
-        return 0
-    return discount
+    return psf.ach_discount_cents(package_price_cents, fee_cents)
 
 
 def package_pricing(proceeds_cents: int) -> dict:
-    proceeds_cents = int(proceeds_cents)
-    fee = max(platform_service_fee_cents(proceeds_cents), MIN_PLATFORM_SERVICE_FEE_CENTS) if proceeds_cents > 0 else 0
-    price = proceeds_cents + fee
+    p = psf.pricing(SURFACE, proceeds_cents)
     return {
-        "trainer_proceeds_cents": proceeds_cents,
-        "platform_service_fee_cents": fee,
-        "platform_service_fee_bps": PLATFORM_SERVICE_FEE_BPS,
-        "platform_service_fee_min_cents": MIN_PLATFORM_SERVICE_FEE_CENTS,
-        "package_price_cents": price,
-        "ach_discount_cents": ach_discount_cents(price, fee),
-        "ach_price_cents": price - ach_discount_cents(price, fee),
+        "trainer_proceeds_cents": p["proceeds_cents"],
+        "platform_service_fee_cents": p["platform_service_fee_cents"],
+        "platform_service_fee_bps": p["platform_service_fee_bps"],
+        "platform_service_fee_min_cents": p["platform_service_fee_min_cents"],
+        "package_price_cents": p["buyer_price_cents"],
+        "ach_discount_cents": p["ach_discount_cents"],
+        "ach_price_cents": p["ach_price_cents"],
     }
 
 
@@ -128,44 +119,20 @@ def with_pricing(package: dict) -> dict:
     return out
 
 
-# --- payment rails (FD-2026-09-27-37 slice two) -----------------------------
-
-RAIL_CARD = "card"
-RAIL_BANK_TRANSFER = "bank_transfer"
-PAYMENT_RAILS = (RAIL_CARD, RAIL_BANK_TRANSFER)
-
-ACH_SETTLEMENT_BUSINESS_DAYS = 4
-"""Terms clause 3.2 (decision 3): credits on bank transfer wait for settlement,
-ordinarily within four business days."""
-
-RETURNED_PAYMENT_FEE_CENTS = 2500
-"""Terms clause 3.6 (decision 7): $25.00 on a returned bank transfer, disclosed
-in the authorisation the buyer gives at checkout. Recorded as due on failure;
-collecting it is a later directive."""
-
-STRIPE_PAYMENT_METHOD_TYPES = {RAIL_CARD: ["card"], RAIL_BANK_TRANSFER: ["us_bank_account"]}
-
-
 def charge_for_rail(pricing: dict, rail: str) -> dict:
-    """What the buyer pays and what the platform keeps on a given rail. The
-    bank-transfer discount comes out of the fee only (clause 2.9); the
-    trainer's proceeds are identical on both rails."""
-    if rail not in PAYMENT_RAILS:
-        raise ValueError(f"unknown payment rail {rail!r}")
-    discount = pricing["ach_discount_cents"] if rail == RAIL_BANK_TRANSFER else 0
+    """What the buyer pays and what the platform keeps on a given rail (clause 2.9)."""
+    shared = {**pricing, "buyer_price_cents": pricing["package_price_cents"], "proceeds_cents": pricing["trainer_proceeds_cents"]}
+    out = psf.charge_for_rail(shared, rail)
     return {
-        "payment_rail": rail,
-        "amount_cents": pricing["package_price_cents"] - discount,
-        "application_fee_cents": pricing["platform_service_fee_cents"] - discount,
-        "discount_cents": discount,
-        "trainer_proceeds_cents": pricing["trainer_proceeds_cents"],
+        "payment_rail": out["payment_rail"],
+        "amount_cents": out["amount_cents"],
+        "application_fee_cents": out["application_fee_cents"],
+        "discount_cents": out["discount_cents"],
+        "trainer_proceeds_cents": out["proceeds_cents"],
     }
 
 
 def ach_authorisation_text(charge: dict) -> str:
-    """Shown by Stripe Checkout beside the bank-transfer authorisation
-    (clauses 3.2 and 3.6): the settlement wait and the returned-payment fee
-    are disclosed where the buyer authorises, not only in the terms."""
     return (
         f"Lesson credits become available once your bank transfer settles, usually within "
         f"{ACH_SETTLEMENT_BUSINESS_DAYS} business days. A transfer returned unpaid cancels the purchase "

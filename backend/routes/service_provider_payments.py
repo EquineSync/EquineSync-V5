@@ -50,6 +50,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core import audit
 from core import connect_webhook_ledger as ledger
+from core import platform_service_fee as psf
 from core import provider_kyc as kyc
 from core import provider_payouts as payouts
 from core import provider_payee as payee_rules
@@ -132,6 +133,13 @@ class LineItemIn(BaseModel):
     quantity: Optional[float] = None
     unit_amount: Optional[float] = None
     amount: Optional[float] = None
+
+
+class ProviderInvoiceCheckoutIn(BaseModel):
+    """FD-2026-09-28-39: the rail is chosen in EquineSync's own UI before the
+    Checkout Session exists, because the amount and the application fee differ
+    by rail and are fixed at Session creation."""
+    payment_rail: Literal["card", "bank_transfer"] = "card"
 
 
 class PayeeIn(BaseModel):
@@ -418,7 +426,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not existing.get("stripe_payment_intent_id"):
             raise HTTPException(409, "This invoice has no recorded payment to refund.")
 
-        paid_cents = total_cents(existing.get("total") or 0)
+        # FD-2026-09-28-39: an invoice paid under fee-inclusive pricing carries
+        # what the owner actually paid; older ones were paid at their total.
+        paid_cents = int(existing.get("amount_charged_cents") or total_cents(existing.get("total") or 0))
         already_refunded = int(existing.get("refunded_amount_cents") or 0)
         remaining = refundable_cents(paid_cents, already_refunded)
         amount_cents = body.amount_cents if body.amount_cents is not None else remaining
@@ -489,9 +499,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ).sort([("created_at", -1)]).to_list(length=500)
         return rows
 
+    def _bank_transfer_available() -> bool:
+        return stripe_live_session_enabled("provider_invoice_ach")
+
+    @router.get("/provider-invoices/payment-options")
+    async def provider_invoice_payment_options(user=Depends(get_current_user)):
+        return psf.payment_options(_bank_transfer_available())
+
+    @router.get("/provider-invoices/{invoice_id}/pricing")
+    async def provider_invoice_pricing(invoice_id: str, user=Depends(get_current_user)):
+        """What the owner will pay: the provider's total plus the platform
+        service fee (6%, minimum $2.00), and the bank-transfer price."""
+        scope = barn_filter(user, {"id": invoice_id})
+        invoice = await db.provider_invoices.find_one(scope, {"_id": 0, "total": 1, "status": 1, "owner_id": 1, "provider_user_id": 1})
+        if not invoice or user.get("id") not in (invoice.get("owner_id"), invoice.get("provider_user_id")):
+            raise HTTPException(404, "Invoice not found")
+        return psf.pricing(psf.SURFACE_PROVIDER_INVOICES, total_cents(invoice.get("total") or 0))
+
     @router.post("/provider-invoices/{invoice_id}/checkout")
     async def checkout_provider_invoice(invoice_id: str, request: Request,
+                                        body: Optional[ProviderInvoiceCheckoutIn] = None,
                                         user=Depends(get_current_user)):
+        rail = (body.payment_rail if body else None) or psf.RAIL_CARD
         scope = barn_filter(user, {"id": invoice_id, "owner_id": user["id"]})
         invoice = await db.provider_invoices.find_one(scope, {"_id": 0})
         if not invoice:
@@ -511,21 +540,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if blocked:
             raise HTTPException(409, blocked)
 
+        if rail == psf.RAIL_BANK_TRANSFER and not _bank_transfer_available():
+            raise HTTPException(409, "Bank transfer is not available yet; pay by card.")
+
         is_live = _require_live_provider_payments_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        amount_cents = total_cents(invoice["total"])
-        tier, override_bps = payee_rules.fee_tier_of(payee_row)
-        fee_cents = platform_fee_cents(amount_cents, tier=tier, override_bps=override_bps)
+        # FD-2026-09-28-39: the provider's total is what they receive; the owner
+        # pays it plus the platform service fee (6%, rounded up, minimum $2.00)
+        # as one amount, and the fee is the application fee on the destination
+        # charge. The provider fee tiers no longer apply.
+        pricing = psf.pricing(psf.SURFACE_PROVIDER_INVOICES, total_cents(invoice["total"]))
+        charge = psf.charge_for_rail(pricing, rail)
+        amount_cents = charge["amount_cents"]
+        fee_cents = charge["application_fee_cents"]
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
         billed_by = payee_rules.billed_by(invoice) or "Provider"
 
-        session = client.v1.checkout.sessions.create(params={
+        session_params: Dict[str, Any] = {
             "mode": "payment",
-            # Card only, explicitly. The Dashboard's default payment-method configuration
-            # is not a decision surface: on 28 Sep 2026 Pay by Bank, Zip and Affirm were
-            # switched on there while enabling ACH for trainer packages (Directive 26), and
-            # without this line every such toggle would have reached this live surface.
-            "payment_method_types": ["card"],
+            "payment_method_types": psf.STRIPE_PAYMENT_METHOD_TYPES[rail],
             "line_items": [{
                 "price_data": {
                     "currency": "usd",
@@ -542,13 +575,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "metadata": {"provider_invoice_id": invoice_id},
             "success_url": f"{base_url}/billing/provider-invoices/{invoice_id}?paid=1",
             "cancel_url": f"{base_url}/billing/provider-invoices/{invoice_id}",
-        })
+        }
+        if rail == psf.RAIL_BANK_TRANSFER:
+            session_params["custom_text"] = {"submit": {"message": psf.ach_authorisation_text("This payment")}}
+        session = client.v1.checkout.sessions.create(params=session_params)
         session_obj = session if isinstance(session, dict) else session.to_dict()
 
         await db.provider_invoices.update_one(
             scope, {"$set": {
                 "stripe_checkout_session_id": session_obj.get("id"),
                 "platform_fee_cents": fee_cents,
+                "platform_service_fee_cents": fee_cents,
+                "platform_service_fee_bps": pricing["platform_service_fee_bps"],
+                "buyer_price_cents": pricing["buyer_price_cents"],
+                "discount_cents": charge["discount_cents"],
+                "amount_charged_cents": amount_cents,
+                "payment_rail": rail,
+                "settlement_status": "awaiting_authorization" if rail == psf.RAIL_BANK_TRANSFER else None,
+                "pricing_version": psf.PRICING_VERSION,
                 # The account the money actually went to, for the refund path.
                 "payee_kind": payee_kind,
                 "payee_connect_account_id": connect_account_id,
@@ -558,10 +602,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             action="provider_invoice.checkout_created", user=user, request=request,
             resource_type="provider_invoice", resource_id=invoice_id,
             metadata={"amount_cents": amount_cents, "fee_cents": fee_cents, "is_live": is_live,
+                      "payment_rail": rail, "proceeds_cents": pricing["proceeds_cents"],
                       "payee_kind": payee_kind, "payee_id": invoice.get("payee_id")
                       or invoice.get("provider_user_id")},
         )
-        return {"url": session_obj.get("url"), "stripe_checkout_session_id": session_obj.get("id")}
+        return {"url": session_obj.get("url"), "stripe_checkout_session_id": session_obj.get("id"),
+                "amount_cents": amount_cents, "platform_service_fee_cents": fee_cents, "payment_rail": rail}
 
     # =========================================================================
     # Webhook — anonymous, signature-verified. A SEPARATE Stripe webhook
@@ -569,6 +615,47 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # one-off provider-invoice Checkout Sessions and Connect account updates,
     # not subscription lifecycle events.
     # =========================================================================
+
+    async def _mark_provider_invoice_paid(invoice_id: str, obj: Dict[str, Any], *, settled: bool = False):
+        existing = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0, "payment_rail": 1, "status": 1})
+        if existing is None:
+            return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
+        ts = _iso(_now())
+        update = {"status": "paid", "paid_at": ts, "stripe_payment_intent_id": obj.get("payment_intent")}
+        if settled or existing.get("payment_rail") == psf.RAIL_BANK_TRANSFER:
+            update["settlement_status"] = "settled"
+            update["settled_at"] = ts
+        await db.provider_invoices.update_one({"id": invoice_id}, {"$set": update})
+        return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
+
+    async def _mark_provider_invoice_returned(invoice_id: str, obj: Dict[str, Any]):
+        """A returned bank transfer leaves the invoice open and unpaid, records
+        the returned-payment fee as due, and tells the owner (terms 3.4, 3.6)."""
+        existing = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if existing is None:
+            return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
+        if existing.get("status") == "paid":
+            return ledger.STATUS_FAILED, f"failure_after_paid {invoice_id}", invoice_id
+        ts = _iso(_now())
+        await db.provider_invoices.update_one(
+            {"id": invoice_id},
+            {"$set": {"status": "open", "settlement_status": "returned", "payment_returned_at": ts,
+                      "returned_payment_fee_due_cents": psf.RETURNED_PAYMENT_FEE_CENTS,
+                      "returned_payment_fee_status": "uncollected",
+                      "stripe_payment_intent_id": obj.get("payment_intent") or existing.get("stripe_payment_intent_id")}},
+        )
+        if existing.get("owner_id"):
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()), "user_id": existing["owner_id"], "event_id": invoice_id,
+                "event_type": "provider_invoice.payment_returned", "category": "billing",
+                "title": f"Bank transfer returned for {existing.get('provider_name') or 'a provider'} invoice",
+                "summary": (f"Your bank transfer for the {existing.get('provider_name') or 'provider'} invoice was returned unpaid. "
+                            f"The invoice is still due. A ${psf.RETURNED_PAYMENT_FEE_CENTS / 100:.2f} returned-payment fee applies."),
+                "link": f"/billing/provider-invoices/{invoice_id}", "link_label": "View invoice",
+                "task_id": None, "subject_horse_ids": [existing.get("horse_id")] if existing.get("horse_id") else [],
+                "occurred_at": ts, "read_at": None, "created_at": ts,
+            })
+        return ledger.STATUS_OK, f"invoice_payment_returned {invoice_id}", invoice_id
 
     @router.post("/webhook/stripe-provider-payments")
     async def provider_payments_webhook(request: Request):
@@ -615,16 +702,30 @@ def build_router(*, db, get_current_user) -> APIRouter:
         try:
             if event_type == "checkout.session.completed":
                 invoice_id = (obj.get("metadata") or {}).get("provider_invoice_id")
-                if invoice_id:
+                if not invoice_id:
+                    summary = "checkout_without_invoice_metadata"
+                elif obj.get("payment_status") == "unpaid":
+                    # Bank transfer: authorised, not yet settled (terms 3.5).
                     await db.provider_invoices.update_one(
                         {"id": invoice_id},
-                        {"$set": {
-                            "status": "paid",
-                            "paid_at": _iso(_now()),
-                            "stripe_payment_intent_id": obj.get("payment_intent"),
-                        }},
+                        {"$set": {"settlement_status": "processing", "authorized_at": _iso(_now()),
+                                  "stripe_payment_intent_id": obj.get("payment_intent")}},
                     )
-                    outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
+                    outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_awaiting_settlement {invoice_id}", invoice_id
+                else:
+                    outcome, summary, resource_id = await _mark_provider_invoice_paid(invoice_id, obj)
+
+            elif event_type == "checkout.session.async_payment_succeeded":
+                invoice_id = (obj.get("metadata") or {}).get("provider_invoice_id")
+                if invoice_id:
+                    outcome, summary, resource_id = await _mark_provider_invoice_paid(invoice_id, obj, settled=True)
+                else:
+                    summary = "checkout_without_invoice_metadata"
+
+            elif event_type == "checkout.session.async_payment_failed":
+                invoice_id = (obj.get("metadata") or {}).get("provider_invoice_id")
+                if invoice_id:
+                    outcome, summary, resource_id = await _mark_provider_invoice_returned(invoice_id, obj)
                 else:
                     summary = "checkout_without_invoice_metadata"
 

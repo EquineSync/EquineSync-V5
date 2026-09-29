@@ -219,7 +219,7 @@ def test_nothing_changes_with_the_flag_off(monkeypatch):
     assert c.status_code == 200, c.text
     params = calls[-1]["params"]
     assert params["payment_intent_data"]["transfer_data"]["destination"] == "acct_1"
-    assert params["payment_intent_data"]["application_fee_amount"] == 150
+    assert params["payment_intent_data"]["application_fee_amount"] == 600  # FD-2026-09-28-39: 6% of $100, tiers retired
     assert params["payment_intent_data"]["metadata"]["payee_kind"] == "individual"
     assert params["line_items"][0]["price_data"]["product_data"]["name"] == "Dr. Vet — Bella"
     row = next(i for i in db.provider_invoices.rows if i["id"] == invoice_id)
@@ -396,11 +396,11 @@ def test_checkout_pays_the_practice_with_its_own_tier_and_block_rule(monkeypatch
     assert c.status_code == 200, c.text
     params = calls[-1]["params"]
     assert params["payment_intent_data"]["transfer_data"]["destination"] == "acct_prac"
-    assert params["payment_intent_data"]["application_fee_amount"] == 100  # pro: 1.0% of $100, the practice's tier
+    assert params["payment_intent_data"]["application_fee_amount"] == 600  # FD-2026-09-28-39: one rate, the practice's tier is retired
     assert params["payment_intent_data"]["metadata"] == {"provider_invoice_id": through["id"], "payee_kind": "practice"}
     assert params["line_items"][0]["price_data"]["product_data"]["name"] == f"{PRACTICE_NAME} — Bella"
     row = next(i for i in db.provider_invoices.rows if i["id"] == through["id"])
-    assert row["payee_connect_account_id"] == "acct_prac" and row["platform_fee_cents"] == 100
+    assert row["payee_connect_account_id"] == "acct_prac" and row["platform_fee_cents"] == 600
     assert captured[-1]["action"] == "provider_invoice.checkout_created"
     assert captured[-1]["metadata"]["payee_kind"] == "practice" and captured[-1]["metadata"]["payee_id"] == pid
 
@@ -408,7 +408,7 @@ def test_checkout_pays_the_practice_with_its_own_tier_and_block_rule(monkeypatch
     assert c.status_code == 200, c.text
     params = calls[-1]["params"]
     assert params["payment_intent_data"]["transfer_data"]["destination"] == "acct_1"
-    assert params["payment_intent_data"]["application_fee_amount"] == 200  # free: the practitioner's own tier
+    assert params["payment_intent_data"]["application_fee_amount"] == 600  # FD-2026-09-28-39: one rate whatever the practitioner's tier
     assert params["line_items"][0]["price_data"]["product_data"]["name"] == "Dr. Vet — Bella"
 
     # The practice's block rule: the last-representative freeze, then an admin hold.

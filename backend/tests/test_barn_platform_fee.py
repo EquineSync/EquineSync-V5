@@ -173,25 +173,24 @@ def test_proportional_reversal_math():
 # ---------------------------------------------------------------------------
 
 def test_fee_applies_to_successful_barn_collected_invoice_payment(monkeypatch):
-    """Required: fee applies to a successful barn-collected invoice payment."""
+    """FD-2026-09-28-39: 5% of $100, paid by the owner on top; collected on the webhook."""
     db = _DB()
     db.barns.rows.append(_onboarded_barn())
     calls = _checkout_and_collect(db, monkeypatch, total=100.0)
 
     session = [c for c in calls if c["kind"] == "checkout_session"][0]
-    assert session["params"]["payment_intent_data"]["application_fee_amount"] == 75
+    assert session["params"]["payment_intent_data"]["application_fee_amount"] == 500
+    assert session["params"]["line_items"][0]["price_data"]["unit_amount"] == 10500
     inv = _invoice_row(db)
     assert inv["status"] == "paid"
-    assert inv["platform_fee_cents"] == 75
-    assert inv["platform_fee_bps"] == 75
-    assert inv["platform_fee_cap_cents"] == 2500
-    assert inv["platform_fee_policy_mode"] == "default"
-    assert inv["platform_fee_policy_source"] == "platform_default"
+    assert inv["platform_fee_cents"] == 500
+    assert inv["platform_fee_bps"] == 500
+    assert inv["platform_fee_cap_cents"] is None
+    assert inv["platform_fee_policy_mode"] == "fee_inclusive_buyer_paid"
+    assert inv["platform_fee_policy_source"] == "FD-2026-09-28-39"
     assert inv["platform_fee_status"] == "collected"
-    assert inv["platform_fee_collected_cents"] == 75
+    assert inv["platform_fee_collected_cents"] == 500
     assert inv["platform_fee_collected_at"]
-
-
 def test_fee_does_not_apply_to_unpaid_draft_voided_failed_or_test_invoices(monkeypatch):
     """Required: no fee on unpaid, draft, voided, failed, or test-mode invoices."""
     # Draft / void / credit / already-paid: checkout is refused outright,
@@ -260,67 +259,62 @@ def test_live_collection_is_flagged_live(monkeypatch):
     db.invoices.rows.append(_invoice(total=100.0))
     client, _ = _billing_client(_owner(), db)
     assert client.post("/api/invoices/inv-1/checkout").status_code == 200
-    assert calls[0]["params"]["payment_intent_data"]["application_fee_amount"] == 75
+    assert calls[0]["params"]["payment_intent_data"]["application_fee_amount"] == 500
     assert _invoice_row(db)["platform_fee_is_live"] is True
-
-
 # ---------------------------------------------------------------------------
 # Refunds
 # ---------------------------------------------------------------------------
 
 def test_partial_refund_reverses_proportional_fee(monkeypatch):
-    """Required: partial refunds reverse the proportional fee."""
+    """Partial refunds reverse the proportional fee, in proportion to what the
+    owner actually paid ($105.00 under FD-2026-09-28-39)."""
     db = _DB()
     db.barns.rows.append(_onboarded_barn())
     calls = _checkout_and_collect(db, monkeypatch, total=100.0)
 
     admin_client, _ = _billing_client(_admin(), db)
-    r = admin_client.post("/api/invoices/inv-1/stripe-refund", json={"amount": 40})
+    r = admin_client.post("/api/invoices/inv-1/stripe-refund", json={"amount": 42})
 
     assert r.status_code == 200, r.text
     refund = [c for c in calls if c["kind"] == "refund"][0]
-    assert refund["params"]["amount"] == 4000
+    assert refund["params"]["amount"] == 4200
     assert refund["params"]["refund_application_fee"] is True   # Stripe returns the fee share
     assert refund["params"]["reverse_transfer"] is True
     inv = _invoice_row(db)
     assert inv["status"] == "partially_refunded"
-    assert inv["platform_fee_refunded_cents"] == 30                # 40% of 75c
+    assert inv["platform_fee_refunded_cents"] == 200                # 42/105 of 500c
     assert inv["platform_fee_status"] == "partially_refunded"
-    assert inv["refunds"][0]["platform_fee_refunded_cents"] == 30
-
-
+    assert inv["refunds"][0]["platform_fee_refunded_cents"] == 200
 def test_full_refund_reverses_full_fee(monkeypatch):
-    """Required: full refunds reverse the full fee."""
+    """A full refund returns everything the owner paid, fee included."""
     db = _DB()
     db.barns.rows.append(_onboarded_barn())
-    _checkout_and_collect(db, monkeypatch, total=100.0)
+    calls = _checkout_and_collect(db, monkeypatch, total=100.0)
 
     admin_client, _ = _billing_client(_admin(), db)
     r = admin_client.post("/api/invoices/inv-1/stripe-refund", json={})
 
     assert r.status_code == 200, r.text
+    refund = [c for c in calls if c["kind"] == "refund"][0]
+    assert refund["params"]["amount"] == 10500
     inv = _invoice_row(db)
     assert inv["status"] == "refunded"
-    assert inv["platform_fee_refunded_cents"] == 75
+    assert inv["platform_fee_refunded_cents"] == 500
     assert inv["platform_fee_status"] == "refunded"
-
-
 def test_two_partial_refunds_that_add_up_reverse_exactly_the_whole_fee(monkeypatch):
-    # 33% of 75c is 24.75 -> 25; the remainder must then be 50, not 50.25
-    # rounded to another 50 that leaves a phantom cent.
+    # 35/105 of 500c is 166.67 -> 167; the remainder must then be 333, not
+    # another rounded share that leaves a phantom cent.
     db = _DB()
     db.barns.rows.append(_onboarded_barn())
     _checkout_and_collect(db, monkeypatch, total=100.0)
     admin_client, _ = _billing_client(_admin(), db)
 
-    assert admin_client.post("/api/invoices/inv-1/stripe-refund", json={"amount": 33}).status_code == 200
-    assert _invoice_row(db)["platform_fee_refunded_cents"] == 25
-    assert admin_client.post("/api/invoices/inv-1/stripe-refund", json={"amount": 67}).status_code == 200
+    assert admin_client.post("/api/invoices/inv-1/stripe-refund", json={"amount": 35}).status_code == 200
+    assert _invoice_row(db)["platform_fee_refunded_cents"] == 167
+    assert admin_client.post("/api/invoices/inv-1/stripe-refund", json={"amount": 70}).status_code == 200
     inv = _invoice_row(db)
-    assert inv["platform_fee_refunded_cents"] == 75
+    assert inv["platform_fee_refunded_cents"] == 500
     assert inv["platform_fee_status"] == "refunded"
-
-
 def test_refund_of_a_non_connect_invoice_records_no_fee_reversal(monkeypatch):
     _patch_stripe(monkeypatch)
     db = _DB()
@@ -336,8 +330,8 @@ def test_refund_of_a_non_connect_invoice_records_no_fee_reversal(monkeypatch):
 # Per-barn policy: override, waiver, effective dates
 # ---------------------------------------------------------------------------
 
-def test_per_barn_override_works(monkeypatch):
-    """Required: a per-barn override replaces the default rate and cap."""
+def test_per_barn_override_is_retired(monkeypatch):
+    """FD-2026-09-28-39 retired per-barn rates and caps: one rate, 5%, no cap."""
     calls = _patch_stripe(monkeypatch)
     db = _DB()
     db.barns.rows.append(_onboarded_barn(platform_fee_policy={
@@ -353,15 +347,12 @@ def test_per_barn_override_works(monkeypatch):
     assert client.post("/api/invoices/inv-large/checkout").status_code == 200
 
     fees = [c["params"]["payment_intent_data"]["application_fee_amount"] for c in calls]
-    assert fees == [50, 1000]            # 0.50% of $100; $5,000 hits the negotiated $10 cap
+    assert fees == [500, 25000]           # 5% of $100 and of $5,000; no cap
     small = _invoice_row(db, "inv-small")
-    assert small["platform_fee_policy_mode"] == "override"
-    assert small["platform_fee_policy_source"] == "barn_override"
-    assert small["platform_fee_bps"] == 50 and small["platform_fee_cap_cents"] == 1000
-
-
-def test_waiver_sets_fee_to_zero(monkeypatch):
-    """Required: a waiver sets the fee to $0."""
+    assert small["platform_fee_policy_mode"] == "fee_inclusive_buyer_paid"
+    assert small["platform_fee_bps"] == 500 and small["platform_fee_cap_cents"] is None
+def test_waiver_is_retired(monkeypatch):
+    """A stored waiver no longer changes the fee (FD-2026-09-28-39)."""
     calls = _patch_stripe(monkeypatch)
     db = _DB()
     db.barns.rows.append(_onboarded_barn(platform_fee_policy={
@@ -375,15 +366,12 @@ def test_waiver_sets_fee_to_zero(monkeypatch):
     r = client.post("/api/invoices/inv-1/checkout")
 
     assert r.status_code == 200, r.text
-    assert r.json()["platform_fee_cents"] == 0
-    assert "application_fee_amount" not in calls[0]["params"]["payment_intent_data"]
+    assert r.json()["platform_fee_cents"] == 25000
+    assert calls[0]["params"]["payment_intent_data"]["application_fee_amount"] == 25000
     inv = _invoice_row(db)
-    assert inv["platform_fee_cents"] == 0
-    assert inv["platform_fee_policy_mode"] == "waived"
-    assert inv["platform_fee_policy_source"] == "barn_waiver"
-
-
-def test_scheduled_policy_is_not_applied_before_its_effective_date(monkeypatch):
+    assert inv["platform_fee_cents"] == 25000
+    assert inv["platform_fee_policy_source"] == "FD-2026-09-28-39"
+def test_scheduled_policy_resolution_still_works_but_no_longer_prices_checkout(monkeypatch):
     calls = _patch_stripe(monkeypatch)
     future = _iso(datetime.now(timezone.utc) + timedelta(days=3))
     db = _DB()
@@ -394,16 +382,13 @@ def test_scheduled_policy_is_not_applied_before_its_effective_date(monkeypatch):
     client, _ = _billing_client(_owner(), db)
 
     preview = client.get("/api/invoices/inv-1/fee-preview").json()
-    assert preview["fee_cents"] == 75 and preview["mode"] == "default"
+    assert preview["fee_cents"] == 500 and preview["mode"] == "fee_inclusive_buyer_paid"
     assert client.post("/api/invoices/inv-1/checkout").status_code == 200
-    assert calls[0]["params"]["payment_intent_data"]["application_fee_amount"] == 75
+    assert calls[0]["params"]["payment_intent_data"]["application_fee_amount"] == 500
 
+    # The policy resolver is kept for history; it is not consulted at checkout.
     resolved = bf.resolve_barn_fee_policy(db.barns.rows[0])
     assert resolved["mode"] == "default" and resolved["pending"]["mode"] == "waived"
-    resolved_later = bf.resolve_barn_fee_policy(db.barns.rows[0], datetime.now(timezone.utc) + timedelta(days=4))
-    assert resolved_later["mode"] == "waived" and resolved_later["pending"] is None
-
-
 def test_resolve_handles_missing_and_malformed_policy(monkeypatch):
     monkeypatch.delenv(bf.ENV_BPS, raising=False)
     monkeypatch.delenv(bf.ENV_CAP_CENTS, raising=False)
@@ -431,9 +416,12 @@ def test_fee_preview_is_visible_to_the_owner_and_barn_staff_only(monkeypatch):
     preview = owner_client.get("/api/invoices/inv-1/fee-preview")
     assert preview.status_code == 200, preview.text
     body = preview.json()
-    assert body["amount_cents"] == 12345 and body["fee_cents"] == 93
-    assert body["net_to_barn_cents"] == 12252
-    assert body["bps"] == 75 and body["cap_cents"] == 2500 and body["capped"] is False
+    # FD-2026-09-28-39: the barn receives its total; the owner pays total plus fee.
+    assert body["amount_cents"] == 12345 and body["fee_cents"] == 618
+    assert body["net_to_barn_cents"] == 12345 and body["buyer_price_cents"] == 12963
+    assert body["ach_discount_cents"] == 259 and body["ach_price_cents"] == 12704
+    assert body["bps"] == 500 and body["cap_cents"] is None and body["capped"] is False
+    assert body["min_fee_cents"] == 200
     assert body["collectable"] is True and body["platform_fee_status"] is None
 
     for role in ("barn_owner", "barn_manager", "trainer", "admin"):
@@ -444,8 +432,6 @@ def test_fee_preview_is_visible_to_the_owner_and_barn_staff_only(monkeypatch):
     assert other_owner.get("/api/invoices/inv-1/fee-preview").status_code == 404
     groom, _ = _billing_client(_admin(id="groom-1", role="groom"), db)
     assert groom.get("/api/invoices/inv-1/fee-preview").status_code == 404
-
-
 def test_fee_preview_reports_not_collectable_before_onboarding(monkeypatch):
     _patch_stripe(monkeypatch)
     db = _DB()
@@ -453,9 +439,7 @@ def test_fee_preview_reports_not_collectable_before_onboarding(monkeypatch):
     db.invoices.rows.append(_invoice(total=100.0))
     client, _ = _billing_client(_owner(), db)
     body = client.get("/api/invoices/inv-1/fee-preview").json()
-    assert body["fee_cents"] == 75 and body["collectable"] is False
-
-
+    assert body["fee_cents"] == 500 and body["collectable"] is False
 # ---------------------------------------------------------------------------
 # Admin controls
 # ---------------------------------------------------------------------------
@@ -628,14 +612,12 @@ def test_test_mode_collection_and_refund_land_in_the_test_bucket_end_to_end(monk
     db.barns.rows.append(_onboarded_barn())
     _checkout_and_collect(db, monkeypatch, total=100.0)          # sk_test key -> non-live
     admin_client, _ = _billing_client(_admin(), db)
-    assert admin_client.post("/api/invoices/inv-1/stripe-refund", json={"amount": 40}).status_code == 200
+    assert admin_client.post("/api/invoices/inv-1/stripe-refund", json={"amount": 42}).status_code == 200
 
     body = _admin_client(_platform_admin(), db).get("/api/admin/billing/barn-platform-fee/revenue").json()
     assert body["revenue_cents"] == 0
     assert body["live"]["invoices"] == 0
-    assert body["test_mode"] == {"invoices": 1, "collected_cents": 75, "refunded_cents": 30, "net_cents": 45}
-
-
+    assert body["test_mode"] == {"invoices": 1, "collected_cents": 500, "refunded_cents": 200, "net_cents": 300}
 def test_admin_defaults_endpoint_shows_policy_and_dollar_previews(monkeypatch):
     monkeypatch.delenv(bf.ENV_BPS, raising=False)
     monkeypatch.delenv(bf.ENV_CAP_CENTS, raising=False)
@@ -652,9 +634,9 @@ def test_admin_defaults_endpoint_shows_policy_and_dollar_previews(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_provider_fee_schedule_does_not_affect_barn_collected_invoice_fees(monkeypatch):
-    """Required: the provider/trainer fee schedule has no effect on barn fees."""
+    """The retired provider tier schedule has no effect on barn fees, and the
+    barn checkout prices from the shared FD-2026-09-28-39 schedule."""
     calls = _patch_stripe(monkeypatch)
-    # Make the provider schedule absurd; the barn fee must not move.
     monkeypatch.setattr(pp, "TIER_BPS", {k: 900 for k in pp.TIER_BPS})
     monkeypatch.setattr(pp, "MAX_FEE_CENTS", 1)
     monkeypatch.setenv("PROVIDER_PLATFORM_FEE_BPS", "900")
@@ -664,18 +646,14 @@ def test_provider_fee_schedule_does_not_affect_barn_collected_invoice_fees(monke
     client, _ = _billing_client(_owner(), db)
 
     assert client.post("/api/invoices/inv-1/checkout").status_code == 200
-    assert calls[0]["params"]["payment_intent_data"]["application_fee_amount"] == 75
+    assert calls[0]["params"]["payment_intent_data"]["application_fee_amount"] == 500
 
-    # And structurally: the barn module never imports the provider schedule,
-    # and the checkout path never calls it.
     barn_src = (BACKEND / "core" / "barn_platform_fee.py").read_text(encoding="utf-8")
-    # The docstring may name the provider module to explain the separation;
-    # the code must never import it.
     assert re.search(r"^\s*(from\s+core\.provider_payments\s+import|import\s+core\.provider_payments"
                      r"|from\s+core\s+import\s+.*provider_payments)", barn_src, re.M) is None
     billing_src = (BACKEND / "routes" / "billing.py").read_text(encoding="utf-8")
     checkout = billing_src[billing_src.index('@router.post("/invoices/{invoice_id}/checkout")'):
                            billing_src.index("# ---------------- Refund / void / credit")]
     assert "platform_fee_cents(" not in checkout          # the provider function
-    assert "_barn_fee_preview(" in checkout               # the barn function
+    assert "psf.pricing(psf.SURFACE_BARN_INVOICES" in checkout  # the shared schedule, barn surface
     assert not re.search(r"BARN_INVOICE_PLATFORM_FEE_BPS", billing_src)  # old knob is gone
