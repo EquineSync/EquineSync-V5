@@ -37,6 +37,10 @@ export default function ProviderInvoices() {
   const [actionFor, setActionFor] = useState(null);
   const [actionReason, setActionReason] = useState("");
   const [refundCents, setRefundCents] = useState("");
+  // FD-2026-09-28-38 item 5: recurring invoices, a Provider plan capability.
+  const [recurringState, setRecurringState] = useState("locked");
+  const [recurring, setRecurring] = useState([]);
+  const [recForm, setRecForm] = useState({ horse_id: "", description: "", amount: "", cadence: "monthly", day_of_month: "1", weekday: "monday", start_date: "", due_days: "14" });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -49,6 +53,12 @@ export default function ProviderInvoices() {
       ]);
       const shared = center.data?.shared_horses || [];
       setHorses(shared);
+      const recState = center.data?.entitlements?.capabilities?.recurring_invoices || "locked";
+      setRecurringState(recState);
+      if (recState === "granted") {
+        api.get("/service-provider/recurring-invoices").then((r) => setRecurring(Array.isArray(r.data) ? r.data : [])).catch(() => setRecurring([]));
+      }
+      setRecForm((f) => (f.horse_id || !shared.length ? f : { ...f, horse_id: shared[0].id }));
       setInvoices(Array.isArray(list.data) ? list.data : []);
       setPayeeOptions(options.data);
       setForm((f) => (f.horse_id || !shared.length ? f : { ...f, horse_id: shared[0].id }));
@@ -146,6 +156,40 @@ export default function ProviderInvoices() {
       toast.error(typeof detail === "string" ? detail : detail?.message || "Could not complete that action.");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const saveRecurring = async (event) => {
+    event.preventDefault();
+    const amount = Number(recForm.amount);
+    if (!recForm.horse_id || !(amount > 0) || !recForm.start_date) { toast.error("Choose a horse, an amount and a start date."); return; }
+    setSaving(true);
+    try {
+      const body = {
+        horse_id: recForm.horse_id, description: recForm.description.trim() || null,
+        items: [{ description: recForm.description.trim() || "Recurring service", quantity: 1, unit_amount: amount, amount }],
+        cadence: recForm.cadence, day_of_month: Number(recForm.day_of_month) || 1, weekday: recForm.weekday,
+        start_date: recForm.start_date, due_days: Number(recForm.due_days) || 14,
+      };
+      if (payee) body.payee = payee.startsWith("practice:") ? { kind: "practice", practice_id: payee.slice(9) } : { kind: payee };
+      await api.post("/service-provider/recurring-invoices", body);
+      toast.success("Recurring invoice saved. Each invoice is created on the day and the owner is told.");
+      setRecForm((f) => ({ ...f, description: "", amount: "", start_date: "" }));
+      const r = await api.get("/service-provider/recurring-invoices");
+      setRecurring(Array.isArray(r.data) ? r.data : []);
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error((detail && (detail.message || detail)) || "Could not save the recurring invoice.");
+    } finally { setSaving(false); }
+  };
+  const recurringAction = async (tpl, action) => {
+    try {
+      if (action === "end") await api.delete(`/service-provider/recurring-invoices/${tpl.id}`);
+      else await api.post(`/service-provider/recurring-invoices/${tpl.id}/${action}`);
+      const r = await api.get("/service-provider/recurring-invoices");
+      setRecurring(Array.isArray(r.data) ? r.data : []);
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not update the recurring invoice.");
     }
   };
 
@@ -251,6 +295,66 @@ export default function ProviderInvoices() {
                 {saving ? "Saving..." : "Create invoice"}
               </button>
             </form>
+          </Card>
+
+          <Card hover={false} className="xl:col-span-3" data-testid="provider-recurring-invoices" data-recurring-invoices-state={recurringState}>
+            <div className="flex items-center justify-between gap-3 flex-wrap mb-2">
+              <div className="label-eyebrow">Recurring invoices</div>
+              <StatusPill tone={recurringState === "granted" ? "success" : "neutral"}>{recurringState === "granted" ? "Included in the Provider plan" : labelFor(recurringState)}</StatusPill>
+            </div>
+            {recurringState !== "granted" ? (
+              <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-recurring-locked">
+                Recurring invoices and automatic payment reminders are part of the Provider plan. Upgrade from Billing to bill a client on a schedule and have unpaid invoices reminded under your name.
+              </div>
+            ) : (
+              <>
+                <p className="text-[12.5px] text-equine-inkMuted mb-3">Bill a client monthly or weekly. Each invoice is created on the day, the owner is told, and unpaid invoices are reminded three days before, on, and seven days after the due date.</p>
+                <form onSubmit={saveRecurring} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="provider-recurring-form">
+                  <select value={recForm.horse_id} onChange={(e) => setRecForm({ ...recForm, horse_id: e.target.value })} className={fieldClass} data-testid="provider-recurring-horse">
+                    <option value="">Horse</option>
+                    {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+                  </select>
+                  <input value={recForm.description} onChange={(e) => setRecForm({ ...recForm, description: e.target.value })} placeholder="What for (e.g. Monthly wellness check)" className={`${fieldClass} md:col-span-2`} data-testid="provider-recurring-description" />
+                  <input type="number" min="0.01" step="0.01" value={recForm.amount} onChange={(e) => setRecForm({ ...recForm, amount: e.target.value })} placeholder="Amount you receive (USD)" className={fieldClass} data-testid="provider-recurring-amount" />
+                  <select value={recForm.cadence} onChange={(e) => setRecForm({ ...recForm, cadence: e.target.value })} className={fieldClass} data-testid="provider-recurring-cadence">
+                    <option value="monthly">Monthly</option>
+                    <option value="weekly">Weekly</option>
+                  </select>
+                  {recForm.cadence === "monthly" ? (
+                    <input type="number" min="1" max="28" value={recForm.day_of_month} onChange={(e) => setRecForm({ ...recForm, day_of_month: e.target.value })} placeholder="Day of month (1 to 28)" className={fieldClass} data-testid="provider-recurring-day" />
+                  ) : (
+                    <select value={recForm.weekday} onChange={(e) => setRecForm({ ...recForm, weekday: e.target.value })} className={fieldClass} data-testid="provider-recurring-weekday">
+                      {["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].map((d) => <option key={d} value={d}>{d[0].toUpperCase() + d.slice(1)}</option>)}
+                    </select>
+                  )}
+                  <input type="date" value={recForm.start_date} onChange={(e) => setRecForm({ ...recForm, start_date: e.target.value })} className={fieldClass} aria-label="Start date" data-testid="provider-recurring-start" />
+                  <input type="number" min="0" max="90" value={recForm.due_days} onChange={(e) => setRecForm({ ...recForm, due_days: e.target.value })} placeholder="Days until due" className={fieldClass} data-testid="provider-recurring-due-days" />
+                  <div className="md:col-span-4"><button type="submit" disabled={saving} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-recurring-save">{saving ? "Saving" : "Save recurring invoice"}</button></div>
+                </form>
+                {recurring.length === 0 ? (
+                  <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-recurring-empty">No recurring invoices yet.</div>
+                ) : (
+                  <div className="space-y-2" data-testid="provider-recurring-list">
+                    {recurring.map((t) => (
+                      <div key={t.id} className="flex items-center justify-between gap-3 flex-wrap rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-2.5 text-[13px]" data-testid={`provider-recurring-${t.id}`}>
+                        <div>
+                          <div className="text-equine-ink">{t.horse_name} · {money(t.total_preview)} · {t.cadence === "weekly" ? `every ${t.weekday}` : `day ${t.day_of_month} monthly`}</div>
+                          <div className="text-[12px] text-equine-inkMuted">{t.description || "Recurring service"}{t.next_run_date ? ` · next ${t.next_run_date}` : ""}{t.active ? "" : " · paused"}</div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {t.active ? (
+                            <button type="button" onClick={() => recurringAction(t, "pause")} className="btn-secondary text-[12px] !py-1 !px-2.5" data-testid={`provider-recurring-pause-${t.id}`}>Pause</button>
+                          ) : !t.ended_at ? (
+                            <button type="button" onClick={() => recurringAction(t, "resume")} className="btn-secondary text-[12px] !py-1 !px-2.5" data-testid={`provider-recurring-resume-${t.id}`}>Resume</button>
+                          ) : null}
+                          {!t.ended_at && <button type="button" onClick={() => recurringAction(t, "end")} className="text-[12px] text-equine-inkMuted underline" data-testid={`provider-recurring-end-${t.id}`}>End</button>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
           </Card>
 
           <Card hover={false} className="xl:col-span-3">

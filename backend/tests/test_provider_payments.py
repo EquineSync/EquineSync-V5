@@ -48,15 +48,21 @@ def _value(doc: Dict[str, Any], key: str) -> Any:
     return actual
 
 
-def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
-    for key, expected in (query or {}).items():
+def _matches(row: Dict[str, Any], query: Dict[str, Any]) -> bool:
+    for key, expected in query.items():
         if key == "$or":
-            if not any(_matches(doc, clause) for clause in expected):
+            if not any(_matches(row, sub) for sub in expected):
                 return False
             continue
-        actual = _value(doc, key)
+        actual = _value(row, key)
         if isinstance(expected, dict) and "$in" in expected:
             if actual not in expected["$in"]:
+                return False
+        elif isinstance(expected, dict) and "$ne" in expected:
+            if actual == expected["$ne"]:
+                return False
+        elif isinstance(actual, list) and not isinstance(expected, (list, dict)):
+            if expected not in actual:  # Mongo matches a scalar against array members
                 return False
         elif actual != expected:
             return False
