@@ -123,7 +123,6 @@ def build_router(db) -> APIRouter:
                 acct = await asyncio.wait_for(asyncio.to_thread(_lookup), timeout=6)
                 acct_obj = acct if isinstance(acct, dict) else acct.to_dict()
                 snap["account_id"] = acct_obj.get("id")
-                snap["livemode"] = bool(acct_obj.get("livemode"))
             except Exception as ex:  # network, permission, timeout: report, never fail readiness
                 snap["account_id"] = None
                 snap["error_class"] = type(ex).__name__

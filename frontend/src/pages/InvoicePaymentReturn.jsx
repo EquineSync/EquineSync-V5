@@ -1,0 +1,107 @@
+/**
+ * InvoicePaymentReturn — where Stripe Checkout sends an owner back after
+ * paying a barn invoice (/billing/invoices/:invoiceId) or a provider invoice
+ * (/billing/provider-invoices/:invoiceId). Reads the owner's own invoices and
+ * shows this one: paid with an itemised receipt (terms section 6), a bank
+ * transfer still processing (terms 3.2), a returned transfer (3.4, 3.6), or a
+ * checkout that was not completed. `?paid=1` means Checkout finished; the
+ * webhook may not have landed yet, so a card payment is re-read a few times.
+ */
+import React, { useCallback, useEffect, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { CheckCircle2, ArrowRight, RefreshCw } from "lucide-react";
+import { api } from "../lib/api";
+import { Card, PageHeader, StatusPill } from "../components/Primitives";
+
+const cents = (c) => `$${(Number(c || 0) / 100).toFixed(2)}`;
+const TONE = { paid: "success", open: "warning", overdue: "warning", refunded: "neutral", partially_refunded: "neutral", void: "neutral" };
+
+export default function InvoicePaymentReturn({ kind = "barn" }) {
+  const { invoiceId } = useParams();
+  const [params] = useSearchParams();
+  const paid = params.get("paid") === "1";
+  const [row, setRow] = useState(undefined);
+  const [tries, setTries] = useState(0);
+  const listPath = kind === "provider" ? "/provider-invoices" : "/invoices";
+  const title = kind === "provider" ? "Provider invoice" : "Barn invoice";
+
+  const load = useCallback(async () => {
+    try {
+      const { data } = await api.get(listPath);
+      setRow((data || []).find((i) => i.id === invoiceId) || null);
+    } catch {
+      setRow(null);
+    }
+  }, [invoiceId, listPath]);
+
+  useEffect(() => { load(); }, [load, tries]);
+  useEffect(() => {
+    if (!paid || !row || row.status === "paid" || row.payment_rail === "bank_transfer" || tries >= 5) return undefined;
+    const t = setTimeout(() => setTries((n) => n + 1), 2000);
+    return () => clearTimeout(t);
+  }, [paid, row, tries]);
+
+  const processing = row && row.status !== "paid" && row.payment_rail === "bank_transfer" && row.settlement_status === "processing";
+  const returned = row && row.status !== "paid" && row.settlement_status === "returned";
+  const charged = row?.amount_charged_cents ?? row?.buyer_price_cents;
+  const totalCents = row ? Math.round(Number(row.total || 0) * 100) : 0;
+
+  return (
+    <div data-testid="invoice-payment-return-page">
+      <PageHeader eyebrow="Billing" title={title} subtitle={paid ? "Thanks — your payment is being confirmed." : "This payment was not completed."} />
+      <Card>
+        {row === undefined && <div className="text-[13px] text-equine-inkMuted">Loading…</div>}
+        {row === null && <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-missing">We could not find this invoice on your account.</div>}
+        {row && (
+          <div data-testid={`invoice-payment-${row.id}`}>
+            <div className="flex items-center gap-3 mb-3">
+              {row.status === "paid" ? <CheckCircle2 className="w-6 h-6 text-equine-sage" /> : <RefreshCw className="w-6 h-6 text-equine-inkMuted" />}
+              <div>
+                <div className="text-equine-ink text-[16px]">{kind === "provider" ? (row.provider_name || "Provider") : "Barn"} invoice</div>
+                <div className="text-[12.5px] text-equine-inkMuted">{row.horse_name ? `${row.horse_name} · ` : ""}{row.due_date ? `Due ${row.due_date}` : ""}</div>
+              </div>
+              <StatusPill tone={TONE[row.status] || "neutral"}>{processing ? "awaiting bank transfer" : returned ? "payment returned" : row.status}</StatusPill>
+            </div>
+            {row.platform_service_fee_cents != null && (
+              <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 text-[12.5px] mb-3 rounded-lg border border-equine-hairline px-3 py-2" data-testid="invoice-payment-receipt">
+                <dt className="text-equine-inkMuted">Invoice total</dt>
+                <dd className="text-equine-ink text-right">{cents(totalCents)}</dd>
+                <dt className="text-equine-inkMuted">EquineSync platform service fee</dt>
+                <dd className="text-equine-ink text-right">{cents(row.platform_service_fee_cents)}</dd>
+                {row.discount_cents > 0 && (
+                  <>
+                    <dt className="text-equine-inkMuted">Bank transfer discount</dt>
+                    <dd className="text-equine-ink text-right">{`−${cents(row.discount_cents)}`}</dd>
+                  </>
+                )}
+                <dt className="text-equine-ink">You {row.status === "paid" ? "paid" : "pay"}</dt>
+                <dd className="text-equine-ink text-right font-display">{cents(charged)}</dd>
+              </dl>
+            )}
+            {processing && (
+              <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-awaiting-settlement">
+                Your bank transfer is processing. The invoice shows as paid once it settles, usually within 4 business days. Nothing further is needed from you.
+              </div>
+            )}
+            {returned && (
+              <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-returned">
+                Your bank transfer was returned unpaid. The invoice is still due, and a ${((row.returned_payment_fee_due_cents ?? 2500) / 100).toFixed(2)} returned-payment fee applies. You can pay it again by card.
+              </div>
+            )}
+            {row.status !== "paid" && !processing && !returned && paid && (
+              <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-pending">
+                {tries < 5 ? "Waiting for the payment confirmation…" : "The payment is still being confirmed. This page updates as soon as it lands; nothing further is needed from you."}
+              </div>
+            )}
+            {row.status !== "paid" && !processing && !returned && !paid && (
+              <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-not-completed">Checkout was closed before payment. The invoice is unchanged; nothing was charged.</div>
+            )}
+            <Link to="/owner-portal" className="inline-flex items-center gap-2 mt-4 text-[13px] text-equine-navy" data-testid="invoice-payment-back">
+              Back to your portal <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

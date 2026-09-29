@@ -1,22 +1,57 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { api, fmtDate, money } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
-import { Wallet, ChevronDown } from "lucide-react";
+import { Wallet, ChevronDown, CreditCard } from "lucide-react";
 import { InvoiceLineItems } from "./InvoiceLineItems";
 import { InvoiceBreakdown } from "./InvoiceBreakdown";
 import { normalizeInvoiceForDisplay, isPastDue, statusTone } from "../lib/invoices";
+import PaymentRailChooser from "./PaymentRailChooser";
 
 /**
- * Phase 7D-1 — owner-facing, READ-ONLY billing summary.
- *
- * The backend owner-scopes `GET /invoices` for a horse_owner (only their own
- * invoices, barn-scoped), so this component simply summarizes what it receives.
- * No payment action — purely informational.
+ * Phase 7D-1 — owner-facing billing summary, with payment since
+ * FD-2026-09-28-39: an open or overdue invoice has a Pay control that shows
+ * the barn's total, the platform service fee and what the owner pays, lets
+ * them choose card or bank transfer, then opens Stripe Checkout. Card data
+ * never touches this app. Refusals from the API (barn not onboarded, live
+ * flag, guardian guard) are shown as returned; nothing is charged.
  */
-function OwnerInvoiceRow({ inv }) {
+function OwnerInvoiceRow({ inv, rails }) {
   const [open, setOpen] = useState(false);
+  const [paying, setPaying] = useState(false);
+  const [pricing, setPricing] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState(null);
   const d = normalizeInvoiceForDisplay(inv);
   const pastDue = isPastDue(inv);
+  const payable = ["open", "overdue"].includes(inv.status) && Number(inv.total) > 0;
+  const awaitingSettlement = inv.status !== "paid" && inv.payment_rail === "bank_transfer" && inv.settlement_status === "processing";
+
+  const startPay = async () => {
+    setNotice(null);
+    setPaying(true);
+    try {
+      const { data } = await api.get(`/invoices/${inv.id}/fee-preview`);
+      setPricing({ proceeds_cents: data.amount_cents, platform_service_fee_cents: data.fee_cents, buyer_price_cents: data.buyer_price_cents,
+        ach_discount_cents: data.ach_discount_cents, ach_price_cents: data.ach_price_cents, collectable: data.collectable });
+      if (data.collectable === false) setNotice("This barn has not finished setting up payments yet. Nothing was charged.");
+    } catch (err) {
+      setNotice(err?.response?.data?.detail || "Could not price this invoice. Nothing was charged.");
+      setPaying(false);
+    }
+  };
+  const confirm = async (rail) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const { data } = await api.post(`/invoices/${inv.id}/checkout`, { payment_rail: rail });
+      if (data?.url) { window.location.assign(data.url); return; }
+      setNotice("Checkout could not be started. Nothing was charged.");
+    } catch (err) {
+      setNotice(err?.response?.data?.detail || "The payment could not be started. Nothing was charged.");
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="hairline" data-testid={`owner-invoice-${inv.id}`}>
       <button
@@ -35,8 +70,23 @@ function OwnerInvoiceRow({ inv }) {
             Due {inv.due_date ? fmtDate(inv.due_date) : "—"}{pastDue ? " · Past due" : ""}
           </div>
         </div>
-        <StatusPill tone={statusTone(inv.status)}>{inv.status}</StatusPill>
+        <StatusPill tone={statusTone(inv.status)}>{awaitingSettlement ? "awaiting bank transfer" : inv.status}</StatusPill>
       </button>
+      {payable && !awaitingSettlement && !paying && (
+        <div className="pb-2 pl-7">
+          <button type="button" onClick={startPay} className="btn-primary text-[12px] !py-1.5 !px-3 inline-flex items-center gap-1.5" data-testid={`owner-invoice-pay-${inv.id}`}>
+            <CreditCard strokeWidth={1.5} className="w-3.5 h-3.5" /> Pay
+          </button>
+        </div>
+      )}
+      {paying && pricing && pricing.collectable !== false && (
+        <div className="pb-3 pl-7 pr-1">
+          <PaymentRailChooser id={inv.id} pricing={pricing} rails={rails} sellerLabel="Barn invoice" busy={busy} onConfirm={confirm} onCancel={() => { setPaying(false); setPricing(null); }} />
+        </div>
+      )}
+      {notice && (
+        <div className="pb-2 pl-7 text-[12.5px] text-equine-clay" role="status" data-testid={`owner-invoice-notice-${inv.id}`}>{notice}</div>
+      )}
       {open && (
         <div className="pb-3 pl-7 pr-1" data-testid={`owner-invoice-detail-${inv.id}`}>
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines} />
@@ -49,12 +99,14 @@ function OwnerInvoiceRow({ inv }) {
 
 export default function OwnerBillingCard() {
   const [invoices, setInvoices] = useState(null);
+  const [rails, setRails] = useState([{ rail: "card", label: "Card", discount_bps: 0 }]);
 
   useEffect(() => {
     api
       .get("/invoices")
       .then((r) => setInvoices(Array.isArray(r.data) ? r.data : []))
       .catch(() => setInvoices([]));
+    api.get("/invoices/payment-options").then((r) => { if (r.data?.rails?.length) setRails(r.data.rails); }).catch(() => {});
   }, []);
 
   const { balance, nextDue } = useMemo(() => {
@@ -106,7 +158,7 @@ export default function OwnerBillingCard() {
 
           <div className="space-y-1">
             {invoices.map((inv) => (
-              <OwnerInvoiceRow key={inv.id} inv={inv} />
+              <OwnerInvoiceRow key={inv.id} inv={inv} rails={rails} />
             ))}
           </div>
         </>
