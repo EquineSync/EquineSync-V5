@@ -256,16 +256,39 @@ def test_platform_service_fee_rounds_up_to_the_cent():
     assert tbp.platform_service_fee_cents(0) == 0
 
 
+def test_package_pricing_applies_the_two_dollar_minimum_fee():
+    """FD-2026-09-28-39 decision 2: fee is 7% rounded up or $2.00, whichever is greater."""
+    assert tbp.package_pricing(1000)["platform_service_fee_cents"] == 200      # 7% would be 70c
+    assert tbp.package_pricing(1000)["package_price_cents"] == 1200
+    assert tbp.package_pricing(2857)["platform_service_fee_cents"] == 200      # 7% = 199.99c rounds up to 200
+    assert tbp.package_pricing(2858)["platform_service_fee_cents"] == 201
+    assert tbp.package_pricing(15000)["platform_service_fee_cents"] == 1050
+    assert tbp.package_pricing(0)["platform_service_fee_cents"] == 0
+
+
 def test_package_pricing_derives_price_and_ach_figures():
     pricing = tbp.package_pricing(15000)
     assert pricing["package_price_cents"] == 16050
     assert pricing["platform_service_fee_bps"] == 700
     assert pricing["ach_discount_cents"] == 321       # 2% of $160.50, rounded down
     assert pricing["ach_price_cents"] == 15729
-    # The discount comes out of the fee only: it is always smaller than the fee.
-    for proceeds in (1000, 1001, 15000, 62500, 150000):
+    # The discount comes out of the fee only and never takes it below the $2.00 minimum.
+    for proceeds in (1000, 1001, 2857, 15000, 62500, 150000):
         p = tbp.package_pricing(proceeds)
-        assert p["ach_discount_cents"] < p["platform_service_fee_cents"]
+        assert p["platform_service_fee_cents"] - p["ach_discount_cents"] >= 200
+
+
+def test_zero_saving_rule_when_the_minimum_fee_binds():
+    """FD-2026-09-28-39: at $10 proceeds the fee is the $2.00 minimum; a 24c
+    discount would take it below, so there is no discount and both rails price
+    the same. At $150 the discount applies in full."""
+    small = tbp.package_pricing(1000)
+    assert small["platform_service_fee_cents"] == 200 and small["ach_discount_cents"] == 0
+    assert small["ach_price_cents"] == small["package_price_cents"] == 1200
+    bank = tbp.charge_for_rail(small, "bank_transfer")
+    assert bank["amount_cents"] == 1200 and bank["application_fee_cents"] == 200 and bank["discount_cents"] == 0
+    big = tbp.package_pricing(15000)
+    assert big["ach_discount_cents"] == 321 and big["ach_price_cents"] == 15729
 
 
 def test_with_pricing_reads_legacy_price_as_proceeds():
@@ -275,9 +298,10 @@ def test_with_pricing_reads_legacy_price_as_proceeds():
     legacy = {"id": "tpkg-old", "name": "Consult", "price": 1.0, "lesson_credits": 1}
     out = tbp.with_pricing(legacy)
     assert out["trainer_proceeds_cents"] == 100
-    assert out["platform_service_fee_cents"] == 7
-    assert out["package_price_cents"] == 107
-    assert out["price"] == 1.07
+    # FD-2026-09-28-39: the $2.00 minimum fee applies below about $28.57 of proceeds.
+    assert out["platform_service_fee_cents"] == 200
+    assert out["package_price_cents"] == 300
+    assert out["price"] == 3.0
     assert legacy["price"] == 1.0  # input untouched
 
     stored = {"id": "tpkg-new", "price": 160.5, "trainer_proceeds_cents": 15000, "lesson_credits": 1}
@@ -442,7 +466,7 @@ def test_create_package_enforces_the_ten_dollar_floor():
     assert "$10.00" in r.json()["detail"]
     assert db.trainer_packages.rows == []
     ok = client.post("/api/trainer/packages", json={"name": "Floor", "trainer_proceeds_cents": 1000, "lesson_credits": 1})
-    assert ok.status_code == 200 and ok.json()["package_price_cents"] == 1070
+    assert ok.status_code == 200 and ok.json()["package_price_cents"] == 1200  # $10 + the $2.00 minimum fee
 
 
 def test_create_package_requires_a_proceeds_figure():
@@ -456,8 +480,8 @@ def test_owner_browse_shows_the_derived_package_price_for_legacy_rows():
     db.trainer_packages.rows.append(_package_row(id="legacy-1", price=1.0))
     client, _ = _client(_owner(), db)
     row = client.get("/api/trainer-packages").json()[0]
-    assert row["price"] == 1.07 and row["package_price_cents"] == 107
-    assert row["trainer_proceeds_cents"] == 100 and row["platform_service_fee_cents"] == 7
+    assert row["price"] == 3.0 and row["package_price_cents"] == 300
+    assert row["trainer_proceeds_cents"] == 100 and row["platform_service_fee_cents"] == 200
 
 
 def test_owner_can_browse_active_packages_only():
@@ -1024,7 +1048,7 @@ def test_charge_for_rail_never_lets_the_discount_exceed_the_fee():
     for proceeds in (1000, 1001, 1337, 15000, 62500, 150000, 999999):
         pricing = tbp.package_pricing(proceeds)
         bank = tbp.charge_for_rail(pricing, "bank_transfer")
-        assert bank["application_fee_cents"] > 0
+        assert bank["application_fee_cents"] >= 200
         assert bank["amount_cents"] - bank["application_fee_cents"] == proceeds
         card = tbp.charge_for_rail(pricing, "card")
         assert card["amount_cents"] - card["application_fee_cents"] == proceeds

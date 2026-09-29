@@ -144,7 +144,9 @@ export function purchaseLabel(s) {
 
 function RailChooser({ pkg, bankTransfer, rail, setRail, busy, onConfirm }) {
   const priceCents = pkg.package_price_cents ?? Math.round(Number(pkg.price || 0) * 100);
-  const discount = Math.floor((priceCents * (bankTransfer.discount_bps || 0)) / 10000);
+  // The API derives the discount (2% of the price, zero when the $2.00 minimum
+  // fee binds); the local formula is only a fallback for rows without it.
+  const discount = pkg.ach_discount_cents ?? Math.floor((priceCents * (bankTransfer.discount_bps || 0)) / 10000);
   const cents = (c) => `$${(c / 100).toFixed(2)}`;
   const option = (value, label, amount, note, testId) => (
     <label className={`flex items-start gap-3 rounded-lg border px-3 py-2.5 cursor-pointer ${rail === value ? "border-equine-lilac bg-equine-lilac/10" : "border-equine-graphite/60"}`} data-testid={testId}>
@@ -163,7 +165,7 @@ function RailChooser({ pkg, bankTransfer, rail, setRail, busy, onConfirm }) {
       {option("card", "Card", priceCents, "Lesson credits are available right away.", `shop-rail-card-${pkg.id}`)}
       {option(
         "bank_transfer",
-        `Bank transfer — save ${cents(discount)}`,
+        discount > 0 ? `Bank transfer — save ${cents(discount)}` : "Bank transfer — same price",
         priceCents - discount,
         `Lesson credits become available once the transfer settles, usually within ${bankTransfer.settlement_business_days || 4} business days. A returned transfer carries a ${cents(bankTransfer.returned_payment_fee_cents || 2500)} returned-payment fee.`,
         `shop-rail-bank-${pkg.id}`,

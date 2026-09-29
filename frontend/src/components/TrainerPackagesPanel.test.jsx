@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import { api } from "../lib/api";
 import TrainerPackagesPanel from "./TrainerPackagesPanel";
 
-const legacyPkg = { id: "tpkg_old", name: "Consult", price: 1.07, trainer_proceeds_cents: 100, platform_service_fee_cents: 7, package_price_cents: 107, lesson_credits: 1, active: true };
+const legacyPkg = { id: "tpkg_old", name: "Consult", price: 3.0, trainer_proceeds_cents: 100, platform_service_fee_cents: 200, package_price_cents: 300, lesson_credits: 1, active: true };
 
 beforeEach(() => {
   api.get.mockImplementation((url) => {
@@ -39,12 +39,15 @@ test("typing what the trainer receives previews the fee and the buyer price, and
   }));
 });
 
-test("the fee rounds up to the cent in the preview", async () => {
+test("the fee rounds up to the cent in the preview, with the $2.00 minimum below about $28.57", async () => {
   render(<TrainerPackagesPanel />);
   await userEvent.click(await screen.findByTestId("trainer-package-new"));
   await userEvent.type(screen.getByTestId("trainer-package-proceeds"), "10.01");
-  expect(screen.getByTestId("trainer-package-preview-fee")).toHaveTextContent("$0.71");
-  expect(screen.getByTestId("trainer-package-preview-price")).toHaveTextContent("$10.72");
+  expect(screen.getByTestId("trainer-package-preview-fee")).toHaveTextContent("$2.00");
+  expect(screen.getByTestId("trainer-package-preview-price")).toHaveTextContent("$12.01");
+  await userEvent.clear(screen.getByTestId("trainer-package-proceeds"));
+  await userEvent.type(screen.getByTestId("trainer-package-proceeds"), "28.58");
+  expect(screen.getByTestId("trainer-package-preview-fee")).toHaveTextContent("$2.01");
 });
 
 test("below the ten dollar floor nothing is sent", async () => {
@@ -60,7 +63,7 @@ test("below the ten dollar floor nothing is sent", async () => {
 
 test("the list shows the buyer price and what the trainer receives", async () => {
   render(<TrainerPackagesPanel />);
-  expect(await screen.findByTestId("trainer-package-price-tpkg_old")).toHaveTextContent("$1.07");
+  expect(await screen.findByTestId("trainer-package-price-tpkg_old")).toHaveTextContent("$3.00");
   expect(screen.getByTestId("trainer-package-proceeds-tpkg_old")).toHaveTextContent("you receive $1.00");
 });
 
