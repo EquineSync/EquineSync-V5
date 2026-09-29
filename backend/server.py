@@ -114,6 +114,7 @@ from routes.trainer_operating_center import build_router as build_trainer_operat
 from routes.service_provider_center import build_router as build_service_provider_center_router
 from routes.provider_documents import build_router as build_provider_documents_router
 from routes.provider_messaging import build_router as build_provider_messaging_router
+from routes.provider_client_requests import build_router as build_provider_client_requests_router
 from routes.horse_documents import build_router as build_horse_documents_router
 from routes.delegations import build_router as build_delegations_router
 from routes.safeguarding import build_router as build_safeguarding_router
@@ -204,6 +205,14 @@ api_router.include_router(build_service_provider_center_router(
 # until document_uploads joins VERIFIED_CAPABILITIES after the Gate D
 # storage proof (docs/SERVICE_PROVIDER_PREMIUM_READINESS.md).
 api_router.include_router(build_provider_documents_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# Provider-initiated client access requests (FD-2026-09-28-38 item 3, Phase A;
+# core/provider_client_requests.py): gated by the ``client_invites`` capability
+# on the provider side; the owner side approves or declines.
+api_router.include_router(build_provider_client_requests_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
