@@ -151,7 +151,7 @@ export default function ServiceProviderDashboard() {
           <div className="flex items-center justify-between gap-3 flex-wrap mb-3" data-testid="provider-plan-row">
             <SectionEyebrow>Provider Notes</SectionEyebrow>
             <StatusPill tone={isPremium ? "success" : "neutral"} testid="provider-plan-pill">
-              {isPremium ? "Service Provider Premium" : "Service Provider Free"}
+              {isPremium ? "Provider plan" : "Invited access"}
             </StatusPill>
           </div>
           {!notesGranted && (
@@ -159,7 +159,7 @@ export default function ServiceProviderDashboard() {
               className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 mb-4 text-[13px] text-equine-inkMuted"
               data-testid="provider-notes-locked"
             >
-              Visit notes and client notes are a Service Provider Premium capability. Upgrade from Billing to author notes on the horses you hold grants for; existing notes stay visible to the facility.
+              Visit notes and client notes are part of the Provider plan. Upgrade from Billing to author notes on the horses you hold grants for; existing notes stay visible to the facility.
             </div>
           )}
           <ProviderReportsCard state={reportingState} />
@@ -173,7 +173,7 @@ export default function ServiceProviderDashboard() {
             icon={FileText}
             empty={notesGranted
               ? "Visit notes you author will appear here for facility review and follow-up."
-              : "No visit notes yet. Authoring notes requires Service Provider Premium."}
+              : "No visit notes yet. Authoring notes requires the Provider plan."}
             rows={data.visit_notes || []}
             wide
             render={(row) => (

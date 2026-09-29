@@ -1087,7 +1087,7 @@ export default function Signup() {
                     className="bg-white text-brand-graphite hover:bg-brand-lilac transition-all px-7 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
                     data-testid="signup-finish-free"
                   >
-                    {submitting ? "Finishing…" : tier === "service_provider_free" ? "Start Service Provider Free" : "Start with Free"} <ArrowRight className="w-4 h-4" />
+                    {submitting ? "Finishing…" : tier === "service_provider_free" ? "Start with invited access" : "Start with Free"} <ArrowRight className="w-4 h-4" />
                   </button>
                 ) : selectedPlanForTier?.contact_sales ? (
                   <a

@@ -80,7 +80,7 @@ def test_invited_owner_portal_is_free_manual_access_not_paid_stripe_product():
 def test_service_provider_free_is_manual_access_not_owner_portal():
     provider_free = plan_to_subscription_plan_shape(plan_by_code("service_provider_free"))
     assert provider_free["plan_code"] == "service_provider_free"
-    assert provider_free["display_name"] == "Service Provider Free"
+    assert provider_free["display_name"] == "Provider invited access"  # FD-2026-09-28-38
     assert provider_free["customer_type"] == "service_provider"
     assert provider_free["billing_channels"] == ["manual"]
     assert provider_free["monthly_amount"] == 0

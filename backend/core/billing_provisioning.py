@@ -273,11 +273,21 @@ PLAN_CATALOG = [
         "stripe_provisioned": True,
     },
     {
+        # FD-2026-09-28-38 (28 Sep 2026): the two provider options became one
+        # paid Provider plan plus free "invited access". The tier codes are kept
+        # (stored on user and subscription rows; PROVIDER_FREE_PLAN and
+        # PROVIDER_PREMIUM_PLAN in core/provider_entitlements.py); the names and
+        # contents changed. Invited access is what a provider has when a barn or
+        # owner grants them a horse: granted horses, one-off visit invoices paid
+        # through Connect, appointments in the EquineSync calendar, certificate
+        # uploads (never gated, D-V11), profile and payout onboarding. It is not
+        # purchasable and is not offered at self-serve signup as a "plan".
         "tier_code": "service_provider_free",
-        "name": "Service Provider Free",
-        "description": "Free service-provider access for basic horse information, calendar visibility, and appointment scheduling.",
+        "name": "Provider invited access",
+        "description": "What a provider has when a barn or owner grants them a horse: granted horses, visit invoices paid through EquineSync, appointments, certificate uploads, profile and payouts.",
         "monthly_price_cents": 0,
         "annual_price_cents": 0,
+        "purchasable": False,
         "feature_limits": {
             "users": 1,
             "staff_seats": 0,
@@ -291,6 +301,10 @@ PLAN_CATALOG = [
             "advanced_reporting": False,
             "medical_records": False,
             "messaging": False,
+            "client_invites": False,
+            "care_reminders": False,
+            "recurring_invoices": False,
+            "branded_invoices": False,
             "calendar_integrations": True,
             "api_access": False,
             "dedicated_support": False,
@@ -299,13 +313,20 @@ PLAN_CATALOG = [
         "stripe_provisioned": False,
     },
     {
+        # FD-2026-09-28-38: the one paid plan for every provider type, vets
+        # included until the clinical record ships (then a Veterinary plan at
+        # $50 / $499.99 joins it). Items 3 to 6 (client invites, care reminders,
+        # recurring invoices, branded invoices) are approved for the plan and
+        # listed here; each is disabled_pending_verification in
+        # core/provider_entitlements.py until its slice is built and proved.
         "tier_code": "service_provider_premium",
-        "name": "Service Provider Premium",
-        "description": "For independent service providers who need premium scheduling, client notes, documents, and provider visibility.",
+        "name": "Provider",
+        "description": "For vets, farriers and other providers: client visit notes, documents, reporting, messaging, client invites, care reminders, recurring and branded invoices.",
         "monthly_price_cents": 1500,
         # D-13 (founder, 14 Sep 2026): $180.00 is not an Apple price point, so
         # the annual price is $179.99 on the web and in both stores alike.
         "annual_price_cents": 17999,
+        "purchasable": True,
         "feature_limits": {
             "users": 1,
             "staff_seats": 0,
@@ -319,6 +340,10 @@ PLAN_CATALOG = [
             "advanced_reporting": True,
             "medical_records": False,
             "messaging": True,
+            "client_invites": True,
+            "care_reminders": True,
+            "recurring_invoices": True,
+            "branded_invoices": True,
             "calendar_integrations": True,
             "api_access": False,
             "dedicated_support": False,

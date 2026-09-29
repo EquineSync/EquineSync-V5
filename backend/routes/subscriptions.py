@@ -83,6 +83,19 @@ SELF_SERVICE_ROLE_TIERS = {
 OWNER_BILLING_TIERS = {"individual_owner", "private_owner_plus"}
 TRIAL_DAYS = 14
 
+
+def trial_days_for(user: dict, tier: str, prior_sub_count: int) -> Optional[int]:
+    """The trial a checkout carries. A barn with any prior subscription gets
+    none. FD-2026-09-28-38 decision 4: on the Provider plan, a provider who
+    signed up on their own gets the 14 days; a provider who arrived through a
+    barn's or owner's invite lands on invited access and upgrades with no trial.
+    An accepted invite stamps `invited_by_id` on the user (routes/invites.py)."""
+    if prior_sub_count > 0:
+        return None
+    if tier == "service_provider_premium" and user.get("invited_by_id"):
+        return None
+    return TRIAL_DAYS
+
 # Platform roles that may open a live-money Stripe session. The same triple the
 # admin billing actions use (`routes/admin_billing_actions.py`): the founder's
 # super_admin counts as billing authority, not only a dedicated billing_admin.
@@ -625,10 +638,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         customer_id = await _ensure_stripe_customer(db, user, barn, client=client)
 
         # 14-day trial only if this barn has no prior subscription.
-        trial_days: Optional[int] = TRIAL_DAYS
         prior_sub_count = await db.subscriptions.count_documents({"barn_id": barn["id"]})
-        if prior_sub_count > 0:
-            trial_days = None
+        trial_days: Optional[int] = trial_days_for(user, tier, prior_sub_count)
         # The founder's live proof (Directive 23, FD-2026-09-23-31) must produce
         # one real charge, so a live session opened under the temporary proof
         # flag carries no trial. Only platform billing roles can reach this
