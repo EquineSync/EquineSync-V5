@@ -14,6 +14,20 @@ import { Card, PageHeader, StatusPill } from "../components/Primitives";
 const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral", failed: "danger" };
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 
+// F-26-6 (Directive 26, 29 Sep 2026): the headline follows the purchase's own
+// state, never the `?paid=1` query string alone. A buyer reopening a completed
+// purchase from history or a notification link was told it "was not completed".
+export function headline(row, paid) {
+  if (row === undefined) return "Loading your purchase…";
+  if (row === null) return "We could not find this purchase.";
+  if (row.status === "active" || row.status === "depleted") return "Paid — your lesson credits are ready.";
+  if (row.status === "refunded") return "This purchase was refunded.";
+  if (row.status === "failed") return "Your bank transfer was returned; this purchase is cancelled.";
+  if (row.payment_rail === "bank_transfer" && row.settlement_status === "processing") return "Thanks — your bank transfer is processing.";
+  if (paid) return "Thanks — your payment is being confirmed.";
+  return "This purchase was not completed.";
+}
+
 export default function TrainerPackagePurchase() {
   const { purchaseId } = useParams();
   const [params] = useSearchParams();
@@ -41,7 +55,7 @@ export default function TrainerPackagePurchase() {
 
   return (
     <div data-testid="trainer-package-purchase-page">
-      <PageHeader eyebrow="Billing" title="Lesson package" subtitle={paid ? "Thanks — your payment is being confirmed." : "This purchase was not completed."} />
+      <PageHeader eyebrow="Billing" title="Lesson package" subtitle={headline(row, paid)} />
       <Card>
         {row === undefined && <div className="text-[13px] text-equine-platinum/60">Loading…</div>}
         {row === null && <div className="text-[13px] text-equine-platinum/60" data-testid="trainer-package-purchase-missing">We could not find this purchase on your account.</div>}

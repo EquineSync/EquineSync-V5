@@ -16,6 +16,18 @@ import { Card, PageHeader, StatusPill } from "../components/Primitives";
 const cents = (c) => `$${(Number(c || 0) / 100).toFixed(2)}`;
 const TONE = { paid: "success", open: "warning", overdue: "warning", refunded: "neutral", partially_refunded: "neutral", void: "neutral" };
 
+// F-26-6: the headline follows the invoice's own state, never the query string alone.
+export function headline(row, paid) {
+  if (row === undefined) return "Loading…";
+  if (row === null) return "We could not find this invoice.";
+  if (row.status === "paid") return "Paid — thank you.";
+  if (["refunded", "partially_refunded"].includes(row.status)) return "This payment was refunded.";
+  if (row.settlement_status === "returned") return "Your bank transfer was returned; the invoice is still due.";
+  if (row.payment_rail === "bank_transfer" && row.settlement_status === "processing") return "Thanks — your bank transfer is processing.";
+  if (paid) return "Thanks — your payment is being confirmed.";
+  return "This payment was not completed.";
+}
+
 export default function InvoicePaymentReturn({ kind = "barn" }) {
   const { invoiceId } = useParams();
   const [params] = useSearchParams();
@@ -48,7 +60,7 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
 
   return (
     <div data-testid="invoice-payment-return-page">
-      <PageHeader eyebrow="Billing" title={title} subtitle={paid ? "Thanks — your payment is being confirmed." : "This payment was not completed."} />
+      <PageHeader eyebrow="Billing" title={title} subtitle={headline(row, paid)} />
       <Card>
         {row === undefined && <div className="text-[13px] text-equine-inkMuted">Loading…</div>}
         {row === null && <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-missing">We could not find this invoice on your account.</div>}

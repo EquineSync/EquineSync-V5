@@ -48,3 +48,10 @@ test("a card purchase still shows the waiting-for-confirmation text while pendin
   expect(screen.queryByTestId("trainer-package-purchase-awaiting-settlement")).toBeNull();
   expect(screen.getByTestId("trainer-package-receipt")).not.toHaveTextContent("discount");
 });
+
+test("F-26-6: the headline follows the purchase state, not the query string", async () => {
+  show({ ...base, status: "active", payment_rail: "bank_transfer", lesson_credits_remaining: 4, price: 157.29 }, "");
+  await screen.findByTestId("trainer-package-purchase-tpp_1");
+  expect(screen.getByText("Paid — your lesson credits are ready.")).toBeInTheDocument();
+  expect(screen.queryByText("This purchase was not completed.")).toBeNull();
+});

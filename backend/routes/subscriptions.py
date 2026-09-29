@@ -84,17 +84,36 @@ OWNER_BILLING_TIERS = {"individual_owner", "private_owner_plus"}
 TRIAL_DAYS = 14
 
 
-def trial_days_for(user: dict, tier: str, prior_sub_count: int) -> Optional[int]:
+def trial_days_for(user: dict, tier: str, prior_sub_count: int, *, invited: Optional[bool] = None) -> Optional[int]:
     """The trial a checkout carries. A barn with any prior subscription gets
     none. FD-2026-09-28-38 decision 4: on the Provider plan, a provider who
     signed up on their own gets the 14 days; a provider who arrived through a
     barn's or owner's invite lands on invited access and upgrades with no trial.
-    An accepted invite stamps `invited_by_id` on the user (routes/invites.py)."""
+    `invited` comes from `provider_was_invited`; a bare user row is checked for
+    the marks invite acceptance leaves on it (`via_invite_id` on a user created
+    by the invite; `invited_by_id` if ever stamped directly)."""
     if prior_sub_count > 0:
         return None
-    if tier == "service_provider_premium" and user.get("invited_by_id"):
-        return None
+    if tier == "service_provider_premium":
+        was_invited = invited if invited is not None else bool(user.get("via_invite_id") or user.get("invited_by_id"))
+        if was_invited:
+            return None
     return TRIAL_DAYS
+
+
+async def provider_was_invited(db, user: dict) -> bool:
+    """True when this user arrived through an invite: the user row created by
+    invite acceptance carries `via_invite_id` (routes/invites.py), and the
+    membership row written for either a new or an existing user carries
+    `invited_by_id` (core/account_memberships.upsert_invite_membership)."""
+    if user.get("via_invite_id") or user.get("invited_by_id"):
+        return True
+    try:
+        row = await db.account_memberships.find_one(
+            {"user_id": user.get("id"), "invited_by_id": {"$exists": True, "$ne": None}}, {"_id": 0, "id": 1})
+    except Exception:
+        row = None
+    return bool(row)
 
 # Platform roles that may open a live-money Stripe session. The same triple the
 # admin billing actions use (`routes/admin_billing_actions.py`): the founder's
@@ -639,7 +658,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         # 14-day trial only if this barn has no prior subscription.
         prior_sub_count = await db.subscriptions.count_documents({"barn_id": barn["id"]})
-        trial_days: Optional[int] = trial_days_for(user, tier, prior_sub_count)
+        invited = await provider_was_invited(db, user) if tier == "service_provider_premium" else False
+        trial_days: Optional[int] = trial_days_for(user, tier, prior_sub_count, invited=invited)
         # The founder's live proof (Directive 23, FD-2026-09-23-31) must produce
         # one real charge, so a live session opened under the temporary proof
         # flag carries no trial. Only platform billing roles can reach this
