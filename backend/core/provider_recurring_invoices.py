@@ -137,8 +137,14 @@ def reminders_due(invoice: Dict[str, Any], today: date) -> List[str]:
     return out[-1:] if out else []
 
 
+def display_name(invoice: Dict[str, Any]) -> str:
+    """The branded business name when the invoice carries one (item 6), else
+    the provider's account name."""
+    return ((invoice.get("branding") or {}).get("business_name")) or invoice.get("provider_name") or "Your provider"
+
+
 def reminder_text(invoice: Dict[str, Any], stage: str, today: date) -> Dict[str, str]:
-    who = invoice.get("provider_name") or "Your provider"
+    who = display_name(invoice)
     horse = invoice.get("horse_name") or "your horse"
     amount = f"${float(invoice.get('total') or 0):,.2f}"
     due = invoice.get("due_date") or ""
@@ -155,7 +161,7 @@ def reminder_text(invoice: Dict[str, Any], stage: str, today: date) -> Dict[str,
 
 
 def created_text(invoice: Dict[str, Any]) -> Dict[str, str]:
-    who = invoice.get("provider_name") or "Your provider"
+    who = display_name(invoice)
     horse = invoice.get("horse_name") or "your horse"
     amount = f"${float(invoice.get('total') or 0):,.2f}"
     due = invoice.get("due_date")

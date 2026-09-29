@@ -64,7 +64,7 @@ PREMIUM_CAPABILITIES: Dict[str, str] = {
     "client_invites": "Provider-initiated client access requests: a provider adds a client by email, the owner approves choosing horses (FD-2026-09-28-38 item 3, Phase A, routes/provider_client_requests.py)",
     "care_reminders": "Care schedules per granted horse with reminders to the owner under the provider's name, seven days before and on the day (FD-2026-09-28-38 item 4, routes/provider_care_reminders.py)",
     "recurring_invoices": "Recurring provider invoices on a monthly or weekly template, and payment reminders on unpaid invoices under the provider's name (FD-2026-09-28-38 item 5, routes/service_provider_payments.py)",
-    "branded_invoices": "Branded invoices and receipts with the provider's logo (item 6; not built)",
+    "branded_invoices": "Branded invoices and receipts: business name, tagline, footer and logo on every invoice the provider issues (FD-2026-09-28-38 item 6, core/provider_branding.py)",
 }
 # FD-2026-09-18-05 (19 Sep 2026): the undefined "workspace features" placeholder
 # is removed; a future workspace capability returns as its own G9 row.
@@ -83,7 +83,9 @@ PREMIUM_CAPABILITIES: Dict[str, str] = {
 # every provider route; the dashboard reads capabilities.care_reminders.
 # recurring_invoices verified 29 Sep 2026 (FD-2026-09-28-38 item 5): routes/service_provider_payments.py gates
 # the recurring routes; the invoices page reads capabilities.recurring_invoices.
-VERIFIED_CAPABILITIES: frozenset = frozenset({"client_notes", "advanced_reporting", "document_uploads", "messaging", "client_invites", "care_reminders", "recurring_invoices"})
+# branded_invoices verified 29 Sep 2026 (FD-2026-09-28-38 item 6): routes/service_provider_payments.py gates the
+# branding routes; the invoices page reads capabilities.branded_invoices.
+VERIFIED_CAPABILITIES: frozenset = frozenset({"client_notes", "advanced_reporting", "document_uploads", "messaging", "client_invites", "care_reminders", "recurring_invoices", "branded_invoices"})
 
 STATE_GRANTED = "granted"
 STATE_LOCKED = "locked"                       # verified capability, plan does not include it
