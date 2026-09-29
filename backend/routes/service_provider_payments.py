@@ -53,6 +53,7 @@ from core.permissions import has_platform_role
 from core import connect_webhook_ledger as ledger
 from core import platform_service_fee as psf
 from core import provider_recurring_invoices as prec
+from core import provider_branding as branding
 from core.minor_communication import resolve_delivery_recipients
 from core.provider_entitlements import require_provider_capability, capability_granted, resolve_provider_entitlements
 from mailer import send as mailer_send
@@ -243,6 +244,22 @@ class RecurringIn(BaseModel):
     payee: Optional[PayeeIn] = None
 
 
+class BrandingIn(BaseModel):
+    business_name: Optional[str] = Field(None, max_length=120)
+    tagline: Optional[str] = Field(None, max_length=160)
+    footer: Optional[str] = Field(None, max_length=400)
+
+
+class LogoIntentIn(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=120)
+    mime_type: str
+    byte_size: int = Field(..., gt=0)
+
+
+class LogoConfirmIn(BaseModel):
+    byte_size: Optional[int] = None
+
+
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["service-provider-payments"])
 
@@ -370,6 +387,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "created_at": _iso(_now()),
             **payee,
         }
+        # FD-2026-09-28-38 item 6: a provider on the plan brands the invoice with
+        # the business name and footer they keep; the snapshot is what the
+        # receipt shows even if the branding changes later.
+        if capability_granted(await resolve_provider_entitlements(db, user), branding.CAPABILITY):
+            doc["branding"] = branding.snapshot(await branding.get_branding(db, user["id"]))
         stamp_barn(user, doc)
         await db.provider_invoices.insert_one(doc)
         await audit.record(
@@ -514,6 +536,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # Owner-facing: view and pay a provider invoice.
     # =========================================================================
 
+    def _display_name(invoice: Dict[str, Any]) -> str:
+        return ((invoice.get("branding") or {}).get("business_name")) or invoice.get("provider_name") or "Your provider"
+
     async def _notify_owner_invoice(invoice: Dict[str, Any], stage: str, text: Dict[str, str], *, actor=None) -> None:
         """FD-2026-09-28-38 item 5: the owner is told an invoice exists, and
         reminded while it is unpaid. Inbox row, then email through the
@@ -541,7 +566,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 owner = await db.users.find_one({"id": d.get("user_id")}, {"_id": 0, "full_name": 1}) or {}
                 await mailer_send(
                     d["address"], text["title"], template="provider_invoice_notice",
-                    variables={"provider_name": invoice.get("provider_name") or "Your provider", "title": text["title"],
+                    variables={"provider_name": _display_name(invoice), "title": text["title"],
                                "summary": text["summary"], "owner_name": owner.get("full_name") or "there",
                                "invoice_url": f"{base_url}/billing/provider-invoices/{invoice['id']}"},
                 )
@@ -650,6 +675,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "created_at": _iso(_now()), "source": "recurring", "recurring_invoice_id": tpl["id"], "period_key": key,
                 **(tpl.get("payee") or {}),
             }
+            if capability_granted(await resolve_provider_entitlements(db, provider), branding.CAPABILITY):
+                doc["branding"] = branding.snapshot(await branding.get_branding(db, tpl["provider_user_id"]))
             await db.provider_invoices.insert_one(doc)
             await db[prec.COLLECTION].update_one({"id": tpl["id"]}, {"$set": {"last_run_period": key, "last_invoice_id": invoice_id, "updated_at": _iso(_now())}})
             await _notify_owner_invoice(doc, "created", prec.created_text(doc))
@@ -698,6 +725,67 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return result
 
     router.run_invoice_automation = run_invoice_automation  # for the lifespan loop
+
+    # ---------------- branding (FD-2026-09-28-38 item 6) ----------------
+
+    async def _branding_gate(user, request: Request):
+        _require_provider(user)
+        await require_provider_capability(db, user, branding.CAPABILITY, request=request, resource_type="provider_branding")
+
+    @router.get("/service-provider/branding")
+    async def get_my_branding(request: Request, user=Depends(get_current_user)):
+        await _branding_gate(user, request)
+        row = await branding.get_branding(db, user["id"])
+        return {**branding.safe(row), "logo_url": branding.logo_read_url(row)}
+
+    @router.put("/service-provider/branding")
+    async def put_my_branding(body: BrandingIn, request: Request, user=Depends(get_current_user)):
+        await _branding_gate(user, request)
+        row = await branding.upsert_text(db, user, business_name=body.business_name, tagline=body.tagline, footer=body.footer)
+        await audit.record(action="provider_branding.updated", user=user, request=request, resource_type="provider_branding", resource_id=user["id"],
+                           metadata={"business_name": row.get("business_name"), "has_tagline": bool(row.get("tagline")), "has_footer": bool(row.get("footer"))})
+        return {**branding.safe(row), "logo_url": branding.logo_read_url(row)}
+
+    @router.post("/service-provider/branding/logo/upload-intent", status_code=201)
+    async def logo_intent(body: LogoIntentIn, request: Request, user=Depends(get_current_user)):
+        await _branding_gate(user, request)
+        out = await branding.logo_upload_intent(db, user, filename=body.filename, mime_type=body.mime_type, byte_size=body.byte_size)
+        await audit.record(action="provider_branding.logo_intent", user=user, request=request, resource_type="provider_branding", resource_id=user["id"],
+                           metadata={"mime_type": body.mime_type, "byte_size": body.byte_size})
+        return out
+
+    @router.post("/service-provider/branding/logo/confirm")
+    async def logo_confirm(body: LogoConfirmIn, request: Request, user=Depends(get_current_user)):
+        await _branding_gate(user, request)
+        out = await branding.confirm_logo(db, user, byte_size=body.byte_size)
+        await audit.record(action="provider_branding.logo_confirmed", user=user, request=request, resource_type="provider_branding", resource_id=user["id"])
+        row = await branding.get_branding(db, user["id"])
+        return {**out, "logo_url": branding.logo_read_url(row)}
+
+    @router.delete("/service-provider/branding/logo")
+    async def logo_delete(request: Request, user=Depends(get_current_user)):
+        await _branding_gate(user, request)
+        out = await branding.remove_logo(db, user)
+        await audit.record(action="provider_branding.logo_removed", user=user, request=request, resource_type="provider_branding", resource_id=user["id"])
+        return out
+
+    @router.get("/provider-invoices/{invoice_id}/branding")
+    async def owner_invoice_branding(invoice_id: str, user=Depends(get_current_user)):
+        """What the owner's receipt shows above the lines: the snapshot taken
+        at creation plus a short-lived logo URL while the provider is on the
+        plan. Off the plan, or with no branding, the provider's name alone."""
+        scope = barn_filter(user, {"id": invoice_id})
+        invoice = await db.provider_invoices.find_one(scope, {"_id": 0, "owner_id": 1, "provider_user_id": 1, "provider_name": 1, "branding": 1})
+        if not invoice or user.get("id") not in (invoice.get("owner_id"), invoice.get("provider_user_id")):
+            raise HTTPException(404, "Invoice not found")
+        snap = dict(invoice.get("branding") or {})
+        logo_url = None
+        if snap.get("has_logo"):
+            provider = await db.users.find_one({"id": invoice.get("provider_user_id")}, {"_id": 0}) or {}
+            if capability_granted(await resolve_provider_entitlements(db, provider), branding.CAPABILITY):
+                logo_url = branding.logo_read_url(await branding.get_branding(db, invoice["provider_user_id"]))
+        return {"display_name": snap.get("business_name") or invoice.get("provider_name"), "tagline": snap.get("tagline"),
+                "footer": snap.get("footer"), "logo_url": logo_url}
 
     @router.get("/provider-invoices")
     async def list_owner_provider_invoices(user=Depends(get_current_user)):

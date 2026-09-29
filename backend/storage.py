@@ -36,6 +36,7 @@ MediaKind = Literal[
     "injury_photo",
     "document",
     "owner_upload",
+    "provider_logo",
 ]
 
 ALLOWED_MIME = {
@@ -44,6 +45,7 @@ ALLOWED_MIME = {
     "injury_photo":    {"image/jpeg", "image/png", "image/webp", "image/heic"},
     "document":        {"application/pdf", "image/jpeg", "image/png"},
     "owner_upload":    {"image/jpeg", "image/png", "image/webp", "application/pdf"},
+    "provider_logo":   {"image/jpeg", "image/png", "image/webp"},  # FD-2026-09-28-38 item 6
 }
 
 MAX_BYTES = {
@@ -52,6 +54,7 @@ MAX_BYTES = {
     "injury_photo":    8 * 1024 * 1024,
     "document":        20 * 1024 * 1024,
     "owner_upload":    10 * 1024 * 1024,
+    "provider_logo":   2 * 1024 * 1024,
 }
 
 

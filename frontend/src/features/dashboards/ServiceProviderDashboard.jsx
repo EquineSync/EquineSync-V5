@@ -69,6 +69,7 @@ export default function ServiceProviderDashboard() {
   const clientInvitesState = capabilities.client_invites || "locked";
   const careRemindersState = capabilities.care_reminders || "locked";
   const recurringInvoicesState = capabilities.recurring_invoices || "locked";
+  const brandedInvoicesState = capabilities.branded_invoices || "locked";
   const isPremium = Boolean(entitlements.premium);
 
   return (
@@ -174,10 +175,10 @@ export default function ServiceProviderDashboard() {
           <Card hover={false} className="mb-10" data-testid="provider-recurring-invoices-pointer" data-recurring-invoices-state={recurringInvoicesState}>
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div>
-                <h2 className="font-display text-2xl text-equine-ink">Recurring invoices</h2>
-                <p className="text-[12.5px] text-equine-inkMuted mt-1">{recurringInvoicesState === "granted"
-                  ? "Bill a client on a monthly or weekly schedule and have unpaid invoices reminded under your name. Managed on your Invoices page."
-                  : "Recurring invoices and automatic payment reminders are part of the Provider plan."}</p>
+                <h2 className="font-display text-2xl text-equine-ink">Recurring and branded invoices</h2>
+                <p className="text-[12.5px] text-equine-inkMuted mt-1" data-branded-invoices-state={brandedInvoicesState}>{recurringInvoicesState === "granted"
+                  ? "Bill a client on a monthly or weekly schedule, have unpaid invoices reminded under your name, and put your business name and logo on every invoice. Managed on your Invoices page."
+                  : "Recurring invoices, automatic payment reminders and branded invoices are part of the Provider plan."}</p>
               </div>
               <Link to="/service-provider/invoices" className="btn-secondary text-[12px]" data-testid="provider-recurring-invoices-link">Open invoices</Link>
             </div>

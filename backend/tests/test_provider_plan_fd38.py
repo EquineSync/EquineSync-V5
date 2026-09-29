@@ -29,13 +29,12 @@ def test_catalogue_has_one_purchasable_provider_plan_and_free_invited_access():
         assert free["feature_limits"][flag] is True
 
 
-def test_new_items_are_approved_and_pending_until_built():
+def test_new_items_are_approved_and_verified():
     for flag in ("client_invites", "care_reminders", "recurring_invoices", "branded_invoices"):
         assert flag in ent.PREMIUM_CAPABILITIES
-    # client_invites, care_reminders and recurring_invoices shipped 29 Sep 2026; branded invoices waits for its slice.
-    for flag in ("client_invites", "care_reminders", "recurring_invoices"):
+    # All four shipped 29 Sep 2026 (items 3 to 6).
+    for flag in ("client_invites", "care_reminders", "recurring_invoices", "branded_invoices"):
         assert flag in ent.VERIFIED_CAPABILITIES
-    assert "branded_invoices" not in ent.VERIFIED_CAPABILITIES
 
 
 def test_trial_rule_self_initiated_gets_14_days_invited_gets_none():

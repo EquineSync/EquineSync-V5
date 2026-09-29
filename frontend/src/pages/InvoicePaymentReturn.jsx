@@ -34,6 +34,7 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
   const paid = params.get("paid") === "1";
   const [row, setRow] = useState(undefined);
   const [tries, setTries] = useState(0);
+  const [brand, setBrand] = useState(null);
   const listPath = kind === "provider" ? "/provider-invoices" : "/invoices";
   const title = kind === "provider" ? "Provider invoice" : "Barn invoice";
 
@@ -47,6 +48,10 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
   }, [invoiceId, listPath]);
 
   useEffect(() => { load(); }, [load, tries]);
+  useEffect(() => {
+    if (kind !== "provider" || !row?.id) return;
+    api.get(`/provider-invoices/${row.id}/branding`).then((r) => setBrand(r.data || null)).catch(() => setBrand(null));
+  }, [kind, row?.id]);
   useEffect(() => {
     if (!paid || !row || row.status === "paid" || row.payment_rail === "bank_transfer" || tries >= 5) return undefined;
     const t = setTimeout(() => setTries((n) => n + 1), 2000);
@@ -66,10 +71,19 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
         {row === null && <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-missing">We could not find this invoice on your account.</div>}
         {row && (
           <div data-testid={`invoice-payment-${row.id}`}>
+            {kind === "provider" && brand && (brand.logo_url || brand.display_name) && (
+              <div className="flex items-center gap-3 mb-4" data-testid="invoice-payment-branding">
+                {brand.logo_url && <img src={brand.logo_url} alt="" className="h-10 w-auto rounded" data-testid="invoice-payment-logo" />}
+                <div>
+                  <div className="text-equine-ink text-[15px]">{brand.display_name}</div>
+                  {brand.tagline && <div className="text-[12px] text-equine-inkMuted">{brand.tagline}</div>}
+                </div>
+              </div>
+            )}
             <div className="flex items-center gap-3 mb-3">
               {row.status === "paid" ? <CheckCircle2 className="w-6 h-6 text-equine-sage" /> : <RefreshCw className="w-6 h-6 text-equine-inkMuted" />}
               <div>
-                <div className="text-equine-ink text-[16px]">{kind === "provider" ? (row.provider_name || "Provider") : "Barn"} invoice</div>
+                <div className="text-equine-ink text-[16px]">{kind === "provider" ? (row.branding?.business_name || row.provider_name || "Provider") : "Barn"} invoice</div>
                 <div className="text-[12.5px] text-equine-inkMuted">{row.horse_name ? `${row.horse_name} · ` : ""}{row.due_date ? `Due ${row.due_date}` : ""}</div>
               </div>
               <StatusPill tone={TONE[row.status] || "neutral"}>{processing ? "awaiting bank transfer" : returned ? "payment returned" : row.status}</StatusPill>
@@ -107,6 +121,9 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
             )}
             {row.status !== "paid" && !processing && !returned && !paid && (
               <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-not-completed">Checkout was closed before payment. The invoice is unchanged; nothing was charged.</div>
+            )}
+            {kind === "provider" && brand?.footer && (
+              <div className="text-[11.5px] text-equine-inkMuted mt-3 whitespace-pre-line" data-testid="invoice-payment-footer">{brand.footer}</div>
             )}
             <Link to="/owner-portal" className="inline-flex items-center gap-2 mt-4 text-[13px] text-equine-navy" data-testid="invoice-payment-back">
               Back to your portal <ArrowRight className="w-4 h-4" />

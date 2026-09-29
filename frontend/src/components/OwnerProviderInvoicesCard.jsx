@@ -55,7 +55,7 @@ function Row({ inv, rails }) {
     <div className="hairline py-2.5" data-testid={`owner-provider-invoice-${inv.id}`}>
       <div className="flex items-center gap-3 flex-wrap">
         <div className="flex-1 min-w-[160px]">
-          <div className="text-[13.5px] text-equine-ink">{inv.provider_name || "Provider"}{inv.horse_name ? ` · ${inv.horse_name}` : ""}</div>
+          <div className="text-[13.5px] text-equine-ink">{inv.branding?.business_name || inv.provider_name || "Provider"}{inv.horse_name ? ` · ${inv.horse_name}` : ""}</div>
           <div className="text-[12px] text-equine-inkMuted">{money(inv.total)}{inv.due_date ? ` · Due ${fmtDate(inv.due_date)}` : ""}</div>
         </div>
         <StatusPill tone={TONE[inv.status] || "neutral"}>{label(inv)}</StatusPill>

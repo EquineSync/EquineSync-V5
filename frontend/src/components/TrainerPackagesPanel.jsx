@@ -100,7 +100,7 @@ export default function TrainerPackagesPanel({ className = "" }) {
             <dd className="text-equine-ivory text-right" data-testid="trainer-package-preview-fee">{centsToMoney(preview.platform_service_fee_cents)}</dd>
             <dt className="text-equine-platinum/85">Buyers see</dt>
             <dd className="text-equine-ivory text-right font-display text-[15px]" data-testid="trainer-package-preview-price">{centsToMoney(preview.package_price_cents)}</dd>
-            <dd className="col-span-2 text-[12px] text-equine-platinum/55">The price buyers see includes the platform service fee. You receive the full amount you enter; minimum {centsToMoney(MIN_TRAINER_PROCEEDS_CENTS)}.</dd>
+            <dd className="col-span-2 text-[12px] text-equine-platinum/55">The price buyers see includes the platform service fee. You receive the full amount you enter; minimum {centsToMoney(MIN_TRAINER_PROCEEDS_CENTS)} on new packages. Packages published before 28 September 2026 keep their price until you republish them.</dd>
           </dl>
           <div className="md:col-span-4">
             <button type="submit" disabled={saving} className="btn-primary inline-flex items-center gap-2" data-testid="trainer-package-submit">

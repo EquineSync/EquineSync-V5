@@ -31,6 +31,7 @@ class _DBPlus(_FakeDB):
         self.guardian_links = _Collection([])
         self.audit_log = _Collection([])
         self.account_memberships = _Collection([])
+        self.provider_branding = _Collection([])
 
 
 def _db(premium=True):
