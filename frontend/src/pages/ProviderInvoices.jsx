@@ -39,6 +39,11 @@ export default function ProviderInvoices() {
   const [refundCents, setRefundCents] = useState("");
   // FD-2026-09-28-38 item 5: recurring invoices, a Provider plan capability.
   const [recurringState, setRecurringState] = useState("locked");
+  // FD-2026-09-28-38 item 6: branded invoices, a Provider plan capability.
+  const [brandingState, setBrandingState] = useState("locked");
+  const [brandingForm, setBrandingForm] = useState({ business_name: "", tagline: "", footer: "" });
+  const [logoUrl, setLogoUrl] = useState(null);
+  const [logoBusy, setLogoBusy] = useState(false);
   const [recurring, setRecurring] = useState([]);
   const [recForm, setRecForm] = useState({ horse_id: "", description: "", amount: "", cadence: "monthly", day_of_month: "1", weekday: "monday", start_date: "", due_days: "14" });
 
@@ -54,6 +59,15 @@ export default function ProviderInvoices() {
       const shared = center.data?.shared_horses || [];
       setHorses(shared);
       const recState = center.data?.entitlements?.capabilities?.recurring_invoices || "locked";
+      const brState = center.data?.entitlements?.capabilities?.branded_invoices || "locked";
+      setBrandingState(brState);
+      if (brState === "granted") {
+        api.get("/service-provider/branding").then((r) => {
+          const b = r.data || {};
+          setBrandingForm({ business_name: b.business_name || "", tagline: b.tagline || "", footer: b.footer || "" });
+          setLogoUrl(b.logo_url || null);
+        }).catch(() => {});
+      }
       setRecurringState(recState);
       if (recState === "granted") {
         api.get("/service-provider/recurring-invoices").then((r) => setRecurring(Array.isArray(r.data) ? r.data : [])).catch(() => setRecurring([]));
@@ -157,6 +171,37 @@ export default function ProviderInvoices() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const saveBranding = async (event) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      const { data } = await api.put("/service-provider/branding", brandingForm);
+      setLogoUrl(data?.logo_url || null);
+      toast.success("Branding saved. New invoices carry it.");
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not save branding.");
+    } finally { setSaving(false); }
+  };
+  const uploadLogo = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setLogoBusy(true);
+    try {
+      const { data } = await api.post("/service-provider/branding/logo/upload-intent", { filename: file.name, mime_type: file.type, byte_size: file.size });
+      const put = await fetch(data.upload.upload_url, { method: data.upload.upload_method || "PUT", headers: { "Content-Type": file.type }, body: file });
+      if (!put.ok) throw new Error(`Upload failed (${put.status})`);
+      const confirmed = await api.post("/service-provider/branding/logo/confirm", { byte_size: file.size });
+      setLogoUrl(confirmed.data?.logo_url || null);
+      toast.success("Logo uploaded.");
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || err?.message || "Could not upload the logo.");
+    } finally { setLogoBusy(false); event.target.value = ""; }
+  };
+  const removeLogo = async () => {
+    try { await api.delete("/service-provider/branding/logo"); setLogoUrl(null); }
+    catch (err) { toast.error(err?.response?.data?.detail || "Could not remove the logo."); }
   };
 
   const saveRecurring = async (event) => {
@@ -295,6 +340,33 @@ export default function ProviderInvoices() {
                 {saving ? "Saving..." : "Create invoice"}
               </button>
             </form>
+          </Card>
+
+          <Card hover={false} className="xl:col-span-3" data-testid="provider-branding" data-branded-invoices-state={brandingState}>
+            <div className="flex items-center justify-between gap-3 flex-wrap mb-2">
+              <div className="label-eyebrow">Branding</div>
+              <StatusPill tone={brandingState === "granted" ? "success" : "neutral"}>{brandingState === "granted" ? "Included in the Provider plan" : labelFor(brandingState)}</StatusPill>
+            </div>
+            {brandingState !== "granted" ? (
+              <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-branding-locked">
+                Your business name, tagline, footer and logo on every invoice and receipt are part of the Provider plan.
+              </div>
+            ) : (
+              <form onSubmit={saveBranding} className="grid grid-cols-1 md:grid-cols-3 gap-3" data-testid="provider-branding-form">
+                <input value={brandingForm.business_name} onChange={(e) => setBrandingForm({ ...brandingForm, business_name: e.target.value })} placeholder="Business name on invoices" className={fieldClass} data-testid="provider-branding-name" />
+                <input value={brandingForm.tagline} onChange={(e) => setBrandingForm({ ...brandingForm, tagline: e.target.value })} placeholder="Tagline (optional)" className={fieldClass} data-testid="provider-branding-tagline" />
+                <input value={brandingForm.footer} onChange={(e) => setBrandingForm({ ...brandingForm, footer: e.target.value })} placeholder="Footer: licence, address, contact (optional)" className={fieldClass} data-testid="provider-branding-footer" />
+                <div className="md:col-span-3 flex items-center gap-3 flex-wrap">
+                  {logoUrl ? <img src={logoUrl} alt="Your logo" className="h-10 w-auto rounded" data-testid="provider-branding-logo" /> : <span className="text-[12.5px] text-equine-inkMuted">No logo yet.</span>}
+                  <label className="btn-secondary text-[12px] cursor-pointer">
+                    {logoBusy ? "Uploading…" : "Upload logo"}
+                    <input type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadLogo} className="hidden" data-testid="provider-branding-logo-input" />
+                  </label>
+                  {logoUrl && <button type="button" onClick={removeLogo} className="text-[12px] text-equine-inkMuted underline" data-testid="provider-branding-logo-remove">Remove logo</button>}
+                  <button type="submit" disabled={saving} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-branding-save">{saving ? "Saving" : "Save branding"}</button>
+                </div>
+              </form>
+            )}
           </Card>
 
           <Card hover={false} className="xl:col-span-3" data-testid="provider-recurring-invoices" data-recurring-invoices-state={recurringState}>
