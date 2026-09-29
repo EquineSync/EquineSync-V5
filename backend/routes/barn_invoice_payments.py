@@ -35,6 +35,8 @@ What the webhook does:
 from __future__ import annotations
 
 import logging
+from typing import Any, Dict
+import uuid
 import os
 from datetime import datetime, timezone
 
@@ -42,6 +44,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from core.barn_platform_fee import FEE_STATUS_COLLECTED, FEE_STATUS_PENDING
 from core import connect_webhook_ledger as ledger
+from core import platform_service_fee as psf
 from core.provider_payments import connect_status_from_account
 from core.stripe_client import construct_webhook_event, construct_webhook_event_any
 
@@ -64,6 +67,62 @@ def _is_production() -> bool:
 
 def build_router(*, db) -> APIRouter:
     router = APIRouter(tags=["barn-invoice-payments"])
+
+    async def _mark_invoice_paid(invoice_id: str, obj: Dict[str, Any], *, settled: bool = False):
+        existing = await db.invoices.find_one(
+            {"id": invoice_id}, {"_id": 0, "platform_fee_cents": 1, "platform_fee_status": 1, "payment_rail": 1},
+        )
+        if existing is None:
+            return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
+        paid_at = _iso(_now())
+        update = {
+            "status": "paid",
+            "paid_at": paid_at,
+            "paid_via": "stripe_connect",
+            "stripe_payment_intent_id": obj.get("payment_intent"),
+        }
+        # The platform fee is collected only when payment actually collects.
+        # Checkout recorded it as pending; this is the moment it becomes collected.
+        if existing.get("platform_fee_status") == FEE_STATUS_PENDING:
+            update.update({
+                "platform_fee_status": FEE_STATUS_COLLECTED,
+                "platform_fee_collected_cents": int(existing.get("platform_fee_cents") or 0),
+                "platform_fee_collected_at": paid_at,
+            })
+        if settled or existing.get("payment_rail") == psf.RAIL_BANK_TRANSFER:
+            update["settlement_status"] = "settled"
+            update["settled_at"] = paid_at
+        await db.invoices.update_one({"id": invoice_id}, {"$set": update})
+        return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
+
+    async def _mark_invoice_returned(invoice_id: str, obj: Dict[str, Any]):
+        """A returned bank transfer leaves the invoice open and unpaid, records
+        the returned-payment fee as due, and tells the owner (terms 3.4, 3.6)."""
+        existing = await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if existing is None:
+            return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
+        if existing.get("status") == "paid":
+            return ledger.STATUS_FAILED, f"failure_after_paid {invoice_id}", invoice_id
+        ts = _iso(_now())
+        await db.invoices.update_one(
+            {"id": invoice_id},
+            {"$set": {"settlement_status": "returned", "payment_returned_at": ts,
+                      "returned_payment_fee_due_cents": psf.RETURNED_PAYMENT_FEE_CENTS,
+                      "returned_payment_fee_status": "uncollected",
+                      "stripe_payment_intent_id": obj.get("payment_intent") or existing.get("stripe_payment_intent_id")}},
+        )
+        if existing.get("owner_id"):
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()), "user_id": existing["owner_id"], "event_id": invoice_id,
+                "event_type": "invoice.payment_returned", "category": "billing",
+                "title": "Bank transfer returned for a barn invoice",
+                "summary": (f"Your bank transfer for barn invoice {invoice_id} was returned unpaid. The invoice is still due. "
+                            f"A ${psf.RETURNED_PAYMENT_FEE_CENTS / 100:.2f} returned-payment fee applies."),
+                "link": f"/billing/invoices/{invoice_id}", "link_label": "View invoice",
+                "task_id": None, "subject_horse_ids": [existing.get("horse_id")] if existing.get("horse_id") else [],
+                "occurred_at": ts, "read_at": None, "created_at": ts,
+            })
+        return ledger.STATUS_OK, f"invoice_payment_returned {invoice_id}", invoice_id
 
     @router.post("/webhook/stripe-barn-invoices")
     async def barn_invoices_webhook(request: Request):
@@ -110,28 +169,30 @@ def build_router(*, db) -> APIRouter:
         try:
             if event_type == "checkout.session.completed":
                 invoice_id = (obj.get("metadata") or {}).get("equinesync_invoice_id")
+                if not invoice_id:
+                    summary = "checkout_without_invoice_metadata"
+                elif obj.get("payment_status") == "unpaid":
+                    # Bank transfer: authorised, not yet settled (terms 3.5).
+                    await db.invoices.update_one(
+                        {"id": invoice_id},
+                        {"$set": {"settlement_status": "processing", "authorized_at": _iso(_now()),
+                                  "stripe_payment_intent_id": obj.get("payment_intent")}},
+                    )
+                    outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_awaiting_settlement {invoice_id}", invoice_id
+                else:
+                    outcome, summary, resource_id = await _mark_invoice_paid(invoice_id, obj)
+
+            elif event_type == "checkout.session.async_payment_succeeded":
+                invoice_id = (obj.get("metadata") or {}).get("equinesync_invoice_id")
                 if invoice_id:
-                    paid_at = _iso(_now())
-                    update = {
-                        "status": "paid",
-                        "paid_at": paid_at,
-                        "paid_via": "stripe_connect",
-                        "stripe_payment_intent_id": obj.get("payment_intent"),
-                    }
-                    # The barn platform fee is charged only when payment actually
-                    # collects (core/barn_platform_fee.py). Checkout recorded it
-                    # as pending; this is the moment it becomes collected.
-                    existing = await db.invoices.find_one(
-                        {"id": invoice_id}, {"_id": 0, "platform_fee_cents": 1, "platform_fee_status": 1},
-                    ) or {}
-                    if existing.get("platform_fee_status") == FEE_STATUS_PENDING:
-                        update.update({
-                            "platform_fee_status": FEE_STATUS_COLLECTED,
-                            "platform_fee_collected_cents": int(existing.get("platform_fee_cents") or 0),
-                            "platform_fee_collected_at": paid_at,
-                        })
-                    await db.invoices.update_one({"id": invoice_id}, {"$set": update})
-                    outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
+                    outcome, summary, resource_id = await _mark_invoice_paid(invoice_id, obj, settled=True)
+                else:
+                    summary = "checkout_without_invoice_metadata"
+
+            elif event_type == "checkout.session.async_payment_failed":
+                invoice_id = (obj.get("metadata") or {}).get("equinesync_invoice_id")
+                if invoice_id:
+                    outcome, summary, resource_id = await _mark_invoice_returned(invoice_id, obj)
                 else:
                     summary = "checkout_without_invoice_metadata"
 

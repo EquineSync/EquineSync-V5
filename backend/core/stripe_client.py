@@ -150,6 +150,12 @@ def stripe_live_session_enabled(
     # async Checkout events before it is turned on.
     if session_kind == "trainer_package_ach":
         return stripe_env_flag_enabled("STRIPE_LIVE_TRAINER_PACKAGE_ACH_ENABLED", env=source)
+    # Bank transfer on the other two Connect surfaces (FD-2026-09-28-39), each
+    # with its own kill switch like the trainer-package one.
+    if session_kind == "provider_invoice_ach":
+        return stripe_env_flag_enabled("STRIPE_LIVE_PROVIDER_INVOICE_ACH_ENABLED", env=source)
+    if session_kind == "barn_invoice_ach":
+        return stripe_env_flag_enabled("STRIPE_LIVE_BARN_INVOICE_ACH_ENABLED", env=source)
     # Barn invoice collection (G1) — the barn's own Stripe Connect onboarding
     # link and the owner-facing Checkout Session that pays a barn invoice
     # (routes/billing.py). Closes the founder-flagged gap that barn invoicing

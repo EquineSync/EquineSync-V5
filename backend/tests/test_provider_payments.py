@@ -128,6 +128,7 @@ class _FakeDB:
         self.provider_invoices = _Collection([])
         self.provider_billing_events = _Collection([])
         self.provider_payouts = _Collection([])
+        self.notifications = _Collection([])
 
     def __getitem__(self, name):
         return getattr(self, name)
@@ -474,12 +475,23 @@ def test_checkout_creates_destination_charge_session(monkeypatch):
     assert r.json()["url"] == "https://checkout.stripe.com/c/test_provider"
     assert calls[0]["kind"] == "checkout_session"
     params = calls[0]["params"]
-    assert params["payment_intent_data"]["application_fee_amount"] == 150  # D1 standard 1.5% of $100
+    # FD-2026-09-28-39: the owner pays the provider's $100 plus the 6% platform
+    # service fee as one line; the fee is the application fee, so the provider
+    # nets $100 exactly. Card only unless the rail says otherwise.
+    assert params["line_items"][0]["price_data"]["unit_amount"] == 10600
+    assert params["payment_intent_data"]["application_fee_amount"] == 600
+    assert params["payment_method_types"] == ["card"]
     assert params["payment_intent_data"]["transfer_data"]["destination"] == "acct_1"
-    assert db.provider_invoices.rows[0]["stripe_checkout_session_id"] == "cs_test_provider_1"
+    row = db.provider_invoices.rows[0]
+    assert row["stripe_checkout_session_id"] == "cs_test_provider_1"
+    assert row["amount_charged_cents"] == 10600 and row["platform_service_fee_cents"] == 600
+    assert row["payment_rail"] == "card" and row["pricing_version"] == "fd39-fee-inclusive"
+    assert r.json()["amount_cents"] == 10600 and r.json()["platform_service_fee_cents"] == 600
 
 
-def test_checkout_uses_providers_billing_tier(monkeypatch):
+def test_checkout_ignores_the_retired_provider_fee_tiers(monkeypatch):
+    """FD-2026-09-28-39 retired the 2.0/1.5/1.0% tiers and the $40 cap; a
+    provider's stored tier changes nothing."""
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_provider_proof")
     calls: List[Dict[str, Any]] = []
     monkeypatch.setattr("routes.service_provider_payments.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
@@ -498,7 +510,77 @@ def test_checkout_uses_providers_billing_tier(monkeypatch):
 
     assert r.status_code == 200, r.text
     params = calls[0]["params"]
-    assert params["payment_intent_data"]["application_fee_amount"] == 100  # Pro tier 1.0% of $100
+    assert params["payment_intent_data"]["application_fee_amount"] == 600
+
+
+def test_checkout_applies_the_two_dollar_minimum_fee(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_provider_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.service_provider_payments.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.users.rows.append(_provider(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
+    db.provider_invoices.rows.append({
+        "id": "pinv-1", "barn_id": "barn-1", "owner_id": "owner-1", "provider_user_id": "vet-1",
+        "provider_name": "Dr. Vet", "horse_name": "Bella", "total": 20.0, "status": "open",
+    })
+    client, _ = _client(_owner(), db)
+    r = client.post("/api/provider-invoices/pinv-1/checkout")
+    assert r.status_code == 200, r.text
+    params = calls[0]["params"]
+    assert params["payment_intent_data"]["application_fee_amount"] == 200   # 6% of $20 is $1.20; minimum $2.00 applies
+    assert params["line_items"][0]["price_data"]["unit_amount"] == 2200
+
+
+def test_bank_transfer_checkout_prices_the_discount_out_of_the_fee(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_provider_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.service_provider_payments.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.users.rows.append(_provider(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
+    db.provider_invoices.rows.append({
+        "id": "pinv-1", "barn_id": "barn-1", "owner_id": "owner-1", "provider_user_id": "vet-1",
+        "provider_name": "Dr. Vet", "horse_name": "Bella", "total": 300.0, "status": "open",
+    })
+    client, _ = _client(_owner(), db)
+    r = client.post("/api/provider-invoices/pinv-1/checkout", json={"payment_rail": "bank_transfer"})
+    assert r.status_code == 200, r.text
+    params = calls[0]["params"]
+    assert params["payment_method_types"] == ["us_bank_account"]
+    # $300 + 6% = $318.00 regular price; 2% of $318 = $6.36 off, out of the fee: $311.64 paid, fee $11.64, provider nets $300.
+    assert params["line_items"][0]["price_data"]["unit_amount"] == 31164
+    assert params["payment_intent_data"]["application_fee_amount"] == 1164
+    assert 31164 - 1164 == 30000
+    assert "4 business days" in params["custom_text"]["submit"]["message"] and "$25.00" in params["custom_text"]["submit"]["message"]
+    row = db.provider_invoices.rows[0]
+    assert row["payment_rail"] == "bank_transfer" and row["settlement_status"] == "awaiting_authorization"
+    assert row["discount_cents"] == 636 and row["buyer_price_cents"] == 31800
+
+
+def test_bank_transfer_refused_when_its_live_flag_is_off(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_live_provider")
+    monkeypatch.setenv("STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED", "true")
+    monkeypatch.delenv("STRIPE_LIVE_PROVIDER_INVOICE_ACH_ENABLED", raising=False)
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.service_provider_payments.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.users.rows.append(_provider(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
+    db.provider_invoices.rows.append({"id": "pinv-1", "barn_id": "barn-1", "owner_id": "owner-1", "provider_user_id": "vet-1", "total": 100.0, "status": "open"})
+    client, _ = _client(_owner(), db)
+    r = client.post("/api/provider-invoices/pinv-1/checkout", json={"payment_rail": "bank_transfer"})
+    assert r.status_code == 409 and calls == []
+    options = client.get("/api/provider-invoices/payment-options").json()
+    assert [x["rail"] for x in options["rails"]] == ["card"]
+
+
+def test_pricing_read_shows_the_owner_what_they_will_pay():
+    db = _FakeDB()
+    db.provider_invoices.rows.append({"id": "pinv-1", "barn_id": "barn-1", "owner_id": "owner-1", "provider_user_id": "vet-1", "total": 100.0, "status": "open"})
+    client, _ = _client(_owner(), db)
+    body = client.get("/api/provider-invoices/pinv-1/pricing").json()
+    assert body["proceeds_cents"] == 10000 and body["platform_service_fee_cents"] == 600
+    assert body["buyer_price_cents"] == 10600 and body["ach_price_cents"] == 10388
+    other, _ = _client(_owner(id="owner-2"), db)
+    assert other.get("/api/provider-invoices/pinv-1/pricing").status_code == 404
 
 
 def test_checkout_rejects_non_open_invoice():
@@ -652,3 +734,65 @@ def test_webhook_failed_delivery_is_recorded_and_replayable(monkeypatch):
 
     assert client.post("/api/webhook/stripe-provider-payments", json=body).json() == {"ok": True, "duplicate": True}
     assert calls["n"] == 2 and len(db.provider_billing_events.rows) == 1
+
+
+def _bank_invoice(**over):
+    row = {"id": "pinv-ach", "status": "open", "owner_id": "owner-1", "provider_user_id": "vet-1", "provider_name": "Dr. Vet",
+           "horse_id": "horse-1", "total": 300.0, "payment_rail": "bank_transfer", "settlement_status": "awaiting_authorization",
+           "amount_charged_cents": 31164, "platform_service_fee_cents": 1164}
+    row.update(over)
+    return row
+
+
+def _session_event(event_id, event_type, invoice_id="pinv-ach", **obj):
+    o = {"id": "cs_ach", "object": "checkout.session", "metadata": {"provider_invoice_id": invoice_id}, "payment_intent": "pi_ach"}
+    o.update(obj)
+    return {"id": event_id, "type": event_type, "data": {"object": o}}
+
+
+def test_bank_transfer_completed_event_does_not_mark_the_invoice_paid(monkeypatch):
+    monkeypatch.delenv("STRIPE_PROVIDER_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.provider_invoices.rows.append(_bank_invoice())
+    client = _webhook_client(db)
+    r = client.post("/api/webhook/stripe-provider-payments", json=_session_event("evt_p1", "checkout.session.completed", payment_status="unpaid"))
+    assert r.status_code == 200
+    row = db.provider_invoices.rows[0]
+    assert row["status"] == "open" and row["settlement_status"] == "processing" and row["authorized_at"]
+    assert db.provider_billing_events.rows[0]["summary"] == "invoice_awaiting_settlement pinv-ach"
+
+
+def test_async_payment_succeeded_marks_the_invoice_paid_and_settled(monkeypatch):
+    monkeypatch.delenv("STRIPE_PROVIDER_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.provider_invoices.rows.append(_bank_invoice(settlement_status="processing"))
+    client = _webhook_client(db)
+    r = client.post("/api/webhook/stripe-provider-payments", json=_session_event("evt_p2", "checkout.session.async_payment_succeeded", payment_status="paid"))
+    assert r.status_code == 200
+    row = db.provider_invoices.rows[0]
+    assert row["status"] == "paid" and row["settlement_status"] == "settled" and row["settled_at"]
+    assert db.provider_billing_events.rows[0]["summary"] == "invoice_paid pinv-ach"
+
+
+def test_async_payment_failed_leaves_the_invoice_open_and_records_the_returned_fee(monkeypatch):
+    monkeypatch.delenv("STRIPE_PROVIDER_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.provider_invoices.rows.append(_bank_invoice(settlement_status="processing"))
+    client = _webhook_client(db)
+    r = client.post("/api/webhook/stripe-provider-payments", json=_session_event("evt_p3", "checkout.session.async_payment_failed", payment_status="unpaid"))
+    assert r.status_code == 200
+    row = db.provider_invoices.rows[0]
+    assert row["status"] == "open" and row["settlement_status"] == "returned"
+    assert row["returned_payment_fee_due_cents"] == 2500 and row["returned_payment_fee_status"] == "uncollected"
+    note = db.notifications.rows[0]
+    assert note["user_id"] == "owner-1" and note["event_type"] == "provider_invoice.payment_returned" and "$25.00" in note["summary"]
+
+
+def test_card_completed_event_with_paid_status_still_marks_paid(monkeypatch):
+    monkeypatch.delenv("STRIPE_PROVIDER_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.provider_invoices.rows.append({"id": "pinv-card", "status": "open", "payment_rail": "card"})
+    client = _webhook_client(db)
+    client.post("/api/webhook/stripe-provider-payments", json=_session_event("evt_p4", "checkout.session.completed", invoice_id="pinv-card", payment_status="paid"))
+    row = db.provider_invoices.rows[0]
+    assert row["status"] == "paid" and "settlement_status" not in row
