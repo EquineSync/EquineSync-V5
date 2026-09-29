@@ -37,9 +37,32 @@ def test_new_items_are_approved_but_pending_verification():
 
 def test_trial_rule_self_initiated_gets_14_days_invited_gets_none():
     self_signup = {"id": "u1", "role": "service_provider"}
-    invited = {"id": "u2", "role": "farrier", "invited_by_id": "barn-owner-1"}
+    invited_new_user = {"id": "u2", "role": "farrier", "via_invite_id": "inv-1"}   # the mark invite acceptance leaves on a new user
     assert trial_days_for(self_signup, "service_provider_premium", 0) == TRIAL_DAYS
-    assert trial_days_for(invited, "service_provider_premium", 0) is None
+    assert trial_days_for(invited_new_user, "service_provider_premium", 0) is None
+    assert trial_days_for(self_signup, "service_provider_premium", 0, invited=True) is None   # from the membership read
     # Other plans keep the barn rule only: invited status is irrelevant.
-    assert trial_days_for(invited, "starter_barn", 0) == TRIAL_DAYS
+    assert trial_days_for(invited_new_user, "starter_barn", 0) == TRIAL_DAYS
     assert trial_days_for(self_signup, "service_provider_premium", 1) is None
+
+
+def test_provider_was_invited_reads_the_membership_row_for_an_existing_user():
+    import asyncio
+    from routes.subscriptions import provider_was_invited
+
+    class _Coll:
+        def __init__(self, rows): self.rows = rows
+        async def find_one(self, q, proj=None):
+            for r in self.rows:
+                if r.get("user_id") == q.get("user_id") and r.get("invited_by_id"):
+                    return r
+            return None
+
+    class _DB:
+        def __init__(self, rows): self.account_memberships = _Coll(rows)
+
+    existing_user_who_accepted = {"id": "u3", "role": "veterinarian"}   # user row untouched by acceptance
+    db = _DB([{"id": "m1", "user_id": "u3", "invited_by_id": "barn-admin-1"}])
+    assert asyncio.run(provider_was_invited(db, existing_user_who_accepted)) is True
+    assert asyncio.run(provider_was_invited(_DB([]), existing_user_who_accepted)) is False
+    assert asyncio.run(provider_was_invited(_DB([]), {"id": "u4", "via_invite_id": "inv-9"})) is True
