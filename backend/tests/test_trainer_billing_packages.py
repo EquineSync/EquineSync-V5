@@ -153,12 +153,19 @@ class _FakeStripeObj(dict):
 
 
 class _FakeStripeClient:
-    def __init__(self, calls):
+    def __init__(self, calls, session_payment_status="paid", intent_status="succeeded"):
         self.calls = calls
         self.v1 = self
+        self.session_payment_status = session_payment_status
+        self.intent_status = intent_status
         self.accounts = type("Accounts", (), {"create": self._account_create})()
         self.account_links = type("AccountLinks", (), {"create": self._link_create})()
-        self.checkout = type("Checkout", (), {"sessions": type("Sessions", (), {"create": self._checkout_create})()})()
+        self.checkout = type("Checkout", (), {"sessions": type("Sessions", (), {"create": self._checkout_create, "retrieve": self._checkout_retrieve})()})()
+
+    def _checkout_retrieve(self, session_id, params=None):
+        self.calls.append({"kind": "checkout_session_retrieve", "id": session_id})
+        return _FakeStripeObj({"id": session_id, "object": "checkout.session", "payment_status": self.session_payment_status,
+                               "payment_intent": "pi_resync", "metadata": {"trainer_package_purchase_id": "tpp-stuck"}, "livemode": False})
 
     def _account_create(self, params):
         self.calls.append({"kind": "account", "params": params})
@@ -192,7 +199,7 @@ class _FakeStripeClient:
 
     def _intent_retrieve(self, intent_id, params=None):
         self.calls.append({"kind": "payment_intent_retrieve", "id": intent_id, "params": params})
-        return _FakeStripeObj({"id": intent_id, "latest_charge": {"id": "ch_1", "transfer": "tr_1"}})
+        return _FakeStripeObj({"id": intent_id, "status": self.intent_status, "latest_charge": {"id": "ch_1", "transfer": "tr_1"}})
 
     def _reversal_create(self, transfer_id, params=None):
         self.calls.append({"kind": "transfer_reversal", "transfer": transfer_id, "params": params})
@@ -1395,3 +1402,81 @@ def test_refund_refusals():
     assert client.post("/api/trainer/package-purchases/tpp-nopi/refund", json=body).status_code == 409
     owner_client, _ = _client(_owner(), db)
     assert owner_client.post("/api/trainer/package-purchases/tpp-r/refund", json=body).status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# Operator resync of a purchase from Stripe (Directive 26 F-26-5)
+# ---------------------------------------------------------------------------
+
+def _admin(**over):
+    row = {"id": "admin-1", "role": "admin", "platform_role": "billing_admin", "email": "billing@example.com"}
+    row.update(over)
+    return row
+
+
+def _stuck_bank_purchase(**over):
+    row = _bank_purchase(id="tpp-stuck", settlement_status="processing", stripe_checkout_session_id="cs_stuck", stripe_payment_intent_id="pi_resync")
+    row.update(over)
+    return row
+
+
+def test_resync_activates_a_purchase_whose_settlement_event_was_never_delivered(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls, "paid", "succeeded"))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_stuck_bank_purchase())
+    db.riders.rows.append({"id": "rider-1", "full_name": "Sam Rider"})
+    client, _ = _client(_admin(), db)
+    r = client.post("/api/admin/billing/trainer-package-purchases/tpp-stuck/resync")
+    assert r.status_code == 200, r.text
+    assert r.json()["applied"] == "activated" and r.json()["session_payment_status"] == "paid"
+    row = db.trainer_package_purchases.rows[0]
+    assert row["status"] == "active" and row["lesson_credits_remaining"] == 4 and row["settlement_status"] == "settled"
+    assert [n["event_type"] for n in db.notifications.rows] == ["trainer_package.purchased"]
+    ledger_row = db.trainer_package_billing_events.rows[0]
+    assert ledger_row["type"] == "operator.resync" and ledger_row["processing_status"] == "ok"
+    assert ledger_row["summary"].startswith("purchase_activated tpp-stuck (operator resync by billing@example.com")
+    assert [c["kind"] for c in calls] == ["checkout_session_retrieve", "payment_intent_retrieve"]
+
+
+def test_resync_fails_a_purchase_whose_transfer_was_returned(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls, "unpaid", "canceled"))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_stuck_bank_purchase())
+    client, _ = _client(_admin(), db)
+    r = client.post("/api/admin/billing/trainer-package-purchases/tpp-stuck/resync")
+    assert r.status_code == 200, r.text
+    assert r.json()["applied"] == "failed"
+    row = db.trainer_package_purchases.rows[0]
+    assert row["status"] == "failed" and row["returned_payment_fee_due_cents"] == 2500
+
+
+def test_resync_leaves_a_still_processing_purchase_alone(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls, "unpaid", "processing"))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_stuck_bank_purchase())
+    client, _ = _client(_admin(), db)
+    r = client.post("/api/admin/billing/trainer-package-purchases/tpp-stuck/resync")
+    assert r.status_code == 200 and r.json()["applied"] == "unchanged"
+    assert db.trainer_package_purchases.rows[0]["status"] == "pending"
+    assert db.trainer_package_billing_events.rows[0]["processing_status"] == "ignored"
+
+
+def test_resync_refusals(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient([], "paid", "succeeded"))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_stuck_bank_purchase())
+    db.trainer_package_purchases.rows.append(_stuck_bank_purchase(id="tpp-active", status="active"))
+    db.trainer_package_purchases.rows.append(_stuck_bank_purchase(id="tpp-nosession", stripe_checkout_session_id=None))
+    trainer_client, _ = _client(_trainer(), db)
+    assert trainer_client.post("/api/admin/billing/trainer-package-purchases/tpp-stuck/resync").status_code == 403
+    admin_client, _ = _client(_admin(), db)
+    assert admin_client.post("/api/admin/billing/trainer-package-purchases/tpp-active/resync").status_code == 409
+    assert admin_client.post("/api/admin/billing/trainer-package-purchases/tpp-nosession/resync").status_code == 409
+    assert admin_client.post("/api/admin/billing/trainer-package-purchases/tpp-missing/resync").status_code == 404
