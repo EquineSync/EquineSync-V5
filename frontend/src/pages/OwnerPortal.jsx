@@ -7,6 +7,7 @@ import OwnerDigestCard from "../components/OwnerDigestCard";
 import OwnerUpdatesFeed from "../components/OwnerUpdatesFeed";
 import OwnerBillingCard from "../components/OwnerBillingCard";
 import TrainerPackagesShop from "../components/TrainerPackagesShop";
+import OwnerProviderInvoicesCard from "../components/OwnerProviderInvoicesCard";
 import OwnerUpcomingCard from "../components/OwnerUpcomingCard";
 import { MyLeaseeAccessCard } from "../components/LeaseeGrantsPanel";
 import { MyLedgerAccessCard } from "../components/HorseLedgerAccessPanel";
@@ -204,6 +205,9 @@ export default function OwnerPortal() {
 
       {/* ───── Billing (owner only) — Phase 7D-1 ────────────────────────── */}
       {isOwner && <OwnerBillingCard />}
+
+      {/* ───── Provider invoices (FD-2026-09-28-39): pay vets and farriers ── */}
+      {isOwner && <OwnerProviderInvoicesCard className="mb-8" />}
 
       {/* ───── Lesson packages (G1 close-out A6): buy trainer lesson credits ── */}
       {isOwner && <TrainerPackagesShop className="mb-8" />}

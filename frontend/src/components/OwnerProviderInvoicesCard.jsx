@@ -1,0 +1,105 @@
+/**
+ * OwnerProviderInvoicesCard — the owner's invoices from vets, farriers and
+ * other providers (FD-2026-09-28-39). Before this the API could take a
+ * payment but nothing let the owner start one. Pay shows the provider's
+ * total, the platform service fee and what the owner pays, offers card or
+ * bank transfer, and opens Stripe Checkout. Nothing here moves money itself.
+ */
+import React, { useCallback, useEffect, useState } from "react";
+import { Stethoscope } from "lucide-react";
+import { api, fmtDate, money } from "../lib/api";
+import { Card, StatusPill } from "./Primitives";
+import PaymentRailChooser from "./PaymentRailChooser";
+
+const TONE = { open: "warning", paid: "success", refunded: "neutral", void: "neutral", draft: "neutral" };
+
+function label(inv) {
+  if (inv.status === "open" && inv.payment_rail === "bank_transfer" && inv.settlement_status === "processing") return "awaiting bank transfer";
+  if (inv.status === "open" && inv.settlement_status === "returned") return "payment returned";
+  return inv.status;
+}
+
+function Row({ inv, rails }) {
+  const [paying, setPaying] = useState(false);
+  const [pricing, setPricing] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState(null);
+  const awaiting = inv.payment_rail === "bank_transfer" && inv.settlement_status === "processing";
+  const payable = inv.status === "open" && !awaiting;
+
+  const startPay = async () => {
+    setNotice(null);
+    try {
+      const { data } = await api.get(`/provider-invoices/${inv.id}/pricing`);
+      setPricing(data);
+      setPaying(true);
+    } catch (err) {
+      setNotice(err?.response?.data?.detail || "Could not price this invoice. Nothing was charged.");
+    }
+  };
+  const confirm = async (rail) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const { data } = await api.post(`/provider-invoices/${inv.id}/checkout`, { payment_rail: rail });
+      if (data?.url) { window.location.assign(data.url); return; }
+      setNotice("Checkout could not be started. Nothing was charged.");
+    } catch (err) {
+      setNotice(err?.response?.data?.detail || "The payment could not be started. Nothing was charged.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="hairline py-2.5" data-testid={`owner-provider-invoice-${inv.id}`}>
+      <div className="flex items-center gap-3 flex-wrap">
+        <div className="flex-1 min-w-[160px]">
+          <div className="text-[13.5px] text-equine-ink">{inv.provider_name || "Provider"}{inv.horse_name ? ` · ${inv.horse_name}` : ""}</div>
+          <div className="text-[12px] text-equine-inkMuted">{money(inv.total)}{inv.due_date ? ` · Due ${fmtDate(inv.due_date)}` : ""}</div>
+        </div>
+        <StatusPill tone={TONE[inv.status] || "neutral"}>{label(inv)}</StatusPill>
+        {payable && !paying && (
+          <button type="button" onClick={startPay} className="btn-primary text-[12px] !py-1.5 !px-3" data-testid={`owner-provider-invoice-pay-${inv.id}`}>Pay</button>
+        )}
+      </div>
+      {inv.settlement_status === "returned" && inv.status === "open" && (
+        <div className="text-[12px] text-equine-clay mt-1" data-testid={`owner-provider-invoice-returned-${inv.id}`}>
+          Your bank transfer was returned unpaid; the invoice is still due. A $25.00 returned-payment fee applies.
+        </div>
+      )}
+      {paying && pricing && (
+        <PaymentRailChooser id={inv.id} pricing={pricing} rails={rails} sellerLabel={`${inv.provider_name || "Provider"} invoice`} busy={busy} onConfirm={confirm} onCancel={() => setPaying(false)} />
+      )}
+      {notice && <div className="text-[12.5px] text-equine-clay mt-1" role="status" data-testid={`owner-provider-invoice-notice-${inv.id}`}>{notice}</div>}
+    </div>
+  );
+}
+
+export default function OwnerProviderInvoicesCard({ className = "" }) {
+  const [invoices, setInvoices] = useState(null);
+  const [rails, setRails] = useState([{ rail: "card", label: "Card", discount_bps: 0 }]);
+  const load = useCallback(() => {
+    api.get("/provider-invoices").then((r) => setInvoices(Array.isArray(r.data) ? r.data : [])).catch(() => setInvoices([]));
+    api.get("/provider-invoices/payment-options").then((r) => { if (r.data?.rails?.length) setRails(r.data.rails); }).catch(() => {});
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  if (invoices === null || invoices.length === 0) return null;
+  return (
+    <Card className={className} data-testid="owner-provider-invoices-card">
+      <div className="flex items-center gap-3 mb-4">
+        <div className="w-10 h-10 rounded-xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
+          <Stethoscope strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
+        </div>
+        <div>
+          <h2 className="font-display text-2xl text-equine-ink">Provider invoices</h2>
+          <div className="text-[12.5px] text-equine-inkMuted">From your vets, farriers and other providers. The price you pay includes the platform service fee.</div>
+        </div>
+      </div>
+      <div className="space-y-1">
+        {invoices.map((inv) => <Row key={inv.id} inv={inv} rails={rails} />)}
+      </div>
+    </Card>
+  );
+}
