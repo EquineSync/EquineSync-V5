@@ -48,6 +48,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from core.tenancy import barn_filter, stamp_barn
 from core import audit
 from core import barn_platform_fee as barn_fee
+from core import platform_service_fee as psf
 from core.provider_payments import CONNECT_STATUS_NOT_STARTED
 from core.stripe_client import (
     stripe_client,
@@ -162,6 +163,12 @@ class ConnectOnboardingIn(BaseModel):
     business_type: Literal["individual", "company"] = "company"
 
 
+class InvoiceCheckoutIn(BaseModel):
+    """FD-2026-09-28-39: the rail is chosen in EquineSync's own UI before the
+    Checkout Session exists; amount and application fee differ by rail."""
+    payment_rail: Literal["card", "bank_transfer"] = "card"
+
+
 _BARN_PROJECTION_FOR_FEE = {
     "_id": 0, "id": 1, "name": 1, "stripe_connect_account_id": 1, "stripe_connect_status": 1,
     barn_fee.POLICY_FIELD: 1,
@@ -173,12 +180,34 @@ _FEE_PREVIEW_STAFF_ROLES = _BARN_CONNECT_ROLES | {"trainer"}
 
 
 def _barn_fee_preview(existing: Dict[str, Any], barn: Dict[str, Any]) -> Dict[str, Any]:
-    """The barn-collected platform fee (core/barn_platform_fee.py) for one
-    invoice under the barn's policy in force right now. Deliberately NOT
-    the provider/trainer fee schedule: a barn collecting from its own
-    owners pays the dedicated barn fee the founder set on 8 Sep 2026."""
-    policy = barn_fee.resolve_barn_fee_policy(barn, _now_utc())
-    return barn_fee.fee_preview(_cents(_money(existing.get("total") or 0)), policy)
+    """FD-2026-09-28-39: the platform service fee on a barn invoice is 5% of the
+    invoice total, rounded up, minimum $2.00, no cap, paid by the owner on top
+    of the total, so the barn receives its total exactly. This replaced the
+    8 Sep 2026 barn policy (0.75% capped at $25, per-barn overrides and
+    waivers, core/barn_platform_fee.py), which is kept only for the history
+    and refunds of invoices collected under it. The keys the preview route and
+    its readers use are kept; the new ones carry the buyer's figures."""
+    amount = _cents(_money(existing.get("total") or 0))
+    pricing = psf.pricing(psf.SURFACE_BARN_INVOICES, amount)
+    return {
+        "amount_cents": amount,
+        "fee_cents": pricing["platform_service_fee_cents"],
+        "net_to_barn_cents": amount,
+        "bps": pricing["platform_service_fee_bps"],
+        "cap_cents": None,
+        "capped": False,
+        "min_fee_cents": pricing["platform_service_fee_min_cents"],
+        "mode": "fee_inclusive_buyer_paid",
+        "source": "FD-2026-09-28-39",
+        "buyer_price_cents": pricing["buyer_price_cents"],
+        "ach_discount_cents": pricing["ach_discount_cents"],
+        "ach_price_cents": pricing["ach_price_cents"],
+        "pricing_version": pricing["pricing_version"],
+    }
+
+
+def _barn_bank_transfer_available() -> bool:
+    return stripe_live_session_enabled("barn_invoice_ach")
 
 
 def _require_live_barn_invoices_guard() -> bool:
@@ -579,6 +608,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "stripe_connect_account_id": account_id,
         }
 
+    @router.get("/invoices/payment-options")
+    async def invoice_payment_options(user=Depends(get_current_user)):
+        return psf.payment_options(_barn_bank_transfer_available())
+
     @router.get("/invoices/{invoice_id}/fee-preview")
     async def invoice_fee_preview(invoice_id: str, user=Depends(get_current_user)):
         """The platform fee the barn will pay if this invoice collects through
@@ -612,7 +645,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         return preview
 
     @router.post("/invoices/{invoice_id}/checkout")
-    async def checkout_invoice(invoice_id: str, request: Request, user=Depends(get_current_user)):
+    async def checkout_invoice(invoice_id: str, request: Request, body: Optional[InvoiceCheckoutIn] = None,
+                               user=Depends(get_current_user)):
+        rail = (body.payment_rail if body else None) or psf.RAIL_CARD
         # Owner-only: the invoice's `owner_id` pays with their own card. Scoped
         # by id + barn + owner so another owner's (or another barn's) invoice
         # 404s with no existence leak, same as every other invoice action.
@@ -638,31 +673,30 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # the guardian-consent guard exists for. Same call pay_invoice makes.
         await _enforce_payment_guard(user=user, request=request, invoice_doc=existing, action="invoice.checkout")
 
+        if rail == psf.RAIL_BANK_TRANSFER and not _barn_bank_transfer_available():
+            raise HTTPException(409, "Bank transfer is not available yet; pay by card.")
+
         is_live = _require_live_barn_invoices_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        amount_cents = _cents(total)
-        # The barn-collected platform fee (0.75% capped at $25 by default, or
-        # the barn's own override/waiver). Passed to Stripe as the
-        # application fee on the destination charge, so it is only ever
-        # collected if the payment succeeds; recorded here as pending until
-        # the webhook confirms collection.
+        # FD-2026-09-28-39: the owner pays the invoice total plus the platform
+        # service fee (5%, rounded up, minimum $2.00) as one amount; the fee is
+        # the application fee on the destination charge, so the barn receives
+        # its total exactly. Recorded as pending until the webhook confirms.
         fee_view = _barn_fee_preview(existing, barn)
-        fee_cents = fee_view["fee_cents"]
+        pricing = psf.pricing(psf.SURFACE_BARN_INVOICES, fee_view["amount_cents"])
+        charge = psf.charge_for_rail(pricing, rail)
+        amount_cents = charge["amount_cents"]
+        fee_cents = charge["application_fee_cents"]
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
 
         payment_intent_data: Dict[str, Any] = {
+            "application_fee_amount": fee_cents,
             "transfer_data": {"destination": connect_account_id},
             "metadata": {"equinesync_invoice_id": invoice_id, "barn_connect_account_id": connect_account_id},
         }
-        if fee_cents > 0:
-            payment_intent_data["application_fee_amount"] = fee_cents
-        session = client.v1.checkout.sessions.create(params={
+        session_params: Dict[str, Any] = {
             "mode": "payment",
-            # Card only, explicitly. The Dashboard's default payment-method configuration
-            # is not a decision surface: on 28 Sep 2026 Pay by Bank, Zip and Affirm were
-            # switched on there while enabling ACH for trainer packages (Directive 26), and
-            # without this line every such toggle would have reached this live surface.
-            "payment_method_types": ["card"],
+            "payment_method_types": psf.STRIPE_PAYMENT_METHOD_TYPES[rail],
             "line_items": [{
                 "price_data": {
                     "currency": "usd",
@@ -675,7 +709,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "metadata": {"equinesync_invoice_id": invoice_id, "barn_connect_account_id": connect_account_id},
             "success_url": f"{base_url}/billing/invoices/{invoice_id}?paid=1",
             "cancel_url": f"{base_url}/billing/invoices/{invoice_id}",
-        })
+        }
+        if rail == psf.RAIL_BANK_TRANSFER:
+            session_params["custom_text"] = {"submit": {"message": psf.ach_authorisation_text("This payment")}}
+        session = client.v1.checkout.sessions.create(params=session_params)
         session_obj = session if isinstance(session, dict) else session.to_dict()
 
         await db.invoices.update_one(
@@ -685,11 +722,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "stripe_destination_account_id": connect_account_id,
                 "platform_fee_cents": fee_cents,
                 "platform_fee_bps": fee_view["bps"],
-                "platform_fee_cap_cents": fee_view["cap_cents"],
+                "platform_fee_cap_cents": None,
                 "platform_fee_policy_mode": fee_view["mode"],
                 "platform_fee_policy_source": fee_view["source"],
                 "platform_fee_status": barn_fee.FEE_STATUS_PENDING,
                 "platform_fee_is_live": is_live,
+                "platform_service_fee_cents": fee_cents,
+                "buyer_price_cents": pricing["buyer_price_cents"],
+                "discount_cents": charge["discount_cents"],
+                "amount_charged_cents": amount_cents,
+                "payment_rail": rail,
+                "settlement_status": "awaiting_authorization" if rail == psf.RAIL_BANK_TRANSFER else None,
+                "pricing_version": psf.PRICING_VERSION,
                 "guardian_guard_scope_reference": existing.get("guardian_guard_scope_reference"),
                 "guardian_guard_state_token": existing.get("guardian_guard_state_token"),
             }},
@@ -699,14 +743,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             resource_type="invoice", resource_id=invoice_id,
             metadata={
                 "amount_cents": amount_cents, "fee_cents": fee_cents, "is_live": is_live,
-                "fee_bps": fee_view["bps"], "fee_cap_cents": fee_view["cap_cents"],
-                "fee_policy_mode": fee_view["mode"], "fee_policy_source": fee_view["source"],
+                "payment_rail": rail, "proceeds_cents": fee_view["amount_cents"],
+                "fee_bps": fee_view["bps"], "fee_policy_mode": fee_view["mode"], "fee_policy_source": fee_view["source"],
             },
         )
         return {
             "url": session_obj.get("url"),
             "stripe_checkout_session_id": session_obj.get("id"),
             "platform_fee_cents": fee_cents,
+            "amount_cents": amount_cents,
+            "payment_rail": rail,
         }
 
     # ---------------- Refund / void / credit (FD-OPS-024, barn tier) ----------------
@@ -871,7 +917,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not payment_intent_id and not charge_id:
             raise HTTPException(409, "Invoice is not linked to a refundable Stripe payment")
 
-        invoice_total = _money(existing.get("total") or 0)
+        # FD-2026-09-28-39: an invoice paid under fee-inclusive pricing carries
+        # what the owner actually paid; older ones were paid at their total.
+        charged = existing.get("amount_charged_cents")
+        invoice_total = _money(int(charged) / 100) if charged else _money(existing.get("total") or 0)
         already_refunded = _money(existing.get("refunded_amount") or 0)
         remaining = _money(invoice_total - already_refunded)
         if remaining <= 0:
