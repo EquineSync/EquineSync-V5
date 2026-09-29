@@ -629,6 +629,21 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_CARE_REMINDERS", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_care_reminders_loop())
 
+        # ---------- FD-2026-09-28-38 item 5: recurring provider invoices and reminders ----------
+        async def _provider_invoice_automation_loop():
+            await asyncio.sleep(25 * 60)
+            while True:
+                try:
+                    from routes.service_provider_payments import run_daily_invoice_automation
+                    result = await run_daily_invoice_automation(db)
+                    logger.info("Provider invoice automation pass: %s", result)
+                except Exception:
+                    logger.exception("Provider invoice automation loop failed")
+                await asyncio.sleep(24 * 3600)
+
+        if os.environ.get("DISABLE_PROVIDER_INVOICE_AUTOMATION", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_provider_invoice_automation_loop())
+
         # ---------- Phase 15.D — Subscription email dispatcher ----------
         # Consumes `subscriptions.pending_emails` (populated by 15.B webhook
         # handlers via $addToSet). Runs every 15 minutes; per-row try/except

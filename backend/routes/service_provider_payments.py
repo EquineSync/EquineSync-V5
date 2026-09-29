@@ -42,15 +42,20 @@ import logging
 import os
 import stripe
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta, date
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from core import audit
+from core.permissions import has_platform_role
 from core import connect_webhook_ledger as ledger
 from core import platform_service_fee as psf
+from core import provider_recurring_invoices as prec
+from core.minor_communication import resolve_delivery_recipients
+from core.provider_entitlements import require_provider_capability, capability_granted, resolve_provider_entitlements
+from mailer import send as mailer_send
 from core import provider_kyc as kyc
 from core import provider_payouts as payouts
 from core import provider_payee as payee_rules
@@ -222,6 +227,22 @@ async def log_provider_billing_action(
     return entry
 
 
+class RecurringIn(BaseModel):
+    horse_id: str
+    description: Optional[str] = Field(None, max_length=120)
+    items: List[LineItemIn]
+    discount: float = 0
+    tax_rate: float = 0
+    cadence: Literal["monthly", "weekly"] = "monthly"
+    day_of_month: int = Field(1, ge=1, le=28)
+    weekday: Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] = "monday"
+    start_date: str
+    end_date: Optional[str] = None
+    due_days: int = Field(14, ge=0, le=90)
+    notes: Optional[str] = None
+    payee: Optional[PayeeIn] = None
+
+
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["service-provider-payments"])
 
@@ -358,6 +379,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "payee_kind": payee["payee_kind"], "payee_id": payee["payee_id"],
                       "payee_choice": payee["payee_choice"]},
         )
+        await _notify_owner_invoice(doc, "created", prec.created_text(doc), actor=user)
         return _safe_invoice(doc)
 
     @router.get("/service-provider/payee-options")
@@ -491,6 +513,191 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # =========================================================================
     # Owner-facing: view and pay a provider invoice.
     # =========================================================================
+
+    async def _notify_owner_invoice(invoice: Dict[str, Any], stage: str, text: Dict[str, str], *, actor=None) -> None:
+        """FD-2026-09-28-38 item 5: the owner is told an invoice exists, and
+        reminded while it is unpaid. Inbox row, then email through the
+        minor-safety chokepoint under the provider's name. Mail never blocks."""
+        owner_id = invoice.get("owner_id")
+        if not owner_id:
+            return
+        now = _now()
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()), "user_id": owner_id, "event_id": invoice["id"],
+            "event_type": f"provider_invoice.{stage}", "category": "billing",
+            "title": text["title"], "summary": text["summary"],
+            "link": f"/billing/provider-invoices/{invoice['id']}", "link_label": "View invoice",
+            "task_id": None, "subject_horse_ids": [invoice.get("horse_id")] if invoice.get("horse_id") else [],
+            "occurred_at": _iso(now), "read_at": None, "created_at": _iso(now),
+        })
+        try:
+            provider = actor or await db.users.find_one({"id": invoice.get("provider_user_id")}, {"_id": 0, "id": 1, "barn_id": 1, "role": 1, "email": 1}) or {}
+            resolved = await resolve_delivery_recipients(
+                db, channel="email", recipient_user_ids=[owner_id],
+                source={"kind": "provider_invoice", "id": invoice["id"]}, template=None, actor_user=provider or None,
+            )
+            base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+            for d in resolved.get("deliveries") or []:
+                owner = await db.users.find_one({"id": d.get("user_id")}, {"_id": 0, "full_name": 1}) or {}
+                await mailer_send(
+                    d["address"], text["title"], template="provider_invoice_notice",
+                    variables={"provider_name": invoice.get("provider_name") or "Your provider", "title": text["title"],
+                               "summary": text["summary"], "owner_name": owner.get("full_name") or "there",
+                               "invoice_url": f"{base_url}/billing/provider-invoices/{invoice['id']}"},
+                )
+        except Exception:
+            logger.exception("provider invoice notice mail failed invoice=%s stage=%s", invoice.get("id"), stage)
+
+    # ---------------- recurring invoices (FD-2026-09-28-38 item 5) ----------------
+
+    async def _recurring_gate(user, request: Request, resource_id: Optional[str] = None):
+        _require_provider(user)
+        await require_provider_capability(db, user, prec.CAPABILITY, request=request,
+                                          resource_type="provider_recurring_invoice", resource_id=resource_id)
+
+    @router.get("/service-provider/recurring-invoices")
+    async def list_recurring(request: Request, user=Depends(get_current_user)):
+        await _recurring_gate(user, request)
+        rows = await db[prec.COLLECTION].find({"provider_user_id": user["id"]}, {"_id": 0}).sort([("created_at", -1)]).to_list(length=200)
+        today = _now().date()
+        for r in rows:
+            nr = prec.next_run_after(r, today - timedelta(days=1)) if r.get("active") else None
+            r["next_run_date"] = nr.isoformat() if nr else None
+        return rows
+
+    @router.post("/service-provider/recurring-invoices")
+    async def create_recurring(body: RecurringIn, request: Request, user=Depends(get_current_user)):
+        await _recurring_gate(user, request)
+        horse = await require_provider_horse_access(db, user, body.horse_id)
+        if not horse.get("owner_id"):
+            raise HTTPException(409, "This horse has no owner on file to invoice.")
+        if prec.parse_day(body.start_date) is None or (body.end_date and prec.parse_day(body.end_date) is None):
+            raise HTTPException(422, "start_date and end_date must be dates like 2026-10-01.")
+        items = [_normalize_line(li) for li in body.items]
+        if not items:
+            raise HTTPException(422, "A recurring invoice needs at least one line item")
+        subtotal, discount, tax_rate, tax_amount, total = compute_provider_invoice_money(items, body.discount, body.tax_rate)
+        try:
+            payee = await payee_rules.resolve_payee(db, user, body.payee.model_dump() if body.payee else None, now=_now())
+        except payee_rules.PayeeError as ex:
+            raise HTTPException(ex.status, ex.detail())
+        row = prec.new_template(provider=user, horse=horse, body={**body.model_dump(), "items": items}, payee=payee,
+                                money={"total": total}, now=_now())
+        stamp_barn(user, row)
+        await db[prec.COLLECTION].insert_one(dict(row))
+        await audit.record(action="provider_recurring_invoice.created", user=user, request=request,
+                           resource_type="provider_recurring_invoice", resource_id=row["id"],
+                           metadata={"horse_id": body.horse_id, "cadence": row["cadence"], "total_preview": total, "start_date": row["start_date"]})
+        nr = prec.next_run_after(row, _now().date() - timedelta(days=1))
+        return {**{k: v for k, v in row.items() if k != "_id"}, "next_run_date": nr.isoformat() if nr else None}
+
+    async def _own_recurring(user, template_id: str) -> Dict[str, Any]:
+        row = await db[prec.COLLECTION].find_one({"id": template_id, "provider_user_id": user["id"]}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Recurring invoice not found")
+        return row
+
+    @router.post("/service-provider/recurring-invoices/{template_id}/pause")
+    async def pause_recurring(template_id: str, request: Request, user=Depends(get_current_user)):
+        await _recurring_gate(user, request, template_id)
+        await _own_recurring(user, template_id)
+        await db[prec.COLLECTION].update_one({"id": template_id}, {"$set": {"active": False, "updated_at": _iso(_now())}})
+        await audit.record(action="provider_recurring_invoice.paused", user=user, request=request, resource_type="provider_recurring_invoice", resource_id=template_id)
+        return {"ok": True, "active": False}
+
+    @router.post("/service-provider/recurring-invoices/{template_id}/resume")
+    async def resume_recurring(template_id: str, request: Request, user=Depends(get_current_user)):
+        await _recurring_gate(user, request, template_id)
+        await _own_recurring(user, template_id)
+        await db[prec.COLLECTION].update_one({"id": template_id}, {"$set": {"active": True, "updated_at": _iso(_now())}})
+        await audit.record(action="provider_recurring_invoice.resumed", user=user, request=request, resource_type="provider_recurring_invoice", resource_id=template_id)
+        return {"ok": True, "active": True}
+
+    @router.delete("/service-provider/recurring-invoices/{template_id}")
+    async def end_recurring(template_id: str, request: Request, user=Depends(get_current_user)):
+        await _recurring_gate(user, request, template_id)
+        await _own_recurring(user, template_id)
+        ts = _iso(_now())
+        await db[prec.COLLECTION].update_one({"id": template_id}, {"$set": {"active": False, "ended_at": ts, "end_date": _now().date().isoformat(), "updated_at": ts}})
+        await audit.record(action="provider_recurring_invoice.ended", user=user, request=request, resource_type="provider_recurring_invoice", resource_id=template_id)
+        return {"ok": True}
+
+    async def _materialize_recurring(today: date) -> Dict[str, int]:
+        """Create today's invoices from active templates, once per period."""
+        rows = await db[prec.COLLECTION].find({"active": True}, {"_id": 0}).to_list(length=5000)
+        generated = skipped = 0
+        for tpl in rows:
+            if not prec.runs_on(tpl, today):
+                continue
+            key = prec.period_key(tpl, today)
+            if tpl.get("last_run_period") == key or await db.provider_invoices.find_one(
+                    {"recurring_invoice_id": tpl["id"], "period_key": key}, {"_id": 0, "id": 1}):
+                skipped += 1
+                continue
+            provider = await db.users.find_one({"id": tpl["provider_user_id"]}, {"_id": 0}) or {}
+            if not capability_granted(await resolve_provider_entitlements(db, provider), prec.CAPABILITY):
+                skipped += 1  # the plan lapsed; the template waits, nothing is created
+                continue
+            subtotal, discount, tax_rate, tax_amount, total = compute_provider_invoice_money(tpl["items"], tpl.get("discount"), tpl.get("tax_rate"))
+            invoice_id = f"pinv_{uuid.uuid4().hex[:24]}"
+            due = today + timedelta(days=int(tpl.get("due_days") or 0))
+            doc = {
+                "id": invoice_id, "barn_id": tpl.get("barn_id"), "provider_user_id": tpl["provider_user_id"],
+                "provider_id": None, "provider_name": tpl.get("provider_name"), "horse_id": tpl.get("horse_id"),
+                "horse_name": tpl.get("horse_name"), "owner_id": tpl.get("owner_id"), "items": tpl["items"],
+                "subtotal": subtotal, "discount": discount, "tax_rate": tax_rate, "tax_amount": tax_amount, "total": total,
+                "due_date": due.isoformat(), "notes": tpl.get("notes") or tpl.get("description"), "status": "open",
+                "created_at": _iso(_now()), "source": "recurring", "recurring_invoice_id": tpl["id"], "period_key": key,
+                **(tpl.get("payee") or {}),
+            }
+            await db.provider_invoices.insert_one(doc)
+            await db[prec.COLLECTION].update_one({"id": tpl["id"]}, {"$set": {"last_run_period": key, "last_invoice_id": invoice_id, "updated_at": _iso(_now())}})
+            await _notify_owner_invoice(doc, "created", prec.created_text(doc))
+            generated += 1
+        return {"templates": len(rows), "generated": generated, "skipped": skipped}
+
+    async def _remind_unpaid(today: date) -> Dict[str, int]:
+        """Reminders on unpaid invoices whose provider is on the plan, once per
+        stage, never more than one per invoice per day; muted owners skipped."""
+        rows = await db.provider_invoices.find({"status": "open"}, {"_id": 0}).to_list(length=10000)
+        sent = 0
+        granted_cache: Dict[str, bool] = {}
+        for inv in rows:
+            stages = prec.reminders_due(inv, today)
+            if not stages:
+                continue
+            pid = inv.get("provider_user_id") or ""
+            if pid not in granted_cache:
+                provider = await db.users.find_one({"id": pid}, {"_id": 0}) or {}
+                granted_cache[pid] = capability_granted(await resolve_provider_entitlements(db, provider), prec.CAPABILITY)
+            if not granted_cache[pid]:
+                continue
+            muted = await db.provider_care_schedules.find_one(
+                {"provider_user_id": pid, "owner_user_ids": inv.get("owner_id"), "muted_by_owner": True}, {"_id": 0, "id": 1})
+            if muted:
+                continue
+            stamps = dict(inv.get("reminders_sent") or {})
+            for stage in stages:
+                await _notify_owner_invoice(inv, f"reminder_{stage}", prec.reminder_text(inv, stage, today))
+                stamps[stage] = _iso(_now())
+                sent += 1
+            await db.provider_invoices.update_one({"id": inv["id"]}, {"$set": {"reminders_sent": stamps}})
+        return {"open_invoices": len(rows), "reminders_sent": sent}
+
+    async def run_invoice_automation(today: Optional[date] = None) -> Dict[str, Any]:
+        day = today or _now().date()
+        return {"day": day.isoformat(), "recurring": await _materialize_recurring(day), "reminders": await _remind_unpaid(day)}
+
+    @router.post("/admin/provider-invoices/run")
+    async def run_automation_now(request: Request, user=Depends(get_current_user)):
+        if not has_platform_role(user, "super_admin", "platform_admin", "billing_admin", "ops_admin"):
+            raise HTTPException(403, "Platform authority required.")
+        result = await run_invoice_automation()
+        await audit.record(action="admin.provider_invoices.automation_run", user=user, request=request,
+                           resource_type="provider_invoice", resource_id="pass", metadata=result)
+        return result
+
+    router.run_invoice_automation = run_invoice_automation  # for the lifespan loop
 
     @router.get("/provider-invoices")
     async def list_owner_provider_invoices(user=Depends(get_current_user)):
@@ -754,3 +961,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"ok": True}
 
     return router
+
+
+async def run_daily_invoice_automation(db) -> Dict[str, Any]:
+    """Entry point for the lifespan loop (FD-2026-09-28-38 item 5)."""
+    r = build_router(db=db, get_current_user=lambda: None)
+    return await r.run_invoice_automation()
