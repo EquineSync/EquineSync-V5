@@ -61,7 +61,7 @@ PREMIUM_CAPABILITIES: Dict[str, str] = {
     "messaging": "Provider messaging (routes/provider_messaging.py; grant- and ID-scoped, through the shared minor-safety path, in-app delivery)",
     # FD-2026-09-28-38 items 3 to 6: approved for the Provider plan, each
     # disabled_pending_verification until its slice is built and proved.
-    "client_invites": "Provider-initiated client invites: a provider adds an owner and requests access (FD-2026-09-28-38 item 3; not built)",
+    "client_invites": "Provider-initiated client access requests: a provider adds a client by email, the owner approves choosing horses (FD-2026-09-28-38 item 3, Phase A, routes/provider_client_requests.py)",
     "care_reminders": "Care reminders to clients under the provider's name, such as the farrier cycle or a vaccine due (item 4; not built)",
     "recurring_invoices": "Recurring invoices and automatic payment reminders (item 5; not built)",
     "branded_invoices": "Branded invoices and receipts with the provider's logo (item 6; not built)",
@@ -77,7 +77,9 @@ PREMIUM_CAPABILITIES: Dict[str, str] = {
 # staging with this build before it is promoted (docs/STORAGE_PROOF_RUNBOOK.md).
 # messaging joined on 22 Sep 2026 (G1 A8): route gate, UI card, audit and tests in
 # routes/provider_messaging.py, core/provider_messaging.py, test_service_provider_messaging.py.
-VERIFIED_CAPABILITIES: frozenset = frozenset({"client_notes", "advanced_reporting", "document_uploads", "messaging"})
+# client_invites verified 29 Sep 2026 (FD-2026-09-28-38 item 3, Phase A): routes/provider_client_requests.py
+# gates every provider route; the dashboard reads capabilities.client_invites.
+VERIFIED_CAPABILITIES: frozenset = frozenset({"client_notes", "advanced_reporting", "document_uploads", "messaging", "client_invites"})
 
 STATE_GRANTED = "granted"
 STATE_LOCKED = "locked"                       # verified capability, plan does not include it

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, CalendarDays, Download, FileSpreadsheet, FileText, HeartPulse, RefreshCw, Stethoscope } from "lucide-react";
+import { AlertTriangle, CalendarDays, Download, FileSpreadsheet, FileText, HeartPulse, RefreshCw, Stethoscope, Users } from "lucide-react";
 import axios from "axios";
 import { toast } from "sonner";
 import { api, fmtDate } from "../../lib/api";
@@ -66,6 +66,7 @@ export default function ServiceProviderDashboard() {
   const reportingState = capabilities.advanced_reporting || "locked";
   const documentsState = capabilities.document_uploads || "locked";
   const messagingState = capabilities.messaging || "locked";
+  const clientInvitesState = capabilities.client_invites || "locked";
   const isPremium = Boolean(entitlements.premium);
 
   return (
@@ -166,6 +167,7 @@ export default function ServiceProviderDashboard() {
 
           <ProviderDocumentsCard state={documentsState} horses={data.shared_horses || []} />
           <HorseCertificatesCard horses={data.shared_horses || []} />
+          <ProviderClientsCard state={clientInvitesState} />
           <ProviderMessagesCard state={messagingState} horses={data.shared_horses || []} />
 
           <Panel
@@ -325,6 +327,105 @@ const sha256Hex = async (file) => {
 const MESSAGING_COPY = {
   locked: "Messaging with a horse's owner and barn staff is a Service Provider Premium capability. Upgrade from Billing to write about the horses you hold grants for.",
   disabled_pending_verification: "Provider messaging is not yet available.",
+};
+
+// FD-2026-09-28-38 item 3, Phase A: a provider on the Provider plan adds a client
+// by email. The owner approves in their portal, choosing which horses; the
+// resulting grants appear in Shared Horses. Nothing is shared until they approve.
+const CLIENTS_COPY = {
+  locked: "Adding clients by email is part of the Provider plan. Upgrade from Billing to request access to a client's horses.",
+  disabled_pending_verification: "Client invites are not yet available.",
+};
+const REQUEST_TONE = { pending: "warning", approved: "success", declined: "neutral", cancelled: "neutral", expired: "neutral" };
+
+const ProviderClientsCard = ({ state }) => {
+  const granted = state === "granted";
+  const [items, setItems] = useState([]);
+  const [email, setEmail] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState(null);
+
+  const load = useCallback(() => {
+    if (!granted) return;
+    api.get("/service-provider/client-requests").then((r) => setItems(Array.isArray(r.data) ? r.data : [])).catch(() => setItems([]));
+  }, [granted]);
+  useEffect(() => { load(); }, [load]);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (!email.trim()) { toast.error("Enter the client's email address."); return; }
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api.post("/service-provider/client-requests", { email: email.trim(), message: message.trim() || null });
+      toast.success("Request sent. Your client will see it in EquineSync and by email; nothing is shared until they approve.");
+      setEmail(""); setMessage("");
+      load();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      setNotice((detail && (detail.message || detail)) || err?.message || "Could not send the request.");
+    } finally { setBusy(false); }
+  };
+
+  const cancel = async (id) => {
+    try {
+      await api.post(`/service-provider/client-requests/${id}/cancel`);
+      load();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not cancel the request.");
+    }
+  };
+
+  return (
+    <Card hover={false} className="mb-10" data-testid="provider-clients" data-client-invites-state={state}>
+      <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
+        <div className="flex items-center gap-2">
+          <Users className="w-4 h-4 text-equine-lilac" />
+          <h2 className="font-display text-2xl text-equine-ink">Clients</h2>
+        </div>
+        <StatusPill tone={granted ? "success" : "neutral"} testid="provider-clients-pill">
+          {granted ? "Included in the Provider plan" : labelFor(state)}
+        </StatusPill>
+      </div>
+      {!granted && (
+        <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-clients-locked">
+          {CLIENTS_COPY[state] || CLIENTS_COPY.locked}
+        </div>
+      )}
+      {granted && (
+        <>
+          <p className="text-[12.5px] text-equine-inkMuted mb-3">Add a client by the email they use on EquineSync. They choose which horses to share with you; nothing is shared until they approve.</p>
+          <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4" data-testid="provider-client-request-form">
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Client's email" className="input-luxe" data-testid="provider-client-request-email" />
+            <input value={message} onChange={(e) => setMessage(e.target.value)} placeholder="A note they will see (optional)" className="input-luxe" data-testid="provider-client-request-message" />
+            <div><button type="submit" disabled={busy} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-client-request-send">{busy ? "Sending" : "Send request"}</button></div>
+          </form>
+          {notice && <div className="text-[12.5px] text-equine-clay mb-3" role="status" data-testid="provider-client-request-notice">{notice}</div>}
+          {items.length === 0 ? (
+            <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-clients-empty">No client requests yet.</div>
+          ) : (
+            <div className="space-y-2" data-testid="provider-client-requests">
+              {items.map((row) => (
+                <div key={row.id} className="flex items-center justify-between gap-3 flex-wrap rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-2.5 text-[13px]" data-testid={`provider-client-request-${row.id}`}>
+                  <div>
+                    <div className="text-equine-ink">{row.owner_name || row.owner_email}</div>
+                    <div className="text-[12px] text-equine-inkMuted">{row.owner_email}{row.status === "approved" ? ` · ${(row.horse_ids || []).length} horse${(row.horse_ids || []).length === 1 ? "" : "s"} shared` : ""}</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <StatusPill tone={REQUEST_TONE[row.status] || "neutral"}>{row.status}</StatusPill>
+                    {row.status === "pending" && (
+                      <button type="button" onClick={() => cancel(row.id)} className="btn-secondary text-[12px] !py-1 !px-2.5" data-testid={`provider-client-request-cancel-${row.id}`}>Cancel</button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </Card>
+  );
 };
 
 const ProviderMessagesCard = ({ state, horses }) => {
