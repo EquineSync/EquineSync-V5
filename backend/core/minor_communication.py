@@ -655,6 +655,7 @@ NOTICE_TEMPLATE_ALLOWLIST = frozenset({
     "email_verified_app_download",      # routes/auth.py: post-verification app link
     "password_reset",                   # routes/auth.py: password reset link
     "onboarding_invite",                # routes/invites.py, routes/student_guardians.py: accept link
+    "provider_client_request_signup",   # routes/provider_client_requests.py: signup link to an address with no account (FD-2026-09-28-38 item 3, Phase B)
     "onboarding_nudge",                 # routes/reports.py: setup reminder to a facility admin
     "provider_kyc_notice",              # core/provider_kyc.py: KYC step-up to a provider (an adult)
     "subscription_lifecycle",           # services/subscription_email_dispatcher.py: billing to the account holder
