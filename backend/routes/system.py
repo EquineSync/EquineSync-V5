@@ -118,7 +118,7 @@ def build_router(db) -> APIRouter:
                 import stripe as _stripe
 
                 def _lookup():
-                    return _stripe.StripeClient(key).v1.accounts.retrieve()
+                    return _stripe.StripeClient(key).v1.accounts.retrieve_current()
 
                 acct = await asyncio.wait_for(asyncio.to_thread(_lookup), timeout=6)
                 acct_obj = acct if isinstance(acct, dict) else acct.to_dict()
