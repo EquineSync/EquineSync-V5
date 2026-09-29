@@ -59,6 +59,7 @@ from core import signup_requirements as signup_rules
 from core import signup_profile_types as profile_types
 from core import limited_trial
 from core import horse_ledger_grants, leasee_grants
+from core import provider_client_requests
 
 logger = logging.getLogger(__name__)
 
@@ -419,6 +420,7 @@ def build_router(db) -> APIRouter:
         # existed becomes active now (same barn only).
         await leasee_grants.activate_pending_grants(db, user)
         await horse_ledger_grants.activate_pending_grants(db, user)  # FD-27
+        await provider_client_requests.attach_pending_requests(db, user)  # FD-2026-09-28-38 item 3, Phase B
         # Issue + send an email-verification token (best-effort; never blocks signup).
         verify_ttl = email_verify_ttl_hours()
         raw_verify = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, verify_ttl)
@@ -594,6 +596,7 @@ def build_router(db) -> APIRouter:
         # existed becomes active now (same barn only).
         await leasee_grants.activate_pending_grants(db, user)
         await horse_ledger_grants.activate_pending_grants(db, user)  # FD-27
+        await provider_client_requests.attach_pending_requests(db, user)  # FD-2026-09-28-38 item 3, Phase B
         # Best-effort verification email (never blocks signup).
         verify_ttl = email_verify_ttl_hours()
         raw_verify = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, verify_ttl)

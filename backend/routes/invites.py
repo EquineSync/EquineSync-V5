@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr
 
 from core import horse_ledger_grants, leasee_grants
+from core import provider_client_requests
 from core.account_memberships import upsert_invite_membership
 from core.tenancy import find_barn_doc, PRIMARY_BARN_ID, barn_filter, resolve_barn_id
 from core import audit
@@ -311,6 +312,7 @@ def build_router(
             # invite's barn become active once the account is in that barn.
             await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn})
             await horse_ledger_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn})
+            await provider_client_requests.attach_pending_requests(db, accepted_user)  # FD-2026-09-28-38 item 3, Phase B
             await db.invites.update_one(
                 {"id": inv["id"]},
                 {"$set": {"status": "accepted",

@@ -277,6 +277,10 @@ export default function Signup() {
   const initialEnrollment = params.get("enrollment");
   const initialProfileType = params.get("profile_type");
   const requestedTier = params.get("tier");
+  // FD-2026-09-28-38 item 3, Phase B: a provider's client-request email links
+  // here with the address the request was made for, so the request attaches
+  // to the account they create.
+  const prefilledEmail = (params.get("email") || "").trim();
   const selectedEnrollment = ENROLLMENT_CONTEXT_BY_ID[initialProfileType]
     || ENROLLMENT_CONTEXT_BY_ID[initialEnrollment]
     || ENROLLMENT_PATH_BY_ROLE[initialRole];
@@ -304,7 +308,7 @@ export default function Signup() {
   const [form, setForm] = useState({
     first_name: "",
     last_name: "",
-    email: "",
+    email: prefilledEmail,
     phone: "",
     password: "",
     location: "",
