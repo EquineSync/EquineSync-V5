@@ -413,7 +413,7 @@ const ProviderClientsCard = ({ state }) => {
                     <div className="text-[12px] text-equine-inkMuted">{row.owner_email}{row.status === "approved" ? ` · ${(row.horse_ids || []).length} horse${(row.horse_ids || []).length === 1 ? "" : "s"} shared` : ""}</div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <StatusPill tone={REQUEST_TONE[row.status] || "neutral"}>{row.status}</StatusPill>
+                    <StatusPill tone={REQUEST_TONE[row.status] || "neutral"}>{row.status === "pending" && row.awaiting_signup ? "awaiting signup" : row.status}</StatusPill>
                     {row.status === "pending" && (
                       <button type="button" onClick={() => cancel(row.id)} className="btn-secondary text-[12px] !py-1 !px-2.5" data-testid={`provider-client-request-cancel-${row.id}`}>Cancel</button>
                     )}

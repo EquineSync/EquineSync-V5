@@ -117,11 +117,63 @@ def test_request_notifies_the_owner_and_records_mail(monkeypatch):
     assert _client(db, PROVIDER).post("/api/service-provider/client-requests", json={"email": "owner@example.com"}).status_code == 409
 
 
-def test_unknown_email_is_phase_b_not_yet(monkeypatch):
+def test_unknown_email_creates_a_waiting_request_with_a_signup_email(monkeypatch):
+    """Phase B: the client is not on EquineSync yet; the request waits and the
+    email carries a signup link with the address prefilled."""
+    monkeypatch.setenv("RESEND_API_KEY", "")
+    monkeypatch.setenv("APP_BASE_URL", "https://www.example.com")
+    db = _db_with_premium_provider()
+    r = _client(db, PROVIDER).post("/api/service-provider/client-requests", json={"email": "New.Owner@example.com"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "pending" and body["owner_user_id"] is None and body["awaiting_signup"] is True
+    assert body["owner_email"] == "new.owner@example.com"
+    assert db.notifications.rows == []  # nobody to notify in-app yet
+    row = db.provider_client_requests.rows[0]
+    assert row["mail"]["status"] in ("dev_logged", "sent", "error")
+    # Duplicate waiting request to the same address is refused.
+    assert _client(db, PROVIDER).post("/api/service-provider/client-requests", json={"email": "new.owner@example.com"}).status_code == 409
+
+
+def test_waiting_request_attaches_when_the_client_signs_up_and_is_then_approvable(monkeypatch):
     monkeypatch.setenv("RESEND_API_KEY", "")
     db = _db_with_premium_provider()
-    r = _client(db, PROVIDER).post("/api/service-provider/client-requests", json={"email": "nobody@example.com"})
-    assert r.status_code == 404 and "sign up" in r.json()["detail"]
+    created = _client(db, PROVIDER).post("/api/service-provider/client-requests", json={"email": "new.owner@example.com"}).json()
+
+    import asyncio
+    new_owner = {"id": "owner-9", "email": "New.Owner@example.com", "role": "horse_owner", "full_name": "Nina New"}
+    db.users.rows.append(dict(new_owner))
+    db.horses.rows.append({"id": "h9", "name": "Pip", "barn_id": "barn-1", "owner_id": "owner-9"})
+    assert asyncio.run(pcr.attach_pending_requests(db, new_owner)) == 1
+    row = db.provider_client_requests.rows[0]
+    assert row["owner_user_id"] == "owner-9" and row["awaiting_signup"] is False and row["owner_name"] == "Nina New"
+    # A second signup with the same email attaches nothing more.
+    assert asyncio.run(pcr.attach_pending_requests(db, new_owner)) == 0
+
+    owner = _client(db, new_owner)
+    mine = owner.get("/api/me/client-requests").json()
+    assert [r["id"] for r in mine["requests"]] == [created["id"]] and [h["id"] for h in mine["horses"]] == ["h9"]
+    ok = owner.post(f"/api/me/client-requests/{created['id']}/approve", json={"horse_ids": ["h9"]})
+    assert ok.status_code == 200 and len(db.horse_access_grants.rows) == 1
+    assert db.horse_access_grants.rows[0]["grantee_user_id"] == "vet-1" and db.horse_access_grants.rows[0]["horse_id"] == "h9"
+
+
+def test_expired_waiting_request_does_not_attach(monkeypatch):
+    monkeypatch.setenv("RESEND_API_KEY", "")
+    db = _db_with_premium_provider()
+    _client(db, PROVIDER).post("/api/service-provider/client-requests", json={"email": "late@example.com"})
+    db.provider_client_requests.rows[0]["expires_at"] = "2020-01-01T00:00:00+00:00"
+    import asyncio
+    assert asyncio.run(pcr.attach_pending_requests(db, {"id": "owner-late", "email": "late@example.com"})) == 0
+    assert db.provider_client_requests.rows[0]["owner_user_id"] is None
+
+
+def test_signup_routes_and_invite_acceptance_call_the_attach_hook():
+    here = os.path.dirname(__file__)
+    auth_src = open(os.path.join(here, "..", "routes", "auth.py")).read()
+    invites_src = open(os.path.join(here, "..", "routes", "invites.py")).read()
+    assert auth_src.count("provider_client_requests.attach_pending_requests(db, user)") == 2
+    assert "provider_client_requests.attach_pending_requests(db, accepted_user)" in invites_src
 
 
 def test_owner_approves_choosing_horses_and_grants_are_created(monkeypatch):

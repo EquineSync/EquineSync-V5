@@ -293,7 +293,7 @@ KNOWN_DELIVERY_CALL_SITES = {
     "routes/student_guardians.py": "notice: onboarding_invite to a guardian",
     "routes/reports.py": "notice: onboarding_nudge to a facility admin",
     "core/provider_kyc.py": "notice: provider_kyc_notice to a provider",
-    "routes/provider_client_requests.py": "chokepoint: the client-request email to an owner resolves through resolve_delivery_recipients (FD-2026-09-28-38 item 3)",
+    "routes/provider_client_requests.py": "chokepoint: the client-request email to a known owner resolves through resolve_delivery_recipients; the signup link to an address with no account is the allowlisted provider_client_request_signup notice (FD-2026-09-28-38 item 3)",
     "services/subscription_email_dispatcher.py": "notice: subscription_lifecycle to the account holder",
 }
 

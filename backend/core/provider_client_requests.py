@@ -54,6 +54,10 @@ def provider_category(provider: Dict[str, Any]) -> str:
 
 
 def new_request(*, provider: Dict[str, Any], owner: Dict[str, Any], message: Optional[str], now: datetime) -> Dict[str, Any]:
+    """`owner` is the matched user, or for Phase B a bare {"email": ...} for a
+    client not yet on EquineSync; the request then waits (`owner_user_id`
+    None, `awaiting_signup` True) until `attach_pending_requests` runs for the
+    account that signs up with that email."""
     ts = iso(now)
     return {
         "id": f"pcr_{uuid.uuid4().hex[:24]}",
@@ -65,6 +69,7 @@ def new_request(*, provider: Dict[str, Any], owner: Dict[str, Any], message: Opt
         "owner_user_id": owner.get("id"),
         "owner_email": (owner.get("email") or "").strip().lower(),
         "owner_name": owner.get("full_name"),
+        "awaiting_signup": not bool(owner.get("id")),
         "status": STATUS_PENDING,
         "message": (message or "").strip()[:500] or None,
         "horse_ids": [],
@@ -135,3 +140,32 @@ async def approve(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse_ids: 
         "decided_at": ts, "updated_at": ts,
     }})
     return {**row, "status": STATUS_APPROVED, "horse_ids": list(horse_ids), "grant_ids": grant_ids, "decided_at": ts}
+
+
+async def attach_pending_requests(db, user: Dict[str, Any], *, now: Optional[datetime] = None) -> int:
+    """Phase B: a client who signs up with the email a provider requested by
+    finds the request waiting. Called from both signup routes and from invite
+    acceptance for a new user. Expired requests are left alone. Returns the
+    number attached."""
+    email = (user.get("email") or "").strip().lower()
+    uid = user.get("id")
+    if not email or not uid:
+        return 0
+    current = now or now_utc()
+    try:
+        rows = await db[COLLECTION].find(
+            {"owner_email": email, "owner_user_id": None, "status": STATUS_PENDING}, {"_id": 0},
+        ).to_list(length=50)
+    except Exception:
+        return 0
+    attached = 0
+    for row in rows:
+        if is_expired(row, current):
+            continue
+        ts = iso(current)
+        await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {
+            "owner_user_id": uid, "owner_name": user.get("full_name"), "awaiting_signup": False,
+            "attached_at": ts, "updated_at": ts,
+        }})
+        attached += 1
+    return attached
