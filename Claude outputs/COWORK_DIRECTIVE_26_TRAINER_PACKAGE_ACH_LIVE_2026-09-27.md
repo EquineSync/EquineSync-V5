@@ -56,6 +56,8 @@ Record on the Directive 9 status sheet, tab `directive 26`. Evidence under `evid
 
 - **26.9 and 26.13, bank account entry (F-26-7).** Use the Link (Financial Connections) path on Stripe's page, which verifies instantly; manual account entry parks the payment on microdeposit verification for a day and debits nothing meanwhile. From promotion 32 the Sessions require instant verification, so manual entry is no longer offered.
 
+- **F-26-8 (28 Sep, found at 26.14).** The 26.2 backfill wrote Consult's derived fields under the percentage-only schedule ($1.07); the $2.00 minimum (FD-2026-09-28-39) changed the derived price to $3.00 without a recompute. No reader shows the stale figure: every API route recomputes at read, and purchases are priced at purchase time. The record is corrected by `python -m scripts.backfill_trainer_package_pricing --recompute` (dry run) then `--recompute --apply` on production once promotion 36 is live; expect one row, Consult, 107c to 300c, audit row `admin.trainer_package.pricing_recomputed`. Rule going forward: any fee-schedule change is followed by a `--recompute` run.
+
 ## Boundaries
 
 Cowork does not set the Stripe payment method or the webhook events; the founder does (26.5, 26.6). Cowork does not move any flag but the one named in 26.10, and only on "apply". The returned-payment fee is recorded as due on a failed transfer; nothing collects it yet, and no one should attempt to. Refunds of bank-transfer purchases are slice three and are not part of this proof.
