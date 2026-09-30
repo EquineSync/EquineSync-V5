@@ -54,3 +54,21 @@ Record on the Directive 9 status sheet, tab `directive 27`. Evidence under `evid
 ## Boundaries
 
 Cowork writes the two flags only on "apply", one at a time, through the single-variable endpoint. Cowork does not touch Stripe payment methods or endpoints; the founder does (27.15). No refund is part of this proof. SR-04 applies to any script touched during the directive.
+
+## Amendment 1 (30 Sep 2026): the flag goes on before the barn's onboarding
+
+The founder's 27.3 attempt answered "requires approval". That is the app's own gate, not Stripe: `POST /billing/connect/onboarding-link` runs `_require_live_barn_invoices_guard()` before it creates the Express account, exactly as the trainer and provider onboarding routes do, and Directive 25 turned `STRIPE_LIVE_TRAINER_PACKAGES_ENABLED` on and restarted the API (25.6 to 25.9) before the trainer onboarded (25.10). The order in this directive as first written was wrong on the session's side. Corrected order, replacing the tables above where they differ:
+
+| Step | Who | Action | Evidence |
+| --- | --- | --- | --- |
+| 27.1, 27.2 | Cowork | Done 30 Sep 02:xxZ: endpoints `we_1UGQPaJLyFSImf6YpDGYEKWk` (platform: completed, account.updated) and `we_1UGZAaJLyFSImf6YTLocWVzt` (connect: account.updated); no barn holds a Connect account; both barn flags absent. | Recorded. |
+| 27.7 | Cowork | Founder stop: change list, names only: `STRIPE_LIVE_BARN_INVOICES_ENABLED=true` on `equine-sync-api`. `STRIPE_LIVE_BARN_INVOICE_ACH_ENABLED` stays absent. | The list. |
+| 27.8 | Cowork | On "apply": the single-variable write, read back by key. An API env write does not restart the service (F-26-2). | HTTP code, changed-key list. |
+| 27.9 | Session | Restart: a Render deploy of the current `release/production` commit (123caee or later); readiness 200 from the new instance. This is the 26.12 shape, not a code promotion. | Deploy id, `started_at`. |
+| 27.3 | Founder | Only after 27.9 is named: signed in as the UAT barn manager (`UAT_MANAGER_LOGIN_PRODUCTION`) on www at `/billing`, the payouts panel, "Start onboarding"; complete Stripe's Express form with the founder's own identity and bank. Never run it twice: a second Express account for the same barn is a support incident. | Screenshot of the panel state after return. |
+| 27.4 | Cowork | As written. | |
+| 27.5, 27.6 | Founder, Cowork | As written; the New invoice form sits below the payouts panel on the same page. | |
+| 27.10 to 27.14 | | As written (Part B proof and Part C hand-back). The flag is already on, so no second change list precedes the owner's payment. | |
+| Part D | | As written; the async event pair on the barn platform endpoint precedes the ACH flag. | |
+
+The exposure created by turning the flag on before any barn has a Connect account is nil: the payment route also requires the barn's `stripe_connect_status == "active"`, so no invoice becomes payable until 27.3 completes, and only the UAT barn will complete it.
