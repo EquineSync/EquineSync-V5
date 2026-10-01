@@ -110,5 +110,8 @@
       "^react-router/dom$": "<rootDir>/node_modules/react-router/dist/development/dom-export.js",
       "^@/(.*)$": "<rootDir>/src/$1"
     }
+  },
+  "engines": {
+    "node": "24.x"
   }
 }

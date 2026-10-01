@@ -129,7 +129,9 @@ async def _main() -> None:
                 "outcome": "success",
                 "metadata": {
                     **{k: plan[k] for k in ("legacy_price", "trainer_proceeds_cents", "platform_service_fee_cents", "package_price_cents")},
-                    "decision": "FD-2026-09-27-37 decision 5",
+                    # A recompute exists because of FD-39 (one schedule, $2 minimum);
+                    # the first backfill was FD-37 decision 5 (Cowork note, 30 Sep).
+                    "decision": "FD-2026-09-28-39" if args.recompute else "FD-2026-09-27-37 decision 5",
                     "script": "scripts/backfill_trainer_package_pricing.py",
                 },
             })
