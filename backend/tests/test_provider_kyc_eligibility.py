@@ -890,3 +890,24 @@ def test_apply_account_update_on_a_barn_writes_eligibility_and_legacy_status():
     assert barn["stripe_connect_status"] == pp.CONNECT_STATUS_ACTIVE
     assert barn["payout_eligibility"]["stripe_status"] == "eligible"
 
+
+def test_reminder_tick_reminds_a_barn_s_admins_before_its_deadline():
+    """F-27-2 follow-up (Cowork, 1 Oct 2026): when Stripe attaches a deadline to
+    a barn's account, the countdown reminders reach the barn's admins."""
+    db = _DB()
+    deadline = datetime.now(timezone.utc) + timedelta(days=6)
+    elig = kyc.build_eligibility(_account(id="acct_barn_9", requirements={
+        "currently_due": ["individual.ssn_last_4"], "current_deadline": int(deadline.timestamp())}))
+    db.barns.rows.append({"id": "barn-9", "name": "Pilot Stable", "stripe_connect_account_id": "acct_barn_9",
+                          "payout_eligibility": elig})
+    db.users.rows.extend([
+        {"id": "u-mgr", "barn_id": "barn-9", "role": "barn_manager", "email": "m@example.test", "full_name": "M"},
+        {"id": "u-grm", "barn_id": "barn-9", "role": "groom", "email": "g@example.test", "full_name": "G"},
+    ])
+
+    asyncio.run(kyc.run_provider_kyc_reminder_tick(db, offsets_days=(7,)))
+
+    told = sorted(n["user_id"] for n in db.notifications.rows)
+    assert told == ["u-mgr"]
+    assert "Pilot Stable" in db.notifications.rows[0]["summary"]
+
