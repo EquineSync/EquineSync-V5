@@ -434,6 +434,16 @@ async def barn_recipients(db, barn: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
+async def recipients_for(db, target: Dict[str, Any], row: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Who is told about this account: the individual, the practice's
+    representative or owners, or the barn's admins, owners and managers."""
+    if target is _INDIVIDUAL_TARGET:
+        return [row]
+    if target is _BARN_TARGET:
+        return await barn_recipients(db, row)
+    return await practice_recipients(db, row)
+
+
 async def resolve_account_target(db, account_obj: Dict[str, Any]):
     """Find the row that owns a Stripe Account: by stored account id first,
     then by the metadata we stamped at creation. Individuals are checked
@@ -448,12 +458,7 @@ async def resolve_account_target(db, account_obj: Dict[str, Any]):
             if meta_id:
                 row = await coll.find_one({"id": meta_id}, {"_id": 0})
         if row:
-            if target is _INDIVIDUAL_TARGET:
-                recipients = [row]
-            elif target is _BARN_TARGET:
-                recipients = await barn_recipients(db, row)
-            else:
-                recipients = await practice_recipients(db, row)
+            recipients = await recipients_for(db, target, row)
             return target, row, recipients
     return None
 
@@ -616,8 +621,10 @@ async def run_provider_kyc_reminder_tick(db, *, now: Optional[datetime] = None,
             if not deadline or effective_status(elig, current) not in (PENDING_VERIFICATION, RESTRICTED):
                 continue
             stats["scanned"] += 1
-            recipients = [row] if target is _INDIVIDUAL_TARGET else await practice_recipients(db, row)
-            prefix = f"{row.get('name')}: " if target is _PRACTICE_TARGET and row.get("name") else ""
+            # F-27-2 follow-up (1 Oct 2026): barns reminded like practices, not
+            # routed through practice membership where a barn has none.
+            recipients = await recipients_for(db, target, row)
+            prefix = f"{row.get('name')}: " if target in (_PRACTICE_TARGET, _BARN_TARGET) and row.get("name") else ""
             already = set(elig.get("reminders_sent") or [])
             remaining = deadline - current
             for days in sorted(offsets_days, reverse=True):
