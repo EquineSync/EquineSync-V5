@@ -134,5 +134,7 @@ MongoDB the same calls finish in milliseconds and the cost does not appear.
 `frontend/` must be installed with `npm ci --legacy-peer-deps` (React 19
 against packages still declaring React 18); CI's `frontend-build` job and the
 root `package.json` `build` script both do this. Node 24 per `NODE_VERSION`
-in `ci.yml` and `engines.node` in the root `package.json` (Vercel retired Node 20
-builds on 1 Oct 2026; `engines.node` is what Vercel reads).
+in `ci.yml` and `engines.node` in `frontend/package.json` (Vercel's root directory is
+`frontend/`, where `vercel.json` lives; Vercel retired Node 20 builds on 1 Oct
+2026 and reads `engines.node` from that package file). The root `package.json`
+carries the same pin for the repo-level build script.
