@@ -147,7 +147,9 @@ export const OWNER_NAVIGATION = [
       item(dashboardFor("owner"), "Training Notes", "training"),
       item(dashboardFor("owner"), "Health", "health"),
       item(dashboardFor("owner"), "Requests", "requests"),
-      item(dashboardFor("owner"), "Billing", "billing"),
+      // F-27-5 (1 Oct 2026): the owner's invoices, Pay flow, provider invoices
+      // and client requests live on the Owner Portal, not the dashboard.
+      item("/owner-portal", "Billing", "billing"),
       item("/community-help", "Community Help", "clipboard"),
       item("/owner-documents", "Documents", "documents"),
       item("/settings", "Profile", "settings"),
