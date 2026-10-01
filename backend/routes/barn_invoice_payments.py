@@ -44,6 +44,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from core.barn_platform_fee import FEE_STATUS_COLLECTED, FEE_STATUS_PENDING
 from core import connect_webhook_ledger as ledger
+from core import provider_kyc as kyc
 from core import platform_service_fee as psf
 from core.provider_payments import connect_status_from_account
 from core.stripe_client import construct_webhook_event, construct_webhook_event_any
@@ -197,16 +198,23 @@ def build_router(*, db) -> APIRouter:
                     summary = "checkout_without_invoice_metadata"
 
             elif event_type == "account.updated":
+                # F-27-2: the same KYC-1 sync as trainers and providers -- the
+                # seven-state payout_eligibility object plus the legacy four-value
+                # status, with step-up notification to the barn's admins.
                 account_id = obj.get("id")
                 if account_id:
-                    status = connect_status_from_account(obj)
-                    await db.barns.update_one(
-                        {"stripe_connect_account_id": account_id},
-                        {"$set": {
-                            "stripe_connect_status": status,
-                            "stripe_connect_updated_at": _iso(_now()),
-                        }},
-                    )
+                    legacy_status = connect_status_from_account(obj)
+                    elig = await kyc.apply_account_update(db, obj, request=request)
+                    if elig is None:
+                        # No barn carries this account (a delivery for another
+                        # surface's account, or one not yet stored): legacy write only.
+                        await db.barns.update_one(
+                            {"stripe_connect_account_id": account_id},
+                            {"$set": {
+                                "stripe_connect_status": legacy_status,
+                                "stripe_connect_updated_at": _iso(_now()),
+                            }},
+                        )
                     outcome, summary, resource_id = ledger.STATUS_OK, f"account_synced {account_id}", account_id
         except Exception as ex:
             logger.exception("stripe-barn-invoices webhook handler failed event=%s type=%s", event.get("id"), event_type)

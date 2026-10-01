@@ -349,6 +349,14 @@ function App() {
               <Route path="/health-care-logs" element={permit(<HealthCareLogs />, ROLE_GROUPS.care)} />
               <Route path="/weight-trends" element={permit(<WeightTrends />, ROLE_GROUPS.care)} />
               <Route path="/billing" element={permit(<Billing />, ROLE_GROUPS.financial)} />
+              {/* F-27-3: Stripe returns Express onboarding to these addresses; each
+                  lands on the page that hosts that surface's payouts panel. */}
+              <Route path="/billing/connect/complete" element={<Navigate to="/billing" replace />} />
+              <Route path="/billing/connect/refresh" element={<Navigate to="/billing" replace />} />
+              <Route path="/trainer/connect/complete" element={<Navigate to="/dashboard/trainer" replace />} />
+              <Route path="/trainer/connect/refresh" element={<Navigate to="/dashboard/trainer" replace />} />
+              <Route path="/service-provider/connect/complete" element={<Navigate to="/dashboard/service-provider" replace />} />
+              <Route path="/service-provider/connect/refresh" element={<Navigate to="/dashboard/service-provider" replace />} />
               <Route path="/billing/subscription" element={permit(<SubscriptionBilling />, ROLE_GROUPS.subscriptionBilling)} />
               <Route path="/billing/success" element={permit(<SubscriptionSuccess />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
               <Route path="/billing/trainer-packages/:purchaseId" element={permit(<TrainerPackagePurchase />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />

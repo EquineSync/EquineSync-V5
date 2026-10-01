@@ -391,7 +391,14 @@ _INDIVIDUAL_TARGET = {"collection": "users", "id_field": "user_id", "metadata_ke
 _PRACTICE_TARGET = {"collection": "provider_practices", "id_field": "practice_id",
                     "metadata_key": "equinesync_practice_id", "kind": "practice",
                     "where": "Provider > Payments > Practice"}
-TARGETS = (_INDIVIDUAL_TARGET, _PRACTICE_TARGET)
+# F-27-2 (Directive 27, 1 Oct 2026): barns carry an Express account too
+# (`POST /billing/connect/onboarding-link`); until this target existed the
+# barn webhook wrote only the legacy four-value status and no barn ever had
+# a payout_eligibility object.
+_BARN_TARGET = {"collection": "barns", "id_field": "barn_id", "metadata_key": "equinesync_barn_id",
+                "kind": "barn", "where": "Billing > Payouts"}
+TARGETS = (_INDIVIDUAL_TARGET, _PRACTICE_TARGET, _BARN_TARGET)
+_BARN_RECIPIENT_ROLES = ("admin", "barn_owner", "barn_manager")
 
 
 async def practice_recipients(db, practice: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -415,6 +422,18 @@ async def practice_recipients(db, practice: Dict[str, Any]) -> List[Dict[str, An
     return out
 
 
+async def barn_recipients(db, barn: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Who is told about a barn account's step-up or deadline: the barn's
+    active admins, owners and managers (the roles that may run onboarding)."""
+    rows = await db.users.find({"barn_id": barn.get("id")}, {"_id": 0}).to_list(500)
+    out: List[Dict[str, Any]] = []
+    for user in rows:
+        if user.get("role") in _BARN_RECIPIENT_ROLES and user.get("status", "active") == "active" \
+                and user.get("id") not in {u.get("id") for u in out}:
+            out.append(user)
+    return out
+
+
 async def resolve_account_target(db, account_obj: Dict[str, Any]):
     """Find the row that owns a Stripe Account: by stored account id first,
     then by the metadata we stamped at creation. Individuals are checked
@@ -429,9 +448,18 @@ async def resolve_account_target(db, account_obj: Dict[str, Any]):
             if meta_id:
                 row = await coll.find_one({"id": meta_id}, {"_id": 0})
         if row:
-            recipients = [row] if target is _INDIVIDUAL_TARGET else await practice_recipients(db, row)
+            if target is _INDIVIDUAL_TARGET:
+                recipients = [row]
+            elif target is _BARN_TARGET:
+                recipients = await barn_recipients(db, row)
+            else:
+                recipients = await practice_recipients(db, row)
             return target, row, recipients
     return None
+
+
+def _audit_barn_id(target: Dict[str, Any], row: Dict[str, Any]) -> Optional[str]:
+    return row.get("id") if target is _BARN_TARGET else row.get("barn_id")
 
 
 async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional[datetime] = None,
@@ -492,7 +520,7 @@ async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional
 
     if step_up:
         outstanding = _describe_outstanding(elig)
-        subject_name = row.get("name") if target is _PRACTICE_TARGET else None
+        subject_name = row.get("name") if target in (_PRACTICE_TARGET, _BARN_TARGET) else None
         prefix = f"{subject_name}: " if subject_name else ""
         deliveries = []
         for recipient in recipients:
@@ -511,7 +539,7 @@ async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional
                 now=current,
             ))
         await audit.record(
-            action="provider.kyc.step_up_required", actor_role="system", barn_id=row.get("barn_id"),
+            action="provider.kyc.step_up_required", actor_role="system", barn_id=_audit_barn_id(target, row),
             request=request, resource_type="stripe_connect_account", resource_id=account_id,
             metadata={**ident, "status": elig["status"], "reasons": elig["reasons"],
                       "current_deadline": elig["current_deadline"],
@@ -519,7 +547,7 @@ async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional
         )
     if status_changed and elig["stripe_status"] in (RESTRICTED, DISABLED):
         await audit.record(
-            action=f"provider.kyc.{elig['stripe_status']}", actor_role="system", barn_id=row.get("barn_id"),
+            action=f"provider.kyc.{elig['stripe_status']}", actor_role="system", barn_id=_audit_barn_id(target, row),
             request=request, resource_type="stripe_connect_account", resource_id=account_id,
             metadata={**ident, "from": previous_stripe_status, "reasons": elig["reasons"],
                       "disabled_reason": elig["disabled_reason"]},

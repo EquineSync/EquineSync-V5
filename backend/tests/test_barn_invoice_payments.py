@@ -149,6 +149,10 @@ class _FakeDB:
         self.notifications = _Collection([])
 
     def __getitem__(self, name):
+        # Collections the KYC-1 resolver probes (provider_practices, ...) are
+        # created empty on first access, as Mongo would.
+        if not hasattr(self, name):
+            setattr(self, name, _Collection([]))
         return getattr(self, name)
 
 
@@ -353,13 +357,15 @@ def test_live_onboarding_allowed_once_flag_is_on(monkeypatch):
 
 def test_connect_status_not_started_then_reflects_barn_row():
     client, db = _billing_client(_admin())
-    assert client.get("/api/billing/connect/status").json() == {
-        "status": pp.CONNECT_STATUS_NOT_STARTED, "stripe_connect_account_id": None,
-    }
+    body = client.get("/api/billing/connect/status").json()
+    assert (body["status"], body["stripe_connect_account_id"]) == (pp.CONNECT_STATUS_NOT_STARTED, None)
+    # F-27-2: the barn panel gets the same seven-state eligibility object as
+    # the trainer and provider panels.
+    assert body["payout_eligibility"]["status"] == "not_started"
     db.barns.rows.append(_onboarded_barn())
-    assert client.get("/api/billing/connect/status").json() == {
-        "status": "active", "stripe_connect_account_id": "acct_barn_1",
-    }
+    body = client.get("/api/billing/connect/status").json()
+    assert (body["status"], body["stripe_connect_account_id"]) == ("active", "acct_barn_1")
+    assert "payout_eligibility" in body
 
 
 def test_connect_status_requires_barn_management_role():
@@ -576,6 +582,32 @@ def test_webhook_account_updated_syncs_barn_connect_status(monkeypatch):
 
     assert r.status_code == 200, r.text
     assert db.barns.rows[0]["stripe_connect_status"] == pp.CONNECT_STATUS_ACTIVE
+
+
+def test_webhook_account_updated_writes_barn_payout_eligibility(monkeypatch):
+    """F-27-2 (Directive 27): the barn handler runs the same KYC-1 sync as
+    trainers and providers, so a barn carries the seven-state eligibility
+    object and not only the legacy four-value status."""
+    monkeypatch.delenv("STRIPE_BARN_INVOICE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.barns.rows.append(_onboarded_barn(stripe_connect_status="pending"))
+    client = _webhook_client(db)
+
+    r = client.post("/api/webhook/stripe-barn-invoices", json={
+        "id": "evt_kyc_1", "type": "account.updated",
+        "data": {"object": {"id": "acct_barn_1", "object": "account", "charges_enabled": True,
+                            "payouts_enabled": True, "details_submitted": True,
+                            "requirements": {"currently_due": [], "past_due": [], "eventually_due": [],
+                                             "pending_verification": [], "disabled_reason": None}}},
+    })
+
+    assert r.status_code == 200, r.text
+    barn = db.barns.rows[0]
+    assert barn["stripe_connect_status"] == pp.CONNECT_STATUS_ACTIVE
+    elig = barn["payout_eligibility"]
+    assert elig["details_submitted"] is True
+    assert elig["stripe_status"] == "eligible"
+    assert elig["currently_due"] == [] and elig["past_due"] == []
 
 
 def _stripe_signature(payload: bytes, secret: str) -> str:

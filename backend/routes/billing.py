@@ -47,6 +47,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core.tenancy import barn_filter, stamp_barn
 from core import audit
+from core import provider_kyc as kyc
 from core import barn_platform_fee as barn_fee
 from core import platform_service_fee as psf
 from core.provider_payments import CONNECT_STATUS_NOT_STARTED
@@ -554,7 +555,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
         barn = await db.barns.find_one(
             {"id": barn_id},
-            {"_id": 0, "stripe_connect_account_id": 1, "name": 1},
+            {"_id": 0, "stripe_connect_account_id": 1, "name": 1, "payout_eligibility": 1},
         ) or {}
         account_id = barn.get("stripe_connect_account_id")
         if not account_id:
@@ -586,6 +587,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     "stripe_connect_business_type": body.business_type,
                     "stripe_connect_created_at": _iso(_now_utc()),
                     "stripe_connect_created_by": user.get("id"),
+                    "payout_eligibility": kyc.initial_eligibility(_now_utc()),
                 }},
                 upsert=True,
             )
@@ -593,7 +595,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
         link = client.v1.account_links.create(params={
             "account": account_id,
-            "type": "account_onboarding",
+            "type": kyc.onboarding_link_type(barn),
             "refresh_url": f"{base_url}/billing/connect/refresh",
             "return_url": f"{base_url}/billing/connect/complete",
         })
@@ -612,14 +614,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(403, "Barn owner or manager access required")
         barn = await db.barns.find_one(
             {"id": user.get("barn_id") or "primary"},
-            {"_id": 0, "stripe_connect_account_id": 1, "stripe_connect_status": 1},
+            {"_id": 0, "stripe_connect_account_id": 1, "stripe_connect_status": 1, "payout_eligibility": 1},
         ) or {}
         account_id = barn.get("stripe_connect_account_id")
+        eligibility = kyc.eligibility_view(barn)  # F-27-2: same shape as the trainer and provider panels
         if not account_id:
-            return {"status": CONNECT_STATUS_NOT_STARTED, "stripe_connect_account_id": None}
+            return {"status": CONNECT_STATUS_NOT_STARTED, "stripe_connect_account_id": None,
+                    "payout_eligibility": eligibility}
         return {
             "status": barn.get("stripe_connect_status") or CONNECT_STATUS_NOT_STARTED,
             "stripe_connect_account_id": account_id,
+            "payout_eligibility": eligibility,
         }
 
     @router.get("/invoices/payment-options")

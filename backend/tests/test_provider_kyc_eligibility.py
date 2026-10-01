@@ -852,3 +852,41 @@ def test_connect_status_panel_reads_the_three_status_routes_and_the_eligibility_
     assert '<ConnectStatusPanel surface="provider"' in provider
     assert '<ConnectStatusPanel surface="trainer"' in trainer
     assert '<ConnectStatusPanel surface="barn"' in billing
+
+
+def test_resolve_account_target_finds_a_barn_and_its_admins():
+    """F-27-2 (Directive 27, 1 Oct 2026): barns are a KYC-1 target; recipients
+    are the barn's active admins, owners and managers, not every member."""
+    db = _DB()
+    db.barns.rows.append({"id": "barn-9", "name": "Pilot Stable", "stripe_connect_account_id": "acct_barn_9",
+                          "stripe_connect_status": "pending"})
+    db.users.rows.extend([
+        {"id": "u-mgr", "barn_id": "barn-9", "role": "barn_manager", "email": "m@example.test", "status": "active"},
+        {"id": "u-adm", "barn_id": "barn-9", "role": "admin", "email": "a@example.test", "status": "active"},
+        {"id": "u-grm", "barn_id": "barn-9", "role": "groom", "email": "g@example.test", "status": "active"},
+        {"id": "u-old", "barn_id": "barn-9", "role": "barn_owner", "email": "o@example.test", "status": "disabled"},
+        {"id": "u-oth", "barn_id": "barn-2", "role": "admin", "email": "x@example.test", "status": "active"},
+    ])
+
+    resolved = asyncio.run(kyc.resolve_account_target(db, {"id": "acct_barn_9"}))
+
+    assert resolved is not None
+    target, row, recipients = resolved
+    assert target["collection"] == "barns" and target["kind"] == "barn"
+    assert row["id"] == "barn-9"
+    assert sorted(u["id"] for u in recipients) == ["u-adm", "u-mgr"]
+
+
+def test_apply_account_update_on_a_barn_writes_eligibility_and_legacy_status():
+    db = _DB()
+    db.barns.rows.append({"id": "barn-9", "name": "Pilot Stable", "stripe_connect_account_id": "acct_barn_9",
+                          "stripe_connect_status": "pending"})
+    db.users.rows.append({"id": "u-mgr", "barn_id": "barn-9", "role": "barn_manager", "email": "m@example.test"})
+
+    elig = asyncio.run(kyc.apply_account_update(db, _account(id="acct_barn_9")))
+
+    assert elig is not None
+    barn = db.barns.rows[0]
+    assert barn["stripe_connect_status"] == pp.CONNECT_STATUS_ACTIVE
+    assert barn["payout_eligibility"]["stripe_status"] == "eligible"
+
