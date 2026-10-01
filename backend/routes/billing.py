@@ -42,10 +42,13 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 import stripe
+from pymongo import ReturnDocument
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.tenancy import barn_filter, stamp_barn
+from core.minor_communication import resolve_delivery_recipients
+from mailer import send as mailer_send
 from core import audit
 from core import provider_kyc as kyc
 from core import barn_platform_fee as barn_fee
@@ -116,10 +119,27 @@ class InvoiceIn(BaseModel):
     # authoritative total from the line items (Phase 9A).
     total: Optional[float] = None
     due_date: str
-    status: str = "open"  # open, paid, overdue
+    # Founder notes, 30 Sep 2026: an issue date beside the due date, defaulting
+    # to the day it is created; a draft sent later may move it to the send date.
+    issue_date: Optional[str] = None
+    status: str = "open"  # open, paid, overdue, draft
     notes: Optional[str] = None
     discount: float = 0.0   # absolute amount, clamped to 0..subtotal
     tax_rate: float = 0.0   # percentage applied to (subtotal - discount)
+
+
+class SendInvoiceIn(BaseModel):
+    """Send (or re-send) an invoice to its owner. A draft becomes open. When the
+    staff member chose to re-date a draft to its send date, `issue_date` carries
+    the new date; otherwise the stored issue date stands."""
+    issue_date: Optional[str] = None
+
+
+class QuickItemIn(BaseModel):
+    """A barn's reusable invoice line (board, a service) for the quick-add
+    multi-select on the New invoice form."""
+    description: str = Field(..., min_length=1, max_length=120)
+    unit_amount: float = Field(..., gt=0)
 
 
 class InvoiceRefundIn(BaseModel):
@@ -127,7 +147,10 @@ class InvoiceRefundIn(BaseModel):
     reason: Optional[str] = None
 
 
-_VALID_STATUS = {"open", "paid", "overdue"}
+# "draft" (30 Sep 2026 founder notes): saved, not sent; invisible to the owner,
+# never payable, becomes "open" when sent.
+_VALID_STATUS = {"open", "paid", "overdue", "draft"}
+INVOICE_NUMBER_PREFIX = "INV"
 # FD-OPS-024 — barn-tier refund/void/credit authority: "Barn Owner, Barn
 # Manager, all trainer accounts may issue refunds, credits, and voids
 # relative to their individual accounts client base". Extended from the
@@ -224,12 +247,51 @@ def _require_live_barn_invoices_guard() -> bool:
     return True
 
 
+def money_text(x) -> str:
+    try:
+        return f"${float(x or 0):,.2f}"
+    except (TypeError, ValueError):
+        return "$0.00"
+
+
 def _money(x) -> float:
     return round(float(x) + 0.0, 2)
 
 
 def _cents(amount: float) -> int:
     return int(round(_money(amount) * 100))
+
+
+def _today_iso() -> str:
+    return _now_utc().date().isoformat()
+
+
+async def next_invoice_number(db, barn_id: str) -> str:
+    """Per-barn sequence, INV-0001 upward (founder notes 30 Sep 2026, F-27-4):
+    the UUID stays the record id; this is what people read and quote."""
+    key = f"invoice_number:{barn_id or 'primary'}"
+    row = await db.counters.find_one_and_update(
+        {"id": key}, {"$inc": {"seq": 1}}, upsert=True, return_document=ReturnDocument.AFTER,
+    )
+    if not row:
+        await db.counters.insert_one({"id": key, "seq": 1})
+        seq = 1
+    else:
+        seq = int(row.get("seq") or 1)
+    return f"{INVOICE_NUMBER_PREFIX}-{seq:04d}"
+
+
+def invoice_delivery_state(inv: Dict[str, Any]) -> str:
+    """What the list shows beside the amount: draft, sent (not viewed),
+    viewed, paid, overdue, void, refunded."""
+    status = inv.get("status")
+    if status in ("draft", "paid", "overdue", "void", "refunded", "partially_refunded"):
+        return status
+    if inv.get("viewed_at"):
+        return "viewed"
+    if inv.get("sent_at"):
+        return "sent"
+    return "open"
 
 
 def _line_amount(li: LineItem) -> float:
@@ -453,7 +515,136 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # Phase 7D-1: owner-scope — a horse_owner sees ONLY their own invoices
         # (still barn-scoped). Staff keep the full barn-scoped list (unchanged).
         extra = {"owner_id": user["id"]} if user.get("role") == "horse_owner" else {}
-        return await list_collection("invoices", barn_filter(user, extra), sort_field="due_date")
+        # The router's db, not core.helpers.list_collection (which binds the
+        # module-level client): tests inject a fake here.
+        rows = await db.invoices.find(barn_filter(user, extra), {"_id": 0}).sort("due_date", -1).to_list(length=500)
+        if user.get("role") == "horse_owner":
+            # A draft is the barn's unsent work; the owner never sees it.
+            rows = [r for r in rows if r.get("status") != "draft"]
+        return await _with_names(rows)
+
+    async def _with_names(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Founder notes, 30 Sep 2026: the list groups by owner or by horse and
+        reads names, not ids. One bounded lookup per collection."""
+        owner_ids = sorted({r.get("owner_id") for r in rows if r.get("owner_id")})
+        horse_ids = sorted({r.get("horse_id") for r in rows if r.get("horse_id")})
+        owners = {u["id"]: (u.get("full_name") or u.get("email") or u["id"]) for u in await db.users.find(
+            {"id": {"$in": owner_ids}}, {"_id": 0, "id": 1, "full_name": 1, "email": 1}).to_list(length=1000)} if owner_ids else {}
+        horses = {h["id"]: (h.get("name") or h["id"]) for h in await db.horses.find(
+            {"id": {"$in": horse_ids}}, {"_id": 0, "id": 1, "name": 1}).to_list(length=1000)} if horse_ids else {}
+        out = []
+        for r in rows:
+            r = dict(r)
+            r["owner_name"] = owners.get(r.get("owner_id")) or r.get("owner_name")
+            r["horse_name"] = horses.get(r.get("horse_id")) or r.get("horse_name")
+            r["delivery_state"] = invoice_delivery_state(r)
+            out.append(r)
+        return out
+
+    async def _notify_owner_barn_invoice(invoice: Dict[str, Any], *, actor: Dict[str, Any]) -> Dict[str, Any]:
+        """Founder notes, 30 Sep 2026: sending an invoice tells the owner. Inbox
+        row, then email through the minor-safety chokepoint under the barn's
+        name. Mail never blocks the send; the outcome is returned for the toast."""
+        owner_id = invoice.get("owner_id")
+        now = _now_utc()
+        barn = await db.barns.find_one({"id": actor.get("barn_id") or "primary"}, {"_id": 0, "name": 1}) or {}
+        barn_name = barn.get("name") or "Your barn"
+        title = f"Invoice {invoice.get('invoice_number') or ''} from {barn_name}".replace("  ", " ").strip()
+        summary = (f"{money_text(invoice.get('total'))} due {invoice.get('due_date')}. "
+                   f"Open your Owner Portal to view and pay.")
+        await db.notifications.insert_one({
+            "id": new_id(), "user_id": owner_id, "event_id": invoice["id"],
+            "event_type": "barn_invoice.sent", "category": "billing",
+            "title": title, "summary": summary,
+            "link": "/owner-portal", "link_label": "View invoice",
+            "task_id": None, "subject_horse_ids": [invoice.get("horse_id")] if invoice.get("horse_id") else [],
+            "occurred_at": _iso(now), "read_at": None, "created_at": _iso(now),
+        })
+        delivered = 0
+        try:
+            resolved = await resolve_delivery_recipients(
+                db, channel="email", recipient_user_ids=[owner_id],
+                source={"kind": "barn_invoice", "id": invoice["id"]}, template=None, actor_user=actor,
+            )
+            base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+            for d in resolved.get("deliveries") or []:
+                owner = await db.users.find_one({"id": d.get("user_id")}, {"_id": 0, "full_name": 1}) or {}
+                await mailer_send(
+                    d["address"], title, template="barn_invoice_notice",
+                    variables={"barn_name": barn_name, "title": title, "summary": summary,
+                               "owner_name": owner.get("full_name") or "there",
+                               "invoice_url": f"{base_url}/owner-portal"},
+                )
+                delivered += 1
+        except Exception:
+            logger.exception("barn invoice notice mail failed invoice=%s", invoice.get("id"))
+        return {"inbox": True, "emails": delivered}
+
+    @router.post("/invoices/{invoice_id}/send")
+    async def send_invoice(invoice_id: str, request: Request, body: SendInvoiceIn = SendInvoiceIn(),
+                           user=Depends(get_current_user)):
+        """Founder notes, 30 Sep 2026: Save draft and Send are separate acts.
+        Sending a draft opens it; sending an open invoice again re-notifies."""
+        if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
+            raise HTTPException(403, "Barn staff only")
+        existing = await db.invoices.find_one(barn_filter(user, {"id": invoice_id}), {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Invoice not found")
+        if existing.get("status") not in {"draft", "open", "overdue"}:
+            raise HTTPException(409, f"An invoice that is {existing.get('status')} cannot be sent")
+        now = _now_utc()
+        update = {"sent_at": _iso(now), "status": "open" if existing.get("status") == "draft" else existing.get("status")}
+        if body.issue_date:
+            update["issue_date"] = body.issue_date
+        await db.invoices.update_one({"id": invoice_id}, {"$set": update})
+        invoice = {**existing, **update}
+        delivery = await _notify_owner_barn_invoice(invoice, actor=user)
+        await audit.record(
+            action="invoice.sent", user=user, request=request,
+            resource_type="invoice", resource_id=invoice_id,
+            metadata={"invoice_number": invoice.get("invoice_number"), "was_draft": existing.get("status") == "draft",
+                      "issue_date": invoice.get("issue_date"), "emails": delivery["emails"]},
+        )
+        return {**clean(invoice), "delivery": delivery, "delivery_state": invoice_delivery_state(invoice)}
+
+    @router.post("/invoices/{invoice_id}/viewed")
+    async def mark_invoice_viewed(invoice_id: str, user=Depends(get_current_user)):
+        """The owner opened it: 'Sent, not viewed' becomes 'Sent and viewed'.
+        Owner only, idempotent, first view wins."""
+        existing = await db.invoices.find_one(barn_filter(user, {"id": invoice_id}), {"_id": 0})
+        if not existing or existing.get("owner_id") != user.get("id"):
+            raise HTTPException(404, "Invoice not found")
+        if existing.get("status") == "draft":
+            raise HTTPException(404, "Invoice not found")
+        if not existing.get("viewed_at"):
+            await db.invoices.update_one({"id": invoice_id}, {"$set": {"viewed_at": _iso(_now_utc())}})
+            existing["viewed_at"] = _iso(_now_utc())
+        return {"id": invoice_id, "viewed_at": existing.get("viewed_at")}
+
+    @router.get("/invoices/quick-items")
+    async def list_quick_items(user=Depends(get_current_user)):
+        if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
+            raise HTTPException(403, "Barn staff only")
+        return await db.invoice_quick_items.find(barn_filter(user, {}), {"_id": 0}).sort("description", 1).to_list(length=500)
+
+    @router.post("/invoices/quick-items")
+    async def create_quick_item(body: QuickItemIn, user=Depends(get_current_user)):
+        if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
+            raise HTTPException(403, "Barn staff only")
+        doc = {"id": new_id(), "description": body.description.strip(), "unit_amount": _money(body.unit_amount),
+               "created_by": user.get("id"), "created_at": _iso(_now_utc())}
+        stamp_barn(user, doc)
+        await db.invoice_quick_items.insert_one(doc)
+        return clean(doc)
+
+    @router.delete("/invoices/quick-items/{item_id}")
+    async def delete_quick_item(item_id: str, user=Depends(get_current_user)):
+        if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
+            raise HTTPException(403, "Barn staff only")
+        res = await db.invoice_quick_items.delete_one(barn_filter(user, {"id": item_id}))
+        if not getattr(res, "deleted_count", 1):
+            raise HTTPException(404, "Quick item not found")
+        return {"ok": True}
 
     @router.get("/invoices/payers")
     async def invoice_payers(user=Depends(get_current_user)):
@@ -475,8 +666,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(422, f"Invalid status; must be one of {sorted(_VALID_STATUS)}")
         items, subtotal, discount, tax_rate, tax_amount, total = _compute_invoice(body)
         invoice_id = new_id()
+        barn_id_for_number = (user.get("barn_id") or "primary")
         doc = {
             "id": invoice_id,
+            "invoice_number": await next_invoice_number(db, barn_id_for_number),
+            "issue_date": body.issue_date or _today_iso(),
+            "sent_at": None,
+            "viewed_at": None,
             "owner_id": body.owner_id,
             "horse_id": body.horse_id,
             "rider_id": body.rider_id,
@@ -506,6 +702,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "amount": total,
                 "status": doc.get("status"),
                 "line_item_count": len(items),
+                "invoice_number": doc.get("invoice_number"),
             },
         )
         return clean(doc)
