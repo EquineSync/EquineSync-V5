@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from datetime import datetime as _dt, timezone
 from typing import Any, Dict, List
 
 from fastapi import FastAPI
@@ -127,6 +128,13 @@ class _Collection:
             self.rows.append(doc)
         return type("UpdateResult", (), {"matched_count": 0})()
 
+    async def delete_one(self, query):
+        for i, row in enumerate(self.rows):
+            if _matches(row, query or {}):
+                del self.rows[i]
+                return type("DeleteResult", (), {"deleted_count": 1})()
+        return type("DeleteResult", (), {"deleted_count": 0})()
+
     async def find_one_and_update(self, query, update, return_document=False, **_):
         for row in self.rows:
             if _matches(row, query or {}):
@@ -148,11 +156,16 @@ class _FakeDB:
         self.barn_invoice_billing_events = _Collection([])
         self.notifications = _Collection([])
 
+    def __getattr__(self, name):
+        # Collections the routes touch lazily (counters, invoice_quick_items,
+        # provider_practices, ...) are created empty on first access, as Mongo would.
+        if name.startswith("_"):
+            raise AttributeError(name)
+        coll = _Collection([])
+        object.__setattr__(self, name, coll)
+        return coll
+
     def __getitem__(self, name):
-        # Collections the KYC-1 resolver probes (provider_practices, ...) are
-        # created empty on first access, as Mongo would.
-        if not hasattr(self, name):
-            setattr(self, name, _Collection([]))
         return getattr(self, name)
 
 
@@ -836,3 +849,99 @@ def test_async_payment_failed_leaves_the_invoice_open_and_records_the_returned_f
     assert inv["returned_payment_fee_due_cents"] == 2500 and inv["platform_fee_status"] == "pending_collection"
     note = db.notifications.rows[0]
     assert note["event_type"] == "invoice.payment_returned" and "$25.00" in note["summary"]
+
+
+# ---------------------------------------------------------------- founder notes 30 Sep 2026: drafts, numbers, send, viewed, quick items
+
+def _invoice_body(**over):
+    body = {"owner_id": "owner-1", "horse_id": None, "items": [{"description": "Daily Stall Board", "quantity": 1, "unit_amount": 25.0, "amount": 25.0}],
+            "due_date": "2026-10-09", "notes": None}
+    body.update(over)
+    return body
+
+
+def test_create_assigns_a_per_barn_invoice_number_and_issue_date():
+    db = _FakeDB()
+    client, _ = _billing_client(_admin(), db)
+    first = client.post("/api/invoices", json=_invoice_body()).json()
+    second = client.post("/api/invoices", json=_invoice_body(status="draft")).json()
+    assert (first["invoice_number"], second["invoice_number"]) == ("INV-0001", "INV-0002")
+    assert first["issue_date"] == _dt.now(timezone.utc).date().isoformat()
+    assert first["sent_at"] is None and first["viewed_at"] is None
+    assert second["status"] == "draft"
+
+
+def test_owner_list_hides_drafts_and_staff_list_carries_names_and_delivery_state():
+    db = _FakeDB()
+    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1"})
+    db.horses.rows.append({"id": "horse-1", "name": "Valencia", "barn_id": "barn-1"})
+    staff, _ = _billing_client(_admin(), db)
+    staff.post("/api/invoices", json=_invoice_body(horse_id="horse-1"))
+    staff.post("/api/invoices", json=_invoice_body(status="draft"))
+    owner, _ = _billing_client(_owner(id="owner-1"), db)
+
+    owner_rows = owner.get("/api/invoices").json()
+    staff_rows = staff.get("/api/invoices").json()
+
+    assert [r["status"] for r in owner_rows] == ["open"]
+    assert {r["delivery_state"] for r in staff_rows} == {"open", "draft"}
+    sent_row = next(r for r in staff_rows if r["status"] == "open")
+    assert (sent_row["owner_name"], sent_row["horse_name"]) == ("Rian Ray", "Valencia")
+
+
+def test_send_opens_a_draft_notifies_the_owner_and_viewed_marks_it(monkeypatch):
+    db = _FakeDB()
+    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1",
+                          "email_verified": True, "minor_status": "adult"})
+    db.barns.rows.append({"id": "barn-1", "name": "Pilot Stable"})
+    sent = []
+    import routes.billing as billing_module
+    async def fake_send(address, subject, template=None, variables=None, **_):
+        sent.append({"to": address, "subject": subject, "template": template, "vars": variables})
+        return {"ok": True}
+    monkeypatch.setattr(billing_module, "mailer_send", fake_send)
+    staff, _ = _billing_client(_admin(), db)
+    draft = staff.post("/api/invoices", json=_invoice_body(status="draft", issue_date="2026-09-25")).json()
+
+    r = staff.post(f"/api/invoices/{draft['id']}/send", json={"issue_date": "2026-10-01"})
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "open" and body["sent_at"] and body["issue_date"] == "2026-10-01"
+    assert body["delivery_state"] == "sent"
+    assert body["delivery"]["inbox"] is True
+    assert [n["event_type"] for n in db.notifications.rows] == ["barn_invoice.sent"]
+    assert db.notifications.rows[0]["user_id"] == "owner-1"
+    if sent:  # delivered when the chokepoint resolved the adult owner's address
+        assert sent[0]["template"] == "barn_invoice_notice" and sent[0]["vars"]["barn_name"] == "Pilot Stable"
+
+    owner, _ = _billing_client(_owner(id="owner-1"), db)
+    v = owner.post(f"/api/invoices/{draft['id']}/viewed")
+    assert v.status_code == 200 and v.json()["viewed_at"]
+    assert staff.get("/api/invoices").json()[0]["delivery_state"] == "viewed"
+
+
+def test_send_refuses_a_paid_invoice_and_viewed_refuses_a_draft():
+    db = _FakeDB()
+    staff, _ = _billing_client(_admin(), db)
+    paid = staff.post("/api/invoices", json=_invoice_body(status="paid")).json()
+    assert staff.post(f"/api/invoices/{paid['id']}/send").status_code == 409
+    draft = staff.post("/api/invoices", json=_invoice_body(status="draft")).json()
+    owner, _ = _billing_client(_owner(id="owner-1"), db)
+    assert owner.post(f"/api/invoices/{draft['id']}/viewed").status_code == 404
+    assert owner.post(f"/api/invoices/{paid['id']}/send").status_code == 403
+
+
+def test_quick_items_crud_is_barn_scoped_staff_only():
+    db = _FakeDB()
+    staff, _ = _billing_client(_admin(), db)
+    owner, _ = _billing_client(_owner(id="owner-1"), db)
+    assert owner.get("/api/invoices/quick-items").status_code == 403
+    r = staff.post("/api/invoices/quick-items", json={"description": "Daily Stall Board", "unit_amount": 25})
+    assert r.status_code == 200, r.text
+    item = r.json()
+    assert item["unit_amount"] == 25.0 and item["barn_id"] == "barn-1"
+    assert [i["description"] for i in staff.get("/api/invoices/quick-items").json()] == ["Daily Stall Board"]
+    assert staff.delete(f"/api/invoices/quick-items/{item['id']}").status_code == 200
+    assert staff.get("/api/invoices/quick-items").json() == []
+    assert staff.delete(f"/api/invoices/quick-items/{item['id']}").status_code == 404

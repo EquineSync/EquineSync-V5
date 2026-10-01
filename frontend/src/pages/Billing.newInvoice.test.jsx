@@ -1,40 +1,86 @@
-// B4 prep: barn staff create an invoice from the Billing page.
+// Barn staff create, save and send invoices from the Billing page (B4 prep,
+// rewritten to the founder's 30 Sep 2026 notes).
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 jest.mock("../lib/api", () => {
   const actual = jest.requireActual("../lib/api");
-  return { ...actual, api: { get: jest.fn(), post: jest.fn() } };
+  return { ...actual, api: { get: jest.fn(), post: jest.fn(), delete: jest.fn() } };
 });
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 import { api } from "../lib/api";
+import { toast } from "sonner";
 import Billing from "./Billing";
 
+const today = new Date().toISOString().slice(0, 10);
+let invoices = [];
+let quickItems = [];
+
 beforeEach(() => {
+  invoices = [];
+  quickItems = [];
   api.get.mockImplementation((url) => {
-    if (url === "/invoices") return Promise.resolve({ data: [] });
+    if (url === "/invoices") return Promise.resolve({ data: invoices });
     if (url === "/invoices/payers") return Promise.resolve({ data: [{ id: "owner-1", full_name: "Olive Owner", email: "owner@example.com", role: "horse_owner" }] });
     if (url === "/horses") return Promise.resolve({ data: [{ id: "h1", name: "Bella", owner_id: "owner-1" }, { id: "h2", name: "Other", owner_id: "owner-2" }] });
+    if (url === "/invoices/quick-items") return Promise.resolve({ data: quickItems });
     return Promise.resolve({ data: [] });
   });
   api.post.mockReset();
-  api.post.mockResolvedValue({ data: { id: "inv-new" } });
+  api.post.mockImplementation((url) => {
+    if (url === "/invoices") return Promise.resolve({ data: { id: "inv-new", invoice_number: "INV-0007" } });
+    if (url.endsWith("/send")) return Promise.resolve({ data: { id: "inv-new", invoice_number: "INV-0007", status: "open", sent_at: today } });
+    return Promise.resolve({ data: {} });
+  });
+  api.delete.mockReset();
+  toast.success.mockReset();
 });
 
-test("creates an invoice for a barn owner with one line", async () => {
+const openForm = async () => {
   render(<MemoryRouter><Billing /></MemoryRouter>);
   await userEvent.click(await screen.findByTestId("new-invoice-toggle"));
   await userEvent.selectOptions(await screen.findByTestId("new-invoice-owner"), "owner-1");
   await userEvent.selectOptions(screen.getByTestId("new-invoice-horse"), "h1");
   await userEvent.type(screen.getByTestId("new-invoice-due"), "2026-10-15");
+};
+
+test("saves a draft with the invoice date defaulting to today, without sending", async () => {
+  await openForm();
+  expect(screen.getByTestId("new-invoice-issue")).toHaveValue(today);
   await userEvent.type(screen.getByTestId("new-invoice-line-desc-0"), "Board, October");
   await userEvent.type(screen.getByTestId("new-invoice-line-amount-0"), "800");
   await userEvent.click(screen.getByTestId("new-invoice-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices", {
-    owner_id: "owner-1", horse_id: "h1", due_date: "2026-10-15", notes: null,
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({
+    owner_id: "owner-1", horse_id: "h1", due_date: "2026-10-15", issue_date: today, status: "draft",
     items: [{ description: "Board, October", quantity: 1, unit_amount: 800, amount: 800 }],
-  }));
+  })));
+  expect(api.post).not.toHaveBeenCalledWith(expect.stringContaining("/send"), expect.anything());
+  expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("Draft INV-0007 saved"));
+});
+
+test("Send creates the invoice, sends it and confirms who it went to", async () => {
+  await openForm();
+  await userEvent.type(screen.getByTestId("new-invoice-line-desc-0"), "Board, October");
+  await userEvent.type(screen.getByTestId("new-invoice-line-amount-0"), "800");
+  await userEvent.click(screen.getByTestId("new-invoice-send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/inv-new/send", {}));
+  expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({ status: "open" }));
+  expect(toast.success).toHaveBeenCalledWith("Invoice INV-0007 sent to Olive Owner");
+});
+
+test("quick add puts several picked items on the invoice at once", async () => {
+  quickItems = [{ id: "q1", description: "Daily Stall Board", unit_amount: 25 }, { id: "q2", description: "Farrier visit", unit_amount: 120 }, { id: "q3", description: "Blanketing", unit_amount: 15 }];
+  await openForm();
+  await userEvent.click(screen.getByTestId("quick-add-toggle"));
+  await userEvent.click(await screen.findByTestId("quick-item-q1"));
+  await userEvent.click(screen.getByTestId("quick-item-q3"));
+  await userEvent.click(screen.getByTestId("quick-add-selected"));
+  expect(screen.getByTestId("new-invoice-line-desc-0")).toHaveValue("Daily Stall Board");
+  expect(screen.getByTestId("new-invoice-line-amount-0")).toHaveValue(25);
+  expect(screen.getByTestId("new-invoice-line-desc-1")).toHaveValue("Blanketing");
+  expect(screen.queryByTestId("new-invoice-line-desc-2")).not.toBeInTheDocument();
 });
 
 test("refuses to submit without a payer, a due date and a line", async () => {
@@ -43,4 +89,38 @@ test("refuses to submit without a payer, a due date and a line", async () => {
   await userEvent.click(await screen.findByTestId("new-invoice-submit"));
   expect(await screen.findByTestId("new-invoice-error")).toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
+});
+
+test("the list groups by owner or horse with names, numbers and sent/viewed states", async () => {
+  invoices = [
+    { id: "a", invoice_number: "INV-0001", owner_id: "owner-1", owner_name: "Rian Ray", horse_id: "h1", horse_name: "Valencia", items: [{ description: "Daily Board", amount: 25 }], total: 25, status: "open", issue_date: "2026-09-30", sent_at: "2026-09-30T10:00:00Z", viewed_at: null, due_date: "2026-10-02", delivery_state: "sent" },
+    { id: "b", invoice_number: "INV-0002", owner_id: "owner-1", owner_name: "Rian Ray", horse_id: "h2", horse_name: "Other", items: [{ description: "Lesson", amount: 60 }], total: 60, status: "paid", issue_date: "2026-09-20", sent_at: "2026-09-20T10:00:00Z", viewed_at: "2026-09-21T10:00:00Z", due_date: "2026-09-25", delivery_state: "paid" },
+    { id: "c", invoice_number: "INV-0003", owner_id: "owner-2", owner_name: "Sam Smith", horse_id: null, items: [{ description: "Board", amount: 400 }], total: 400, status: "draft", issue_date: "2026-09-01", sent_at: null, viewed_at: null, due_date: "2026-10-10", delivery_state: "draft" },
+  ];
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  const rian = await screen.findByTestId("invoice-group-toggle-owner-1");
+  expect(rian).toHaveTextContent("Rian Ray");
+  expect(rian).toHaveTextContent("2 invoices");
+  expect(rian).toHaveTextContent("$25");
+  await userEvent.click(rian);
+  const rowA = screen.getByTestId("invoice-row-a");
+  expect(within(rowA).getByTestId("invoice-number-a")).toHaveTextContent("INV-0001");
+  expect(rowA).toHaveTextContent("Daily Board to Rian Ray (Valencia)");
+  expect(rowA).toHaveTextContent("Sent, not viewed");
+  expect(screen.getByTestId("invoice-row-b")).toHaveTextContent("Paid");
+
+  await userEvent.click(screen.getByTestId("group-by-horse"));
+  expect(await screen.findByTestId("invoice-group-toggle-h1")).toHaveTextContent("Valencia");
+  expect(screen.getByTestId("invoice-group-toggle-none")).toHaveTextContent("No horse");
+});
+
+test("sending an old draft asks whether to move the invoice date to today", async () => {
+  invoices = [{ id: "c", invoice_number: "INV-0003", owner_id: "owner-2", owner_name: "Sam Smith", items: [{ description: "Board", amount: 400 }], total: 400, status: "draft", issue_date: "2026-09-01", sent_at: null, viewed_at: null, due_date: "2026-10-10", delivery_state: "draft" }];
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner-2"));
+  await userEvent.click(screen.getByTestId("send-c"));
+  expect(await screen.findByTestId("send-date-prompt-c")).toHaveTextContent("Change the invoice date to today");
+  await userEvent.click(screen.getByTestId("send-date-today-c"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/c/send", { issue_date: today }));
+  expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("sent to Sam Smith"));
 });

@@ -233,7 +233,11 @@ def test_invoice_create_writes_minimal_audit_record(client, isolated_app_databas
         "amount": 1430.0,
         "status": "open",
         "line_item_count": 2,
+        # Founder notes 30 Sep 2026 (F-27-4): the per-barn number is what
+        # people quote, so the creation record carries it.
+        "invoice_number": invoice["invoice_number"],
     }
+    assert invoice["invoice_number"].startswith("INV-")
 
 
 def test_gate6_owner_invoice_reads_remain_owner_scoped(client, isolated_app_database):
