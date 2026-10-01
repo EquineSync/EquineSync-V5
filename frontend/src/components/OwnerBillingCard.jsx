@@ -104,7 +104,13 @@ export default function OwnerBillingCard() {
   useEffect(() => {
     api
       .get("/invoices")
-      .then((r) => setInvoices(Array.isArray(r.data) ? r.data : []))
+      .then((r) => {
+        const rows = Array.isArray(r.data) ? r.data : [];
+        setInvoices(rows);
+        // Founder notes, 30 Sep 2026: the barn sees "Sent, not viewed" until the
+        // owner has had the invoice in front of them. First view wins; never blocks.
+        rows.filter((i) => i.sent_at && !i.viewed_at).forEach((i) => { api.post(`/invoices/${i.id}/viewed`).catch(() => {}); });
+      })
       .catch(() => setInvoices([]));
     api.get("/invoices/payment-options").then((r) => { if (r.data?.rails?.length) setRails(r.data.rails); }).catch(() => {});
   }, []);
