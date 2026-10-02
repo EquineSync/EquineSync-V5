@@ -26,6 +26,8 @@ export const ROLE_GROUPS = {
   reporting: ["admin", "barn_manager", "trainer"],
   integrations: ADMIN_ROLES,
   ownerPortal: ["admin", "barn_manager", "trainer", ...OWNER_ROLES],
+  // F-25-6: who has a lesson package buying surface.
+  lessonPackageBuyers: ["admin", "barn_owner", "barn_manager", ...OWNER_ROLES],
   barnManage: BARN_MANAGE_ROLES,
   subscriptionBilling: SUBSCRIPTION_BILLING_ROLES,
   // Community help (founder decisions 4–5 Sep and 8 Sep 2026): members who
