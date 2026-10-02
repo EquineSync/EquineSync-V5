@@ -121,7 +121,8 @@ async def acknowledge_message(db, user: Dict[str, Any], message_id: str) -> Dict
     sender sees who read it and when. The sender's own message is not
     acknowledged by the sender."""
     row = await db.messages.find_one({"id": message_id, "barn_id": user.get("barn_id")}, {"_id": 0})
-    if not row:
+    from core.barn_scope import message_visible_to
+    if not row or not message_visible_to(user, row):  # audit finding 2
         raise HTTPException(404, "Message not found")
     if row.get("from_user_id") == user.get("id"):
         raise HTTPException(409, "You sent this message")

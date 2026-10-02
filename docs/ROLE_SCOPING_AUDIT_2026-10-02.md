@@ -6,8 +6,8 @@ of a pattern, so every route under `backend/routes` was read for the same
 question: who can call this, and whose records does it return or change?
 
 Method: a read-only pass over the route files, then each high-severity finding
-re-read in the code before it was accepted. Two files were not covered and are
-batch 3: `routes/task_engine.py` and `routes/notifications.py`.
+re-read in the code before it was accepted. Two files outside `backend/routes` (`task_engine.py`, `notifications.py`) were
+read afterwards as batch 3.
 
 **Hard stop: no real barn is invited, and the pilot does not open, until
 batches 1 and 2 are live in production.**
@@ -23,29 +23,33 @@ batches 1 and 2 are live in production.**
 | A0 | Every route | `role_status` of `pending_review` or `rejected` was never enforced; a public signup lands in barn `primary` with its role's full powers | 1 | Fixed: blocked at `get_current_user` outside sign-in, intake, account, support, subscription and notification paths |
 | 1 | `PATCH /horses/{id}` | Free-form body from any barn member; `owner_id` writable | 1 | Fixed: management, trainer or the horse's owner; named fields; assignments for management; ownership never |
 | 10 | `POST /invoices` | No role gate: any member could raise an invoice against any owner | 1 | Fixed: barn staff only |
-| 2 | `GET /messages` | Barn-wide read of every message | 2 | Open |
-| 3, 4 | Lessons read and write | Any member reads all lessons; write not limited to staff | 2 | Open |
-| 5 | Incidents, emergency contacts | Barn-wide read, minors' contacts included | 2 | Open |
-| 6 | `/feature-modules/{key}` | Any member can switch a barn module | 2 | Open |
-| 7 | Push preview | Any member can preview a push to another user | 2 | Open |
-| 8 | `GET /horse-ledger/{id}` | Non-owner, non-staff falls through to the staff view | 2 | Open |
-| 9 | Owners list | Barn-wide read of owner contact details | 2 | Open |
-| 11 | `GET /dashboard/barn-board` | Barn-wide operational board to any member | 2 | Open |
-| 12, 13 | Care records read and write | Not limited to staff and the horse's own people | 2 | Open |
-| 14 | Training records | Same | 2 | Open |
-| 15 | Service requests list | Barn-wide | 2 | Open |
-| 16 | Staff invites | Not limited to management | 2 | Open |
-| 17 | Owner portal, vet branch | Vet role reads beyond its horses | 2 | Open |
-| 18 | Care-plan changes | Not limited to staff | 2 | Open |
-| 23 | Onboarding setup writes | Any member can write barn setup | 2 | Open |
-| 26 | `prepare-payment` | No minor-account check | 2 | Open |
-| 19 | `POST /horses` | Who may add a horse | n/a | Founder decision needed |
-| 20 | Safety stops | Who may raise and clear one | n/a | Founder decision needed |
-| 21 | `POST /incidents` | Who may file an incident | n/a | Founder decision needed |
-| 22 | `POST /service-requests` | Who may request a service | n/a | Founder decision needed |
-| 24 | Billing usage, `subscriptions/me` | Which roles see the barn's plan and usage | n/a | Founder decision needed |
-| 25 | Trainer invoice authority | Whether a trainer invoices in the barn's name | n/a | Founder decision needed |
-| n/a | `routes/task_engine.py`, `routes/notifications.py` | Not yet read | 3 | Open |
+| 2 | `GET /messages`, read receipt, attachment download | Barn-wide read of every message | 2 | Fixed: sender, addressee, participant or role audience; barn-wide notices; `staff_only` to staff; management reads the barn's inbox |
+| 3, 4 | Lessons read and write | Any member reads all lessons; write not limited to staff | 2 | Fixed: non-staff read the lessons of riders they may act for; every write needs `training:write` |
+| 5 | Incidents, emergency contacts | Barn-wide read, minors' contacts included | 2 | Fixed: staff read the barn; others the incidents they reported or on their own horse, without evidence or contacts |
+| 6 | `GET /feature-modules/{key}` | Owners, parents and care providers read the barn's whole collection (emergency contacts, group messages, other owners' media) | 2 | Fixed: staff only; owners keep `/owner-portal/*` |
+| 7 | Push preview | Owners and parents could list every queued message and its recipients | 2 | Fixed: `communication:write` |
+| 8 | `GET /horse-ledger/{id}` | Non-owner, non-staff falls through to the staff view | 2 | Fixed: staff view for staff; owner view for the ownership set; 404 otherwise |
+| 9 | Owners list and create | Barn-wide read of owner contact details; anyone could add an owner | 2 | Fixed: management and trainers read; others only their own linked record; management creates |
+| 11 | `GET /dashboard/barn-board` | Barn-wide operational board to any member | 2 | Fixed: staff only |
+| 12, 13 | Care records read and write | Not limited to staff and the horse's own people | 2 | Fixed: non-staff read only their own horses' records (`care_read_filter`); writes are staff only |
+| 14 | Training records | Same | 2 | Fixed: non-staff read sessions shared with owners on their own horses; writes need `training:write` |
+| 15 | Service requests list | Barn-wide | 2 | Fixed: management and trainers see the barn's; everyone else their own |
+| 16 | Staff invites | Not limited to management | 2 | Fixed: setup roles on list and delete |
+| 17 | Owner portal, vet branch | Vet role reads beyond its horses | 2 | Fixed: the branch is removed; providers read through grants |
+| 18 | Care-plan changes | Not limited to staff | 2 | Fixed: full rows for staff; owner projection; 404 otherwise |
+| 23 | Onboarding setup writes | Any member can add or hard-delete locations, feed templates, inventory, recurring schedules | 2 | Fixed: setup roles on every write (reads unchanged) |
+| 26 | `prepare-payment` | No minor-account check | 2 | Fixed: `require_not_minor` |
+| 19 | `POST /horses` | Who may add a horse | n/a | Fixed (FD-2026-10-02-43): management, a trainer or an owner; the owner is named at creation |
+| 20 | `GET /safety-stops` | Owners and parents read the names of stopped riders and the reason | n/a | Fixed (FD-43): management and trainers only |
+| 21 | `POST /incidents` | Who may file an incident | n/a | Decided (FD-43): open reporting stays |
+| 22 | `POST /service-requests` | Who may request a service | n/a | Fixed (FD-43): own-horse rule for every non-staff role |
+| 24 | Billing usage, `subscriptions/me` | Which roles see the barn's plan and usage | n/a | Fixed (FD-43): management, or the holder of a standalone subscription |
+| 27 | `GET /horses`, `GET /horses/{id}` | Barn-wide by design, but the full horse document (owner, insurance, emergency notes) goes to riders and other owners | n/a | Fixed (FD-43): the owner chooses what fellow members see (`core/horse_sharing.py`); off by default |
+| 28 | Lesson and training writes by a trainer | A trainer may change another trainer's lessons (the role gate is in; own-lessons-only is not) | n/a | Fixed (FD-43): own lessons only, plus those of a trainer whose cover offer they accepted; revocable |
+| 25 | Trainer invoice authority | Whether a trainer invoices in the barn's name | n/a | Fixed (FD-43): a trainer over their own program (invoices they raised); the facility's invoices for management by role and for named staff or trainers while the grant is active (`core/barn_grants.py`) |
+| T1 | `task_engine.py`: every `/tasks*`, `/task-templates*`, `/staff/{id}/activity`, analytics | No role check on any of the 18 routes: any member could read the barn's task board and complete, skip, void or reassign tasks | 3 | Fixed: staff for the board and completions; management or a trainer for templates, reassignment and materialising; your own activity or management's view |
+| T2 | `GET /horses/{id}/timeline` | Only `horse_owner` was narrowed; a rider or parent read the staff timeline of any horse | 3 | Fixed: non-staff get the owner view of their own horse, 404 otherwise |
+| N1 | `POST /notifications/sms/proof-send`, `POST /notifications/drain` | Any barn's admin could send a text to any number through the platform's Twilio account, or run the platform-wide dispatch | 3 | Fixed: platform roles only. The rest of `notifications.py` is scoped to the caller's own id |
 
 ## Batch 1 (this change)
 
@@ -65,3 +69,25 @@ batches 1 and 2 are live in production.**
 Production exposure for X1 to X4 and A0 is being sized by Cowork (finding
 series F-30: counts of users in barn `primary`, of pending accounts and of
 barn `admin` accounts; counts and role labels only).
+
+## Batch 2 (inside one barn)
+
+The shared rule is in `core/barn_scope.py`: staff (`admin`, `barn_owner`,
+`barn_manager`, `trainer`, `groom`, `working_student`) see the barn; everyone
+else sees what is theirs. "Theirs" for a horse is the owner portal's existing
+rule (owner, co-owner, guardian, rider or lessee); for a rider it is
+`rider_access.riders_visible_to`.
+
+- Care reads narrow at one point, `core/horse_scope.care_read_filter`; care
+  writes at one point, `_reject_provider_care_write` in `routes/care.py`.
+- Lesson and training writes carry `training:write` at the route decorator.
+- Messages: `barn_scope.message_visibility_clause` for the list,
+  `message_visible_to` for the read receipt and attachment download.
+- Tests: `backend/tests/test_role_scoping_audit_batch2.py` (two families in one
+  barn; what one can read or change of the other's).
+
+One residual, recorded so it is not lost: an approved account that
+self-registered still sits in barn `primary` until the platform grants it a
+facility. Batch 1 blocks it while pending; once approved it holds its role in
+`primary`. Whether `primary` holds real data is Cowork's sizing read (F-30).
+

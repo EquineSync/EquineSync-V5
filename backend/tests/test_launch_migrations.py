@@ -484,7 +484,7 @@ def test_ordinary_owners_and_the_shell_context(monkeypatch):
     client = _horses_client(db, owner)
     assert client.post("/api/horses", json={"name": "A"}).status_code == 200
     assert client.post("/api/horses", json={"name": "B"}).status_code == 200
-    assert "owner_id" not in db.horses.rows[0] or db.horses.rows[0]["owner_id"] is None
+    assert db.horses.rows[0]["owner_id"] == owner["id"]  # FD-2026-10-02-43 item 1: an owner's horse is their own
     from routes.auth import user_safe_with_context
     monkeypatch.setattr("core.limited_trial.now_utc", lambda: NOW + timedelta(days=1))
     ctx = _run(user_safe_with_context(db, {**TRIAL_USER, "password_hash": "x"}))

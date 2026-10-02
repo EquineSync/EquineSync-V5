@@ -3,6 +3,8 @@ import { useAuth } from "../context/AuthContext";
 import SessionsCard from "../components/SessionsCard";
 import MfaCard from "../components/MfaCard";
 import DelegationCard from "../components/DelegationCard";
+import BarnGrantsCard from "../components/BarnGrantsCard";
+import HorseSharingCard from "../components/HorseSharingCard";
 import GuardianAuthorityPanel from "../components/GuardianAuthorityPanel";
 import QuietHoursCard from "../components/QuietHoursCard";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
@@ -137,6 +139,8 @@ export default function Settings() {
       {/* G1 WS-E identity: second factor, delegation */}
       <MfaCard className="mt-6" />
       {["admin", "barn_manager", "trainer", "groom", "working_student"].includes(user?.role) && <DelegationCard className="mt-6" />}
+      {["admin", "barn_owner", "barn_manager", "trainer"].includes(user?.role) && <BarnGrantsCard user={user} className="mt-6" />}
+      <HorseSharingCard className="mt-6" />
       {/* G1 WS-E (HLF-114): restricted or disputed guardian authority */}
       {["admin", "barn_manager", "trainer"].includes(user?.role) && <GuardianAuthorityPanel className="mt-6" />}
       {/* G1 WS-E: barn time zone and quiet hours */}
