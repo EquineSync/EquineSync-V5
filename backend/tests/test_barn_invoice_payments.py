@@ -1260,4 +1260,53 @@ def test_a_parent_can_be_the_payer_of_a_monthly_charge_and_a_minor_cannot():
     assert recurring.post("/api/recurring-charges", json=body("kid-1")).status_code == 404
     assert recurring.post("/api/recurring-charges", json=body("rider-1")).status_code == 404
     assert [rc["owner_id"] for rc in db.recurring_charges.rows] == ["parent-1"]
+# ---------------------------------------------------------------- FD-2026-10-02-41: automatic monthly invoices, per barn
+
+def test_automatic_generation_is_off_by_default_and_only_managers_turn_it_on():
+    db = _FakeDB()
+    recurring = _recurring_client(_admin(), db)
+    assert recurring.get("/api/billing/settings").json()["auto_generate_monthly"] is False
+    owner = _recurring_client(_owner(id="owner-1"), db)
+    assert owner.put("/api/billing/settings", json={"auto_generate_monthly": True}).status_code == 403
+    on = recurring.put("/api/billing/settings", json={"auto_generate_monthly": True})
+    assert on.status_code == 200 and on.json()["auto_generate_monthly"] is True
+    assert db.barns.rows[0]["billing_settings"]["auto_generate_monthly"] is True
+
+
+def test_the_daily_pass_generates_only_for_opted_in_barns_and_only_charges_due_by_today(monkeypatch):
+    import asyncio
+    from datetime import date
+    import routes.recurring_charges as rc_module
+    import routes.billing as billing_module
+    async def fake_send(*a, **k):
+        return {"ok": True}
+    monkeypatch.setattr(billing_module, "mailer_send", fake_send)
+    db = _FakeDB()
+    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1"})
+    db.barns.rows.append({"id": "barn-1", "name": "Pilot Stable"})
+    recurring = _recurring_client(_admin(), db)
+    today = _dt.now(timezone.utc).date()
+    tenth = date(today.year, today.month, 10)
+    for day, name in ((5, "Board"), (20, "Late add-on")):
+        r = recurring.post("/api/recurring-charges", json={
+            "owner_id": "owner-1", "description": name, "day_of_month": day, "due_days": 7,
+            "items": [{"description": name, "quantity": 1, "unit_amount": 100}],
+            "start_date": date(today.year, today.month, 1).isoformat()})
+        assert r.status_code == 200, r.text
+
+    off = asyncio.run(rc_module.run_daily_recurring_automation(db, today=tenth))
+    assert (off["barns"], off["generated"], len(db.invoices.rows)) == (0, 0, 0)  # not opted in
+
+    recurring.put("/api/billing/settings", json={"auto_generate_monthly": True})
+    first = asyncio.run(rc_module.run_daily_recurring_automation(db, today=tenth))
+    assert (first["barns"], first["generated"]) == (1, 1)
+    inv = db.invoices.rows[0]
+    assert (inv["notes"], inv["invoice_number"], bool(inv["sent_at"])) == ("Board", "INV-0001", True)
+    assert db.barns.rows[0]["billing_settings"]["last_auto_run"]["generated_count"] == 1
+    assert [n["event_type"] for n in db.notifications.rows] == ["barn_invoice.sent"]
+
+    again = asyncio.run(rc_module.run_daily_recurring_automation(db, today=tenth))
+    assert (again["generated"], len(db.invoices.rows)) == (0, 1)  # same day, nothing new
+    later = asyncio.run(rc_module.run_daily_recurring_automation(db, today=date(today.year, today.month, 20)))
+    assert (later["generated"], len(db.invoices.rows)) == (1, 2)  # the day-20 charge on its day
 
