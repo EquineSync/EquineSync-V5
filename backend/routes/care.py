@@ -62,6 +62,12 @@ class RiderIn(BaseModel):
     photo_url: Optional[str] = None
 
 
+class RiderAgeIn(BaseModel):
+    """F-25-1: record or correct a rider's age or date of birth."""
+    age: Optional[int] = None
+    birthdate: Optional[str] = None
+
+
 class RiderAccountIn(BaseModel):
     """The account that pays for an adult rider (an owner or a parent in the
     barn), or null to clear it. A minor is reached only through a verified
@@ -332,8 +338,32 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # account sees only the riders it may act for (core/rider_access.py).
         # Phase 6C ordering kept: newest first.
         if rider_access.is_rider_staff(user):
-            return await db.riders.find(barn_filter(user), {"_id": 0}).sort("created_at", -1).to_list(length=500)
-        return await rider_access.riders_visible_to(db, user)
+            rows = await db.riders.find(barn_filter(user), {"_id": 0}).sort("created_at", -1).to_list(length=500)
+        else:
+            rows = await rider_access.riders_visible_to(db, user)
+        # F-25-1: older records may carry no age; staff see which ones need it.
+        return [{**r, "needs_age": rider_access.rider_needs_age(r)} for r in rows]
+
+    @router.put("/riders/{rider_id}/age")
+    async def set_rider_age(rider_id: str, body: RiderAgeIn, user=Depends(get_current_user)):
+        """Record or correct a rider's age or date of birth (F-25-1). Staff
+        only. If the rider turns out to be a minor, a paying-account link is
+        removed: a minor is reached through a verified guardian."""
+        if user.get("role") not in rider_access.RIDER_MANAGE_ROLES:
+            raise HTTPException(403, "Only barn staff can edit rider records")
+        rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
+        if not rider:
+            raise HTTPException(404, "Rider not found")
+        status = rider_access.minor_status_for_rider_fields(body.age, body.birthdate)
+        if status == "unknown":
+            raise HTTPException(422, "Enter a valid age or date of birth")
+        update = {"age": body.age, "birthdate": body.birthdate, "minor_status": status}
+        if status != "adult" and rider.get("account_user_id"):
+            update["account_user_id"] = None
+        await db.riders.update_one(barn_filter(user, {"id": rider_id}), {"$set": update})
+        await audit.record(action="rider.age_recorded", user=user, resource_type="rider", resource_id=rider_id,
+                           metadata={"minor_status": status, "account_unlinked": "account_user_id" in update})
+        return {"id": rider_id, **update, "needs_age": False}
 
     @router.put("/riders/{rider_id}/account")
     async def set_rider_account(rider_id: str, body: RiderAccountIn, user=Depends(get_current_user)):
@@ -367,7 +397,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # Phase 6A backlog (deferred): rider.trainer_id references a user/staff
         # record (cross-domain into `users`), outside the care-records boundary.
         # Validating trainer barn membership is tracked for a later phase.
+        # F-25-1 (Directive 25): a rider with no age was accepted here and then
+        # silently refused on every payment path, because an unknown age fails
+        # closed. The age or date of birth is required at creation.
+        status = rider_access.minor_status_for_rider_fields(body.age, body.birthdate)
+        if status == "unknown":
+            raise HTTPException(422, "Enter the rider's age or date of birth. It decides whether a guardian is needed before any payment.")
         doc = body.model_dump()
+        doc["minor_status"] = status
         doc.update({"id": new_id(), "created_at": _iso(_now_utc()), "created_by": user.get("id")})
         stamp_barn(user, doc)
         await db.riders.insert_one(doc)
