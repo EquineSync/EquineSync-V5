@@ -340,6 +340,10 @@ def register_lifecycle(app, *, send_nudges):
             # one membership row per (practice, user); account-id lookup for
             # the account.updated webhook.
             await db.provider_practices.create_index("id", unique=True)
+            # One row per Stripe payout (F-25-10): concurrent deliveries of the same
+            # event from several Connect endpoints must not write it twice.
+            await db.provider_payouts.create_index("id", unique=True)
+            await db.provider_payouts.create_index("account_id")
             await db.provider_practices.create_index("stripe_connect_account_id")
             await db.provider_practice_memberships.create_index(
                 [("practice_id", 1), ("user_id", 1)], unique=True
