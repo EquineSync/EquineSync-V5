@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field
 from core import audit
 from core import connect_webhook_ledger as ledger
 from core import provider_kyc as kyc
+from core import provider_payouts as payouts
 from core import platform_service_fee as psf
 from core.permissions import has_platform_role
 from core.minor_safety import (
@@ -270,6 +271,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "status": user.get("stripe_connect_status") or CONNECT_STATUS_NOT_STARTED,
             "stripe_connect_account_id": account_id,
             "payout_eligibility": eligibility,
+            "payouts": await payouts.payout_summary(db, account_id),  # F-27-7
         }
 
     # =========================================================================
@@ -972,6 +974,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 if obj.get("id"):
                     await kyc.apply_account_update(db, obj, request=request)
                     outcome, summary, resource_id = ledger.STATUS_OK, f"account_synced {obj.get('id')}", obj.get("id")
+
+            elif payouts.is_payout_event(event_type):
+                # F-27-7: a trainer's payouts are recorded like a provider's, so the
+                # trainer's panel and the admin KYC tab can show where the money went.
+                await payouts.record_payout_event(db, event, request=request)
+                outcome, summary, resource_id = ledger.STATUS_OK, f"payout_recorded {obj.get('id')}", obj.get("id")
         except Exception as ex:
             logger.exception("stripe-trainer-packages webhook handler failed event=%s type=%s", event.get("id"), event_type)
             await ledger.finalize(db, "trainer_package_billing_events", event, ledger.STATUS_FAILED,

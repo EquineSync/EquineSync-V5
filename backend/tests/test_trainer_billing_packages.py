@@ -835,6 +835,30 @@ def test_webhook_account_updated_syncs_status(monkeypatch):
     assert db.users.rows[0]["stripe_connect_status"] == "active"
 
 
+def test_webhook_records_a_trainer_payout_and_the_status_route_shows_it(monkeypatch):
+    """F-27-7 (2 Oct 2026): the founder's first live payout, $0.99 on 29 Sep,
+    belonged to the trainer's account; a trainer's payouts are now recorded and
+    shown on the trainer's payouts panel."""
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    trainer = _trainer(stripe_connect_account_id="acct_1", stripe_connect_status="active")
+    db.users.rows.append(trainer)
+    client = _webhook_client(db)
+
+    r = client.post("/api/webhook/stripe-trainer-packages", json={
+        "id": "evt_po_t1", "type": "payout.paid", "account": "acct_1",
+        "data": {"object": {"id": "po_t1", "object": "payout", "amount": 99, "currency": "usd", "status": "paid",
+                            "arrival_date": 1790000000, "created": 1789990000, "automatic": True}},
+    })
+
+    assert r.status_code == 200, r.text
+    row = db.provider_payouts.rows[0]
+    assert (row["owner_kind"], row["owner_id"], row["amount_cents"], row["status"]) == ("individual", trainer["id"], 99, "paid")
+    status_client = _client(trainer, db)
+    payouts = (status_client[0] if isinstance(status_client, tuple) else status_client).get("/api/trainer/connect/status").json()["payouts"]
+    assert payouts["count"] == 1 and payouts["last"]["amount_cents"] == 99
+
+
 def _stripe_signature(payload: bytes, secret: str) -> str:
     import hashlib, hmac, time
     ts = int(time.time())

@@ -81,6 +81,11 @@ async def record_payout_event(db, event: Dict[str, Any], *, request=None,
         destination_label = f"{destination.get('object') or 'account'} ****{last4}" if last4 else None
     incoming_status = obj.get("status")
     existing = await db[COLLECTION].find_one({"id": payout_id}, {"_id": 0})
+    if existing and event.get("id") and existing.get("last_event_id") == event.get("id"):
+        # F-27-7 (2 Oct 2026): every Connect router records payouts now, and
+        # Stripe sends a connected account's payout event to each subscribed
+        # endpoint. The same event twice writes nothing and audits nothing.
+        return existing
     status = incoming_status
     if existing and existing.get("status") in _TERMINAL and incoming_status not in _TERMINAL:
         status = existing["status"]

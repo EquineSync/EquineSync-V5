@@ -51,6 +51,7 @@ from core.minor_communication import resolve_delivery_recipients
 from mailer import send as mailer_send
 from core import audit
 from core import provider_kyc as kyc
+from core import provider_payouts as payouts
 from core import barn_platform_fee as barn_fee
 from core import platform_service_fee as psf
 from core.provider_payments import CONNECT_STATUS_NOT_STARTED
@@ -822,6 +823,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "status": barn.get("stripe_connect_status") or CONNECT_STATUS_NOT_STARTED,
             "stripe_connect_account_id": account_id,
             "payout_eligibility": eligibility,
+            "payouts": await payouts.payout_summary(db, account_id),  # F-27-7
         }
 
     @router.get("/invoices/payment-options")
