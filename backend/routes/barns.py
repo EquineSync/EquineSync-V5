@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr
 
 from core.permissions import require, require_capability
+from core.tenancy import write_barn_profile
 from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
 from core import audit
 
@@ -62,7 +63,7 @@ def build_router(*, db, get_current_user, hash_pwd, user_safe, new_id,
             "created_by": user["id"],
             "created_at": _now_iso(),
         }
-        await db.barn.insert_one(barn_doc)
+        await write_barn_profile(db, barn_id, barn_doc)  # F-25-3: the barn's one record
 
         admin_user = {
             "id": new_id(),
