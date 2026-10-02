@@ -64,8 +64,8 @@ def test_the_task_board_is_refused_to_anyone_who_is_not_staff(user, monkeypatch)
     c = _client(_db(), user, monkeypatch)
     for path in READS:
         assert c.get(path).status_code == 403, path
-    assert c.post("/api/tasks/t-1/complete", json={"client_completion_id": "c-1"}).status_code == 403
-    assert c.post("/api/tasks/t-1/skip", json={"client_completion_id": "c-2"}).status_code == 403
+    assert c.post("/api/tasks/t-1/complete", json={"client_completion_id": "completion-1"}).status_code == 403
+    assert c.post("/api/tasks/t-1/skip", json={"client_completion_id": "completion-2"}).status_code == 403
     assert c.post("/api/tasks/t-1/void", json={"reason": "x"}).status_code == 403
     assert c.post("/api/tasks/bulk-complete", json={"items": []}).status_code == 403
     assert c.post("/api/tasks/materialize").status_code == 403
