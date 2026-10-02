@@ -26,6 +26,7 @@ from pymongo.errors import DuplicateKeyError
 from core.tenancy import barn_filter, stamp_barn
 from core.permissions import require, require_capability
 from core import audit
+from core import billing_access
 from core.minor_safety import (
     DECISION_ALLOW,
     MINOR_STATUS_ADULT,
@@ -393,9 +394,13 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         return None
 
     async def _validate_refs(user, owner_id, horse_id):
+        # FD-2026-10-02-41: a parent may be the payer of a monthly charge.
         owner = await db.users.find_one(
-            barn_filter(user, {"id": owner_id, "role": "horse_owner"}), {"_id": 0, "id": 1}
+            barn_filter(user, {"id": owner_id, "role": {"$in": ["horse_owner", "parent"]}}),
+            {"_id": 0, "id": 1, "role": 1, "minor_status": 1},
         )
+        if owner and billing_access.is_minor_account(owner):
+            owner = None  # a minor is never billed; same generic refusal
         if not owner:
             raise HTTPException(404, "Owner not found in this barn")
         if horse_id:

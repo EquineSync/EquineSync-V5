@@ -51,6 +51,7 @@ from core.minor_communication import resolve_delivery_recipients
 from mailer import send as mailer_send
 from core import audit
 from core import provider_kyc as kyc
+from core import billing_access
 from core import provider_payouts as payouts
 from core import barn_platform_fee as barn_fee
 from core import platform_service_fee as psf
@@ -629,12 +630,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def list_invoices(user=Depends(get_current_user)):
         # Phase 7D-1: owner-scope — a horse_owner sees ONLY their own invoices
         # (still barn-scoped). Staff keep the full barn-scoped list (unchanged).
-        extra = {"owner_id": user["id"]} if user.get("role") == "horse_owner" else {}
+        # FD-2026-10-02-41: staff see the barn's invoices, a payer (horse owner
+        # or parent) their own, a minor account and every other role nothing.
+        access = billing_access.billing_access(user)
+        extra = {"owner_id": user["id"]} if access == "payer" else {}
         # The router's db, not core.helpers.list_collection (which binds the
         # module-level client): tests inject a fake here.
         rows = await db.invoices.find(barn_filter(user, extra), {"_id": 0}).sort("due_date", -1).to_list(length=500)
-        if user.get("role") == "horse_owner":
-            # A draft is the barn's unsent work; the owner never sees it.
+        if access == "payer":
+            # A draft is the barn's unsent work; the payer never sees it.
             rows = [r for r in rows if r.get("status") != "draft"]
         return await _with_names(rows)
 
@@ -688,6 +692,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/invoices/{invoice_id}/viewed")
     async def mark_invoice_viewed(invoice_id: str, user=Depends(get_current_user)):
+        billing_access.require_not_minor(user)  # FD-2026-10-02-41
         """The owner opened it: 'Sent, not viewed' becomes 'Sent and viewed'.
         Owner only, idempotent, first view wins."""
         existing = await db.invoices.find_one(barn_filter(user, {"id": invoice_id}), {"_id": 0})
@@ -976,10 +981,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.get("/invoices/payment-options")
     async def invoice_payment_options(user=Depends(get_current_user)):
+        billing_access.require_not_minor(user)  # FD-2026-10-02-41
         return psf.payment_options(_barn_bank_transfer_available())
 
     @router.get("/invoices/{invoice_id}/fee-preview")
     async def invoice_fee_preview(invoice_id: str, user=Depends(get_current_user)):
+        billing_access.require_not_minor(user)  # FD-2026-10-02-41
         """The platform fee the barn will pay if this invoice collects through
         Checkout -- shown to the owner before they pay and to barn staff on
         the invoice. Scoped exactly like checkout: the invoice's owner, or a
@@ -1013,6 +1020,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     @router.post("/invoices/{invoice_id}/checkout")
     async def checkout_invoice(invoice_id: str, request: Request, body: Optional[InvoiceCheckoutIn] = None,
                                user=Depends(get_current_user)):
+        billing_access.require_not_minor(user)  # FD-2026-10-02-41: a minor account never pays
         rail = (body.payment_rail if body else None) or psf.RAIL_CARD
         # Owner-only: the invoice's `owner_id` pays with their own card. Scoped
         # by id + barn + owner so another owner's (or another barn's) invoice

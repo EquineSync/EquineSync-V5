@@ -6,6 +6,7 @@ import CuratedTimeline from "../components/CuratedTimeline";
 import OwnerDigestCard from "../components/OwnerDigestCard";
 import OwnerUpdatesFeed from "../components/OwnerUpdatesFeed";
 import OwnerBillingCard from "../components/OwnerBillingCard";
+import { isBillingPayer } from "../lib/billingAccess";
 import TrainerPackagesShop from "../components/TrainerPackagesShop";
 import OwnerProviderInvoicesCard from "../components/OwnerProviderInvoicesCard";
 import OwnerClientRequestsCard from "../components/OwnerClientRequestsCard";
@@ -63,6 +64,7 @@ const ownerLedgerMessage = (payload) => {
 export default function OwnerPortal() {
   const { user } = useAuth();
   const isOwner = user?.role === "horse_owner";
+  const isPayer = isBillingPayer(user);  // FD-2026-10-02-41: owners and parents; never a minor account
   const usesOwnerSafeHorseList = OWNER_PORTAL_HORSE_ROLES.has(user?.role);
   const usesOwnerCareRequests = OWNER_PORTAL_HORSE_ROLES.has(user?.role);
   const canDecide = ["admin", "barn_manager", "trainer"].includes(user?.role);
@@ -212,7 +214,7 @@ export default function OwnerPortal() {
       {isOwner && <OwnerCareRemindersCard className="mb-8" />}
 
       {/* ───── Billing (owner only) — Phase 7D-1 ────────────────────────── */}
-      {isOwner && <OwnerBillingCard />}
+      {isPayer && <OwnerBillingCard />}
 
       {/* ───── Provider invoices (FD-2026-09-28-39): pay vets and farriers ── */}
       {isOwner && <OwnerProviderInvoicesCard className="mb-8" />}
