@@ -945,3 +945,27 @@ def test_quick_items_crud_is_barn_scoped_staff_only():
     assert staff.delete(f"/api/invoices/quick-items/{item['id']}").status_code == 200
     assert staff.get("/api/invoices/quick-items").json() == []
     assert staff.delete(f"/api/invoices/quick-items/{item['id']}").status_code == 404
+
+
+def test_webhook_records_a_barn_payout_once_and_the_status_route_shows_it(monkeypatch):
+    """F-27-7 (2 Oct 2026): the barn's payouts are recorded against the barn and
+    shown on its payouts panel; the same event delivered twice writes once."""
+    monkeypatch.delenv("STRIPE_BARN_INVOICE_WEBHOOK_SECRET", raising=False)
+    db = _FakeDB()
+    db.barns.rows.append(_onboarded_barn())
+    client = _webhook_client(db)
+    event = {"id": "evt_po_1", "type": "payout.paid", "account": "acct_barn_1",
+             "data": {"object": {"id": "po_barn_1", "object": "payout", "amount": 2500, "currency": "usd",
+                                 "status": "paid", "arrival_date": 1790000000, "created": 1789990000,
+                                 "method": "standard", "type": "bank_account", "automatic": True}}}
+
+    assert client.post("/api/webhook/stripe-barn-invoices", json=event).status_code == 200
+    assert client.post("/api/webhook/stripe-barn-invoices", json=event).status_code == 200
+
+    rows = db.provider_payouts.rows
+    assert len(rows) == 1
+    assert (rows[0]["owner_kind"], rows[0]["owner_id"], rows[0]["amount_cents"], rows[0]["status"]) == ("barn", "barn-1", 2500, "paid")
+    staff, _ = _billing_client(_admin(), db)
+    last = staff.get("/api/billing/connect/status").json()["payouts"]["last"]
+    assert (last["id"], last["amount_cents"]) == ("po_barn_1", 2500)
+
