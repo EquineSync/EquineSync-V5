@@ -35,7 +35,10 @@ def test_owner_side_browses_buys_through_checkout_and_shows_credits():
     assert "Nothing was charged." in src  # refusals (guardian, onboarding, live flag) are shown as returned
     portal = _read("pages/OwnerPortal.jsx")
     assert 'import TrainerPackagesShop from "../components/TrainerPackagesShop";' in portal
-    assert "{isOwner && <TrainerPackagesShop" in portal
+    # F-25-6 (2 Oct 2026): the shop shows for payers, owners and parents, and
+    # never for a minor account; it also has its own page on the menu.
+    assert "{isPayer && <TrainerPackagesShop" in portal
+    assert "const isPayer = isBillingPayer(user)" in portal
 
 
 def test_checkout_return_route_matches_the_api_success_url():
