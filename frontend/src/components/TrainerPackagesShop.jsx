@@ -87,6 +87,12 @@ export default function TrainerPackagesShop({ className = "" }) {
         )}
       </div>
 
+      {riders.length === 0 && (
+        <div className="mb-4 text-[12.5px] text-equine-platinum/70" data-testid="trainer-package-no-riders">
+          No rider is linked to your account yet. Ask the barn to link you to your rider, or to your child through a guardian link, and they will appear here.
+        </div>
+      )}
+
       {notice && (
         <div className="mb-4 rounded-lg border border-equine-amber/40 bg-equine-amber/10 px-3 py-2.5 text-[12.5px] text-equine-platinum/85" role="status" data-testid="trainer-package-notice">
           {notice}

@@ -15,6 +15,15 @@ const ADD_FIELDS = [
 export default function Riders() {
   const [riders, setRiders] = useState([]);
   const [addOpen, setAddOpen] = useState(false);
+  // Safeguarding, 2 Oct 2026: an adult rider can be linked to the owner or
+  // parent account that pays for them; a minor is linked through a guardian.
+  const [payers, setPayers] = useState([]);
+  useEffect(() => { api.get("/invoices/payers").then((r) => setPayers(Array.isArray(r.data) ? r.data : [])).catch(() => setPayers([])); }, []);
+  const isAdult = (r) => String(r.minor_status || "") === "adult" || Number(r.age) >= 18;
+  const setAccount = async (rider, accountId) => {
+    try { await api.put(`/riders/${rider.id}/account`, { account_user_id: accountId || null }); load(); }
+    catch (err) { window.alert(err?.response?.data?.detail || "Could not link the account."); }
+  };
 
   const load = useCallback(() => api.get("/riders").then((r) => setRiders(r.data)), []);
   useEffect(() => { load(); }, [load]);
@@ -54,6 +63,15 @@ export default function Riders() {
               </div>
               {r.goals && <div className="text-[13px] text-equine-silver/80 mt-1">Goal: {r.goals}</div>}
               {r.emergency_contact && <div className="text-[12.5px] text-equine-platinum/60 mt-2">Emergency: {r.emergency_contact}</div>}
+              {isAdult(r) && payers.length > 0 && (
+                <label className="block text-[11.5px] text-equine-platinum/60 mt-3">
+                  Paying account
+                  <select value={r.account_user_id || ""} onChange={(e) => setAccount(r, e.target.value)} className="block mt-1 w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory text-[13px] min-h-[40px]" data-testid={`rider-account-${r.id}`}>
+                    <option value="">Not linked</option>
+                    {payers.map((p) => <option key={p.id} value={p.id}>{p.full_name}</option>)}
+                  </select>
+                </label>
+              )}
             </Card>
           ))}
         </div>
