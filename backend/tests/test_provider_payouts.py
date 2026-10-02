@@ -145,3 +145,49 @@ def test_connected_account_endpoints_subscribe_to_payout_events_in_the_plan():
     assert 'key: "kyc"' in ui and "first_payout_failed" in ui
     panel = (root / "frontend" / "src" / "components" / "ConnectStatusPanel.jsx").read_text(encoding="utf-8")
     assert "data.payouts" in panel
+
+
+def test_concurrent_delivery_of_one_payout_event_leaves_one_row():
+    """F-25-10 (2 Oct 2026): three Connect endpoints may deliver the same
+    payout event at once. The insert that loses the unique-index race writes
+    the same fields onto the winner's row instead of failing the webhook."""
+    import asyncio
+    from pymongo.errors import DuplicateKeyError
+    from core import provider_payouts as payouts
+
+    class _Coll:
+        def __init__(self):
+            self.rows = [{"id": "po_race", "status": "paid", "last_event_id": "evt_other"}]
+            self.hide_once = True
+            self.updates = []
+        async def find_one(self, query, projection=None):
+            if self.hide_once and query.get("id") == "po_race":
+                self.hide_once = False   # the racing writer has not committed yet
+                return None
+            return next((dict(r) for r in self.rows if all(r.get(k) == v for k, v in query.items())), None)
+        async def insert_one(self, doc):
+            raise DuplicateKeyError("E11000 duplicate key")
+        async def update_one(self, query, update, upsert=False):
+            self.updates.append(update)
+            for r in self.rows:
+                if r["id"] == query["id"]:
+                    r.update(update.get("$set", {}))
+
+    class _DB:
+        def __init__(self):
+            self.colls = {payouts.COLLECTION: _Coll()}
+        def __getitem__(self, name):
+            return self.colls.setdefault(name, _Coll())
+        def __getattr__(self, name):
+            return self[name]
+
+    db = _DB()
+    event = {"id": "evt_race", "type": "payout.paid",
+             "data": {"object": {"id": "po_race", "amount": 99, "currency": "usd", "status": "paid"}}}
+
+    stored = asyncio.run(payouts.record_payout_event(db, event))
+
+    rows = db[payouts.COLLECTION].rows
+    assert len(rows) == 1 and rows[0]["amount_cents"] == 99 and rows[0]["last_event_id"] == "evt_race"
+    assert stored["id"] == "po_race"
+

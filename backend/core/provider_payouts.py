@@ -15,6 +15,7 @@ Nothing here moves money: EquineSync reads payouts, it does not create them
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pymongo.errors import DuplicateKeyError
 from typing import Any, Dict, List, Optional
 
 from core import audit
@@ -115,7 +116,15 @@ async def record_payout_event(db, event: Dict[str, Any], *, request=None,
         stored = {**existing, **doc}
     else:
         stored = {**doc, "first_seen_at": _iso(current)}
-        await db[COLLECTION].insert_one(dict(stored))
+        try:
+            await db[COLLECTION].insert_one(dict(stored))
+        except DuplicateKeyError:
+            # Several Connect endpoints may deliver the same payout event at the
+            # same moment (Stripe sends a connected account's event to every
+            # subscribed endpoint). The unique index on `id` lets one insert
+            # win; the others write the same fields onto that row.
+            await db[COLLECTION].update_one({"id": payout_id}, {"$set": doc})
+            return {**stored}
     await audit.record(
         action=f"provider.payout.{event_type.split('.', 1)[1]}", request=request,
         actor_email="stripe-webhook", actor_role="system",
