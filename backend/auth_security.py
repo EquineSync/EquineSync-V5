@@ -13,7 +13,6 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 from fastapi import HTTPException, Request, Response
-from starlette.middleware.base import BaseHTTPMiddleware
 
 JWT_EXP_HOURS = int(os.environ.get("JWT_EXP_HOURS", "4"))
 REFRESH_EXP_DAYS = int(os.environ.get("REFRESH_EXP_DAYS", "30"))
@@ -107,12 +106,19 @@ async def ensure_refresh_indexes(db):
 
 # ---------- security headers middleware ----------
 
-class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+class SecurityHeadersMiddleware:
     """Apply OWASP-recommended hardening headers + Content-Security-Policy.
 
     CSP is intentionally restrictive but permissive enough to keep the React
     SPA, the Made-with-Emergent badge, and Resend's transactional emails
     rendering correctly. Tighten further once we move to nonces.
+
+    Pure ASGI on purpose (F-28-2, 2 Oct 2026). As a ``BaseHTTPMiddleware`` it
+    ran the rest of the app in a separate task, so the ``user_id`` and
+    ``barn_id`` that ``get_current_user`` records for the request log never
+    reached the completion line the outer RequestContextMiddleware writes:
+    every production access line had a null user. A header-only middleware has
+    no need to buffer or re-task the request.
     """
 
     DEFAULT_CSP = (
@@ -137,11 +143,25 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         "X-Permitted-Cross-Domain-Policies": "none",
     }
 
-    async def dispatch(self, request: Request, call_next) -> Response:
-        response = await call_next(request)
-        for k, v in self.HEADERS.items():
-            response.headers.setdefault(k, v)
-        # CSP is configurable via env so admins can loosen it without a deploy
-        csp = os.environ.get("CSP_POLICY") or self.DEFAULT_CSP
-        response.headers.setdefault("Content-Security-Policy", csp)
-        return response
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = message.setdefault("headers", [])
+                present = {k.lower() for k, _ in headers}
+                # setdefault semantics: a header the route already set is kept.
+                wanted = dict(self.HEADERS)
+                # CSP is configurable via env so admins can loosen it without a deploy
+                wanted["Content-Security-Policy"] = os.environ.get("CSP_POLICY") or self.DEFAULT_CSP
+                for name, value in wanted.items():
+                    if name.lower().encode("latin-1") not in present:
+                        headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)

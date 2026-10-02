@@ -88,7 +88,7 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
     from core.delegation import active_delegated_capabilities
     user["delegated_capabilities"] = await active_delegated_capabilities(db, user)
     # Phase 10A: best-effort log correlation (opaque ids only; never affects auth).
-    set_user_context(user_id=user.get("id"), barn_id=user.get("barn_id"))
+    set_user_context(user_id=user.get("id"), barn_id=user.get("barn_id"), role=user.get("role"))
     return user
 
 
