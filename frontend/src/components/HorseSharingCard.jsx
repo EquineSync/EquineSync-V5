@@ -1,4 +1,4 @@
-// FD-2026-10-02-42 item 7: a horse's owner decides what fellow barn members
+// FD-2026-10-02-43 item 7: a horse's owner decides what fellow barn members
 // see beyond the basics (name, breed, colour, photo, stall). Barn staff and the
 // horse's own people always see the full record; this card does not change that.
 import React, { useCallback, useEffect, useState } from "react";

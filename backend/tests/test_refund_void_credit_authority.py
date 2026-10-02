@@ -439,8 +439,9 @@ def _grant_invoice_authority(db, user):
 
 
 def test_a_trainer_without_the_facilitys_grant_cannot_void_refund_or_credit():
-    """FD-2026-10-02-42 item 6: a trainer holds invoice authority only while
-    the facility's owner or manager has granted it; a revoked grant ends it."""
+    """FD-2026-10-02-43 item 6: over the facility's invoices a trainer holds
+    authority only while the facility's owner or manager has named them; a
+    revoked grant ends it. Their own program needs no grant."""
     db = _FakeDB()
     db.invoices.rows.append(_invoice_row(status="open"))
     trainer = _owner(role="trainer")
@@ -452,6 +453,8 @@ def test_a_trainer_without_the_facilitys_grant_cannot_void_refund_or_credit():
     _grant_invoice_authority(db, trainer)
     db.barn_privilege_grants.rows[0]["status"] = "revoked"
     assert client.post("/api/invoices/inv-1/void", json={"reason": "x"}).status_code == 403
+    db.invoices.rows[0]["created_by_user_id"] = trainer["id"]  # the trainer's own program
+    assert client.post("/api/invoices/inv-1/void", json={"reason": "my own invoice"}).status_code == 200
 
 
 def test_barn_tier_trainer_and_barn_owner_can_void_open_invoice():

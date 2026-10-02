@@ -1,4 +1,4 @@
-"""What a horse's owner shares with fellow barn members (FD-2026-10-02-42 item 7).
+"""What a horse's owner shares with fellow barn members (FD-2026-10-02-43 item 7).
 
 The barn's horse list is open to its members, but the full record (who owns
 the horse, insurance, health and emergency notes, the care plan) went to every

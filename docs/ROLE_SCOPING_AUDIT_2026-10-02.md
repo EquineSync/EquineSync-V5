@@ -39,14 +39,14 @@ batches 1 and 2 are live in production.**
 | 18 | Care-plan changes | Not limited to staff | 2 | Fixed: full rows for staff; owner projection; 404 otherwise |
 | 23 | Onboarding setup writes | Any member can add or hard-delete locations, feed templates, inventory, recurring schedules | 2 | Fixed: setup roles on every write (reads unchanged) |
 | 26 | `prepare-payment` | No minor-account check | 2 | Fixed: `require_not_minor` |
-| 19 | `POST /horses` | Who may add a horse | n/a | Fixed (FD-2026-10-02-42): management, a trainer or an owner; the owner is named at creation |
-| 20 | `GET /safety-stops` | Owners and parents read the names of stopped riders and the reason | n/a | Fixed (FD-42): management and trainers only |
-| 21 | `POST /incidents` | Who may file an incident | n/a | Decided (FD-42): open reporting stays |
-| 22 | `POST /service-requests` | Who may request a service | n/a | Fixed (FD-42): own-horse rule for every non-staff role |
-| 24 | Billing usage, `subscriptions/me` | Which roles see the barn's plan and usage | n/a | Fixed (FD-42): management, or the holder of a standalone subscription |
-| 27 | `GET /horses`, `GET /horses/{id}` | Barn-wide by design, but the full horse document (owner, insurance, emergency notes) goes to riders and other owners | n/a | Fixed (FD-42): the owner chooses what fellow members see (`core/horse_sharing.py`); off by default |
-| 28 | Lesson and training writes by a trainer | A trainer may change another trainer's lessons (the role gate is in; own-lessons-only is not) | n/a | Fixed (FD-42): own lessons only, plus those of a trainer whose cover offer they accepted; revocable |
-| 25 | Trainer invoice authority | Whether a trainer invoices in the barn's name | n/a | Fixed (FD-42): management by role; a trainer only while the facility's grant is active (`core/barn_grants.py`) |
+| 19 | `POST /horses` | Who may add a horse | n/a | Fixed (FD-2026-10-02-43): management, a trainer or an owner; the owner is named at creation |
+| 20 | `GET /safety-stops` | Owners and parents read the names of stopped riders and the reason | n/a | Fixed (FD-43): management and trainers only |
+| 21 | `POST /incidents` | Who may file an incident | n/a | Decided (FD-43): open reporting stays |
+| 22 | `POST /service-requests` | Who may request a service | n/a | Fixed (FD-43): own-horse rule for every non-staff role |
+| 24 | Billing usage, `subscriptions/me` | Which roles see the barn's plan and usage | n/a | Fixed (FD-43): management, or the holder of a standalone subscription |
+| 27 | `GET /horses`, `GET /horses/{id}` | Barn-wide by design, but the full horse document (owner, insurance, emergency notes) goes to riders and other owners | n/a | Fixed (FD-43): the owner chooses what fellow members see (`core/horse_sharing.py`); off by default |
+| 28 | Lesson and training writes by a trainer | A trainer may change another trainer's lessons (the role gate is in; own-lessons-only is not) | n/a | Fixed (FD-43): own lessons only, plus those of a trainer whose cover offer they accepted; revocable |
+| 25 | Trainer invoice authority | Whether a trainer invoices in the barn's name | n/a | Fixed (FD-43): a trainer over their own program (invoices they raised); the facility's invoices for management by role and for named staff or trainers while the grant is active (`core/barn_grants.py`) |
 | T1 | `task_engine.py`: every `/tasks*`, `/task-templates*`, `/staff/{id}/activity`, analytics | No role check on any of the 18 routes: any member could read the barn's task board and complete, skip, void or reassign tasks | 3 | Fixed: staff for the board and completions; management or a trainer for templates, reassignment and materialising; your own activity or management's view |
 | T2 | `GET /horses/{id}/timeline` | Only `horse_owner` was narrowed; a rider or parent read the staff timeline of any horse | 3 | Fixed: non-staff get the owner view of their own horse, 404 otherwise |
 | N1 | `POST /notifications/sms/proof-send`, `POST /notifications/drain` | Any barn's admin could send a text to any number through the platform's Twilio account, or run the platform-wide dispatch | 3 | Fixed: platform roles only. The rest of `notifications.py` is scoped to the caller's own id |

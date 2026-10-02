@@ -26,7 +26,7 @@ export default function Horses() {
   const [q, setQ] = useState("");
   const [addOpen, setAddOpen] = useState(false);
   const { usage, refresh: refreshUsage } = useSubscriptionUsage();
-  // FD-2026-10-02-42: management and trainers name the owner as they add a
+  // FD-2026-10-02-43: management and trainers name the owner as they add a
   // horse. The list is refused (403) for an owner, whose horse is their own.
   const [ownerOptions, setOwnerOptions] = useState([]);
   useEffect(() => {

@@ -1,4 +1,4 @@
-"""Standing privileges between barn members (FD-2026-10-02-42, items 6 and 8).
+"""Standing privileges between barn members (FD-2026-10-02-43, items 6 and 8).
 The rules live in core/barn_grants.py."""
 from __future__ import annotations
 

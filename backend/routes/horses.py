@@ -115,7 +115,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         return event
 
     async def _for_reader(user, rows):
-        """FD-2026-10-02-42 item 7: staff and the horse's own people get the
+        """FD-2026-10-02-43 item 7: staff and the horse's own people get the
         record; a fellow barn member gets what its owner chose to share."""
         if barn_scope.is_barn_staff(user):
             return rows
@@ -191,7 +191,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # no owner writes after it closes until a plan is active.
         await limited_trial.require_horse_capacity(db, user)
         doc = body.model_dump()
-        # FD-2026-10-02-42 item 1: barn management, a trainer or an owner adds
+        # FD-2026-10-02-43 item 1: barn management, a trainer or an owner adds
         # a horse. An owner's horse is their own. Management and trainers name
         # the owner as they add it: any member of the barn (themselves
         # included, since staff keep horses too) or one of its owner records.

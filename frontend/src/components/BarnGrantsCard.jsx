@@ -1,4 +1,4 @@
-// FD-2026-10-02-42 items 6 and 8: standing privileges between barn members.
+// FD-2026-10-02-43 items 6 and 8: standing privileges between barn members.
 // Invoice authority: the facility's owner or manager lets a trainer void,
 // refund and credit the barn's invoices. Lesson cover: one trainer offers
 // another the right to act on their lessons; it counts once accepted, and
@@ -20,7 +20,7 @@ function GrantRow({ grant, me, canEnd, onAct }) {
       <div className="text-[13.5px] text-equine-platinum/85">
         {grant.kind === "lesson_cover"
           ? <>{grant.grantee_name} may cover {grant.grantor_name}'s lessons</>
-          : <>{grant.grantee_name} may void, refund and credit barn invoices (granted by {grant.grantor_name})</>}
+          : <>{grant.grantee_name} may void, refund and credit the facility's invoices (named by {grant.grantor_name})</>}
       </div>
       <div className="flex items-center gap-2">
         <StatusPill tone={TONE[grant.status] || "neutral"}>{STATUS[grant.status] || grant.status}</StatusPill>
@@ -63,15 +63,15 @@ export default function BarnGrantsCard({ user, className = "" }) {
       <div className="mt-4" data-testid="barn-grants-invoice">
         <div className="text-equine-ivory text-[15px]">Invoice authority</div>
         <p className="text-equine-silver/70 text-[13px] mt-1 max-w-xl">
-          The facility's owner and manager can void, refund and credit the barn's invoices. A trainer can only while the facility has granted it here.
-          {!data.can_grant_invoice_authority && (data.my_invoice_authority ? " You hold it now." : " You do not hold it.")}
+          A trainer can always void, refund and credit the invoices they raised themselves. For the facility's own invoices, the owner and manager can, and anyone else on staff only while named here.
+          {!data.can_grant_invoice_authority && (data.my_invoice_authority ? " You are named for the facility's invoices now." : " You are not named for the facility's invoices.")}
         </p>
         {data.can_grant_invoice_authority && (
           <div className="mt-3 flex gap-2 flex-wrap items-end">
-            <label className="block flex-1 min-w-[220px]"><div className="label-eyebrow mb-1.5">Trainer</div>
+            <label className="block flex-1 min-w-[220px]"><div className="label-eyebrow mb-1.5">Staff member or trainer</div>
               <select value={invoiceTrainer} onChange={(e) => setInvoiceTrainer(e.target.value)} className={input} data-testid="barn-grants-invoice-trainer">
-                <option value="">Choose a trainer…</option>
-                {data.trainers.map((t) => <option key={t.id} value={t.id}>{t.full_name}</option>)}
+                <option value="">Choose a person…</option>
+                {(data.staff || data.trainers).map((t) => <option key={t.id} value={t.id}>{t.full_name}{t.role ? ` (${String(t.role).replace(/_/g, " ")})` : ""}</option>)}
               </select></label>
             <button type="button" disabled={!invoiceTrainer} onClick={() => { post("/barn-grants/invoice-authority", { trainer_user_id: invoiceTrainer }, "Granted"); setInvoiceTrainer(""); }} className="btn-primary disabled:opacity-40" data-testid="barn-grants-invoice-grant">Grant</button>
           </div>

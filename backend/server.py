@@ -255,7 +255,7 @@ api_router.include_router(build_delegations_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
-# FD-2026-10-02-42: standing privileges (invoice authority, lesson cover).
+# FD-2026-10-02-43: standing privileges (invoice authority, lesson cover).
 api_router.include_router(build_barn_grants_router(
     db=db,
     get_current_user=get_current_user,

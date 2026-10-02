@@ -1,4 +1,4 @@
-"""FD-2026-10-02-42: the founder's eight answers to the role-scoping audit.
+"""FD-2026-10-02-43: the founder's eight answers to the role-scoping audit.
 
 1 who adds a horse and who owns it; 2 the safety stop list; 4 service
 requests; 5 the barn's plan; 6 a trainer's invoice authority is granted;
@@ -184,8 +184,32 @@ def test_invoice_authority_is_granted_by_management_and_ends_when_revoked():
     assert _client(db, MANAGER).post(f"/api/barn-grants/{gid}/revoke").json()["status"] == "revoked"
     assert run(barn_grants.has_invoice_authority(db, TRAINER_A)) is False
     src = (BACKEND / "routes" / "billing.py").read_text()
-    assert src.count("await barn_grants.require_invoice_authority(db, user)") == 5
+    assert src.count("barn_grants.require_invoice_authority(") == 5
+    assert 'doc["created_by_user_id"] = user.get("id")' in src
     assert "if user.get(\"role\") not in _FINANCIAL_ROLES" not in src
+
+
+def test_a_trainer_has_authority_over_their_own_program_and_named_staff_over_the_facilitys():
+    """The founder's clarification: a trainer adjusts the invoices they raised
+    without any grant; the facility's invoices need the facility to name them.
+    The facility may name any staff member, not only a trainer."""
+    import asyncio
+    from fastapi import HTTPException
+    db = _db()
+    run = asyncio.new_event_loop().run_until_complete
+    own, facility = {"id": "i-1", "created_by_user_id": "tr-a"}, {"id": "i-2", "created_by_user_id": "mgr-1"}
+    run(barn_grants.require_invoice_authority(db, TRAINER_A, own))
+    for user, invoice in ((TRAINER_A, facility), (TRAINER_A, {"id": "legacy"}), (TRAINER_B, own), (GROOM, own), (OLIVE, own)):
+        with pytest.raises(HTTPException) as exc:
+            run(barn_grants.require_invoice_authority(db, user, invoice))
+        assert exc.value.status_code == 403
+    run(barn_grants.require_invoice_authority(db, MANAGER, own))
+    named = _client(db, MANAGER).post("/api/barn-grants/invoice-authority", json={"trainer_user_id": "groom-1"})
+    assert named.status_code == 201
+    run(barn_grants.require_invoice_authority(db, GROOM, facility))
+    assert _client(db, MANAGER).post("/api/barn-grants/invoice-authority", json={"trainer_user_id": "rider-acct"}).status_code == 404
+    listing = _client(db, MANAGER).get("/api/barn-grants").json()
+    assert {"tr-a", "tr-b", "groom-1"} == {p["id"] for p in listing["staff"]}
 
 
 # ---- 7: what fellow members see of a horse ------------------------------------

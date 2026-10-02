@@ -44,7 +44,7 @@ def _seed_horse_and_medication(client, headers: dict[str, str]) -> tuple[str, st
     horse = client.post(
         "/api/horses",
         headers=headers,
-        # FD-2026-10-02-42 item 1: management names the owner; here, themselves.
+        # FD-2026-10-02-43 item 1: management names the owner; here, themselves.
         json={"name": "Scheduling Guard Horse", "breed": "TB", "age": 8,
               "owner_id": client.get("/api/auth/me", headers=headers).json()["id"]},
     )

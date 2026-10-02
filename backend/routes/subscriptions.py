@@ -219,7 +219,7 @@ async def _resolve_barn(db, user, *, tier: Optional[str] = None) -> dict:
 
 
 def _require_plan_reader(user: dict, barn: dict) -> None:
-    """FD-2026-10-02-42 item 5: the barn's plan, period, entitlements and seat
+    """FD-2026-10-02-43 item 5: the barn's plan, period, entitlements and seat
     counts are management's. The one other reader is the person whose own
     standalone subscription it is."""
     from core import barn_scope

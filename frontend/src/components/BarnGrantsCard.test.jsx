@@ -1,4 +1,4 @@
-// FD-2026-10-02-42 items 6, 7 and 8: the privileges card and the horse sharing card.
+// FD-2026-10-02-43 items 6, 7 and 8: the privileges card and the horse sharing card.
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -23,7 +23,7 @@ test("the trainer asked to cover accepts or declines; they are not shown End on 
     can_grant_invoice_authority: false, can_offer_lesson_cover: true, my_invoice_authority: false } });
   render(<BarnGrantsCard user={{ id: "tr-b", role: "trainer" }} />);
   expect(await screen.findByTestId("barn-grant-g1")).toHaveTextContent("Blake may cover Avery's lessons");
-  expect(screen.getByTestId("barn-grants-invoice")).toHaveTextContent("You do not hold it.");
+  expect(screen.getByTestId("barn-grants-invoice")).toHaveTextContent("You are not named for the facility's invoices.");
   expect(screen.queryByTestId("barn-grants-invoice-grant")).not.toBeInTheDocument();
   expect(screen.queryByTestId("barn-grant-revoke-g1")).not.toBeInTheDocument();
   await userEvent.click(screen.getByTestId("barn-grant-accept-g1"));

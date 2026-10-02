@@ -182,9 +182,10 @@ INVOICE_NUMBER_PREFIX = "INV"
 # barn_owner and trainer for the three new mutation endpoints below; `admin`
 # and `barn_manager` keep their existing invoice.pay authority unchanged.
 _FINANCIAL_ROLES = {"admin", "barn_owner", "barn_manager", "trainer"}
-# FD-2026-10-02-42 item 6: the set above is who *can* hold invoice authority.
-# Management holds it by role; a trainer working out of someone else's barn
-# holds it only while the facility's owner or manager has granted it
+# FD-2026-10-02-43 item 6 (as clarified): a trainer has this authority over
+# their own program, the invoices they raised (`created_by_user_id`). Over the
+# facility's invoices, management holds it by role and anyone else on staff
+# only while the facility's owner or manager has named them
 # (core/barn_grants.require_invoice_authority, which the five routes call).
 # Stripe-processor refund reason enum (stripe-refund endpoint below only —
 # the bookkeeping-only /refund endpoint above doesn't touch Stripe so it has
@@ -856,6 +857,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "guardian_guard_policy_version": body.billing_policy_version or "billing-payment-v1",
         }
         stamp_barn(user, doc)
+        # FD-2026-10-02-43 item 6: who raised it decides whose program it is.
+        doc["created_by_user_id"] = user.get("id")
+        doc["created_by_role"] = user.get("role")
         await _enforce_payment_guard(user=user, request=request, invoice_doc=doc, action="invoice.create")
         await db.invoices.insert_one(doc)
         await audit.record(
@@ -878,7 +882,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.invoices.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Invoice not found")
-        await barn_grants.require_invoice_authority(db, user)  # FD-2026-10-02-42 item 6
+        await barn_grants.require_invoice_authority(db, user, existing)  # FD-2026-10-02-43 item 6
         await _enforce_payment_guard(user=user, request=request, invoice_doc=existing, action="invoice.pay")
         await db.invoices.update_one(
             scope,
@@ -1158,7 +1162,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.invoices.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Invoice not found")
-        await barn_grants.require_invoice_authority(db, user)  # FD-2026-10-02-42 item 6
+        await barn_grants.require_invoice_authority(db, user, existing)  # FD-2026-10-02-43 item 6
         if existing.get("status") == "void":
             return existing  # idempotent no-op
         if existing.get("status") == "paid":
@@ -1180,7 +1184,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def refund_invoice(invoice_id: str, body: RefundInvoiceBody, request: Request,
                              user=Depends(get_current_user)):
         scope = barn_filter(user, {"id": invoice_id})
-        await barn_grants.require_invoice_authority(db, user)  # FD-2026-10-02-42 item 6
+        # FD-2026-10-02-43 item 6. Only a trainer's own-program check needs the
+        # row here; management is decided by role without an extra read.
+        await barn_grants.require_invoice_authority(
+            db, user,
+            None if barn_grants.barn_scope.is_barn_management(user)
+            else await db.invoices.find_one(scope, {"_id": 0, "created_by_user_id": 1}))
         # G1 close-out A3 (FD-2026-09-18 plan): the refunded balance is advanced
         # by compare-and-set on the value that was read, so two concurrent
         # refunds cannot both pass the remaining-balance check and overwrite
@@ -1231,7 +1240,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.invoices.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Invoice not found")
-        await barn_grants.require_invoice_authority(db, user)  # FD-2026-10-02-42 item 6
+        await barn_grants.require_invoice_authority(db, user, existing)  # FD-2026-10-02-43 item 6
         amount = _money(body.amount) if body.amount is not None else _money(existing.get("total") or 0)
         if amount <= 0:
             raise HTTPException(422, "Credit amount must be positive")
@@ -1285,7 +1294,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.invoices.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Invoice not found")
-        await barn_grants.require_invoice_authority(db, user)  # FD-2026-10-02-42 item 6
+        await barn_grants.require_invoice_authority(db, user, existing)  # FD-2026-10-02-43 item 6
         if existing.get("status") not in {"paid", "partially_refunded"}:
             raise HTTPException(409, "Only paid invoices can be refunded")
 

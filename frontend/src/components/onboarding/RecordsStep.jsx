@@ -277,7 +277,7 @@ export const OwnersStep = ({ onAnyChange }) => (
 );
 
 export const HorsesStep = ({ onAnyChange }) => {
-  // FD-2026-10-02-42: management names the owner as a horse is added.
+  // FD-2026-10-02-43: management names the owner as a horse is added.
   const [ownerOptions, setOwnerOptions] = useState([]);
   useEffect(() => {
     api.get("/horses/owner-options")

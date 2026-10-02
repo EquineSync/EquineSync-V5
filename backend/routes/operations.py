@@ -285,7 +285,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     async def _trainer_ids_for(user: Dict[str, Any]) -> List[str]:
         """A trainer acts on their own sessions and on those of a trainer who
-        granted them cover and whose offer they accepted (FD-2026-10-02-42 item 8)."""
+        granted them cover and whose offer they accepted (FD-2026-10-02-43 item 8)."""
         return [user.get("id")] + await barn_grants.cover_grantor_ids(db, user)
 
     async def _session_scope(user: Dict[str, Any], record_id: str) -> Dict[str, Any]:
@@ -680,7 +680,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         dependencies=[Depends(require_capability("training:read", get_current_user))],
     )
     async def list_safety_stops(status: str = "active", user=Depends(get_current_user)):
-        # FD-2026-10-02-42 item 2: the list names stopped riders (who may be
+        # FD-2026-10-02-43 item 2: the list names stopped riders (who may be
         # minors) and why. Barn management and trainers only.
         barn_scope.require_barn_lead(user)
         extra = {"status": {"$in": SAFETY_STOP_ACTIVE}} if status == "active" else {}
@@ -1222,7 +1222,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # G1 A14 (V5F-068): an owner's arena request comes through this route
         # (structured, so approval books the arena) and only for a horse that
         # is theirs: owner, guardian or active lessee. Others 404, no leak.
-        # FD-2026-10-02-42 item 4: the same rule for every role that is not staff.
+        # FD-2026-10-02-43 item 4: the same rule for every role that is not staff.
         if not barn_scope.is_barn_staff(user):
             uid = user.get("id")
             mine = (
