@@ -191,3 +191,58 @@ def test_concurrent_delivery_of_one_payout_event_leaves_one_row():
     assert len(rows) == 1 and rows[0]["amount_cents"] == 99 and rows[0]["last_event_id"] == "evt_race"
     assert stored["id"] == "po_race"
 
+
+def test_operator_backfill_records_past_payouts_from_stripe(monkeypatch):
+    """FD-2026-10-02-41 (F-25-10): a payout from before any endpoint subscribed
+    is read from Stripe on the connected account and recorded once."""
+    db = _DB()
+    _seed(db)
+    calls = []
+
+    class _Payouts:
+        def list(self, params=None, options=None):
+            calls.append({"params": params, "options": options})
+            return {"data": [{"id": "po_old_1", "object": "payout", "amount": 99, "currency": "usd", "status": "paid",
+                              "arrival_date": 1790640000, "created": 1790553600, "automatic": True}]}
+
+    class _Client:
+        class v1:  # noqa: N801
+            payouts = _Payouts()
+
+    monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda api_key=None: _Client())
+    admin = _client(build_admin_router, BILLING_ADMIN, db)
+
+    first = admin.post("/api/admin/billing/payouts/backfill", json={"account_id": ACCOUNT})
+    second = admin.post("/api/admin/billing/payouts/backfill", json={"account_id": ACCOUNT})
+
+    assert first.status_code == 200, first.text
+    assert (first.json()["count"], first.json()["payouts"][0]["amount_cents"]) == (1, 99)
+    assert calls[0]["options"] == {"stripe_account": ACCOUNT}
+    assert second.status_code == 200 and len(db[payouts.COLLECTION].rows) == 1
+    assert db[payouts.COLLECTION].rows[0]["status"] == "paid"
+    assert admin.post("/api/admin/billing/payouts/backfill", json={"account_id": "acct_nobody"}).status_code == 404
+    provider = _client(build_admin_router, VET, db)
+    assert provider.post("/api/admin/billing/payouts/backfill", json={"account_id": ACCOUNT}).status_code == 403
+
+
+def test_operator_backfill_reports_a_refused_stripe_read_and_records_nothing(monkeypatch):
+    import stripe
+    db = _DB()
+    _seed(db)
+
+    class _Payouts:
+        def list(self, params=None, options=None):
+            raise stripe.PermissionError("more_permissions_required")
+
+    class _Client:
+        class v1:  # noqa: N801
+            payouts = _Payouts()
+
+    monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda api_key=None: _Client())
+    admin = _client(build_admin_router, BILLING_ADMIN, db)
+
+    r = admin.post("/api/admin/billing/payouts/backfill", json={"account_id": ACCOUNT})
+
+    assert r.status_code == 502 and "Payouts read" in r.json()["detail"]
+    assert db[payouts.COLLECTION].rows == []
+

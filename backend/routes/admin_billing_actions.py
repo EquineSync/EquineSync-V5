@@ -66,6 +66,9 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+import logging
+
+import stripe
 from pydantic import BaseModel, Field
 
 from core import audit
@@ -106,6 +109,9 @@ _VOIDED_STATUSES = {"canceled", "voided"}
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+logger = logging.getLogger("equinesync.admin_billing")
 
 
 def _require_platform_billing_authority(user: Dict[str, Any]) -> None:
@@ -154,6 +160,13 @@ class ResyncBody(BaseModel):
     """FD-2026-09-24-33: one Stripe object, re-read and rewritten locally."""
     kind: str
     stripe_id: str
+
+
+class PayoutBackfillBody(BaseModel):
+    """FD-2026-10-02-41: record a connected account's past payouts, read from
+    Stripe, for the period before any endpoint subscribed to payout events."""
+    account_id: str = Field(..., min_length=6, max_length=64)
+    limit: int = Field(100, ge=1, le=100)
 
 
 class WebhookEventNoteBody(BaseModel):
@@ -287,6 +300,45 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"subscription_id": subscription_id, "status": "succeeded"}, {"_id": 0},
         ).sort([("processed_at", -1)]).to_list(length=1)
         return rows[0] if rows else None
+
+    @router.post("/admin/billing/payouts/backfill")
+    async def backfill_payouts(body: PayoutBackfillBody, request: Request, user=Depends(get_current_user)):
+        """Operator backfill (FD-2026-10-02-41, F-25-10): payouts that happened
+        before a Connect endpoint subscribed to ``payout.*`` have no delivery to
+        resend. This lists the connected account's payouts from Stripe and
+        records each through the webhook's own recorder. Reads Stripe, never
+        writes to it; no money moves. Needs Payouts read on the platform key."""
+        _require_platform_billing_authority(user)
+        resolved = await kyc.resolve_account_target(db, {"id": body.account_id})
+        if not resolved:
+            raise HTTPException(404, "No provider, trainer, practice or barn carries that Connected Account")
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        try:
+            listing = client.v1.payouts.list(params={"limit": body.limit}, options={"stripe_account": body.account_id})
+        except stripe.StripeError as exc:
+            logger.warning("payout backfill refused by Stripe: %s", type(exc).__name__)
+            raise HTTPException(502, "Stripe refused the payout read. Check that the platform key holds Payouts read; nothing was recorded.")
+        raw = listing.get("data") if isinstance(listing, dict) else getattr(listing, "data", None)
+        recorded = []
+        for item in raw or []:
+            obj = item if isinstance(item, dict) else item.to_dict()
+            status = obj.get("status") or "updated"
+            event_type = {"paid": "payout.paid", "failed": "payout.failed", "canceled": "payout.canceled"}.get(status, "payout.updated")
+            row = await payouts.record_payout_event(db, {
+                "id": f"backfill:{obj.get('id')}:{status}", "type": event_type, "account": body.account_id,
+                "data": {"object": obj},
+            }, request=request)
+            if row:
+                recorded.append({"id": row.get("id"), "status": row.get("status"), "amount_cents": row.get("amount_cents"),
+                                 "arrival_date": row.get("arrival_date")})
+        target, owner, _ = resolved
+        await audit.record(
+            action="admin.billing.payouts_backfilled", user=user, request=request,
+            resource_type="stripe_connect_account", resource_id=body.account_id,
+            metadata={"owner_kind": target["kind"], "owner_id": owner.get("id"), "count": len(recorded)},
+        )
+        return {"account_id": body.account_id, "owner_kind": target["kind"], "owner_id": owner.get("id"),
+                "count": len(recorded), "payouts": recorded}
 
     @router.post("/admin/billing/resync")
     async def resync_object(body: ResyncBody, request: Request, user=Depends(get_current_user)):
