@@ -151,6 +151,9 @@ class CatalogItemIn(BaseModel):
     description: str = Field(..., min_length=1, max_length=120)
     unit_amount: float = Field(..., gt=0)
     billing_kind: Literal["per_occurrence", "recurring"] = "per_occurrence"
+    # "board" marks a board level (stall, pasture, dry lot): a monthly item a
+    # horse is on one of at a time, changed by a board move (27 Sep 2026).
+    category: Optional[Literal["board"]] = None
 
 
 class CatalogItemUpdate(BaseModel):
@@ -158,6 +161,7 @@ class CatalogItemUpdate(BaseModel):
     unit_amount: Optional[float] = Field(None, gt=0)
     billing_kind: Optional[Literal["per_occurrence", "recurring"]] = None
     active: Optional[bool] = None
+    category: Optional[Literal["board", "none"]] = None  # "none" clears it
 
 
 class InvoiceRefundIn(BaseModel):
@@ -294,6 +298,7 @@ def catalog_view(row: Dict[str, Any]) -> Dict[str, Any]:
         "id": row.get("id"), "barn_id": row.get("barn_id"),
         "description": row.get("description"), "unit_amount": row.get("unit_amount"),
         "billing_kind": row.get("billing_kind") or "per_occurrence",
+        "category": row.get("category") or None,
         "active": row.get("active", True) is not False,
         "price_history": row.get("price_history") or [],
         "created_at": row.get("created_at"), "updated_at": row.get("updated_at"),
@@ -323,31 +328,29 @@ async def resolve_catalog_lines(db, user, items: List[Dict[str, Any]]) -> List[D
     return out
 
 
-async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[str, Any], new_id) -> Dict[str, Any]:
-    """Founder notes, 30 Sep 2026: sending an invoice tells the owner. Inbox
-    row, then email through the minor-safety chokepoint under the barn's
-    name. Mail never blocks the send; the outcome is returned for the toast.
-    Shared by Send on the staff form and the monthly recurring run."""
-    owner_id = invoice.get("owner_id")
+async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, event_type: str, event_id: str,
+                               horse_id: Optional[str], actor: Dict[str, Any], new_id, source_kind: str,
+                               barn_name: Optional[str] = None) -> Dict[str, Any]:
+    """One path for telling an owner about the barn's billing: an inbox row,
+    then email through the minor-safety chokepoint under the barn's name. Mail
+    never blocks the caller; the outcome is returned for the staff toast."""
     now = _now_utc()
-    barn = await db.barns.find_one({"id": actor.get("barn_id") or "primary"}, {"_id": 0, "name": 1}) or {}
-    barn_name = barn.get("name") or "Your barn"
-    title = f"Invoice {invoice.get('invoice_number') or ''} from {barn_name}".replace("  ", " ").strip()
-    summary = (f"{money_text(invoice.get('total'))} due {invoice.get('due_date')}. "
-               f"Open your Owner Portal to view and pay.")
+    if barn_name is None:
+        barn = await db.barns.find_one({"id": actor.get("barn_id") or "primary"}, {"_id": 0, "name": 1}) or {}
+        barn_name = barn.get("name") or "Your barn"
     await db.notifications.insert_one({
-        "id": new_id(), "user_id": owner_id, "event_id": invoice["id"],
-        "event_type": "barn_invoice.sent", "category": "billing",
+        "id": new_id(), "user_id": owner_id, "event_id": event_id,
+        "event_type": event_type, "category": "billing",
         "title": title, "summary": summary,
-        "link": "/owner-portal", "link_label": "View invoice",
-        "task_id": None, "subject_horse_ids": [invoice.get("horse_id")] if invoice.get("horse_id") else [],
+        "link": "/owner-portal", "link_label": "View billing",
+        "task_id": None, "subject_horse_ids": [horse_id] if horse_id else [],
         "occurred_at": _iso(now), "read_at": None, "created_at": _iso(now),
     })
     delivered = 0
     try:
         resolved = await resolve_delivery_recipients(
             db, channel="email", recipient_user_ids=[owner_id],
-            source={"kind": "barn_invoice", "id": invoice["id"]}, template=None, actor_user=actor,
+            source={"kind": source_kind, "id": event_id}, template=None, actor_user=actor,
         )
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
         for d in resolved.get("deliveries") or []:
@@ -360,8 +363,22 @@ async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[
             )
             delivered += 1
     except Exception:
-        logger.exception("barn invoice notice mail failed invoice=%s", invoice.get("id"))
+        logger.exception("barn billing notice mail failed kind=%s id=%s", source_kind, event_id)
     return {"inbox": True, "emails": delivered}
+
+
+async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[str, Any], new_id) -> Dict[str, Any]:
+    """Founder notes, 30 Sep 2026: sending an invoice tells the owner. Shared
+    by Send on the staff form and the monthly recurring run."""
+    barn = await db.barns.find_one({"id": actor.get("barn_id") or "primary"}, {"_id": 0, "name": 1}) or {}
+    barn_name = barn.get("name") or "Your barn"
+    title = f"Invoice {invoice.get('invoice_number') or ''} from {barn_name}".replace("  ", " ").strip()
+    summary = (f"{money_text(invoice.get('total'))} due {invoice.get('due_date')}. "
+               f"Open your Owner Portal to view and pay.")
+    return await notify_owner_billing(
+        db, owner_id=invoice.get("owner_id"), title=title, summary=summary, event_type="barn_invoice.sent",
+        event_id=invoice["id"], horse_id=invoice.get("horse_id"), actor=actor, new_id=new_id,
+        source_kind="barn_invoice", barn_name=barn_name)
 
 
 async def next_invoice_number(db, barn_id: str) -> str:
@@ -693,10 +710,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         views = [catalog_view(r) for r in rows]
         return views if include_inactive else [v for v in views if v["active"]]
 
-    async def _create_catalog_item(user, request, description: str, unit_amount: float, billing_kind: str):
+    async def _create_catalog_item(user, request, description: str, unit_amount: float, billing_kind: str, category: Optional[str] = None):
+        if category == "board" and billing_kind != "recurring":
+            raise HTTPException(422, "A board level is a monthly item")
         now = _iso(_now_utc())
         doc = {"id": new_id(), "description": description.strip(), "unit_amount": _money(unit_amount),
-               "billing_kind": billing_kind, "active": True,
+               "billing_kind": billing_kind, "category": category, "active": True,
                "price_history": [{"at": now, "unit_amount": _money(unit_amount), "by": user.get("id")}],
                "created_by": user.get("id"), "created_at": now, "updated_at": now}
         stamp_barn(user, doc)
@@ -714,7 +733,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     @router.post("/billing/catalog")
     async def create_catalog_item(body: CatalogItemIn, request: Request, user=Depends(get_current_user)):
         _require_catalog_staff(user)
-        return await _create_catalog_item(user, request, body.description, body.unit_amount, body.billing_kind)
+        return await _create_catalog_item(user, request, body.description, body.unit_amount, body.billing_kind, body.category)
 
     @router.patch("/billing/catalog/{item_id}")
     async def update_catalog_item(item_id: str, body: CatalogItemUpdate, request: Request, user=Depends(get_current_user)):
@@ -732,6 +751,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             update["description"] = body.description.strip(); changed["description"] = update["description"]
         if body.billing_kind is not None and body.billing_kind != (existing.get("billing_kind") or "per_occurrence"):
             update["billing_kind"] = body.billing_kind; changed["billing_kind"] = body.billing_kind
+        if body.category is not None:
+            category = None if body.category == "none" else body.category
+            kind = update.get("billing_kind") or existing.get("billing_kind") or "per_occurrence"
+            if category == "board" and kind != "recurring":
+                raise HTTPException(422, "A board level is a monthly item")
+            if category != (existing.get("category") or None):
+                update["category"] = category; changed["category"] = category
         if body.active is not None and body.active != (existing.get("active", True) is not False):
             update["active"] = body.active; changed["active"] = body.active
         if body.unit_amount is not None and _money(body.unit_amount) != _money(existing.get("unit_amount") or 0):

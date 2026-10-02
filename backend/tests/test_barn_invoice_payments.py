@@ -1072,3 +1072,140 @@ def test_a_retired_catalogue_item_leaves_the_recurring_line_as_stored():
 
     assert db.invoices.rows[0]["total"] == 40.0
 
+
+# ---------------------------------------------------------------- board level moves (approved 27 Sep 2026)
+
+def _board_setup(monkeypatch):
+    from datetime import timedelta
+    db = _FakeDB()
+    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner",
+                          "barn_id": "barn-1", "email_verified": True, "minor_status": "adult"})
+    db.horses.rows.append({"id": "horse-1", "name": "Valencia", "barn_id": "barn-1", "owner_id": "owner-1"})
+    db.barns.rows.append({"id": "barn-1", "name": "Pilot Stable"})
+    import routes.billing as billing_module
+    async def fake_send(*a, **k):
+        return {"ok": True}
+    monkeypatch.setattr(billing_module, "mailer_send", fake_send)
+    staff, _ = _billing_client(_admin(), db)
+    recurring = _recurring_client(_admin(), db)
+    stall = staff.post("/api/billing/catalog", json={"description": "Stall board", "unit_amount": 650, "billing_kind": "recurring", "category": "board"}).json()
+    pasture = staff.post("/api/billing/catalog", json={"description": "Pasture board", "unit_amount": 400, "billing_kind": "recurring", "category": "board"}).json()
+    blanket = staff.post("/api/billing/catalog", json={"description": "Blanketing", "unit_amount": 25, "billing_kind": "recurring"}).json()
+    today = _dt.now(timezone.utc).date()
+    return db, staff, recurring, stall, pasture, blanket, today, timedelta
+
+
+def _board_charge(recurring, stall, blanket, today):
+    r = recurring.post("/api/recurring-charges", json={
+        "owner_id": "owner-1", "horse_id": "horse-1", "description": "Board and add-ons",
+        "items": [{"description": "Stall board", "quantity": 1, "unit_amount": 650, "catalog_item_id": stall["id"]},
+                  {"description": "Blanketing", "quantity": 1, "unit_amount": 25, "catalog_item_id": blanket["id"]}],
+        "day_of_month": 1, "start_date": today.replace(day=1).isoformat(), "due_days": 7,
+    })
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_board_proration_totals_the_same_month_either_way():
+    from datetime import date
+    from routes.recurring_charges import board_proration
+    before = board_proration(65000, 40000, date(2026, 10, 16), month_invoiced=False)
+    after = board_proration(65000, 40000, date(2026, 10, 16), month_invoiced=True)
+    assert (before["proration_cents"], before["applies_to"]) == (12097, "this")
+    assert (after["proration_cents"], after["applies_to"]) == (-12903, "next")
+    # billed at the new level plus the charge == billed at the old level less the credit
+    assert 40000 + before["proration_cents"] == 65000 + after["proration_cents"] == 52097
+    assert board_proration(65000, 40000, date(2026, 10, 1), month_invoiced=False)["proration_cents"] == 0
+
+
+def test_a_board_level_must_be_a_monthly_item():
+    db = _FakeDB()
+    staff, _ = _billing_client(_admin(), db)
+    r = staff.post("/api/billing/catalog", json={"description": "Stall board", "unit_amount": 650, "billing_kind": "per_occurrence", "category": "board"})
+    assert r.status_code == 422
+
+
+def test_a_board_move_before_the_month_is_invoiced_swaps_the_line_and_prorates_on_this_invoice(monkeypatch):
+    from routes.recurring_charges import board_proration
+    db, staff, recurring, stall, pasture, blanket, today, _ = _board_setup(monkeypatch)
+    charge = _board_charge(recurring, stall, blanket, today)
+    expected = board_proration(65000, 40000, today, month_invoiced=False)
+
+    preview = recurring.post("/api/billing/board-moves/preview", json={"horse_id": "horse-1", "to_catalog_item_id": pasture["id"]})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["proration_cents"] == expected["proration_cents"]
+    assert db.recurring_charges.rows[0]["items"][0]["catalog_item_id"] == stall["id"]  # preview wrote nothing
+    assert db.notifications.rows == []
+
+    move = recurring.post("/api/billing/board-moves", json={"horse_id": "horse-1", "to_catalog_item_id": pasture["id"]})
+    assert move.status_code == 200, move.text
+    body = move.json()
+    assert (body["from"]["description"], body["to"]["description"], body["applies_to"]) == ("Stall board", "Pasture board", "this")
+    rc = db.recurring_charges.rows[0]
+    assert [li["catalog_item_id"] for li in rc["items"]] == [pasture["id"], blanket["id"]]  # the add-on line is untouched
+    horse = db.horses.rows[0]
+    assert (horse["board_item_id"], horse["board_level"], horse["board_since"]) == (pasture["id"], "Pasture board", today.isoformat())
+    assert [n["event_type"] for n in db.notifications.rows] == ["barn_board.moved"]
+    assert "Valencia moved from Stall board to Pasture board" in db.notifications.rows[0]["summary"]
+    assert db.board_moves.rows[0]["recurring_charge_id"] == charge["id"]
+
+    run = recurring.post("/api/admin/recurring-charges/run", json={}).json()
+    assert run["generated_count"] == 1
+    inv = db.invoices.rows[0]
+    expected_total = round(400 + 25 + expected["proration_cents"] / 100.0, 2)
+    assert inv["total"] == expected_total
+    if expected["proration_cents"]:
+        assert inv["items"][-1]["description"].startswith("Board change proration: Stall board to Pasture board")
+        assert db.recurring_charges.rows[0]["pending_adjustments"] == []
+        assert db.recurring_charges.rows[0]["applied_adjustments"][0]["invoice_id"] == inv["id"]
+
+
+def test_a_board_move_after_the_month_is_invoiced_credits_next_month(monkeypatch):
+    from routes.recurring_charges import board_proration, _next_period
+    db, staff, recurring, stall, pasture, blanket, today, _ = _board_setup(monkeypatch)
+    _board_charge(recurring, stall, blanket, today)
+    recurring.post("/api/admin/recurring-charges/run", json={})
+    assert db.invoices.rows[0]["total"] == 675.0
+    expected = board_proration(65000, 40000, today, month_invoiced=True)
+    this_period = f"{today.year:04d}-{today.month:02d}"
+
+    body = recurring.post("/api/billing/board-moves", json={"horse_id": "horse-1", "to_catalog_item_id": pasture["id"]}).json()
+
+    assert (body["applies_to"], body["month_invoiced"], body["proration_cents"]) == ("next", True, expected["proration_cents"])
+    assert body["for_period"] == _next_period(this_period)
+    assert recurring.post("/api/admin/recurring-charges/run", json={}).json()["generated_count"] == 0  # this month untouched
+    nxt = recurring.post("/api/admin/recurring-charges/run", json={"period": _next_period(this_period)}).json()
+    assert nxt["generated_count"] == 1
+    inv = db.invoices.rows[1]
+    assert inv["total"] == round(400 + 25 + expected["proration_cents"] / 100.0, 2)
+    assert inv["items"][-1]["amount"] == round(expected["proration_cents"] / 100.0, 2)
+
+
+def test_a_first_board_assignment_creates_the_monthly_charge(monkeypatch):
+    from routes.recurring_charges import board_proration
+    db, staff, recurring, stall, pasture, blanket, today, _ = _board_setup(monkeypatch)
+    expected = board_proration(0, 65000, today, month_invoiced=False)
+
+    r = recurring.post("/api/billing/board-moves", json={"horse_id": "horse-1", "to_catalog_item_id": stall["id"]})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["from"] is None and r.json()["proration_cents"] == expected["proration_cents"]
+    rc = db.recurring_charges.rows[0]
+    assert (rc["owner_id"], rc["horse_id"], rc["active"], rc["items"][0]["catalog_item_id"]) == ("owner-1", "horse-1", True, stall["id"])
+    assert len(rc["pending_adjustments"]) == (1 if expected["proration_cents"] else 0)
+
+
+def test_board_move_refusals(monkeypatch):
+    db, staff, recurring, stall, pasture, blanket, today, timedelta = _board_setup(monkeypatch)
+    _board_charge(recurring, stall, blanket, today)
+    post = lambda **b: recurring.post("/api/billing/board-moves", json={"horse_id": "horse-1", **b})  # noqa: E731
+    assert post(to_catalog_item_id=stall["id"]).status_code == 409                     # already on it
+    assert post(to_catalog_item_id=blanket["id"]).status_code == 422                   # not a board level
+    assert post(to_catalog_item_id=pasture["id"], effective_date=(today + timedelta(days=1)).isoformat()).status_code == 422
+    last_month = (today.replace(day=1) - timedelta(days=1)).isoformat()
+    assert post(to_catalog_item_id=pasture["id"], effective_date=last_month).status_code == 422
+    assert recurring.post("/api/billing/board-moves", json={"horse_id": "nope", "to_catalog_item_id": pasture["id"]}).status_code == 404
+    owner = _recurring_client(_owner(id="owner-1"), db)
+    assert owner.post("/api/billing/board-moves/preview", json={"horse_id": "horse-1", "to_catalog_item_id": pasture["id"]}).status_code == 403
+    assert db.board_moves.rows == [] and db.recurring_charges.rows[0]["items"][0]["catalog_item_id"] == stall["id"]
+

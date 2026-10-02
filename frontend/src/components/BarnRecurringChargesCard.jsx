@@ -17,6 +17,9 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   const [form, setForm] = useState({ owner_id: "", horse_id: "", day_of_month: "1", start_date: todayIso(), due_days: "7" });
   const [picked, setPicked] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [move, setMove] = useState({ horse_id: "", to_catalog_item_id: "", effective_date: todayIso() });
+  const [movePreview, setMovePreview] = useState(null);
 
   const load = () => api.get("/recurring-charges").then((r) => setCharges(Array.isArray(r.data) ? r.data : [])).catch(() => setCharges([]));
   useEffect(() => {
@@ -66,6 +69,26 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
     catch (err) { fail(err, "Could not stop the charge."); }
   };
 
+  // Board level moves (approved 27 Sep 2026): preview the single proration
+  // line first, then record. The server refuses a future date.
+  const boardLevels = catalog.filter((c) => c.category === "board");
+  const billableHorses = horses.filter((h) => h.owner_id);
+  const moveBody = () => ({ horse_id: move.horse_id, to_catalog_item_id: move.to_catalog_item_id, effective_date: move.effective_date || todayIso() });
+  const previewMove = async () => {
+    if (!move.horse_id || !move.to_catalog_item_id) { toast.error("Choose a horse and the board level it moved to."); return; }
+    try { const { data } = await api.post("/billing/board-moves/preview", moveBody()); setMovePreview(data); }
+    catch (err) { setMovePreview(null); fail(err, "Could not preview the move."); }
+  };
+  const recordMove = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post("/billing/board-moves", moveBody());
+      toast.success(`${data.message} The owner has been told.`);
+      setMove({ horse_id: "", to_catalog_item_id: "", effective_date: todayIso() }); setMovePreview(null); setMoveOpen(false);
+      await load();
+    } catch (err) { fail(err, "Could not record the move."); } finally { setBusy(false); }
+  };
+
   const generate = async () => {
     setBusy(true);
     try {
@@ -84,10 +107,38 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
         <h2 className="font-display text-2xl">Monthly charges</h2>
         <div className="flex items-center gap-2">
           <button type="button" className="btn-secondary text-[12.5px]" onClick={() => setOpen((v) => !v)} data-testid="recurring-toggle">{open ? "Close" : "New monthly charge"}</button>
+          <button type="button" className="btn-secondary text-[12.5px]" onClick={() => { setMoveOpen((v) => !v); setMovePreview(null); }} data-testid="board-move-toggle">{moveOpen ? "Close" : "Move board level"}</button>
           <button type="button" disabled={busy} className="btn-primary text-[12.5px] disabled:opacity-50" onClick={generate} data-testid="recurring-generate">Generate this month&apos;s invoices</button>
         </div>
       </div>
       <div className="text-[12.5px] text-equine-inkMuted mb-4">Each charge bills its catalogue items at their current price. Generating twice in a month creates nothing new.</div>
+
+      {moveOpen && (
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 rounded-xl border border-equine-hairline p-4 mb-4" data-testid="board-move-form">
+          <div><span className={label}>Horse</span>
+            <select value={move.horse_id} onChange={(e) => { setMove({ ...move, horse_id: e.target.value }); setMovePreview(null); }} className={input} data-testid="board-move-horse">
+              <option value="">Horse…</option>
+              {billableHorses.map((h) => <option key={h.id} value={h.id}>{h.name}{h.board_level ? ` · ${h.board_level}` : ""}</option>)}
+            </select></div>
+          <div><span className={label}>Moves to</span>
+            <select value={move.to_catalog_item_id} onChange={(e) => { setMove({ ...move, to_catalog_item_id: e.target.value }); setMovePreview(null); }} className={input} data-testid="board-move-level">
+              <option value="">Board level…</option>
+              {boardLevels.map((c) => <option key={c.id} value={c.id}>{c.description} · {money(c.unit_amount)}</option>)}
+            </select>
+            {boardLevels.length === 0 && <div className="text-[12px] text-equine-inkSoft mt-1">Mark a Monthly item as a board level under Services &amp; prices first.</div>}</div>
+          <div><span className={label}>Moved on</span>
+            <input type="date" max={todayIso()} value={move.effective_date} onChange={(e) => { setMove({ ...move, effective_date: e.target.value }); setMovePreview(null); }} className={input} aria-label="Move date" data-testid="board-move-date" /></div>
+          <div className="flex items-end gap-2">
+            <button type="button" className="btn-secondary text-[12.5px]" onClick={previewMove} data-testid="board-move-preview">Preview</button>
+          </div>
+          {movePreview && (
+            <div className="md:col-span-4 rounded-lg bg-equine-soft/60 border border-equine-hairline px-4 py-3 flex items-center gap-3 flex-wrap" data-testid="board-move-preview-result">
+              <div className="flex-1 min-w-[220px] text-[13.5px] text-equine-ink">{movePreview.message}</div>
+              <button type="button" disabled={busy} className="btn-primary text-[12.5px] disabled:opacity-50" onClick={recordMove} data-testid="board-move-confirm">Record the move</button>
+            </div>
+          )}
+        </div>
+      )}
 
       {open && (
         <form onSubmit={create} className="grid grid-cols-1 md:grid-cols-4 gap-3 rounded-xl border border-equine-hairline p-4 mb-4" data-testid="recurring-form">
