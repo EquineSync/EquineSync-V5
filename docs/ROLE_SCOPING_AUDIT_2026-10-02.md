@@ -6,8 +6,8 @@ of a pattern, so every route under `backend/routes` was read for the same
 question: who can call this, and whose records does it return or change?
 
 Method: a read-only pass over the route files, then each high-severity finding
-re-read in the code before it was accepted. Two files were not covered and are
-batch 3: `routes/task_engine.py` and `routes/notifications.py`.
+re-read in the code before it was accepted. Two files outside `backend/routes` (`task_engine.py`, `notifications.py`) were
+read afterwards as batch 3.
 
 **Hard stop: no real barn is invited, and the pilot does not open, until
 batches 1 and 2 are live in production.**
@@ -47,7 +47,9 @@ batches 1 and 2 are live in production.**
 | 27 | `GET /horses`, `GET /horses/{id}` | Barn-wide by design, but the full horse document (owner, insurance, emergency notes) goes to riders and other owners | n/a | Fixed (FD-42): the owner chooses what fellow members see (`core/horse_sharing.py`); off by default |
 | 28 | Lesson and training writes by a trainer | A trainer may change another trainer's lessons (the role gate is in; own-lessons-only is not) | n/a | Fixed (FD-42): own lessons only, plus those of a trainer whose cover offer they accepted; revocable |
 | 25 | Trainer invoice authority | Whether a trainer invoices in the barn's name | n/a | Fixed (FD-42): management by role; a trainer only while the facility's grant is active (`core/barn_grants.py`) |
-| n/a | `routes/task_engine.py`, `routes/notifications.py` | Not yet read | 3 | Open |
+| T1 | `task_engine.py`: every `/tasks*`, `/task-templates*`, `/staff/{id}/activity`, analytics | No role check on any of the 18 routes: any member could read the barn's task board and complete, skip, void or reassign tasks | 3 | Fixed: staff for the board and completions; management or a trainer for templates, reassignment and materialising; your own activity or management's view |
+| T2 | `GET /horses/{id}/timeline` | Only `horse_owner` was narrowed; a rider or parent read the staff timeline of any horse | 3 | Fixed: non-staff get the owner view of their own horse, 404 otherwise |
+| N1 | `POST /notifications/sms/proof-send`, `POST /notifications/drain` | Any barn's admin could send a text to any number through the platform's Twilio account, or run the platform-wide dispatch | 3 | Fixed: platform roles only. The rest of `notifications.py` is scoped to the caller's own id |
 
 ## Batch 1 (this change)
 

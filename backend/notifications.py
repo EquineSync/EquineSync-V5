@@ -862,8 +862,11 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
 
     @router.post("/notifications/sms/proof-send")
     async def sms_proof_send(body: SmsProofSendIn, user=Depends(get_current_user)):
-        if user.get("role") not in ("admin", "platform_admin"):
-            raise HTTPException(403, "Admin only")
+        # Audit batch 3: this sends a text to any number through the platform's
+        # own Twilio account. It was open to every barn's admin (and tested a
+        # platform role on the barn role field). Platform roles only.
+        from core.permissions import require_platform_role
+        require_platform_role(user, "super_admin", "platform_admin")
         if not _sms_send_enabled() or not _is_sms_configured():
             raise HTTPException(409, "Twilio SMS sending is not enabled/configured")
         phone_e164 = _normalize_phone(body.phone_number)
@@ -1068,8 +1071,9 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
 
     @router.post("/notifications/drain")
     async def manual_drain(user=Depends(get_current_user)):
-        if user.get("role") not in ("admin", "barn_manager"):
-            raise HTTPException(403, "Admin/Manager only")
+        # Audit batch 3: one pass dispatches every barn's queued events.
+        from core.permissions import require_platform_role
+        require_platform_role(user, "super_admin", "platform_admin")
         n = await drain_once(db)
         return {"drained": n}
 

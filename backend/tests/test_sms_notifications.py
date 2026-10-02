@@ -84,7 +84,7 @@ def _client(user=None):
     db = _FakeDB()
 
     async def get_current_user():
-        return dict(user or {"id": "founder-1", "role": "platform_admin", "barn_id": "barn-1"})
+        return dict(user or {"id": "founder-1", "role": "admin", "platform_role": "platform_admin", "barn_id": "barn-1"})
 
     app = FastAPI()
     app.include_router(build_router(db, get_current_user), prefix="/api")
@@ -266,6 +266,15 @@ def test_sms_proof_send_is_blocked_until_live_sending_is_enabled(monkeypatch):
     )
 
     assert response.status_code == 409
+
+
+def test_sms_proof_send_and_drain_are_refused_to_a_barn_admin():
+    """Audit batch 3: both act for the whole platform, so a barn's own admin
+    or manager (no platform role) is refused before anything is sent."""
+    for role in ("admin", "barn_manager"):
+        client, _db = _client({"id": "barn-admin", "role": role, "barn_id": "barn-1"})
+        assert client.post("/api/notifications/sms/proof-send", json={"phone_number": "+18166019036"}).status_code == 403
+        assert client.post("/api/notifications/drain").status_code == 403
 
 
 def test_sms_config_accepts_twilio_api_key_credentials(monkeypatch):

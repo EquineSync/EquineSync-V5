@@ -18,6 +18,7 @@ import logging
 
 from dateutil.rrule import rrulestr
 
+from core import barn_scope
 from core.account_route_context import resolve_read_facility_barn_id
 from core.barn_clock import barn_zone, local_day_bounds
 from core.schedule_conflict import classify_schedule_conflict
@@ -816,6 +817,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                              account_id: Optional[str] = None,
                              category: Optional[str] = None,
                              active: Optional[bool] = None):
+        barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
         q: Dict[str, Any] = {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id}
         if category:
@@ -828,6 +830,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     @router.post("/task-templates")
     async def create_template(body: TaskTemplateIn, user=Depends(get_current_user),
                               _active=Depends(enforce_active_facility)):
+        barn_scope.require_barn_lead(user)  # audit batch 3: management or a trainer
         doc = body.model_dump()
         doc.update({
             "id": new_id(),
@@ -848,6 +851,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     @router.patch("/task-templates/{tpl_id}")
     async def update_template(tpl_id: str, body: TaskTemplateIn, user=Depends(get_current_user),
                               _active=Depends(enforce_active_facility)):
+        barn_scope.require_barn_lead(user)  # audit batch 3: management or a trainer
         barn_id = resolve_barn_id(user)
         scope = {"id": tpl_id, "tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id}
         existing = await db.task_templates.find_one(scope, {"_id": 0})
@@ -874,6 +878,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     @router.delete("/task-templates/{tpl_id}")
     async def delete_template(tpl_id: str, user=Depends(get_current_user),
                               _active=Depends(enforce_active_facility)):
+        barn_scope.require_barn_lead(user)  # audit batch 3: management or a trainer
         barn_id = resolve_barn_id(user)
         # soft-delete: set active=False
         r = await db.task_templates.update_one(
@@ -902,6 +907,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                          status_: Optional[str] = Query(None, alias="status"),
                          priority: Optional[str] = None,
                          limit: int = 200):
+        barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
         q: Dict[str, Any] = {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id}
         if start or end:
@@ -929,6 +935,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
 
     @router.get("/tasks/conflicts")
     async def list_schedule_conflicts(user=Depends(get_current_user), account_id: Optional[str] = None):
+        barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         """G1 WS-E (ES-FEAT-TASKS-013): live tasks scheduled over a conflict, with the override reason."""
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
         rows = await db.tasks.find(
@@ -945,6 +952,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     async def today_view(user=Depends(get_current_user),
                          account_id: Optional[str] = None,
                          date: Optional[str] = None):
+        barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         """Returns urgency-grouped Today view. The day is the barn's local
         day (G1 WS-E, ES-FEAT-TASKS-014), not the UTC day."""
         anchor = parse_iso(date) if date else now_utc()
@@ -1007,6 +1015,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     @router.post("/tasks")
     async def create_task(body: AdHocTaskIn, user=Depends(get_current_user),
                           _active=Depends(enforce_active_facility)):
+        barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         barn_id = resolve_barn_id(user)
         sched = parse_iso(body.scheduled_at)
         window_start = sched - timedelta(minutes=body.window_minutes_before)
@@ -1069,6 +1078,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     @router.patch("/tasks/{task_id}")
     async def patch_task(task_id: str, body: TaskPatch, user=Depends(get_current_user),
                          _active=Depends(enforce_active_facility)):
+        barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         scope = {"id": task_id, "tenant_id": DEFAULT_TENANT_ID, "barn_id": resolve_barn_id(user)}
         existing = await db.tasks.find_one(scope, {"_id": 0})
         if not existing:
@@ -1114,11 +1124,13 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     @router.post("/tasks/{task_id}/complete")
     async def complete(task_id: str, body: CompleteBody, user=Depends(get_current_user),
                        _active=Depends(enforce_active_facility)):
+        barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         return await engine.complete_task(task_id, body, user)
 
     @router.post("/tasks/bulk-complete")
     async def bulk_complete(body: BulkCompleteBody, user=Depends(get_current_user),
                             _active=Depends(enforce_active_facility)):
+        barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         results = []
         for item in body.items:
             try:
@@ -1145,17 +1157,20 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     @router.post("/tasks/{task_id}/skip")
     async def skip(task_id: str, body: SkipBody, user=Depends(get_current_user),
                    _active=Depends(enforce_active_facility)):
+        barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         return await engine.skip_task(task_id, body, user)
 
     @router.post("/tasks/{task_id}/void")
     async def void(task_id: str, body: Dict[str, Any] = None, user=Depends(get_current_user),
                    _active=Depends(enforce_active_facility)):
+        barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         reason = (body or {}).get("reason") if isinstance(body, dict) else None
         return await engine.void_completion(task_id, reason or "voided", user)
 
     @router.post("/tasks/{task_id}/reassign")
     async def reassign(task_id: str, body: ReassignBody, user=Depends(get_current_user),
                        _active=Depends(enforce_active_facility)):
+        barn_scope.require_barn_lead(user)  # audit batch 3: management or a trainer
         scope = {"id": task_id, "tenant_id": DEFAULT_TENANT_ID, "barn_id": resolve_barn_id(user)}
         existing = await db.tasks.find_one(scope, {"_id": 0})
         if not existing:
@@ -1180,6 +1195,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     @router.post("/tasks/materialize")
     async def force_materialize(user=Depends(get_current_user),
                                 _active=Depends(enforce_active_facility)):
+        barn_scope.require_barn_lead(user)  # audit batch 3: management or a trainer
         n = await engine.materialize_all(barn_id=resolve_barn_id(user))
         return {"created": n}
 
@@ -1196,6 +1212,13 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             "barn_id": barn_id,
             "subject_horse_ids": horse_id,
         }
+        # Audit batch 3: only horse_owner was narrowed, so a rider or parent
+        # read the staff timeline of any horse. Anyone who is not staff reads
+        # the owner view, and only for a horse that is theirs.
+        if not barn_scope.is_barn_staff(user):
+            if horse_id not in await barn_scope.own_horse_ids(db, user, barn_id):
+                raise HTTPException(404, "Horse not found")
+            owner_view = True
         if owner_view or user.get("role") == "horse_owner":
             q["event_type"] = {"$in": list(OWNER_VISIBLE_EVENT_TYPES)}
             q["category"] = {"$in": list(OWNER_VISIBLE_CATEGORIES)}
@@ -1205,6 +1228,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     @router.get("/staff/{user_id}/activity")
     async def staff_activity(user_id: str, user=Depends(get_current_user),
                              account_id: Optional[str] = None, limit: int = 100):
+        if user_id != user.get("id"):
+            barn_scope.require_barn_lead(user)  # audit batch 3: your own activity, or management's view of anyone's
+        else:
+            barn_scope.require_barn_staff(user)
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
         items = await db.task_events.find(
             {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id,
@@ -1218,6 +1245,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     async def analytics_summary(user=Depends(get_current_user),
                                  account_id: Optional[str] = None,
                                  days: int = 7):
+        barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         since = iso(now_utc() - timedelta(days=days))
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
         completions = await db.task_completions.count_documents(
