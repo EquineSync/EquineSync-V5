@@ -104,3 +104,42 @@ test("quick add on the invoice form keeps the catalogue reference on the line", 
     items: [{ description: "Extra flake", quantity: 1, unit_amount: 3, amount: 3, catalog_item_id: "c2" }],
   })));
 });
+
+test("a monthly item can be marked as a board level", async () => {
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await screen.findByTestId("catalog-row-c1");
+  await userEvent.type(screen.getByTestId("catalog-add-name"), "Stall board");
+  await userEvent.type(screen.getByTestId("catalog-add-price"), "650");
+  await userEvent.click(screen.getByTestId("catalog-add-board"));
+  await userEvent.click(screen.getByTestId("catalog-add-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/billing/catalog", { description: "Stall board", unit_amount: 650, billing_kind: "recurring", category: "board" }));
+});
+
+test("a board move is previewed, then recorded, and the owner is told", async () => {
+  catalog = [
+    { id: "b1", description: "Stall board", unit_amount: 650, billing_kind: "recurring", category: "board", active: true, price_history: [] },
+    { id: "b2", description: "Pasture board", unit_amount: 400, billing_kind: "recurring", category: "board", active: true, price_history: [] },
+    { id: "c1", description: "Blanketing", unit_amount: 25, billing_kind: "recurring", active: true, price_history: [] },
+  ];
+  const message = "Bella moved from Stall board to Pasture board from 16 Oct. A proration charge of $120.97 will appear on this month's invoice.";
+  api.post.mockImplementation((url) => {
+    if (url === "/billing/board-moves/preview") return Promise.resolve({ data: { message, proration_cents: 12097, applies_to: "this" } });
+    if (url === "/billing/board-moves") return Promise.resolve({ data: { id: "m1", message } });
+    return Promise.resolve({ data: {} });
+  });
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("board-move-toggle"));
+  const level = await screen.findByTestId("board-move-level");
+  await waitFor(() => expect(within(level).getByText(/Pasture board/)).toBeInTheDocument());
+  expect(within(level).queryByText(/Blanketing/)).not.toBeInTheDocument();
+  await userEvent.selectOptions(screen.getByTestId("board-move-horse"), "h1");
+  await userEvent.selectOptions(level, "b2");
+  expect(screen.queryByTestId("board-move-confirm")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByTestId("board-move-preview"));
+  expect(await screen.findByTestId("board-move-preview-result")).toHaveTextContent("proration charge of $120.97");
+  expect(api.post).toHaveBeenCalledWith("/billing/board-moves/preview", expect.objectContaining({ horse_id: "h1", to_catalog_item_id: "b2" }));
+  await userEvent.click(screen.getByTestId("board-move-confirm"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/billing/board-moves", expect.objectContaining({ horse_id: "h1", to_catalog_item_id: "b2" })));
+  expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("The owner has been told."));
+});
+

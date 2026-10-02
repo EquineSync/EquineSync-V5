@@ -11,7 +11,7 @@ export const KIND_LABEL = { recurring: "Monthly", per_occurrence: "Per occurrenc
 
 export default function BarnCatalogCard({ onChange }) {
   const [items, setItems] = useState(null);
-  const [draft, setDraft] = useState({ description: "", unit_amount: "", billing_kind: "recurring" });
+  const [draft, setDraft] = useState({ description: "", unit_amount: "", billing_kind: "recurring", board: false });
   const [editing, setEditing] = useState({});
   const [busy, setBusy] = useState(false);
 
@@ -28,9 +28,10 @@ export default function BarnCatalogCard({ onChange }) {
     if (!draft.description.trim() || !(Number(draft.unit_amount) > 0)) { toast.error("Give the item a name and a price."); return; }
     setBusy(true);
     try {
-      await api.post("/billing/catalog", { description: draft.description.trim(), unit_amount: Number(draft.unit_amount), billing_kind: draft.billing_kind });
+      const isBoard = draft.board && draft.billing_kind === "recurring";
+      await api.post("/billing/catalog", { description: draft.description.trim(), unit_amount: Number(draft.unit_amount), billing_kind: draft.billing_kind, ...(isBoard ? { category: "board" } : {}) });
       toast.success(`${draft.description.trim()} added to the catalogue`);
-      setDraft({ description: "", unit_amount: "", billing_kind: draft.billing_kind });
+      setDraft({ description: "", unit_amount: "", billing_kind: draft.billing_kind, board: draft.board });
       await after();
     } catch (err) { fail(err, "Could not add the item."); } finally { setBusy(false); }
   };
@@ -66,6 +67,7 @@ export default function BarnCatalogCard({ onChange }) {
         <div key={item.id} className="hairline py-3 flex items-center gap-3 flex-wrap" data-testid={`catalog-row-${item.id}`}>
           <div className={`flex-1 min-w-[160px] ${item.active ? "text-equine-ink" : "text-equine-inkSoft line-through"}`}>{item.description}</div>
           <StatusPill tone={item.billing_kind === "recurring" ? "info" : "brass"}>{KIND_LABEL[item.billing_kind] || item.billing_kind}</StatusPill>
+          {item.category === "board" && <StatusPill tone="success" data-testid={`catalog-board-${item.id}`}>Board level</StatusPill>}
           {editing[item.id] !== undefined ? (
             <>
               <input type="number" min="0.01" step="0.01" value={editing[item.id]} onChange={(e) => setEditing({ ...editing, [item.id]: e.target.value })} className={`${input} w-28`} aria-label={`New price for ${item.description}`} data-testid={`catalog-price-input-${item.id}`} />
@@ -89,6 +91,12 @@ export default function BarnCatalogCard({ onChange }) {
           <option value="recurring">Monthly</option>
           <option value="per_occurrence">Per occurrence</option>
         </select>
+        {draft.billing_kind === "recurring" && (
+          <label className="flex items-center gap-2 text-[12.5px] text-equine-inkMuted cursor-pointer">
+            <input type="checkbox" checked={draft.board} onChange={(e) => setDraft({ ...draft, board: e.target.checked })} data-testid="catalog-add-board" />
+            Board level (stall, pasture, dry lot)
+          </label>
+        )}
         <button type="submit" disabled={busy} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="catalog-add-submit">Add to catalogue</button>
       </form>
     </Card>
