@@ -39,7 +39,8 @@ async def barn_settings(db, barn_id: Optional[str]) -> Dict[str, Any]:
     if not barn_id:
         return {}
     try:
-        return await db.barn.find_one({"id": barn_id}, {"_id": 0}) or {}
+        from core.tenancy import find_barn_doc
+        return await find_barn_doc(db, barn_id) or {}
     except Exception:  # a store that cannot answer means the default zone and no quiet hours
         return {}
 

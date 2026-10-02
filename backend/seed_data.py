@@ -30,10 +30,11 @@ async def run_seed(db):
     for collection in reset_collections:
         await db[collection].delete_many({})
 
-    await db.barn.update_one(
+    await db.barns.update_one(  # F-25-3: the barn's one record
         {"id": "primary"},
         {"$set": {
             "id": "primary",
+            "profile_in_barns": True,
             "name": "",
             "facility_type": "boarding",
             "disciplines": [],

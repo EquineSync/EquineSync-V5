@@ -26,6 +26,7 @@ from core.onboarding_import_kinds import (
     review_rows,
 )
 from core.tenancy import barn_filter, resolve_barn_id
+from core.tenancy import BARN_PROFILE_FIELDS, find_barn_doc, write_barn_profile
 from core import audit
 
 
@@ -271,7 +272,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         actor_role = _actor_role(user)
         steps = progress.get("steps") or {}
 
-        barn = await db.barn.find_one({"id": barn_id}, {"_id": 0, "id": 1, "name": 1})
+        barn = await find_barn_doc(db, barn_id, {"_id": 0, "id": 1, "name": 1})
         counts = {
             "locations": await _count_barn_docs("locations", barn_id),
             "owners": await _count_barn_docs("owners", barn_id),
@@ -425,15 +426,25 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     # ---------- Barn settings ----------
 
+    _BARN_PROFILE_DEFAULTS = {"name": "", "facility_type": "boarding", "disciplines": [], "address": "",
+                              "timezone": "America/New_York", "contact_email": "", "contact_phone": "",
+                              "logo_url": "", "banner_url": ""}
+
+    async def _barn_profile(barn_id) -> Dict[str, Any]:
+        doc = await find_barn_doc(db, barn_id) or {}
+        out = {"id": barn_id, **_BARN_PROFILE_DEFAULTS}
+        for field in (*BARN_PROFILE_FIELDS, "updated_at"):
+            if field in doc:
+                out[field] = doc[field]
+        return out
+
     @router.get("/barn")
     async def get_barn(user=Depends(get_current_user)):
         barn_id = resolve_barn_id(user)
-        doc = await db.barn.find_one({"id": barn_id}, {"_id": 0})
-        if not doc:
-            doc = {"id": barn_id, "name": "", "facility_type": "boarding",
-                   "disciplines": [], "address": "", "timezone": "America/New_York",
-                   "contact_email": "", "contact_phone": "", "logo_url": "", "banner_url": ""}
-        return doc
+        # F-25-3: the facility profile only. The barn's one record also carries
+        # its plan, Stripe Connect account and fee policy, which this route,
+        # open to every barn member, must never return.
+        return await _barn_profile(barn_id)
 
     @router.put("/barn")
     async def update_barn(body: BarnSettings, request: Request, user=Depends(get_current_user)):
@@ -450,13 +461,13 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 raise HTTPException(422, "Quiet hours cannot start and end at the same time")
         doc["id"] = barn_id
         doc["updated_at"] = _iso(_now_utc())
-        await db.barn.update_one({"id": barn_id}, {"$set": doc}, upsert=True)
+        await write_barn_profile(db, barn_id, doc)
         await audit.record(
             action="barn.settings.updated", user=user, request=request,
             resource_type="barn", resource_id=barn_id,
             metadata={"updated_fields": sorted(body.model_dump(exclude_unset=True).keys())},
         )
-        return await db.barn.find_one({"id": barn_id}, {"_id": 0})
+        return await _barn_profile(barn_id)
 
     # ---------- Locations ----------
 

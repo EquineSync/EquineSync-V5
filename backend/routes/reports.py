@@ -155,7 +155,8 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
         if user_ids is not None:
             wanted = set(user_ids)
             candidates = [c for c in candidates if c["user_id"] in wanted]
-        barn = await db.barn.find_one({"id": barn_id or "primary"}, {"_id": 0, "name": 1}) or {}
+        from core.tenancy import find_barn_doc
+        barn = await find_barn_doc(db, barn_id or "primary", {"_id": 0, "name": 1}) or {}
         sent = 0; skipped = 0; errors = 0; detail: List[Dict[str, Any]] = []
         cooldown = _now_utc() - timedelta(hours=cooldown_hours)
         base = base_url_from_request(request) if request else (
