@@ -220,7 +220,7 @@ export default function OwnerPortal() {
       {isOwner && <OwnerProviderInvoicesCard className="mb-8" />}
 
       {/* ───── Lesson packages (G1 close-out A6): buy trainer lesson credits ── */}
-      {isOwner && <TrainerPackagesShop className="mb-8" />}
+      {isPayer && <TrainerPackagesShop className="mb-8" />}
 
       {/* ───── Leasee access (FD-2026-09-09-08): horses followed as a lessee ─ */}
       {usesOwnerSafeHorseList && <MyLeaseeAccessCard className="equine-card p-6 mb-8" />}

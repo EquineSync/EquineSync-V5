@@ -19,7 +19,7 @@ beforeEach(() => {
   api.get.mockImplementation((url) => {
     if (url === "/trainer-packages") return Promise.resolve({ data: [pkg] });
     if (url === "/trainer-package-purchases") return Promise.resolve({ data: [] });
-    if (url === "/riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Riley Rider" }] });
+    if (url === "/trainer-packages/buyable-riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Riley Rider" }] });
     if (url === "/trainer-packages/payment-options") return Promise.resolve({ data: { rails: [{ rail: "card", label: "Card", discount_bps: 0 }] } });
     return Promise.resolve({ data: [] });
   });
@@ -65,7 +65,7 @@ test("the shop shows the one regular price with no fee line (FD-2026-09-27-37 cl
 test("when bank transfer is offered, the rail is chosen here with both prices shown before anything is authorised", async () => {
   api.get.mockImplementation((url) => {
     if (url === "/trainer-packages") return Promise.resolve({ data: [pkg] });
-    if (url === "/riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Riley Rider" }] });
+    if (url === "/trainer-packages/buyable-riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Riley Rider" }] });
     if (url === "/trainer-packages/payment-options") return Promise.resolve({ data: { rails: [
       { rail: "card", label: "Card", discount_bps: 0 },
       { rail: "bank_transfer", label: "Bank transfer", discount_bps: 200, settlement_business_days: 4, returned_payment_fee_cents: 2500 },

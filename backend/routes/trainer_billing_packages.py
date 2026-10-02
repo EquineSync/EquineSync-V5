@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field
 from core import audit
 from core import connect_webhook_ledger as ledger
 from core import provider_kyc as kyc
+from core import billing_access, rider_access
 from core import provider_payouts as payouts
 from core import platform_service_fee as psf
 from core.permissions import has_platform_role
@@ -318,8 +319,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ).sort([("created_at", -1)]).to_list(length=200)
         return [with_pricing(r) for r in rows]
 
+    # ---- who a buyer may buy for (F-25-6, 2 Oct 2026) ----
+    # Barn management buys for any rider in the barn (a family paying at the
+    # desk). Every other buyer, an owner, a parent, an adult rider, buys only
+    # for the riders they may act for (core/rider_access.py): their own record,
+    # a child they are a verified guardian of, an adult rider the barn linked to
+    # their account. A minor account never buys (FD-2026-10-02-41).
+    _BUY_FOR_ANY_RIDER_ROLES = {"admin", "barn_owner", "barn_manager"}
+
+    async def _buyable_riders(user) -> List[Dict[str, Any]]:
+        billing_access.require_not_minor(user)
+        if user.get("role") in _BUY_FOR_ANY_RIDER_ROLES:
+            return await db.riders.find(barn_filter(user, {}), {"_id": 0}).sort("created_at", -1).to_list(length=500)
+        return await rider_access.riders_visible_to(db, user)
+
+    @router.get("/trainer-packages/buyable-riders")
+    async def list_buyable_riders(user=Depends(get_current_user)):
+        """The riders this account may buy a lesson package for: id and name only."""
+        return [{"id": r.get("id"), "full_name": r.get("full_name")} for r in await _buyable_riders(user)]
+
     @router.get("/trainer-packages")
     async def list_available_packages(user=Depends(get_current_user)):
+        billing_access.require_not_minor(user)  # FD-2026-10-02-41
         """Owner-facing browse: every active package offered in this barn."""
         rows = await db.trainer_packages.find(
             barn_filter(user, {"active": True}), {"_id": 0},
@@ -603,6 +624,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/trainer-packages/payment-options")
     async def payment_options(user=Depends(get_current_user)):
+        billing_access.require_not_minor(user)  # FD-2026-10-02-41
         """What the buyer's rail chooser shows (terms section 6). Card is
         always offered; bank transfer only when its flag is on."""
         rails = [{"rail": RAIL_CARD, "label": "Card", "discount_bps": 0}]
@@ -625,7 +647,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not package:
             raise HTTPException(404, "Package not found")
         rider = await db.riders.find_one(barn_filter(user, {"id": body.rider_id}), {"_id": 0})
-        if not rider:
+        # F-25-6: the same generic 404 whether the rider does not exist or this
+        # account may not act for them, so a buyer learns nothing about riders
+        # outside their own family.
+        if not rider or rider.get("id") not in {r.get("id") for r in await _buyable_riders(user)}:
             raise HTTPException(404, "Rider not found")
 
         # Guard BEFORE any Stripe call or any write: a blocked purchase must
