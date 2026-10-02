@@ -3,6 +3,7 @@ import { api, tokens } from "../lib/api";
 import { clearAll as clearWriteQueue } from "../lib/writeQueue";
 import { disableNativePush, registerNativePush } from "../native/pushRegistration";
 import { configureStoreBilling, logOutStoreBilling } from "../native/storeBilling";
+import { EVENTS, resetAnalytics, setRoleContext, track } from "../lib/analytics";
 
 const AuthContext = createContext(null);
 
@@ -12,6 +13,9 @@ const DEVICE_KEY = "equine_mfa_device";
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+
+  // Analytics carries the role type only (never the account id or email).
+  useEffect(() => { setRoleContext(user?.role || null); }, [user?.role]);
 
   useEffect(() => {
     const access = tokens.getAccess();
@@ -40,16 +44,31 @@ export const AuthProvider = ({ children }) => {
 
   const login = useCallback(async (email, password) => {
     // A remembered device (see verifyMfa) skips the second factor for 30 days.
+    track(EVENTS.LOGIN_STARTED);
     let device_token = null;
     try { device_token = localStorage.getItem(DEVICE_KEY); } catch { device_token = null; }
-    const { data } = await api.post("/auth/login", device_token ? { email, password, device_token } : { email, password });
+    let data;
+    try {
+      ({ data } = await api.post("/auth/login", device_token ? { email, password, device_token } : { email, password }));
+    } catch (err) {
+      track(EVENTS.LOGIN_FAILED, { failure_status: err?.response?.status || 0 });
+      throw err;
+    }
     // G1 WS-E (ES-FEAT-IDENTITY-004): the account has a second factor; no session yet.
     if (data?.mfa_required) return { mfa_required: true, challenge: data.challenge };
+    track(EVENTS.LOGIN_SUCCEEDED);
     return finishSession(data);
   }, [finishSession]);
 
   const verifyMfa = useCallback(async (challenge, code, rememberDevice = false) => {
-    const { data } = await api.post("/auth/mfa/verify", { challenge, code, remember_device: !!rememberDevice });
+    let data;
+    try {
+      ({ data } = await api.post("/auth/mfa/verify", { challenge, code, remember_device: !!rememberDevice }));
+    } catch (err) {
+      track(EVENTS.LOGIN_FAILED, { failure_status: err?.response?.status || 0 });
+      throw err;
+    }
+    track(EVENTS.LOGIN_SUCCEEDED);
     try {
       if (data?.device_token) localStorage.setItem(DEVICE_KEY, data.device_token);
     } catch { /* storage unavailable: the code is asked again next time */ }
@@ -57,6 +76,7 @@ export const AuthProvider = ({ children }) => {
   }, [finishSession]);
 
   const logout = useCallback(async () => {
+    track(EVENTS.LOGOUT_CLICKED);
     const refresh_token = tokens.getRefresh();
     // Disable this device's push tokens before the session ends (no-op on the web).
     await disableNativePush();
@@ -71,6 +91,7 @@ export const AuthProvider = ({ children }) => {
     }
     tokens.clear();
     clearWriteQueue();
+    resetAnalytics();
     setUser(null);
   }, []);
 
