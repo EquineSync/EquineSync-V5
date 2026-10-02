@@ -21,6 +21,8 @@ from core import limited_trial
 from core.permissions import require, require_capability
 from core.provider_access import grant_horse_filter, is_provider_user, provider_grants, redact_for_grants
 from core.horse_scope import account_horse_read_filter, horse_read_filter
+from core import audit, barn_scope, horse_sharing
+from core.leasee_grants import is_owner_of
 from core.tenancy import barn_filter, stamp_barn
 
 
@@ -112,6 +114,67 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         await db.horse_lifecycle_events.insert_one(event)
         return event
 
+    async def _for_reader(user, rows):
+        """FD-2026-10-02-42 item 7: staff and the horse's own people get the
+        record; a fellow barn member gets what its owner chose to share."""
+        if barn_scope.is_barn_staff(user):
+            return rows
+        own = await barn_scope.own_horse_ids(db, user, user.get("barn_id"))
+        return horse_sharing.apply(rows, full_access=False, own_ids=own)
+
+    async def _owner_horse_or_404(user, horse_id: str, *, write: bool):
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
+        if not horse:
+            raise HTTPException(404, "Horse not found")
+        if is_owner_of(user, horse):
+            return horse
+        if not write and barn_scope.is_barn_management(user):
+            return horse
+        if barn_scope.is_barn_staff(user):
+            raise HTTPException(403, "Only the horse's owner decides what is shared")
+        raise HTTPException(404, "Horse not found")
+
+    @router.get("/horses/owner-options")
+    async def horse_owner_options(user=Depends(get_current_user)):
+        """Who management or a trainer may name as a new horse's owner: the
+        barn's members (the caller first, since staff keep horses too) and its
+        owner records that have no account yet."""
+        barn_scope.require_barn_lead(user)
+        people = await db.users.find(barn_filter(user, {}), {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1}).to_list(1000)
+        linked = {p.get("id") for p in people}
+        out = [{"id": user["id"], "label": "Me"}]
+        for person in sorted(people, key=lambda p: str(p.get("full_name") or p.get("email") or "").lower()):
+            if person.get("id") and person["id"] != user["id"] and person.get("role") not in ("veterinarian", "farrier"):
+                out.append({"id": person["id"], "label": person.get("full_name") or person.get("email")})
+        records = await db.owners.find(barn_filter(user, {}), {"_id": 0, "id": 1, "full_name": 1, "user_id": 1}).to_list(1000)
+        for record in records:
+            if record.get("id") and record.get("user_id") not in linked:
+                out.append({"id": record["id"], "label": f"{record.get('full_name') or 'Owner record'} (no account yet)"})
+        return out
+
+    @router.get("/horses/member-sharing")
+    async def list_member_sharing(user=Depends(get_current_user)):
+        """The caller's own horses and what each shares with fellow members."""
+        rows = await db.horses.find(horse_read_filter(user, {}), {"_id": 0}).to_list(2000)
+        return [{**horse_sharing.describe(h), "name": h.get("name")} for h in rows if is_owner_of(user, h)]
+
+    @router.get("/horses/{horse_id}/member-sharing")
+    async def get_member_sharing(horse_id: str, user=Depends(get_current_user)):
+        return horse_sharing.describe(await _owner_horse_or_404(user, horse_id, write=False))
+
+    @router.put("/horses/{horse_id}/member-sharing")
+    async def put_member_sharing(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user)):
+        horse = await _owner_horse_or_404(user, horse_id, write=True)
+        try:
+            changes = horse_sharing.clean_settings(body)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        merged = {**horse_sharing.settings_for(horse), **changes}
+        await db.horses.update_one(horse_read_filter(user, {"id": horse_id}), {"$set": {horse_sharing.FIELD: merged}})
+        await audit.record(action="horse.member_sharing.changed", user=user, resource_type="horse", resource_id=horse_id,
+                           outcome="success", status_code=200, metadata={"shared": sorted(k for k, v in merged.items() if v)}, _db=db)
+        return horse_sharing.describe({**horse, horse_sharing.FIELD: merged})
+
     @router.get("/horses")
     async def list_horses(account_id: Optional[str] = None, user=Depends(get_current_user)):
         if is_provider_user(user):
@@ -119,7 +182,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             rows = await list_collection("horses", grant_horse_filter(grants))
             return [redact_for_grants(h, grants) for h in rows]  # FD-27 identity redactions
         # BN3C pilot: read scope can use selected account context; writes remain legacy-scoped.
-        return await list_collection("horses", await account_horse_read_filter(db, user, account_id=account_id))
+        rows = await list_collection("horses", await account_horse_read_filter(db, user, account_id=account_id))
+        return await _for_reader(user, rows)
 
     @router.post("/horses")
     async def create_horse(body: HorseIn, user=Depends(get_current_user), _active=Depends(enforce_active_facility)):
@@ -127,8 +191,24 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # no owner writes after it closes until a plan is active.
         await limited_trial.require_horse_capacity(db, user)
         doc = body.model_dump()
-        if limited_trial.is_limited_trial_account(user) and not doc.get("owner_id"):
-            doc["owner_id"] = user["id"]  # the trial account is the owner it counts against
+        # FD-2026-10-02-42 item 1: barn management, a trainer or an owner adds
+        # a horse. An owner's horse is their own. Management and trainers name
+        # the owner as they add it: any member of the barn (themselves
+        # included, since staff keep horses too) or one of its owner records.
+        role = barn_scope.role_of(user)
+        if role == "horse_owner":
+            doc["owner_id"] = user["id"]
+        elif barn_scope.is_barn_lead(user):
+            owner_id = (doc.get("owner_id") or "").strip()
+            if not owner_id:
+                raise HTTPException(422, "Choose the horse's owner")
+            known = await db.users.find_one(barn_filter(user, {"id": owner_id}), {"_id": 0, "id": 1}) \
+                or await db.owners.find_one(barn_filter(user, {"id": owner_id}), {"_id": 0, "id": 1})
+            if not known:
+                raise HTTPException(422, "That owner was not found in this barn")
+            doc["owner_id"] = owner_id
+        else:
+            raise HTTPException(403, "Only barn management, a trainer or an owner adds a horse")
         doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         # Phase 4B-1: stamp the caller's barn at write time.
         stamp_barn(user, doc)
@@ -147,7 +227,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         h = await db.horses.find_one(await account_horse_read_filter(db, user, account_id=account_id, extra={"id": horse_id}), {"_id": 0})
         if not h:
             raise HTTPException(404, "Horse not found")
-        return h
+        return (await _for_reader(user, [h]))[0]
 
     @router.patch("/horses/{horse_id}")
     async def update_horse(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user), _active=Depends(enforce_active_facility)):

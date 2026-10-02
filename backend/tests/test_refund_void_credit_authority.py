@@ -124,6 +124,7 @@ class _FakeDB:
         self.payments = _Collection([])
         self.billing_actions = _Collection([])
         self.invoices = _Collection([])
+        self.barn_privilege_grants = _Collection([])
 
     def __getitem__(self, name):
         return getattr(self, name)
@@ -432,10 +433,33 @@ def test_barn_tier_void_requires_financial_role():
     assert r.status_code == 403
 
 
+def _grant_invoice_authority(db, user):
+    db.barn_privilege_grants.rows.append({"id": "bpg-1", "barn_id": user.get("barn_id") or "primary", "kind": "invoice_authority",
+                                          "grantee_user_id": user["id"], "status": "active"})
+
+
+def test_a_trainer_without_the_facilitys_grant_cannot_void_refund_or_credit():
+    """FD-2026-10-02-42 item 6: a trainer holds invoice authority only while
+    the facility's owner or manager has granted it; a revoked grant ends it."""
+    db = _FakeDB()
+    db.invoices.rows.append(_invoice_row(status="open"))
+    trainer = _owner(role="trainer")
+    client, _ = _billing_client(trainer, db)
+    assert client.post("/api/invoices/inv-1/void", json={"reason": "x"}).status_code == 403
+    assert client.post("/api/invoices/inv-1/refund", json={"amount": 1, "reason": "x"}).status_code == 403
+    assert client.post("/api/invoices/inv-1/credit", json={"amount": 1, "reason": "x"}).status_code == 403
+    assert db.invoices.rows[0]["status"] == "open"
+    _grant_invoice_authority(db, trainer)
+    db.barn_privilege_grants.rows[0]["status"] = "revoked"
+    assert client.post("/api/invoices/inv-1/void", json={"reason": "x"}).status_code == 403
+
+
 def test_barn_tier_trainer_and_barn_owner_can_void_open_invoice():
     for role in ("trainer", "barn_owner"):
         db = _FakeDB()
         db.invoices.rows.append(_invoice_row(status="open"))
+        if role == "trainer":
+            _grant_invoice_authority(db, _owner(role=role))
         client, _ = _billing_client(_owner(role=role), db)
         r = client.post("/api/invoices/inv-1/void", json={"reason": "cancelled service"})
         assert r.status_code == 200, (role, r.text)
@@ -463,6 +487,7 @@ def test_barn_tier_void_is_idempotent():
 def test_barn_tier_refund_full_then_overrefund_rejected():
     db = _FakeDB()
     db.invoices.rows.append(_invoice_row(status="paid", total=100.0))
+    _grant_invoice_authority(db, _owner(role="trainer"))
     client, _ = _billing_client(_owner(role="trainer"), db)
 
     partial = client.post("/api/invoices/inv-1/refund", json={"amount": 40, "reason": "partial refund"})

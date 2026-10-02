@@ -44,7 +44,9 @@ def _seed_horse_and_medication(client, headers: dict[str, str]) -> tuple[str, st
     horse = client.post(
         "/api/horses",
         headers=headers,
-        json={"name": "Scheduling Guard Horse", "breed": "TB", "age": 8},
+        # FD-2026-10-02-42 item 1: management names the owner; here, themselves.
+        json={"name": "Scheduling Guard Horse", "breed": "TB", "age": 8,
+              "owner_id": client.get("/api/auth/me", headers=headers).json()["id"]},
     )
     assert horse.status_code == 200, horse.text
     med = client.post(

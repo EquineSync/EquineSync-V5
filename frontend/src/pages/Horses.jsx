@@ -26,6 +26,17 @@ export default function Horses() {
   const [q, setQ] = useState("");
   const [addOpen, setAddOpen] = useState(false);
   const { usage, refresh: refreshUsage } = useSubscriptionUsage();
+  // FD-2026-10-02-42: management and trainers name the owner as they add a
+  // horse. The list is refused (403) for an owner, whose horse is their own.
+  const [ownerOptions, setOwnerOptions] = useState([]);
+  useEffect(() => {
+    api.get("/horses/owner-options")
+      .then((r) => setOwnerOptions(Array.isArray(r.data) ? r.data : []))
+      .catch(() => setOwnerOptions([]));
+  }, []);
+  const addFields = ownerOptions.length
+    ? [ADD_FIELDS[0], { key: "owner_id", label: "Owner", kind: "select", required: true, opts: ownerOptions.map((o) => ({ v: o.id, l: o.label })) }, ...ADD_FIELDS.slice(1)]
+    : ADD_FIELDS;
 
   const load = useCallback(() => api.get("/horses").then((r) => setHorses(r.data)), []);
   useEffect(() => { load(); }, [load]);
@@ -130,7 +141,7 @@ export default function Horses() {
         onClose={() => setAddOpen(false)}
         title="Add horse"
         eyebrow="Roster"
-        fields={ADD_FIELDS}
+        fields={addFields}
         endpoint="/horses"
         submitLabel="Add horse"
         testidPrefix="horses-add"

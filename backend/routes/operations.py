@@ -47,7 +47,7 @@ from core.permissions import require, require_capability
 from core.horse_scope import horse_read_filter
 from core.leasee_grants import is_owner_of
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
-from core import audit, barn_scope
+from core import audit, barn_grants, barn_scope
 from core import minor_block_notice as block_notice
 from core import provider_messaging as pm
 from core.provider_messaging import compose_message
@@ -283,6 +283,20 @@ class IncidentEvidenceIn(BaseModel):
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
     router = APIRouter(tags=["operations"])
 
+    async def _trainer_ids_for(user: Dict[str, Any]) -> List[str]:
+        """A trainer acts on their own sessions and on those of a trainer who
+        granted them cover and whose offer they accepted (FD-2026-10-02-42 item 8)."""
+        return [user.get("id")] + await barn_grants.cover_grantor_ids(db, user)
+
+    async def _session_scope(user: Dict[str, Any], record_id: str) -> Dict[str, Any]:
+        """The lesson or training row a writer may act on: management any row
+        in the barn; a trainer only their own or a covered trainer's."""
+        scope = barn_filter(user, {"id": record_id})
+        if _is_trainer(user):
+            ids = await _trainer_ids_for(user)
+            scope["$or"] = [{"trainer_id": {"$in": ids}}, {"trainer_user_id": {"$in": ids}}]
+        return scope
+
     def _minor_status_from_age(age: Any) -> str:
         try:
             years = int(age)
@@ -499,6 +513,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     @router.get("/lessons")
     async def list_lessons(user=Depends(get_current_user)):
         q = _trainer_owned_filter(user) if _is_trainer(user) else barn_filter(user)
+        if _is_trainer(user):
+            ids = await _trainer_ids_for(user)  # own, plus the trainers they cover
+            q = barn_filter(user, {"$or": [{"trainer_id": {"$in": ids}}, {"trainer_user_id": {"$in": ids}}]})
         if not barn_scope.is_barn_staff(user):
             # Audit finding 3 (2 Oct 2026): a family sees the lessons of the
             # riders it may act for, never the barn's whole schedule.
@@ -567,7 +584,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/lessons/{lesson_id}/cancel", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def cancel_lesson(lesson_id: str, body: LessonCancelIn, user=Depends(get_current_user)):
-        scope = barn_filter(user, {"id": lesson_id})
+        scope = await _session_scope(user, lesson_id)
         existing = await db.lessons.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Lesson not found")
@@ -601,6 +618,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """G1 A16 (V5F-073). The lesson itself ends now (cancelled with the
         stop as its reason) and the subject is blocked from later lessons and
         training by the existing enforcement, which reads `safety_stops`."""
+        # Not `_session_scope`: a safety stop is raised by whoever sees the
+        # danger, on any lesson in the barn, with or without cover.
         scope = barn_filter(user, {"id": lesson_id})
         lesson = await db.lessons.find_one(scope, {"_id": 0})
         if not lesson:
@@ -661,6 +680,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         dependencies=[Depends(require_capability("training:read", get_current_user))],
     )
     async def list_safety_stops(status: str = "active", user=Depends(get_current_user)):
+        # FD-2026-10-02-42 item 2: the list names stopped riders (who may be
+        # minors) and why. Barn management and trainers only.
+        barn_scope.require_barn_lead(user)
         extra = {"status": {"$in": SAFETY_STOP_ACTIVE}} if status == "active" else {}
         return await list_collection("safety_stops", barn_filter(user, extra), sort_field="raised_at")
 
@@ -692,7 +714,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/lessons/{lesson_id}/substitute", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def substitute_lesson(lesson_id: str, body: LessonSubstitutionIn, user=Depends(get_current_user)):
-        scope = barn_filter(user, {"id": lesson_id})
+        scope = await _session_scope(user, lesson_id)
         existing = await db.lessons.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Lesson not found")
@@ -752,7 +774,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         reaches into them, mirroring how it already reaches into
         db.lesson_training_events for its own audit trail.
         """
-        scope = barn_filter(user, {"id": lesson_id})
+        scope = await _session_scope(user, lesson_id)
         existing = await db.lessons.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Lesson not found")
@@ -826,7 +848,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """Move a lesson to a new time. Allowed until it is marked complete,
         including after its original start; refused for cancelled lessons.
         The previous time is kept in `reschedule_history`."""
-        scope = barn_filter(user, {"id": lesson_id})
+        scope = await _session_scope(user, lesson_id)
         existing = await db.lessons.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Lesson not found")
@@ -871,7 +893,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """Undo a completion. The lesson returns to scheduled and, when the
         completion spent a package credit, that credit is restored to the
         same purchase (a depleted purchase becomes active again)."""
-        scope = barn_filter(user, {"id": lesson_id})
+        scope = await _session_scope(user, lesson_id)
         existing = await db.lessons.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Lesson not found")
@@ -922,6 +944,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         extra = {"horse_id": horse_id} if horse_id else {}
         if _is_trainer(user):
             extra = {**extra, "$or": [{"trainer_id": user.get("id")}, {"trainer_user_id": user.get("id")}]}
+            ids = await _trainer_ids_for(user)
+            if len(ids) > 1:
+                extra["$or"] = [{"trainer_id": {"$in": ids}}, {"trainer_user_id": {"$in": ids}}]
         elif not barn_scope.is_barn_staff(user):
             # Audit finding 14: an owner reads the sessions shared with owners,
             # on their own horses; internal notes and ratings stay with staff.
@@ -984,7 +1009,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/training/{training_id}/cancel", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def cancel_training(training_id: str, body: TrainingCancelIn, user=Depends(get_current_user)):
-        scope = barn_filter(user, {"id": training_id})
+        scope = await _session_scope(user, training_id)
         existing = await db.training.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Training session not found")
@@ -1017,10 +1042,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         sessions; barn admins and managers may share any session in the barn.
         The owner-summary reads ``owner_visible`` / ``visibility``; nothing
         else about the record changes and internal notes stay internal."""
-        scope = barn_filter(user, {"id": training_id})
-        if _is_trainer(user):
-            scope = _trainer_owned_filter(user)
-            scope["id"] = training_id
+        scope = await _session_scope(user, training_id)
         existing = await db.training.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Training session not found")
@@ -1050,7 +1072,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/training/{training_id}/substitute", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def substitute_training(training_id: str, body: TrainingSubstitutionIn, user=Depends(get_current_user)):
-        scope = barn_filter(user, {"id": training_id})
+        scope = await _session_scope(user, training_id)
         existing = await db.training.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Training session not found")
@@ -1200,13 +1222,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # G1 A14 (V5F-068): an owner's arena request comes through this route
         # (structured, so approval books the arena) and only for a horse that
         # is theirs: owner, guardian or active lessee. Others 404, no leak.
-        if (user.get("role") or "").strip().lower() in {"horse_owner", "parent"}:
+        # FD-2026-10-02-42 item 4: the same rule for every role that is not staff.
+        if not barn_scope.is_barn_staff(user):
             uid = user.get("id")
             mine = (
                 is_owner_of(user, horse)
                 or horse.get("guardian_user_id") == uid
                 or uid in (horse.get("guardian_user_ids") or [])
                 or uid in (horse.get("lessee_user_ids") or [])
+                or horse.get("rider_user_id") == uid
+                or uid in (horse.get("rider_user_ids") or [])
             )
             if not mine:
                 raise HTTPException(404, "Horse not found")

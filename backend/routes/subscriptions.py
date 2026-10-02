@@ -218,6 +218,18 @@ async def _resolve_barn(db, user, *, tier: Optional[str] = None) -> dict:
     return placeholder
 
 
+def _require_plan_reader(user: dict, barn: dict) -> None:
+    """FD-2026-10-02-42 item 5: the barn's plan, period, entitlements and seat
+    counts are management's. The one other reader is the person whose own
+    standalone subscription it is."""
+    from core import barn_scope
+    if barn_scope.is_barn_management(user):
+        return
+    if barn.get("billing_scope") == "standalone_individual_owner" and barn.get("owner_user_id") == user.get("id"):
+        return
+    raise HTTPException(403, "Barn management only")
+
+
 async def _resolve_or_create_barn(db, user, *, tier: Optional[str] = None) -> dict:
     """READ-OR-CREATE barn lookup. Used by mutating endpoints (checkout) that
     legitimately need a persisted barn row to attach Stripe customer + sub
@@ -427,6 +439,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def get_usage(user=Depends(get_current_user)):
         # Codex finding #2: read-only resolver. NEVER mutates the DB.
         barn = await _resolve_barn(db, user)
+        _require_plan_reader(user, barn)
         # Resolve current limits: prefer the provider-neutral 15R mirror, else
         # fall back to the legacy subscription snapshot, else Free plan limits.
         ent = None
@@ -783,6 +796,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # from the default response. The UI only needs plan tier, status,
         # period, trial info, and entitlements snapshot.
         barn = await _resolve_barn(db, user)
+        _require_plan_reader(user, barn)
         sub_id = barn.get("subscription_id")
         if not sub_id:
             return {"barn_id": barn["id"], "subscription": None}

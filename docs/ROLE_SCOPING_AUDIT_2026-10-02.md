@@ -39,14 +39,14 @@ batches 1 and 2 are live in production.**
 | 18 | Care-plan changes | Not limited to staff | 2 | Fixed: full rows for staff; owner projection; 404 otherwise |
 | 23 | Onboarding setup writes | Any member can add or hard-delete locations, feed templates, inventory, recurring schedules | 2 | Fixed: setup roles on every write (reads unchanged) |
 | 26 | `prepare-payment` | No minor-account check | 2 | Fixed: `require_not_minor` |
-| 19 | `POST /horses` | Who may add a horse | n/a | Founder decision needed |
-| 20 | `GET /safety-stops` | Owners and parents read the names of stopped riders and the reason | n/a | Founder decision needed |
-| 21 | `POST /incidents` | Who may file an incident | n/a | Founder decision needed |
-| 22 | `POST /service-requests` | Who may request a service | n/a | Founder decision needed |
-| 24 | Billing usage, `subscriptions/me` | Which roles see the barn's plan and usage | n/a | Founder decision needed |
-| 27 | `GET /horses`, `GET /horses/{id}` | Barn-wide by design, but the full horse document (owner, insurance, emergency notes) goes to riders and other owners | n/a | Founder decision needed |
-| 28 | Lesson and training writes by a trainer | A trainer may change another trainer's lessons (the role gate is in; own-lessons-only is not) | n/a | Founder decision needed |
-| 25 | Trainer invoice authority | Whether a trainer invoices in the barn's name | n/a | Founder decision needed |
+| 19 | `POST /horses` | Who may add a horse | n/a | Fixed (FD-2026-10-02-42): management, a trainer or an owner; the owner is named at creation |
+| 20 | `GET /safety-stops` | Owners and parents read the names of stopped riders and the reason | n/a | Fixed (FD-42): management and trainers only |
+| 21 | `POST /incidents` | Who may file an incident | n/a | Decided (FD-42): open reporting stays |
+| 22 | `POST /service-requests` | Who may request a service | n/a | Fixed (FD-42): own-horse rule for every non-staff role |
+| 24 | Billing usage, `subscriptions/me` | Which roles see the barn's plan and usage | n/a | Fixed (FD-42): management, or the holder of a standalone subscription |
+| 27 | `GET /horses`, `GET /horses/{id}` | Barn-wide by design, but the full horse document (owner, insurance, emergency notes) goes to riders and other owners | n/a | Fixed (FD-42): the owner chooses what fellow members see (`core/horse_sharing.py`); off by default |
+| 28 | Lesson and training writes by a trainer | A trainer may change another trainer's lessons (the role gate is in; own-lessons-only is not) | n/a | Fixed (FD-42): own lessons only, plus those of a trainer whose cover offer they accepted; revocable |
+| 25 | Trainer invoice authority | Whether a trainer invoices in the barn's name | n/a | Fixed (FD-42): management by role; a trainer only while the facility's grant is active (`core/barn_grants.py`) |
 | n/a | `routes/task_engine.py`, `routes/notifications.py` | Not yet read | 3 | Open |
 
 ## Batch 1 (this change)
