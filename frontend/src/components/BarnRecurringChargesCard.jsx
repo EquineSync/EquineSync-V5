@@ -1,0 +1,140 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
+import { api, money } from "../lib/api";
+import { Card, StatusPill } from "./Primitives";
+
+// Monthly charges from the barn's catalogue (approved 27 Sep 2026). A charge
+// stores the catalogue reference, so the monthly run bills the item's current
+// price; the generated invoice is numbered, marked sent and the owner is told.
+const todayIso = () => new Date().toISOString().slice(0, 10);
+
+export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerated }) {
+  const [charges, setCharges] = useState(null);
+  const [payers, setPayers] = useState([]);
+  const [horses, setHorses] = useState([]);
+  const [catalog, setCatalog] = useState([]);
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState({ owner_id: "", horse_id: "", day_of_month: "1", start_date: todayIso(), due_days: "7" });
+  const [picked, setPicked] = useState([]);
+  const [busy, setBusy] = useState(false);
+
+  const load = () => api.get("/recurring-charges").then((r) => setCharges(Array.isArray(r.data) ? r.data : [])).catch(() => setCharges([]));
+  useEffect(() => {
+    load();
+    api.get("/invoices/payers").then((r) => setPayers(Array.isArray(r.data) ? r.data : [])).catch(() => setPayers([]));
+    api.get("/horses").then((r) => setHorses(Array.isArray(r.data) ? r.data : [])).catch(() => setHorses([]));
+  }, []);
+  useEffect(() => {
+    api.get("/billing/catalog").then((r) => setCatalog(Array.isArray(r.data) ? r.data : [])).catch(() => setCatalog([]));
+  }, [catalogVersion]);
+
+  const fail = (err, fallback) => toast.error(err?.response?.data?.detail || fallback);
+  const owners = payers.filter((p) => p.role === "horse_owner");
+  const monthly = catalog.filter((c) => c.billing_kind === "recurring");
+  const ownerHorses = horses.filter((h) => !form.owner_id || h.owner_id === form.owner_id);
+  const names = useMemo(() => ({
+    owner: Object.fromEntries(payers.map((p) => [p.id, p.full_name])),
+    horse: Object.fromEntries(horses.map((h) => [h.id, h.name])),
+    price: Object.fromEntries(catalog.map((c) => [c.id, c])),
+  }), [payers, horses, catalog]);
+
+  const lineNow = (li) => {
+    const item = names.price[li.catalog_item_id];
+    return item && item.active ? { description: item.description, amount: Number(item.unit_amount) * Number(li.quantity || 1) } : { description: li.description || li.label, amount: Number(li.amount) || 0 };
+  };
+
+  const create = async (e) => {
+    e.preventDefault();
+    const items = monthly.filter((c) => picked.includes(c.id)).map((c) => ({ description: c.description, quantity: 1, unit_amount: Number(c.unit_amount), catalog_item_id: c.id }));
+    if (!form.owner_id || items.length === 0) { toast.error("Choose an owner and at least one monthly item."); return; }
+    setBusy(true);
+    try {
+      await api.post("/recurring-charges", {
+        owner_id: form.owner_id, horse_id: form.horse_id || null,
+        description: items.map((i) => i.description).join(", "), items,
+        day_of_month: Number(form.day_of_month) || 1, start_date: form.start_date || todayIso(), due_days: Number(form.due_days) || 0,
+      });
+      toast.success(`Monthly charge set up for ${names.owner[form.owner_id] || "the owner"}`);
+      setForm({ owner_id: "", horse_id: "", day_of_month: "1", start_date: todayIso(), due_days: "7" });
+      setPicked([]); setOpen(false);
+      await load();
+    } catch (err) { fail(err, "Could not set up the monthly charge."); } finally { setBusy(false); }
+  };
+
+  const stop = async (rc) => {
+    try { await api.post(`/recurring-charges/${rc.id}/deactivate`, {}); toast.success("Monthly charge stopped. Invoices already issued are unchanged."); await load(); }
+    catch (err) { fail(err, "Could not stop the charge."); }
+  };
+
+  const generate = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post("/admin/recurring-charges/run", {});
+      const n = data.generated_count || 0;
+      toast.success(n === 0 ? "No new invoices: this month is already generated." : `${n} invoice${n === 1 ? "" : "s"} generated and sent for ${data.period}`);
+      onGenerated?.();
+    } catch (err) { fail(err, "Could not generate this month's invoices."); } finally { setBusy(false); }
+  };
+
+  const input = "w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none text-[14px] min-h-[44px]";
+  const label = "text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft mb-1 block";
+  return (
+    <Card className="mb-8" data-testid="barn-recurring">
+      <div className="flex items-center justify-between gap-3 flex-wrap mb-1">
+        <h2 className="font-display text-2xl">Monthly charges</h2>
+        <div className="flex items-center gap-2">
+          <button type="button" className="btn-secondary text-[12.5px]" onClick={() => setOpen((v) => !v)} data-testid="recurring-toggle">{open ? "Close" : "New monthly charge"}</button>
+          <button type="button" disabled={busy} className="btn-primary text-[12.5px] disabled:opacity-50" onClick={generate} data-testid="recurring-generate">Generate this month&apos;s invoices</button>
+        </div>
+      </div>
+      <div className="text-[12.5px] text-equine-inkMuted mb-4">Each charge bills its catalogue items at their current price. Generating twice in a month creates nothing new.</div>
+
+      {open && (
+        <form onSubmit={create} className="grid grid-cols-1 md:grid-cols-4 gap-3 rounded-xl border border-equine-hairline p-4 mb-4" data-testid="recurring-form">
+          <div className="md:col-span-2"><span className={label}>Owner</span>
+            <select value={form.owner_id} onChange={(e) => setForm({ ...form, owner_id: e.target.value, horse_id: "" })} className={input} data-testid="recurring-owner">
+              <option value="">Owner…</option>
+              {owners.map((p) => <option key={p.id} value={p.id}>{p.full_name}</option>)}
+            </select></div>
+          <div className="md:col-span-2"><span className={label}>Horse (optional)</span>
+            <select value={form.horse_id} onChange={(e) => setForm({ ...form, horse_id: e.target.value })} className={input} data-testid="recurring-horse">
+              <option value="">Horse (optional)</option>
+              {ownerHorses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+            </select></div>
+          <div className="md:col-span-4"><span className={label}>Monthly items</span>
+            {monthly.length === 0 && <div className="text-[12.5px] text-equine-inkSoft">Add a Monthly item under Services &amp; prices first.</div>}
+            <div className="flex flex-wrap gap-x-5 gap-y-2">
+              {monthly.map((c) => (
+                <label key={c.id} className="flex items-center gap-2 text-[13.5px] text-equine-ink cursor-pointer">
+                  <input type="checkbox" checked={picked.includes(c.id)} onChange={() => setPicked((p) => (p.includes(c.id) ? p.filter((x) => x !== c.id) : [...p, c.id]))} data-testid={`recurring-item-${c.id}`} />
+                  {c.description} <span className="text-equine-inkMuted">{money(c.unit_amount)}</span>
+                </label>
+              ))}
+            </div></div>
+          <div><span className={label}>Bill on day</span><input type="number" min="1" max="28" value={form.day_of_month} onChange={(e) => setForm({ ...form, day_of_month: e.target.value })} className={input} aria-label="Day of month" data-testid="recurring-day" /></div>
+          <div><span className={label}>Starts</span><input type="date" value={form.start_date} onChange={(e) => setForm({ ...form, start_date: e.target.value })} className={input} aria-label="Start date" data-testid="recurring-start" /></div>
+          <div><span className={label}>Due after (days)</span><input type="number" min="0" value={form.due_days} onChange={(e) => setForm({ ...form, due_days: e.target.value })} className={input} aria-label="Due days" data-testid="recurring-due" /></div>
+          <div className="flex items-end"><button type="submit" disabled={busy} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="recurring-submit">Set up monthly charge</button></div>
+        </form>
+      )}
+
+      {charges === null && <div className="text-[13px] text-equine-inkSoft py-4">Loading…</div>}
+      {charges !== null && charges.length === 0 && <div className="text-[13px] text-equine-inkSoft py-4" data-testid="recurring-empty">No monthly charges yet.</div>}
+      {(charges || []).map((rc) => {
+        const lines = (rc.items || []).map(lineNow);
+        const total = lines.reduce((a, l) => a + l.amount, 0);
+        return (
+          <div key={rc.id} className="hairline py-3 flex items-center gap-3 flex-wrap" data-testid={`recurring-row-${rc.id}`}>
+            <div className="flex-1 min-w-[200px]">
+              <div className="text-equine-ink">{names.owner[rc.owner_id] || rc.owner_id}{rc.horse_id ? ` (${names.horse[rc.horse_id] || rc.horse_id})` : ""}</div>
+              <div className="text-[12.5px] text-equine-inkMuted">{lines.map((l) => l.description).join(", ")} · billed on day {rc.day_of_month}{rc.last_run_period ? ` · last generated ${rc.last_run_period}` : ""}</div>
+            </div>
+            <div className="font-display text-xl w-24 text-right">{money(total)}</div>
+            <StatusPill tone={rc.active ? "success" : "info"}>{rc.active ? "Active" : "Stopped"}</StatusPill>
+            {rc.active && <button type="button" className="text-[12.5px] text-equine-inkMuted underline" onClick={() => stop(rc)} data-testid={`recurring-stop-${rc.id}`}>Stop</button>}
+          </div>
+        );
+      })}
+    </Card>
+  );
+}
