@@ -86,6 +86,13 @@ class _Cursor:
         self.rows.sort(key=lambda row: str(_value(row, field) or ""), reverse=direction < 0)
         return self
 
+    def __aiter__(self):
+        # Motor cursors are async-iterable; the recurring run uses `async for`.
+        async def _gen():
+            for row in await self.to_list():
+                yield row
+        return _gen()
+
     async def to_list(self, length=None, limit=None):
         max_rows = length if length is not None else limit
         selected = self.rows if max_rows is None else self.rows[:max_rows]
@@ -968,4 +975,100 @@ def test_webhook_records_a_barn_payout_once_and_the_status_route_shows_it(monkey
     staff, _ = _billing_client(_admin(), db)
     last = staff.get("/api/billing/connect/status").json()["payouts"]["last"]
     assert (last["id"], last["amount_cents"]) == ("po_barn_1", 2500)
+# ---------------------------------------------------------------- barn service catalogue (approved 27 Sep 2026)
+
+def _recurring_client(user: Dict[str, Any], db: _FakeDB):
+    from routes.recurring_charges import build_router as build_recurring_router
+
+    async def get_current_user():
+        return dict(user)
+
+    app = FastAPI()
+    app.include_router(build_recurring_router(db=db, get_current_user=get_current_user, clean=clean, new_id=new_id), prefix="/api")
+    return TestClient(app)
+
+
+def test_catalogue_items_have_a_kind_a_price_history_and_retire_rather_than_delete():
+    db = _FakeDB()
+    staff, _ = _billing_client(_admin(), db)
+    owner, _ = _billing_client(_owner(id="owner-1"), db)
+    assert owner.get("/api/billing/catalog").status_code == 403
+
+    item = staff.post("/api/billing/catalog", json={"description": "Blanketing", "unit_amount": 25, "billing_kind": "recurring"}).json()
+    assert (item["billing_kind"], item["active"], item["unit_amount"]) == ("recurring", True, 25.0)
+    assert len(item["price_history"]) == 1
+
+    repriced = staff.patch(f"/api/billing/catalog/{item['id']}", json={"unit_amount": 30}).json()
+    assert repriced["unit_amount"] == 30.0
+    assert [h["unit_amount"] for h in repriced["price_history"]] == [25.0, 30.0]
+
+    retired = staff.patch(f"/api/billing/catalog/{item['id']}", json={"active": False}).json()
+    assert retired["active"] is False
+    assert staff.get("/api/billing/catalog").json() == []
+    assert staff.get("/api/invoices/quick-items").json() == []
+    assert [i["id"] for i in staff.get("/api/billing/catalog?include_inactive=true").json()] == [item["id"]]
+    assert len(db.invoice_quick_items.rows) == 1  # retired, not deleted
+    assert staff.patch("/api/billing/catalog/nope", json={"unit_amount": 1}).status_code == 404
+
+
+def test_a_catalogue_price_change_applies_forward_to_the_recurring_run(monkeypatch):
+    """The recurring charge carries the catalogue reference; the monthly run
+    bills the item's current name and price, numbers the invoice, marks it sent
+    and tells the owner. A second run for the same month generates nothing."""
+    db = _FakeDB()
+    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner",
+                          "barn_id": "barn-1", "email_verified": True, "minor_status": "adult"})
+    db.horses.rows.append({"id": "horse-1", "name": "Valencia", "barn_id": "barn-1", "owner_id": "owner-1"})
+    db.barns.rows.append({"id": "barn-1", "name": "Pilot Stable"})
+    import routes.billing as billing_module
+    async def fake_send(*a, **k):
+        return {"ok": True}
+    monkeypatch.setattr(billing_module, "mailer_send", fake_send)
+    staff, _ = _billing_client(_admin(), db)
+    recurring = _recurring_client(_admin(), db)
+
+    item = staff.post("/api/billing/catalog", json={"description": "Blanketing", "unit_amount": 25, "billing_kind": "recurring"}).json()
+    today = _dt.now(timezone.utc).date()
+    r = recurring.post("/api/recurring-charges", json={
+        "owner_id": "owner-1", "horse_id": "horse-1", "description": "Monthly add-ons",
+        "items": [{"description": "Blanketing", "quantity": 1, "unit_amount": 25, "catalog_item_id": item["id"]}],
+        "day_of_month": 1, "start_date": today.replace(day=1).isoformat(), "due_days": 7,
+    })
+    assert r.status_code == 200, r.text
+    assert r.json()["items"][0]["catalog_item_id"] == item["id"]
+
+    staff.patch(f"/api/billing/catalog/{item['id']}", json={"unit_amount": 30, "description": "Blanketing (winter)"})
+    run = recurring.post("/api/admin/recurring-charges/run", json={})
+
+    assert run.status_code == 200, run.text
+    assert run.json()["generated_count"] == 1
+    inv = db.invoices.rows[0]
+    assert (inv["total"], inv["items"][0]["description"], inv["items"][0]["unit_amount"]) == (30.0, "Blanketing (winter)", 30.0)
+    assert inv["invoice_number"] == "INV-0001" and inv["sent_at"] and inv["issue_date"] == today.replace(day=1).isoformat()
+    assert inv["source"] == "recurring" and inv["status"] == "open"
+    assert [n["event_type"] for n in db.notifications.rows] == ["barn_invoice.sent"]
+    # the stored template is untouched: the reference, not a copied price, drives the next run
+    assert db.recurring_charges.rows[0]["items"][0]["unit_amount"] == 25
+    again = recurring.post("/api/admin/recurring-charges/run", json={}).json()
+    assert (again["generated_count"], len(db.invoices.rows)) == (0, 1)
+
+
+def test_a_retired_catalogue_item_leaves_the_recurring_line_as_stored():
+    db = _FakeDB()
+    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1"})
+    staff, _ = _billing_client(_admin(), db)
+    recurring = _recurring_client(_admin(), db)
+    item = staff.post("/api/billing/catalog", json={"description": "Individual turnout", "unit_amount": 40, "billing_kind": "recurring"}).json()
+    today = _dt.now(timezone.utc).date()
+    recurring.post("/api/recurring-charges", json={
+        "owner_id": "owner-1", "description": "Turnout",
+        "items": [{"description": "Individual turnout", "quantity": 1, "unit_amount": 40, "catalog_item_id": item["id"]}],
+        "day_of_month": 1, "start_date": today.replace(day=1).isoformat(), "due_days": 0,
+    })
+    staff.patch(f"/api/billing/catalog/{item['id']}", json={"unit_amount": 55})
+    staff.patch(f"/api/billing/catalog/{item['id']}", json={"active": False})
+
+    recurring.post("/api/admin/recurring-charges/run", json={})
+
+    assert db.invoices.rows[0]["total"] == 40.0
 

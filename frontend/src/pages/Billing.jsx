@@ -8,6 +8,8 @@ import { InvoiceLineItems } from "../components/InvoiceLineItems";
 import { InvoiceBreakdown } from "../components/InvoiceBreakdown";
 import { normalizeInvoiceForDisplay, isPastDue, statusTone } from "../lib/invoices";
 import ConnectStatusPanel from "../components/ConnectStatusPanel";
+import BarnCatalogCard from "../components/BarnCatalogCard";
+import BarnRecurringChargesCard from "../components/BarnRecurringChargesCard";
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
@@ -142,7 +144,7 @@ function QuickAdd({ items, onAdd, onCreate, onDelete }) {
 // and due date, quick-add lines, Save draft and Send as separate acts.
 const emptyLine = () => ({ description: "", amount: "" });
 
-function NewInvoiceForm({ onCreated, onSent }) {
+function NewInvoiceForm({ onCreated, onSent, catalogVersion = 0 }) {
   const [open, setOpen] = useState(false);
   const [payers, setPayers] = useState([]);
   const [horses, setHorses] = useState([]);
@@ -158,14 +160,14 @@ function NewInvoiceForm({ onCreated, onSent }) {
     api.get("/invoices/payers").then((r) => setPayers(Array.isArray(r.data) ? r.data : [])).catch(() => setPayers([]));
     api.get("/horses").then((r) => setHorses(Array.isArray(r.data) ? r.data : [])).catch(() => setHorses([]));
     loadQuick();
-  }, [open]);
+  }, [open, catalogVersion]);
 
   const ownerHorses = horses.filter((h) => !form.owner_id || h.owner_id === form.owner_id || h.primary_owner_id === form.owner_id || (h.owner_user_ids || []).includes(form.owner_id));
   const subtotal = lines.reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
   const payerName = payers.find((p) => p.id === form.owner_id)?.full_name;
 
   const addQuick = (items) => {
-    const fresh = items.map((i) => ({ description: i.description, amount: String(i.unit_amount) }));
+    const fresh = items.map((i) => ({ description: i.description, amount: String(i.unit_amount), catalog_item_id: i.id }));
     setLines((prev) => [...prev.filter((l) => l.description.trim() || l.amount), ...fresh]);
   };
   const createQuick = async (body) => { await api.post("/invoices/quick-items", body); await loadQuick(); };
@@ -174,7 +176,7 @@ function NewInvoiceForm({ onCreated, onSent }) {
   const reset = () => { setForm({ owner_id: "", horse_id: "", issue_date: todayIso(), due_date: "", notes: "" }); setLines([emptyLine()]); setOpen(false); };
 
   const submit = async (mode) => {
-    const items = lines.filter((l) => l.description.trim() && Number(l.amount) > 0).map((l) => ({ description: l.description.trim(), quantity: 1, unit_amount: Number(l.amount), amount: Number(l.amount) }));
+    const items = lines.filter((l) => l.description.trim() && Number(l.amount) > 0).map((l) => ({ description: l.description.trim(), quantity: 1, unit_amount: Number(l.amount), amount: Number(l.amount), ...(l.catalog_item_id ? { catalog_item_id: l.catalog_item_id } : {}) }));
     if (!form.owner_id || !form.due_date || items.length === 0) { setError("Choose who to bill, a due date, and at least one line with an amount."); return; }
     setSaving(true);
     setError(null);
@@ -261,6 +263,7 @@ export default function Billing() {
   const [groupBy, setGroupBy] = useState("owner");
   const [expanded, setExpanded] = useState({});
   const [pendingSend, setPendingSend] = useState(null);
+  const [catalogVersion, setCatalogVersion] = useState(0);
   const load = () => api.get("/invoices").then((r) => setInvoices(Array.isArray(r.data) ? r.data : []));
   useEffect(() => { load(); }, []);
 
@@ -302,7 +305,10 @@ export default function Billing() {
       {/* Barn Connect status (routes/billing.py): hidden for roles the backend refuses. */}
       <ConnectStatusPanel surface="barn" testid="barn-connect-status" className="!mb-8" />
 
-      <NewInvoiceForm onCreated={load} />
+      <NewInvoiceForm onCreated={load} catalogVersion={catalogVersion} />
+
+      <BarnCatalogCard onChange={() => setCatalogVersion((v) => v + 1)} />
+      <BarnRecurringChargesCard catalogVersion={catalogVersion} onGenerated={load} />
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-5 mb-8">
         <Card><div className="label-eyebrow">Open</div><div className="font-display text-4xl mt-2 text-equine-lilac">{money(totals.open)}</div></Card>
