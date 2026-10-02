@@ -40,6 +40,7 @@ export const FACILITY_ADMIN_NAVIGATION = [
     label: "Business",
     items: [
       item("/billing", "Billing", "billing"),
+      item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/forms-signatures", "Documents", "documents"),
       item("/reports", "Reports", "reports"),
       item("/settings", "Facility Settings", "settings"),
@@ -67,6 +68,8 @@ export const MANAGER_NAVIGATION = [
     label: "Operations",
     items: [
       item("/barn-locations", "Facility", "map"),
+      item("/billing", "Billing", "billing"),
+      item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/reports", "Reports", "reports"),
       item("/messaging", "Messages", "messages"),
       item("/settings", "Settings", "settings"),
@@ -111,6 +114,7 @@ export const BARN_OWNER_NAVIGATION = [
       item("/horses", "Horses", "horse"),
       item("/owners", "Owners", "users"),
       item("/riders", "Riders", "profile"),
+      item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/today", "Tasks", "tasks"),
       item("/messaging", "Messages", "messages"),
       item("/community-help", "Community Help", "clipboard"),
@@ -150,6 +154,7 @@ export const OWNER_NAVIGATION = [
       // F-27-5 (1 Oct 2026): the owner's invoices, Pay flow, provider invoices
       // and client requests live on the Owner Portal, not the dashboard.
       item("/owner-portal", "Billing", "billing"),
+      item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/community-help", "Community Help", "clipboard"),
       item("/owner-documents", "Documents", "documents"),
       item("/settings", "Profile", "settings"),
@@ -187,6 +192,7 @@ export const GUARDIAN_NAVIGATION = [
       // FD-2026-10-02-41: a parent is a payer; their invoices and Pay flow are
       // on the Owner Portal.
       item("/owner-portal", "Billing", "billing"),
+      item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/owner-documents", "Documents", "documents"),
       item(dashboardFor("guardian"), "Requests", "requests"),
       item("/community-help", "Community Help", "clipboard"),

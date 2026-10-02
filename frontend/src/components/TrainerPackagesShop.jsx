@@ -33,7 +33,9 @@ export default function TrainerPackagesShop({ className = "" }) {
   const load = useCallback(() => {
     api.get("/trainer-packages").then((r) => setPackages(r.data)).catch(() => setPackages([]));
     api.get("/trainer-package-purchases").then((r) => setPurchases(r.data)).catch(() => setPurchases([]));
-    api.get("/riders").then((r) => setRiders(r.data || [])).catch(() => setRiders([]));
+    // F-25-6: the riders this account may buy for (its own, a guardian's
+    // child, an adult rider the barn linked to it; barn management, anyone).
+    api.get("/trainer-packages/buyable-riders").then((r) => setRiders(Array.isArray(r.data) ? r.data : [])).catch(() => setRiders([]));
     api.get("/trainer-packages/payment-options").then((r) => { if (r.data?.rails?.length) setRails(r.data.rails); }).catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);

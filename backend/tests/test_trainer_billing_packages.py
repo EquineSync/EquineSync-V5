@@ -510,7 +510,7 @@ def test_owner_can_browse_active_packages_only():
 def test_purchase_requires_trainer_onboarded():
     db = _FakeDB()
     db.trainer_packages.rows.append(_package_row())
-    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult"})
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult", "account_user_id": "owner-1"})
     db.users.rows.append(_trainer())  # no connect account
     client, _ = _client(_owner(), db)
 
@@ -524,7 +524,7 @@ def test_purchase_creates_destination_charge_session(monkeypatch):
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
     db = _FakeDB()
     db.trainer_packages.rows.append(_package_row())
-    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult"})
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult", "account_user_id": "owner-1"})
     db.users.rows.append(_trainer(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
     client, _ = _client(_owner(), db)
 
@@ -559,7 +559,7 @@ def test_purchase_ignores_provider_billing_tier(monkeypatch):
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
     db = _FakeDB()
     db.trainer_packages.rows.append(_package_row())
-    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult"})
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult", "account_user_id": "owner-1"})
     db.users.rows.append(_trainer(
         stripe_connect_account_id="acct_1", stripe_connect_status="active",
         provider_billing_tier="pro",
@@ -581,7 +581,7 @@ def test_purchase_charges_stored_proceeds_when_present(monkeypatch):
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
     db = _FakeDB()
     db.trainer_packages.rows.append(_package_row(price=160.50, trainer_proceeds_cents=15000, package_price_cents=16050, platform_service_fee_cents=1050))
-    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult"})
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult", "account_user_id": "owner-1"})
     db.users.rows.append(_trainer(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
     client, _ = _client(_owner(), db)
 
@@ -595,7 +595,7 @@ def test_purchase_charges_stored_proceeds_when_present(monkeypatch):
 def _purchase_db():
     db = _FakeDB()
     db.trainer_packages.rows.append(_package_row(price=150.0))  # legacy price = proceeds $150
-    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult"})
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult", "account_user_id": "owner-1"})
     db.users.rows.append(_trainer(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
     return db
 
@@ -722,7 +722,9 @@ def _guard_setup(monkeypatch):
 def test_purchase_unknown_rider_age_fails_closed(monkeypatch):
     calls, db = _guard_setup(monkeypatch)
     db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider"})  # no age/status
-    client, _ = _client(_owner(), db)
+    # Bought at the desk by a manager, who may buy for any rider in the barn
+    # (F-25-6); the guardian guard still fails closed.
+    client, _ = _client(_owner(id="mgr-1", role="barn_manager"), db)
 
     r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"})
 
@@ -734,7 +736,9 @@ def test_purchase_unknown_rider_age_fails_closed(monkeypatch):
 def test_purchase_for_minor_without_guardian_consent_is_blocked(monkeypatch):
     calls, db = _guard_setup(monkeypatch)
     db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Kid Rider", "minor_status": "minor_13_to_17"})
-    client, _ = _client(_owner(), db)
+    # Bought at the desk by a manager, who may buy for any rider in the barn
+    # (F-25-6); the guardian guard still fails closed.
+    client, _ = _client(_owner(id="mgr-1", role="barn_manager"), db)
 
     r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"})
 
@@ -776,7 +780,7 @@ def test_purchase_for_minor_with_verified_guardian_consent_proceeds(monkeypatch)
 
 def test_purchase_adult_rider_needs_no_guardian_rows(monkeypatch):
     calls, db = _guard_setup(monkeypatch)
-    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "age": 34})
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "age": 34, "account_user_id": "owner-1"})
     client, _ = _client(_owner(), db)
 
     r = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"})
@@ -857,6 +861,63 @@ def test_webhook_records_a_trainer_payout_and_the_status_route_shows_it(monkeypa
     status_client = _client(trainer, db)
     payouts = (status_client[0] if isinstance(status_client, tuple) else status_client).get("/api/trainer/connect/status").json()["payouts"]
     assert payouts["count"] == 1 and payouts["last"]["amount_cents"] == 99
+
+
+def test_a_parent_buys_for_the_child_they_are_a_verified_guardian_of(monkeypatch):
+    """F-25-6 (2 Oct 2026): the case the consent guard was built for. Before
+    this only a horse owner had a buying surface."""
+    calls, db = _guard_setup(monkeypatch)
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Kid Rider", "student_profile_id": "student_1"})
+    db.student_profiles.rows.append({"id": "student_1", "barn_id": "barn-1", "minor_status": "minor_13_to_17"})
+    scope = student_workflow_scope("student_1", WORKFLOW_PAYMENT)
+    db.guardian_links.rows.append({
+        "id": "link_1", "barn_id": "barn-1", "student_profile_id": "student_1",
+        "guardian_user_id": "parent-1", "status": GUARDIAN_LINK_ACTIVE,
+        "authority_scopes": [AUTHORITY_SCOPE_BILLING_PAYMENT], "version": 1,
+    })
+    db.guardian_workflow_consents.rows.append({
+        "id": "consent_1", "barn_id": "barn-1", "student_profile_id": "student_1",
+        "guardian_user_id": "parent-1", "workflow": WORKFLOW_PAYMENT,
+        "scope_reference": scope, "policy_version": "billing-payment-v1",
+        "status": CONSENT_GRANTED, "version": 1,
+    })
+    parent, _ = _client(_owner(id="parent-1", role="parent"), db)
+
+    assert parent.get("/api/trainer-packages/buyable-riders").json() == [{"id": "rider-1", "full_name": "Kid Rider"}]
+    r = parent.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"})
+
+    assert r.status_code == 200, r.text
+    assert db.trainer_package_purchases.rows[0]["purchased_by_user_id"] == "parent-1"
+
+
+def test_a_buyer_cannot_buy_for_or_see_a_rider_outside_their_family(monkeypatch):
+    calls, db = _guard_setup(monkeypatch)
+    db.riders.rows.extend([
+        {"id": "rider-1", "barn_id": "barn-1", "full_name": "Someone Else", "age": 34},
+        {"id": "rider-2", "barn_id": "barn-1", "full_name": "Other Child", "minor_status": "minor_13_to_17"},
+    ])
+    for role in ("horse_owner", "parent", "rider", "trainer", "groom"):
+        buyer, _ = _client(_owner(id=f"{role}-x", role=role), db)
+        assert buyer.get("/api/trainer-packages/buyable-riders").json() == [], role
+        for rider in ("rider-1", "rider-2"):
+            assert buyer.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": rider}).status_code == 404, (role, rider)
+    assert calls == [] and db.trainer_package_purchases.rows == []
+
+
+def test_barn_management_buys_for_any_rider_and_a_minor_account_never_buys(monkeypatch):
+    calls, db = _guard_setup(monkeypatch)
+    db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "age": 34})
+    for role in ("admin", "barn_owner", "barn_manager"):
+        staff, _ = _client(_owner(id=f"{role}-1", role=role), db)
+        assert [r["id"] for r in staff.get("/api/trainer-packages/buyable-riders").json()] == ["rider-1"], role
+    manager, _ = _client(_owner(id="mgr-1", role="barn_manager"), db)
+    assert manager.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"}).status_code == 200
+
+    minor, _ = _client(_owner(id="kid-acct", role="horse_owner", minor_status="minor_13_to_17"), db)
+    assert minor.get("/api/trainer-packages").status_code == 403
+    assert minor.get("/api/trainer-packages/buyable-riders").status_code == 403
+    assert minor.get("/api/trainer-packages/payment-options").status_code == 403
+    assert minor.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"}).status_code == 403
 
 
 def _stripe_signature(payload: bytes, secret: str) -> str:

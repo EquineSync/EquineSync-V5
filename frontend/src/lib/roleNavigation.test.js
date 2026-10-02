@@ -1,4 +1,4 @@
-import { GUARDIAN_NAVIGATION, OWNER_NAVIGATION } from "./roleNavigation";
+import { BARN_OWNER_NAVIGATION, FACILITY_ADMIN_NAVIGATION, GUARDIAN_NAVIGATION, MANAGER_NAVIGATION, OWNER_NAVIGATION, RIDER_NAVIGATION } from "./roleNavigation";
 import { isBillingPayer, isMinorAccount } from "./billingAccess";
 
 // F-27-5 (Directive 27, 1 Oct 2026): the barn owner's Billing menu item used to
@@ -25,5 +25,17 @@ test("owners and parents are payers; a minor account never is", () => {
   expect(isBillingPayer({ role: "horse_owner", minor_status: "adult" })).toBe(true);
   expect(isMinorAccount({ minor_status: "under_13" })).toBe(true);
   expect(isMinorAccount({})).toBe(false);
+});
+
+// F-25-6 (2 Oct 2026): everyone who may buy a lesson package reaches the shop
+// from the menu; a rider's menu, which may be a minor's, has no buying entry.
+test("buyers reach Lesson Packages from the menu, and managers reach Billing", () => {
+  const has = (nav, to) => nav.flatMap((g) => g.items).some((i) => i.to === to);
+  for (const nav of [OWNER_NAVIGATION, GUARDIAN_NAVIGATION, FACILITY_ADMIN_NAVIGATION, MANAGER_NAVIGATION, BARN_OWNER_NAVIGATION]) {
+    expect(has(nav, "/lesson-packages")).toBe(true);
+  }
+  expect(has(MANAGER_NAVIGATION, "/billing")).toBe(true);
+  expect(has(RIDER_NAVIGATION, "/lesson-packages")).toBe(false);
+  expect(has(RIDER_NAVIGATION, "/owner-portal")).toBe(false);
 });
 
