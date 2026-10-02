@@ -56,6 +56,8 @@ const ALLOWED_PROPERTIES = new Set([
   "$device_type", "$screen_height", "$screen_width", "$viewport_height",
   "$viewport_width", "$host", "$current_url", "$pathname",
   "$feature_flag", "$feature_flag_response",
+  // tells PostHog not to add city, postcode or coordinates server-side
+  "$geoip_disable",
 ]);
 
 // A path segment that names a record becomes ":id". Query string and hash are
@@ -134,6 +136,7 @@ export const initAnalytics = () => {
         release_channel: environment,
         app_version: release || "unversioned",
         build_id: release || "unversioned",
+        $geoip_disable: true,
       });
       client = posthog;
       pending.splice(0).forEach(([name, properties]) => client.capture(name, properties));
