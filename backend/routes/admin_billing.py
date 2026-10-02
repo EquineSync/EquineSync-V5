@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 from core.audit import record as audit_record
 from core.billing_provisioning import CYCLE_MONTHS
 from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
-from core.permissions import require, require_capability
+from core.permissions import require, require_capability, require_platform_role
 
 # Statuses that imply revenue-committed subscriptions (committed MRR).
 COMMITTED_STATUSES = ("active", "trialing", "past_due")
@@ -189,6 +189,12 @@ class GrantFacilityAccessBody(BaseModel):
 # Router builder
 # ---------------------------------------------------------------------------
 
+# Audit X3 (2 Oct 2026): these routes read every barn's subscriptions, revenue
+# and barn list. They were gated on the BARN role "admin" (admin:access), so
+# any barn's admin read every other barn. Platform roles only.
+_PLATFORM_BILLING_READ = ("super_admin", "platform_admin", "billing_admin", "support_admin", "read_only_auditor")
+
+
 def build_router(*, db, get_current_user):
     router = APIRouter(
         dependencies=[Depends(require_capability("admin:access", get_current_user))]
@@ -199,7 +205,7 @@ def build_router(*, db, get_current_user):
     # =====================================================================
     @router.get("/admin/billing/overview")
     async def overview(user=Depends(get_current_user)):
-        require(user, "admin:access")
+        require_platform_role(user, *_PLATFORM_BILLING_READ)
         plans_by_tier = await _load_plans_by_tier(db)
         # Aggregate counts by status — single pass over subscriptions.
         # NOTE (round-2 blocker #2): project plan_tier_code + billing_cycle
@@ -283,7 +289,7 @@ def build_router(*, db, get_current_user):
         page_size: int = Query(25, ge=1, le=100),
         user=Depends(get_current_user),
     ):
-        require(user, "admin:access")
+        require_platform_role(user, *_PLATFORM_BILLING_READ)
         plans_by_tier = await _load_plans_by_tier(db)
 
         # Round-2 should-fix #4: cap + escape the regex before any Mongo
@@ -350,7 +356,7 @@ def build_router(*, db, get_current_user):
     @router.get("/admin/billing/subscriptions/{subscription_id}")
     async def subscription_detail(subscription_id: str,
                                   user=Depends(get_current_user)):
-        require(user, "admin:access")
+        require_platform_role(user, *_PLATFORM_BILLING_READ)
         plans_by_tier = await _load_plans_by_tier(db)
         sub = await db.subscriptions.find_one(
             {"stripe_subscription_id": subscription_id}, {"_id": 0})
@@ -426,7 +432,7 @@ def build_router(*, db, get_current_user):
     # =====================================================================
     @router.get("/admin/billing/stuck-events")
     async def stuck_events(user=Depends(get_current_user)):
-        require(user, "admin:access")
+        require_platform_role(user, *_PLATFORM_BILLING_READ)
         threshold = _stuck_threshold_minutes()
         threshold_iso = (datetime.now(timezone.utc)
                          - timedelta(minutes=threshold)).isoformat()
@@ -442,7 +448,7 @@ def build_router(*, db, get_current_user):
     # =====================================================================
     @router.get("/admin/billing/stuck-emails")
     async def stuck_emails(user=Depends(get_current_user)):
-        require(user, "admin:access")
+        require_platform_role(user, *_PLATFORM_BILLING_READ)
         rows = await db.subscription_email_log.find(
             {"status": PERMANENT_FAIL_STATUS}, {"_id": 0},
         ).sort([("updated_at", -1)]).limit(50).to_list(length=50)
@@ -457,7 +463,7 @@ def build_router(*, db, get_current_user):
         """Tiny admin-only list endpoint feeding the 'Grant facility access'
         picker. Read-only; returns up to 200 barns with id+name only. No PII.
         """
-        require(user, "admin:access")
+        require_platform_role(user, *_PLATFORM_BILLING_READ)
         flt: Dict[str, Any] = {}
         safe_q = _safe_regex(q)
         if safe_q is not None:
@@ -475,7 +481,9 @@ def build_router(*, db, get_current_user):
                                     body: GrantFacilityAccessBody,
                                     request: Request,
                                     user=Depends(get_current_user)):
-        require(user, "admin:access")
+        # Audit X2: this promotes a user to manager of any barn and can create
+        # barns; it is a platform action, never a barn admin's.
+        require_platform_role(user, "super_admin", "platform_admin")
 
         target = await db.users.find_one(
             {"id": user_id}, {"_id": 0, "password_hash": 0})

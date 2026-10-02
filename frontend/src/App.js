@@ -41,8 +41,6 @@ import DocusignCallback from "./pages/DocusignCallback";
 import MonitoringProof from "./pages/MonitoringProof";
 import Reports from "./pages/Reports";
 import ReviewQueue from "./pages/ReviewQueue";
-import AdminReviewQueue from "./pages/AdminReviewQueue";
-import AdminBillingDashboard from "./pages/AdminBillingDashboard";
 import Today from "./pages/Today";
 import CommunityHelp from "./pages/CommunityHelp";
 import MyWork from "./pages/MyWork";
@@ -364,8 +362,8 @@ function App() {
               <Route path="/billing/invoices/:invoiceId" element={permit(<InvoicePaymentReturn kind="barn" />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
               <Route path="/billing/provider-invoices/:invoiceId" element={permit(<InvoicePaymentReturn kind="provider" />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
               <Route path="/review-queue" element={permit(<ReviewQueue />, ROLE_GROUPS.communication)} />
-              <Route path="/admin/review-queue" element={permit(<AdminReviewQueue />, ROLE_GROUPS.admin)} />
-              <Route path="/admin/billing" element={permit(<AdminBillingDashboard />, ROLE_GROUPS.admin)} />
+              <Route path="/admin/review-queue" element={<Navigate to="/admin/portal/approvals" replace />} />
+              <Route path="/admin/billing" element={<Navigate to="/admin/portal/billing" replace />} />
               <Route path="/payments" element={permit(<Payments />, ROLE_GROUPS.financial)} />
               <Route path="/recurring-billing" element={permit(<RecurringBilling />, ROLE_GROUPS.financial)} />
               <Route path="/expenses" element={permit(<Expenses />, ROLE_GROUPS.financial)} />

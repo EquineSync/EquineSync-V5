@@ -18,7 +18,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from core.config import is_production, allow_seed_route, evaluate_seed_access
-from core.permissions import require, require_capability
+from core.permissions import require, require_capability, require_platform_role
 from core.tenancy import resolve_barn_id
 from core import audit
 
@@ -81,13 +81,16 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
             raise HTTPException(status_code=code, detail=detail)
         return await run_seed(db)
 
-    @router.post(
-        "/admin/tenant-reset",
-        dependencies=[Depends(require_capability("admin:access", get_current_user))],
-    )
+    @router.post("/admin/tenant-reset")
     async def tenant_reset(body: TenantResetBody, request: Request,
                             user=Depends(get_current_user)):
-        require(user, "admin:access")
+        # Audit X1 (2 Oct 2026): this deletes setup data with no barn filter, for
+        # every barn at once, and was open to any barn's admin. It is a
+        # single-tenant development tool: platform super_admin only, and never
+        # in production.
+        require_platform_role(user, "super_admin")
+        if is_production():
+            raise HTTPException(403, "Tenant reset is disabled in production")
         if body.confirm != "RESET":
             raise HTTPException(400, "Confirmation token required (send confirm=\"RESET\")")
         cleared: Dict[str, int] = {}
