@@ -318,19 +318,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         except stripe.StripeError as exc:
             logger.warning("payout backfill refused by Stripe: %s", type(exc).__name__)
             raise HTTPException(502, "Stripe refused the payout read. Check that the platform key holds Payouts read; nothing was recorded.")
-        raw = listing.get("data") if isinstance(listing, dict) else getattr(listing, "data", None)
-        recorded = []
-        for item in raw or []:
-            obj = item if isinstance(item, dict) else item.to_dict()
-            status = obj.get("status") or "updated"
-            event_type = {"paid": "payout.paid", "failed": "payout.failed", "canceled": "payout.canceled"}.get(status, "payout.updated")
-            row = await payouts.record_payout_event(db, {
-                "id": f"backfill:{obj.get('id')}:{status}", "type": event_type, "account": body.account_id,
-                "data": {"object": obj},
-            }, request=request)
-            if row:
-                recorded.append({"id": row.get("id"), "status": row.get("status"), "amount_cents": row.get("amount_cents"),
-                                 "arrival_date": row.get("arrival_date")})
+        recorded = await payouts.record_listed_payouts(db, body.account_id, payouts.payouts_from_listing(listing), request=request)
         target, owner, _ = resolved
         await audit.record(
             action="admin.billing.payouts_backfilled", user=user, request=request,

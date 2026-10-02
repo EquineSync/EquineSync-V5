@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 
-from core.permissions import require, require_capability
+from core.permissions import require, require_capability, require_platform_role
 from mailer import send as send_email, render as render_email
 from services.subscription_email_dispatcher import run_subscription_email_pass
 
@@ -26,7 +26,7 @@ def build_router(*, db, get_current_user):
     async def manual_email_pass(user=Depends(get_current_user)):
         # admin:access → {"admin"} is the narrowest existing admin gate per
         # core/permissions.py CAPABILITIES.
-        require(user, "admin:access")
+        require_platform_role(user, "super_admin", "platform_admin", "billing_admin")  # audit X3: platform-wide email pass
         mailer_handle = {"send": send_email, "render": render_email}
         stats = await run_subscription_email_pass(db, mailer_handle)
         return {"ok": True, "stats": stats}

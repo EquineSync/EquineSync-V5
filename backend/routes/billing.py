@@ -816,6 +816,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/invoices")
     async def create_invoice(body: InvoiceIn, request: Request, user=Depends(get_current_user)):
+        # Audit finding 10 (2 Oct 2026): any barn member could create an open
+        # invoice addressed to any owner. Staff only, as Send already is.
+        if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
+            raise HTTPException(403, "Barn staff only")
         if body.status not in _VALID_STATUS:
             raise HTTPException(422, f"Invalid status; must be one of {sorted(_VALID_STATUS)}")
         items, subtotal, discount, tax_rate, tax_amount, total = _compute_invoice(body)
