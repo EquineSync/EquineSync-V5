@@ -74,6 +74,7 @@ describe("sanitizeEvent", () => {
         email: "owner@example.com",
         horse_name: "Thunder",
         $browser: "Chrome",
+        $geoip_disable: true,
       },
       $set: { email: "owner@example.com" },
       $set_once: { $initial_referrer: "x" },
@@ -83,6 +84,7 @@ describe("sanitizeEvent", () => {
       $pathname: "/horses/:id",
       $current_url: "http://localhost/horses/:id",
       $browser: "Chrome",
+      $geoip_disable: true,
     });
     expect(out.$set).toBeUndefined();
     expect(out.$set_once).toBeUndefined();

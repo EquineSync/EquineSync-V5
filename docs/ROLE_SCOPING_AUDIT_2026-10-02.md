@@ -91,3 +91,28 @@ self-registered still sits in barn `primary` until the platform grants it a
 facility. Batch 1 blocks it while pending; once approved it holds its role in
 `primary`. Whether `primary` holds real data is Cowork's sizing read (F-30).
 
+## F-30: production sizing (Cowork, read-only, 2 Oct 2026)
+
+Counts, ids and role labels only. The founder confirms every account on
+production is hers, staff, UAT-seeded or from a proof run: no outside users.
+
+- **X1 to X4**: three barn `admin` accounts exist, two UAT-seeded and one
+  suspended proof account. No tenant reset, facility-access grant or review
+  decision appears in the audit log. From code: the reset writes
+  `admin.tenant_reset` and the grant writes `admin.grant_facility_access`, so
+  their absence means neither ran. Review decisions wrote only to
+  `review_decisions`, never to the audit log (fixed below).
+- **A0**: no pending and no rejected accounts, so the unenforced gate let nothing through.
+- **Barn `primary`**: nine users and no barn records of any kind.
+
+| Id | Cowork's observation | Status |
+|---|---|---|
+| F-30-1 | No `barns` row has id `primary`; every public signup joins one shared tenant with no barn record | Open: founder decision (should a public signup belong to no barn until it creates or joins one?) |
+| F-30-2 | A suspended proof account is the only `admin` in `primary`; no audit row for how it became admin; on 21 Aug it used the support portal with no platform role | Portal closed since FD-2026-09-20-28 (#168): every portal route calls `require_platform_role`. Account removal is Directive 31 |
+| F-30-3 | A trainer created by invite has no `role_status` | By design an invited or legacy account has none and is active. Hardened: a marketplace signup in a reviewed role with no `role_status` is treated as pending |
+| F-30-4 | Memberships disagree with user records (three cases) | Open: Directive 31 reads; repair needs a script under SR-04 |
+| F-30-5 | System and command-line audit rows default to barn `primary` | Fixed forward: a row with no user and no named barn is filed under `platform`. Existing rows stay as they are |
+| F-30-6 | Staff and platform accounts share `primary` with public signups | Open: follows F-30-1 |
+| F-30-7 | Proof runs do not mark every account they create | Open: Directive 31 lists and removes the leftovers on the founder's approval |
+| F-30-8 | Review-queue approve and reject wrote no audit row | Fixed: `admin.review_queue.approved` / `.rejected` |
+

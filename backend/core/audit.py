@@ -93,6 +93,9 @@ def _client_meta(request: Optional[Request]) -> Tuple[Optional[str], Optional[st
     return ua, ip
 
 
+PLATFORM_AUDIT_BARN_ID = "platform"
+
+
 def build_entry(
     *,
     action: str,
@@ -119,7 +122,11 @@ def build_entry(
         if barn_id is None:
             barn_id = resolve_barn_id(user)
     if barn_id is None:
-        barn_id = PRIMARY_BARN_ID
+        # F-30-5 (2 Oct 2026): a row with no user and no named barn is a system
+        # or command-line write. It used to be filed under `primary`, the barn
+        # public signups share, where a barn-scoped audit reader would see
+        # platform operations. It belongs to no barn.
+        barn_id = PLATFORM_AUDIT_BARN_ID
     return {
         "id": str(uuid.uuid4()),
         "ts": datetime.now(timezone.utc).isoformat(),

@@ -54,12 +54,12 @@ def test_build_entry_stamps_actor_and_barn_from_user():
     assert e["id"] and e["ts"]
 
 
-def test_build_entry_defaults_barn_primary_and_null_actor_when_no_user():
+def test_build_entry_files_a_row_with_no_user_under_no_barn():
     e = audit.build_entry(action="auth.login.failure", actor_email="ghost@x.com",
                           outcome="failure", status_code=401)
     assert e["actor_user_id"] is None
     assert e["actor_email"] == "ghost@x.com"
-    assert e["barn_id"] == PRIMARY_BARN_ID
+    assert e["barn_id"] == audit.PLATFORM_AUDIT_BARN_ID  # F-30-5: never the shared signup barn
     assert e["outcome"] == "failure" and e["status_code"] == 401
 
 
