@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from core import minor_communication as minor_comms
 from core.permissions import ADMIN_ROLES, STAFF_ROLES, can, require_capability, require_permission
 from core import launch_migrations
+from core import barn_scope, billing_access
 from storage import build_key, get_provider, validate_upload
 
 
@@ -1531,6 +1532,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     async def get_module(module_key: str, user=Depends(get_current_user)):
         mod = _module_for(module_key)
         require_permission(user, mod["read_permission"])
+        # Audit finding 6: this returns the barn's whole collection, so it is
+        # the staff surface. Owners and guardians read through /owner-portal/*,
+        # care providers through their grants.
+        barn_scope.require_barn_staff(user, "Permission denied")
         q = {"barn_id": user.get("barn_id") or DEFAULT_BARN_ID, "archived_at": {"$exists": False}}
         records = await db[mod["collection"]].find(q, {"_id": 0}).sort("updated_at", -1).to_list(500)
         return {
@@ -2006,10 +2011,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
     @router.post(
         "/integrations/push-notifications/preview",
-        dependencies=[Depends(require_capability("communication:read", get_current_user))],
+        dependencies=[Depends(require_capability("communication:write", get_current_user))],
     )
     async def preview_push_notifications(body: PushPreviewIn, user=Depends(get_current_user)):
-        require_permission(user, "communication:read")
+        require_permission(user, "communication:write")  # audit finding 7: the preview lists every recipient
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         payloads: List[Dict[str, Any]] = []
 
@@ -2408,7 +2413,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             if not share_clauses:
                 return []
             q["$or"] = share_clauses
-        elif role not in ("admin", "barn_manager", "trainer", "veterinarian"):
+        elif role not in ("admin", "barn_manager", "trainer"):  # audit finding 17: providers read through grants
             raise HTTPException(403, "Permission denied")
         rows = await db.health_documents.find(q, {"_id": 0}).sort("updated_at", -1).to_list(100)
         return rows
@@ -2427,7 +2432,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             horse_filter = {"$in": horse_ids}
             reminder_q["$or"] = [{"horse_id": horse_filter}, {"data.horse_id": horse_filter}]
             weight_q["$or"] = [{"horse_id": horse_filter}, {"data.horse_id": horse_filter}]
-        elif role not in ("admin", "barn_manager", "trainer", "veterinarian"):
+        elif role not in ("admin", "barn_manager", "trainer"):  # audit finding 17: providers read through grants
             raise HTTPException(403, "Permission denied")
 
         reminders = await db.health_reminders.find(reminder_q, {"_id": 0}).sort("data.due_date", 1).to_list(100)
@@ -2449,7 +2454,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 return {"contacts": [], "workflows": []}
             contact_q["$or"] = contact_clauses
             workflow_q["$or"] = workflow_clauses
-        elif role not in ("admin", "barn_manager", "trainer", "veterinarian"):
+        elif role not in ("admin", "barn_manager", "trainer"):  # audit finding 17: providers read through grants
             raise HTTPException(403, "Permission denied")
         contacts = await db.emergency_contacts.find(contact_q, {"_id": 0}).sort("data.priority", 1).to_list(100)
         workflows = await db.emergency_workflows.find(workflow_q, {"_id": 0}).sort("updated_at", -1).to_list(100)
@@ -2518,6 +2523,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
     @router.post("/owner-portal/billing/{invoice_id}/prepare-payment")
     async def prepare_owner_portal_payment(invoice_id: str, user=Depends(get_current_user)):
+        billing_access.require_not_minor(user)  # audit finding 26 (FD-2026-10-02-41)
         role = user.get("role")
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         invoice_q: Dict[str, Any] = {"id": invoice_id, "barn_id": barn_id}

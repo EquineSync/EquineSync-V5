@@ -28,7 +28,7 @@ from core.schedule_conflict import classify_schedule_conflict
 from core.horse_scope import care_read_filter, horse_read_filter
 from core.onboarding_import_kinds import MEDICATION_DOSAGE_RE
 from core.tenancy import barn_filter, stamp_barn
-from core import audit, billing_access, rider_access
+from core import audit, barn_scope, billing_access, rider_access
 
 
 def _now_utc() -> datetime:
@@ -191,6 +191,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     def _reject_provider_care_write(user) -> None:
         if is_provider_user(user):
             raise HTTPException(403, "Service providers must use provider visit notes for RF10 care entries")
+        # Audit finding 13 (2 Oct 2026): care entries are the barn staff's to
+        # write. Before this any rider or owner could log a dose on any horse.
+        barn_scope.require_barn_staff(user, "Only barn staff record care entries")
 
     def _validate_medication_dosage(dosage: str) -> str:
         value = (dosage or "").strip()
@@ -312,6 +315,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def list_owners(user=Depends(get_current_user)):
         if is_provider_user(user):
             return []
+        # Audit finding 9 (2 Oct 2026): the directory (names, emails, phones) is
+        # for management and trainers. Anyone else gets only the owner record
+        # linked to their own account.
+        if not barn_scope.is_barn_lead(user):
+            uid = user.get("id")
+            mine = {"$or": [{"user_id": uid}, {"owner_user_id": uid}, {"account_user_id": uid}, {"linked_user_id": uid}, {"user_ids": uid}]}
+            return [clean(r) for r in await db.owners.find(barn_filter(user, mine), {"_id": 0}).sort("created_at", -1).to_list(50)]
         # Phase 6C: deterministic newest-first ordering (created_at desc).
         return await list_collection("owners", barn_filter(user), sort_field="created_at")
 
@@ -319,6 +329,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def create_owner(body: OwnerIn, user=Depends(get_current_user)):
         if is_provider_user(user):
             raise HTTPException(403, "Service providers cannot manage owner records")
+        barn_scope.require_barn_management(user, "Only barn management adds owner records")  # audit finding 9
         # Phase 6A: every referenced horse must belong to the caller's barn.
         for horse_id in (body.horses or []):
             await _require_horse(user, horse_id)
@@ -441,6 +452,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if not meds:
                 return []
             return await list_collection("medication_logs", _provider_medication_log_filter(meds), sort_field="scheduled_time")
+        if not barn_scope.is_barn_staff(user):
+            # Audit finding 12: a log row carries no horse id, so a non-staff
+            # reader is scoped through the medications of their own horses.
+            own_meds = await db.medications.find(await care_read_filter(db, user), {"_id": 0, "id": 1}).to_list(1000)
+            ids = [m["id"] for m in own_meds if m.get("id")]
+            if medication_id and medication_id not in ids:
+                return []
+            return await list_collection(
+                "medication_logs", barn_filter(user, {"medication_id": medication_id or {"$in": ids}}), sort_field="scheduled_time")
         # Phase 6C: optional barn-scoped medication_id filter (parity with the
         # horse_id filter on the other care lists). A foreign/unknown id simply
         # returns an empty array (barn_filter scopes it) — no 404, no leak.
