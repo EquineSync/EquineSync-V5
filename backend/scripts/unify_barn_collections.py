@@ -44,7 +44,8 @@ async def _main() -> None:
     touched = len(report["barns"])
     print(f"{'Applied' if args.apply else 'Dry run:'} {touched} barn(s) unified, "
           f"{report['platform_only_marked']} platform-only barn(s) marked, "
-          f"{report['skipped_already_unified']} already unified."
+          f"{report['skipped_already_unified']} already unified, "
+          f"{report['audit_rows_recorded_after_the_fact']} audit row(s) recorded after the fact."
           f"{'' if args.apply else ' Re-run with --apply to write.'}")
 
 
