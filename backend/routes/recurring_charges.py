@@ -14,6 +14,7 @@ caller's barn. Emits light, non-sensitive Phase 5 audit events (fail-open).
 """
 from __future__ import annotations
 
+import calendar
 import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -44,6 +45,7 @@ from core.minor_safety import (
 )
 from routes.billing import LineItem, _normalize_line, compute_money  # reuse 9A line-item shape + math
 from routes.billing import next_invoice_number, notify_owner_barn_invoice, resolve_catalog_lines
+from routes.billing import CATALOG_COLLECTION, catalog_view, money_text, notify_owner_billing
 
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -101,6 +103,41 @@ class RecurringChargeUpdate(BaseModel):
 
 class DeactivateIn(BaseModel):
     reason: Optional[str] = None
+
+
+class BoardMoveIn(BaseModel):
+    """A horse changes board level (stall, pasture, dry lot). Recorded on or
+    after the day it happens, within the current month."""
+    horse_id: str
+    to_catalog_item_id: str
+    effective_date: Optional[str] = None  # YYYY-MM-DD; defaults to today
+
+
+def board_proration(old_cents: int, new_cents: int, effective: date, *, month_invoiced: bool) -> Dict[str, Any]:
+    """Prorate the month of a board move once, as one adjustment line.
+
+    The monthly invoice bills a whole month at one level. If this month was
+    already invoiced at the old level, the owner owes (or is owed) the
+    difference for the days from the move onward, and it rides next month's
+    invoice. If this month is not invoiced yet it will be billed at the new
+    level, so the difference for the days before the move rides this month's.
+    """
+    days = calendar.monthrange(effective.year, effective.month)[1]
+    before = effective.day - 1
+    remaining = days - before
+    if month_invoiced:
+        cents = int(round((new_cents - old_cents) * remaining / days))
+        applies = "next"
+    else:
+        cents = int(round((old_cents - new_cents) * before / days))
+        applies = "this"
+    return {"days_in_month": days, "days_before": before, "days_from_move": remaining,
+            "proration_cents": cents, "applies_to": applies}
+
+
+def _next_period(period_key: str) -> str:
+    year, month = int(period_key[:4]), int(period_key[5:7])
+    return f"{year + (month == 12):04d}-{(month % 12) + 1:02d}"
 
 
 class MaterializeIn(BaseModel):
@@ -500,6 +537,148 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         )
         return await db.recurring_charges.find_one(scope, {"_id": 0})
 
+    # ---- board level moves (Flight Plan G1, approved 27 Sep 2026) ----
+    async def _board_move_plan(user, body: BoardMoveIn) -> Dict[str, Any]:
+        require(user, "recurring_charge:manage")
+        horse = await db.horses.find_one(barn_filter(user, {"id": body.horse_id}), {"_id": 0})
+        if not horse:
+            raise HTTPException(404, "Horse not found in this barn")
+        owner_id = horse.get("owner_id")
+        if not owner_id:
+            raise HTTPException(409, "This horse has no owner on file to bill")
+        catalog = [catalog_view(r) for r in await db[CATALOG_COLLECTION].find(barn_filter(user, {}), {"_id": 0}).to_list(length=500)]
+        board_items = {c["id"]: c for c in catalog if c["category"] == "board"}
+        new_item = board_items.get(body.to_catalog_item_id)
+        if not new_item or not new_item["active"]:
+            raise HTTPException(422, "Choose an active board level from the catalogue")
+        today = _now_utc().date()
+        effective = _parse_iso_date(body.effective_date, "effective_date") if body.effective_date else today
+        if effective > today:
+            raise HTTPException(422, "Record the move on or after the day it happens")
+        if (effective.year, effective.month) != (today.year, today.month):
+            raise HTTPException(422, "A board move is recorded within the month it happens")
+        charge = None
+        old_item = None
+        charges = await db.recurring_charges.find(barn_filter(user, {"horse_id": body.horse_id}), {"_id": 0}).to_list(length=200)
+        for rc in charges:
+            if not rc.get("active"):
+                continue
+            line = next((li for li in rc.get("items") or [] if li.get("catalog_item_id") in board_items), None)
+            if line:
+                charge, old_item = rc, board_items[line["catalog_item_id"]]
+                break
+        if old_item and old_item["id"] == new_item["id"]:
+            raise HTTPException(409, f"This horse is already on {new_item['description']}")
+        period_key = f"{today.year:04d}-{today.month:02d}"
+        invoiced = False
+        if charge:
+            invoiced = bool(await db.invoices.find_one(
+                barn_filter(user, {"recurring_charge_id": charge["id"], "period_key": period_key, "source": "recurring"}),
+                {"_id": 0, "id": 1}))
+        old_cents = int(round(float(old_item["unit_amount"]) * 100)) if old_item else 0
+        new_cents = int(round(float(new_item["unit_amount"]) * 100))
+        pro = board_proration(old_cents, new_cents, effective, month_invoiced=invoiced)
+        for_period = _next_period(period_key) if pro["applies_to"] == "next" else period_key
+        cents = pro["proration_cents"]
+        from_name = old_item["description"] if old_item else None
+        when = effective.strftime("%-d %b")
+        change = f"{horse.get('name') or 'Your horse'} moved {'from ' + from_name + ' ' if from_name else ''}to {new_item['description']} from {when}."
+        if cents == 0:
+            money_line = "No proration is due for this month."
+        else:
+            kind = "charge" if cents > 0 else "credit"
+            money_line = (f"A proration {kind} of {money_text(abs(cents) / 100)} will appear on "
+                          f"{'next' if pro['applies_to'] == 'next' else 'this'} month's invoice.")
+        return {
+            "horse": horse, "owner_id": owner_id, "charge": charge, "old_item": old_item, "new_item": new_item,
+            "effective": effective, "period_key": period_key, "for_period": for_period, "month_invoiced": invoiced,
+            "proration": pro, "message": f"{change} {money_line}",
+        }
+
+    def _board_move_view(plan: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "horse_id": plan["horse"]["id"], "horse_name": plan["horse"].get("name"), "owner_id": plan["owner_id"],
+            "from": ({"id": plan["old_item"]["id"], "description": plan["old_item"]["description"],
+                      "unit_amount": plan["old_item"]["unit_amount"]} if plan["old_item"] else None),
+            "to": {"id": plan["new_item"]["id"], "description": plan["new_item"]["description"],
+                   "unit_amount": plan["new_item"]["unit_amount"]},
+            "effective_date": plan["effective"].isoformat(), "month_invoiced": plan["month_invoiced"],
+            "for_period": plan["for_period"], **plan["proration"], "message": plan["message"],
+        }
+
+    @router.post("/billing/board-moves/preview")
+    async def preview_board_move(body: BoardMoveIn, user=Depends(get_current_user)):
+        """What a move would change and the single proration line it creates;
+        writes nothing."""
+        return _board_move_view(await _board_move_plan(user, body))
+
+    @router.post("/billing/board-moves")
+    async def record_board_move(body: BoardMoveIn, request: Request, user=Depends(get_current_user)):
+        """Record the move: the horse's monthly charge now bills the new board
+        level, the month is prorated once as one adjustment line, the owner is
+        told what changed and from when."""
+        plan = await _board_move_plan(user, body)
+        now = _iso(_now_utc())
+        new_item, horse, cents = plan["new_item"], plan["horse"], plan["proration"]["proration_cents"]
+        new_line = {"description": new_item["description"], "quantity": 1, "unit_amount": float(new_item["unit_amount"]),
+                    "amount": float(new_item["unit_amount"]), "catalog_item_id": new_item["id"]}
+        move_id = new_id()
+        adjustment = None
+        if cents != 0:
+            from_name = plan["old_item"]["description"] if plan["old_item"] else "no board"
+            adjustment = {"id": move_id, "amount": round(cents / 100.0, 2), "for_period": plan["for_period"],
+                          "description": f"Board change proration: {from_name} to {new_item['description']} from {plan['effective'].strftime('%-d %b')}",
+                          "created_at": now}
+        charge = plan["charge"]
+        if charge:
+            board_ids = {plan["old_item"]["id"]}
+            items = [new_line if li.get("catalog_item_id") in board_ids else li for li in charge.get("items") or []]
+            update = {"items": items, "updated_at": now}
+            if adjustment:
+                update["pending_adjustments"] = (charge.get("pending_adjustments") or []) + [adjustment]
+            await db.recurring_charges.update_one(barn_filter(user, {"id": charge["id"]}), {"$set": update})
+            charge_id = charge["id"]
+        else:
+            await _validate_refs(user, plan["owner_id"], horse["id"])
+            charge_id = new_id()
+            doc = {
+                "id": charge_id, "owner_id": plan["owner_id"], "horse_id": horse["id"], "rider_id": None,
+                "student_profile_id": None, "billing_agreement_id": None,
+                "description": f"Board, {horse.get('name') or 'horse'}", "items": [new_line],
+                "discount": 0.0, "tax_rate": 0.0, "cadence": "monthly", "day_of_month": 1,
+                "start_date": plan["effective"].isoformat(), "end_date": None, "due_days": 7, "active": True,
+                "last_run_period": None, "created_by": user["id"], "created_at": now, "updated_at": now,
+                "pending_adjustments": [adjustment] if adjustment else [],
+                "guardian_guard_scope_reference": None, "guardian_guard_state_token": None,
+                "guardian_guard_policy_version": "billing-payment-v1",
+            }
+            stamp_barn(user, doc)
+            await _payment_gate(user=user, request=request, doc=doc, action="recurring_charge.create", raise_on_block=True)
+            await db.recurring_charges.insert_one(doc)
+        await db.horses.update_one(barn_filter(user, {"id": horse["id"]}), {"$set": {
+            "board_item_id": new_item["id"], "board_level": new_item["description"],
+            "board_since": plan["effective"].isoformat()}})
+        move = {
+            "id": move_id, "horse_id": horse["id"], "owner_id": plan["owner_id"], "recurring_charge_id": charge_id,
+            "from_item_id": plan["old_item"]["id"] if plan["old_item"] else None, "to_item_id": new_item["id"],
+            "effective_date": plan["effective"].isoformat(), "proration_cents": cents,
+            "for_period": plan["for_period"] if cents else None, "month_invoiced": plan["month_invoiced"],
+            "recorded_by": user["id"], "recorded_at": now,
+        }
+        stamp_barn(user, move)
+        await db.board_moves.insert_one(dict(move))
+        delivery = await notify_owner_billing(
+            db, owner_id=plan["owner_id"], title=f"Board change for {horse.get('name') or 'your horse'}",
+            summary=plan["message"], event_type="barn_board.moved", event_id=move_id, horse_id=horse["id"],
+            actor=user, new_id=new_id, source_kind="board_move")
+        await audit.record(
+            action="horse.board_moved", user=user, request=request, resource_type="horse", resource_id=horse["id"],
+            metadata={"from_item_id": move["from_item_id"], "to_item_id": new_item["id"],
+                      "effective_date": move["effective_date"], "proration_cents": cents,
+                      "for_period": move["for_period"], "recurring_charge_id": charge_id},
+        )
+        return {**_board_move_view(plan), "id": move_id, "recurring_charge_id": charge_id, "delivery": delivery}
+
     @router.post("/admin/recurring-charges/run")
     async def run_materializer(body: MaterializeIn, request: Request, user=Depends(get_current_user)):
         """Phase 9B-2 — manual, idempotent materializer (no scheduler).
@@ -547,6 +726,20 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             # Barn service catalogue (27 Sep 2026): a line that references a
             # catalogue item is billed at the item's current name and price.
             items = await resolve_catalog_lines(db, user, rc.get("items") or [])
+            # Board-move proration (27 Sep 2026): each pending adjustment due by
+            # this period rides the invoice as one line, as long as the total
+            # stays at or above zero; anything left waits for the next month.
+            applied_adjustments = []
+            for adj in rc.get("pending_adjustments") or []:
+                if (adj.get("for_period") or "") > period_key:
+                    continue
+                trial = items + [{"description": adj.get("description"), "quantity": 1,
+                                  "unit_amount": adj.get("amount"), "amount": adj.get("amount"),
+                                  "adjustment_id": adj.get("id")}]
+                if compute_money(trial, rc.get("discount"), rc.get("tax_rate"))[4] < 0:
+                    continue
+                items = trial
+                applied_adjustments.append(adj)
             subtotal, disc, rate, tax_amount, total = compute_money(
                 items, rc.get("discount"), rc.get("tax_rate")
             )
@@ -592,6 +785,11 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             # are zero-padded YYYY-MM, so lexical max == chronological max.
             new_last = max(rc.get("last_run_period") or "", period_key)
             rc_update = {"last_run_period": new_last}
+            if applied_adjustments:
+                applied_ids = {a.get("id") for a in applied_adjustments}
+                rc_update["pending_adjustments"] = [a for a in (rc.get("pending_adjustments") or []) if a.get("id") not in applied_ids]
+                rc_update["applied_adjustments"] = (rc.get("applied_adjustments") or []) + [
+                    {**a, "invoice_id": doc["id"], "applied_period": period_key} for a in applied_adjustments]
             for key in ("guardian_guard_scope_reference", "guardian_guard_state_token"):
                 if rc.get(key):
                     rc_update[key] = rc[key]
