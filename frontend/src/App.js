@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import "./App.css";
 import "./index.css";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { Toaster } from "sonner";
 import { ROLE_GROUPS, canAccessRole } from "./lib/permissions";
@@ -83,6 +83,7 @@ import RoleHome from "./pages/RoleHome";
 import RoleIntake from "./pages/RoleIntake";
 import { resolvePostLoginPath, SETUP_ROUTE } from "./lib/roleLanding";
 import { api } from "./lib/api";
+import { EVENTS, track, trackPage } from "./lib/analytics";
 import DashboardResolver from "./features/dashboards/DashboardResolver";
 import FacilityDashboard from "./features/dashboards/FacilityDashboard";
 import ManagerDashboard from "./features/dashboards/ManagerDashboard";
@@ -174,6 +175,25 @@ const SetupProtected = ({ children }) => {
     : children;
 };
 
+// Route templates only (record ids become ":id"; query strings are dropped).
+// Waits for the session read so a reload sends one page view with its role.
+const AnalyticsRouteTracker = () => {
+  const { pathname } = useLocation();
+  const { user, loading } = useAuth();
+  const roleRef = useRef(null);
+  roleRef.current = user?.role || null;
+  useEffect(() => {
+    if (loading) return;
+    const role = roleRef.current;
+    const route = trackPage(pathname);
+    if (route.startsWith("/role-home/")) track(EVENTS.ROLE_LANDING_VIEWED, { route, role_type: role });
+    else if (route === "/dashboard" || route.startsWith("/dashboard/") || route === "/admin/portal/dashboard") {
+      track(EVENTS.DASHBOARD_VIEWED, { dashboard: route, role_type: role });
+    } else if (route.startsWith("/owner/horses/")) track(EVENTS.HORSE_LEDGER_VIEWED, { route, role_type: role });
+  }, [pathname, loading]);
+  return null;
+};
+
 const permit = (element, roles) => <RoleProtected roles={roles}>{element}</RoleProtected>;
 
 const ROLE_DASHBOARD_ROLES = {
@@ -232,6 +252,7 @@ function App() {
       <BrowserRouter>
         <AuthProvider>
           <Toaster position="top-right" theme="dark" />
+          <AnalyticsRouteTracker />
           <Routes>
             <Route path="/" element={<Landing />} />
             <Route path="/enroll" element={<Enrollment />} />
