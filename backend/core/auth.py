@@ -10,7 +10,7 @@ from typing import Optional
 
 import bcrypt
 import jwt as pyjwt
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
 from core.config import JWT_SECRET, JWT_ALG, user_verification_ok
@@ -53,7 +53,28 @@ def create_token(user_id: str, role: str, barn_id: Optional[str] = None, session
     return pyjwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
 
 
-async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depends(security)):
+# Audit finding A0 (2 Oct 2026): a public signup as trainer, barn owner or
+# service provider is stored with role_status "pending_review", and nothing
+# checked that mark on a request, so an unreviewed account held its role's
+# full authority in the barn public signups land in. Until approved (or once
+# rejected) such an account reaches only what it needs to finish signing up.
+PENDING_ROLE_STATUSES = frozenset({"pending_review", "rejected"})
+_PENDING_ALLOWED_PATH_PARTS = (
+    "/auth/", "-intake/", "/guardian/", "/rider/", "/account", "/support", "/subscriptions",
+    "/billing/subscription", "/notifications",
+)
+PENDING_REFUSAL = "Your account is awaiting review. You will be able to use this once it is approved."
+
+
+def pending_account_blocked(user, path: Optional[str]) -> bool:
+    status = str((user or {}).get("role_status") or "").strip().lower()
+    if status not in PENDING_ROLE_STATUSES:
+        return False
+    return not any(part in (path or "") for part in _PENDING_ALLOWED_PATH_PARTS)
+
+
+async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depends(security),
+                           request: Request = None):
     if not creds:
         raise HTTPException(status_code=401, detail="Not authenticated")
     try:
@@ -81,6 +102,8 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
     # Missing email_verified is treated as verified (legacy/backfilled users).
     if not user_verification_ok(user):
         raise HTTPException(status_code=403, detail="Email not verified")
+    if pending_account_blocked(user, request.url.path if request is not None else None):
+        raise HTTPException(status_code=403, detail=PENDING_REFUSAL)
     # Phase 4A: attach the authoritative barn scope from the user doc
     # (source of truth — never the JWT claim; missing => primary, legacy-safe).
     user["barn_id"] = resolve_barn_id(user)

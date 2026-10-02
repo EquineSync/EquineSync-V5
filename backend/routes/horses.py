@@ -83,6 +83,14 @@ class HorseTransferIn(BaseModel):
     transfer_status: Optional[str] = "pending"
 
 
+_HORSE_MANAGER_ROLES = frozenset({"admin", "barn_owner", "barn_manager"})
+_HORSE_EDIT_FIELDS = frozenset({
+    "name", "barn_name", "breed", "age", "color", "height_hands", "discipline", "stall", "photo_url",
+    "allergies", "emergency_notes", "insurance", "training_goals", "feed_plan", "turnout_group", "behavior_flags",
+})
+_HORSE_MANAGER_FIELDS = frozenset({"trainer_id", "rider_id", "status", "wellness_score"})
+
+
 def build_router(*, db, get_current_user, list_collection, clean, new_id, require_active_facility=None) -> APIRouter:
     router = APIRouter(tags=["horses"])
     enforce_active_facility = require_active_facility or get_current_user
@@ -148,9 +156,21 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         existing = await db.horses.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Horse not found")
-        # Phase 4B-1: never allow a client to move a horse between barns
-        # (or rewrite its id) via the free-form PATCH body.
+        # Audit finding 1 (2 Oct 2026): this took a free-form body from any barn
+        # member and wrote any field, owner_id included, so anyone could make
+        # themselves a horse's owner. Now: the barn's managers, a trainer, or the
+        # horse's own owner; a named set of descriptive fields; assignments for
+        # managers only; ownership only through the transfer flow.
+        role = user.get("role")
+        is_manager = role in _HORSE_MANAGER_ROLES
+        if not (is_manager or role == "trainer" or user.get("id") in (existing.get("owner_id"), existing.get("primary_owner_id"))):
+            raise HTTPException(403, "Only barn management, a trainer or the horse's owner can edit this horse")
+        allowed = _HORSE_EDIT_FIELDS | (_HORSE_MANAGER_FIELDS if is_manager else frozenset())
+        # Phase 4B-1 behaviour kept: barn_id and id are dropped silently, never written.
         updates = {k: v for k, v in body.items() if k not in ("barn_id", "id")}
+        refused = sorted(k for k in updates if k not in allowed)
+        if refused:
+            raise HTTPException(422, f"These fields cannot be changed here: {', '.join(refused)}")
         if updates:
             await db.horses.update_one(scope, {"$set": updates})
         return await db.horses.find_one(scope, {"_id": 0})

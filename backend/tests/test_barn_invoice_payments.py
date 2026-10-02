@@ -86,6 +86,10 @@ class _Cursor:
         self.rows.sort(key=lambda row: str(_value(row, field) or ""), reverse=direction < 0)
         return self
 
+    def limit(self, count):
+        self.rows = self.rows[:count] if count else self.rows
+        return self
+
     def __aiter__(self):
         # Motor cursors are async-iterable; the recurring run uses `async for`.
         async def _gen():

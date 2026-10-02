@@ -161,3 +161,27 @@ async def payout_summary(db, account_id: Optional[str]) -> Dict[str, Any]:
         "first_payout_failed": bool(first and first.get("status") == "failed"),
         "any_failed": counts.get("failed", 0) > 0,
     }
+
+
+def payouts_from_listing(listing: Any) -> List[Dict[str, Any]]:
+    raw = listing.get("data") if isinstance(listing, dict) else getattr(listing, "data", None)
+    return [item if isinstance(item, dict) else item.to_dict() for item in (raw or [])]
+
+
+async def record_listed_payouts(db, account_id: str, payout_objects: List[Dict[str, Any]], *, request=None) -> List[Dict[str, Any]]:
+    """Record payouts read from Stripe (the operator backfill, F-25-10) through
+    the webhook's own recorder. The synthetic event id makes a second run a
+    no-op."""
+    recorded = []
+    for obj in payout_objects:
+        status = obj.get("status") or "updated"
+        event_type = {"paid": "payout.paid", "failed": "payout.failed", "canceled": "payout.canceled"}.get(status, "payout.updated")
+        row = await record_payout_event(db, {
+            "id": f"backfill:{obj.get('id')}:{status}", "type": event_type, "account": account_id,
+            "data": {"object": obj},
+        }, request=request)
+        if row:
+            recorded.append({"id": row.get("id"), "status": row.get("status"), "amount_cents": row.get("amount_cents"),
+                             "arrival_date": row.get("arrival_date")})
+    return recorded
+

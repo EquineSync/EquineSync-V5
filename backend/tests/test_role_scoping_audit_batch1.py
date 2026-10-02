@@ -1,0 +1,206 @@
+"""Role-scoping audit, batch 1 (2 Oct 2026). docs/ROLE_SCOPING_AUDIT_2026-10-02.md.
+
+X1 to X4: routes that reach every barn answer to platform roles, never to a
+barn's own ``admin``. A0: an account awaiting review (or rejected) holds none
+of its role's powers. Finding 1: a horse edit is for management, a trainer or
+the horse's owner, on named fields, and never changes ownership. Finding 10:
+invoice creation is for barn staff.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from typing import Any, Dict
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+os.environ.setdefault("MONGO_URL", "mongodb" + "://127.0.0.1:27017/?serverSelectionTimeoutMS=3000")
+os.environ.setdefault("DB_NAME", "test_database")
+BACKEND = Path(__file__).resolve().parents[1]
+ROOT = BACKEND.parent
+for p in (BACKEND, BACKEND / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+from test_barn_invoice_payments import _FakeDB  # noqa: E402
+from test_removed_custodian_fence import MANAGER, OWNER, _client as _horse_client, _db as _horse_db  # noqa: E402
+from core import auth as core_auth  # noqa: E402
+from routes import admin as admin_routes  # noqa: E402
+from routes import admin_billing, admin_review, subscription_emails  # noqa: E402
+
+BARN_ADMIN = {"id": "adm-1", "role": "admin", "barn_id": "barn-1", "email": "a@x.test"}
+SUPER = {**BARN_ADMIN, "id": "plat-1", "platform_role": "super_admin"}
+BILLING = {**BARN_ADMIN, "id": "plat-2", "platform_role": "billing_admin"}
+SUPPORT = {**BARN_ADMIN, "id": "plat-3", "platform_role": "support_admin"}
+
+
+@pytest.fixture(autouse=True)
+def _quiet_audit(monkeypatch):
+    async def record(**kwargs):
+        return None
+    monkeypatch.setattr("core.audit.record", record)
+    monkeypatch.setattr("core.audit.record_denial", lambda *a, **k: None)
+
+
+def _client(user: Dict[str, Any], db=None) -> TestClient:
+    db = db or _FakeDB()
+
+    async def get_current_user():
+        return dict(user)
+
+    async def track(*_a, **_k):
+        return None
+
+    async def run_seed(_db):
+        return {}
+
+    app = FastAPI()
+    app.include_router(admin_billing.build_router(db=db, get_current_user=get_current_user), prefix="/api")
+    app.include_router(admin_review.build_router(db=db, get_current_user=get_current_user), prefix="/api")
+    app.include_router(subscription_emails.build_router(db=db, get_current_user=get_current_user), prefix="/api")
+    app.include_router(admin_routes.build_router(db=db, get_current_user=get_current_user, track=track, run_seed=run_seed), prefix="/api")
+    return TestClient(app)
+
+
+CROSS_BARN_ROUTES = [
+    ("get", "/api/admin/billing/overview", None),
+    ("get", "/api/admin/billing/subscriptions", None),
+    ("get", "/api/admin/billing/subscriptions/sub-1", None),
+    ("get", "/api/admin/billing/stuck-events", None),
+    ("get", "/api/admin/billing/stuck-emails", None),
+    ("get", "/api/admin/barns", None),
+    ("post", "/api/admin/users/u-1/grant-facility-access", {"reason": "test"}),
+    ("post", "/api/admin/subscriptions/email-pass", None),
+    ("get", "/api/admin/review-queue", None),
+    ("get", "/api/admin/review-queue/history", None),
+    ("post", "/api/admin/review-queue/u-1/approve", None),
+    ("post", "/api/admin/review-queue/u-1/reject", {"reason": "test"}),
+    ("post", "/api/admin/tenant-reset", {"confirm": "RESET", "scope": "all_setup_data"}),
+]
+
+
+@pytest.mark.parametrize("method,path,body", CROSS_BARN_ROUTES)
+def test_a_barn_admin_is_refused_on_every_cross_barn_route(method, path, body):
+    db = _FakeDB()
+    db.barn_profile.rows.append({"id": "bp-1", "barn_id": "barn-2"})
+    client = _client(BARN_ADMIN, db)
+    r = getattr(client, method)(path, **({"json": body} if body is not None else {}))
+    assert r.status_code == 403, (path, r.status_code, r.text)
+    assert "latform" in r.json()["detail"]
+    assert len(db.barn_profile.rows) == 1
+
+
+def test_the_review_queue_opens_to_review_roles_and_never_returns_secret_fields():
+    db = _FakeDB()
+    db.users.rows.append({"id": "u-1", "email": "p@x.test", "role": "trainer", "role_status": "pending_review",
+                          "signup_source": "marketplace", "password_hash": "x", "totp_secret": "y",
+                          "created_at": "2026-10-01T00:00:00+00:00"})
+    assert _client(BILLING, db).get("/api/admin/review-queue").status_code == 403
+    r = _client(SUPPORT, db).get("/api/admin/review-queue")
+    assert r.status_code == 200
+    src = (BACKEND / "routes" / "admin_review.py").read_text()
+    assert '"password_hash": 0}' not in src
+    assert src.count("_SAFE_USER_PROJECTION") >= 5
+
+
+def test_tenant_reset_is_the_super_admins_and_is_refused_in_production(monkeypatch):
+    db = _FakeDB()
+    db.onboarding_progress.rows.append({"id": "op-1", "barn_id": "barn-2"})
+    monkeypatch.setattr(admin_routes, "is_production", lambda: True)
+    r = _client(SUPER, db).post("/api/admin/tenant-reset", json={"confirm": "RESET", "scope": "onboarding"})
+    assert r.status_code == 403 and "production" in r.json()["detail"]
+    assert len(db.onboarding_progress.rows) == 1
+    assert _client(BILLING, db).post("/api/admin/tenant-reset", json={"confirm": "RESET", "scope": "onboarding"}).status_code == 403
+
+
+def test_billing_reads_open_to_platform_billing_roles():
+    assert _client(BILLING).get("/api/admin/billing/stuck-emails").status_code == 200
+    assert _client(SUPPORT).post("/api/admin/users/u-1/grant-facility-access", json={"reason": "t"}).status_code == 403
+
+
+# ---- A0: pending and rejected accounts ------------------------------------
+
+@pytest.mark.parametrize("status", ["pending_review", "rejected", " Pending_Review "])
+def test_a_pending_or_rejected_account_is_blocked_outside_the_short_list(status):
+    user = {"id": "u", "role": "trainer", "role_status": status}
+    for path in ("/api/horses", "/api/riders", "/api/invoices", "/api/messages", "/api/admin/barns", None):
+        assert core_auth.pending_account_blocked(user, path) is True, path
+    for path in ("/api/auth/me", "/api/auth/logout", "/api/trainer-intake/status", "/api/account/export",
+                 "/api/support/tickets", "/api/billing/subscription", "/api/notifications"):
+        assert core_auth.pending_account_blocked(user, path) is False, path
+
+
+def test_an_active_account_is_never_blocked_by_the_pending_rule():
+    for status in ("active", "approved", "", None):
+        assert core_auth.pending_account_blocked({"role_status": status}, "/api/horses") is False
+
+
+def test_get_current_user_applies_the_pending_rule_after_the_verification_check():
+    src = (BACKEND / "core" / "auth.py").read_text()
+    body = src[src.index("async def get_current_user"):]
+    assert body.index("user_verification_ok(user)") < body.index("pending_account_blocked(user,") < body.index('user["barn_id"] = resolve_barn_id(user)')
+    assert "raise HTTPException(status_code=403, detail=PENDING_REFUSAL)" in body
+
+
+# ---- Finding 1: horse edits ------------------------------------------------
+
+GROOM = {"id": "groom-1", "role": "groom", "barn_id": "barn-1", "email": "g@x.test"}
+OTHER_OWNER = {"id": "owner-2", "role": "horse_owner", "barn_id": "barn-1", "email": "o2@x.test"}
+TRAINER = {"id": "tr-1", "role": "trainer", "barn_id": "barn-1", "email": "t@x.test"}
+
+
+def _horse(db, hid="h-duke"):
+    return next(h for h in db.horses.rows if h["id"] == hid)
+
+
+def test_a_barn_member_who_is_not_management_trainer_or_the_owner_cannot_edit_a_horse():
+    db = _horse_db()
+    for user in (GROOM, OTHER_OWNER):
+        r = _horse_client(db, user).patch("/api/horses/h-duke", json={"stall": "Z-9"})
+        assert r.status_code in (403, 404), (user["role"], r.status_code)
+    assert _horse(db).get("stall") is None
+
+
+def test_nobody_changes_ownership_or_an_unknown_field_through_the_edit_route():
+    db = _horse_db()
+    for user in (MANAGER, OWNER, TRAINER):
+        for body in ({"owner_id": user["id"]}, {"primary_owner_id": user["id"]}, {"barn_id": "barn-9", "owner_id": "x"},
+                     {"horse_ledger_removed_custodians": []}, {"anything_else": 1}):
+            r = _horse_client(db, user).patch("/api/horses/h-duke", json=body)
+            assert r.status_code == 422, (user["role"], body, r.status_code)
+    assert _horse(db)["owner_id"] == "owner-1" and _horse(db)["barn_id"] == "barn-1"
+
+
+def test_the_owner_and_a_trainer_edit_descriptive_fields_and_only_management_assigns():
+    db = _horse_db()
+    assert _horse_client(db, OWNER).patch("/api/horses/h-duke", json={"color": "bay", "stall": "A-1"}).status_code == 200
+    assert _horse(db)["color"] == "bay"
+    assert _horse_client(db, TRAINER).patch("/api/horses/h-duke", json={"training_goals": "flatwork"}).status_code == 200
+    for user in (OWNER, TRAINER):
+        assert _horse_client(db, user).patch("/api/horses/h-duke", json={"trainer_id": "tr-1"}).status_code == 422
+    assert _horse_client(db, MANAGER).patch("/api/horses/h-duke", json={"trainer_id": "tr-1", "status": "active"}).status_code == 200
+    assert _horse(db)["trainer_id"] == "tr-1"
+
+
+# ---- Finding 10: invoice creation -----------------------------------------
+
+def test_invoice_creation_is_gated_to_staff_before_anything_is_read():
+    src = (BACKEND / "routes" / "billing.py").read_text()
+    body = src[src.index("async def create_invoice"):]
+    body = body[:body.index("@router.")]
+    gate = body.index("if user.get(\"role\") not in _FEE_PREVIEW_STAFF_ROLES:")
+    assert gate < body.index("db.") and 'raise HTTPException(403, "Barn staff only")' in body
+
+
+# ---- The reachable surfaces -------------------------------------------------
+
+def test_the_legacy_admin_pages_redirect_and_the_reset_panel_is_the_super_admins():
+    app_js = (ROOT / "frontend" / "src" / "App.js").read_text()
+    assert '<Route path="/admin/review-queue" element={<Navigate to="/admin/portal/approvals" replace />} />' in app_js
+    assert '<Route path="/admin/billing" element={<Navigate to="/admin/portal/billing" replace />} />' in app_js
+    assert "AdminBillingDashboard" not in app_js and "AdminReviewQueue" not in app_js
+    settings = (ROOT / "frontend" / "src" / "pages" / "Settings.jsx").read_text()
+    assert 'user?.platform_role === "super_admin" && (' in settings

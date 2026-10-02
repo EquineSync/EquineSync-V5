@@ -12,10 +12,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Optional
 
+from core.helpers import USER_SECRET_FIELDS
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from core.permissions import require, require_capability
+from core.permissions import require, require_capability, require_platform_role
 
 
 def _now_iso() -> str:
@@ -26,20 +27,26 @@ class RejectBody(BaseModel):
     reason: Optional[str] = None  # admin note, surfaced back to the user
 
 
+# Audit X4 (2 Oct 2026): the queue lists and approves pending marketplace
+# signups from every barn, and was open to any barn's admin or manager
+# (barn:manage). Reviewing who may join the platform is a platform action.
+_REVIEW_ROLES = ("super_admin", "platform_admin", "support_admin")
+_SAFE_USER_PROJECTION = {"_id": 0, **{field: 0 for field in USER_SECRET_FIELDS}}
+
+
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(
         prefix="/admin",
         tags=["admin-review"],
-        dependencies=[Depends(require_capability("barn:manage", get_current_user))],
     )
 
     @router.get("/review-queue")
     async def list_pending(user=Depends(get_current_user)):
         """List all marketplace users awaiting verification."""
-        require(user, "barn:manage")
+        require_platform_role(user, *_REVIEW_ROLES)
         cursor = db.users.find(
             {"role_status": "pending_review"},
-            {"_id": 0, "password_hash": 0},
+            _SAFE_USER_PROJECTION,
         ).sort("created_at", -1).limit(200)
         items = await cursor.to_list(length=200)
         return {"items": items, "count": len(items)}
@@ -47,19 +54,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/review-queue/history")
     async def list_history(user=Depends(get_current_user)):
         """Approved + rejected users (for audit / support context)."""
-        require(user, "barn:manage")
+        require_platform_role(user, *_REVIEW_ROLES)
         cursor = db.users.find(
             {"role_status": {"$in": ["approved", "rejected"]},
              "signup_source": "marketplace"},
-            {"_id": 0, "password_hash": 0},
+            _SAFE_USER_PROJECTION,
         ).sort("review_decided_at", -1).limit(200)
         items = await cursor.to_list(length=200)
         return {"items": items, "count": len(items)}
 
     @router.post("/review-queue/{user_id}/approve")
     async def approve(user_id: str, user=Depends(get_current_user)):
-        require(user, "barn:manage")
-        target = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
+        require_platform_role(user, *_REVIEW_ROLES)
+        target = await db.users.find_one({"id": user_id}, _SAFE_USER_PROJECTION)
         if not target:
             raise HTTPException(404, "User not found.")
         if target.get("role_status") != "pending_review":
@@ -83,8 +90,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/review-queue/{user_id}/reject")
     async def reject(user_id: str, body: RejectBody, user=Depends(get_current_user)):
-        require(user, "barn:manage")
-        target = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
+        require_platform_role(user, *_REVIEW_ROLES)
+        target = await db.users.find_one({"id": user_id}, _SAFE_USER_PROJECTION)
         if not target:
             raise HTTPException(404, "User not found.")
         if target.get("role_status") != "pending_review":

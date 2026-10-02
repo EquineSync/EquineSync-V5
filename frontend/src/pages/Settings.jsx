@@ -24,7 +24,6 @@ export default function Settings() {
   const [accountContext, setAccountContext] = useState(null);
   const [visibilityLoading, setVisibilityLoading] = useState(false);
   const [visibilitySaving, setVisibilitySaving] = useState(false);
-  const isAdmin = user?.role === "admin";
   const activeContext = accountContext?.active_context;
   const activeFacilityRole = activeContext?.account_type === "facility" ? activeContext?.role : null;
   const canBulkImport = ["admin", "barn_owner", "barn_manager"].includes(user?.role);
@@ -211,7 +210,9 @@ export default function Settings() {
         </Card>
       )}
 
-      {isAdmin && (
+      {/* Audit X1 (2 Oct 2026): the reset reaches every barn, so it is the
+          platform super admin's alone, and the server refuses it in production. */}
+      {user?.platform_role === "super_admin" && (
         <Card className="mt-6 !border-equine-clay/30">
           <div className="flex items-start gap-3 mb-3">
             <ShieldAlert strokeWidth={1.4} className="text-equine-clay flex-shrink-0 mt-0.5" />
