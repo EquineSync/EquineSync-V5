@@ -1,0 +1,102 @@
+// FD-2026-10-02-43 items 6 and 8: standing privileges between barn members.
+// Invoice authority: the facility's owner or manager lets a trainer void,
+// refund and credit the barn's invoices. Lesson cover: one trainer offers
+// another the right to act on their lessons; it counts once accepted, and
+// either of them can end it.
+import React, { useCallback, useEffect, useState } from "react";
+import { KeyRound } from "lucide-react";
+import { toast } from "sonner";
+import { api } from "../lib/api";
+import { Card, StatusPill } from "./Primitives";
+
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
+const TONE = { active: "success", pending: "warning", declined: "neutral", revoked: "neutral" };
+const STATUS = { active: "Active", pending: "Waiting for an answer", declined: "Declined", revoked: "Ended" };
+
+function GrantRow({ grant, me, canEnd, onAct }) {
+  const mine = grant.grantee_user_id === me;
+  return (
+    <div className="py-2.5 hairline flex items-center justify-between gap-3 flex-wrap" data-testid={`barn-grant-${grant.id}`}>
+      <div className="text-[13.5px] text-equine-platinum/85">
+        {grant.kind === "lesson_cover"
+          ? <>{grant.grantee_name} may cover {grant.grantor_name}'s lessons</>
+          : <>{grant.grantee_name} may void, refund and credit the facility's invoices (named by {grant.grantor_name})</>}
+      </div>
+      <div className="flex items-center gap-2">
+        <StatusPill tone={TONE[grant.status] || "neutral"}>{STATUS[grant.status] || grant.status}</StatusPill>
+        {grant.status === "pending" && mine && (
+          <>
+            <button type="button" onClick={() => onAct(grant, "accept")} className="btn-primary !py-1.5 !px-3 text-[12.5px]" data-testid={`barn-grant-accept-${grant.id}`}>Accept</button>
+            <button type="button" onClick={() => onAct(grant, "decline")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`barn-grant-decline-${grant.id}`}>Decline</button>
+          </>
+        )}
+        {["active", "pending"].includes(grant.status) && canEnd(grant) && !(grant.status === "pending" && mine) && (
+          <button type="button" onClick={() => onAct(grant, "revoke")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`barn-grant-revoke-${grant.id}`}>End</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function BarnGrantsCard({ user, className = "" }) {
+  const [data, setData] = useState(null);
+  const [invoiceTrainer, setInvoiceTrainer] = useState("");
+  const [coverTrainer, setCoverTrainer] = useState("");
+  const load = useCallback(() => api.get("/barn-grants").then((r) => setData(r.data)).catch(() => setData(null)), []);
+  useEffect(() => { load(); }, [load]);
+  if (!data) return null;
+
+  const post = async (path, body, done) => {
+    try { await api.post(path, body); toast.success(done); load(); }
+    catch (err) { toast.error(err?.response?.data?.detail || "Could not save"); }
+  };
+  const act = (grant, verb) => post(`/barn-grants/${grant.id}/${verb}`, {}, verb === "accept" ? "Accepted" : verb === "decline" ? "Declined" : "Ended");
+  const me = user?.id;
+  const canEndCover = (g) => data.can_grant_invoice_authority || g.grantor_user_id === me || g.grantee_user_id === me;
+  const canEndInvoice = () => data.can_grant_invoice_authority;
+
+  return (
+    <Card className={className} data-testid="barn-grants-card">
+      <div className="label-eyebrow">Privileges</div>
+      <h3 className="font-display text-2xl text-equine-ivory mt-1 flex items-center gap-2"><KeyRound className="w-5 h-5 text-equine-lilac" /> Granted privileges</h3>
+
+      <div className="mt-4" data-testid="barn-grants-invoice">
+        <div className="text-equine-ivory text-[15px]">Invoice authority</div>
+        <p className="text-equine-silver/70 text-[13px] mt-1 max-w-xl">
+          A trainer can always void, refund and credit the invoices they raised themselves. For the facility's own invoices, the owner and manager can, and anyone else on staff only while named here.
+          {!data.can_grant_invoice_authority && (data.my_invoice_authority ? " You are named for the facility's invoices now." : " You are not named for the facility's invoices.")}
+        </p>
+        {data.can_grant_invoice_authority && (
+          <div className="mt-3 flex gap-2 flex-wrap items-end">
+            <label className="block flex-1 min-w-[220px]"><div className="label-eyebrow mb-1.5">Staff member or trainer</div>
+              <select value={invoiceTrainer} onChange={(e) => setInvoiceTrainer(e.target.value)} className={input} data-testid="barn-grants-invoice-trainer">
+                <option value="">Choose a person…</option>
+                {(data.staff || data.trainers).map((t) => <option key={t.id} value={t.id}>{t.full_name}{t.role ? ` (${String(t.role).replace(/_/g, " ")})` : ""}</option>)}
+              </select></label>
+            <button type="button" disabled={!invoiceTrainer} onClick={() => { post("/barn-grants/invoice-authority", { trainer_user_id: invoiceTrainer }, "Granted"); setInvoiceTrainer(""); }} className="btn-primary disabled:opacity-40" data-testid="barn-grants-invoice-grant">Grant</button>
+          </div>
+        )}
+        {data.invoice_authority.map((g) => <GrantRow key={g.id} grant={g} me={me} canEnd={canEndInvoice} onAct={act} />)}
+      </div>
+
+      <div className="mt-6" data-testid="barn-grants-cover">
+        <div className="text-equine-ivory text-[15px]">Lesson cover</div>
+        <p className="text-equine-silver/70 text-[13px] mt-1 max-w-xl">
+          A trainer works on their own lessons. To let another trainer cover them, the trainer offers it and the other trainer accepts. Either can end it at any time.
+        </p>
+        {data.can_offer_lesson_cover && (
+          <div className="mt-3 flex gap-2 flex-wrap items-end">
+            <label className="block flex-1 min-w-[220px]"><div className="label-eyebrow mb-1.5">Trainer who may cover my lessons</div>
+              <select value={coverTrainer} onChange={(e) => setCoverTrainer(e.target.value)} className={input} data-testid="barn-grants-cover-trainer">
+                <option value="">Choose a trainer…</option>
+                {data.trainers.map((t) => <option key={t.id} value={t.id}>{t.full_name}</option>)}
+              </select></label>
+            <button type="button" disabled={!coverTrainer} onClick={() => { post("/barn-grants/lesson-cover", { trainer_user_id: coverTrainer }, "Offer sent"); setCoverTrainer(""); }} className="btn-primary disabled:opacity-40" data-testid="barn-grants-cover-offer">Offer</button>
+          </div>
+        )}
+        {data.lesson_cover.map((g) => <GrantRow key={g.id} grant={g} me={me} canEnd={canEndCover} onAct={act} />)}
+        {!data.lesson_cover.length && <div className="text-[12.5px] text-equine-platinum/55 mt-2">No cover arrangements yet.</div>}
+      </div>
+    </Card>
+  );
+}

@@ -477,6 +477,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     @router.post("/locations")
     async def create_location(body: LocationIn, user=Depends(get_current_user)):
+        require_setup_role(user)  # audit findings 16 and 23: barn setup is management's
         doc = body.model_dump()
         doc.update({"id": new_id(), "barn_id": resolve_barn_id(user), "created_at": _iso(_now_utc())})
         await db.locations.insert_one(doc)
@@ -484,6 +485,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     @router.delete("/locations/{loc_id}")
     async def delete_location(loc_id: str, user=Depends(get_current_user)):
+        require_setup_role(user)  # audit findings 16 and 23: barn setup is management's
         await db.locations.delete_one(barn_filter(user, {"id": loc_id}))
         return {"ok": True}
 
@@ -495,6 +497,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     @router.post("/feed-templates")
     async def create_feed_template(body: FeedTemplateIn, user=Depends(get_current_user)):
+        require_setup_role(user)  # audit findings 16 and 23: barn setup is management's
         doc = body.model_dump()
         doc.update({"id": new_id(), "barn_id": resolve_barn_id(user), "created_at": _iso(_now_utc())})
         await db.feed_templates.insert_one(doc)
@@ -502,6 +505,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     @router.delete("/feed-templates/{tid}")
     async def delete_feed_template(tid: str, user=Depends(get_current_user)):
+        require_setup_role(user)  # audit findings 16 and 23: barn setup is management's
         await db.feed_templates.delete_one(barn_filter(user, {"id": tid}))
         return {"ok": True}
 
@@ -519,6 +523,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     @router.post("/inventory")
     async def create_inventory(body: InventoryIn, user=Depends(get_current_user)):
+        require_setup_role(user)  # audit findings 16 and 23: barn setup is management's
         doc = body.model_dump()
         doc.update({"id": new_id(), "barn_id": resolve_barn_id(user), "created_at": _iso(_now_utc())})
         await db.inventory.insert_one(doc)
@@ -526,6 +531,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     @router.delete("/inventory/{iid}")
     async def delete_inventory(iid: str, user=Depends(get_current_user)):
+        require_setup_role(user)  # audit findings 16 and 23: barn setup is management's
         await db.inventory.delete_one(barn_filter(user, {"id": iid}))
         return {"ok": True}
 
@@ -537,6 +543,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     @router.post("/recurring-schedules")
     async def create_rs(body: RecurringScheduleIn, user=Depends(get_current_user)):
+        require_setup_role(user)  # audit findings 16 and 23: barn setup is management's
         doc = body.model_dump()
         doc.update({"id": new_id(), "barn_id": resolve_barn_id(user), "created_at": _iso(_now_utc())})
         await db.recurring_schedules.insert_one(doc)
@@ -544,6 +551,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     @router.delete("/recurring-schedules/{sid}")
     async def delete_rs(sid: str, user=Depends(get_current_user)):
+        require_setup_role(user)  # audit findings 16 and 23: barn setup is management's
         await db.recurring_schedules.delete_one(barn_filter(user, {"id": sid}))
         return {"ok": True}
 
@@ -551,6 +559,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     @router.get("/staff-invites")
     async def list_invites(user=Depends(get_current_user)):
+        require_setup_role(user)  # audit findings 16 and 23: barn setup is management's
         return await list_collection("staff_invites", barn_filter(user))
 
     @router.post("/staff-invites")
@@ -573,6 +582,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     @router.delete("/staff-invites/{sid}")
     async def delete_invite(sid: str, user=Depends(get_current_user)):
+        require_setup_role(user)  # audit findings 16 and 23: barn setup is management's
         await db.staff_invites.delete_one(barn_filter(user, {"id": sid}))
         return {"ok": True}
 

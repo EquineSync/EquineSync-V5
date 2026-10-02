@@ -222,7 +222,7 @@ const RecordsWithCsvStep = ({ kind, endpoint, displayKey, fields, intro, noCsv, 
             label={f.label}
             value={form[f.key] || ""}
             onChange={(v) => { setForm({ ...form, [f.key]: v }); onAnyChange(); }}
-            options={f.opts.map((o) => ({ v: o, l: o.replace("_", " ") }))}
+            options={f.opts.map((o) => (typeof o === "string" ? { v: o, l: o.replace("_", " ") } : o))}
             testid={`${kind}-${f.key}`}
           />
         ) : (
@@ -276,12 +276,21 @@ export const OwnersStep = ({ onAnyChange }) => (
   />
 );
 
-export const HorsesStep = ({ onAnyChange }) => (
+export const HorsesStep = ({ onAnyChange }) => {
+  // FD-2026-10-02-43: management names the owner as a horse is added.
+  const [ownerOptions, setOwnerOptions] = useState([]);
+  useEffect(() => {
+    api.get("/horses/owner-options")
+      .then((r) => setOwnerOptions(Array.isArray(r.data) ? r.data : []))
+      .catch(() => setOwnerOptions([]));
+  }, []);
+  return (
   <RecordsWithCsvStep
     kind="horses" endpoint="/horses" displayKey="name" onAnyChange={onAnyChange}
-    intro="Each horse needs a profile. Add manually for elite-care detail, or upload a CSV for fast bulk import."
+    intro="Each horse needs a profile and an owner. Add manually for elite-care detail, or upload a CSV for fast bulk import."
     fields={[
       { key: "name", label: "Show name", required: true, placeholder: "Horse name" },
+      ...(ownerOptions.length ? [{ key: "owner_id", label: "Owner", kind: "select", required: true, opts: ownerOptions.map((o) => ({ v: o.id, l: o.label })) }] : []),
       { key: "barn_name", label: "Barn name", placeholder: "Barn name" },
       { key: "breed", label: "Breed", placeholder: "Breed" },
       { key: "age", label: "Age", type: "number" },
@@ -293,7 +302,8 @@ export const HorsesStep = ({ onAnyChange }) => (
       { key: "feed_plan", label: "Feed notes" },
     ]}
   />
-);
+  );
+};
 
 export const RidersStep = ({ onAnyChange }) => (
   <RecordsWithCsvStep

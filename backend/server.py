@@ -118,6 +118,7 @@ from routes.provider_client_requests import build_router as build_provider_clien
 from routes.provider_care_reminders import build_router as build_provider_care_reminders_router
 from routes.horse_documents import build_router as build_horse_documents_router
 from routes.delegations import build_router as build_delegations_router
+from routes.barn_grants import build_router as build_barn_grants_router
 from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
@@ -250,6 +251,12 @@ api_router.include_router(build_safeguarding_router(
 
 # G1 WS-E identity: delegation (routes/delegations.py).
 api_router.include_router(build_delegations_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FD-2026-10-02-43: standing privileges (invoice authority, lesson cover).
+api_router.include_router(build_barn_grants_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)

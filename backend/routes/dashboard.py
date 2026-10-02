@@ -11,6 +11,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, Response
 
+from core import barn_scope
 from core.account_route_context import resolve_read_facility_barn_id
 
 
@@ -89,6 +90,7 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         """DEPRECATED (Phase-A): kept for backward compatibility while callers
         migrate to /tasks/today. Backed by the unified Task Engine.
         """
+        barn_scope.require_barn_staff(user)  # audit finding 11: lessons, stall rest and incidents for the whole barn
         response.headers["Deprecation"] = "true"
         response.headers["Sunset"] = "Wed, 30 Apr 2026 00:00:00 GMT"
         response.headers["Link"] = '</api/tasks/today>; rel="successor-version"'

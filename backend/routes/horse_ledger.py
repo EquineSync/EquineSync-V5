@@ -47,6 +47,7 @@ from core import field_reliability as _fr
 from core.provider_access import service_provider_user_exists
 from core.onboarding_import_kinds import PROVIDER_CATEGORIES
 from core.tenancy import barn_filter, resolve_barn_id
+from core import barn_scope
 from routes.admin_portal._helpers import _redact_stripe_in_string
 
 
@@ -558,12 +559,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # things withheld are platform internals (Stripe-shaped strings are
         # scrubbed below) and other people's private data, of which this
         # response carries none.
+        # Audit finding 8 (2 Oct 2026): only horse_owner was special-cased, so
+        # a rider, a parent or a care provider fell through to the staff view
+        # of any horse in the barn. Now: barn staff get the staff view; anyone
+        # else must be in the ownership set (owner view) or 404s. A care
+        # provider reads through /horses/{id}/ledger-view and its grant.
         owner_view = False
-        if (user.get("role") or "").strip().lower() == "horse_owner":
+        if not barn_scope.is_barn_staff(user):
             primary = horse.get("primary_owner_id") or horse.get("owner_id")
             secondary = horse.get("secondary_owner_ids") or []
             uid = user.get("id")
-            if uid != primary and uid not in secondary:
+            if (user.get("role") or "").strip().lower() not in ("horse_owner", "parent") or (uid != primary and uid not in secondary):
                 raise HTTPException(404, "Horse not found")
             owner_view = True
 
@@ -1005,6 +1011,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         owner_view = role in {"horse_owner", "parent"}
         if owner_view and not _owner_of(user, horse) and user.get("id") not in (horse.get("lessee_user_ids") or []):
             raise HTTPException(404, "Horse not found")
+        if not owner_view and not barn_scope.is_barn_staff(user):
+            raise HTTPException(404, "Horse not found")  # audit finding 18: full rows are the staff's
         rows = await db.care_plan_changes.find({"horse_id": horse_id, "barn_id": horse["barn_id"]}, {"_id": 0}).sort("created_at", -1).to_list(200)
         if not owner_view:
             return {"owner_view": False, "changes": rows}

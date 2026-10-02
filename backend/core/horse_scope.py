@@ -88,6 +88,18 @@ async def care_read_filter(
     query = barn_filter(user, extra)
     if horse_id is not None:
         query["horse_id"] = horse_id
+    # Audit finding 12 (2 Oct 2026): barn scope alone gave every member every
+    # horse's health records. Anyone who is not barn staff reads only the
+    # records of their own horses; another horse asked for by id is the same 404.
+    from core import barn_scope
+    if not barn_scope.is_barn_staff(user):
+        own = await barn_scope.own_horse_ids(db, user, resolve_barn_id(user))
+        requested = query.get("horse_id")
+        if requested is None:
+            query["horse_id"] = {"$in": own}
+        elif not isinstance(requested, str) or requested not in own:
+            raise HTTPException(404, HORSE_NOT_FOUND)
+        return query
     fenced = await fenced_horse_ids(db, user)
     if not fenced:
         return query
