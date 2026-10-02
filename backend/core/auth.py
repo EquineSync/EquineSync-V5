@@ -59,6 +59,7 @@ def create_token(user_id: str, role: str, barn_id: Optional[str] = None, session
 # full authority in the barn public signups land in. Until approved (or once
 # rejected) such an account reaches only what it needs to finish signing up.
 PENDING_ROLE_STATUSES = frozenset({"pending_review", "rejected"})
+_REVIEWED_ROLES = frozenset({"trainer", "barn_owner", "service_provider"})  # routes/auth.MARKETPLACE_PENDING_REVIEW_ROLES
 _PENDING_ALLOWED_PATH_PARTS = (
     "/auth/", "-intake/", "/guardian/", "/rider/", "/account", "/support", "/subscriptions",
     "/billing/subscription", "/notifications",
@@ -68,6 +69,12 @@ PENDING_REFUSAL = "Your account is awaiting review. You will be able to use this
 
 def pending_account_blocked(user, path: Optional[str]) -> bool:
     status = str((user or {}).get("role_status") or "").strip().lower()
+    # F-30-3: an invited or legacy account carries no role_status and is
+    # active. A marketplace signup in a reviewed role always gets one, so a
+    # missing value there is a damaged record, never an approval.
+    if (not status and (user or {}).get("signup_source") == "marketplace"
+            and str((user or {}).get("role") or "").strip().lower() in _REVIEWED_ROLES):
+        status = "pending_review"
     if status not in PENDING_ROLE_STATUSES:
         return False
     return not any(part in (path or "") for part in _PENDING_ALLOWED_PATH_PARTS)

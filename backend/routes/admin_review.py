@@ -13,9 +13,10 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from core.helpers import USER_SECRET_FIELDS
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from core import audit
 from core.permissions import require, require_capability, require_platform_role
 
 
@@ -64,7 +65,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"items": items, "count": len(items)}
 
     @router.post("/review-queue/{user_id}/approve")
-    async def approve(user_id: str, user=Depends(get_current_user)):
+    async def approve(user_id: str, request: Request, user=Depends(get_current_user)):
         require_platform_role(user, *_REVIEW_ROLES)
         target = await db.users.find_one({"id": user_id}, _SAFE_USER_PROJECTION)
         if not target:
@@ -85,11 +86,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "decided_at": update["review_decided_at"],
             "role": target.get("role"),
         })
+        # F-30: the decision changes what an account may do; it is on the audit log.
+        await audit.record(action="admin.review_queue.approved", user=user, request=request, resource_type="user", resource_id=user_id,
+                           barn_id=target.get("barn_id"), outcome="success", status_code=200,
+                           metadata={"role": target.get("role"), "decision": "approved"}, _db=db)
         target.update(update)
         return target
 
     @router.post("/review-queue/{user_id}/reject")
-    async def reject(user_id: str, body: RejectBody, user=Depends(get_current_user)):
+    async def reject(user_id: str, body: RejectBody, request: Request, user=Depends(get_current_user)):
         require_platform_role(user, *_REVIEW_ROLES)
         target = await db.users.find_one({"id": user_id}, _SAFE_USER_PROJECTION)
         if not target:
@@ -111,6 +116,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "role": target.get("role"),
             "reason": update["review_rejection_reason"],
         })
+        # F-30: the decision changes what an account may do; it is on the audit log.
+        await audit.record(action="admin.review_queue.rejected", user=user, request=request, resource_type="user", resource_id=user_id,
+                           barn_id=target.get("barn_id"), outcome="success", status_code=200,
+                           metadata={"role": target.get("role"), "decision": "rejected"}, _db=db)
         target.update(update)
         return target
 
