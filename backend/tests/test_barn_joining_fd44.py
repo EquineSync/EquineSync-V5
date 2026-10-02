@@ -1,0 +1,193 @@
+"""FD-2026-10-02-44: a public signup creates its own barn or asks to join an
+established one. It never lands in a barn shared with other signups."""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from typing import Any, Dict
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+os.environ.setdefault("MONGO_URL", "mongodb" + "://127.0.0.1:27017/?serverSelectionTimeoutMS=3000")
+os.environ.setdefault("DB_NAME", "test_database")
+BACKEND = Path(__file__).resolve().parents[1]
+for p in (BACKEND, BACKEND / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+from test_owner_sees_everything import _RichColl, _RichDB, _matches  # noqa: E402
+from core import barn_joining as bj  # noqa: E402
+from routes import barn_joining as routes_bj  # noqa: E402
+
+
+def _signup(uid: str, role: str, **extra) -> Dict[str, Any]:
+    user = {"id": uid, "role": role, "email": f"{uid}@x.test", "full_name": uid.title(), **extra}
+    user.update(bj.signup_workspace_fields(user))
+    return user
+
+
+MANAGER = {"id": "mgr-1", "role": "barn_manager", "barn_id": "barn-est", "email": "m@x.test", "full_name": "Morgan"}
+MIRRORED: list = []
+GROOM = {"id": "groom-1", "role": "groom", "barn_id": "barn-est", "email": "g@x.test"}
+OTHER_MANAGER = {"id": "mgr-2", "role": "barn_manager", "barn_id": "barn-other", "email": "m2@x.test"}
+
+
+def _db(*signups) -> _RichDB:
+    db = _RichDB()
+    db.users.rows += [dict(u) for u in (MANAGER, GROOM, OTHER_MANAGER, *signups)]
+    db.barns.rows += [
+        {"id": "barn-est", "name": "Willow Creek Stables", "facility_type": "boarding", "status": "active", "address": "1 Private Lane", "contact_email": "office@x.test"},
+        {"id": "barn-other", "name": "Willow Bend", "status": "active"},
+        {"id": "barn-off", "name": "Willow Closed", "status": "disabled"},
+        {"id": "acct_owner_abc", "name": "Willow Personal", "account_type": "individual_owner"},
+    ]
+    return db
+
+
+def _client(db: _RichDB, user: Dict[str, Any]) -> TestClient:
+    async def get_current_user():
+        return dict(next(u for u in db.users.rows if u["id"] == user["id"]))
+    app = FastAPI()
+    app.include_router(routes_bj.build_router(db=db, get_current_user=get_current_user), prefix="/api")
+    return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _quiet(monkeypatch):
+    async def record(**kwargs):
+        return None
+
+    async def no_grants(*_a, **_k):
+        return 0
+    async def mirror(_db, *, users=None, generated_at=None):
+        MIRRORED.extend(dict(u) for u in users or [])
+        return {}
+
+    async def update_many(self, query, update, upsert=False):
+        for row in self.rows:
+            if _matches(row, query or {}):
+                row.update((update or {}).get("$set", {}))
+    MIRRORED.clear()
+    monkeypatch.setattr(_RichColl, "update_many", update_many, raising=False)
+    monkeypatch.setattr(bj, "backfill_account_memberships_from_users", mirror)
+    monkeypatch.setattr("core.audit.record", record)
+    monkeypatch.setattr("core.leasee_grants.activate_pending_grants", no_grants)
+    monkeypatch.setattr("core.horse_ledger_grants.activate_pending_grants", no_grants)
+
+
+def _user(db, uid):
+    return next(u for u in db.users.rows if u["id"] == uid)
+
+
+def test_two_signups_never_share_a_workspace_and_neither_is_the_old_shared_barn():
+    a, b = _signup("u-a", "horse_owner"), _signup("u-b", "horse_owner")
+    assert a["barn_id"] != b["barn_id"] and a["workspace"] == "private"
+    assert a["barn_id"].startswith("acct_owner_") and "primary" not in (a["barn_id"], b["barn_id"])
+    assert bj.signup_workspace_fields({"id": "u-a"})["barn_id"] == a["barn_id"]  # derived from the id, stable
+    src = (BACKEND / "routes" / "auth.py").read_text()
+    assert '"barn_id": PRIMARY_BARN_ID' not in src
+    assert src.count("user.update(barn_joining.signup_workspace_fields(user))") == 2
+
+
+def test_a_signup_creates_its_own_barn_and_becomes_its_manager():
+    owner = _signup("u-bo", "barn_owner", role_status="approved")
+    db = _db(owner)
+    c = _client(db, owner)
+    access = c.get("/api/barn-access").json()
+    assert access["workspace"] == "private" and access["can_create_barn"] is True and access["can_request_to_join"] is False
+    r = c.post("/api/barn-access/create", json={"name": "Hollow Oak Farm", "facility_type": "training"})
+    assert r.status_code == 201, r.text
+    barn_id = r.json()["barn"]["id"]
+    assert barn_id.startswith("barn_")
+    moved = _user(db, "u-bo")
+    assert (moved["barn_id"], moved["role"], moved["workspace"]) == (barn_id, "barn_manager", "barn")
+    assert moved["previous_workspace_id"] == owner["barn_id"] and moved["created_barn_as_role"] == "barn_owner"
+    barn = next(b for b in db.barns.rows if b["id"] == barn_id)
+    assert barn["name"] == "Hollow Oak Farm" and barn["created_by"] == "u-bo" and barn["profile_in_barns"] is True
+    # once in a barn, neither path is open again
+    assert c.post("/api/barn-access/create", json={"name": "Second"}).status_code == 409
+    assert c.post("/api/barn-access/requests", json={"barn_id": "barn-est"}).status_code == 409
+    assert c.get("/api/barn-access").json()["barn"]["name"] == "Hollow Oak Farm"
+
+
+def test_who_may_create_a_barn():
+    for role, extra, code in (("rider", {}, 403), ("parent", {}, 403), ("service_provider", {}, 403),
+                              ("horse_owner", {"minor_status": "minor_13_to_17"}, 403), ("trainer", {}, 201), ("horse_owner", {}, 201)):
+        user = _signup(f"u-{role}-{code}-{len(extra)}", role, **extra)
+        db = _db(user)
+        assert _client(db, user).post("/api/barn-access/create", json={"name": "A Barn"}).status_code == code, (role, extra)
+    assert _client(_db(), MANAGER).post("/api/barn-access/create", json={"name": "A Barn"}).status_code == 409
+
+
+def test_the_barn_search_shows_names_only_and_only_real_open_barns():
+    owner = _signup("u-o", "horse_owner")
+    c = _client(_db(owner), owner)
+    assert c.get("/api/barn-access/barns?q=wi").json() == []  # three letters at least
+    found = c.get("/api/barn-access/barns?q=willow").json()
+    assert sorted(b["id"] for b in found) == ["barn-est", "barn-other"]
+    assert set(found[0]) == {"id", "name", "facility_type"}
+    assert c.get("/api/barn-access/barns?q=.*").json() == []  # the text is matched literally
+
+
+def test_a_request_to_join_changes_nothing_until_the_barns_management_approves():
+    owner = _signup("u-o", "horse_owner")
+    db = _db(owner)
+    c = _client(db, owner)
+    r = c.post("/api/barn-access/requests", json={"barn_id": "barn-est", "message": "I board Bella with you"})
+    assert r.status_code == 201 and r.json()["status"] == "pending" and "requester_email" not in r.json()
+    rid = r.json()["id"]
+    assert _user(db, "u-o")["barn_id"] == owner["barn_id"]
+    assert c.post("/api/barn-access/requests", json={"barn_id": "barn-est"}).status_code == 409
+    for missing in ("barn-off", "acct_owner_abc", "no-such-barn"):
+        assert c.post("/api/barn-access/requests", json={"barn_id": missing}).status_code == 404
+
+    # only that barn's management sees or answers it
+    assert _client(db, GROOM).get("/api/barn-join-requests").status_code == 403
+    assert _client(db, owner).get("/api/barn-join-requests").status_code == 403
+    assert _client(db, OTHER_MANAGER).get("/api/barn-join-requests").json()["pending"] == []
+    assert _client(db, OTHER_MANAGER).post(f"/api/barn-join-requests/{rid}/approve").status_code == 404
+    assert _client(db, GROOM).post(f"/api/barn-join-requests/{rid}/approve").status_code == 403
+    mgr = _client(db, MANAGER)
+    pending = mgr.get("/api/barn-join-requests").json()["pending"]
+    assert [(p["id"], p["role"], p["requester_name"]) for p in pending] == [(rid, "horse_owner", "U-O")]
+
+    assert mgr.post(f"/api/barn-join-requests/{rid}/approve").json()["status"] == "approved"
+    moved = _user(db, "u-o")
+    assert (moved["barn_id"], moved["role"], moved["workspace"]) == ("barn-est", "horse_owner", "barn")
+    assert moved["previous_workspace_id"] == owner["barn_id"]
+    assert [(m["id"], m["barn_id"]) for m in MIRRORED] == [("u-o", "barn-est")]  # the membership mirror follows
+    assert mgr.post(f"/api/barn-join-requests/{rid}/approve").status_code == 409
+    assert c.get("/api/barn-access").json()["barn"] == {"id": "barn-est", "name": "Willow Creek Stables", "facility_type": "boarding"}
+
+
+def test_decline_and_withdraw_leave_the_account_where_it_is():
+    rider = _signup("u-r", "rider")
+    db = _db(rider)
+    c, mgr = _client(db, rider), _client(db, MANAGER)
+    rid = c.post("/api/barn-access/requests", json={"barn_id": "barn-est"}).json()["id"]
+    declined = mgr.post(f"/api/barn-join-requests/{rid}/decline", json={"reason": "No lesson places"}).json()
+    assert declined["status"] == "declined" and declined["decline_reason"] == "No lesson places"
+    assert _user(db, "u-r")["workspace"] == "private"
+    rid2 = c.post("/api/barn-access/requests", json={"barn_id": "barn-est"}).json()["id"]
+    assert c.post(f"/api/barn-access/requests/{rid2}/withdraw").json()["status"] == "withdrawn"
+    assert mgr.post(f"/api/barn-join-requests/{rid2}/approve").status_code == 409
+    assert c.post(f"/api/barn-access/requests/{rid2}/withdraw").status_code == 409
+    assert [r["status"] for r in c.get("/api/barn-access").json()["requests"]] == ["withdrawn", "declined"]
+
+
+def test_staff_roles_join_by_invitation_and_an_approval_closes_other_open_requests():
+    provider = _signup("u-sp", "service_provider")
+    db = _db(provider)
+    assert _client(db, provider).post("/api/barn-access/requests", json={"barn_id": "barn-est"}).status_code == 403
+    trainer = _signup("u-t", "trainer", role_status="approved")
+    db = _db(trainer)
+    c = _client(db, trainer)
+    first = c.post("/api/barn-access/requests", json={"barn_id": "barn-est"}).json()["id"]
+    second = c.post("/api/barn-access/requests", json={"barn_id": "barn-other"}).json()["id"]
+    assert _client(db, MANAGER).post(f"/api/barn-join-requests/{first}/approve").status_code == 200
+    assert next(r for r in db.barn_join_requests.rows if r["id"] == second)["status"] == "withdrawn"
+    assert _client(db, OTHER_MANAGER).post(f"/api/barn-join-requests/{second}/approve").status_code == 409
+    assert _user(db, "u-t")["barn_id"] == "barn-est" and _user(db, "u-t")["role"] == "trainer"

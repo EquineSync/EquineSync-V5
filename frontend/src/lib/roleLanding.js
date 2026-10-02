@@ -2,6 +2,9 @@ import { isPlatformAdmin } from "./permissions";
 
 export const SETUP_ROUTE = "/setup/facility";
 export const LEGACY_SETUP_ROUTE = "/onboarding";
+export const BARN_ACCESS_ROUTE = "/barn-access";
+// A public signup starts in a private workspace until it creates or joins a barn.
+export const needsBarnAccess = (user) => user?.workspace === "private";
 
 export const ROLE_HOME_PATHS = {
   rider: "/role-home/rider",
@@ -133,6 +136,12 @@ export const resolvePostLoginPath = (user) => {
   const role = String(user.role || "").toLowerCase();
 
   if (shouldRouteToSubscriptionBilling(user)) return "/billing/subscription";
+
+  // FD-2026-10-02-44: a signup that runs a barn has none until it creates one
+  // or is accepted into one. A trainer finishes their profile first.
+  if (needsBarnAccess(user) && (role === "barn_owner" || (role === "trainer" && isRoleIntakeComplete(user)))) {
+    return BARN_ACCESS_ROUTE;
+  }
 
   if (SETUP_ELIGIBLE_ROLES.includes(role)) {
     return shouldRouteToFacilitySetup(user) ? SETUP_ROUTE : resolveDashboardPath(user);
