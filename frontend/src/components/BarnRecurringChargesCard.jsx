@@ -32,9 +32,9 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   }, [catalogVersion]);
 
   const fail = (err, fallback) => toast.error(err?.response?.data?.detail || fallback);
-  const owners = payers.filter((p) => p.role === "horse_owner");
+  const owners = payers.filter((p) => ["horse_owner", "parent"].includes(p.role));  // FD-2026-10-02-41: parents are payers
   const monthly = catalog.filter((c) => c.billing_kind === "recurring");
-  const ownerHorses = horses.filter((h) => !form.owner_id || h.owner_id === form.owner_id);
+  const ownerHorses = horses.filter((h) => form.owner_id && h.owner_id === form.owner_id);
   const names = useMemo(() => ({
     owner: Object.fromEntries(payers.map((p) => [p.id, p.full_name])),
     horse: Object.fromEntries(horses.map((h) => [h.id, h.name])),
@@ -145,7 +145,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
           <div className="md:col-span-2"><span className={label}>Owner</span>
             <select value={form.owner_id} onChange={(e) => setForm({ ...form, owner_id: e.target.value, horse_id: "" })} className={input} data-testid="recurring-owner">
               <option value="">Owner…</option>
-              {owners.map((p) => <option key={p.id} value={p.id}>{p.full_name}</option>)}
+              {owners.map((p) => <option key={p.id} value={p.id}>{p.full_name}{p.role === "parent" ? " (parent)" : ""}</option>)}
             </select></div>
           <div className="md:col-span-2"><span className={label}>Horse (optional)</span>
             <select value={form.horse_id} onChange={(e) => setForm({ ...form, horse_id: e.target.value })} className={input} data-testid="recurring-horse">

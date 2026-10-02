@@ -64,7 +64,7 @@ test("a monthly charge is built from monthly catalogue items and carries their r
   render(<MemoryRouter><Billing /></MemoryRouter>);
   await userEvent.click(await screen.findByTestId("recurring-toggle"));
   const owner = await screen.findByTestId("recurring-owner");
-  expect(within(owner).queryByText("Pat Parent")).not.toBeInTheDocument();
+  expect(within(owner).getByText("Pat Parent (parent)")).toBeInTheDocument();  // FD-2026-10-02-41
   await userEvent.selectOptions(owner, "owner-1");
   await userEvent.selectOptions(screen.getByTestId("recurring-horse"), "h1");
   expect(screen.queryByTestId("recurring-item-c2")).not.toBeInTheDocument();

@@ -184,7 +184,9 @@ export const GUARDIAN_NAVIGATION = [
       item(dashboardFor("guardian"), "Rider Overview", "profile", { end: true }),
       item(dashboardFor("guardian"), "Schedule", "calendar"),
       item(dashboardFor("guardian"), "Progress Notes", "documents"),
-      item(dashboardFor("guardian"), "Billing", "billing"),
+      // FD-2026-10-02-41: a parent is a payer; their invoices and Pay flow are
+      // on the Owner Portal.
+      item("/owner-portal", "Billing", "billing"),
       item("/owner-documents", "Documents", "documents"),
       item(dashboardFor("guardian"), "Requests", "requests"),
       item("/community-help", "Community Help", "clipboard"),
