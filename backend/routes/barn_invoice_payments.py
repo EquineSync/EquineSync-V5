@@ -45,6 +45,7 @@ from fastapi import APIRouter, HTTPException, Request
 from core.barn_platform_fee import FEE_STATUS_COLLECTED, FEE_STATUS_PENDING
 from core import connect_webhook_ledger as ledger
 from core import provider_kyc as kyc
+from core import provider_payouts as payouts
 from core import platform_service_fee as psf
 from core.provider_payments import connect_status_from_account
 from core.stripe_client import construct_webhook_event, construct_webhook_event_any
@@ -216,6 +217,11 @@ def build_router(*, db) -> APIRouter:
                             }},
                         )
                     outcome, summary, resource_id = ledger.STATUS_OK, f"account_synced {account_id}", account_id
+
+            elif payouts.is_payout_event(event_type):
+                # F-27-7: the barn's payouts are recorded against the barn row.
+                await payouts.record_payout_event(db, event, request=request)
+                outcome, summary, resource_id = ledger.STATUS_OK, f"payout_recorded {obj.get('id')}", obj.get("id")
         except Exception as ex:
             logger.exception("stripe-barn-invoices webhook handler failed event=%s type=%s", event.get("id"), event_type)
             await ledger.finalize(db, "barn_invoice_billing_events", event, ledger.STATUS_FAILED,

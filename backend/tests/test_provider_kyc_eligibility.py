@@ -865,6 +865,9 @@ def test_resolve_account_target_finds_a_barn_and_its_admins():
         {"id": "u-adm", "barn_id": "barn-9", "role": "admin", "email": "a@example.test", "status": "active"},
         {"id": "u-grm", "barn_id": "barn-9", "role": "groom", "email": "g@example.test", "status": "active"},
         {"id": "u-old", "barn_id": "barn-9", "role": "barn_owner", "email": "o@example.test", "status": "disabled"},
+        # Cowork, 1 Oct 2026: an active owner is asserted positively, so an edit
+        # to the role tuple that drops barn_owner fails here.
+        {"id": "u-own", "barn_id": "barn-9", "role": "barn_owner", "email": "w@example.test", "status": "active"},
         {"id": "u-oth", "barn_id": "barn-2", "role": "admin", "email": "x@example.test", "status": "active"},
     ])
 
@@ -874,7 +877,7 @@ def test_resolve_account_target_finds_a_barn_and_its_admins():
     target, row, recipients = resolved
     assert target["collection"] == "barns" and target["kind"] == "barn"
     assert row["id"] == "barn-9"
-    assert sorted(u["id"] for u in recipients) == ["u-adm", "u-mgr"]
+    assert sorted(u["id"] for u in recipients) == ["u-adm", "u-mgr", "u-own"]
 
 
 def test_apply_account_update_on_a_barn_writes_eligibility_and_legacy_status():

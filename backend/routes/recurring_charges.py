@@ -43,6 +43,7 @@ from core.minor_safety import (
     student_workflow_scope,
 )
 from routes.billing import LineItem, _normalize_line, compute_money  # reuse 9A line-item shape + math
+from routes.billing import next_invoice_number, notify_owner_barn_invoice, resolve_catalog_lines
 
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -543,7 +544,9 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                 skipped += 1
                 continue
 
-            items = rc.get("items") or []
+            # Barn service catalogue (27 Sep 2026): a line that references a
+            # catalogue item is billed at the item's current name and price.
+            items = await resolve_catalog_lines(db, user, rc.get("items") or [])
             subtotal, disc, rate, tax_amount, total = compute_money(
                 items, rc.get("discount"), rc.get("tax_rate")
             )
@@ -551,6 +554,10 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             due = issue + timedelta(days=int(rc.get("due_days") or 0))
             doc = {
                 "id": new_id(),
+                "invoice_number": await next_invoice_number(db, user.get("barn_id") or "primary"),
+                "issue_date": issue.isoformat(),
+                "sent_at": _iso(_now_utc()),
+                "viewed_at": None,
                 "owner_id": rc["owner_id"],
                 "horse_id": rc.get("horse_id"),
                 "rider_id": rc.get("rider_id"),
@@ -594,6 +601,12 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             )
             generated += 1
             generated_invoice_ids.append(doc["id"])
+            # The owner is told, as on a hand-sent invoice (inbox, then email
+            # through the minor-safety chokepoint). Mail never fails the run.
+            try:
+                await notify_owner_barn_invoice(db, doc, actor=user, new_id=new_id)
+            except Exception:
+                pass
 
         await audit.record(
             action="recurring_charges.materialized", user=user, request=request,

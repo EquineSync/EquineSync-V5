@@ -1,0 +1,106 @@
+// Barn service catalogue and monthly charges on the staff Billing page
+// (approved 27 Sep 2026).
+import React from "react";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+
+jest.mock("../lib/api", () => {
+  const actual = jest.requireActual("../lib/api");
+  return { ...actual, api: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() } };
+});
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+import { api } from "../lib/api";
+import { toast } from "sonner";
+import Billing from "./Billing";
+
+let catalog = [];
+let charges = [];
+
+beforeEach(() => {
+  catalog = [
+    { id: "c1", description: "Blanketing", unit_amount: 25, billing_kind: "recurring", active: true, price_history: [] },
+    { id: "c2", description: "Extra flake", unit_amount: 3, billing_kind: "per_occurrence", active: true, price_history: [] },
+  ];
+  charges = [];
+  api.get.mockImplementation((url) => {
+    if (url.startsWith("/billing/catalog")) return Promise.resolve({ data: catalog });
+    if (url === "/invoices/quick-items") return Promise.resolve({ data: catalog });
+    if (url === "/recurring-charges") return Promise.resolve({ data: charges });
+    if (url === "/invoices/payers") return Promise.resolve({ data: [{ id: "owner-1", full_name: "Olive Owner", role: "horse_owner" }, { id: "parent-1", full_name: "Pat Parent", role: "parent" }] });
+    if (url === "/horses") return Promise.resolve({ data: [{ id: "h1", name: "Bella", owner_id: "owner-1" }] });
+    return Promise.resolve({ data: [] });
+  });
+  api.post.mockReset(); api.post.mockResolvedValue({ data: {} });
+  api.patch.mockReset(); api.patch.mockResolvedValue({ data: {} });
+  toast.success.mockReset(); toast.error.mockReset();
+});
+
+test("the catalogue lists items by kind and adds a new monthly item", async () => {
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  const row = await screen.findByTestId("catalog-row-c1");
+  expect(row).toHaveTextContent("Blanketing");
+  expect(row).toHaveTextContent("Monthly");
+  expect(screen.getByTestId("catalog-row-c2")).toHaveTextContent("Per occurrence");
+
+  await userEvent.type(screen.getByTestId("catalog-add-name"), "Stall board");
+  await userEvent.type(screen.getByTestId("catalog-add-price"), "650");
+  await userEvent.click(screen.getByTestId("catalog-add-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/billing/catalog", { description: "Stall board", unit_amount: 650, billing_kind: "recurring" }));
+});
+
+test("changing a price says it applies to invoices generated from now on", async () => {
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("catalog-price-edit-c1"));
+  const input = screen.getByTestId("catalog-price-input-c1");
+  await userEvent.clear(input);
+  await userEvent.type(input, "30");
+  await userEvent.click(screen.getByTestId("catalog-price-save-c1"));
+  await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/billing/catalog/c1", { unit_amount: 30 }));
+  expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("from now on"));
+});
+
+test("a monthly charge is built from monthly catalogue items and carries their references", async () => {
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("recurring-toggle"));
+  const owner = await screen.findByTestId("recurring-owner");
+  expect(within(owner).queryByText("Pat Parent")).not.toBeInTheDocument();
+  await userEvent.selectOptions(owner, "owner-1");
+  await userEvent.selectOptions(screen.getByTestId("recurring-horse"), "h1");
+  expect(screen.queryByTestId("recurring-item-c2")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByTestId("recurring-item-c1"));
+  await userEvent.click(screen.getByTestId("recurring-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/recurring-charges", expect.objectContaining({
+    owner_id: "owner-1", horse_id: "h1", description: "Blanketing", day_of_month: 1, due_days: 7,
+    items: [{ description: "Blanketing", quantity: 1, unit_amount: 25, catalog_item_id: "c1" }],
+  })));
+});
+
+test("an existing charge shows the current catalogue price, and generating reports what was sent", async () => {
+  charges = [{ id: "rc1", owner_id: "owner-1", horse_id: "h1", active: true, day_of_month: 1, last_run_period: null,
+               items: [{ description: "Blanketing", quantity: 1, unit_amount: 20, amount: 20, catalog_item_id: "c1" }] }];
+  api.post.mockImplementation((url) => (url === "/admin/recurring-charges/run"
+    ? Promise.resolve({ data: { period: "2026-10", generated_count: 1, skipped_count: 0, generated_invoice_ids: ["i1"] } })
+    : Promise.resolve({ data: {} })));
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  const row = await screen.findByTestId("recurring-row-rc1");
+  await waitFor(() => expect(row).toHaveTextContent("Olive Owner (Bella)"));
+  await waitFor(() => expect(row).toHaveTextContent("$25"));
+  await userEvent.click(screen.getByTestId("recurring-generate"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("1 invoice generated and sent for 2026-10"));
+});
+
+test("quick add on the invoice form keeps the catalogue reference on the line", async () => {
+  api.post.mockImplementation((url) => (url === "/invoices" ? Promise.resolve({ data: { id: "inv-1", invoice_number: "INV-0009" } }) : Promise.resolve({ data: {} })));
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("new-invoice-toggle"));
+  await userEvent.selectOptions(await screen.findByTestId("new-invoice-owner"), "owner-1");
+  await userEvent.type(screen.getByTestId("new-invoice-due"), "2026-10-15");
+  await userEvent.click(screen.getByTestId("quick-add-toggle"));
+  await userEvent.click(await screen.findByTestId("quick-item-c2"));
+  await userEvent.click(screen.getByTestId("quick-add-selected"));
+  await userEvent.click(screen.getByTestId("new-invoice-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({
+    items: [{ description: "Extra flake", quantity: 1, unit_amount: 3, amount: 3, catalog_item_id: "c2" }],
+  })));
+});

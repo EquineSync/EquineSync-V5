@@ -51,6 +51,7 @@ from core.minor_communication import resolve_delivery_recipients
 from mailer import send as mailer_send
 from core import audit
 from core import provider_kyc as kyc
+from core import provider_payouts as payouts
 from core import barn_platform_fee as barn_fee
 from core import platform_service_fee as psf
 from core.provider_payments import CONNECT_STATUS_NOT_STARTED
@@ -140,6 +141,23 @@ class QuickItemIn(BaseModel):
     multi-select on the New invoice form."""
     description: str = Field(..., min_length=1, max_length=120)
     unit_amount: float = Field(..., gt=0)
+
+
+class CatalogItemIn(BaseModel):
+    """Barn service catalogue (approved 27 Sep 2026): a named thing the barn
+    sells, with a price and a billing kind. `recurring` items are attached to
+    an owner or horse as a monthly charge; `per_occurrence` items are picked
+    onto an invoice when they happen."""
+    description: str = Field(..., min_length=1, max_length=120)
+    unit_amount: float = Field(..., gt=0)
+    billing_kind: Literal["per_occurrence", "recurring"] = "per_occurrence"
+
+
+class CatalogItemUpdate(BaseModel):
+    description: Optional[str] = Field(None, min_length=1, max_length=120)
+    unit_amount: Optional[float] = Field(None, gt=0)
+    billing_kind: Optional[Literal["per_occurrence", "recurring"]] = None
+    active: Optional[bool] = None
 
 
 class InvoiceRefundIn(BaseModel):
@@ -264,6 +282,86 @@ def _cents(amount: float) -> int:
 
 def _today_iso() -> str:
     return _now_utc().date().isoformat()
+
+
+CATALOG_COLLECTION = "invoice_quick_items"  # the 30 Sep quick items grew into the catalogue; same rows
+
+
+def catalog_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A catalogue row as the app reads it; rows written before the catalogue
+    existed are per-occurrence and active."""
+    return {
+        "id": row.get("id"), "barn_id": row.get("barn_id"),
+        "description": row.get("description"), "unit_amount": row.get("unit_amount"),
+        "billing_kind": row.get("billing_kind") or "per_occurrence",
+        "active": row.get("active", True) is not False,
+        "price_history": row.get("price_history") or [],
+        "created_at": row.get("created_at"), "updated_at": row.get("updated_at"),
+    }
+
+
+async def resolve_catalog_lines(db, user, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A line that references the catalogue takes the item's current name and
+    price, so a price change applies forward to every recurring charge that
+    carries the reference. Lines without a reference, or whose item is gone or
+    retired, are left exactly as stored."""
+    ids = sorted({li.get("catalog_item_id") for li in items if li.get("catalog_item_id")})
+    if not ids:
+        return items
+    rows = await db[CATALOG_COLLECTION].find(barn_filter(user, {"id": {"$in": ids}}), {"_id": 0}).to_list(length=500)
+    by_id = {r["id"]: catalog_view(r) for r in rows}
+    out = []
+    for li in items:
+        item = by_id.get(li.get("catalog_item_id"))
+        if not item or not item["active"]:
+            out.append(li)
+            continue
+        qty = float(li.get("quantity") or 1)
+        unit = _money(item["unit_amount"])
+        out.append({**li, "description": item["description"], "quantity": qty, "unit_amount": unit,
+                    "amount": _money(qty * unit)})
+    return out
+
+
+async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[str, Any], new_id) -> Dict[str, Any]:
+    """Founder notes, 30 Sep 2026: sending an invoice tells the owner. Inbox
+    row, then email through the minor-safety chokepoint under the barn's
+    name. Mail never blocks the send; the outcome is returned for the toast.
+    Shared by Send on the staff form and the monthly recurring run."""
+    owner_id = invoice.get("owner_id")
+    now = _now_utc()
+    barn = await db.barns.find_one({"id": actor.get("barn_id") or "primary"}, {"_id": 0, "name": 1}) or {}
+    barn_name = barn.get("name") or "Your barn"
+    title = f"Invoice {invoice.get('invoice_number') or ''} from {barn_name}".replace("  ", " ").strip()
+    summary = (f"{money_text(invoice.get('total'))} due {invoice.get('due_date')}. "
+               f"Open your Owner Portal to view and pay.")
+    await db.notifications.insert_one({
+        "id": new_id(), "user_id": owner_id, "event_id": invoice["id"],
+        "event_type": "barn_invoice.sent", "category": "billing",
+        "title": title, "summary": summary,
+        "link": "/owner-portal", "link_label": "View invoice",
+        "task_id": None, "subject_horse_ids": [invoice.get("horse_id")] if invoice.get("horse_id") else [],
+        "occurred_at": _iso(now), "read_at": None, "created_at": _iso(now),
+    })
+    delivered = 0
+    try:
+        resolved = await resolve_delivery_recipients(
+            db, channel="email", recipient_user_ids=[owner_id],
+            source={"kind": "barn_invoice", "id": invoice["id"]}, template=None, actor_user=actor,
+        )
+        base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+        for d in resolved.get("deliveries") or []:
+            owner = await db.users.find_one({"id": d.get("user_id")}, {"_id": 0, "full_name": 1}) or {}
+            await mailer_send(
+                d["address"], title, template="barn_invoice_notice",
+                variables={"barn_name": barn_name, "title": title, "summary": summary,
+                           "owner_name": owner.get("full_name") or "there",
+                           "invoice_url": f"{base_url}/owner-portal"},
+            )
+            delivered += 1
+    except Exception:
+        logger.exception("barn invoice notice mail failed invoice=%s", invoice.get("id"))
+    return {"inbox": True, "emails": delivered}
 
 
 async def next_invoice_number(db, barn_id: str) -> str:
@@ -542,43 +640,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         return out
 
     async def _notify_owner_barn_invoice(invoice: Dict[str, Any], *, actor: Dict[str, Any]) -> Dict[str, Any]:
-        """Founder notes, 30 Sep 2026: sending an invoice tells the owner. Inbox
-        row, then email through the minor-safety chokepoint under the barn's
-        name. Mail never blocks the send; the outcome is returned for the toast."""
-        owner_id = invoice.get("owner_id")
-        now = _now_utc()
-        barn = await db.barns.find_one({"id": actor.get("barn_id") or "primary"}, {"_id": 0, "name": 1}) or {}
-        barn_name = barn.get("name") or "Your barn"
-        title = f"Invoice {invoice.get('invoice_number') or ''} from {barn_name}".replace("  ", " ").strip()
-        summary = (f"{money_text(invoice.get('total'))} due {invoice.get('due_date')}. "
-                   f"Open your Owner Portal to view and pay.")
-        await db.notifications.insert_one({
-            "id": new_id(), "user_id": owner_id, "event_id": invoice["id"],
-            "event_type": "barn_invoice.sent", "category": "billing",
-            "title": title, "summary": summary,
-            "link": "/owner-portal", "link_label": "View invoice",
-            "task_id": None, "subject_horse_ids": [invoice.get("horse_id")] if invoice.get("horse_id") else [],
-            "occurred_at": _iso(now), "read_at": None, "created_at": _iso(now),
-        })
-        delivered = 0
-        try:
-            resolved = await resolve_delivery_recipients(
-                db, channel="email", recipient_user_ids=[owner_id],
-                source={"kind": "barn_invoice", "id": invoice["id"]}, template=None, actor_user=actor,
-            )
-            base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
-            for d in resolved.get("deliveries") or []:
-                owner = await db.users.find_one({"id": d.get("user_id")}, {"_id": 0, "full_name": 1}) or {}
-                await mailer_send(
-                    d["address"], title, template="barn_invoice_notice",
-                    variables={"barn_name": barn_name, "title": title, "summary": summary,
-                               "owner_name": owner.get("full_name") or "there",
-                               "invoice_url": f"{base_url}/owner-portal"},
-                )
-                delivered += 1
-        except Exception:
-            logger.exception("barn invoice notice mail failed invoice=%s", invoice.get("id"))
-        return {"inbox": True, "emails": delivered}
+        return await notify_owner_barn_invoice(db, invoice, actor=actor, new_id=new_id)
 
     @router.post("/invoices/{invoice_id}/send")
     async def send_invoice(invoice_id: str, request: Request, body: SendInvoiceIn = SendInvoiceIn(),
@@ -621,29 +683,90 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             existing["viewed_at"] = _iso(_now_utc())
         return {"id": invoice_id, "viewed_at": existing.get("viewed_at")}
 
+    # ---- barn service catalogue (approved 27 Sep 2026) ----
+    def _require_catalog_staff(user):
+        if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
+            raise HTTPException(403, "Barn staff only")
+
+    async def _catalog_rows(user, *, include_inactive: bool) -> List[Dict[str, Any]]:
+        rows = await db[CATALOG_COLLECTION].find(barn_filter(user, {}), {"_id": 0}).sort("description", 1).to_list(length=500)
+        views = [catalog_view(r) for r in rows]
+        return views if include_inactive else [v for v in views if v["active"]]
+
+    async def _create_catalog_item(user, request, description: str, unit_amount: float, billing_kind: str):
+        now = _iso(_now_utc())
+        doc = {"id": new_id(), "description": description.strip(), "unit_amount": _money(unit_amount),
+               "billing_kind": billing_kind, "active": True,
+               "price_history": [{"at": now, "unit_amount": _money(unit_amount), "by": user.get("id")}],
+               "created_by": user.get("id"), "created_at": now, "updated_at": now}
+        stamp_barn(user, doc)
+        await db[CATALOG_COLLECTION].insert_one(doc)
+        await audit.record(action="billing.catalog_item.created", user=user, request=request,
+                           resource_type="catalog_item", resource_id=doc["id"],
+                           metadata={"unit_amount": doc["unit_amount"], "billing_kind": billing_kind})
+        return catalog_view(doc)
+
+    @router.get("/billing/catalog")
+    async def list_catalog(include_inactive: bool = False, user=Depends(get_current_user)):
+        _require_catalog_staff(user)
+        return await _catalog_rows(user, include_inactive=include_inactive)
+
+    @router.post("/billing/catalog")
+    async def create_catalog_item(body: CatalogItemIn, request: Request, user=Depends(get_current_user)):
+        _require_catalog_staff(user)
+        return await _create_catalog_item(user, request, body.description, body.unit_amount, body.billing_kind)
+
+    @router.patch("/billing/catalog/{item_id}")
+    async def update_catalog_item(item_id: str, body: CatalogItemUpdate, request: Request, user=Depends(get_current_user)):
+        """Rename, re-price, change the billing kind, retire or restore. A new
+        price applies to invoices generated from now on; invoices already
+        issued keep the price they were issued at."""
+        _require_catalog_staff(user)
+        existing = await db[CATALOG_COLLECTION].find_one(barn_filter(user, {"id": item_id}), {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Catalogue item not found")
+        now = _iso(_now_utc())
+        update: Dict[str, Any] = {"updated_at": now}
+        changed: Dict[str, Any] = {}
+        if body.description is not None and body.description.strip() != existing.get("description"):
+            update["description"] = body.description.strip(); changed["description"] = update["description"]
+        if body.billing_kind is not None and body.billing_kind != (existing.get("billing_kind") or "per_occurrence"):
+            update["billing_kind"] = body.billing_kind; changed["billing_kind"] = body.billing_kind
+        if body.active is not None and body.active != (existing.get("active", True) is not False):
+            update["active"] = body.active; changed["active"] = body.active
+        if body.unit_amount is not None and _money(body.unit_amount) != _money(existing.get("unit_amount") or 0):
+            update["unit_amount"] = _money(body.unit_amount)
+            update["price_history"] = (existing.get("price_history") or []) + [
+                {"at": now, "unit_amount": update["unit_amount"], "by": user.get("id")}]
+            changed["unit_amount"] = {"from": existing.get("unit_amount"), "to": update["unit_amount"]}
+        if changed:
+            await db[CATALOG_COLLECTION].update_one({"id": item_id}, {"$set": update})
+            await audit.record(action="billing.catalog_item.updated", user=user, request=request,
+                               resource_type="catalog_item", resource_id=item_id, metadata=changed)
+        return catalog_view({**existing, **update})
+
+    # The 30 Sep quick-add routes, kept for the invoice form: the active catalogue.
     @router.get("/invoices/quick-items")
     async def list_quick_items(user=Depends(get_current_user)):
-        if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
-            raise HTTPException(403, "Barn staff only")
-        return await db.invoice_quick_items.find(barn_filter(user, {}), {"_id": 0}).sort("description", 1).to_list(length=500)
+        _require_catalog_staff(user)
+        return await _catalog_rows(user, include_inactive=False)
 
     @router.post("/invoices/quick-items")
-    async def create_quick_item(body: QuickItemIn, user=Depends(get_current_user)):
-        if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
-            raise HTTPException(403, "Barn staff only")
-        doc = {"id": new_id(), "description": body.description.strip(), "unit_amount": _money(body.unit_amount),
-               "created_by": user.get("id"), "created_at": _iso(_now_utc())}
-        stamp_barn(user, doc)
-        await db.invoice_quick_items.insert_one(doc)
-        return clean(doc)
+    async def create_quick_item(body: QuickItemIn, request: Request, user=Depends(get_current_user)):
+        _require_catalog_staff(user)
+        return await _create_catalog_item(user, request, body.description, body.unit_amount, "per_occurrence")
 
     @router.delete("/invoices/quick-items/{item_id}")
-    async def delete_quick_item(item_id: str, user=Depends(get_current_user)):
-        if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
-            raise HTTPException(403, "Barn staff only")
-        res = await db.invoice_quick_items.delete_one(barn_filter(user, {"id": item_id}))
-        if not getattr(res, "deleted_count", 1):
+    async def delete_quick_item(item_id: str, request: Request, user=Depends(get_current_user)):
+        """Retire rather than delete: recurring charges and past invoices keep
+        their reference, and the price history survives."""
+        _require_catalog_staff(user)
+        existing = await db[CATALOG_COLLECTION].find_one(barn_filter(user, {"id": item_id}), {"_id": 0})
+        if not existing or existing.get("active", True) is False:
             raise HTTPException(404, "Quick item not found")
+        await db[CATALOG_COLLECTION].update_one({"id": item_id}, {"$set": {"active": False, "updated_at": _iso(_now_utc())}})
+        await audit.record(action="billing.catalog_item.updated", user=user, request=request,
+                           resource_type="catalog_item", resource_id=item_id, metadata={"active": False})
         return {"ok": True}
 
     @router.get("/invoices/payers")
@@ -822,6 +945,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "status": barn.get("stripe_connect_status") or CONNECT_STATUS_NOT_STARTED,
             "stripe_connect_account_id": account_id,
             "payout_eligibility": eligibility,
+            "payouts": await payouts.payout_summary(db, account_id),  # F-27-7
         }
 
     @router.get("/invoices/payment-options")
