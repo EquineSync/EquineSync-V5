@@ -17,6 +17,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   const [form, setForm] = useState({ owner_id: "", horse_id: "", day_of_month: "1", start_date: todayIso(), due_days: "7" });
   const [picked, setPicked] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [settings, setSettings] = useState(null);
   const [moveOpen, setMoveOpen] = useState(false);
   const [move, setMove] = useState({ horse_id: "", to_catalog_item_id: "", effective_date: todayIso() });
   const [movePreview, setMovePreview] = useState(null);
@@ -26,15 +27,16 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
     load();
     api.get("/invoices/payers").then((r) => setPayers(Array.isArray(r.data) ? r.data : [])).catch(() => setPayers([]));
     api.get("/horses").then((r) => setHorses(Array.isArray(r.data) ? r.data : [])).catch(() => setHorses([]));
+    api.get("/billing/settings").then((r) => setSettings(r.data && typeof r.data === "object" && !Array.isArray(r.data) ? r.data : null)).catch(() => setSettings(null));
   }, []);
   useEffect(() => {
     api.get("/billing/catalog").then((r) => setCatalog(Array.isArray(r.data) ? r.data : [])).catch(() => setCatalog([]));
   }, [catalogVersion]);
 
   const fail = (err, fallback) => toast.error(err?.response?.data?.detail || fallback);
-  const owners = payers.filter((p) => p.role === "horse_owner");
+  const owners = payers.filter((p) => ["horse_owner", "parent"].includes(p.role));  // FD-2026-10-02-41: parents are payers
   const monthly = catalog.filter((c) => c.billing_kind === "recurring");
-  const ownerHorses = horses.filter((h) => !form.owner_id || h.owner_id === form.owner_id);
+  const ownerHorses = horses.filter((h) => form.owner_id && h.owner_id === form.owner_id);
   const names = useMemo(() => ({
     owner: Object.fromEntries(payers.map((p) => [p.id, p.full_name])),
     horse: Object.fromEntries(horses.map((h) => [h.id, h.name])),
@@ -89,6 +91,16 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
     } catch (err) { fail(err, "Could not record the move."); } finally { setBusy(false); }
   };
 
+  // FD-2026-10-02-41: an option the barn turns on. Off by default; the button
+  // keeps working either way.
+  const setAuto = async (on) => {
+    try {
+      const { data } = await api.put("/billing/settings", { auto_generate_monthly: on });
+      setSettings(data);
+      toast.success(on ? "Monthly invoices will now generate and send on each charge's bill day." : "Automatic generation is off. Use the button to generate this month's invoices.");
+    } catch (err) { fail(err, "Could not change the setting."); }
+  };
+
   const generate = async () => {
     setBusy(true);
     try {
@@ -112,6 +124,14 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
         </div>
       </div>
       <div className="text-[12.5px] text-equine-inkMuted mb-4">Each charge bills its catalogue items at their current price. Generating twice in a month creates nothing new.</div>
+      {settings && (
+        <label className="flex items-start gap-2 text-[13px] text-equine-ink mb-4 cursor-pointer" data-testid="recurring-auto">
+          <input type="checkbox" className="mt-1" checked={!!settings.auto_generate_monthly} onChange={(e) => setAuto(e.target.checked)} data-testid="recurring-auto-toggle" />
+          <span>Generate and send automatically on each charge&apos;s bill day
+            <span className="block text-[12px] text-equine-inkSoft">{settings.last_auto_run ? `Last automatic run ${String(settings.last_auto_run.at).slice(0, 10)}: ${settings.last_auto_run.generated_count} generated for ${settings.last_auto_run.period}` : "Off unless ticked. Owners are notified as each invoice is generated."}</span>
+          </span>
+        </label>
+      )}
 
       {moveOpen && (
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3 rounded-xl border border-equine-hairline p-4 mb-4" data-testid="board-move-form">
@@ -145,7 +165,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
           <div className="md:col-span-2"><span className={label}>Owner</span>
             <select value={form.owner_id} onChange={(e) => setForm({ ...form, owner_id: e.target.value, horse_id: "" })} className={input} data-testid="recurring-owner">
               <option value="">Owner…</option>
-              {owners.map((p) => <option key={p.id} value={p.id}>{p.full_name}</option>)}
+              {owners.map((p) => <option key={p.id} value={p.id}>{p.full_name}{p.role === "parent" ? " (parent)" : ""}</option>)}
             </select></div>
           <div className="md:col-span-2"><span className={label}>Horse (optional)</span>
             <select value={form.horse_id} onChange={(e) => setForm({ ...form, horse_id: e.target.value })} className={input} data-testid="recurring-horse">

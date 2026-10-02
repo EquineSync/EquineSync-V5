@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 jest.mock("../lib/api", () => {
   const actual = jest.requireActual("../lib/api");
-  return { ...actual, api: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() } };
+  return { ...actual, api: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), put: jest.fn(), delete: jest.fn() } };
 });
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 import { api } from "../lib/api";
@@ -27,12 +27,14 @@ beforeEach(() => {
     if (url.startsWith("/billing/catalog")) return Promise.resolve({ data: catalog });
     if (url === "/invoices/quick-items") return Promise.resolve({ data: catalog });
     if (url === "/recurring-charges") return Promise.resolve({ data: charges });
+    if (url === "/billing/settings") return Promise.resolve({ data: { auto_generate_monthly: false, last_auto_run: null } });
     if (url === "/invoices/payers") return Promise.resolve({ data: [{ id: "owner-1", full_name: "Olive Owner", role: "horse_owner" }, { id: "parent-1", full_name: "Pat Parent", role: "parent" }] });
     if (url === "/horses") return Promise.resolve({ data: [{ id: "h1", name: "Bella", owner_id: "owner-1" }] });
     return Promise.resolve({ data: [] });
   });
   api.post.mockReset(); api.post.mockResolvedValue({ data: {} });
   api.patch.mockReset(); api.patch.mockResolvedValue({ data: {} });
+  api.put.mockReset(); api.put.mockResolvedValue({ data: { auto_generate_monthly: true, last_auto_run: null } });
   toast.success.mockReset(); toast.error.mockReset();
 });
 
@@ -64,7 +66,7 @@ test("a monthly charge is built from monthly catalogue items and carries their r
   render(<MemoryRouter><Billing /></MemoryRouter>);
   await userEvent.click(await screen.findByTestId("recurring-toggle"));
   const owner = await screen.findByTestId("recurring-owner");
-  expect(within(owner).queryByText("Pat Parent")).not.toBeInTheDocument();
+  expect(within(owner).getByText("Pat Parent (parent)")).toBeInTheDocument();  // FD-2026-10-02-41
   await userEvent.selectOptions(owner, "owner-1");
   await userEvent.selectOptions(screen.getByTestId("recurring-horse"), "h1");
   expect(screen.queryByTestId("recurring-item-c2")).not.toBeInTheDocument();
@@ -141,5 +143,15 @@ test("a board move is previewed, then recorded, and the owner is told", async ()
   await userEvent.click(screen.getByTestId("board-move-confirm"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/billing/board-moves", expect.objectContaining({ horse_id: "h1", to_catalog_item_id: "b2" })));
   expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("The owner has been told."));
+});
+
+test("automatic monthly generation is an option the barn turns on", async () => {
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  const toggle = await screen.findByTestId("recurring-auto-toggle");
+  expect(toggle).not.toBeChecked();
+  await userEvent.click(toggle);
+  await waitFor(() => expect(api.put).toHaveBeenCalledWith("/billing/settings", { auto_generate_monthly: true }));
+  await waitFor(() => expect(screen.getByTestId("recurring-auto-toggle")).toBeChecked());
+  expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("on each charge's bill day"));
 });
 

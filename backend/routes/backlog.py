@@ -2487,6 +2487,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
     @router.get("/owner-portal/billing")
     async def owner_portal_billing(user=Depends(get_current_user)):
+        from core import billing_access as _billing_access
+        _billing_access.require_not_minor(user)  # FD-2026-10-02-41
         role = user.get("role")
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         invoice_q: Dict[str, Any] = {"barn_id": barn_id}

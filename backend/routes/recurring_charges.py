@@ -26,6 +26,7 @@ from pymongo.errors import DuplicateKeyError
 from core.tenancy import barn_filter, stamp_barn
 from core.permissions import require, require_capability
 from core import audit
+from core import billing_access
 from core.minor_safety import (
     DECISION_ALLOW,
     MINOR_STATUS_ADULT,
@@ -138,6 +139,25 @@ def board_proration(old_cents: int, new_cents: int, effective: date, *, month_in
 def _next_period(period_key: str) -> str:
     year, month = int(period_key[:4]), int(period_key[5:7])
     return f"{year + (month == 12):04d}-{(month % 12) + 1:02d}"
+
+
+class BillingSettingsIn(BaseModel):
+    auto_generate_monthly: bool
+
+
+# Set by build_router so the daily loop in core/lifespan.py can run the same
+# code as the button without a second copy of the run.
+_AUTOMATION: Dict[str, Any] = {}
+
+
+async def run_daily_recurring_automation(db, *, today: Optional[date] = None) -> Dict[str, Any]:
+    """Daily pass for barns that turned on automatic monthly invoices
+    (FD-2026-10-02-41). Idempotent: the per-period dedupe that guards the
+    button guards this too."""
+    fn = _AUTOMATION.get("pass")
+    if fn is None:
+        return {"skipped": "router not built"}
+    return await fn(today or _now_utc().date())
 
 
 class MaterializeIn(BaseModel):
@@ -393,9 +413,13 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         return None
 
     async def _validate_refs(user, owner_id, horse_id):
+        # FD-2026-10-02-41: a parent may be the payer of a monthly charge.
         owner = await db.users.find_one(
-            barn_filter(user, {"id": owner_id, "role": "horse_owner"}), {"_id": 0, "id": 1}
+            barn_filter(user, {"id": owner_id, "role": {"$in": ["horse_owner", "parent"]}}),
+            {"_id": 0, "id": 1, "role": 1, "minor_status": 1},
         )
+        if owner and billing_access.is_minor_account(owner):
+            owner = None  # a minor is never billed; same generic refusal
         if not owner:
             raise HTTPException(404, "Owner not found in this barn")
         if horse_id:
@@ -691,7 +715,12 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         never a run failure.
         """
         require(user, "recurring_charge:manage")
-        period_key = body.period or _current_period()
+        return await _materialize(user, request, body.period or _current_period())
+
+    async def _materialize(user, request, period_key: str, *, due_by_day: Optional[int] = None):
+        """The run itself, shared by the button and the automatic daily pass
+        (FD-2026-10-02-41). `due_by_day` limits the pass to charges whose
+        bill day has arrived; the button generates the whole month."""
         year, month = _parse_period(period_key)
 
         generated = 0
@@ -701,6 +730,9 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         async for rc in cur:
             if not _eligible_for_period(rc, year, month):
                 skipped += 1
+                continue
+            if due_by_day is not None and int(rc.get("day_of_month") or 1) > due_by_day:
+                skipped += 1  # not this charge's bill day yet
                 continue
             gate = await _payment_gate(
                 user=user,
@@ -817,5 +849,61 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             "skipped_count": skipped,
             "generated_invoice_ids": generated_invoice_ids,
         }
+
+    # ---- automatic monthly generation, an option the barn turns on (FD-2026-10-02-41) ----
+    def _settings_view(barn: Dict[str, Any]) -> Dict[str, Any]:
+        settings = (barn or {}).get("billing_settings") or {}
+        return {"auto_generate_monthly": bool(settings.get("auto_generate_monthly")),
+                "last_auto_run": settings.get("last_auto_run"),
+                "updated_at": settings.get("updated_at")}
+
+    @router.get("/billing/settings")
+    async def get_billing_settings(user=Depends(get_current_user)):
+        require(user, "recurring_charge:manage")
+        barn = await db.barns.find_one({"id": user.get("barn_id") or "primary"}, {"_id": 0, "billing_settings": 1}) or {}
+        return _settings_view(barn)
+
+    @router.put("/billing/settings")
+    async def put_billing_settings(body: BillingSettingsIn, request: Request, user=Depends(get_current_user)):
+        """Off by default. When on, each monthly charge's invoice is generated,
+        numbered, marked sent and notified on its bill day by the daily pass;
+        the button keeps working either way."""
+        require(user, "recurring_charge:manage")
+        barn_id = user.get("barn_id") or "primary"
+        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "billing_settings": 1}) or {}
+        settings = {**(barn.get("billing_settings") or {}),
+                    "auto_generate_monthly": bool(body.auto_generate_monthly),
+                    "updated_at": _iso(_now_utc()), "updated_by": user.get("id")}
+        await db.barns.update_one({"id": barn_id}, {"$set": {"billing_settings": settings}}, upsert=True)
+        await audit.record(
+            action="billing.settings.updated", user=user, request=request,
+            resource_type="barn", resource_id=barn_id,
+            metadata={"auto_generate_monthly": settings["auto_generate_monthly"]},
+        )
+        return _settings_view({"billing_settings": settings})
+
+    async def _automatic_pass(today: date) -> Dict[str, Any]:
+        """One pass over the barns that turned the option on. Each barn's run
+        is the same code as its button, limited to charges due by today."""
+        period_key = f"{today.year:04d}-{today.month:02d}"
+        barns = await db.barns.find({"billing_settings.auto_generate_monthly": True}, {"_id": 0}).to_list(length=5000)
+        out = {"period": period_key, "barns": 0, "generated": 0, "errors": 0}
+        for barn in barns:
+            actor = {"id": "system:monthly-invoices", "role": "admin", "barn_id": barn.get("id"),
+                     "email": "system@equine-sync.invalid", "full_name": "Automatic monthly invoices"}
+            try:
+                result = await _materialize(actor, None, period_key, due_by_day=today.day)
+            except Exception:
+                out["errors"] += 1
+                continue
+            settings = {**(barn.get("billing_settings") or {}),
+                        "last_auto_run": {"at": _iso(_now_utc()), "period": period_key,
+                                          "generated_count": result["generated_count"]}}
+            await db.barns.update_one({"id": barn.get("id")}, {"$set": {"billing_settings": settings}})
+            out["barns"] += 1
+            out["generated"] += result["generated_count"]
+        return out
+
+    _AUTOMATION["pass"] = _automatic_pass
 
     return router

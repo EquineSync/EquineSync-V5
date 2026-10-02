@@ -1209,3 +1209,104 @@ def test_board_move_refusals(monkeypatch):
     assert owner.post("/api/billing/board-moves/preview", json={"horse_id": "horse-1", "to_catalog_item_id": pasture["id"]}).status_code == 403
     assert db.board_moves.rows == [] and db.recurring_charges.rows[0]["items"][0]["catalog_item_id"] == stall["id"]
 
+
+# ---------------------------------------------------------------- FD-2026-10-02-41: who may see billing
+
+def test_only_staff_and_payers_can_list_invoices_and_a_minor_account_never_can():
+    db = _FakeDB()
+    staff, _ = _billing_client(_admin(), db)
+    staff.post("/api/invoices", json=_invoice_body(owner_id="parent-1"))
+    staff.post("/api/invoices", json=_invoice_body(owner_id="owner-1"))
+    staff.post("/api/invoices", json=_invoice_body(owner_id="parent-1", status="draft"))
+
+    for role in ("rider", "groom", "working_student", "veterinarian", "farrier"):
+        other, _ = _billing_client(_owner(id=f"{role}-1", role=role), db)
+        assert other.get("/api/invoices").status_code == 403, role
+
+    parent, _ = _billing_client(_owner(id="parent-1", role="parent"), db)
+    rows = parent.get("/api/invoices").json()
+    assert [(r["owner_id"], r["status"]) for r in rows] == [("parent-1", "open")]  # own only, no draft
+
+    trainer, _ = _billing_client(_admin(id="trainer-1", role="trainer"), db)
+    assert len(trainer.get("/api/invoices").json()) == 3
+
+    for status in ("minor_13_to_17", "under_13", "unknown"):
+        minor, _ = _billing_client(_owner(id="owner-1", minor_status=status), db)
+        assert minor.get("/api/invoices").status_code == 403, status
+        assert minor.get("/api/invoices/payment-options").status_code == 403
+        inv_id = db.invoices.rows[1]["id"]
+        assert minor.get(f"/api/invoices/{inv_id}/fee-preview").status_code == 403
+        assert minor.post(f"/api/invoices/{inv_id}/viewed").status_code == 403
+        assert minor.post(f"/api/invoices/{inv_id}/checkout", json={"payment_rail": "card"}).status_code == 403
+    adult, _ = _billing_client(_owner(id="owner-1", minor_status="adult"), db)
+    assert adult.get("/api/invoices").status_code == 200
+
+
+def test_a_parent_can_be_the_payer_of_a_monthly_charge_and_a_minor_cannot():
+    db = _FakeDB()
+    db.users.rows.extend([
+        {"id": "parent-1", "full_name": "Pat Parent", "email": "p@example.test", "role": "parent", "barn_id": "barn-1"},
+        {"id": "kid-1", "full_name": "Kit Kid", "email": "k@example.test", "role": "horse_owner", "barn_id": "barn-1",
+         "minor_status": "minor_13_to_17"},
+        {"id": "rider-1", "full_name": "Rae Rider", "email": "r@example.test", "role": "rider", "barn_id": "barn-1"},
+    ])
+    recurring = _recurring_client(_admin(), db)
+    today = _dt.now(timezone.utc).date()
+    body = lambda owner: {"owner_id": owner, "description": "Lessons", "day_of_month": 1,  # noqa: E731
+                          "items": [{"description": "Weekly lesson", "quantity": 4, "unit_amount": 60}],
+                          "start_date": today.replace(day=1).isoformat(), "due_days": 7}
+
+    assert recurring.post("/api/recurring-charges", json=body("parent-1")).status_code == 200
+    assert recurring.post("/api/recurring-charges", json=body("kid-1")).status_code == 404
+    assert recurring.post("/api/recurring-charges", json=body("rider-1")).status_code == 404
+    assert [rc["owner_id"] for rc in db.recurring_charges.rows] == ["parent-1"]
+# ---------------------------------------------------------------- FD-2026-10-02-41: automatic monthly invoices, per barn
+
+def test_automatic_generation_is_off_by_default_and_only_managers_turn_it_on():
+    db = _FakeDB()
+    recurring = _recurring_client(_admin(), db)
+    assert recurring.get("/api/billing/settings").json()["auto_generate_monthly"] is False
+    owner = _recurring_client(_owner(id="owner-1"), db)
+    assert owner.put("/api/billing/settings", json={"auto_generate_monthly": True}).status_code == 403
+    on = recurring.put("/api/billing/settings", json={"auto_generate_monthly": True})
+    assert on.status_code == 200 and on.json()["auto_generate_monthly"] is True
+    assert db.barns.rows[0]["billing_settings"]["auto_generate_monthly"] is True
+
+
+def test_the_daily_pass_generates_only_for_opted_in_barns_and_only_charges_due_by_today(monkeypatch):
+    import asyncio
+    from datetime import date
+    import routes.recurring_charges as rc_module
+    import routes.billing as billing_module
+    async def fake_send(*a, **k):
+        return {"ok": True}
+    monkeypatch.setattr(billing_module, "mailer_send", fake_send)
+    db = _FakeDB()
+    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1"})
+    db.barns.rows.append({"id": "barn-1", "name": "Pilot Stable"})
+    recurring = _recurring_client(_admin(), db)
+    today = _dt.now(timezone.utc).date()
+    tenth = date(today.year, today.month, 10)
+    for day, name in ((5, "Board"), (20, "Late add-on")):
+        r = recurring.post("/api/recurring-charges", json={
+            "owner_id": "owner-1", "description": name, "day_of_month": day, "due_days": 7,
+            "items": [{"description": name, "quantity": 1, "unit_amount": 100}],
+            "start_date": date(today.year, today.month, 1).isoformat()})
+        assert r.status_code == 200, r.text
+
+    off = asyncio.run(rc_module.run_daily_recurring_automation(db, today=tenth))
+    assert (off["barns"], off["generated"], len(db.invoices.rows)) == (0, 0, 0)  # not opted in
+
+    recurring.put("/api/billing/settings", json={"auto_generate_monthly": True})
+    first = asyncio.run(rc_module.run_daily_recurring_automation(db, today=tenth))
+    assert (first["barns"], first["generated"]) == (1, 1)
+    inv = db.invoices.rows[0]
+    assert (inv["notes"], inv["invoice_number"], bool(inv["sent_at"])) == ("Board", "INV-0001", True)
+    assert db.barns.rows[0]["billing_settings"]["last_auto_run"]["generated_count"] == 1
+    assert [n["event_type"] for n in db.notifications.rows] == ["barn_invoice.sent"]
+
+    again = asyncio.run(rc_module.run_daily_recurring_automation(db, today=tenth))
+    assert (again["generated"], len(db.invoices.rows)) == (0, 1)  # same day, nothing new
+    later = asyncio.run(rc_module.run_daily_recurring_automation(db, today=date(today.year, today.month, 20)))
+    assert (later["generated"], len(db.invoices.rows)) == (1, 2)  # the day-20 charge on its day
+
