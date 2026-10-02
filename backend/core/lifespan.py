@@ -648,6 +648,21 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_PROVIDER_INVOICE_AUTOMATION", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_provider_invoice_automation_loop())
 
+        # ---------- FD-2026-10-02-41: automatic monthly barn invoices (per-barn opt-in) ----------
+        async def _barn_recurring_automation_loop():
+            await asyncio.sleep(35 * 60)
+            while True:
+                try:
+                    from routes.recurring_charges import run_daily_recurring_automation
+                    result = await run_daily_recurring_automation(db)
+                    logger.info("Barn monthly invoice automation pass: %s", result)
+                except Exception:
+                    logger.exception("Barn monthly invoice automation loop failed")
+                await asyncio.sleep(24 * 3600)
+
+        if os.environ.get("DISABLE_BARN_RECURRING_AUTOMATION", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_barn_recurring_automation_loop())
+
         # ---------- Phase 15.D — Subscription email dispatcher ----------
         # Consumes `subscriptions.pending_emails` (populated by 15.B webhook
         # handlers via $addToSet). Runs every 15 minutes; per-row try/except
