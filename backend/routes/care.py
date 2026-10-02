@@ -28,6 +28,7 @@ from core.schedule_conflict import classify_schedule_conflict
 from core.horse_scope import care_read_filter, horse_read_filter
 from core.onboarding_import_kinds import MEDICATION_DOSAGE_RE
 from core.tenancy import barn_filter, stamp_barn
+from core import audit, billing_access, rider_access
 
 
 def _now_utc() -> datetime:
@@ -59,6 +60,13 @@ class RiderIn(BaseModel):
     trainer_id: Optional[str] = None
     emergency_contact: Optional[str] = None
     photo_url: Optional[str] = None
+
+
+class RiderAccountIn(BaseModel):
+    """The account that pays for an adult rider (an owner or a parent in the
+    barn), or null to clear it. A minor is reached only through a verified
+    guardian link, never through this."""
+    account_user_id: Optional[str] = None
 
 
 class MedicationIn(BaseModel):
@@ -320,18 +328,47 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def list_riders(user=Depends(get_current_user)):
         if is_provider_user(user):
             return []
-        # Phase 6C: deterministic newest-first ordering (created_at desc).
-        return await list_collection("riders", barn_filter(user), sort_field="created_at")
+        # Safeguarding, 2 Oct 2026: staff see the barn's riders; every other
+        # account sees only the riders it may act for (core/rider_access.py).
+        # Phase 6C ordering kept: newest first.
+        if rider_access.is_rider_staff(user):
+            return await db.riders.find(barn_filter(user), {"_id": 0}).sort("created_at", -1).to_list(length=500)
+        return await rider_access.riders_visible_to(db, user)
+
+    @router.put("/riders/{rider_id}/account")
+    async def set_rider_account(rider_id: str, body: RiderAccountIn, user=Depends(get_current_user)):
+        """Link an adult rider to the account that pays for them, so that
+        account can see the rider and buy lessons for them. Staff only."""
+        if user.get("role") not in rider_access.RIDER_MANAGE_ROLES:
+            raise HTTPException(403, "Only barn staff can link a rider to an account")
+        rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
+        if not rider:
+            raise HTTPException(404, "Rider not found")
+        account_id = (body.account_user_id or "").strip() or None
+        if account_id:
+            if not rider_access.rider_is_adult(rider):
+                raise HTTPException(409, "A minor rider is linked through a verified guardian, not a paying account. Record the rider's age first if they are an adult.")
+            account = await db.users.find_one(
+                barn_filter(user, {"id": account_id}), {"_id": 0, "id": 1, "role": 1, "minor_status": 1})
+            if not account or account.get("role") not in billing_access.PAYER_ROLES or billing_access.is_minor_account(account):
+                raise HTTPException(404, "Choose an owner or parent account in this barn")
+        await db.riders.update_one(barn_filter(user, {"id": rider_id}), {"$set": {"account_user_id": account_id}})
+        await audit.record(action="rider.account_linked" if account_id else "rider.account_unlinked", user=user,
+                           resource_type="rider", resource_id=rider_id, metadata={"account_user_id": account_id})
+        return {"id": rider_id, "account_user_id": account_id}
 
     @router.post("/riders")
     async def create_rider(body: RiderIn, user=Depends(get_current_user)):
         if is_provider_user(user):
             raise HTTPException(403, "Service providers cannot manage rider records")
+        # Safeguarding, 2 Oct 2026: a rider record is created by the barn's staff.
+        if user.get("role") not in rider_access.RIDER_MANAGE_ROLES:
+            raise HTTPException(403, "Only barn staff can add rider records")
         # Phase 6A backlog (deferred): rider.trainer_id references a user/staff
         # record (cross-domain into `users`), outside the care-records boundary.
         # Validating trainer barn membership is tracked for a later phase.
         doc = body.model_dump()
-        doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
+        doc.update({"id": new_id(), "created_at": _iso(_now_utc()), "created_by": user.get("id")})
         stamp_barn(user, doc)
         await db.riders.insert_one(doc)
         return clean(doc)
