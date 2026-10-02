@@ -204,3 +204,41 @@ def test_the_legacy_admin_pages_redirect_and_the_reset_panel_is_the_super_admins
     assert "AdminBillingDashboard" not in app_js and "AdminReviewQueue" not in app_js
     settings = (ROOT / "frontend" / "src" / "pages" / "Settings.jsx").read_text()
     assert 'user?.platform_role === "super_admin" && (' in settings
+
+
+# ---- F-30 follow-ups (Cowork's production sizing read, 2 Oct 2026) ---------
+
+def test_a_marketplace_signup_with_no_role_status_is_pending_and_an_invited_account_is_not():
+    damaged = {"id": "u", "role": "trainer", "signup_source": "marketplace"}
+    assert core_auth.pending_account_blocked(damaged, "/api/horses") is True
+    assert core_auth.pending_account_blocked(damaged, "/api/auth/me") is False
+    assert core_auth.pending_account_blocked({"id": "u", "role": "trainer"}, "/api/horses") is False  # invited: no field
+    assert core_auth.pending_account_blocked({"id": "u", "role": "horse_owner", "signup_source": "marketplace"}, "/api/horses") is False
+    assert core_auth.pending_account_blocked({**damaged, "role_status": "approved"}, "/api/horses") is False
+
+
+def test_a_review_decision_is_written_to_the_audit_log(monkeypatch):
+    seen = []
+
+    async def record(**kwargs):
+        seen.append(kwargs)
+    monkeypatch.setattr("core.audit.record", record)
+    from test_owner_sees_everything import _RichDB
+    db = _RichDB()
+    db.users.rows += [
+        {"id": "u-1", "role": "trainer", "barn_id": "primary", "role_status": "pending_review"},
+        {"id": "u-2", "role": "barn_owner", "barn_id": "primary", "role_status": "pending_review"},
+    ]
+    client = _client(SUPPORT, db)
+    assert client.post("/api/admin/review-queue/u-1/approve").status_code == 200
+    assert client.post("/api/admin/review-queue/u-2/reject", json={"reason": "duplicate"}).status_code == 200
+    assert [(r["action"], r["resource_id"], r["barn_id"]) for r in seen] == [
+        ("admin.review_queue.approved", "u-1", "primary"), ("admin.review_queue.rejected", "u-2", "primary")]
+
+
+def test_a_system_audit_row_belongs_to_no_barn():
+    from core import audit as core_audit
+    assert core_audit.build_entry(action="retention.dry_run_completed")["barn_id"] == "platform"
+    assert core_audit.build_entry(action="x", user={"id": "u", "barn_id": "barn-7"})["barn_id"] == "barn-7"
+    assert core_audit.build_entry(action="x", barn_id="barn-9")["barn_id"] == "barn-9"
+
