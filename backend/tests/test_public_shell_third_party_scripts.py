@@ -31,3 +31,13 @@ def test_public_shell_carries_no_emergent_remnants():
     assert "emergent" not in html.lower()
     assert "DataCloneError" not in html  # the inline shim existed only to swallow the logger's errors
     assert "emergent.sh" not in INDEX_CSS.read_text(encoding="utf-8")  # the badge-hiding rule
+
+
+def test_public_shell_injects_no_script_at_runtime():
+    # FD-2026-10-02-42, finding F-PH-1: a V4-era PostHog loader sat inline in the shell and
+    # injected its script with createElement, which the src scan above cannot see. Analytics
+    # now lives in frontend/src/lib/analytics.js behind the directive's gates.
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert not re.search(r"createElement\(\s*[\"']script[\"']\s*\)", html)
+    assert "posthog" not in html.lower()
+    assert "phc_" not in html

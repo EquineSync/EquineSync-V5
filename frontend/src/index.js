@@ -1,16 +1,25 @@
 import { reactRootErrorHandler } from "@/monitoring";
+import { EVENTS, initAnalytics, track } from "@/lib/analytics";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "@/index.css";
 import App from "@/App";
 
-const rootOptions = reactRootErrorHandler
-  ? {
-      onUncaughtError: reactRootErrorHandler,
-      onCaughtError: reactRootErrorHandler,
-      onRecoverableError: reactRootErrorHandler,
-    }
-  : undefined;
+initAnalytics();
+
+// The error's message and stack stay with Sentry; analytics records only that
+// an error screen was shown.
+const withAnalytics = (errorKind) => (error, info) => {
+  track(EVENTS.ERROR_BOUNDARY_SHOWN, { error_kind: errorKind });
+  if (reactRootErrorHandler) reactRootErrorHandler(error, info);
+  else console.error(error); // React's own default when no handler is given
+};
+
+const rootOptions = {
+  onUncaughtError: withAnalytics("uncaught"),
+  onCaughtError: withAnalytics("caught"),
+  ...(reactRootErrorHandler ? { onRecoverableError: reactRootErrorHandler } : {}),
+};
 
 const root = ReactDOM.createRoot(document.getElementById("root"), rootOptions);
 root.render(
