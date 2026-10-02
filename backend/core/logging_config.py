@@ -29,6 +29,8 @@ from core.config import is_production
 request_id_var: contextvars.ContextVar = contextvars.ContextVar("request_id", default=None)
 user_id_var: contextvars.ContextVar = contextvars.ContextVar("user_id", default=None)
 barn_id_var: contextvars.ContextVar = contextvars.ContextVar("barn_id", default=None)
+# F-28-2: the caller's role, so a log read can answer "which role called this route".
+user_role_var: contextvars.ContextVar = contextvars.ContextVar("user_role", default=None)
 
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
@@ -40,7 +42,7 @@ def sanitize_request_id(raw) -> str:
     return uuid.uuid4().hex
 
 
-def set_user_context(user_id=None, barn_id=None) -> None:
+def set_user_context(user_id=None, barn_id=None, role=None) -> None:
     """Best-effort, exception-safe correlation setter (used by get_current_user).
 
     Stores ONLY the opaque user id + barn id — never email/token/headers/the
@@ -51,6 +53,8 @@ def set_user_context(user_id=None, barn_id=None) -> None:
             user_id_var.set(user_id)
         if barn_id is not None:
             barn_id_var.set(barn_id)
+        if role is not None:
+            user_role_var.set(str(role)[:40])
     except Exception:
         pass
 
@@ -100,6 +104,7 @@ class ContextFilter(logging.Filter):
         record.request_id = request_id_var.get()
         record.user_id = user_id_var.get()
         record.barn_id = barn_id_var.get()
+        record.user_role = user_role_var.get()
         return True
 
 
@@ -117,6 +122,7 @@ class JsonFormatter(logging.Formatter):
             "request_id": getattr(record, "request_id", None),
             "user_id": getattr(record, "user_id", None),
             "barn_id": getattr(record, "barn_id", None),
+            "user_role": getattr(record, "user_role", None),
         }
         for f in _EXTRA_FIELDS:
             val = getattr(record, f, None)

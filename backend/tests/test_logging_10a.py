@@ -156,3 +156,89 @@ def test_unauthenticated_request_does_not_inherit_prior_context():
     _, records = _drive(_app_anon)
     rec = _completion(records)
     assert rec.user_id is None and rec.barn_id is None
+
+
+# ----------------------------------------------------------------- F-28-2: attribution survives the real middleware stack
+
+def test_completion_log_carries_the_user_through_the_security_headers_middleware():
+    """F-28-2 (2 Oct 2026): on production every access line had a null user,
+    because SecurityHeadersMiddleware was a BaseHTTPMiddleware and ran the app
+    in a separate task. Driven here in server.py's order, the completion line
+    carries the account, the barn and the role."""
+    from auth_security import SecurityHeadersMiddleware
+
+    async def app_authed_with_role(scope, receive, send):
+        lc.set_user_context(user_id="u-123", barn_id="barn-A", role="parent")
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"x-frame-options", b"SAMEORIGIN")]})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    sent, records = _drive(SecurityHeadersMiddleware(app_authed_with_role))
+    rec = _completion(records)
+    assert (rec.user_id, rec.barn_id, rec.user_role) == ("u-123", "barn-A", "parent")
+    # the headers are still applied, and one the route set is kept
+    assert _header(sent, "x-content-type-options") == "nosniff"
+    assert _header(sent, "content-security-policy").startswith("default-src 'self'")
+    assert _header(sent, "x-frame-options") == "SAMEORIGIN"
+
+
+def test_the_real_app_stack_attributes_an_authenticated_request():
+    """The same three middlewares server.py installs, around a FastAPI route
+    whose dependency records the user the way get_current_user does."""
+    from fastapi import Depends, FastAPI
+    from fastapi.middleware.cors import CORSMiddleware
+    from fastapi.testclient import TestClient
+    from auth_security import SecurityHeadersMiddleware
+
+    async def current_user():
+        lc.set_user_context(user_id="u-777", barn_id="barn-Z", role="barn_manager")
+        return {"id": "u-777"}
+
+    app = FastAPI()
+
+    @app.get("/api/riders")
+    async def riders(user=Depends(current_user)):
+        return []
+
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(RequestContextMiddleware)
+
+    cap = _Capture()
+    mw_logger = logging.getLogger("equinesync.request")
+    mw_logger.addHandler(cap)
+    old_level = mw_logger.level
+    mw_logger.setLevel(logging.INFO)
+    try:
+        r = TestClient(app).get("/api/riders")
+    finally:
+        mw_logger.removeHandler(cap)
+        mw_logger.setLevel(old_level)
+    assert r.status_code == 200 and r.headers["x-content-type-options"] == "nosniff"
+    rec = _completion(cap.records)
+    assert (rec.user_id, rec.barn_id, rec.user_role, rec.path) == ("u-777", "barn-Z", "barn_manager", "/api/riders")
+
+
+def test_no_middleware_in_server_py_runs_the_app_in_a_separate_task():
+    """A BaseHTTPMiddleware anywhere inside RequestContextMiddleware loses the
+    request's user for the access log. Guard the stack as server.py builds it."""
+    import re as _re
+    from pathlib import Path as _Path
+    from starlette.middleware.base import BaseHTTPMiddleware
+    import auth_security
+    import core.middleware as core_middleware
+
+    source = (_Path(__file__).resolve().parents[1] / "server.py").read_text()
+    names = _re.findall(r"app\.add_middleware\(\s*([A-Za-z_]+)", source)
+    assert "RequestContextMiddleware" in names and "SecurityHeadersMiddleware" in names
+    for name in names:
+        cls = getattr(auth_security, name, None) or getattr(core_middleware, name, None)
+        if cls is not None:
+            assert not issubclass(cls, BaseHTTPMiddleware), name
+
+
+def test_json_log_line_carries_the_role():
+    rec = logging.LogRecord("equinesync.request", logging.INFO, "f", 1, "request completed", None, None)
+    rec.request_id, rec.user_id, rec.barn_id, rec.user_role = "r1", "u1", "b1", "trainer"
+    out = json.loads(lc.JsonFormatter().format(rec))
+    assert out["user_role"] == "trainer"
+

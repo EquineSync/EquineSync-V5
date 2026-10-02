@@ -21,6 +21,7 @@ import time
 from core.logging_config import (
     request_id_var,
     user_id_var,
+    user_role_var,
     barn_id_var,
     sanitize_request_id,
 )
@@ -50,6 +51,7 @@ class RequestContextMiddleware:
         t_rid = request_id_var.set(rid)
         t_uid = user_id_var.set(None)
         t_bid = barn_id_var.set(None)
+        t_role = user_role_var.set(None)
 
         status_holder = {"code": 500}
 
@@ -84,3 +86,4 @@ class RequestContextMiddleware:
             request_id_var.reset(t_rid)
             user_id_var.reset(t_uid)
             barn_id_var.reset(t_bid)
+            user_role_var.reset(t_role)
