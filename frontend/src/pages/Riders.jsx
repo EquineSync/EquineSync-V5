@@ -6,7 +6,8 @@ import QuickAddSheet from "../components/QuickAddSheet";
 
 const ADD_FIELDS = [
   { key: "full_name", label: "Rider name", required: true, full: true, placeholder: "Rider name" },
-  { key: "age", label: "Age", type: "number" },
+  // F-25-1: required. A rider with no age is refused on every payment path.
+  { key: "age", label: "Age", type: "number", required: true },
   { key: "skill_level", label: "Skill level", kind: "select", opts: ["beginner", "intermediate", "advanced"] },
   { key: "goals", label: "Goals / focus", full: true, kind: "textarea", rows: 2, placeholder: "Training goals" },
   { key: "emergency_contact", label: "Emergency contact", full: true, placeholder: "Phone number" },
@@ -20,6 +21,13 @@ export default function Riders() {
   const [payers, setPayers] = useState([]);
   useEffect(() => { api.get("/invoices/payers").then((r) => setPayers(Array.isArray(r.data) ? r.data : [])).catch(() => setPayers([])); }, []);
   const isAdult = (r) => String(r.minor_status || "") === "adult" || Number(r.age) >= 18;
+  const [ageDraft, setAgeDraft] = useState({});
+  const saveAge = async (rider) => {
+    const age = Number(ageDraft[rider.id]);
+    if (!(age >= 0 && age <= 120) || ageDraft[rider.id] === undefined || ageDraft[rider.id] === "") return;
+    try { await api.put(`/riders/${rider.id}/age`, { age }); load(); }
+    catch (err) { window.alert(err?.response?.data?.detail || "Could not save the age."); }
+  };
   const setAccount = async (rider, accountId) => {
     try { await api.put(`/riders/${rider.id}/account`, { account_user_id: accountId || null }); load(); }
     catch (err) { window.alert(err?.response?.data?.detail || "Could not link the account."); }
@@ -63,6 +71,15 @@ export default function Riders() {
               </div>
               {r.goals && <div className="text-[13px] text-equine-silver/80 mt-1">Goal: {r.goals}</div>}
               {r.emergency_contact && <div className="text-[12.5px] text-equine-platinum/60 mt-2">Emergency: {r.emergency_contact}</div>}
+              {r.needs_age && (
+                <div className="mt-3 rounded-lg border border-equine-amber/40 bg-equine-amber/10 px-3 py-2.5" data-testid={`rider-needs-age-${r.id}`}>
+                  <div className="text-[12px] text-equine-platinum/85 mb-2">Age needed. Until it is recorded, no payment can be taken for this rider.</div>
+                  <div className="flex items-center gap-2">
+                    <input type="number" min="0" max="120" value={ageDraft[r.id] ?? ""} onChange={(e) => setAgeDraft({ ...ageDraft, [r.id]: e.target.value })} placeholder="Age" aria-label={`Age for ${r.full_name}`} className="w-24 bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory text-[13px] min-h-[40px]" data-testid={`rider-age-input-${r.id}`} />
+                    <button type="button" onClick={() => saveAge(r)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`rider-age-save-${r.id}`}>Save age</button>
+                  </div>
+                </div>
+              )}
               {isAdult(r) && payers.length > 0 && (
                 <label className="block text-[11.5px] text-equine-platinum/60 mt-3">
                   Paying account

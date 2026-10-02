@@ -127,3 +127,40 @@ def test_staff_link_an_adult_rider_to_a_paying_account_and_never_a_minor():
     assert _ids(_client(_user("parent-1", "parent"), db)) == ["r-kid"]
     assert _client(_user("parent-1", "parent"), db).put("/api/riders/r-self/account", json={"account_user_id": "parent-1"}).status_code == 403
     assert put("r-elsewhere", "owner-1").status_code == 404       # another barn's rider
+
+
+# ---------------------------------------------------------------- F-25-1: a rider record carries an age
+
+def test_a_rider_cannot_be_created_without_an_age_or_birthdate_and_the_band_is_stored():
+    db = _db()
+    staff = _client(_user("mgr-1", "barn_manager"), db)
+    r = staff.post("/api/riders", json={"full_name": "No Age"})
+    assert r.status_code == 422 and "age or date of birth" in r.json()["detail"]
+    assert staff.post("/api/riders", json={"full_name": "Bad Age", "age": 400}).status_code == 422
+    for body, band in (({"full_name": "Adult", "age": 34}, "adult"),
+                       ({"full_name": "Teen", "age": 15}, "minor_13_to_17"),
+                       ({"full_name": "Child", "birthdate": "2019-05-01"}, "under_13")):
+        assert staff.post("/api/riders", json=body).status_code == 200, body
+        assert next(row for row in db.riders.rows if row["full_name"] == body["full_name"])["minor_status"] == band
+    # a typed status cannot contradict the age
+    staff.post("/api/riders", json={"full_name": "Claimed Adult", "age": 12, "minor_status": "adult"})
+    assert next(row for row in db.riders.rows if row["full_name"] == "Claimed Adult")["minor_status"] == "under_13"
+
+
+def test_older_records_without_an_age_are_flagged_and_staff_can_record_it():
+    db = _db()
+    db.riders.rows.append({"id": "r-noage", "barn_id": "barn-1", "full_name": "Legacy Rider",
+                           "account_user_id": "owner-1", "created_at": "2026-08-01T00:00:00+00:00"})
+    staff = _client(_user("mgr-1", "barn_manager"), db)
+    flags = {row["id"]: row["needs_age"] for row in staff.get("/api/riders").json()}
+    assert flags["r-noage"] is True and flags["r-adult"] is False and flags["r-kid"] is False
+
+    assert staff.put("/api/riders/r-noage/age", json={}).status_code == 422
+    assert _client(_user("parent-1", "parent"), db).put("/api/riders/r-noage/age", json={"age": 30}).status_code == 403
+    minor = staff.put("/api/riders/r-noage/age", json={"age": 16})
+    assert minor.status_code == 200 and minor.json()["minor_status"] == "minor_13_to_17"
+    # recorded as a minor: the paying-account link is removed
+    assert next(r for r in db.riders.rows if r["id"] == "r-noage")["account_user_id"] is None
+    adult = staff.put("/api/riders/r-noage/age", json={"age": 30})
+    assert adult.json()["minor_status"] == "adult" and adult.json()["needs_age"] is False
+

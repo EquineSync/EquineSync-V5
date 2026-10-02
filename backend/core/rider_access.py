@@ -15,7 +15,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from core.minor_safety import MINOR_STATUS_ADULT, load_verified_guardian_linked_students
+from core.minor_safety import (
+    MINOR_STATUS_ADULT, MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNDER_13, MINOR_STATUS_UNKNOWN,
+    load_verified_guardian_linked_students, minor_status_from_birthdate,
+)
 from core.tenancy import barn_filter
 
 RIDER_STAFF_ROLES = frozenset({"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"})
@@ -55,3 +58,31 @@ async def riders_visible_to(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
         elif uid and rider.get("account_user_id") == uid and rider_is_adult(rider):
             out.append(rider)
     return out
+
+
+def minor_status_for_rider_fields(age: Any, birthdate: Any) -> str:
+    """The age band a rider record stores (F-25-1). A birthdate wins over a
+    typed age, since it keeps being right as the rider gets older."""
+    if birthdate:
+        return minor_status_from_birthdate(birthdate)
+    try:
+        years = int(age)
+    except (TypeError, ValueError):
+        return MINOR_STATUS_UNKNOWN
+    if years < 0 or years > 120:
+        return MINOR_STATUS_UNKNOWN
+    if years < 13:
+        return MINOR_STATUS_UNDER_13
+    if years < 18:
+        return MINOR_STATUS_MINOR_13_TO_17
+    return MINOR_STATUS_ADULT
+
+
+def rider_needs_age(rider: Dict[str, Any]) -> bool:
+    """True when the record cannot say whether the rider is an adult, which
+    refuses every payment for them (unknown age fails closed)."""
+    status = str(rider.get("minor_status") or "").strip().lower()
+    if status in (MINOR_STATUS_ADULT, MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNDER_13):
+        return False
+    return minor_status_for_rider_fields(rider.get("age"), rider.get("birthdate")) == MINOR_STATUS_UNKNOWN
+
