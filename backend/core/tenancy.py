@@ -215,19 +215,56 @@ async def facility_status_for(db, user: Optional[Dict[str, Any]]) -> str:
     return "disabled" if (barn.get("status") or "").strip().lower() == "disabled" else "active"
 
 
-async def find_barn_doc(db, barn_id, projection=None):
-    """The barn document for ``barn_id`` from whichever collection holds it.
+# F-25-3 (2 Oct 2026): one barn record. The facility profile the setup wizard
+# edits used to live in ``barn`` while everything else (status, plan, Stripe
+# Connect, fee policy, billing settings) lives in ``barns``. The profile now
+# lives in ``barns`` too. Until the one-time migration has run for a barn, its
+# profile is still read from ``barn``; ``profile_in_barns`` on the ``barns`` row
+# says which side is authoritative, so a read is never stale either way.
+BARN_PROFILE_FIELDS = (
+    "name", "facility_type", "disciplines", "address", "timezone", "contact_email", "contact_phone",
+    "logo_url", "banner_url", "quiet_hours_enabled", "quiet_hours_start", "quiet_hours_end",
+)
+BARN_PROFILE_FLAG = "profile_in_barns"
 
-    Two collections exist (F-25-3, 26 Sep 2026): ``barns`` (subscriptions,
-    the admin portal, the UAT seed) and ``barn`` (the facility setup wizard,
-    invites, reports, the barn clock). Until they are unified every existence
-    check must consult both, or an invite into a ``barns``-only barn silently
-    binds its invitee to a barn that does not exist (F-25-2).
+
+def _has_value(value) -> bool:
+    return value not in (None, "", [], {})
+
+
+def _project(doc, projection):
+    if not doc:
+        return doc
+    wanted = [k for k, v in (projection or {}).items() if v and k != "_id"]
+    if not wanted:
+        return {k: v for k, v in doc.items() if k != "_id"}
+    return {k: doc[k] for k in wanted if k in doc}
+
+
+async def find_barn_doc(db, barn_id, projection=None):
+    """The barn's one record: the ``barns`` row, with the facility profile.
+
+    Every existence check and every read of a barn's name, time zone or
+    settings goes through here, so no caller needs to know that an
+    un-migrated barn still keeps its profile in the old ``barn`` collection
+    (F-25-2 was an invite route that checked only one of the two).
     """
     if not barn_id:
         return None
-    proj = projection if projection is not None else {"_id": 0}
-    doc = await db.barns.find_one({"id": barn_id}, proj)
-    if doc:
-        return doc
-    return await db.barn.find_one({"id": barn_id}, proj)
+    platform = await db.barns.find_one({"id": barn_id}, {"_id": 0})
+    if platform and platform.get(BARN_PROFILE_FLAG):
+        return _project(platform, projection)
+    legacy = await db.barn.find_one({"id": barn_id}, {"_id": 0})
+    if not platform and not legacy:
+        return None
+    doc = {**(legacy or {}), **(platform or {})}
+    for field in BARN_PROFILE_FIELDS:  # un-migrated: the wizard's collection is authoritative for the profile
+        if legacy and _has_value(legacy.get(field)):
+            doc[field] = legacy[field]
+    return _project(doc, projection)
+
+
+async def write_barn_profile(db, barn_id, fields) -> None:
+    """Write facility profile fields to the barn's one record and mark it
+    authoritative. Callers pass the whole profile (the settings form does)."""
+    await db.barns.update_one({"id": barn_id}, {"$set": {**fields, "id": barn_id, BARN_PROFILE_FLAG: True}}, upsert=True)

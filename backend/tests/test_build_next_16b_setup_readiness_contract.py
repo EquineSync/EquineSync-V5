@@ -73,6 +73,7 @@ class FakeDb:
     def __init__(self):
         for name in [
             "barn",
+            "barns",  # F-25-3: the barn's one record; the wizard record is the un-migrated fallback
             "feed_templates",
             "horses",
             "inventory",

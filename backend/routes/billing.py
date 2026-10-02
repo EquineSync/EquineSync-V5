@@ -46,7 +46,7 @@ from pymongo import ReturnDocument
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.tenancy import barn_filter, stamp_barn
+from core.tenancy import barn_filter, find_barn_doc, stamp_barn
 from core.minor_communication import resolve_delivery_recipients
 from mailer import send as mailer_send
 from core import audit
@@ -337,7 +337,7 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
     never blocks the caller; the outcome is returned for the staff toast."""
     now = _now_utc()
     if barn_name is None:
-        barn = await db.barns.find_one({"id": actor.get("barn_id") or "primary"}, {"_id": 0, "name": 1}) or {}
+        barn = await find_barn_doc(db, actor.get("barn_id") or "primary", {"_id": 0, "name": 1}) or {}
         barn_name = barn.get("name") or "Your barn"
     await db.notifications.insert_one({
         "id": new_id(), "user_id": owner_id, "event_id": event_id,
@@ -371,7 +371,7 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
 async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[str, Any], new_id) -> Dict[str, Any]:
     """Founder notes, 30 Sep 2026: sending an invoice tells the owner. Shared
     by Send on the staff form and the monthly recurring run."""
-    barn = await db.barns.find_one({"id": actor.get("barn_id") or "primary"}, {"_id": 0, "name": 1}) or {}
+    barn = await find_barn_doc(db, actor.get("barn_id") or "primary", {"_id": 0, "name": 1}) or {}
     barn_name = barn.get("name") or "Your barn"
     title = f"Invoice {invoice.get('invoice_number') or ''} from {barn_name}".replace("  ", " ").strip()
     summary = (f"{money_text(invoice.get('total'))} due {invoice.get('due_date')}. "
