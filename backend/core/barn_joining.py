@@ -1,0 +1,202 @@
+"""How a public signup comes to belong to a barn (FD-2026-10-02-44).
+
+Until this module every public signup was written into one shared barn,
+``primary``, alongside every other stranger who signed up and the platform's
+own staff accounts (F-30-1, F-30-6). The founder's rule: a public signup
+either creates its own barn or asks to join an established one.
+
+So a new signup starts in a private workspace of its own (the standalone
+account id the owner-billing code already derives from the user id), where
+barn scope isolates it from everyone. From there it can:
+
+* **create a barn**: a new ``barns`` row, with the creator as its manager;
+* **ask to join a barn**: a request the barn's management approves or
+  declines. Nothing about the barn is visible until they approve.
+
+Accounts that already exist are not moved.
+"""
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+
+from core import barn_scope
+from core.account_context import standalone_owner_membership_from_user
+from core.account_memberships import backfill_account_memberships_from_users
+from core.tenancy import write_barn_profile
+
+COLLECTION = "barn_join_requests"
+WORKSPACE_PRIVATE = "private"
+WORKSPACE_BARN = "barn"
+# Staff roles (groom, working student, manager) come by the barn's own invite.
+JOINABLE_ROLES = frozenset({"horse_owner", "rider", "parent", "trainer"})
+CREATOR_ROLES = frozenset({"barn_owner", "trainer", "horse_owner"})
+FACILITY_TYPES = ("boarding", "training", "lesson", "private", "breeding", "rehab", "show")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def private_workspace_id(user: Dict[str, Any]) -> str:
+    """The signup's own workspace: derived from the user id, never shared."""
+    return standalone_owner_membership_from_user(user)["account_id"]
+
+
+def signup_workspace_fields(user: Dict[str, Any]) -> Dict[str, Any]:
+    return {"barn_id": private_workspace_id(user), "workspace": WORKSPACE_PRIVATE}
+
+
+def in_private_workspace(user: Dict[str, Any]) -> bool:
+    return (user or {}).get("workspace") == WORKSPACE_PRIVATE
+
+
+def _is_minor(user: Dict[str, Any]) -> bool:
+    from core.billing_access import is_minor_account
+    return is_minor_account(user)
+
+
+def _require_private(user: Dict[str, Any]) -> None:
+    if not in_private_workspace(user):
+        raise HTTPException(409, "This account already belongs to a barn")
+
+
+def _barn_card(barn: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": barn.get("id"), "name": barn.get("name"), "facility_type": barn.get("facility_type")}
+
+
+def _is_real_barn(barn: Optional[Dict[str, Any]]) -> bool:
+    """An established facility: named, not disabled, not a personal account row."""
+    if not barn or not (barn.get("name") or "").strip():
+        return False
+    if str(barn.get("id") or "").startswith("acct_owner_") or barn.get("account_type") == "individual_owner":
+        return False
+    return (barn.get("status") or "").strip().lower() != "disabled"
+
+
+async def search_barns(db, query: str) -> List[Dict[str, Any]]:
+    """Barns a signup may ask to join, by name. Three letters at least, ten
+    results at most, and only the name and type: enough to pick the right one."""
+    text = (query or "").strip()
+    if len(text) < 3:
+        return []
+    rows = await db.barns.find({"name": {"$regex": re.escape(text), "$options": "i"}}, {"_id": 0}).to_list(50)
+    return [_barn_card(b) for b in rows if _is_real_barn(b)][:10]
+
+
+async def create_own_barn(db, user: Dict[str, Any], *, name: str, facility_type: Optional[str], timezone_name: Optional[str]) -> Dict[str, Any]:
+    _require_private(user)
+    role = barn_scope.role_of(user)
+    if role not in CREATOR_ROLES:
+        raise HTTPException(403, "This kind of account joins a barn; it does not create one")
+    if _is_minor(user):
+        raise HTTPException(403, "A barn is created by an adult account")
+    name = (name or "").strip()
+    if len(name) < 2:
+        raise HTTPException(422, "Give the barn a name")
+    kind = (facility_type or "boarding").strip().lower()
+    if kind not in FACILITY_TYPES:
+        raise HTTPException(422, "Unknown facility type")
+    barn_id = f"barn_{uuid.uuid4().hex[:10]}"
+    now = _now()
+    await write_barn_profile(db, barn_id, {
+        "name": name, "facility_type": kind, "disciplines": [], "address": "",
+        "timezone": (timezone_name or "America/New_York").strip() or "America/New_York",
+        "contact_email": user.get("email") or "", "contact_phone": "", "logo_url": "", "banner_url": "",
+        "status": "active", "created_by": user.get("id"), "created_at": now, "source": "self_serve_signup",
+    })
+    update = {"barn_id": barn_id, "role": "barn_manager", "workspace": WORKSPACE_BARN,
+              "previous_workspace_id": user.get("barn_id"), "created_barn_as_role": role, "joined_barn_at": now}
+    await db.users.update_one({"id": user["id"]}, {"$set": update})
+    await db[COLLECTION].update_many({"user_id": user["id"], "status": "pending"},
+                                     {"$set": {"status": "withdrawn", "decided_at": now}})
+    await backfill_account_memberships_from_users(db, users=[{**user, **update}])
+    return {"barn": {"id": barn_id, "name": name, "facility_type": kind}, "role": "barn_manager"}
+
+
+async def request_to_join(db, user: Dict[str, Any], *, barn_id: str, message: Optional[str]) -> Dict[str, Any]:
+    _require_private(user)
+    role = barn_scope.role_of(user)
+    if role not in JOINABLE_ROLES:
+        raise HTTPException(403, "This kind of account joins a barn by the barn's own invitation")
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0})
+    if not _is_real_barn(barn):
+        raise HTTPException(404, "Barn not found")
+    if await db[COLLECTION].find_one({"user_id": user["id"], "barn_id": barn_id, "status": "pending"}, {"_id": 0, "id": 1}):
+        raise HTTPException(409, "You have already asked to join this barn")
+    row = {
+        "id": f"bjr_{uuid.uuid4().hex[:24]}", "barn_id": barn_id, "barn_name": barn.get("name"),
+        "user_id": user["id"], "requester_name": user.get("full_name") or user.get("email"),
+        "requester_email": user.get("email"), "role": role, "message": (message or "").strip()[:500] or None,
+        "status": "pending", "created_at": _now(),
+    }
+    await db[COLLECTION].insert_one(dict(row))
+    return row
+
+
+async def withdraw(db, user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
+    row = await db[COLLECTION].find_one({"id": request_id, "user_id": user["id"]}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Request not found")
+    if row.get("status") != "pending":
+        raise HTTPException(409, "This request has already been answered")
+    await db[COLLECTION].update_one({"id": request_id}, {"$set": {"status": "withdrawn", "decided_at": _now()}})
+    return {**row, "status": "withdrawn"}
+
+
+async def my_access(db, user: Dict[str, Any]) -> Dict[str, Any]:
+    private = in_private_workspace(user)
+    role = barn_scope.role_of(user)
+    barn = None if private else await db.barns.find_one({"id": user.get("barn_id")}, {"_id": 0})
+    mine = await db[COLLECTION].find({"user_id": user["id"]}, {"_id": 0, "requester_email": 0}).sort("created_at", -1).to_list(50)
+    return {
+        "workspace": WORKSPACE_PRIVATE if private else WORKSPACE_BARN,
+        "barn": _barn_card(barn) if barn else None,
+        "can_create_barn": private and role in CREATOR_ROLES and not _is_minor(user),
+        "can_request_to_join": private and role in JOINABLE_ROLES,
+        "facility_types": list(FACILITY_TYPES),
+        "requests": mine,
+    }
+
+
+async def list_for_barn(db, user: Dict[str, Any]) -> Dict[str, Any]:
+    barn_scope.require_barn_management(user)
+    rows = await db[COLLECTION].find({"barn_id": user.get("barn_id")}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    return {"pending": [r for r in rows if r.get("status") == "pending"],
+            "answered": [r for r in rows if r.get("status") != "pending"][:50]}
+
+
+async def decide(db, user: Dict[str, Any], request_id: str, *, approve: bool, reason: Optional[str] = None) -> Dict[str, Any]:
+    barn_scope.require_barn_management(user)
+    row = await db[COLLECTION].find_one({"id": request_id, "barn_id": user.get("barn_id")}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Request not found")
+    if row.get("status") != "pending":
+        raise HTTPException(409, "This request has already been answered")
+    now = _now()
+    decision = {"decided_at": now, "decided_by_user_id": user.get("id"), "decided_by_name": user.get("full_name") or user.get("email")}
+    if not approve:
+        await db[COLLECTION].update_one({"id": request_id}, {"$set": {**decision, "status": "declined", "decline_reason": (reason or "").strip()[:500] or None}})
+        return await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
+    requester = await db.users.find_one({"id": row["user_id"]}, {"_id": 0, "password_hash": 0})
+    if not requester or (requester.get("account_status") or "").lower() == "suspended":
+        raise HTTPException(409, "That account is no longer available")
+    if not in_private_workspace(requester):
+        raise HTTPException(409, "That account has joined a barn since it asked")
+    update = {"barn_id": row["barn_id"], "workspace": WORKSPACE_BARN, "previous_workspace_id": requester.get("barn_id"),
+              "joined_barn_at": now, "joined_via_request_id": request_id}
+    await db.users.update_one({"id": requester["id"]}, {"$set": update})
+    moved = {**requester, **update}
+    await backfill_account_memberships_from_users(db, users=[moved])
+    # As an accepted invite does: grants issued to this person on the barn's
+    # horses become active once the account is in the barn.
+    from core import horse_ledger_grants, leasee_grants
+    await leasee_grants.activate_pending_grants(db, moved)
+    await horse_ledger_grants.activate_pending_grants(db, moved)
+    await db[COLLECTION].update_one({"id": request_id}, {"$set": {**decision, "status": "approved"}})
+    await db[COLLECTION].update_many({"user_id": requester["id"], "status": "pending"}, {"$set": {"status": "withdrawn", "decided_at": now}})
+    return await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})

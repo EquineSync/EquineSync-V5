@@ -52,6 +52,7 @@ from core.auth_tokens import (
 )
 from core.login_attempts import check_lockout, record_failure, clear_attempts
 from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id, facility_status_for
+from core import barn_joining
 from core.dunning import dunning_status_for
 from core import audit
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
@@ -407,14 +408,14 @@ def build_router(db) -> APIRouter:
             "email": body.email.lower(),
             "full_name": body.full_name,
             "role": PUBLIC_REGISTRATION_ROLE,
-            # Phase 4D: public self-serve registration intentionally stays bound
-            # to the primary barn with a non-privileged role (Security Patch 2E).
-            # Joining any other barn is invite-only.
-            "barn_id": PRIMARY_BARN_ID,
+            # FD-2026-10-02-44: a public signup starts in a private workspace of
+            # its own (set below), never the shared primary barn. It then
+            # creates a barn or asks to join one (core/barn_joining.py).
             "password_hash": hash_pwd(body.password),
             "email_verified": False,
             "created_at": now_iso(),
         }
+        user.update(barn_joining.signup_workspace_fields(user))  # FD-2026-10-02-44: its own workspace
         await db.users.insert_one(user)
         # FD-08: a leasee grant issued to this email before the account
         # existed becomes active now (same barn only).
@@ -552,7 +553,6 @@ def build_router(db) -> APIRouter:
             "full_name": body.full_name,
             "role": role,
             "role_status": role_status,
-            "barn_id": PRIMARY_BARN_ID,
             "password_hash": hash_pwd(body.password),
             "email_verified": False,
             "phone": body.phone,
@@ -591,6 +591,7 @@ def build_router(db) -> APIRouter:
             "signup_source": "marketplace",
             "created_at": now_iso(),
         }
+        user.update(barn_joining.signup_workspace_fields(user))  # FD-2026-10-02-44: its own workspace
         await db.users.insert_one(user)
         # FD-08: a leasee grant issued to this email before the account
         # existed becomes active now (same barn only).

@@ -107,12 +107,12 @@ production is hers, staff, UAT-seeded or from a proof run: no outside users.
 
 | Id | Cowork's observation | Status |
 |---|---|---|
-| F-30-1 | No `barns` row has id `primary`; every public signup joins one shared tenant with no barn record | Open: founder decision (should a public signup belong to no barn until it creates or joins one?) |
+| F-30-1 | No `barns` row has id `primary`; every public signup joins one shared tenant with no barn record | Fixed forward (FD-2026-10-02-44): a signup starts in a private workspace of its own, then creates a barn or asks to join one. Accounts already in `primary` are not moved |
 | F-30-2 | A suspended proof account is the only `admin` in `primary`; no audit row for how it became admin; on 21 Aug it used the support portal with no platform role | Portal closed since FD-2026-09-20-28 (#168): every portal route calls `require_platform_role`. Account removal is Directive 31 |
 | F-30-3 | A trainer created by invite has no `role_status` | By design an invited or legacy account has none and is active. Hardened: a marketplace signup in a reviewed role with no `role_status` is treated as pending |
 | F-30-4 | Memberships disagree with user records (three cases) | Open: Directive 31 reads; repair needs a script under SR-04 |
 | F-30-5 | System and command-line audit rows default to barn `primary` | Fixed forward: a row with no user and no named barn is filed under `platform`. Existing rows stay as they are |
-| F-30-6 | Staff and platform accounts share `primary` with public signups | Open: follows F-30-1 |
+| F-30-6 | Staff and platform accounts share `primary` with public signups | No new signup joins them (FD-2026-10-02-44). The nine existing accounts stay; moving them is a production write for a later directive |
 | F-30-7 | Proof runs do not mark every account they create | Open: Directive 31 lists and removes the leftovers on the founder's approval |
 | F-30-8 | Review-queue approve and reject wrote no audit row | Fixed: `admin.review_queue.approved` / `.rejected` |
 

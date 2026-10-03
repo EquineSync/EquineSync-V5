@@ -119,6 +119,7 @@ from routes.provider_care_reminders import build_router as build_provider_care_r
 from routes.horse_documents import build_router as build_horse_documents_router
 from routes.delegations import build_router as build_delegations_router
 from routes.barn_grants import build_router as build_barn_grants_router
+from routes.barn_joining import build_router as build_barn_joining_router
 from routes.safeguarding import build_router as build_safeguarding_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
@@ -260,6 +261,12 @@ api_router.include_router(build_barn_grants_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FD-2026-10-02-44: a public signup creates its own barn or asks to join one.
+api_router.include_router(build_barn_joining_router(
+    db=db,
+    get_current_user=get_current_user,
+))
 
 # Build-Next-13C — rider first-login profile/intake shell.
 # Authenticated and rider-role scoped, but intentionally not attached to the

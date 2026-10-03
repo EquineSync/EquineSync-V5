@@ -5,6 +5,7 @@ import MfaCard from "../components/MfaCard";
 import DelegationCard from "../components/DelegationCard";
 import BarnGrantsCard from "../components/BarnGrantsCard";
 import HorseSharingCard from "../components/HorseSharingCard";
+import BarnJoinRequestsCard from "../components/BarnJoinRequestsCard";
 import GuardianAuthorityPanel from "../components/GuardianAuthorityPanel";
 import QuietHoursCard from "../components/QuietHoursCard";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
@@ -140,6 +141,15 @@ export default function Settings() {
       <MfaCard className="mt-6" />
       {["admin", "barn_manager", "trainer", "groom", "working_student"].includes(user?.role) && <DelegationCard className="mt-6" />}
       {["admin", "barn_owner", "barn_manager", "trainer"].includes(user?.role) && <BarnGrantsCard user={user} className="mt-6" />}
+      {["admin", "barn_owner", "barn_manager"].includes(user?.role) && user?.workspace !== "private" && <BarnJoinRequestsCard className="mt-6" />}
+      {user?.workspace === "private" && (
+        <Card className="mt-6" data-testid="barn-access-link-card">
+          <div className="label-eyebrow">Your barn</div>
+          <h3 className="font-display text-2xl text-equine-ivory mt-1">Create a barn or join one</h3>
+          <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">Your account is on its own until you create a barn or a barn accepts your request to join.</p>
+          <button type="button" onClick={() => navigate("/barn-access")} className="btn-primary mt-3" data-testid="barn-access-link">Open</button>
+        </Card>
+      )}
       <HorseSharingCard className="mt-6" />
       {/* G1 WS-E (HLF-114): restricted or disputed guardian authority */}
       {["admin", "barn_manager", "trainer"].includes(user?.role) && <GuardianAuthorityPanel className="mt-6" />}
