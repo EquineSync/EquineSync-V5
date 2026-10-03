@@ -78,9 +78,39 @@ def test_the_migration_copies_the_profile_fills_gaps_reports_replacements_and_is
     assert rows["b2"]["name"] == "Wizard Only" and rows["b2"][BARN_PROFILE_FLAG] is True
     assert rows["b3"][BARN_PROFILE_FLAG] is True
     assert len(db.barn.rows) == 2                                                  # nothing deleted
-    assert sorted(a["resource_id"] for a in db.audit_log.rows) == ["b1", "b2"]
+    assert sorted(a["resource_id"] for a in db.audit_log.rows) == ["b1", "b2", "b3"]  # F-29-1: the marker-only barn is audited too
     assert len(applied["barns"]) == 2
 
     again = _run(bu.unify(db, apply=True))
     assert again["barns"] == [] and again["skipped_already_unified"] == 2 and again["platform_only_marked"] == 0
+    assert len(db.audit_log.rows) == 3
+
+
+
+def test_every_row_the_script_touches_is_on_the_audit_log_f29_1():
+    """F-29-1: production had no legacy collection, so all four barns took the
+    marker-only path, which wrote no audit row. That path audits now, and a
+    barn marked by the earlier run gets its row afterwards, dated when it was
+    marked and labelled as such. A further run adds nothing."""
+    db = _FakeDB()
+    db.barns.rows += [
+        {"id": "b-new", "name": "New"},
+        {"id": "b-marked-earlier", "name": "Earlier", BARN_PROFILE_FLAG: True, "barn_unified_at": "2026-10-02T16:00:00+00:00"},
+    ]
+    dry = _run(bu.unify(db, apply=False))
+    assert (dry["platform_only_marked"], dry["audit_rows_recorded_after_the_fact"]) == (1, 1)
+    assert db.audit_log.rows == []
+
+    applied = _run(bu.unify(db, apply=True))
+    assert (applied["platform_only_marked"], applied["audit_rows_recorded_after_the_fact"]) == (1, 1)
+    rows = {r["resource_id"]: r for r in db.audit_log.rows}
+    assert set(rows) == {"b-new", "b-marked-earlier"}
+    assert all(r["action"] == "admin.barn.collections_unified" and r["metadata"]["platform_only"] is True for r in rows.values())
+    late = rows["b-marked-earlier"]
+    assert late["ts"] == "2026-10-02T16:00:00+00:00" and late["metadata"]["recorded_after_the_fact"] is True
+    assert "recorded_after_the_fact" not in rows["b-new"]["metadata"]
+
+    again = _run(bu.unify(db, apply=True))
+    assert (again["platform_only_marked"], again["audit_rows_recorded_after_the_fact"]) == (0, 0)
     assert len(db.audit_log.rows) == 2
+
