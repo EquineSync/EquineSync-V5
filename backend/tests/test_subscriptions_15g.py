@@ -220,14 +220,19 @@ def test_manual_free_tiers_do_not_collide_on_stripe_subscription_index(client, i
         assert r.status_code == 200, r.text
         assert r.json()["url"] is None
 
-    barn_id = owner["user"]["barn_id"]
-    rows = list(isolated_app_database.subscriptions.find(
-        {"barn_id": barn_id, "plan_tier_code": {"$in": ["free", "service_provider_free"]}},
-        {"_id": 0, "id": 1, "plan_tier_code": 1, "stripe_subscription_id": 1, "status": 1},
-    ))
-    by_tier = {row["plan_tier_code"]: row for row in rows}
-    assert by_tier["free"]["id"] == f"free_{barn_id}"
-    assert by_tier["service_provider_free"]["id"] == f"service_provider_free_{barn_id}"
+    # FD-2026-10-02-44: each signup has its own workspace, never a shared barn.
+    assert owner["user"]["barn_id"] != provider["user"]["barn_id"]
+    assert "primary" not in (owner["user"]["barn_id"], provider["user"]["barn_id"])
+    by_tier = {}
+    for session, tier in ((owner, "free"), (provider, "service_provider_free")):
+        row = isolated_app_database.subscriptions.find_one(
+            {"plan_tier_code": tier, "id": {"$regex": f"^{tier}_"},
+             "$or": [{"barn_id": session["user"]["barn_id"]}, {"owner_user_id": session["user"]["id"]}]},
+            {"_id": 0, "id": 1, "plan_tier_code": 1, "stripe_subscription_id": 1, "status": 1},
+        )
+        assert row, tier
+        by_tier[tier] = row
+    assert by_tier["free"]["id"] != by_tier["service_provider_free"]["id"]
     assert by_tier["free"].get("stripe_subscription_id") is None
     assert by_tier["service_provider_free"].get("stripe_subscription_id") is None
     assert by_tier["free"]["status"] == "active"

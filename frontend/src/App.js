@@ -117,6 +117,7 @@ import AdminIntegrations from "./pages/admin/AdminIntegrations";
 import AdminSettings from "./pages/admin/AdminSettings";
 import AdminLogin from "./pages/admin/AdminLogin";
 import AdminMonitoringProof from "./pages/admin/AdminMonitoringProof";
+import BarnAccess from "./pages/BarnAccess";
 
 const Protected = ({ children }) => {
   const { user, loading } = useAuth();
@@ -419,6 +420,7 @@ function App() {
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/import" element={permit(<BulkImport />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/support" element={<Support />} />
+              <Route path="/barn-access" element={<BarnAccess />} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
