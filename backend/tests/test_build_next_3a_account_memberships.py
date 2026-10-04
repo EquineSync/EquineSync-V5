@@ -62,6 +62,12 @@ class FakeMemberships:
     async def create_index(self, *args, **kwargs):
         self.indexes.append((args, kwargs))
 
+    async def find_one(self, filt, projection=None):
+        for doc in self.docs.values():
+            if all(doc.get(k) == v for k, v in filt.items()):
+                return dict(doc)
+        return None
+
     async def update_one(self, filt, update, *, upsert=False):
         key = filt["compatibility_key"]
         self.updates.append((filt, update))
@@ -263,3 +269,25 @@ def test_bn3a_is_wired_without_replacing_current_auth_or_tenancy():
     assert "return user.get(\"barn_id\") or PRIMARY_BARN_ID" in tenancy_src
     assert MEMBERSHIP_COLLECTION not in auth_src
     assert MEMBERSHIP_COLLECTION not in tenancy_src
+
+
+def test_a_private_workspace_is_a_personal_account_and_the_mirror_yields_primary_to_an_invite_row():
+    """F-30-4: a signup that has not created or joined a barn (FD-2026-10-02-44)
+    is not a facility member; and one person holds one primary membership per
+    account, which an accepted invite's own row keeps."""
+    private = compatibility_membership_from_user(
+        {"id": "u-1", "role": "horse_owner", "barn_id": "acct_owner_abc", "workspace": "private"}, generated_at="2026-10-04T00:00:00+00:00")
+    assert (private["account_type"], private["account_id"], private["barn_id"]) == ("individual_owner", "acct_owner_abc", None)
+    in_barn = compatibility_membership_from_user(
+        {"id": "u-2", "role": "trainer", "barn_id": "barn-1", "workspace": "barn"}, generated_at="2026-10-04T00:00:00+00:00")
+    assert (in_barn["account_type"], in_barn["barn_id"]) == ("facility", "barn-1")
+
+    db = FakeDb()
+    db.account_memberships.docs["invite:barn-1:u-2:trainer"] = {
+        "compatibility_key": "invite:barn-1:u-2:trainer", "user_id": "u-2", "source": "invite", "account_id": "barn-1", "is_primary": True}
+    asyncio.run(backfill_account_memberships_from_users(
+        db, users=[{"id": "u-2", "role": "trainer", "barn_id": "barn-1"}, {"id": "u-3", "role": "groom", "barn_id": "barn-1"}]))
+    assert db.account_memberships.docs["users_mirror:u-2"]["is_primary"] is False
+    assert db.account_memberships.docs["users_mirror:u-3"]["is_primary"] is True
+    assert db.account_memberships.docs["invite:barn-1:u-2:trainer"]["is_primary"] is True
+
