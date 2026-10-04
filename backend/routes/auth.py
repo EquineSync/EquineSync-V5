@@ -51,7 +51,7 @@ from core.auth_tokens import (
     PURPOSE_EMAIL_VERIFY,
 )
 from core.login_attempts import check_lockout, record_failure, clear_attempts
-from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id, facility_status_for
+from core.tenancy import PRIMARY_BARN_ID, find_barn_doc, resolve_barn_id, facility_status_for
 from core import barn_joining
 from core.dunning import dunning_status_for
 from core import audit
@@ -190,6 +190,15 @@ def user_safe(user: dict) -> dict:
 async def user_safe_with_context(db, user: dict) -> dict:
     safe = user_safe(user)
     role = (safe.get("role") or "").strip().lower()
+    # The Settings account card shows the barn's name, falling back to its id;
+    # the response never carried the name, so production showed the id.
+    if safe.get("barn_id") and not safe.get("barn_name"):
+        try:
+            barn = await find_barn_doc(db, safe["barn_id"], {"_id": 0, "name": 1})
+        except Exception:  # a store with no barns answers no name; the id still shows
+            barn = None
+        if barn and barn.get("name"):
+            safe["barn_name"] = barn["name"]
     if role in {"admin", "barn_owner"} and not safe.get("platform_role"):
         progress = await db.onboarding_progress.find_one(
             {"user_id": safe["id"]}, {"_id": 0, "completed": 1}
