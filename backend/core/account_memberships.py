@@ -111,13 +111,17 @@ def compatibility_membership_from_user(
     role = _clean_role(user)
     barn_id = resolve_barn_id(user)
     role_status = ((user or {}).get("role_status") or "active").strip().lower()
+    # FD-2026-10-02-44: a signup that has not created or joined a barn lives in
+    # a private workspace. That is a personal account, not a facility, and it
+    # has no barn (F-30-4: the mirror used to call every row a facility).
+    private = (user or {}).get("workspace") == "private"
     return {
         "id": membership_id_for_key(key),
         "compatibility_key": key,
         "source": SOURCE_USERS_MIRROR,
         "account_id": barn_id,
-        "account_type": ACCOUNT_TYPE_FACILITY,
-        "barn_id": barn_id,
+        "account_type": ACCOUNT_TYPE_INDIVIDUAL_OWNER if private else ACCOUNT_TYPE_FACILITY,
+        "barn_id": None if private else barn_id,
         "user_id": user["id"],
         "role": role,
         "role_status": role_status,
@@ -250,6 +254,15 @@ async def backfill_account_memberships_from_users(
             continue
         scanned += 1
         doc = compatibility_membership_from_user(user, generated_at=generated_at)
+        # F-30-4b: an accepted invite writes its own primary membership for a
+        # new account, and the mirror then wrote a second primary row for the
+        # same person in the same barn. One primary per person per account:
+        # the explicit invite row keeps it, the mirror yields.
+        if await db[MEMBERSHIP_COLLECTION].find_one(
+            {"user_id": user["id"], "source": SOURCE_INVITE, "account_id": doc["account_id"], "is_primary": True},
+            {"_id": 0, "id": 1},
+        ):
+            doc["is_primary"] = False
         created_at = user.get("created_at") or generated_at
         # Keep startup truly idempotent: only write when the projected mirror
         # fields have changed, instead of bumping `updated_at` on every boot.
