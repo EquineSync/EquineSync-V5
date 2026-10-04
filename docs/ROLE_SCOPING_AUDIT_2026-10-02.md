@@ -116,3 +116,13 @@ production is hers, staff, UAT-seeded or from a proof run: no outside users.
 | F-30-7 | Proof runs do not mark every account they create | Open: Directive 31 lists and removes the leftovers on the founder's approval |
 | F-30-8 | Review-queue approve and reject wrote no audit row | Fixed: `admin.review_queue.approved` / `.rejected` |
 
+## Standing rule SR-05 (accepted 3 Oct 2026, FD-2026-10-03-45)
+
+Every operator write to a production datastore carries its own `audit_log`
+row in the same change list, written in the same apply, with before and after
+values. A script under SR-04 writes its rows itself (`core/barn_unification.py`
+after F-29-1 is the pattern); a hand-run write uses
+`operator.user_record_changed` or an action the directive names, with
+`actor_role: "(operator)"` and the evidence path in metadata. A directive that
+asks for a write without naming its audit row is incomplete.
+
