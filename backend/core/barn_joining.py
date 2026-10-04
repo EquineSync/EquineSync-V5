@@ -200,3 +200,70 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, approve: bool, re
     await db[COLLECTION].update_one({"id": request_id}, {"$set": {**decision, "status": "approved"}})
     await db[COLLECTION].update_many({"user_id": requester["id"], "status": "pending"}, {"$set": {"status": "withdrawn", "decided_at": now}})
     return await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
+
+
+# ---- Moving the accounts already in the old shared barn (FD-2026-10-04-46) ---
+
+SHARED_BARN_ID = "primary"
+MOVE_AUDIT_ACTION = "operator.user_moved_to_private_workspace"
+# Collections that would hold a barn's working records. The shared barn was
+# never a real barn; if any of these has rows there, the move stops so nothing
+# is stranded behind an account that has left.
+_BARN_RECORD_COLLECTIONS = ("horses", "riders", "invoices", "lessons", "training", "medications", "owners", "student_profiles")
+# A staff role belongs to a barn; alone in a private workspace it means
+# nothing. Such an account is reported, not moved.
+_MOVABLE_ROLES = frozenset({"horse_owner", "rider", "parent", "trainer", "barn_owner", "service_provider", "veterinarian", "farrier"})
+
+
+def _in_shared_barn(user: Dict[str, Any]) -> bool:
+    return (user.get("barn_id") or SHARED_BARN_ID) == SHARED_BARN_ID and user.get("workspace") != WORKSPACE_PRIVATE
+
+
+async def move_shared_barn_accounts(db, *, apply: bool, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Give every non-suspended account still in the old shared barn the
+    private workspace a new signup gets. Ids, roles and counts only in the
+    report. Each move writes its own audit row (SR-05). Suspended accounts
+    stay where they are. A second run finds nothing to do."""
+    stamp = (now or datetime.now(timezone.utc)).isoformat()
+    report: Dict[str, Any] = {"apply": apply, "moved": [], "skipped_suspended": [], "skipped_staff_role": [],
+                              "blocked_by_barn_records": {}}
+    for name in _BARN_RECORD_COLLECTIONS:
+        count = await db[name].count_documents({"barn_id": SHARED_BARN_ID})
+        if count:
+            report["blocked_by_barn_records"][name] = count
+    if report["blocked_by_barn_records"]:
+        return report  # nothing is moved while the shared barn holds working records
+    users = await db.users.find({"$or": [{"barn_id": SHARED_BARN_ID}, {"barn_id": None}, {"barn_id": ""}]},
+                                {"_id": 0, "password_hash": 0}).to_list(length=10000)
+    for user in users:
+        if not user.get("id") or not _in_shared_barn(user):
+            continue
+        role = barn_scope.role_of(user)
+        if (user.get("account_status") or "").strip().lower() == "suspended":
+            report["skipped_suspended"].append({"user_id": user["id"], "role": role})
+            continue
+        if role not in _MOVABLE_ROLES:
+            report["skipped_staff_role"].append({"user_id": user["id"], "role": role})
+            continue
+        fields = signup_workspace_fields(user)
+        before = {"barn_id": user.get("barn_id"), "workspace": user.get("workspace")}
+        after = {"barn_id": fields["barn_id"], "workspace": fields["workspace"]}
+        report["moved"].append({"user_id": user["id"], "role": role, "platform_role": user.get("platform_role") or None,
+                                "from_barn_id": before["barn_id"], "to_workspace_id": after["barn_id"]})
+        if not apply:
+            continue
+        result = await db.users.update_one(
+            {"id": user["id"], "barn_id": user.get("barn_id")},  # guarded on the value that was read
+            {"$set": {**fields, "previous_workspace_id": SHARED_BARN_ID, "moved_from_shared_barn_at": stamp}})
+        if getattr(result, "matched_count", 1) == 0:
+            report["moved"][-1]["skipped_changed_since_read"] = True
+            continue
+        await db.audit_log.insert_one({
+            "ts": stamp, "action": MOVE_AUDIT_ACTION, "actor_email": "(operator)", "actor_role": "(operator)",
+            "resource_type": "user", "resource_id": user["id"], "barn_id": SHARED_BARN_ID, "outcome": "success",
+            "metadata": {"decision": "FD-2026-10-04-46", "fields": {k: {"before": before[k], "after": after[k]} for k in after},
+                         "script": "scripts/move_shared_barn_accounts.py"},
+        })
+        await backfill_account_memberships_from_users(db, users=[{**user, **fields}])
+    return report
+

@@ -191,3 +191,66 @@ def test_staff_roles_join_by_invitation_and_an_approval_closes_other_open_reques
     assert next(r for r in db.barn_join_requests.rows if r["id"] == second)["status"] == "withdrawn"
     assert _client(db, OTHER_MANAGER).post(f"/api/barn-join-requests/{second}/approve").status_code == 409
     assert _user(db, "u-t")["barn_id"] == "barn-est" and _user(db, "u-t")["role"] == "trainer"
+
+
+# ---- FD-2026-10-04-46: the accounts already in the old shared barn ----------
+
+def _shared_db() -> _RichDB:
+    db = _RichDB()
+    db.users.rows += [
+        {"id": "u-owner", "role": "horse_owner", "barn_id": "primary", "email": "o@x.test"},
+        {"id": "u-super", "role": "horse_owner", "barn_id": "primary", "platform_role": "super_admin", "email": "s@x.test"},
+        {"id": "u-nobarn", "role": "service_provider", "barn_id": None, "email": "n@x.test"},
+        {"id": "u-suspended", "role": "horse_owner", "barn_id": "primary", "account_status": "suspended"},
+        {"id": "u-staff", "role": "groom", "barn_id": "primary"},
+        {"id": "u-elsewhere", "role": "horse_owner", "barn_id": "barn-est"},
+        {"id": "u-new", "role": "rider", **bj.signup_workspace_fields({"id": "u-new"})},
+    ]
+    return db
+
+
+def test_the_dry_run_lists_who_would_move_and_writes_nothing():
+    import asyncio
+    db = _shared_db()
+    report = asyncio.run(bj.move_shared_barn_accounts(db, apply=False))
+    assert sorted(m["user_id"] for m in report["moved"]) == ["u-nobarn", "u-owner", "u-super"]
+    assert report["skipped_suspended"] == [{"user_id": "u-suspended", "role": "horse_owner"}]
+    assert report["skipped_staff_role"] == [{"user_id": "u-staff", "role": "groom"}]
+    assert next(m for m in report["moved"] if m["user_id"] == "u-super")["platform_role"] == "super_admin"
+    assert all("email" not in m for m in report["moved"])
+    assert _user(db, "u-owner")["barn_id"] == "primary" and db.audit_log.rows == []
+
+
+def test_apply_moves_each_account_to_its_own_workspace_with_an_audit_row_and_is_idempotent():
+    import asyncio
+    db = _shared_db()
+    report = asyncio.run(bj.move_shared_barn_accounts(db, apply=True))
+    assert len(report["moved"]) == 3
+    for uid in ("u-owner", "u-super", "u-nobarn"):
+        moved = _user(db, uid)
+        assert moved["barn_id"] == bj.private_workspace_id({"id": uid}) and moved["workspace"] == "private"
+        assert moved["previous_workspace_id"] == "primary"
+    assert _user(db, "u-super")["platform_role"] == "super_admin"  # the platform role is untouched
+    assert len({_user(db, u)["barn_id"] for u in ("u-owner", "u-super", "u-nobarn")}) == 3
+    for uid in ("u-suspended", "u-staff"):
+        assert _user(db, uid)["barn_id"] == "primary"
+    assert _user(db, "u-elsewhere")["barn_id"] == "barn-est"
+    rows = {r["resource_id"]: r for r in db.audit_log.rows}
+    assert set(rows) == {"u-owner", "u-super", "u-nobarn"}
+    row = rows["u-nobarn"]
+    assert row["action"] == "operator.user_moved_to_private_workspace" and row["actor_role"] == "(operator)"
+    assert row["metadata"]["fields"]["barn_id"] == {"before": None, "after": bj.private_workspace_id({"id": "u-nobarn"})}
+    assert sorted(m["id"] for m in MIRRORED) == ["u-nobarn", "u-owner", "u-super"]
+
+    again = asyncio.run(bj.move_shared_barn_accounts(db, apply=True))
+    assert again["moved"] == [] and len(db.audit_log.rows) == 3
+
+
+def test_nobody_moves_while_the_shared_barn_holds_working_records():
+    import asyncio
+    db = _shared_db()
+    db.horses.rows.append({"id": "h-1", "barn_id": "primary", "name": "Stray"})
+    report = asyncio.run(bj.move_shared_barn_accounts(db, apply=True))
+    assert report["blocked_by_barn_records"] == {"horses": 1} and report["moved"] == []
+    assert _user(db, "u-owner")["barn_id"] == "primary" and db.audit_log.rows == []
+
