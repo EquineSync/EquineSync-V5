@@ -33,13 +33,23 @@ export const normalizeInvoiceForDisplay = (inv) => {
 
 // Purely visual "past due" hint — true only for OPEN invoices whose due_date is
 // before today. Never mutates status (no client-side status invention).
-export const isPastDue = (inv) => {
+// A date-only due date ("2026-10-03") is a calendar day, not an instant.
+// `new Date("2026-10-03")` is midnight UTC, which in the Americas is still the
+// evening before, so an invoice read "Past due" on its own due date (seen on
+// production 3 Oct 2026). Read it as a local calendar day instead.
+export const dueDateAsLocalDay = (value) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ""));
+  const due = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(value);
+  return Number.isNaN(due.getTime()) ? null : due;
+};
+
+export const isPastDue = (inv, now = new Date()) => {
   if (!inv || inv.status !== "open" || !inv.due_date) return false;
-  const due = new Date(inv.due_date);
-  if (Number.isNaN(due.getTime())) return false;
-  const today = new Date();
+  const due = dueDateAsLocalDay(inv.due_date);
+  if (!due) return false;
+  const today = new Date(now);
   today.setHours(0, 0, 0, 0);
-  return due < today;
+  return due < today;  // past due from the day after the due date
 };
 
 export const statusTone = (s) =>
