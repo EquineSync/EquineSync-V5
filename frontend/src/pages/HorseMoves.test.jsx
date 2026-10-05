@@ -60,3 +60,13 @@ test("a move waiting on me is shown first; a completed one says what happened to
   await userEvent.click(screen.getByTestId("horse-move-delete-m2"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horse-moves/m2/delete-retained", {}));
 });
+
+test("a trainer who no longer has the horse can delete their own training records", async () => {
+  wire([{ id: "m3", kind: "trainer", status: "completed", horse_name: "Bella", to_trainer_name: "Blake", from_trainer_name: "Avery", initiated_by_name: "Morgan", created_at: "2026-10-05T10:00:00Z", can_delete_own_training: true }]);
+  jest.spyOn(window, "confirm").mockReturnValue(true);
+  render(<MemoryRouter><HorseMoves /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-move-delete-training-m3"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horse-moves/m3/delete-my-training", {}));
+  expect(screen.queryByTestId("horse-move-delete-m3")).not.toBeInTheDocument();
+});
+

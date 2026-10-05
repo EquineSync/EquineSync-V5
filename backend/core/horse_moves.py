@@ -51,9 +51,12 @@ CARRIED_FIELDS: Dict[str, tuple] = {
     "injuries": ("title", "description", "status", "severity", "start_date", "rehab_plan"),
     "wellness": ("appetite", "water_intake", "energy", "body_condition", "coat_quality", "notes", "status"),
 }
-# What the old barn may delete once the horse has gone: the copies above, plus
-# its own working notes that never travelled.
-RETAINED_COLLECTIONS = tuple(CARRIED_FIELDS) + ("horse_daily_check_logs", "horse_ledger_alerts", "training", "feed_tasks")
+# What the old barn's management may delete once the horse has gone: the
+# records copied above, plus the barn's own working notes that never
+# travelled. A trainer's session records are the trainer's, not the barn's:
+# only that trainer removes them (`delete_own_training`), and a trainer never
+# touches the barn's records.
+RETAINED_COLLECTIONS = tuple(CARRIED_FIELDS) + ("horse_daily_check_logs", "horse_ledger_alerts", "feed_tasks")
 
 
 def _now() -> str:
@@ -219,11 +222,26 @@ async def _save(db, row: Dict[str, Any], user, action: str, fields: Dict[str, An
     return await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
 
 
+def _may_delete_own_training(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """A trainer who no longer has the horse may clear their own session
+    records for it: the trainer it was handed on from, or a trainer of the
+    barn it left."""
+    uid = user.get("id")
+    if row.get("status") != "completed" or barn_scope.role_of(user) != "trainer" or not uid:
+        return False
+    if uid in (row.get("training_deleted_by") or {}):
+        return False
+    if row.get("kind") == KIND_TRAINER:
+        return uid == row.get("from_trainer_user_id")
+    return user.get("barn_id") == row.get("source_barn_id")
+
+
 def view(user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
     out = {k: v for k, v in row.items() if k != "history"}
     out["can_answer"] = _may_answer(user, row)
     out["can_cancel"] = row.get("status") in OPEN_STATUSES and (
         user.get("id") == row.get("initiated_by_user_id") or user.get("id") in (row.get("owner_user_ids") or []))
+    out["can_delete_own_training"] = _may_delete_own_training(user, row)
     out["can_delete_retained"] = bool(
         row.get("kind") == KIND_FACILITY and row.get("status") == "completed" and not row.get("retained_deleted_at")
         and barn_scope.is_barn_management(user) and user.get("barn_id") == row.get("source_barn_id"))
@@ -354,3 +372,19 @@ async def delete_retained(db, user, move_id: str) -> Dict[str, Any]:
     saved = await _save(db, row, user, "retained_deleted", {"retained_deleted_at": _now(), "retained_deleted_by_user_id": user.get("id"),
                                                              "retained_deleted_counts": deleted})
     return view(user, saved)
+
+
+async def delete_own_training(db, user, move_id: str) -> Dict[str, Any]:
+    """A trainer removes their own session records for a horse that has left
+    their care. Nothing of the barn's, and nothing of another trainer's."""
+    row = await _load(db, user, move_id)
+    if not _may_delete_own_training(user, row):
+        raise HTTPException(403, "Only a trainer who no longer has this horse can remove their own session records for it")
+    uid = user["id"]
+    result = await db.training.delete_many({
+        "horse_id": row["horse_id"], "barn_id": row["source_barn_id"],
+        "$or": [{"trainer_id": uid}, {"trainer_user_id": uid}]})
+    done = dict(row.get("training_deleted_by") or {})
+    done[uid] = {"at": _now(), "count": getattr(result, "deleted_count", 0)}
+    return view(user, await _save(db, row, user, "own_training_deleted", {"training_deleted_by": done}))
+

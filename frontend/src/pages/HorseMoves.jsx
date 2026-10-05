@@ -42,6 +42,7 @@ function MoveRow({ move, onAct }) {
             </>
           )}
           {move.can_cancel && <button type="button" onClick={() => onAct(move, "cancel")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-cancel-${move.id}`}>Cancel</button>}
+          {move.can_delete_own_training && <button type="button" onClick={() => onAct(move, "delete-my-training")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-delete-training-${move.id}`}>Delete my training records</button>}
           {move.can_delete_retained && <button type="button" onClick={() => onAct(move, "delete-retained")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-delete-${move.id}`}>Delete the records we kept</button>}
         </div>
       </div>
@@ -95,7 +96,8 @@ export default function HorseMoves() {
   const act = async (move, verb) => {
     let body = {};
     if (verb === "decline") { const reason = window.prompt("Reason (optional, shown to the others involved)"); if (reason === null) return; body = { reason: reason.trim() || null }; }
-    if (verb === "delete-retained" && !window.confirm(`Permanently delete the records this barn kept about ${move.horse_name}? The new barn's copies are not affected. This cannot be undone.`)) return;
+    if (verb === "delete-my-training" && !window.confirm(`Permanently delete your own training records for ${move.horse_name}? The barn's records and other trainers' records are not affected. This cannot be undone.`)) return;
+    if (verb === "delete-retained" && !window.confirm(`Permanently delete the records this barn kept about ${move.horse_name}? Trainers' own training records and the new barn's copies are not affected. This cannot be undone.`)) return;
     if (verb === "approve" && move.status === "awaiting_destination" && !window.confirm(`Accept ${move.horse_name} into this barn? Its passport and care history come with it.`)) return;
     try { await api.post(`/horse-moves/${move.id}/${verb}`, body); load(); }
     catch (err) { fail(err, "Could not save"); }

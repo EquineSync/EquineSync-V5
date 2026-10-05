@@ -87,4 +87,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("horse_move.retained_records_deleted", user, request, row)
         return row
 
+    @router.post("/horse-moves/{move_id}/delete-my-training")
+    async def delete_my_training_records(move_id: str, request: Request, user=Depends(get_current_user)):
+        row = await hm.delete_own_training(db, user, move_id)
+        await _audit("horse_move.own_training_records_deleted", user, request, row)
+        return row
+
     return router

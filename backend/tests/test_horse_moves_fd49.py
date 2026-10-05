@@ -191,8 +191,9 @@ def test_the_old_barn_deletes_what_it_kept_only_when_its_management_chooses_to()
     gone = _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").json()
     assert gone["retained_deleted_counts"]["medications"] == 1 and gone["retained_deleted_counts"]["medication_logs"] == 1
     assert gone["can_delete_retained"] is False
-    for name in ("medications", "vet_records", "medication_logs", "horse_daily_check_logs", "training"):
+    for name in ("medications", "vet_records", "medication_logs", "horse_daily_check_logs"):
         assert not [r for r in db[name].rows if r.get("barn_id") == "barn-a"], name
+    assert [r["id"] for r in db.training.rows] == ["t-1"]  # a trainer's session records are not the barn's to delete
     assert len([m for m in db.medications.rows if m["barn_id"] == "barn-b"]) == 1  # the new barn's copy is untouched
     assert _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").status_code == 403
 
@@ -233,3 +234,34 @@ def test_trainer_move_refusals_and_who_sees_a_move():
         assert _client(db, outsider).get("/api/horse-moves").json() == []
     assert _client(db, MGR_A).post(f"/api/horse-moves/{mid}/cancel").status_code == 403
     assert _client(db, OLIVE).post(f"/api/horse-moves/{mid}/cancel").json()["status"] == "cancelled"
+
+
+def test_a_trainer_removes_only_their_own_session_records_and_never_the_barns():
+    db = _db()
+    db.training.rows.append({"id": "t-2", "barn_id": "barn-a", "horse_id": "h-1", "trainer_id": "tr-a2", "notes": "other trainer"})
+    db.training.rows.append({"id": "t-3", "barn_id": "barn-a", "horse_id": "h-other", "trainer_id": "tr-a1", "notes": "another horse"})
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    # not while the move is still open
+    assert _client(db, TR_A1).post(f"/api/horse-moves/{mid}/delete-my-training").status_code == 403
+    _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
+    for other in (MGR_A, OLIVE, TR_B, GROOM_A):
+        assert _client(db, other).post(f"/api/horse-moves/{mid}/delete-my-training").status_code in (403, 404), other["id"]
+    listed = next(m for m in _client(db, TR_A1).get("/api/horse-moves").json() if m["id"] == mid)
+    assert listed["can_delete_own_training"] is True and listed["can_delete_retained"] is False
+    assert _client(db, TR_A1).post(f"/api/horse-moves/{mid}/delete-retained").status_code == 403  # the barn's records are not a trainer's to delete
+    done = _client(db, TR_A1).post(f"/api/horse-moves/{mid}/delete-my-training").json()
+    assert done["training_deleted_by"]["tr-a1"]["count"] == 1 and done["can_delete_own_training"] is False
+    assert sorted(r["id"] for r in db.training.rows) == ["t-2", "t-3"]      # the other trainer's, and another horse's, stay
+    assert len([m for m in db.medications.rows if m["barn_id"] == "barn-a"]) == 1 and len(db.horse_daily_check_logs.rows) == 1
+    assert _client(db, TR_A1).post(f"/api/horse-moves/{mid}/delete-my-training").status_code == 403
+    assert _client(db, TR_A2).post(f"/api/horse-moves/{mid}/delete-my-training").json()["training_deleted_by"]["tr-a2"]["count"] == 1
+
+
+def test_after_a_change_of_trainer_the_old_trainer_may_clear_their_own_records():
+    db = _db()
+    mid = _client(db, MGR_A).post("/api/horse-moves/trainer", json={"horse_id": "h-1", "new_trainer_user_id": "tr-a2"}).json()["id"]
+    _client(db, TR_A2).post(f"/api/horse-moves/{mid}/approve")
+    assert _client(db, TR_A2).post(f"/api/horse-moves/{mid}/delete-my-training").status_code == 403  # the new trainer has the horse
+    assert _client(db, TR_A1).post(f"/api/horse-moves/{mid}/delete-my-training").json()["training_deleted_by"]["tr-a1"]["count"] == 1
+    assert db.training.rows == []
+
