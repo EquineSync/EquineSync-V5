@@ -10,6 +10,8 @@ import {
 import { Link } from "react-router-dom";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import OwnerWellbeingPanel from "../../components/OwnerWellbeingPanel";
+import { useAuth } from "../../context/AuthContext";
+import { BARN_ACCESS_ROUTE, needsBarnAccess } from "../../lib/roleLanding";
 
 const DASHBOARDS = {
   owner: {
@@ -61,6 +63,13 @@ const DASHBOARDS = {
 
 export default function PersonalDashboard({ profile }) {
   const config = DASHBOARDS[profile] || DASHBOARDS.owner;
+  const { user } = useAuth();
+  // FD-2026-10-02-44: an account still on its own (no barn yet) gets a working
+  // way to create a barn or ask to join one, in place of a greyed-out button
+  // that led nowhere. An account in a barn keeps its configured button.
+  const primary = needsBarnAccess(user)
+    ? { label: "Create a barn or join one", to: BARN_ACCESS_ROUTE }
+    : config.primary;
 
   return (
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid={config.testId}>
@@ -94,10 +103,10 @@ export default function PersonalDashboard({ profile }) {
       </div>
 
       <div className="mt-7 flex flex-wrap gap-3">
-        {config.primary.to ? (
-          <Link to={config.primary.to} className="btn-primary inline-flex items-center gap-2">
+        {primary && (primary.to ? (
+          <Link to={primary.to} className="btn-primary inline-flex items-center gap-2">
             <Heart className="w-4 h-4" />
-            {config.primary.label}
+            {primary.label}
           </Link>
         ) : (
           <button
@@ -106,9 +115,9 @@ export default function PersonalDashboard({ profile }) {
             className="btn-secondary inline-flex items-center gap-2 opacity-70 cursor-not-allowed"
           >
             <Heart className="w-4 h-4" />
-            {config.primary.label}
+            {primary.label}
           </button>
-        )}
+        ))}
         <Link to="/messaging" className="btn-secondary inline-flex items-center gap-2">
           <MessageSquare className="w-4 h-4" />
           Messages
