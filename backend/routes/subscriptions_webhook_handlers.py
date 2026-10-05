@@ -42,11 +42,19 @@ STATUS_RETRY_502 = "retry_502"
 STATUS_METADATA_MISSING_RETRYABLE = "metadata_missing_retryable"
 STATUS_METADATA_MISSING_PERMANENT = "metadata_missing_permanent"
 STATUS_UNKNOWN_EVENT = "unknown_event"
+# F-32-1 (5 Oct 2026): Stripe delivers every platform event of a subscribed
+# type to this endpoint, including the checkout session and payment intent of
+# a one-time Connect payment (a barn invoice, a lesson package, a provider
+# invoice). Those belong to their own endpoints. They are acknowledged here
+# and recorded as not ours, never refused: refusing a payment intent that
+# will never match a subscription made Stripe retry it for days.
+STATUS_NOT_SUBSCRIPTION = "not_subscription_event"
 
 SHORT_CIRCUIT_STATUSES = {
     STATUS_OK,
     STATUS_UNKNOWN_EVENT,
     STATUS_METADATA_MISSING_PERMANENT,
+    STATUS_NOT_SUBSCRIPTION,
 }
 REPLAY_STATUSES = {
     STATUS_RETRY_502,
@@ -164,6 +172,24 @@ def _stale_lock_seconds() -> int:
 
 class _TransientStripeError(RuntimeError):
     """Marker raised by handlers to signal 'mark retry_502 and 502 the response'."""
+
+
+class _NotSubscriptionEvent(RuntimeError):
+    """Raised by a handler for an event that belongs to a one-time Connect
+    payment, not to a subscription. Acknowledged with 200 and recorded."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(reason)
+
+
+def _is_connect_payment(obj: dict) -> bool:
+    """A one-time payment collected for a connected account: every barn
+    invoice, lesson package and provider invoice is a destination charge with
+    a platform fee. A subscription's own payment never carries these."""
+    transfer = obj.get("transfer_data") or {}
+    return bool((isinstance(transfer, dict) and transfer.get("destination"))
+                or obj.get("application_fee_amount") or obj.get("on_behalf_of"))
 
 
 class _MetadataMissing(RuntimeError):
@@ -291,6 +317,9 @@ async def process_event(db, event: dict) -> tuple[int, dict]:
     handler = _HANDLERS[event_type]
     try:
         barn_id, summary_parts = await handler(db, event)
+    except _NotSubscriptionEvent as ex:
+        await _finalize(db, event_id, STATUS_NOT_SUBSCRIPTION, summary=_summary(event_type, ex.reason), barn_id=None)
+        return 200, {"received": True, "handled": False, "type": event_type, "status": STATUS_NOT_SUBSCRIPTION}
     except _MetadataMissing as ex:
         if ex.retryable:
             # Codex round-3 #1: retryable metadata miss MUST return non-2xx
@@ -459,6 +488,8 @@ async def _h_checkout_session_completed(db, event):
     stripe_subscription_id = session.get("subscription")
     plan_tier_code = normalize_plan_code(metadata.get("plan_tier_code"))
     billing_cycle = metadata.get("billing_cycle")
+    if not stripe_subscription_id and (session.get("mode") or "") == "payment":
+        raise _NotSubscriptionEvent("one-time checkout; handled by its own endpoint")
     if not (barn_id and stripe_subscription_id and plan_tier_code):
         # 15.A contract: this metadata is always present on OUR sessions.
         raise _MetadataMissing(retryable=False, reason="missing required metadata")
@@ -975,6 +1006,8 @@ async def _h_payment_intent(db, event):
             if sub:
                 barn_id = sub.get("barn_id")
                 sub_id = sub.get("stripe_subscription_id")
+    if not barn_id and not invoice_id and _is_connect_payment(obj):
+        raise _NotSubscriptionEvent("connect payment; handled by its own endpoint")
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="invoice/subscription not synced for payment_intent")
     event_type = (event.get("type") or "")
