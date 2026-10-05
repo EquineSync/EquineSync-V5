@@ -24,6 +24,19 @@ async def resolve_read_facility_barn_id(
     Unauthorized or non-facility selected contexts return a generic 404 for
     product reads so callers cannot probe facility existence.
     """
+    # FD-2026-10-05-50: the request's barn is decided once, in
+    # `core.auth.get_current_user` (home barn, or the barn named in
+    # `X-Active-Barn` after its membership is checked). A read that names no
+    # account uses that barn. Before this, these pilot reads resolved a barn
+    # from the membership rows on their own, which ignored the switcher and,
+    # once a private workspace was mirrored as a personal account (#330),
+    # answered 404 to a person reading their own workspace.
+    if not account_id and user.get("barn_id") and user.get("home_barn_id"):
+        barn_id = user["barn_id"]
+        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "status": 1})
+        if barn and (barn.get("status") or "").strip().lower() == "disabled" and platform_role(user) not in PLATFORM_ROLES:
+            raise HTTPException(status_code=403, detail="Facility unavailable")
+        return barn_id
     body = await resolve_active_context(db, user, requested_account_id=account_id)
     context = body.get("active_context")
     if not is_facility_context(context):

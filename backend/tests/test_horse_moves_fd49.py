@@ -165,6 +165,9 @@ def test_the_owners_account_follows_the_horse_unless_another_horse_stays():
     done = _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve").json()
     assert done["owner_account_outcome"] == "stays_other_horses" and done["owner_other_horses_at_source"] is True
     assert _user(db, "olive")["barn_id"] == "barn-a" and _horse(db)["barn_id"] == "barn-b"
+    # FD-2026-10-05-50: the account stays home and gains a membership at the new barn
+    extra = [m for m in db.account_memberships.rows if m["user_id"] == "olive"]
+    assert [(m["barn_id"], m["role"], m["membership_status"], m["is_primary"]) for m in extra] == [("barn-b", "horse_owner", "active", False)]
 
 
 def test_a_receiving_trainer_takes_the_horse_into_their_program_and_decline_changes_nothing():
@@ -264,4 +267,22 @@ def test_after_a_change_of_trainer_the_old_trainer_may_clear_their_own_records()
     assert _client(db, TR_A2).post(f"/api/horse-moves/{mid}/delete-my-training").status_code == 403  # the new trainer has the horse
     assert _client(db, TR_A1).post(f"/api/horse-moves/{mid}/delete-my-training").json()["training_deleted_by"]["tr-a1"]["count"] == 1
     assert db.training.rows == []
+
+
+def test_a_horse_that_goes_away_and_comes_back_does_not_arrive_with_its_history_twice():
+    db = _db()
+    out = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    _client(db, MGR_B).post(f"/api/horse-moves/{out}/approve")
+    # the new barn adds a record of its own while the horse is there
+    db.vet_records.rows.append({"id": "vet-b", "barn_id": "barn-b", "horse_id": "h-1", "type": "exam", "title": "Recheck", "date": "2026-10-20"})
+    back = _client(db, OLIVE).post("/api/horse-moves/facility", json={"horse_id": "h-1", "destination_barn_id": "barn-a"}).json()["id"]
+    done = _client(db, MGR_A).post(f"/api/horse-moves/{back}/approve").json()
+    assert done["status"] == "completed" and _horse(db)["barn_id"] == "barn-a"
+    assert done["carried_counts"] == {"medications": 0, "vet_records": 1, "farrier_history": 0, "injuries": 0, "wellness": 0}
+    at_a = [v["title"] for v in db.vet_records.rows if v["barn_id"] == "barn-a"]
+    assert sorted(at_a) == ["Lameness", "Recheck"]                      # the original once, plus what barn B added
+    assert len([m for m in db.medications.rows if m["barn_id"] == "barn-a"]) == 1
+    # and a second round trip adds nothing more
+    again = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    assert _client(db, MGR_B).post(f"/api/horse-moves/{again}/approve").json()["carried_counts"]["vet_records"] == 0
 

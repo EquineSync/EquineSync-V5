@@ -21,9 +21,21 @@ export const tokens = {
 
 export const api = axios.create({ baseURL: API });
 
+// FD-2026-10-05-50: one sign-in, several barns. The barn the person chose to
+// work in travels on every request; the server checks the membership each
+// time, so this is a preference, never a permission.
+const ACTIVE_BARN_KEY = "equine_active_barn";
+export const activeBarn = {
+  get: () => { try { return localStorage.getItem(ACTIVE_BARN_KEY) || null; } catch { return null; } },
+  set: (barnId) => { try { if (barnId) localStorage.setItem(ACTIVE_BARN_KEY, barnId); else localStorage.removeItem(ACTIVE_BARN_KEY); } catch { /* storage unavailable */ } },
+  clear: () => { try { localStorage.removeItem(ACTIVE_BARN_KEY); } catch { /* storage unavailable */ } },
+};
+
 api.interceptors.request.use((config) => {
   const token = tokens.getAccess();
   if (token) config.headers.Authorization = `Bearer ${token}`;
+  const barn = activeBarn.get();
+  if (barn) config.headers["X-Active-Barn"] = barn;
   return config;
 });
 
@@ -43,6 +55,13 @@ api.interceptors.response.use(
   async (error) => {
     const original = error?.config || {};
     const status = error?.response?.status;
+    // The chosen barn is no longer one this person belongs to (the membership
+    // ended): fall back to the home barn rather than fail every request.
+    if (status === 403 && error?.response?.data?.detail === "You are not a member of that barn" && activeBarn.get()) {
+      activeBarn.clear();
+      if (typeof window !== "undefined") window.location.reload();
+      return Promise.reject(error);
+    }
     const isAuthEndpoint =
       original.url && (original.url.includes("/auth/login") ||
                        original.url.includes("/auth/refresh") ||

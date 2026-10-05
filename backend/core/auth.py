@@ -114,6 +114,12 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
     # Phase 4A: attach the authoritative barn scope from the user doc
     # (source of truth — never the JWT claim; missing => primary, legacy-safe).
     user["barn_id"] = resolve_barn_id(user)
+    # FD-2026-10-05-50: one sign-in, several barns. The client may name another
+    # barn the person is a member of; the membership is checked here, on every
+    # request, and the request then runs in that barn with that membership's
+    # role. With no header the person is in their home barn, as before.
+    from core.active_barn import HEADER as _ACTIVE_BARN_HEADER, apply_active_barn
+    await apply_active_barn(db, user, request.headers.get(_ACTIVE_BARN_HEADER) if request is not None else None)
     # G1 WS-E (ES-FEAT-IDENTITY-012): capabilities delegated to this user right now.
     from core.delegation import active_delegated_capabilities
     user["delegated_capabilities"] = await active_delegated_capabilities(db, user)
