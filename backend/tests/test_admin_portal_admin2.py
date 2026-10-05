@@ -457,3 +457,12 @@ def test_admin_portal_components_use_only_approved_color_tokens():
         f"Use only Midnight Graphite / Slate Navy / Frost White / Smoky Lilac "
         f"(equinesync.* tokens). Offenders: {offenders}"
     )
+
+
+def test_stuck_in_retry_counts_only_events_still_unprocessed():
+    """An event replayed three times that then succeeded is not stuck."""
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "routes" / "admin_portal" / "dashboard.py").read_text()
+    assert '{"retry_count": {"$gte": 3}, "processing_status": {"$ne": "processed"}}' in src
+    assert '{"retry_count": {"$gte": 3}},' not in src
+
