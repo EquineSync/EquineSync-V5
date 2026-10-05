@@ -67,3 +67,94 @@ def test_an_invite_whose_barn_exists_nowhere_is_refused_not_rebound(client, isol
     assert accepted.status_code == 409, accepted.text
     assert "no longer exists" in accepted.json()["detail"]
     assert db.users.find_one({"email": email}) is None
+
+
+
+# ---- FD-2026-10-05-47: an account a barn adds belongs to that barn ----------
+
+def _seed(db, role, barn_id, **extra):
+    uid = f"u_{uuid.uuid4().hex[:10]}"
+    db.users.insert_one({"id": uid, "email": f"{uid}@example.com", "full_name": role, "role": role, "barn_id": barn_id,
+                         "password_hash": hash_pwd("securepass1"), "email_verified": True, **extra})
+    return uid, {"Authorization": f"Bearer {create_token(uid, role, barn_id)}"}
+
+
+def _invite(client, headers, email, role, monkeypatch):
+    monkeypatch.setenv("RESEND_API_KEY", "")
+    return client.post("/api/invites", headers=headers, json={"email": email, "role": role, "full_name": "Invited"})
+
+
+def _accept(client, invite_response, password="securepass1"):
+    token = parse_qs(urlparse(invite_response.json()["dev_accept_url"]).query)["token"][0]
+    return client.post("/api/invites/accept", json={"token": token, "password": password, "full_name": "Invited"})
+
+
+def test_a_new_account_added_by_a_barn_is_in_that_barn_and_is_never_offered_create_or_join(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    barn_id = f"barn_{uuid.uuid4().hex[:8]}"
+    db.barns.insert_one({"id": barn_id, "name": "Inviting Barn"})
+    _, admin = _seed(db, "admin", barn_id)
+    email = f"o_{uuid.uuid4().hex[:8]}@example.com"
+    accepted = _accept(client, _invite(client, admin, email, "horse_owner", monkeypatch))
+    assert accepted.status_code == 200, accepted.text
+    user = db.users.find_one({"email": email})
+    assert user["barn_id"] == barn_id and user.get("workspace") != "private"
+    mine = client.get("/api/barn-access", headers={"Authorization": f"Bearer {accepted.json()['token']}"}).json()
+    assert mine["workspace"] == "barn" and mine["can_create_barn"] is False and mine["can_request_to_join"] is False
+
+
+def test_an_account_that_signed_up_on_its_own_is_attached_to_the_barn_that_invites_it(client, isolated_app_database, monkeypatch):
+    from core import barn_joining
+    db = isolated_app_database
+    barn_id = f"barn_{uuid.uuid4().hex[:8]}"
+    db.barns.insert_one({"id": barn_id, "name": "Inviting Barn"})
+    _, admin = _seed(db, "admin", barn_id)
+    uid = f"u_{uuid.uuid4().hex[:10]}"
+    email = f"{uid}@example.com"
+    private = barn_joining.signup_workspace_fields({"id": uid})
+    db.users.insert_one({"id": uid, "email": email, "full_name": "Solo", "role": "rider", "password_hash": hash_pwd("securepass1"),
+                         "email_verified": True, **private})
+    accepted = _accept(client, _invite(client, admin, email, "horse_owner", monkeypatch))
+    assert accepted.status_code == 200, accepted.text
+    user = db.users.find_one({"id": uid})
+    assert (user["barn_id"], user["role"], user["workspace"]) == (barn_id, "horse_owner", "barn")
+    assert user["previous_workspace_id"] == private["barn_id"]
+    membership = db.account_memberships.find_one({"user_id": uid, "source": "invite"})
+    assert membership["barn_id"] == barn_id and membership["is_primary"] is True
+
+
+def test_an_account_already_in_another_barn_is_not_moved_by_an_invitation(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    barn_a, barn_b = f"barn_{uuid.uuid4().hex[:8]}", f"barn_{uuid.uuid4().hex[:8]}"
+    db.barns.insert_many([{"id": barn_a, "name": "A"}, {"id": barn_b, "name": "B"}])
+    _, admin_b = _seed(db, "admin", barn_b)
+    uid, _ = _seed(db, "trainer", barn_a)
+    email = db.users.find_one({"id": uid})["email"]
+    accepted = _accept(client, _invite(client, admin_b, email, "horse_owner", monkeypatch))
+    assert accepted.status_code == 200, accepted.text
+    user = db.users.find_one({"id": uid})
+    assert user["barn_id"] == barn_a and user["role"] == "trainer"
+
+
+def test_a_trainer_invites_clients_into_their_barn_and_not_staff(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    barn_id = f"barn_{uuid.uuid4().hex[:8]}"
+    db.barns.insert_one({"id": barn_id, "name": "Trainer's Barn"})
+    trainer_id, trainer = _seed(db, "trainer", barn_id)
+    _, other_trainer = _seed(db, "trainer", barn_id)
+    _, groom = _seed(db, "groom", barn_id)
+    for role in ("groom", "barn_manager", "admin", "trainer"):
+        assert _invite(client, trainer, f"x_{uuid.uuid4().hex[:6]}@example.com", role, monkeypatch).status_code == 403, role
+    assert _invite(client, groom, f"x_{uuid.uuid4().hex[:6]}@example.com", "rider", monkeypatch).status_code == 403
+    email = f"r_{uuid.uuid4().hex[:8]}@example.com"
+    sent = _invite(client, trainer, email, "rider", monkeypatch)
+    assert sent.status_code == 200 and sent.json()["barn_id"] == barn_id
+    assert [i["email"] for i in client.get("/api/invites", headers=trainer).json()] == [email]
+    assert client.get("/api/invites", headers=other_trainer).json() == []
+    assert client.post(f"/api/invites/{sent.json()['id']}/revoke", headers=other_trainer).status_code == 404
+    accepted = _accept(client, sent)
+    assert accepted.status_code == 200
+    user = db.users.find_one({"email": email})
+    assert user["barn_id"] == barn_id and user["role"] == "rider" and user.get("workspace") != "private"
+    assert db.invites.find_one({"email": email})["invited_by_id"] == trainer_id
+

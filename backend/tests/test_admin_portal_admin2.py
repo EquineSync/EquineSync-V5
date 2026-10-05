@@ -459,10 +459,11 @@ def test_admin_portal_components_use_only_approved_color_tokens():
     )
 
 
-def test_stuck_in_retry_counts_only_events_still_unprocessed():
-    """An event replayed three times that then succeeded is not stuck."""
+def test_webhook_health_counts_use_the_ledgers_own_unresolved_statuses():
+    """F-32-1: the ledger never writes `failed` or `processed`; the unresolved
+    rows are the two replay statuses."""
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / "routes" / "admin_portal" / "dashboard.py").read_text()
-    assert '{"retry_count": {"$gte": 3}, "processing_status": {"$ne": "processed"}}' in src
-    assert '{"retry_count": {"$gte": 3}},' not in src
-
+    assert '{"retry_count": {"$gte": 3}, "processing_status": unresolved}' in src
+    assert 'unresolved = {"$in": sorted(REPLAY_STATUSES)}' in src
+    assert '"processing_status": "failed"' not in src and '{"$ne": "processed"}' not in src

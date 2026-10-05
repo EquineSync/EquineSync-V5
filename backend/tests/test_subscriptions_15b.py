@@ -898,3 +898,70 @@ def test_stale_processing_lock_with_invalid_iso_does_not_crash(db):
     row = db.billing_events.find_one({"stripe_event_id": event_id})
     assert row["processing_status"] == "unknown_event"  # reclaimed + closed
     db.billing_events.delete_one({"stripe_event_id": event_id})
+
+
+# ----------------------------------------------------------------------
+# F-32-1 (5 Oct 2026): one-time Connect payments are not this endpoint's
+# ----------------------------------------------------------------------
+def _run_event(event):
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from routes import subscriptions_webhook_handlers as h
+    async_db = AsyncIOMotorClient(os.environ["MONGO_URL"])[os.environ.get("DB_NAME") or "test_database"]
+    return asyncio.run(h.process_event(async_db, event))
+
+
+def test_a_one_time_connect_payment_is_acknowledged_not_refused(db):
+    """Production: every live barn-invoice and lesson-package checkout left a
+    payment_intent.succeeded here that answered 503 until Stripe gave up, and
+    a checkout.session.completed recorded as a permanent metadata failure.
+    Both belong to their own endpoints. They get 200 and their own status."""
+    pi_event = f"evt_pi_{uuid.uuid4().hex[:10]}"
+    cs_event = f"evt_cs_{uuid.uuid4().hex[:10]}"
+    try:
+        status, body = _run_event(_evt("payment_intent.succeeded", {
+            "id": f"pi_{uuid.uuid4().hex[:10]}", "invoice": None, "customer": None, "amount": 2700,
+            "application_fee_amount": 200, "transfer_data": {"destination": "acct_test_barn"},
+        }, event_id=pi_event))
+        assert status == 200 and body["status"] == "not_subscription_event" and body["handled"] is False
+        row = db.billing_events.find_one({"stripe_event_id": pi_event})
+        assert row["processing_status"] == "not_subscription_event" and "connect payment" in row["summary"]
+
+        status, body = _run_event(_evt("checkout.session.completed", {
+            "id": f"cs_{uuid.uuid4().hex[:10]}", "mode": "payment", "subscription": None,
+            "metadata": {"trainer_package_purchase_id": "tpp_x"},
+        }, event_id=cs_event))
+        assert status == 200 and body["status"] == "not_subscription_event"
+        assert db.billing_events.find_one({"stripe_event_id": cs_event})["processing_status"] == "not_subscription_event"
+
+        # a replay of either is a short circuit, not a second attempt
+        status, body = _run_event(_evt("payment_intent.succeeded", {"id": "pi_again"}, event_id=pi_event))
+        assert status == 200
+    finally:
+        db.billing_events.delete_many({"stripe_event_id": {"$in": [pi_event, cs_event]}})
+
+
+def test_a_subscription_payment_that_has_not_synced_yet_is_still_retried(db):
+    """The retry is right for a subscription's own payment: no Connect
+    marker, or an invoice not yet seen. Only Connect payments are released."""
+    from fastapi import HTTPException
+    for obj in ({"id": "pi_plain", "invoice": None, "customer": "cus_unknown"},
+                {"id": "pi_inv", "invoice": "in_not_yet_seen", "customer": None, "application_fee_amount": 100}):
+        event_id = f"evt_retry_{uuid.uuid4().hex[:10]}"
+        try:
+            with pytest.raises(HTTPException) as ex:
+                _run_event(_evt("payment_intent.succeeded", obj, event_id=event_id))
+            assert ex.value.status_code == 503
+            assert db.billing_events.find_one({"stripe_event_id": event_id})["processing_status"] == "metadata_missing_retryable"
+        finally:
+            db.billing_events.delete_one({"stripe_event_id": event_id})
+
+
+def test_a_subscription_checkout_with_missing_metadata_is_still_a_permanent_miss(db):
+    event_id = f"evt_perm_{uuid.uuid4().hex[:10]}"
+    try:
+        status, body = _run_event(_evt("checkout.session.completed", {
+            "id": "cs_sub", "mode": "subscription", "subscription": "sub_x", "metadata": {}}, event_id=event_id))
+        assert status == 200 and body["status"] == "metadata_missing_permanent"
+    finally:
+        db.billing_events.delete_one({"stripe_event_id": event_id})
+
