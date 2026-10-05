@@ -55,6 +55,14 @@ def in_private_workspace(user: Dict[str, Any]) -> bool:
     return (user or {}).get("workspace") == WORKSPACE_PRIVATE
 
 
+def attach_fields_for_invite(user: Dict[str, Any], invite: Dict[str, Any], barn_id: str, now_iso: str) -> Dict[str, Any]:
+    """The user-row change that puts an account still in its private workspace
+    into the barn that invited it (FD-2026-10-05-47)."""
+    return {"barn_id": barn_id, "role": invite["role"], "workspace": WORKSPACE_BARN,
+            "previous_workspace_id": user.get("barn_id"), "joined_barn_at": now_iso,
+            "joined_via_invite_id": invite.get("id")}
+
+
 def _is_minor(user: Dict[str, Any]) -> bool:
     from core.billing_access import is_minor_account
     return is_minor_account(user)

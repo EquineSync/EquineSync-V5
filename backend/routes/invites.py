@@ -18,6 +18,7 @@ from pydantic import BaseModel, EmailStr
 from core import horse_ledger_grants, leasee_grants
 from core import provider_client_requests
 from core.account_memberships import upsert_invite_membership
+from core import barn_joining
 from core.tenancy import find_barn_doc, PRIMARY_BARN_ID, barn_filter, resolve_barn_id
 from core import audit
 
@@ -53,6 +54,10 @@ def new_token_pair() -> tuple[str, str]:
     return raw, hash_token(raw)
 
 
+# A trainer adds clients; staff and management roles are management's to invite.
+TRAINER_INVITABLE_ROLES = frozenset({"horse_owner", "parent", "rider"})
+
+
 def build_router(
     *,
     db,
@@ -78,17 +83,37 @@ def build_router(
     router = APIRouter(prefix="/invites", tags=["invites"])
 
     if include_protected:
+        def _is_trainer(user) -> bool:
+            return (user.get("role") or "").strip().lower() == "trainer"
+
+        def _invite_scope(user, invite_id: str):
+            """Management acts on any of the barn's invitations; a trainer
+            only on the ones they sent."""
+            if _is_trainer(user):
+                return barn_filter(user, {"id": invite_id, "invited_by_id": user["id"]})
+            require_setup_role(user)
+            return barn_filter(user, {"id": invite_id})
+
         @router.get("")
         async def list_invites_full(user=Depends(get_current_user)):
-            require_setup_role(user)
-            return await db.invites.find(
-                barn_filter(user), {"_id": 0, "token_hash": 0},
-            ).sort("created_at", -1).to_list(500)
+            if _is_trainer(user):  # a trainer sees the invitations they sent
+                scope = barn_filter(user, {"invited_by_id": user["id"]})
+            else:
+                require_setup_role(user)
+                scope = barn_filter(user)
+            return await db.invites.find(scope, {"_id": 0, "token_hash": 0}).sort("created_at", -1).to_list(500)
 
         @router.post("")
         async def create_invite_with_link(body: InviteCreate, request: Request,
                                           user=Depends(get_current_user)):
-            require_setup_role(user)
+            # FD-2026-10-05-47: a trainer adds their own clients (a horse
+            # owner, a parent or guardian, a rider) to the barn they work in.
+            # Staff and management roles are still management's to invite.
+            if _is_trainer(user):
+                if body.role not in TRAINER_INVITABLE_ROLES:
+                    raise HTTPException(403, "A trainer invites owners, parents and riders; barn management invites staff")
+            else:
+                require_setup_role(user)
             if body.role not in roles:
                 raise HTTPException(400, "Invalid role")
             email_l = body.email.lower()
@@ -160,8 +185,7 @@ def build_router(
 
         @router.post("/{invite_id}/resend")
         async def resend_invite(invite_id: str, request: Request, user=Depends(get_current_user)):
-            require_setup_role(user)
-            scope = barn_filter(user, {"id": invite_id})
+            scope = _invite_scope(user, invite_id)
             inv = await db.invites.find_one(scope)
             if not inv:
                 raise HTTPException(404, "Invite not found")
@@ -211,9 +235,8 @@ def build_router(
 
         @router.post("/{invite_id}/revoke")
         async def revoke_invite(invite_id: str, request: Request, user=Depends(get_current_user)):
-            require_setup_role(user)
             res = await db.invites.update_one(
-                barn_filter(user, {"id": invite_id, "status": "pending"}),
+                {**_invite_scope(user, invite_id), "status": "pending"},
                 {"$set": {"status": "revoked",
                           "revoked_at": _iso(_now_utc()),
                           "revoked_by": user["full_name"]}},
@@ -278,6 +301,7 @@ def build_router(
                     raise HTTPException(409, "This invitation's barn no longer exists. Ask the barn to send a new invitation.")
 
             existing_user = await db.users.find_one({"email": inv["email"]}, {"_id": 0})
+            attached_from_private = False
             if existing_user:
                 if not verify_pwd(body.password, existing_user.get("password_hash", "")):
                     raise HTTPException(401, "Invalid email or password")
@@ -301,12 +325,24 @@ def build_router(
                 await db.users.insert_one(accepted_user)
                 accepted_existing_user = False
 
+            # FD-2026-10-05-47: an account added by a barn belongs to that barn.
+            # An existing account already in a barn is never overwritten (the
+            # BN4 rule above stands). One that signed up on its own and is
+            # still in its private workspace has no barn to protect: it is
+            # attached to the inviting barn with the invited role, so it is
+            # never offered "create a barn or join one".
+            if accepted_existing_user and barn_joining.in_private_workspace(accepted_user):
+                attach = barn_joining.attach_fields_for_invite(accepted_user, inv, invite_barn, _iso(_now_utc()))
+                await db.users.update_one({"id": accepted_user["id"]}, {"$set": attach})
+                accepted_user = {**accepted_user, **attach}
+                attached_from_private = True
+
             membership = await upsert_invite_membership(
                 db,
                 accepted_user,
                 invite=inv,
                 barn_id=invite_barn,
-                is_primary=not accepted_existing_user,
+                is_primary=(not accepted_existing_user) or attached_from_private,
             )
             # FD-08: leasee grants issued to this email on horses in the
             # invite's barn become active once the account is in that barn.

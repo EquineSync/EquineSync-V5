@@ -262,19 +262,22 @@ def register(router, ctx) -> None:
         for provider in ("apple", "google", "manual", "comped"):
             provider_counts[provider] = await _safe_count(db.subscriptions, {"billing_provider": provider})
 
-        # Webhook health — last 24h failures + retry-stuck events.
+        # Webhook health. `billing_events` rows end in one of the handler's own
+        # statuses (routes/subscriptions_webhook_handlers.py); the two that mean
+        # "Stripe was refused and will retry" are the unresolved ones. These
+        # counts used to test `failed` and `processed`, which that ledger never
+        # writes, so the first always read zero and the second counted every
+        # event ever replayed three times (F-32-1).
+        from routes.subscriptions_webhook_handlers import REPLAY_STATUSES
+        unresolved = {"$in": sorted(REPLAY_STATUSES)}
         twenty_four_h = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
         failed_24h = await _safe_count(
             db.billing_events,
-            {"processing_status": "failed", "ts": {"$gte": twenty_four_h}},
+            {"processing_status": unresolved, "updated_at": {"$gte": twenty_four_h}},
         )
-        # "Stuck" means replayed three or more times and still not processed.
-        # The count used to include every event that ever needed three
-        # replays, so events that later succeeded (the four from the 24 Sep
-        # live proof) read as stuck for good (seen on production 5 Oct 2026).
         stuck_in_retry = await _safe_count(
             db.billing_events,
-            {"retry_count": {"$gte": 3}, "processing_status": {"$ne": "processed"}},
+            {"retry_count": {"$gte": 3}, "processing_status": unresolved},
         )
 
         await audit.record(
