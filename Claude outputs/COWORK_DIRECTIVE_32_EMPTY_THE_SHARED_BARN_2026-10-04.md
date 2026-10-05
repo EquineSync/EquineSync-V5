@@ -38,6 +38,34 @@ Platform roles are not touched. Nothing is deleted. A second run does nothing.
 | 32.6 | Cowork | Second dry run | `moved: []` |
 | 32.7 | Founder | Sign in on www as the platform super admin: the admin portal opens as before. Sign in with your personal account: it opens, and Settings offers "Create a barn or join one" | Both sign-ins work |
 
+## Added 5 October: two hand writes, each on the founder's "apply" (SR-05)
+
+- **32.8 Repair the invite membership row's stale account (F-30-10).** On
+  `account_memberships` row `am_1daeca84bad485bb77c4f481` (user `3ef9e12e`,
+  source `invite`): set `account_id: "bn12_uat_facility"`, guarded on the
+  before-value `account_id: "primary"` and on `barn_id: "bn12_uat_facility"`.
+  The F-25-2 repair corrected `barn_id` and left `account_id`. In the same
+  apply, one audit row: `action: "operator.membership_record_changed"`,
+  `resource_type: "account_membership"`, `resource_id` the membership id,
+  `barn_id: "bn12_uat_facility"`, `actor_email: "(cowork)"`,
+  `actor_role: "(operator)"`, metadata `{"directive": "32", "step": "32.8",
+  "finding": "F-30-10", "fields": {"account_id": {"before": "primary",
+  "after": "bn12_uat_facility"}}}`.
+- **32.9 Re-read 31.8 check 3** after the promotion that carries the F-30-10
+  code fix is live (the session names the commit): `3ef9e12e` holds exactly
+  one `is_primary: true` row in bn12, the invite row; the `users_mirror` row
+  reads `false`. The code fix matches the invite row on `barn_id` as well as
+  `account_id`, so it holds whether or not 32.8 has run; 32.8 makes the row
+  itself right.
+- **F-30-9, the founder's choice.** If the founder says "apply": two
+  `operator.user_record_changed` rows (one per account, covering
+  `account_status` and `role_status` together), `ts 2026-08-21T14:39:00Z`,
+  `ts_source: "support_proof_suspended_at"`, `after` as read today,
+  `before: "unknown"` with `before_unknown: true`,
+  `recorded_after_the_fact: true`, `finding: "F-30-9"`, actor `(operator)`.
+  Never write `active` as the before-value. If the founder declines, the
+  finding stands with the timestamp in the evidence file only.
+
 ## What to watch
 
 - **`5c13fa5c` is the platform super admin.** Its platform role does not

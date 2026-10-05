@@ -63,8 +63,10 @@ class FakeMemberships:
         self.indexes.append((args, kwargs))
 
     async def find_one(self, filt, projection=None):
+        def hit(doc, query):
+            return all(any(hit(doc, c) for c in v) if k == "$or" else doc.get(k) == v for k, v in query.items())
         for doc in self.docs.values():
-            if all(doc.get(k) == v for k, v in filt.items()):
+            if hit(doc, filt):
                 return dict(doc)
         return None
 
@@ -290,4 +292,21 @@ def test_a_private_workspace_is_a_personal_account_and_the_mirror_yields_primary
     assert db.account_memberships.docs["users_mirror:u-2"]["is_primary"] is False
     assert db.account_memberships.docs["users_mirror:u-3"]["is_primary"] is True
     assert db.account_memberships.docs["invite:barn-1:u-2:trainer"]["is_primary"] is True
+
+
+def test_the_mirror_yields_to_an_invite_row_whose_account_id_is_stale_f30_10():
+    """Production's one case: the invite row repaired under F-25-2 has the
+    right `barn_id` and `account_id` still `primary`. The mirror must still
+    find it. A primary invite row in a different barn does not count."""
+    db = FakeDb()
+    db.account_memberships.docs["invite:primary:u-2:trainer"] = {
+        "compatibility_key": "invite:primary:u-2:trainer", "user_id": "u-2", "source": "invite",
+        "account_id": "primary", "barn_id": "barn-1", "is_primary": True}
+    db.account_memberships.docs["invite:barn-9:u-4:trainer"] = {
+        "compatibility_key": "invite:barn-9:u-4:trainer", "user_id": "u-4", "source": "invite",
+        "account_id": "barn-9", "barn_id": "barn-9", "is_primary": True}
+    asyncio.run(backfill_account_memberships_from_users(
+        db, users=[{"id": "u-2", "role": "trainer", "barn_id": "barn-1"}, {"id": "u-4", "role": "trainer", "barn_id": "barn-1"}]))
+    assert db.account_memberships.docs["users_mirror:u-2"]["is_primary"] is False
+    assert db.account_memberships.docs["users_mirror:u-4"]["is_primary"] is True
 

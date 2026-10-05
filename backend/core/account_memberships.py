@@ -258,8 +258,13 @@ async def backfill_account_memberships_from_users(
         # new account, and the mirror then wrote a second primary row for the
         # same person in the same barn. One primary per person per account:
         # the explicit invite row keeps it, the mirror yields.
+        # F-30-10: match the invite row on its barn as well as its account. The
+        # one production case (repaired under F-25-2) has `barn_id` corrected
+        # and `account_id` still naming the old shared barn, so matching on
+        # `account_id` alone missed it and both rows stayed primary.
         if await db[MEMBERSHIP_COLLECTION].find_one(
-            {"user_id": user["id"], "source": SOURCE_INVITE, "account_id": doc["account_id"], "is_primary": True},
+            {"user_id": user["id"], "source": SOURCE_INVITE, "is_primary": True,
+             "$or": [{"account_id": doc["account_id"]}, {"barn_id": doc["account_id"]}]},
             {"_id": 0, "id": 1},
         ):
             doc["is_primary"] = False
