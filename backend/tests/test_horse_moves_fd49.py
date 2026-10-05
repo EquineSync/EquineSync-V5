@@ -1,0 +1,235 @@
+"""FD-2026-10-05-49: a horse moves to a new facility or a new trainer, and the
+owner stays the owner. What travels, what the old barn keeps, and where the
+owner's account ends up."""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from typing import Any, Dict
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+os.environ.setdefault("MONGO_URL", "mongodb" + "://127.0.0.1:27017/?serverSelectionTimeoutMS=3000")
+os.environ.setdefault("DB_NAME", "test_database")
+BACKEND = Path(__file__).resolve().parents[1]
+for p in (BACKEND, BACKEND / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+from test_owner_sees_everything import _RichColl, _RichDB, _matches  # noqa: E402
+from core import horse_moves as hm  # noqa: E402
+from routes import horse_moves as routes_hm  # noqa: E402
+
+
+def _u(uid, role, barn, **extra):
+    return {"id": uid, "role": role, "barn_id": barn, "email": f"{uid}@x.test", "full_name": uid.title(), **extra}
+
+
+OLIVE = _u("olive", "horse_owner", "barn-a")
+OTTO = _u("otto", "horse_owner", "barn-a")
+MGR_A, TR_A1, TR_A2, GROOM_A = _u("mgr-a", "barn_manager", "barn-a"), _u("tr-a1", "trainer", "barn-a"), _u("tr-a2", "trainer", "barn-a"), _u("groom-a", "groom", "barn-a")
+MGR_B, TR_B = _u("mgr-b", "barn_manager", "barn-b"), _u("tr-b", "trainer", "barn-b")
+MGR_C = _u("mgr-c", "barn_manager", "barn-c")
+MIRRORED: list = []
+
+
+def _db() -> _RichDB:
+    db = _RichDB()
+    db.users.rows += [dict(u) for u in (OLIVE, OTTO, MGR_A, TR_A1, TR_A2, GROOM_A, MGR_B, TR_B, MGR_C)]
+    db.barns.rows += [{"id": "barn-a", "name": "Alder Farm", "status": "active"}, {"id": "barn-b", "name": "Birch Stables", "status": "active"},
+                      {"id": "barn-c", "name": "Cedar Yard", "status": "active"}]
+    db.horses.rows.append({"id": "h-1", "barn_id": "barn-a", "name": "Bella", "breed": "TB", "owner_id": "olive", "primary_owner_id": "olive",
+                           "stall": "A-4", "turnout_group": "mares", "trainer_id": "tr-a1", "trainer_name": "Tr-A1", "feed_plan": "2 flakes"})
+    db.horse_passports.rows.append({"id": "pp-1", "barn_id": "barn-a", "horse_id": "h-1", "passport_number": "P-1"})
+    db.horse_care_profiles.rows.append({"horse_id": "h-1", "feeding": {"hay": "timothy"}})
+    db.medications.rows.append({"id": "med-1", "barn_id": "barn-a", "horse_id": "h-1", "name": "bute", "dosage": "1 g", "frequency": "daily",
+                                "notes": "with feed", "created_by": "groom-a", "created_at": "2026-09-01T00:00:00+00:00"})
+    db.medication_logs.rows.append({"id": "log-1", "barn_id": "barn-a", "medication_id": "med-1", "status": "given", "completed_by": "groom-a"})
+    db.vet_records.rows.append({"id": "vet-1", "barn_id": "barn-a", "horse_id": "h-1", "type": "exam", "title": "Lameness", "date": "2026-09-10",
+                                "vet_name": "Dr V", "notes": "RF", "cost": 400, "document_url": "https://x/doc.pdf"})
+    db.horse_daily_check_logs.rows.append({"id": "dc-1", "barn_id": "barn-a", "horse_id": "h-1", "notes": "staff note"})
+    db.training.rows.append({"id": "t-1", "barn_id": "barn-a", "horse_id": "h-1", "trainer_id": "tr-a1", "notes": "internal"})
+    return db
+
+
+def _client(db, user) -> TestClient:
+    async def get_current_user():
+        return dict(next(u for u in db.users.rows if u["id"] == user["id"]))
+    app = FastAPI()
+    app.include_router(routes_hm.build_router(db=db, get_current_user=get_current_user), prefix="/api")
+    return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _quiet(monkeypatch):
+    async def record(**kwargs):
+        return None
+
+    async def mirror(_db, *, users=None, generated_at=None):
+        MIRRORED.extend(dict(u) for u in users or [])
+        return {}
+
+    async def update_many(self, query, update, upsert=False):
+        for row in self.rows:
+            if _matches(row, query or {}):
+                row.update((update or {}).get("$set", {}))
+
+    async def delete_many(self, query):
+        keep = [r for r in self.rows if not _matches(r, query or {})]
+        gone = len(self.rows) - len(keep)
+        self.rows[:] = keep
+        return type("R", (), {"deleted_count": gone})()
+    MIRRORED.clear()
+    monkeypatch.setattr(_RichColl, "update_many", update_many, raising=False)
+    monkeypatch.setattr(_RichColl, "delete_many", delete_many, raising=False)
+    monkeypatch.setattr(hm, "backfill_account_memberships_from_users", mirror)
+    monkeypatch.setattr("core.audit.record", record)
+
+
+def _horse(db):
+    return next(h for h in db.horses.rows if h["id"] == "h-1")
+
+
+def _user(db, uid):
+    return next(u for u in db.users.rows if u["id"] == uid)
+
+
+FACILITY = {"horse_id": "h-1", "destination_barn_id": "barn-b"}
+
+
+def test_who_may_start_a_facility_move_and_who_must_agree():
+    for stranger in (OTTO, GROOM_A, MGR_B, TR_B):
+        assert _client(_db(), stranger).post("/api/horse-moves/facility", json=FACILITY).status_code == 404, stranger["id"]
+    # the owner starts it: only the receiving barn is left to agree
+    assert _client(_db(), OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["status"] == "awaiting_destination"
+    # the barn's management or a trainer starts it: the owner agrees first
+    for staff in (MGR_A, TR_A1):
+        db = _db()
+        started = _client(db, staff).post("/api/horse-moves/facility", json=FACILITY).json()
+        assert started["status"] == "awaiting_owner" and started["can_answer"] is False
+        mid = started["id"]
+        assert _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve").status_code == 403  # not yet theirs to answer
+        assert _client(db, OTTO).post(f"/api/horse-moves/{mid}/approve").status_code == 404
+        assert _client(db, OLIVE).post(f"/api/horse-moves/{mid}/approve").json()["status"] == "awaiting_destination"
+        assert _horse(db)["barn_id"] == "barn-a"
+    db = _db()
+    c = _client(db, OLIVE)
+    assert c.post("/api/horse-moves/facility", json={**FACILITY, "destination_barn_id": "barn-a"}).status_code == 422
+    assert c.post("/api/horse-moves/facility", json={**FACILITY, "destination_barn_id": "nope"}).status_code == 404
+    assert c.post("/api/horse-moves/facility", json=FACILITY).status_code == 201
+    assert c.post("/api/horse-moves/facility", json={**FACILITY, "destination_barn_id": "barn-c"}).status_code == 409
+
+
+def test_the_passport_and_a_cleaned_care_history_follow_the_horse_and_the_old_barn_keeps_its_own():
+    db = _db()
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    assert _client(db, MGR_C).post(f"/api/horse-moves/{mid}/approve").status_code == 404
+    assert _client(db, MGR_A).post(f"/api/horse-moves/{mid}/approve").status_code == 403
+    done = _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve").json()
+    assert done["status"] == "completed" and done["carried_counts"]["medications"] == 1 and done["carried_counts"]["vet_records"] == 1
+
+    horse = _horse(db)
+    assert horse["barn_id"] == "barn-b" and horse["moved_from_barn_id"] == "barn-a"
+    assert horse["stall"] is None and horse["turnout_group"] is None and horse["trainer_id"] is None  # barn details cleared
+    assert horse["owner_id"] == "olive" and horse["feed_plan"] == "2 flakes" and horse["breed"] == "TB"   # the horse's own stay
+    assert db.horse_passports.rows[0]["barn_id"] == "barn-b"
+    assert db.horse_care_profiles.rows[0]["feeding"] == {"hay": "timothy"}
+
+    new_med = next(m for m in db.medications.rows if m["barn_id"] == "barn-b")
+    assert (new_med["name"], new_med["dosage"], new_med["notes"]) == ("bute", "1 g", "with feed")
+    assert "created_by" not in new_med and new_med["id"] != "med-1" and new_med["carried_from_move_id"] == mid
+    new_vet = next(v for v in db.vet_records.rows if v["barn_id"] == "barn-b")
+    assert new_vet["title"] == "Lameness" and "cost" not in new_vet and "document_url" not in new_vet
+
+    # the old barn still holds everything it wrote; working notes never travelled
+    assert next(m for m in db.medications.rows if m["id"] == "med-1")["barn_id"] == "barn-a"
+    assert db.vet_records.rows[0]["cost"] == 400
+    for name in ("medication_logs", "horse_daily_check_logs", "training"):
+        assert [r["barn_id"] for r in db[name].rows] == ["barn-a"], name
+
+
+def test_the_owners_account_follows_the_horse_unless_another_horse_stays():
+    db = _db()
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    done = _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve").json()
+    assert done["owner_account_outcome"] == "moved_with_horse"
+    assert _user(db, "olive")["barn_id"] == "barn-b" and _user(db, "olive")["previous_workspace_id"] == "barn-a"
+    assert [m["id"] for m in MIRRORED] == ["olive"]
+
+    db = _db()
+    db.horses.rows.append({"id": "h-2", "barn_id": "barn-a", "name": "Duke", "owner_id": "olive", "primary_owner_id": "olive"})
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    done = _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve").json()
+    assert done["owner_account_outcome"] == "stays_other_horses" and done["owner_other_horses_at_source"] is True
+    assert _user(db, "olive")["barn_id"] == "barn-a" and _horse(db)["barn_id"] == "barn-b"
+
+
+def test_a_receiving_trainer_takes_the_horse_into_their_program_and_decline_changes_nothing():
+    db = _db()
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    assert _client(db, TR_B).post(f"/api/horse-moves/{mid}/approve").json()["status"] == "completed"
+    assert _horse(db)["trainer_id"] == "tr-b"
+
+    db = _db()
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    declined = _client(db, MGR_B).post(f"/api/horse-moves/{mid}/decline", json={"reason": "No stalls"}).json()
+    assert declined["status"] == "declined" and declined["decline_reason"] == "No stalls"
+    assert _horse(db)["barn_id"] == "barn-a" and len(db.medications.rows) == 1
+    assert _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).status_code == 201  # may ask again
+
+
+def test_the_old_barn_deletes_what_it_kept_only_when_its_management_chooses_to():
+    db = _db()
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
+    for other in (MGR_B, OLIVE, TR_A1, GROOM_A):
+        assert _client(db, other).post(f"/api/horse-moves/{mid}/delete-retained").status_code in (403, 404), other["id"]
+    assert len([m for m in db.medications.rows if m["barn_id"] == "barn-a"]) == 1
+    gone = _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").json()
+    assert gone["retained_deleted_counts"]["medications"] == 1 and gone["retained_deleted_counts"]["medication_logs"] == 1
+    assert gone["can_delete_retained"] is False
+    for name in ("medications", "vet_records", "medication_logs", "horse_daily_check_logs", "training"):
+        assert not [r for r in db[name].rows if r.get("barn_id") == "barn-a"], name
+    assert len([m for m in db.medications.rows if m["barn_id"] == "barn-b"]) == 1  # the new barn's copy is untouched
+    assert _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").status_code == 403
+
+
+def test_a_new_trainer_in_the_same_barn_four_ways_to_start_it():
+    body = {"horse_id": "h-1", "new_trainer_user_id": "tr-a2"}
+    # management, the owner, or the current trainer names the new trainer: the new trainer accepts
+    for starter in (MGR_A, OLIVE, TR_A1):
+        db = _db()
+        started = _client(db, starter).post("/api/horse-moves/trainer", json=body).json()
+        assert started["status"] == "awaiting_new_trainer", starter["id"]
+        assert _client(db, TR_A1).post(f"/api/horse-moves/{started['id']}/approve").status_code == 403
+        assert _client(db, TR_A2).post(f"/api/horse-moves/{started['id']}/approve").json()["status"] == "completed"
+        assert _horse(db)["trainer_id"] == "tr-a2" and _horse(db)["barn_id"] == "barn-a"
+    # the new trainer asks: the current trainer (or management) releases the horse
+    db = _db()
+    asked = _client(db, TR_A2).post("/api/horse-moves/trainer", json=body).json()
+    assert asked["status"] == "awaiting_release"
+    assert _client(db, TR_A2).post(f"/api/horse-moves/{asked['id']}/approve").status_code == 403
+    assert _client(db, TR_A1).post(f"/api/horse-moves/{asked['id']}/approve").json()["status"] == "completed"
+    assert _horse(db)["trainer_id"] == "tr-a2"
+    assert db.training.rows[0]["trainer_id"] == "tr-a1"  # the old trainer keeps their own notes
+    db = _db()
+    asked = _client(db, TR_A2).post("/api/horse-moves/trainer", json=body).json()
+    assert _client(db, MGR_A).post(f"/api/horse-moves/{asked['id']}/approve").json()["status"] == "completed"
+
+
+def test_trainer_move_refusals_and_who_sees_a_move():
+    db = _db()
+    assert _client(db, TR_A2).post("/api/horse-moves/trainer", json={"horse_id": "h-1", "new_trainer_user_id": "tr-a1"}).status_code == 404
+    assert _client(db, MGR_A).post("/api/horse-moves/trainer", json={"horse_id": "h-1", "new_trainer_user_id": "tr-a1"}).status_code == 422
+    assert _client(db, MGR_A).post("/api/horse-moves/trainer", json={"horse_id": "h-1", "new_trainer_user_id": "tr-b"}).status_code == 404
+    assert _client(db, GROOM_A).post("/api/horse-moves/trainer", json={"horse_id": "h-1", "new_trainer_user_id": "tr-a2"}).status_code == 404
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    for party in (OLIVE, MGR_A, TR_A1, MGR_B, TR_B):
+        assert [m["id"] for m in _client(db, party).get("/api/horse-moves").json()] == [mid], party["id"]
+    for outsider in (OTTO, GROOM_A, MGR_C):
+        assert _client(db, outsider).get("/api/horse-moves").json() == []
+    assert _client(db, MGR_A).post(f"/api/horse-moves/{mid}/cancel").status_code == 403
+    assert _client(db, OLIVE).post(f"/api/horse-moves/{mid}/cancel").json()["status"] == "cancelled"
