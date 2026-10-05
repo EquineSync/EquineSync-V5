@@ -1,0 +1,390 @@
+"""Moving a horse to a new facility or a new trainer (FD-2026-10-05-49).
+
+Horses move constantly. Until this module the only transfer was a change of
+owner. Two moves are covered here, and the owner does not change in either:
+
+**To a new facility.** Started by the horse's owner, or by the management or
+a trainer of the barn it is leaving. The owner agrees if they did not start
+it; the receiving barn accepts. On acceptance:
+
+* the horse, its passport and its care profile go to the new barn, with
+  barn-specific details (stall, turnout group, trainer, rider) cleared;
+* its health history (medications, vet and farrier records, injuries,
+  wellness checks) is *copied* to the new barn through a per-collection list
+  of fields allowed to travel: staff names, costs and internal fields stay
+  behind;
+* the old barn keeps every record it wrote until its management deletes them;
+* the owner's account follows the horse, unless they have another horse
+  staying at the old barn, in which case the account stays and the owner is
+  told what that means.
+
+**To a new trainer in the same barn.** Started by barn management, the owner,
+the current trainer handing over, or the new trainer asking. The other side
+agrees. Nothing is copied: the old trainer keeps their own session notes.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+
+from core import barn_joining, barn_scope
+from core.account_memberships import backfill_account_memberships_from_users
+from core.leasee_grants import is_owner_of
+
+COLLECTION = "horse_move_requests"
+KIND_FACILITY = "facility"
+KIND_TRAINER = "trainer"
+OPEN_STATUSES = ("awaiting_owner", "awaiting_destination", "awaiting_new_trainer", "awaiting_release")
+
+# Barn-specific details that do not describe the horse and are cleared when it
+# arrives somewhere new.
+_CLEARED_ON_ARRIVAL = ("stall", "turnout_group", "trainer_id", "trainer_user_id", "trainer_name", "rider_id", "rider_name",
+                       "removed_custodian_user_ids")
+# What travels in each health record. Anything not named here stays behind.
+CARRIED_FIELDS: Dict[str, tuple] = {
+    "medications": ("name", "dosage", "route", "frequency", "start_date", "end_date", "prescribing_vet", "notes", "times"),
+    "vet_records": ("type", "title", "date", "vet_name", "notes"),
+    "farrier_history": ("date", "service", "service_type", "farrier_name", "notes", "next_visit_due"),
+    "injuries": ("title", "description", "status", "severity", "start_date", "rehab_plan"),
+    "wellness": ("appetite", "water_intake", "energy", "body_condition", "coat_quality", "notes", "status"),
+}
+# What the old barn's management may delete once the horse has gone: the
+# records copied above, plus the barn's own working notes that never
+# travelled. A trainer's session records are the trainer's, not the barn's:
+# only that trainer removes them (`delete_own_training`), and a trainer never
+# touches the barn's records.
+RETAINED_COLLECTIONS = tuple(CARRIED_FIELDS) + ("horse_daily_check_logs", "horse_ledger_alerts", "feed_tasks")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _name(person: Optional[Dict[str, Any]]) -> Optional[str]:
+    return (person or {}).get("full_name") or (person or {}).get("email")
+
+
+def _owner_user_ids(horse: Dict[str, Any]) -> List[str]:
+    ids = [horse.get("primary_owner_id") or horse.get("owner_id"), horse.get("owner_user_id")]
+    ids += list(horse.get("secondary_owner_ids") or []) + list(horse.get("owner_user_ids") or [])
+    out: List[str] = []
+    for value in ids:
+        if value and value not in out:
+            out.append(value)
+    return out
+
+
+def _current_trainer_id(horse: Dict[str, Any]) -> Optional[str]:
+    return horse.get("trainer_id") or horse.get("trainer_user_id")
+
+
+async def _horse(db, horse_id: str) -> Dict[str, Any]:
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+    if not horse:
+        raise HTTPException(404, "Horse not found")
+    return horse
+
+
+def _is_source_lead(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    return barn_scope.is_barn_lead(user) and user.get("barn_id") == horse.get("barn_id")
+
+
+async def _owner_account(db, horse: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    for uid in _owner_user_ids(horse):
+        user = await db.users.find_one({"id": uid}, {"_id": 0, "password_hash": 0})
+        if user:
+            return user
+    return None
+
+
+async def _no_open_move(db, horse_id: str) -> None:
+    if await db[COLLECTION].find_one({"horse_id": horse_id, "status": {"$in": list(OPEN_STATUSES)}}, {"_id": 0, "id": 1}):
+        raise HTTPException(409, "This horse already has a move waiting for an answer")
+
+
+def _base(user, horse, kind: str, status: str, note: Optional[str]) -> Dict[str, Any]:
+    now = _now()
+    return {
+        "id": f"hmv_{uuid.uuid4().hex[:24]}", "kind": kind, "status": status,
+        "horse_id": horse["id"], "horse_name": horse.get("name"), "source_barn_id": horse.get("barn_id"),
+        "owner_user_ids": _owner_user_ids(horse),
+        "initiated_by_user_id": user.get("id"), "initiated_by_name": _name(user), "initiated_by_role": barn_scope.role_of(user),
+        "note": (note or "").strip()[:500] or None, "created_at": now, "updated_at": now, "history": [
+            {"at": now, "by_user_id": user.get("id"), "action": "started", "status": status}],
+    }
+
+
+# ---- starting a move -------------------------------------------------------
+
+async def start_facility_move(db, user, *, horse_id: str, destination_barn_id: str, note: Optional[str]) -> Dict[str, Any]:
+    horse = await _horse(db, horse_id)
+    owner = is_owner_of(user, horse)
+    if not owner and not _is_source_lead(user, horse):
+        raise HTTPException(404, "Horse not found")
+    if destination_barn_id == horse.get("barn_id"):
+        raise HTTPException(422, "The horse is already at that barn")
+    barn = await db.barns.find_one({"id": destination_barn_id}, {"_id": 0})
+    if not barn_joining._is_real_barn(barn):
+        raise HTTPException(404, "Barn not found")
+    await _no_open_move(db, horse_id)
+    owner_account = await _owner_account(db, horse)
+    # The owner agrees to every move of their horse. One with no account yet
+    # cannot answer in the app, so the barn that holds their record acts.
+    status = "awaiting_destination" if owner or not owner_account else "awaiting_owner"
+    row = {**_base(user, horse, KIND_FACILITY, status, note),
+           "destination_barn_id": destination_barn_id, "destination_barn_name": barn.get("name"),
+           "owner_approved": bool(owner) or not owner_account}
+    await db[COLLECTION].insert_one(dict(row))
+    return row
+
+
+async def start_trainer_move(db, user, *, horse_id: str, new_trainer_user_id: str, note: Optional[str]) -> Dict[str, Any]:
+    horse = await _horse(db, horse_id)
+    barn_id = horse.get("barn_id")
+    current = _current_trainer_id(horse)
+    role = barn_scope.role_of(user)
+    owner = is_owner_of(user, horse)
+    management = barn_scope.is_barn_management(user) and user.get("barn_id") == barn_id
+    is_current = role == "trainer" and user.get("id") == current and user.get("barn_id") == barn_id
+    asking = role == "trainer" and user.get("id") == new_trainer_user_id and user.get("barn_id") == barn_id
+    if not (owner or management or is_current or asking):
+        raise HTTPException(404, "Horse not found")
+    if new_trainer_user_id == current:
+        raise HTTPException(422, "That trainer already has this horse")
+    new_trainer = await db.users.find_one({"id": new_trainer_user_id, "barn_id": barn_id, "role": "trainer"},
+                                          {"_id": 0, "id": 1, "full_name": 1, "email": 1})
+    if not new_trainer:
+        raise HTTPException(404, "That trainer was not found at this horse's barn")
+    await _no_open_move(db, horse_id)
+    # The new trainer asking needs the current trainer (or management) to
+    # release the horse. Anyone else naming a new trainer needs that trainer
+    # to accept.
+    status = "awaiting_release" if asking and not (owner or management) else "awaiting_new_trainer"
+    old = await db.users.find_one({"id": current}, {"_id": 0, "full_name": 1, "email": 1}) if current else None
+    row = {**_base(user, horse, KIND_TRAINER, status, note),
+           "from_trainer_user_id": current, "from_trainer_name": _name(old),
+           "to_trainer_user_id": new_trainer_user_id, "to_trainer_name": _name(new_trainer)}
+    await db[COLLECTION].insert_one(dict(row))
+    return row
+
+
+async def trainers_for_horse(db, user, horse_id: str) -> List[Dict[str, Any]]:
+    """The trainers at this horse's barn, for whoever may start a trainer move."""
+    horse = await _horse(db, horse_id)
+    here = user.get("barn_id") == horse.get("barn_id")
+    if not (is_owner_of(user, horse) or (here and barn_scope.is_barn_lead(user))):
+        raise HTTPException(404, "Horse not found")
+    rows = await db.users.find({"barn_id": horse.get("barn_id"), "role": "trainer"},
+                               {"_id": 0, "id": 1, "full_name": 1, "email": 1}).to_list(300)
+    current = _current_trainer_id(horse)
+    return [{"id": r["id"], "full_name": _name(r), "current": r["id"] == current} for r in rows if r.get("id")]
+
+
+# ---- who may answer --------------------------------------------------------
+
+def _may_answer(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    uid, status = user.get("id"), row.get("status")
+    if status == "awaiting_owner":
+        return uid in (row.get("owner_user_ids") or [])
+    if status == "awaiting_destination":
+        return barn_scope.is_barn_lead(user) and user.get("barn_id") == row.get("destination_barn_id")
+    if status == "awaiting_new_trainer":
+        return uid == row.get("to_trainer_user_id")
+    if status == "awaiting_release":
+        return uid == row.get("from_trainer_user_id") or (
+            barn_scope.is_barn_management(user) and user.get("barn_id") == row.get("source_barn_id"))
+    return False
+
+
+def _is_party(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    uid = user.get("id")
+    if uid in ([row.get("initiated_by_user_id"), row.get("from_trainer_user_id"), row.get("to_trainer_user_id")]
+               + list(row.get("owner_user_ids") or [])):
+        return True
+    return barn_scope.is_barn_lead(user) and user.get("barn_id") in (row.get("source_barn_id"), row.get("destination_barn_id"))
+
+
+async def _load(db, user, move_id: str) -> Dict[str, Any]:
+    row = await db[COLLECTION].find_one({"id": move_id}, {"_id": 0})
+    if not row or not _is_party(user, row):
+        raise HTTPException(404, "Move not found")
+    return row
+
+
+async def _save(db, row: Dict[str, Any], user, action: str, fields: Dict[str, Any]) -> Dict[str, Any]:
+    now = _now()
+    history = list(row.get("history") or []) + [{"at": now, "by_user_id": user.get("id"), "action": action,
+                                                  "status": fields.get("status", row.get("status"))}]
+    await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {**fields, "updated_at": now, "history": history}})
+    return await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+
+
+def _may_delete_own_training(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """A trainer who no longer has the horse may clear their own session
+    records for it: the trainer it was handed on from, or a trainer of the
+    barn it left."""
+    uid = user.get("id")
+    if row.get("status") != "completed" or barn_scope.role_of(user) != "trainer" or not uid:
+        return False
+    if uid in (row.get("training_deleted_by") or {}):
+        return False
+    if row.get("kind") == KIND_TRAINER:
+        return uid == row.get("from_trainer_user_id")
+    return user.get("barn_id") == row.get("source_barn_id")
+
+
+def view(user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
+    out = {k: v for k, v in row.items() if k != "history"}
+    out["can_answer"] = _may_answer(user, row)
+    out["can_cancel"] = row.get("status") in OPEN_STATUSES and (
+        user.get("id") == row.get("initiated_by_user_id") or user.get("id") in (row.get("owner_user_ids") or []))
+    out["can_delete_own_training"] = _may_delete_own_training(user, row)
+    out["can_delete_retained"] = bool(
+        row.get("kind") == KIND_FACILITY and row.get("status") == "completed" and not row.get("retained_deleted_at")
+        and barn_scope.is_barn_management(user) and user.get("barn_id") == row.get("source_barn_id"))
+    return out
+
+
+async def list_for(db, user) -> List[Dict[str, Any]]:
+    uid = user.get("id")
+    clauses: List[Dict[str, Any]] = [{"initiated_by_user_id": uid}, {"owner_user_ids": uid},
+                                     {"from_trainer_user_id": uid}, {"to_trainer_user_id": uid}]
+    if barn_scope.is_barn_lead(user):
+        clauses += [{"source_barn_id": user.get("barn_id")}, {"destination_barn_id": user.get("barn_id")}]
+    rows = await db[COLLECTION].find({"$or": clauses}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    return [view(user, r) for r in rows]
+
+
+# ---- answering ---------------------------------------------------------------
+
+async def cancel(db, user, move_id: str) -> Dict[str, Any]:
+    row = await _load(db, user, move_id)
+    if not view(user, row)["can_cancel"]:
+        raise HTTPException(403, "Only the person who started the move, or the owner, can cancel it")
+    return view(user, await _save(db, row, user, "cancelled", {"status": "cancelled"}))
+
+
+async def decline(db, user, move_id: str, reason: Optional[str]) -> Dict[str, Any]:
+    row = await _load(db, user, move_id)
+    if not _may_answer(user, row):
+        raise HTTPException(403, "This move is not waiting on you")
+    return view(user, await _save(db, row, user, "declined", {"status": "declined", "decline_reason": (reason or "").strip()[:500] or None}))
+
+
+async def approve(db, user, move_id: str) -> Dict[str, Any]:
+    row = await _load(db, user, move_id)
+    if not _may_answer(user, row):
+        raise HTTPException(403, "This move is not waiting on you")
+    status = row["status"]
+    if status == "awaiting_owner":
+        return view(user, await _save(db, row, user, "owner_approved", {"status": "awaiting_destination", "owner_approved": True}))
+    if status == "awaiting_release":
+        # The new trainer asked, so their agreement is already given.
+        return await _complete_trainer(db, user, row, "released")
+    if status == "awaiting_new_trainer":
+        return await _complete_trainer(db, user, row, "accepted")
+    return await _complete_facility(db, user, row)
+
+
+async def _complete_trainer(db, user, row: Dict[str, Any], action: str) -> Dict[str, Any]:
+    horse = await _horse(db, row["horse_id"])
+    if horse.get("barn_id") != row.get("source_barn_id"):
+        raise HTTPException(409, "The horse has left that barn; start again")
+    await db.horses.update_one({"id": horse["id"]}, {"$set": {
+        "trainer_id": row["to_trainer_user_id"], "trainer_name": row.get("to_trainer_name"),
+        "trainer_changed_at": _now(), "trainer_change_move_id": row["id"]}})
+    return view(user, await _save(db, row, user, action, {"status": "completed", "completed_at": _now()}))
+
+
+async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
+    horse = await _horse(db, row["horse_id"])
+    source, destination = row["source_barn_id"], row["destination_barn_id"]
+    if horse.get("barn_id") != source:
+        raise HTTPException(409, "The horse has left that barn; start again")
+    now = _now()
+
+    # 1. Health history: a cleaned copy for the new barn; the originals stay.
+    carried: Dict[str, int] = {}
+    for name, fields in CARRIED_FIELDS.items():
+        rows = await db[name].find({"horse_id": horse["id"], "barn_id": source}, {"_id": 0}).to_list(5000)
+        for old in rows:
+            new = {k: old[k] for k in fields if k in old}
+            new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse["id"], "barn_id": destination,
+                        "created_at": old.get("created_at") or now, "carried_from_move_id": row["id"], "carried_at": now})
+            await db[name].insert_one(new)
+        carried[name] = len(rows)
+
+    # 2. The horse, its passport and its equipment go; barn details are cleared.
+    horse_update: Dict[str, Any] = {"barn_id": destination, "moved_from_barn_id": source, "moved_at": now, "move_id": row["id"]}
+    horse_update.update({field: None for field in _CLEARED_ON_ARRIVAL if field in horse})
+    if barn_scope.role_of(user) == "trainer":
+        horse_update.update({"trainer_id": user.get("id"), "trainer_name": _name(user)})
+    await db.horses.update_one({"id": horse["id"]}, {"$set": horse_update})
+    await db.horse_passports.update_many({"horse_id": horse["id"], "barn_id": source}, {"$set": {"barn_id": destination}})
+    await db.horse_equipment.update_many({"horse_id": horse["id"], "barn_id": source, "status": {"$ne": "retired"}},
+                                         {"$set": {"barn_id": destination, "updated_at": now}})
+
+    # 3. The owner's account follows, unless another of their horses stays.
+    owner = await _owner_account(db, horse)
+    owner_outcome = "no_account"
+    if owner:
+        if owner.get("barn_id") == destination:
+            owner_outcome = "already_at_destination"
+        elif owner.get("barn_id") != source:
+            owner_outcome = "account_elsewhere"
+        else:
+            staying = await db.horses.count_documents({
+                "barn_id": source, "id": {"$ne": horse["id"]},
+                "$or": [{"owner_id": owner["id"]}, {"primary_owner_id": owner["id"]}, {"secondary_owner_ids": owner["id"]}]})
+            if staying:
+                owner_outcome = "stays_other_horses"
+            else:
+                update = {"barn_id": destination, "workspace": barn_joining.WORKSPACE_BARN, "previous_workspace_id": source,
+                          "joined_barn_at": now, "joined_via_move_id": row["id"]}
+                await db.users.update_one({"id": owner["id"]}, {"$set": update})
+                await backfill_account_memberships_from_users(db, users=[{**owner, **update}])
+                owner_outcome = "moved_with_horse"
+    return view(user, await _save(db, row, user, "accepted", {
+        "status": "completed", "completed_at": now, "accepted_by_user_id": user.get("id"), "accepted_by_name": _name(user),
+        "carried_counts": carried, "owner_account_outcome": owner_outcome,
+        "owner_other_horses_at_source": owner_outcome == "stays_other_horses"}))
+
+
+async def delete_retained(db, user, move_id: str) -> Dict[str, Any]:
+    """The old barn's management removes what it kept about a horse that has
+    left. The new barn's copies are separate rows and are not touched."""
+    row = await _load(db, user, move_id)
+    if not view(user, row)["can_delete_retained"]:
+        raise HTTPException(403, "Only the management of the barn the horse left can delete what it kept")
+    source, horse_id = row["source_barn_id"], row["horse_id"]
+    deleted: Dict[str, int] = {}
+    meds = await db.medications.find({"horse_id": horse_id, "barn_id": source}, {"_id": 0, "id": 1}).to_list(5000)
+    med_ids = [m["id"] for m in meds if m.get("id")]
+    if med_ids:
+        result = await db.medication_logs.delete_many({"barn_id": source, "medication_id": {"$in": med_ids}})
+        deleted["medication_logs"] = getattr(result, "deleted_count", 0)
+    for name in RETAINED_COLLECTIONS:
+        result = await db[name].delete_many({"horse_id": horse_id, "barn_id": source})
+        deleted[name] = getattr(result, "deleted_count", 0)
+    saved = await _save(db, row, user, "retained_deleted", {"retained_deleted_at": _now(), "retained_deleted_by_user_id": user.get("id"),
+                                                             "retained_deleted_counts": deleted})
+    return view(user, saved)
+
+
+async def delete_own_training(db, user, move_id: str) -> Dict[str, Any]:
+    """A trainer removes their own session records for a horse that has left
+    their care. Nothing of the barn's, and nothing of another trainer's."""
+    row = await _load(db, user, move_id)
+    if not _may_delete_own_training(user, row):
+        raise HTTPException(403, "Only a trainer who no longer has this horse can remove their own session records for it")
+    uid = user["id"]
+    result = await db.training.delete_many({
+        "horse_id": row["horse_id"], "barn_id": row["source_barn_id"],
+        "$or": [{"trainer_id": uid}, {"trainer_user_id": uid}]})
+    done = dict(row.get("training_deleted_by") or {})
+    done[uid] = {"at": _now(), "count": getattr(result, "deleted_count", 0)}
+    return view(user, await _save(db, row, user, "own_training_deleted", {"training_deleted_by": done}))
+
