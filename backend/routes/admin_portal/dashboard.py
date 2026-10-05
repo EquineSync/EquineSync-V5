@@ -268,9 +268,13 @@ def register(router, ctx) -> None:
             db.billing_events,
             {"processing_status": "failed", "ts": {"$gte": twenty_four_h}},
         )
+        # "Stuck" means replayed three or more times and still not processed.
+        # The count used to include every event that ever needed three
+        # replays, so events that later succeeded (the four from the 24 Sep
+        # live proof) read as stuck for good (seen on production 5 Oct 2026).
         stuck_in_retry = await _safe_count(
             db.billing_events,
-            {"retry_count": {"$gte": 3}},
+            {"retry_count": {"$gte": 3}, "processing_status": {"$ne": "processed"}},
         )
 
         await audit.record(
