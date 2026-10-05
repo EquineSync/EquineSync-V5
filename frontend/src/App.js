@@ -118,6 +118,7 @@ import AdminSettings from "./pages/admin/AdminSettings";
 import AdminLogin from "./pages/admin/AdminLogin";
 import AdminMonitoringProof from "./pages/admin/AdminMonitoringProof";
 import BarnAccess from "./pages/BarnAccess";
+import HorseMoves from "./pages/HorseMoves";
 import AddPeople from "./pages/AddPeople";
 
 const Protected = ({ children }) => {
@@ -422,6 +423,7 @@ function App() {
               <Route path="/settings/import" element={permit(<BulkImport />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/support" element={<Support />} />
               <Route path="/barn-access" element={<BarnAccess />} />
+              <Route path="/horse-moves" element={permit(<HorseMoves />, ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner"])} />
               <Route path="/add-people" element={permit(<AddPeople />, ["admin", "barn_manager", "trainer"])} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />
