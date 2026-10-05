@@ -107,12 +107,12 @@ production is hers, staff, UAT-seeded or from a proof run: no outside users.
 
 | Id | Cowork's observation | Status |
 |---|---|---|
-| F-30-1 | No `barns` row has id `primary`; every public signup joins one shared tenant with no barn record | Fixed forward (FD-2026-10-02-44): a signup starts in a private workspace of its own, then creates a barn or asks to join one. Accounts already in `primary` are not moved |
+| F-30-1 | No `barns` row has id `primary`; every public signup joins one shared tenant with no barn record | Fixed forward (FD-2026-10-02-44). Existing non-suspended accounts move out under FD-2026-10-04-46 (`scripts/move_shared_barn_accounts.py`, Directive 32) |
 | F-30-2 | A suspended proof account is the only `admin` in `primary`; no audit row for how it became admin; on 21 Aug it used the support portal with no platform role | Portal closed since FD-2026-09-20-28 (#168): every portal route calls `require_platform_role`. Account removal is Directive 31 |
 | F-30-3 | A trainer created by invite has no `role_status` | By design an invited or legacy account has none and is active. Hardened: a marketplace signup in a reviewed role with no `role_status` is treated as pending |
-| F-30-4 | Memberships disagree with user records (three cases) | (b) Fixed in the projection: the mirror yields `is_primary` to an accepted invite's own row, so the next startup leaves one primary per person per barn. Also fixed: a private workspace is mirrored as a personal account with no barn, not as a facility. (a) A user with no `barn_id` still mirrors to `primary` by the legacy default, and (c) the two individual-owner accounts whose owners' user rows say `primary`: both follow from accounts already in `primary`, which are not moved (FD-2026-10-02-44); open for a founder decision |
+| F-30-4 | Memberships disagree with user records (three cases) | (b) Fixed in the projection: the mirror yields `is_primary` to an accepted invite's own row, so the next startup leaves one primary per person per barn. Also fixed: a private workspace is mirrored as a personal account with no barn, not as a facility. (a) and (c) follow from accounts in `primary` and close with Directive 32 (FD-2026-10-04-46): the move puts each account in the standalone workspace its user id derives, which is the same id as the individual-owner account it already owns |
 | F-30-5 | System and command-line audit rows default to barn `primary` | Fixed forward: a row with no user and no named barn is filed under `platform`. Existing rows stay as they are |
-| F-30-6 | Staff and platform accounts share `primary` with public signups | No new signup joins them (FD-2026-10-02-44). The nine existing accounts stay; moving them is a production write for a later directive |
+| F-30-6 | Staff and platform accounts share `primary` with public signups | Closes with Directive 32: each non-suspended account gets its own private workspace; platform roles are untouched |
 | F-30-7 | Proof runs do not mark every account they create | Open: Directive 31 lists and removes the leftovers on the founder's approval |
 | F-30-8 | Review-queue approve and reject wrote no audit row | Fixed: `admin.review_queue.approved` / `.rejected` |
 
@@ -125,4 +125,6 @@ after F-29-1 is the pattern); a hand-run write uses
 `operator.user_record_changed` or an action the directive names, with
 `actor_role: "(operator)"` and the evidence path in metadata. A directive that
 asks for a write without naming its audit row is incomplete.
-
+| F-28-2 | (closed 4 Oct) | Cowork's re-read after promotion 49: every authenticated request line carries the account, barn and role; the only empty lines are preflights, token refreshes and refused requests |
+| F-29-1 | The one-barn-record script's marker-only path wrote no audit row (four production rows, 2 Oct) | Closed 4 Oct: #325; Directive 29 step 29.7 recorded the four rows after the fact |
+| F-30-9 | Two proof accounts were suspended before SR-04 and SR-05, with no audit row | V4 searched (all 164 branches): the status value and both ids appear nowhere; V4 PR #121 dates the proof to 21 Aug. No backfill unless a timestamp on the rows dates it (Cowork's field read pending) |
