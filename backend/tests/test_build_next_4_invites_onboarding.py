@@ -83,11 +83,13 @@ def test_upsert_invite_membership_is_idempotent_by_user_barn_and_role():
     ))
 
     assert doc["compatibility_key"] == "invite:barn_second:u_existing:groom"
+    # The row is found by what it is, and keeps the id it was created with
+    # (F-30-11): the derived key and id are refreshed, never used to match.
     assert db.account_memberships.calls == [(
-        {"compatibility_key": "invite:barn_second:u_existing:groom"},
+        {"source": "invite", "user_id": "u_existing", "barn_id": "barn_second", "role": "groom"},
         {
-            "$set": doc,
-            "$setOnInsert": {"created_at": "2026-06-22T00:00:00+00:00"},
+            "$set": {k: v for k, v in doc.items() if k != "id"},
+            "$setOnInsert": {"id": doc["id"], "created_at": "2026-06-22T00:00:00+00:00"},
         },
         True,
     )]
