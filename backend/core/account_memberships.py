@@ -188,11 +188,15 @@ async def upsert_invite_membership(
         generated_at=generated_at,
         is_primary=is_primary,
     )
+    # Match on what the row is (this user, this barn, this role, from an
+    # invite), not on the derived key: a row whose key still embeds an older
+    # account id (F-30-11, the row repaired under F-25-2) must be refreshed,
+    # not duplicated beside itself. The row keeps the id it was created with.
     await db[MEMBERSHIP_COLLECTION].update_one(
-        {"compatibility_key": doc["compatibility_key"]},
+        {"source": SOURCE_INVITE, "user_id": user["id"], "barn_id": barn_id, "role": doc["role"]},
         {
-            "$set": doc,
-            "$setOnInsert": {"created_at": generated_at},
+            "$set": {k: v for k, v in doc.items() if k != "id"},
+            "$setOnInsert": {"id": doc["id"], "created_at": generated_at},
         },
         upsert=True,
     )
