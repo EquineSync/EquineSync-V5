@@ -310,3 +310,35 @@ def test_the_mirror_yields_to_an_invite_row_whose_account_id_is_stale_f30_10():
     assert db.account_memberships.docs["users_mirror:u-2"]["is_primary"] is False
     assert db.account_memberships.docs["users_mirror:u-4"]["is_primary"] is True
 
+
+
+def test_an_invite_row_with_a_stale_key_is_refreshed_in_place_not_duplicated_f30_11():
+    """Production's invite row for the trainer was repaired by hand (F-25-2,
+    then 32.8) and still carries `compatibility_key` `invite:primary:...`. A
+    later accept of an invite into the same barn must find that row by what it
+    is and correct its key, keeping its id, rather than insert a twin."""
+    from core.account_memberships import upsert_invite_membership
+    from tests.test_owner_sees_everything import _RichDB
+
+    db = _RichDB()
+    db.account_memberships.rows.append({
+        "id": "am_old", "compatibility_key": "invite:primary:u-2:trainer", "source": "invite",
+        "user_id": "u-2", "account_id": "barn-1", "barn_id": "barn-1", "role": "trainer",
+        "is_primary": True, "created_at": "2026-09-25T00:00:00Z"})
+    user = {"id": "u-2", "role": "trainer", "barn_id": "barn-1"}
+
+    doc = asyncio.run(upsert_invite_membership(
+        db, user, invite={"id": "inv-2", "role": "trainer"}, barn_id="barn-1", is_primary=True))
+
+    rows = [r for r in db.account_memberships.rows if r["source"] == "invite"]
+    assert len(rows) == 1
+    assert rows[0]["compatibility_key"] == "invite:barn-1:u-2:trainer" == doc["compatibility_key"]
+    assert rows[0]["id"] == "am_old"
+    assert rows[0]["created_at"] == "2026-09-25T00:00:00Z"
+    assert rows[0]["account_id"] == "barn-1" and rows[0]["is_primary"] is True
+
+    # A first acceptance still creates the row, with its id and created_at.
+    doc = asyncio.run(upsert_invite_membership(
+        db, {"id": "u-3", "role": "groom"}, invite={"id": "inv-3", "role": "groom"}, barn_id="barn-1"))
+    new = [r for r in db.account_memberships.rows if r["user_id"] == "u-3"]
+    assert len(new) == 1 and new[0]["id"] == doc["id"] and new[0]["created_at"] and new[0]["is_primary"] is False
