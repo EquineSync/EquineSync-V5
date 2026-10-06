@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
 
 from core import barn_joining, barn_scope
-from core.account_memberships import backfill_account_memberships_from_users
+from core.account_memberships import backfill_account_memberships_from_users, upsert_invite_membership
 from core.leasee_grants import is_owner_of
 
 COLLECTION = "horse_move_requests"
@@ -310,12 +310,23 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     carried: Dict[str, int] = {}
     for name, fields in CARRIED_FIELDS.items():
         rows = await db[name].find({"horse_id": horse["id"], "barn_id": source}, {"_id": 0}).to_list(5000)
+        copied = 0
         for old in rows:
+            # Each copy remembers the record it began as, so a barn never
+            # receives a record it already holds: a horse that goes away and
+            # comes back does not arrive with its history twice.
+            origin = old.get("carried_origin_id") or old.get("id")
+            if origin and await db[name].find_one(
+                    {"horse_id": horse["id"], "barn_id": destination, "$or": [{"id": origin}, {"carried_origin_id": origin}]},
+                    {"_id": 0, "id": 1}):
+                continue
             new = {k: old[k] for k in fields if k in old}
             new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse["id"], "barn_id": destination,
-                        "created_at": old.get("created_at") or now, "carried_from_move_id": row["id"], "carried_at": now})
+                        "created_at": old.get("created_at") or now, "carried_from_move_id": row["id"], "carried_at": now,
+                        "carried_origin_id": origin})
             await db[name].insert_one(new)
-        carried[name] = len(rows)
+            copied += 1
+        carried[name] = copied
 
     # 2. The horse, its passport and its equipment go; barn details are cleared.
     horse_update: Dict[str, Any] = {"barn_id": destination, "moved_from_barn_id": source, "moved_at": now, "move_id": row["id"]}
@@ -340,6 +351,11 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
                 "barn_id": source, "id": {"$ne": horse["id"]},
                 "$or": [{"owner_id": owner["id"]}, {"primary_owner_id": owner["id"]}, {"secondary_owner_ids": owner["id"]}]})
             if staying:
+                # FD-2026-10-05-50: the account stays home and gains a
+                # membership at the new barn, so the owner can switch to it.
+                await upsert_invite_membership(
+                    db, owner, invite={"role": "horse_owner", "id": row["id"], "invited_by_id": user.get("id")},
+                    barn_id=destination, is_primary=False)
                 owner_outcome = "stays_other_horses"
             else:
                 update = {"barn_id": destination, "workspace": barn_joining.WORKSPACE_BARN, "previous_workspace_id": source,

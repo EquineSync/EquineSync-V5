@@ -1,0 +1,32 @@
+// FD-2026-10-05-50: one sign-in, several barns. Shown only to a person who
+// belongs to more than one. Choosing a barn reloads the app in it; the server
+// checks the membership on every request.
+import React from "react";
+import { activeBarn } from "../lib/api";
+
+const label = (v) => String(v || "").replace(/_/g, " ");
+
+export default function BarnSwitcher({ user }) {
+  const barns = Array.isArray(user?.barns) ? user.barns : [];
+  if (barns.length < 2) return null;
+  const current = barns.find((b) => b.active) || barns.find((b) => b.home);
+  const choose = (barnId) => {
+    const target = barns.find((b) => b.barn_id === barnId);
+    if (!target || target.active) return;
+    activeBarn.set(target.home ? null : target.barn_id);
+    window.location.assign("/");
+  };
+  return (
+    <label className="block px-3 pb-2" data-testid="barn-switcher">
+      <div className="text-[9.5px] uppercase tracking-[0.22em] text-equine-lavender/70 mb-1">Working in</div>
+      <select value={current?.barn_id || ""} onChange={(e) => choose(e.target.value)} data-testid="barn-switcher-select"
+        className="w-full bg-white/[0.06] border border-white/[0.12] rounded-lg px-2.5 py-2 text-[13px] text-white min-h-[40px]">
+        {barns.map((b) => (
+          <option key={b.barn_id} value={b.barn_id} className="text-equine-ink">
+            {(b.name || "Barn")} · {label(b.role)}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}

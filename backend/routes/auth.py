@@ -149,7 +149,7 @@ security = HTTPBearer(auto_error=False)
 
 def make_current_user_dependency(db):
     """Returns a FastAPI dependency that resolves the current user from JWT."""
-    async def _get(creds: Optional[HTTPAuthorizationCredentials] = Depends(security)):
+    async def _get(creds: Optional[HTTPAuthorizationCredentials] = Depends(security), request: Request = None):
         if not creds:
             raise HTTPException(status_code=401, detail="Not authenticated")
         try:
@@ -174,6 +174,10 @@ def make_current_user_dependency(db):
             raise HTTPException(status_code=403, detail="Email not verified")
         # Phase 4A: attach authoritative barn scope from the user doc.
         user["barn_id"] = resolve_barn_id(user)
+        # FD-2026-10-05-50: the same active-barn step as core.auth.get_current_user,
+        # so /auth/me reports the barn the rest of the app is working in.
+        from core.active_barn import HEADER as _ACTIVE_BARN_HEADER, apply_active_barn
+        await apply_active_barn(db, user, request.headers.get(_ACTIVE_BARN_HEADER) if request is not None else None)
         # G1 WS-E (ES-FEAT-IDENTITY-012): capabilities delegated to this user right now.
         from core.delegation import active_delegated_capabilities
         user["delegated_capabilities"] = await active_delegated_capabilities(db, user)
@@ -199,6 +203,17 @@ async def user_safe_with_context(db, user: dict) -> dict:
             barn = None
         if barn and barn.get("name"):
             safe["barn_name"] = barn["name"]
+    # FD-2026-10-05-50: the barns this person can work in, for the switcher.
+    # Present only when there is more than one.
+    try:
+        from core.active_barn import barns_for
+        barns = await barns_for(db, user)
+    except Exception:
+        barns = []
+    if len(barns) > 1:
+        safe["barns"] = barns
+    for internal in ("home_role", "active_membership_id"):
+        safe.pop(internal, None)
     if role in {"admin", "barn_owner"} and not safe.get("platform_role"):
         progress = await db.onboarding_progress.find_one(
             {"user_id": safe["id"]}, {"_id": 0, "completed": 1}

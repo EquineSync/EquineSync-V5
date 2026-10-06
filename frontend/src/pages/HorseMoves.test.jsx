@@ -54,7 +54,7 @@ test("a move waiting on me is shown first; a completed one says what happened to
   jest.spyOn(window, "confirm").mockReturnValue(true);
   render(<MemoryRouter><HorseMoves /></MemoryRouter>);
   expect(await screen.findByTestId("horse-moves-waiting")).toHaveTextContent("Bella");
-  expect(screen.getByTestId("horse-move-owner-m2")).toHaveTextContent("another horse still at the old barn");
+  expect(screen.getByTestId("horse-move-owner-m2")).toHaveTextContent("added to the new barn as well");
   await userEvent.click(screen.getByTestId("horse-move-approve-m1"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horse-moves/m1/approve", {}));
   await userEvent.click(screen.getByTestId("horse-move-delete-m2"));
