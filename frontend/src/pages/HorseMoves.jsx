@@ -16,7 +16,7 @@ const STATUS = {
 const TONE = { completed: "success", declined: "neutral", cancelled: "neutral" };
 export const OWNER_OUTCOME = {
   moved_with_horse: "The owner's account moved to the new barn with the horse.",
-  stays_other_horses: "The owner has another horse still at the old barn, so their account stays there. They will not see this horse in the app from that account. For now the new barn can invite them at a second email address; one sign-in across several barns is not built yet.",
+  stays_other_horses: "The owner has another horse still at the old barn, so their account stays there and they have been added to the new barn as well. They switch between the two with the \"Working in\" menu at the bottom of the side menu.",
   already_at_destination: "The owner's account was already at the new barn.",
   account_elsewhere: "The owner's account belongs to a different barn and was not changed.",
   no_account: "The owner has no account yet; the new barn can invite them.",

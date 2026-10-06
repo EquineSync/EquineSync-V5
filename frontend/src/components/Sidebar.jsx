@@ -12,6 +12,7 @@ import HorseshoeIcon from "./icons/HorseshoeIcon";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
+import BarnSwitcher from "./BarnSwitcher";
 
 const ICONS = {
   alert: AlertTriangle,
@@ -121,6 +122,7 @@ export default function Sidebar({ onNavigate }) {
 
       {/* User & sign out */}
       <div className="px-3 pb-5 pt-4 border-t border-white/[0.08]">
+        <BarnSwitcher user={user} />
         {user && (
           <div className="px-3 py-2.5 rounded-xl bg-white/[0.04] mb-2 flex items-center gap-3 border border-white/[0.08]">
             <div className="w-9 h-9 rounded-full bg-gradient-to-br from-equine-lavender to-equine-lilac flex items-center justify-center font-display text-lg text-equine-navy shadow-inner">

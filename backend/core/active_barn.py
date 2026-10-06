@@ -1,0 +1,80 @@
+"""One sign-in, several barns (FD-2026-10-05-50).
+
+An account has a home barn (``users.barn_id``) and may also be a member of
+other barns: an owner whose horse moved while another stayed, a trainer
+invited into a second facility. The memberships have been recorded since
+Build-Next-4, but nothing let a person work in the second barn.
+
+Every route scopes by ``user["barn_id"]``, and that value is set in one place,
+``core.auth.get_current_user``. So the active barn is chosen there: the client
+names it in the ``X-Active-Barn`` header, the membership is checked on every
+request, and for that request the user acts in that barn with the role that
+membership gives them. No route needs to know.
+
+The header is a request to act somewhere the server already knows the person
+belongs. It grants nothing by itself: an unknown or inactive membership is
+refused, and with no header the person is in their home barn as before.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+
+HEADER = "X-Active-Barn"
+NOT_A_MEMBER = "You are not a member of that barn"
+_MEMBERSHIPS = "account_memberships"
+
+
+async def _other_memberships(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Active facility memberships outside the home barn, one per barn."""
+    home = user.get("barn_id")
+    try:
+        rows = await db[_MEMBERSHIPS].find(
+            {"user_id": user.get("id"), "membership_status": "active", "account_type": "facility"}, {"_id": 0},
+        ).to_list(100)
+    except Exception:  # a store that cannot answer offers no second barn
+        return []
+    out: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        barn_id = row.get("barn_id") or row.get("account_id")
+        # The mirror row is the home barn itself; a row for the home barn adds nothing.
+        if not barn_id or barn_id == home or row.get("source") == "users_mirror":
+            continue
+        out.setdefault(barn_id, row)
+    return [{**row, "barn_id": barn_id} for barn_id, row in out.items()]
+
+
+async def apply_active_barn(db, user: Dict[str, Any], requested: Optional[str]) -> None:
+    """Put the request in the barn the client named, if the person belongs
+    there. Mutates ``user`` for this request only; nothing is stored."""
+    requested = (requested or "").strip()
+    home = user.get("barn_id")
+    user["home_barn_id"] = home
+    user["home_role"] = user.get("role")
+    if not requested or requested == home:
+        return
+    membership = next((m for m in await _other_memberships(db, user) if m["barn_id"] == requested), None)
+    if not membership:
+        raise HTTPException(status_code=403, detail=NOT_A_MEMBER)
+    user["barn_id"] = requested
+    user["role"] = membership.get("role") or user.get("role")
+    user["workspace"] = "barn"
+    user["active_membership_id"] = membership.get("id")
+
+
+async def barns_for(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The barns this person can work in, home first, for the switcher."""
+    from core.tenancy import find_barn_doc
+    home = user.get("home_barn_id") or user.get("barn_id")
+    entries = [{"barn_id": home, "role": user.get("home_role") or user.get("role"), "home": True}]
+    probe = {**user, "barn_id": home}
+    entries += [{"barn_id": m["barn_id"], "role": m.get("role"), "home": False} for m in await _other_memberships(db, probe)]
+    out = []
+    for entry in entries:
+        try:
+            barn = await find_barn_doc(db, entry["barn_id"], {"_id": 0, "name": 1})
+        except Exception:
+            barn = None
+        out.append({**entry, "name": (barn or {}).get("name"), "active": entry["barn_id"] == user.get("barn_id")})
+    return out
