@@ -3,7 +3,7 @@ invoices, and automatic payment reminders."""
 import asyncio
 import os
 import sys
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -95,6 +95,10 @@ def test_recurring_requires_the_plan_and_a_grant(monkeypatch):
 
 def test_recurring_template_materializes_once_per_period_and_notifies(monkeypatch):
     monkeypatch.setenv("RESEND_API_KEY", "")
+    # The create response reports the next run from today's date; pin the
+    # clock so the test reads the same on and after 5 October 2026.
+    import routes.service_provider_payments as spp
+    monkeypatch.setattr(spp, "_now", lambda: datetime(2026, 10, 1, 12, tzinfo=timezone.utc))
     db = _db()
     client, _ = _client(_provider(), db)
     r = client.post("/api/service-provider/recurring-invoices", json={
