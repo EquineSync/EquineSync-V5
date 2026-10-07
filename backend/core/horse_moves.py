@@ -299,6 +299,34 @@ async def _complete_trainer(db, user, row: Dict[str, Any], action: str) -> Dict[
     return view(user, await _save(db, row, user, action, {"status": "completed", "completed_at": _now()}))
 
 
+async def _release_schedule(db, horse_id: str, barn_id: str, now: str) -> Dict[str, int]:
+    """F-35-8: the old barn's task engine lets the horse go. A template that
+    was only this horse's is deactivated and its future scheduled tasks
+    removed; a template shared with other horses drops this horse from its
+    linked horses, as do its future tasks. Anything started or completed
+    stays as the barn's record. The new barn puts the horse on its own meals."""
+    templates = await db.task_templates.find(
+        {"barn_id": barn_id, "active": True, "linked_horse_ids": horse_id}, {"_id": 0, "id": 1, "linked_horse_ids": 1},
+    ).to_list(500)
+    retired = unlinked = removed = 0
+    for tpl in templates:
+        linked = [h for h in (tpl.get("linked_horse_ids") or []) if h != horse_id]
+        future = {"barn_id": barn_id, "template_id": tpl["id"], "status": "scheduled", "scheduled_at": {"$gt": now}}
+        if linked:
+            await db.task_templates.update_one({"id": tpl["id"]}, {"$set": {"linked_horse_ids": linked, "updated_at": now}})
+            rows = await db.tasks.find(future, {"_id": 0, "id": 1, "linked_horse_ids": 1}).to_list(1000)
+            for t in rows:
+                await db.tasks.update_one({"id": t["id"]}, {"$set": {
+                    "linked_horse_ids": [h for h in (t.get("linked_horse_ids") or []) if h != horse_id], "updated_at": now}})
+            unlinked += 1
+        else:
+            await db.task_templates.update_one({"id": tpl["id"]}, {"$set": {"active": False, "updated_at": now}})
+            res = await db.tasks.delete_many(future)
+            removed += int(getattr(res, "deleted_count", 0) or 0)
+            retired += 1
+    return {"templates_retired": retired, "templates_unlinked": unlinked, "future_tasks_removed": removed}
+
+
 async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     horse = await _horse(db, row["horse_id"])
     source, destination = row["source_barn_id"], row["destination_barn_id"]
@@ -334,6 +362,7 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     if barn_scope.role_of(user) == "trainer":
         horse_update.update({"trainer_id": user.get("id"), "trainer_name": _name(user)})
     await db.horses.update_one({"id": horse["id"]}, {"$set": horse_update})
+    schedule_release = await _release_schedule(db, horse["id"], source, now)
     await db.horse_passports.update_many({"horse_id": horse["id"], "barn_id": source}, {"$set": {"barn_id": destination}})
     await db.horse_equipment.update_many({"horse_id": horse["id"], "barn_id": source, "status": {"$ne": "retired"}},
                                          {"$set": {"barn_id": destination, "updated_at": now}})
@@ -366,7 +395,8 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     return view(user, await _save(db, row, user, "accepted", {
         "status": "completed", "completed_at": now, "accepted_by_user_id": user.get("id"), "accepted_by_name": _name(user),
         "carried_counts": carried, "owner_account_outcome": owner_outcome,
-        "owner_other_horses_at_source": owner_outcome == "stays_other_horses"}))
+        "owner_other_horses_at_source": owner_outcome == "stays_other_horses",
+        "schedule_release": schedule_release}))
 
 
 async def delete_retained(db, user, move_id: str) -> Dict[str, Any]:
