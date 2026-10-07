@@ -507,7 +507,10 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
     async def delete_feed_template(tid: str, user=Depends(get_current_user)):
         require_setup_role(user)  # audit findings 16 and 23: barn setup is management's
         await db.feed_templates.delete_one(barn_filter(user, {"id": tid}))
-        return {"ok": True}
+        # F-35-6: every horse on this meal comes off it.
+        from core import feed_schedule as fs
+        retired = await fs.retire_meal(db, barn_id=resolve_barn_id(user), feed_template_id=tid)
+        return {"ok": True, "retired_task_templates": retired}
 
     # ---------- Inventory ----------
 
