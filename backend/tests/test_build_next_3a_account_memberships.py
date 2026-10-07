@@ -208,8 +208,8 @@ def test_backfill_upserts_one_users_mirror_membership_per_user():
     first = asyncio.run(backfill_account_memberships_from_users(db, generated_at="now"))
     second = asyncio.run(backfill_account_memberships_from_users(db, generated_at="now"))
 
-    assert first == {"scanned": 2, "upserted": 2, "modified": 0, "skipped": 1}
-    assert second == {"scanned": 2, "upserted": 0, "modified": 0, "skipped": 1}
+    assert first == {"scanned": 2, "upserted": 2, "modified": 0, "skipped": 1, "adopted": 0, "twins": 0}
+    assert second == {"scanned": 2, "upserted": 0, "modified": 0, "skipped": 1, "adopted": 0, "twins": 0}
     assert len(db.account_memberships.docs) == 2
     assert {doc["account_id"] for doc in db.account_memberships.docs.values()} == {"barn_a", "barn_b"}
     assert all(doc["source"] == SOURCE_USERS_MIRROR for doc in db.account_memberships.docs.values())
@@ -229,7 +229,7 @@ def test_backfill_only_updates_existing_membership_when_mirror_fields_change():
         users=[{"id": "u_change", "role": "horse_owner", "barn_id": "barn_a"}],
         generated_at="t2",
     ))
-    assert unchanged == {"scanned": 1, "upserted": 0, "modified": 0, "skipped": 0}
+    assert unchanged == {"scanned": 1, "upserted": 0, "modified": 0, "skipped": 0, "adopted": 0, "twins": 0}
     assert next(iter(db.account_memberships.docs.values())) == original
 
     changed = asyncio.run(backfill_account_memberships_from_users(
@@ -237,7 +237,7 @@ def test_backfill_only_updates_existing_membership_when_mirror_fields_change():
         users=[{"id": "u_change", "role": "trainer", "barn_id": "barn_a"}],
         generated_at="t3",
     ))
-    assert changed == {"scanned": 1, "upserted": 0, "modified": 1, "skipped": 0}
+    assert changed == {"scanned": 1, "upserted": 0, "modified": 1, "skipped": 0, "adopted": 0, "twins": 0}
     updated = next(iter(db.account_memberships.docs.values()))
     assert updated["role"] == "trainer"
     assert updated["updated_at"] == "t3"
@@ -251,7 +251,7 @@ def test_backfill_accepts_explicit_plain_iterable_for_migration_tests():
         generated_at="now",
     ))
 
-    assert result == {"scanned": 1, "upserted": 1, "modified": 0, "skipped": 0}
+    assert result == {"scanned": 1, "upserted": 1, "modified": 0, "skipped": 0, "adopted": 0, "twins": 0}
     only = next(iter(db.account_memberships.docs.values()))
     assert only["user_id"] == "u_plain"
     assert only["account_id"] == "barn_plain"
@@ -342,3 +342,96 @@ def test_an_invite_row_with_a_stale_key_is_refreshed_in_place_not_duplicated_f30
         db, {"id": "u-3", "role": "groom"}, invite={"id": "inv-3", "role": "groom"}, barn_id="barn-1"))
     new = [r for r in db.account_memberships.rows if r["user_id"] == "u-3"]
     assert len(new) == 1 and new[0]["id"] == doc["id"] and new[0]["created_at"] and new[0]["is_primary"] is False
+
+
+class _ListColl:
+    """A tiny list-backed collection for the F-35-5 tests: the shared fakes
+    are keyed on `compatibility_key`, which is the field these rows lack."""
+
+    def __init__(self):
+        self.rows = []
+
+    async def create_index(self, *args, **kwargs):
+        return None
+
+    @staticmethod
+    def _hit(row, query):
+        for k, v in query.items():
+            if k == "$or":
+                if not any(_ListColl._hit(row, c) for c in v):
+                    return False
+            elif isinstance(v, dict) and "$exists" in v:
+                if (k in row) != bool(v["$exists"]):
+                    return False
+            elif isinstance(v, dict) and "$ne" in v:
+                if row.get(k) == v["$ne"]:
+                    return False
+            elif row.get(k) != v:
+                return False
+        return True
+
+    async def find_one(self, query, projection=None):
+        for row in self.rows:
+            if self._hit(row, query):
+                return dict(row)
+        return None
+
+    async def update_one(self, query, update, upsert=False):
+        for row in self.rows:
+            if self._hit(row, query):
+                row.update(update.get("$set") or {})
+                return UpdateResult(modified=True)
+        if upsert:
+            doc = {**(update.get("$setOnInsert") or {}), **(update.get("$set") or {})}
+            self.rows.append(doc)
+            return UpdateResult(upserted=True)
+        return UpdateResult()
+
+
+class _ListDb:
+    def __init__(self, users):
+        self.users = FakeUsers(users)
+        self.account_memberships = _ListColl()
+
+    def __getitem__(self, name):
+        return getattr(self, name)
+
+
+def test_the_rebuild_adopts_a_seed_eras_keyless_mirror_row_instead_of_inserting_beside_it_f35_5():
+    """Production's UAT-R8: the seed wrote a `users_mirror` row with its own id
+    and no compatibility key; the next startup inserted the keyed row beside
+    it, two primary mirror rows for one account."""
+    user = {"id": "u-8", "role": "horse_owner", "barn_id": "acct_owner_abc", "workspace": "private"}
+    db = _ListDb([user])
+    db.account_memberships.rows.append({
+        "id": "am_seed", "source": "users_mirror", "user_id": "u-8", "account_id": "acct_owner_abc",
+        "account_type": "individual_owner", "barn_id": None, "is_primary": True, "created_by_seed": "build_next_12a"})
+
+    result = asyncio.run(backfill_account_memberships_from_users(db))
+
+    rows = db.account_memberships.rows
+    assert len(rows) == 1 and rows[0]["id"] == "am_seed"
+    assert rows[0]["compatibility_key"] == "users_mirror:u-8"
+    assert rows[0]["account_id"] == "acct_owner_abc" and rows[0]["barn_id"] is None
+    assert result["adopted"] == 1 and result["upserted"] == 0 and result["twins"] == 0
+
+    # The next boot finds the adopted row by its key and writes nothing.
+    again = asyncio.run(backfill_account_memberships_from_users(db))
+    assert len(rows) == 1 and again["adopted"] == 0 and again["modified"] == 0
+
+
+def test_an_existing_twin_is_counted_and_left_for_the_operator_f35_5():
+    user = {"id": "u-8", "role": "horse_owner", "barn_id": "acct_owner_abc", "workspace": "private"}
+    db = _ListDb([user])
+    db.account_memberships.rows.append({
+        "id": "am_seed", "source": "users_mirror", "user_id": "u-8", "account_id": "acct_owner_abc",
+        "account_type": "individual_owner", "barn_id": None, "is_primary": True})
+    asyncio.run(backfill_account_memberships_from_users(db))  # adopts
+    db.account_memberships.rows.append({
+        "id": "am_seed_2", "source": "users_mirror", "user_id": "u-8", "account_id": "acct_owner_abc",
+        "account_type": "individual_owner", "barn_id": None, "is_primary": True})
+
+    result = asyncio.run(backfill_account_memberships_from_users(db))
+
+    assert result["twins"] == 1 and result["adopted"] == 0
+    assert len(db.account_memberships.rows) == 2  # nothing deleted at startup

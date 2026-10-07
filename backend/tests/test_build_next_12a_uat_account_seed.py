@@ -112,7 +112,9 @@ def test_bn12a_seed_creates_8_accounts_memberships_and_passwords_once():
         assert by_email["uat.platform@equine-sync.com"]["full_name"] == "Platform Admin"
         assert by_email["uat.facility-admin@equine-sync.com"]["full_name"] == "Facility Admin"
         assert by_email["uat.owner@equine-sync.com"]["full_name"] == "Horse Owner"
-        assert by_email["uat.individual-owner@equine-sync.com"].get("barn_id") is None
+        # F-35-5 / FD-2026-10-02-44: a barnless owner lives in a private workspace.
+        assert by_email["uat.individual-owner@equine-sync.com"]["barn_id"].startswith("acct_owner_")
+        assert by_email["uat.individual-owner@equine-sync.com"]["workspace"] == "private"
         assert by_email["uat.individual-owner@equine-sync.com"]["role"] == "horse_owner"
         assert by_email["uat.individual-owner@equine-sync.com"]["full_name"] == "Individual Owner"
         assert all(u["email_verified"] is True for u in users)

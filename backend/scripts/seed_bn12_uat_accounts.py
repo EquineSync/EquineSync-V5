@@ -30,7 +30,7 @@ from core.account_memberships import (  # noqa: E402
     MEMBERSHIP_COLLECTION,
     compatibility_membership_from_user,
 )
-from core.account_context import standalone_owner_membership_from_user  # noqa: E402
+from core.barn_joining import signup_workspace_fields  # noqa: E402
 from core.mongo import mongo_client_kwargs  # noqa: E402
 
 
@@ -198,10 +198,10 @@ async def _ensure_barn(db, *, dry_run: bool) -> str:
 
 
 async def _upsert_membership(db, user_doc: Dict[str, object], *, dry_run: bool) -> str:
-    if user_doc.get("role") == "horse_owner" and not user_doc.get("barn_id"):
-        membership = standalone_owner_membership_from_user(user_doc)
-    else:
-        membership = compatibility_membership_from_user(user_doc)
+    # F-35-5: one row shape, the one the startup rebuild writes and matches by
+    # key. The older standalone-owner row had its own id and no key, so the
+    # rebuild inserted a twin beside it.
+    membership = compatibility_membership_from_user(user_doc)
     membership.update(_tag())
     membership["updated_at"] = _now()
     if dry_run:
@@ -244,7 +244,9 @@ async def _ensure_user(
         if spec.get("barn_id"):
             updates["barn_id"] = spec["barn_id"]
         else:
-            updates["barn_id"] = None
+            # FD-2026-10-02-44: an account with no barn lives in its private
+            # workspace (the same id Directive 32 gave UAT-R8), never barn None.
+            updates.update(signup_workspace_fields({"id": user_id, "role": spec["role"]}))
         if spec.get("platform_role"):
             updates["platform_role"] = spec["platform_role"]
             updates["platform_role_updated_at"] = _now()
@@ -297,6 +299,8 @@ async def _ensure_user(
         }
         if spec.get("platform_role"):
             user_doc["platform_role_updated_at"] = _now()
+        if not user_doc.get("barn_id"):
+            user_doc.update(signup_workspace_fields(user_doc))
         if not dry_run:
             await db.users.insert_one(user_doc)
 
