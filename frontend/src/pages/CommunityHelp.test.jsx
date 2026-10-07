@@ -1,0 +1,48 @@
+// F-35-9 (7 Oct 2026): the member board referenced the page's loader by a
+// name it did not have, so every opted-in member's view of /community-help
+// crashed to a white page. This renders the page as an opted-in owner with
+// one task on the board.
+import React from "react";
+import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
+jest.mock("../lib/api", () => {
+  const actual = jest.requireActual("../lib/api");
+  return { ...actual, api: { get: jest.fn(), post: jest.fn(), put: jest.fn() } };
+});
+import { api } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import CommunityHelp from "./CommunityHelp";
+
+const settings = {
+  facility: { enabled: true, updated_at: "2026-10-07T12:14:11Z" },
+  trainer_programs: [],
+  my_trainer_program: null,
+  membership: { eligible: true, opted_in: true, opted_in_at: "2026-10-07T12:20:00Z" },
+  scope: { mode: "facility", covered_by: "facility", horse_ids: null, trainer_user_ids: [] },
+  policy: { routine_task_categories: ["feed"], routine_custom_types: [], excluded_task_categories: ["vet"] },
+  can_manage_facility: false,
+};
+const board = {
+  scope: settings.scope,
+  horses: { "horse-1": "Valencia" },
+  alertable_horses: [{ id: "horse-1", name: "Valencia" }],
+  tasks: [{ id: "t-1", title: "Morning feed · Valencia", category: "feed", routine_care_type: null,
+            linked_horse_ids: ["horse-1"], scheduled_at: "2026-10-07T12:00:00Z", status: "scheduled",
+            community_review_state: null }],
+  my_reports: [],
+  my_alerts: [],
+};
+
+test("an opted-in owner sees the board with today's task, not a white page", async () => {
+  useAuth.mockReturnValue({ user: { id: "owner-1", role: "horse_owner", barn_id: "barn-1" } });
+  api.get.mockImplementation((url) => Promise.resolve({ data:
+    url === "/community-help/settings" ? settings : url === "/community-help/board" ? board : [] }));
+
+  render(<MemoryRouter><CommunityHelp /></MemoryRouter>);
+
+  expect(await screen.findByTestId("community-help-board")).toHaveTextContent("Morning feed · Valencia");
+  expect(screen.getByText(/Send an alert/i)).toBeInTheDocument();
+});
