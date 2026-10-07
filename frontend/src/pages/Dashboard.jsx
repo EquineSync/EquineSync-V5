@@ -3,9 +3,10 @@ import { Link, useNavigate } from "react-router-dom";
 import { api, money } from "../lib/api";
 import { PageHeader, Stat, SectionEyebrow } from "../components/Primitives";
 import {
-  Pill, GraduationCap, Heart, UtensilsCrossed, Cat,
+  Pill, GraduationCap, Heart, UtensilsCrossed,
   Stethoscope, Receipt, BedDouble, Sunrise, ArrowRight, Compass,
 } from "lucide-react";
+import HorseshoeIcon from "../components/icons/HorseshoeIcon";
 import { useAuth } from "../context/AuthContext";
 
 import SetupConciergeCard from "../components/dashboard/SetupConciergeCard";
@@ -211,7 +212,7 @@ export default function Dashboard() {
       {/* SECTION 4 · Operational analytics (secondary) */}
       <SectionEyebrow>Operations · Analytics</SectionEyebrow>
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-5 animate-fade-in-delay-3">
-        <Stat testid="stat-horses"   label="Horses in Barn"   value={summary?.total_horses ?? "—"}    caption="Active in operations" icon={Cat} />
+        <Stat testid="stat-horses"   label="Horses in Barn"   value={summary?.total_horses ?? "—"}    caption="Active in operations" icon={HorseshoeIcon} />
         <Stat testid="stat-wellness" label="Avg Wellness"     value={summary?.avg_wellness ?? "—"}    accent="sage"   caption="0–100 score" icon={Heart} />
         <Stat testid="stat-meds-due" label="Meds Due"         value={summary?.meds_due ?? 0}          accent="amber"  caption={`${summary?.meds_missed ?? 0} missed today`} icon={Pill} />
         <Stat testid="stat-injuries" label="Active Injuries"  value={summary?.active_injuries ?? 0}   accent="clay"   caption={`${summary?.stall_rest ?? 0} on stall rest`} icon={Stethoscope} />

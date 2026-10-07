@@ -5,11 +5,12 @@ import {
   ClipboardList,
   FileText,
   Heart,
-  Cat,
   MessageSquare,
   ShieldCheck,
   Sparkles,
+  UserRound,
 } from "lucide-react";
+import HorseshoeIcon from "../components/icons/HorseshoeIcon";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
 import { resolvePostLoginPath } from "../lib/roleLanding";
@@ -1299,7 +1300,7 @@ function TrainerHome({ user }) {
               riders.length
                 ? riders.slice(0, 3).map((rider) => rider.full_name || "Assigned rider").join(" · ")
                 : "Rider context appears only through approved lesson connections.",
-              Cat,
+              UserRound,
             ],
             ["Documents", "Credentials, waivers, and signature envelopes stay in approved document workflows.", FileText],
             [
@@ -1844,7 +1845,7 @@ function OwnerHome({ user }) {
             </p>
             {facilityLinked ? (
               <Link to="/owner-portal" className="btn-secondary mt-4 inline-flex items-center gap-2" data-testid="owner-open-owner-portal">
-                <Cat className="w-4 h-4" />
+                <HorseshoeIcon className="w-4 h-4" />
                 Open owner portal
               </Link>
             ) : (
@@ -2378,7 +2379,7 @@ function GuardianHome({ user }) {
 
         <aside className="space-y-5">
           {[
-            ["Rider Overview", profile.minor_display_name || "Add the rider's name to personalize this overview.", Cat],
+            ["Rider Overview", profile.minor_display_name || "Add the rider's name to personalize this overview.", UserRound],
             ["Schedule", "Lesson and ride times will appear here once the barn connects this rider.", CalendarDays],
             ["Horse Context", pulsePanelText(pulse, "horse_care", "Barn-wide horse count is hidden unless your barn enables community count."), Heart],
             ["Progress Notes", "Barn-approved progress notes and trainer summaries will appear here after the program is connected.", MessageSquare],
@@ -2454,7 +2455,7 @@ export default function RoleIntake({ forcedProfile }) {
             className="btn-primary inline-flex items-center gap-2"
             data-testid={`role-home-primary-${profile}`}
           >
-            <Cat className="w-4 h-4" />
+            <HorseshoeIcon className="w-4 h-4" />
             {config.primary.label}
           </Link>
         ) : (
@@ -2464,7 +2465,7 @@ export default function RoleIntake({ forcedProfile }) {
             className="btn-secondary inline-flex items-center gap-2 opacity-70 cursor-not-allowed"
             data-testid={`role-home-primary-${profile}`}
           >
-            <Cat className="w-4 h-4" />
+            <HorseshoeIcon className="w-4 h-4" />
             {config.primary.label}
           </button>
         )}
