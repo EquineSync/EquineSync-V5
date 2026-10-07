@@ -241,6 +241,8 @@ async def backfill_account_memberships_from_users(
 
     scanned = 0
     upserted = 0
+    adopted = 0
+    twins = 0
     modified = 0
     skipped = 0
 
@@ -278,7 +280,6 @@ async def backfill_account_memberships_from_users(
         change_filter = {
             "compatibility_key": doc["compatibility_key"],
             "$or": [
-                {"id": {"$ne": doc["id"]}},
                 {"source": {"$ne": doc["source"]}},
                 {"account_id": {"$ne": doc["account_id"]}},
                 {"account_type": {"$ne": doc["account_type"]}},
@@ -293,9 +294,34 @@ async def backfill_account_memberships_from_users(
                 {"mirror_user_role": {"$ne": doc["mirror_user_role"]}},
             ],
         }
+        # F-35-5: a seed script used to write this user's mirror row under its
+        # own id with no compatibility key (`standalone_owner_membership_from_user`),
+        # and the rebuild inserted the keyed row beside it: two primary mirror
+        # rows for one account. Adopt the keyless row instead, keeping its id.
+        # When both already exist, count the twin and leave it: removing a row
+        # is an operator write under SR-05, never a startup side effect.
+        twin = await db[MEMBERSHIP_COLLECTION].find_one(
+            {"source": SOURCE_USERS_MIRROR, "user_id": user["id"], "compatibility_key": {"$exists": False}},
+            {"_id": 0, "id": 1},
+        )
+        if twin:
+            keyed = await db[MEMBERSHIP_COLLECTION].find_one(
+                {"compatibility_key": doc["compatibility_key"]}, {"_id": 0, "id": 1},
+            )
+            if keyed:
+                twins += 1
+            else:
+                await db[MEMBERSHIP_COLLECTION].update_one(
+                    {"id": twin["id"]}, {"$set": {k: v for k, v in doc.items() if k != "id"}},
+                )
+                adopted += 1
+                continue
+
+        # A row keeps the id it was created with (as invite rows do, F-30-11):
+        # the key is the identity, the id a stable reference.
         res = await db[MEMBERSHIP_COLLECTION].update_one(
             change_filter,
-            {"$set": doc},
+            {"$set": {k: v for k, v in doc.items() if k != "id"}},
         )
         if getattr(res, "matched_count", 0):
             modified += getattr(res, "modified_count", 0)
@@ -314,4 +340,6 @@ async def backfill_account_memberships_from_users(
         "upserted": upserted,
         "modified": modified,
         "skipped": skipped,
+        "adopted": adopted,
+        "twins": twins,
     }

@@ -209,13 +209,21 @@ def register_lifecycle(app, *, send_nudges):
                 await ensure_account_membership_indexes(db)
                 membership_res = await backfill_account_memberships_from_users(db)
                 runtime_state.mark_index_block("account_memberships", True)
-                if membership_res.get("upserted") or membership_res.get("modified"):
+                if membership_res.get("upserted") or membership_res.get("modified") or membership_res.get("adopted"):
                     logger.info(
-                        "Build-Next-3A: account_memberships mirror backfill scanned=%d upserted=%d modified=%d skipped=%d.",
+                        "Build-Next-3A: account_memberships mirror backfill scanned=%d upserted=%d modified=%d skipped=%d adopted=%d.",
                         membership_res.get("scanned", 0),
                         membership_res.get("upserted", 0),
                         membership_res.get("modified", 0),
                         membership_res.get("skipped", 0),
+                        membership_res.get("adopted", 0),
+                    )
+                if membership_res.get("twins"):
+                    # F-35-5: a seed-era mirror row beside the keyed one. The
+                    # startup log is the witness; the repair is an operator write.
+                    logger.warning(
+                        "account_memberships: %d account(s) hold a keyless mirror row beside the keyed one (F-35-5); operator repair needed.",
+                        membership_res.get("twins", 0),
                     )
             except Exception:
                 logger.exception("Build-Next-3A account_memberships mirror foundation failed")
