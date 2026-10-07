@@ -358,12 +358,12 @@ def _require_stripe_session_guard(session_kind: str) -> bool:
     is_live_key = stripe_key_mode(os.environ.get("STRIPE_API_KEY")) in {"restricted_live", "secret_live"}
     if not is_live_key:
         return False
+    # FD-2026-10-07-51: STRIPE_LIVE_CHECKOUT_ENABLED (or _PORTAL_) is the one
+    # kill switch for a live session. Who may buy which plan is the role
+    # table (_require_checkout_permission), the same as in test mode. The
+    # founder-proof flag no longer gates checkout; it only selects the
+    # no-trial proof behaviour for platform billing roles (see checkout).
     live_ok = stripe_live_session_enabled(session_kind)
-    if session_kind == "checkout":
-        # Checkout additionally requires the narrower founder-proof flag —
-        # STRIPE_LIVE_CHECKOUT_ENABLED alone is the general kill switch;
-        # this is the extra confirmation for an actual live transaction.
-        live_ok = live_ok and stripe_env_flag_enabled("STRIPE_LIVE_FOUNDER_CHECKOUT_PROOF_ENABLED")
     if not live_ok:
         raise HTTPException(
             503,
@@ -655,13 +655,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not price_id:
             raise HTTPException(500, f"Plan '{tier}' is missing a Stripe Price for cycle={cycle}.")
 
-        # Live-key gate — 503 without founder readiness approval. No-op for a
-        # test/dev key. Once readiness-approved, a live session additionally
-        # requires platform billing authority — money movement, not ordinary
-        # barn:manage territory.
+        # Live-key gate — 503 while STRIPE_LIVE_CHECKOUT_ENABLED is off. No-op
+        # for a test/dev key. Any account the role table lets buy a plan may
+        # open a live session for its own barn or practice (FD-2026-10-07-51);
+        # the founder-proof mode below is the one place platform billing
+        # authority still matters.
         is_live_session = _require_stripe_session_guard("checkout")
-        if is_live_session and not has_platform_role(user, *_BILLING_PLATFORM_ROLES):
-            raise HTTPException(403, "Platform billing authority required for live checkout sessions.")
+        founder_proof_session = (
+            is_live_session
+            and stripe_env_flag_enabled("STRIPE_LIVE_FOUNDER_CHECKOUT_PROOF_ENABLED")
+            and has_platform_role(user, *_BILLING_PLATFORM_ROLES)
+        )
 
         # Mutating endpoint — barn row may need to be created so we can
         # attach the Stripe customer + subscription references.
@@ -673,11 +677,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         prior_sub_count = await db.subscriptions.count_documents({"barn_id": barn["id"]})
         invited = await provider_was_invited(db, user) if tier == "service_provider_premium" else False
         trial_days: Optional[int] = trial_days_for(user, tier, prior_sub_count, invited=invited)
-        # The founder's live proof (Directive 23, FD-2026-09-23-31) must produce
-        # one real charge, so a live session opened under the temporary proof
-        # flag carries no trial. Only platform billing roles can reach this
-        # branch, so no pilot barn ever loses its trial to it.
-        if is_live_session and stripe_env_flag_enabled("STRIPE_LIVE_FOUNDER_CHECKOUT_PROOF_ENABLED"):
+        # A founder proof (Directive 23, FD-2026-09-23-31) must produce one
+        # real charge, so a live session opened by a platform billing role
+        # while the proof flag is on carries no trial. A customer's session
+        # keeps its trial whatever the flag reads.
+        if founder_proof_session:
             trial_days = None
 
         success_url = f"{normalized_origin}/billing/success?session_id={{CHECKOUT_SESSION_ID}}"

@@ -336,7 +336,11 @@ def test_live_customer_portal_is_blocked_by_default_before_stripe_session_creati
     assert calls == []
 
 
-def test_live_checkout_requires_platform_billing_authority_even_when_flags_enabled(monkeypatch):
+def test_a_barn_manager_opens_a_live_checkout_with_the_kill_switch_on_and_keeps_the_trial(monkeypatch):
+    """FD-2026-10-07-51: STRIPE_LIVE_CHECKOUT_ENABLED is the one kill switch.
+    The role table decides who may buy which plan, as in test mode; a
+    customer's live session carries the ordinary trial even when the
+    founder-proof flag happens to be on."""
     monkeypatch.setenv("STRIPE_API_KEY", "rk_live_activation_guard")
     monkeypatch.setenv("APP_BASE_URL", "https://app.equine-sync.test")
     monkeypatch.setenv("ALLOWED_BILLING_ORIGINS", "https://app.equine-sync.test")
@@ -358,10 +362,64 @@ def test_live_checkout_requires_platform_billing_authority_even_when_flags_enabl
         "origin_url": "https://app.equine-sync.test/dashboard",
     })
 
-    assert checkout.status_code == 403, checkout.text
-    assert "Platform billing authority required" in checkout.json()["detail"]
-    assert calls == []
-    assert db.barns.rows[0]["stripe_customer_id"] is None
+    assert checkout.status_code == 200, checkout.text
+    assert checkout.json()["trial_days"] == 14
+    assert calls[-1]["params"]["subscription_data"]["trial_period_days"] == 14
+
+
+def test_a_provider_buys_the_provider_plan_live_without_any_platform_role(monkeypatch):
+    """B7's path: a self-signed-up service provider opens a live checkout for
+    the Provider plan with only the kill switch on; the proof flag is off, as
+    it has been on production since 24 Sep. Self-signed-up means 14 days."""
+    monkeypatch.setenv("STRIPE_API_KEY", "rk_live_activation_guard")
+    monkeypatch.setenv("APP_BASE_URL", "https://app.equine-sync.test")
+    monkeypatch.setenv("ALLOWED_BILLING_ORIGINS", "https://app.equine-sync.test")
+    monkeypatch.setenv("STRIPE_LIVE_CHECKOUT_ENABLED", "true")
+    monkeypatch.delenv("STRIPE_LIVE_FOUNDER_CHECKOUT_PROOF_ENABLED", raising=False)
+    calls = []
+
+    def fake_stripe_client(api_key=None):
+        return _FakeStripeClient(calls)
+
+    monkeypatch.setattr("routes.subscriptions.stripe_client", fake_stripe_client)
+    db = _FakeDB()
+    db.plans.rows.append({
+        "id": "service_provider_premium", "tier_code": "service_provider_premium", "name": "Provider",
+        "description": "Seeded test-mode Provider plan.", "monthly_price_cents": 1500, "annual_price_cents": 17999,
+        "feature_limits": {}, "overage": {}, "contact_sales": False, "display_order": 20,
+        "stripe_price_id_monthly": "price_test_provider_monthly", "stripe_price_id_annual": "price_test_provider_annual",
+        "active": True,
+    })
+    client, _ = _client({"id": "provider-1", "barn_id": "barn-stripe-proof", "role": "service_provider"}, db)
+
+    checkout = client.post("/api/subscriptions/checkout", json={
+        "plan_tier_code": "service_provider_premium",
+        "billing_cycle": "monthly",
+        "origin_url": "https://app.equine-sync.test/dashboard",
+    })
+
+    assert checkout.status_code == 200, checkout.text
+    assert checkout.json()["trial_days"] == 14
+    assert calls[-1]["params"]["mode"] == "subscription"
+
+    # A role the table does not allow is still refused, live or not.
+    groom, _ = _client({"id": "groom-1", "barn_id": "barn-stripe-proof", "role": "groom"}, db)
+    refused = groom.post("/api/subscriptions/checkout", json={
+        "plan_tier_code": "service_provider_premium",
+        "billing_cycle": "monthly",
+        "origin_url": "https://app.equine-sync.test/dashboard",
+    })
+    assert refused.status_code == 403, refused.text
+
+    # And the kill switch alone closes the door, for everyone.
+    monkeypatch.setenv("STRIPE_LIVE_CHECKOUT_ENABLED", "false")
+    closed = client.post("/api/subscriptions/checkout", json={
+        "plan_tier_code": "service_provider_premium",
+        "billing_cycle": "monthly",
+        "origin_url": "https://app.equine-sync.test/dashboard",
+    })
+    assert closed.status_code == 503, closed.text
+    assert "founder readiness approval" in closed.json()["detail"]
 
 
 def test_live_checkout_founder_proof_accepts_super_admin_and_skips_the_trial(monkeypatch):
