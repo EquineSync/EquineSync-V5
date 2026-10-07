@@ -74,7 +74,7 @@ REQUIRED_ENVIRONMENT_INPUTS = (
         "location": "backend runtime",
         "required_shape": "false except during a separately authorized founder live smoke",
         "secret": False,
-        "purpose": "Temporary founder-only live Checkout proof guard.",
+        "purpose": "Founder live-proof mode: a live Checkout opened by a platform billing role under this flag carries no trial (FD-2026-10-07-51: it no longer gates customers' checkouts).",
     },
 )
 
