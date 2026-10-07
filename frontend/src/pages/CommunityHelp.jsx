@@ -273,7 +273,7 @@ const MemberBoard = ({ board, settings, onChange }) => {
         </div>
         <div className="space-y-6">
           <AlertComposer board={board} active={active} onChange={onChange} />
-          <MyActivity board={board} horseName={horseName} onChange={load} />
+          <MyActivity board={board} horseName={horseName} onChange={onChange} />
         </div>
       </div>
     </>
