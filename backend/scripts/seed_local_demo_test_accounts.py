@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BACKEND_ROOT = ROOT / "backend"
 sys.path.insert(0, str(BACKEND_ROOT))
 
-from core.account_context import standalone_owner_membership_from_user  # noqa: E402
+from core.barn_joining import signup_workspace_fields  # noqa: E402
 from core.account_memberships import (  # noqa: E402
     MEMBERSHIP_COLLECTION,
     compatibility_membership_from_user,
@@ -117,16 +117,14 @@ def main() -> int:
         }
         if platform_role:
             doc["platform_role_updated_at"] = now
+        if not barn_id:
+            doc.update(signup_workspace_fields(doc))
         db.users.update_one(
             {"email": email},
             {"$set": doc, "$setOnInsert": {"created_at": now}},
             upsert=True,
         )
-        if role == "horse_owner" and not barn_id:
-            membership = standalone_owner_membership_from_user(doc)
-            membership["updated_at"] = now
-        else:
-            membership = compatibility_membership_from_user(doc, generated_at=now)
+        membership = compatibility_membership_from_user(doc, generated_at=now)
         membership["local_demo_seed"] = True
         db[MEMBERSHIP_COLLECTION].update_one(
             {"id": membership["id"]},
