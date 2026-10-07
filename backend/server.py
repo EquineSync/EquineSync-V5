@@ -81,6 +81,7 @@ from routes.billing import build_router as build_billing_router
 from routes.membership import build_router as build_membership_router
 from routes.admin_review import build_router as build_admin_review_router
 from routes.community_help import build_router as build_community_help_router
+from routes.horse_feed import build_router as build_horse_feed_router
 from routes.subscriptions import build_router as build_subscriptions_router
 from routes.subscription_emails import build_router as build_subscription_emails_router
 from routes.store_subscriptions_webhook import build_router as build_store_subscriptions_webhook_router
@@ -526,6 +527,14 @@ api_router.include_router(build_admin_review_router(
 # 8 Sep 2026: opt-in routine-husbandry help with staff review, plus the
 # alert/acknowledge/24h-escalation policy. Tenant data, so facility-gated.
 api_router.include_router(build_community_help_router(
+    db=db,
+    get_current_user=get_current_user,
+    analytics_track=_track,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# A horse on the barn's feed schedule (routes/horse_feed.py, F-35-6): the
+# wizard's meals become daily feed tasks for the horses switched onto them.
+api_router.include_router(build_horse_feed_router(
     db=db,
     get_current_user=get_current_user,
     analytics_track=_track,

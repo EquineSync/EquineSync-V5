@@ -1,0 +1,97 @@
+// F-35-6 (7 Oct 2026): a horse on the barn's feed schedule. The setup
+// wizard describes the barn's meals; this panel puts the horse on them.
+// Switching a meal on gives the horse a daily feed task at that meal's time;
+// off takes it away. Management and trainers switch; everyone else reads.
+import React, { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { UtensilsCrossed } from "lucide-react";
+import { toast } from "sonner";
+import { api } from "../lib/api";
+import { Card, StatusPill } from "./Primitives";
+
+export default function HorseFeedPanel({ horseId, canManage = false, className = "" }) {
+  const [data, setData] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(null);
+
+  const load = useCallback(
+    () => api.get(`/horses/${horseId}/feed`).then((r) => { setData(r.data); setFailed(false); }).catch(() => setFailed(true)),
+    [horseId],
+  );
+  useEffect(() => { load(); }, [load]);
+
+  const toggle = async (meal) => {
+    setBusy(meal.feed_template_id);
+    try {
+      const r = await api.put(`/horses/${horseId}/feed/${meal.feed_template_id}`, { on: !meal.on_schedule });
+      toast.success(r.data.on_schedule ? `${label(meal.meal)} feed on the schedule` : `${label(meal.meal)} feed taken off`);
+      await load();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not change the feed schedule");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (failed) return <Card className={className}><p className="text-equine-silver/80">The feed schedule could not be loaded.</p></Card>;
+  if (!data) return null;
+  const meals = data.meals || [];
+  const onCount = meals.filter((m) => m.on_schedule).length;
+
+  return (
+    <Card className={className} data-testid="horse-feed-panel">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <div className="label-eyebrow mb-1">Feed schedule</div>
+          <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2">
+            <UtensilsCrossed className="w-5 h-5 text-equine-lilac" /> Meals
+          </h3>
+        </div>
+        <StatusPill tone={onCount ? "success" : "neutral"} data-testid="horse-feed-count">
+          {onCount ? `${onCount} of ${meals.length} on` : "not on the schedule"}
+        </StatusPill>
+      </div>
+
+      {data.feed_plan && (
+        <p className="mt-3 text-[13.5px] text-equine-silver/80" data-testid="horse-feed-plan">{data.feed_plan}</p>
+      )}
+
+      {meals.length === 0 ? (
+        <p className="mt-4 text-[13.5px] text-equine-silver/80" data-testid="horse-feed-empty">
+          The barn has no meals yet.{canManage && <> Describe them in <Link to="/setup/facility" className="text-equine-lilac">Setup → Feed</Link>, then switch them on here.</>}
+        </p>
+      ) : (
+        <ul className="mt-4 divide-y divide-equine-graphite/40" data-testid="horse-feed-meals">
+          {meals.map((m) => (
+            <li key={m.feed_template_id} className="py-3 flex items-center justify-between gap-3" data-testid={`horse-feed-meal-${m.feed_template_id}`}>
+              <div className="min-w-0">
+                <div className="text-equine-ivory text-[14px]">{label(m.meal)} <span className="text-equine-silver/60">· {m.time}</span></div>
+                {m.ration && <div className="text-[13px] text-equine-silver/80">{m.ration}</div>}
+                {m.instructions && <div className="text-[12.5px] text-equine-silver/60">{m.instructions}</div>}
+              </div>
+              {canManage ? (
+                <button
+                  type="button"
+                  onClick={() => toggle(m)}
+                  disabled={busy === m.feed_template_id}
+                  aria-pressed={m.on_schedule}
+                  data-testid={`horse-feed-toggle-${m.feed_template_id}`}
+                  className={`shrink-0 rounded-full px-3 py-1 text-[12.5px] border ${m.on_schedule ? "bg-equine-lilac/20 border-equine-lilac text-equine-ivory" : "border-equine-graphite/60 text-equine-silver/80"}`}
+                >
+                  {m.on_schedule ? "On" : "Off"}
+                </button>
+              ) : (
+                <StatusPill tone={m.on_schedule ? "success" : "neutral"}>{m.on_schedule ? "On" : "Off"}</StatusPill>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+function label(meal) {
+  const m = String(meal || "").trim();
+  return m ? m.charAt(0).toUpperCase() + m.slice(1) : "Feed";
+}
