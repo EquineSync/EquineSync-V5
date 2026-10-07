@@ -1,8 +1,9 @@
 import React from "react";
 import {
-  Building2, MapPin, Users, Cat, GraduationCap,
+  Building2, MapPin, Users, GraduationCap,
   UtensilsCrossed, Package, UserPlus, Calendar, Rocket, ClipboardList,
 } from "lucide-react";
+import HorseshoeIcon from "../components/icons/HorseshoeIcon";
 
 /**
  * Shared metadata for onboarding steps. Used by Dashboard's "setup concierge"
@@ -12,7 +13,7 @@ export const STEP_META = {
   barn:           { label: "Barn Profile",        icon: Building2 },
   locations:      { label: "Locations",           icon: MapPin },
   owners:         { label: "Owners & Clients",    icon: Users },
-  horses:         { label: "Horse Profiles",      icon: Cat },
+  horses:         { label: "Horse Profiles",      icon: HorseshoeIcon },
   riders:         { label: "Riders",              icon: GraduationCap },
   feed_templates: { label: "Feed Templates",      icon: UtensilsCrossed },
   inventory:      { label: "Inventory",           icon: Package },

@@ -139,3 +139,25 @@ Any of: a private field in a copied record; a count in bn12 that changes;
 a duplicate after the return; the owner's account not following; a move
 visible to an uninvolved account; a step answering with a different status
 than stated. Stop at the first one and report it.
+
+## Amendment, 7 October (F-35-8): the old barn's schedule
+
+Directive 35 put the horse on a daily feed task at barn A (template and
+tasks under `task_templates` / `tasks`, category `feed`). A completed
+facility move now releases the old barn's schedule: the horse's own
+templates there are deactivated and their future scheduled tasks removed;
+a template shared with other horses drops the horse; completed or started
+tasks stay. Read at 34.10 and again at 34.14 (the return):
+
+- the move row's `schedule_release` counts (`templates_retired`,
+  `templates_unlinked`, `future_tasks_removed`); expect 1, 0, and the
+  number of future feed tasks that existed at barn A at the time;
+- barn A's feed template for the horse reads `active: false`; no
+  `scheduled` feed task for the horse at barn A dated after the move;
+  the completed one from Directive 35 A.8 still present;
+- barn B has no templates for the horse (it was never put on barn B's
+  meals; that is a barn B decision, not part of this proof).
+
+On the return move, barn B releases nothing (no templates) and barn A's
+template stays inactive: the horse is back but not on the schedule until
+management switches the meal on again. Record it; do not switch it on.

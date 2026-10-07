@@ -85,6 +85,10 @@ def _match_value(actual: Any, expected: Any) -> bool:
                 ok = isinstance(actual, str) and re.search(arg, actual, flags) is not None
             elif op == "$options":
                 ok = True
+            elif op in ("$gt", "$gte", "$lt", "$lte"):
+                # Strings (ISO timestamps) and numbers compare the way Mongo does for the same type.
+                ok = actual is not None and {
+                    "$gt": actual > arg, "$gte": actual >= arg, "$lt": actual < arg, "$lte": actual <= arg}[op]
             else:
                 raise NotImplementedError(op)
             if not ok:

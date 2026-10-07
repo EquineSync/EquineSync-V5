@@ -286,3 +286,34 @@ def test_a_horse_that_goes_away_and_comes_back_does_not_arrive_with_its_history_
     again = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
     assert _client(db, MGR_B).post(f"/api/horse-moves/{again}/approve").json()["carried_counts"]["vet_records"] == 0
 
+
+
+def test_the_old_barns_task_engine_lets_the_horse_go_when_it_moves_f35_8():
+    """F-35-8: after a facility move, the old barn's feed (and any other)
+    task templates no longer schedule the horse: a template that was only
+    this horse's is deactivated and its future tasks removed; a shared
+    template drops the horse; started or completed work stays."""
+    db = _db()
+    db.task_templates.rows += [
+        {"id": "tpl-feed", "barn_id": "barn-a", "category": "feed", "active": True, "linked_horse_ids": ["h-1"]},
+        {"id": "tpl-turnout", "barn_id": "barn-a", "category": "turnout_out", "active": True, "linked_horse_ids": ["h-1", "h-9"]},
+        {"id": "tpl-other-barn", "barn_id": "barn-b", "category": "feed", "active": True, "linked_horse_ids": ["h-1"]},
+    ]
+    db.tasks.rows += [
+        {"id": "t-done", "barn_id": "barn-a", "template_id": "tpl-feed", "status": "completed", "scheduled_at": "2026-10-01T12:00:00+00:00", "linked_horse_ids": ["h-1"]},
+        {"id": "t-past", "barn_id": "barn-a", "template_id": "tpl-feed", "status": "scheduled", "scheduled_at": "2026-10-01T12:00:00+00:00", "linked_horse_ids": ["h-1"]},
+        {"id": "t-future", "barn_id": "barn-a", "template_id": "tpl-feed", "status": "scheduled", "scheduled_at": "2099-10-01T12:00:00+00:00", "linked_horse_ids": ["h-1"]},
+        {"id": "t-shared", "barn_id": "barn-a", "template_id": "tpl-turnout", "status": "scheduled", "scheduled_at": "2099-10-01T12:00:00+00:00", "linked_horse_ids": ["h-1", "h-9"]},
+    ]
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    done = _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve").json()
+    assert done["status"] == "completed"
+    assert done["schedule_release"] == {"templates_retired": 1, "templates_unlinked": 1, "future_tasks_removed": 1}
+
+    tpl = {t["id"]: t for t in db.task_templates.rows}
+    assert tpl["tpl-feed"]["active"] is False
+    assert tpl["tpl-turnout"]["active"] is True and tpl["tpl-turnout"]["linked_horse_ids"] == ["h-9"]
+    assert tpl["tpl-other-barn"]["active"] is True and tpl["tpl-other-barn"]["linked_horse_ids"] == ["h-1"]  # not the old barn's
+    ids = {t["id"] for t in db.tasks.rows}
+    assert "t-future" not in ids and {"t-done", "t-past", "t-shared"} <= ids  # record and already-due stay
+    assert next(t for t in db.tasks.rows if t["id"] == "t-shared")["linked_horse_ids"] == ["h-9"]
