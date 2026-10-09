@@ -3,7 +3,8 @@
 // crashed to a white page. This renders the page as an opted-in owner with
 // one task on the board.
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -13,6 +14,7 @@ jest.mock("../lib/api", () => {
   return { ...actual, api: { get: jest.fn(), post: jest.fn(), put: jest.fn() } };
 });
 import { api } from "../lib/api";
+import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
 import CommunityHelp from "./CommunityHelp";
 
@@ -45,4 +47,19 @@ test("an opted-in owner sees the board with today's task, not a white page", asy
 
   expect(await screen.findByTestId("community-help-board")).toHaveTextContent("Morning feed · Valencia");
   expect(screen.getByText(/Send an alert/i)).toBeInTheDocument();
+});
+
+test("management can run the escalation check from the page (F-35-11)", async () => {
+  useAuth.mockReturnValue({ user: { id: "mgr-1", role: "barn_manager", barn_id: "barn-1" } });
+  api.get.mockImplementation((url) => Promise.resolve({ data:
+    url === "/community-help/settings" ? { ...settings, membership: { eligible: false }, can_manage_facility: true }
+    : url === "/community-help/review-queue" ? { reports: [], alerts: [], acknowledged: [], history: [], horses: {}, counts: { pending_reports: 0, open_alerts: 0 }, escalation: { automation_enabled: false } }
+    : [] }));
+  api.post.mockResolvedValue({ data: { stats: { scanned: 1, escalated: 0 }, escalated: [], automation_enabled: false } });
+
+  render(<MemoryRouter><CommunityHelp /></MemoryRouter>);
+
+  await userEvent.click(await screen.findByTestId("community-help-run-escalations"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/community-help/escalations/run", {}));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Checked 1 open alert; none past 24 hours."));
 });

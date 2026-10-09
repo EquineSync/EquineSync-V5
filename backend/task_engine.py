@@ -638,6 +638,15 @@ class TaskEngine:
         except Exception:
             logger.exception("post-complete hook failed for task=%s category=%s",
                               task.get("id"), cat)
+        # FD-2026-10-09-52 (F-35-10): a member's report waiting on this task
+        # closes as superseded when staff record the task done first.
+        try:
+            from core.community_help import supersede_pending_reports
+            closed = await supersede_pending_reports(self.db, task=task, completion=completion, actor=user)
+            if closed:
+                side_effects["community_reports_superseded"] = closed
+        except Exception:
+            logger.exception("community-help supersession failed for task=%s", task.get("id"))
         return side_effects
 
     # -- completion ------------------------------------------------------

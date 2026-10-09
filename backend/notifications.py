@@ -764,7 +764,9 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             q["read_at"] = None
         items = await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(min(limit, 200)).to_list(min(limit, 200))
         unread = await db.notifications.count_documents({"user_id": user["id"], "read_at": None})
-        return {"items": items, "unread": unread}
+        # Every notification opens its related page (core/notification_links.py).
+        from core.notification_links import with_link
+        return {"items": [with_link(n, user) for n in items], "unread": unread}
 
     @router.post("/notifications/{notif_id}/read")
     async def mark_read(notif_id: str, user=Depends(get_current_user)):
