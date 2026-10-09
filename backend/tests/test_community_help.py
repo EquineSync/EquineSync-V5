@@ -639,27 +639,82 @@ def test_only_a_trainer_barn_manager_or_barn_admin_can_review(monkeypatch):
     assert _actions(captured).count("community_help.denied") == 12
 
 
-def test_approval_after_staff_already_completed_the_task_records_the_supersession(monkeypatch):
-    """A groom completes the task between the member's report and the
-    review. The engine keeps one canonical completion; approval records
-    that the staff completion stands and never double-counts."""
-    _capture_audit(monkeypatch)
+def test_staff_completing_the_task_first_closes_the_members_report_as_superseded(monkeypatch):
+    """FD-2026-10-09-52 (F-35-10, option A): a groom completes the task
+    between the member's report and the review. The staff completion stands,
+    the report closes as superseded with no credit, the member is told, no
+    reviewer action is needed, and a later approve attempt is refused."""
+    captured = _capture_audit(monkeypatch)
     db = _seeded_db()
     _enable_facility(db)
     _opt_in(db, RIDER)
     report = _report(db, RIDER, "task-feed").json()["report"]
+    assert db.tasks.rows[0]["community_review_state"] == "pending"
+
     staff = asyncio.run(TaskEngine(db).complete_task(
         "task-feed", CompleteBody(client_completion_id="groom-completion-1"), GROOM,
     ))
     canonical_id = staff["completion"]["id"]
 
-    r = _client(ADMIN, db).post(f"/api/community-help/reports/{report['id']}/approve")
-    assert r.status_code == 200, r.text
-    assert r.json()["report"]["completion_id"] == canonical_id
+    stored = next(x for x in db[ch.REPORTS_COLLECTION].rows if x["id"] == report["id"])
+    assert stored["status"] == "superseded_by_staff"
+    assert stored["superseded_by_user_id"] == "groom-1" and stored["completion_id"] == canonical_id
+    assert stored["reviewed_by_user_id"] is None
+    assert "community_review_state" not in db.tasks.rows[0]
+    inbox = _notified(db, "rider-1", "community_help.report_superseded")
+    assert len(inbox) == 1 and "recorded this as done" in inbox[0]["summary"]
+    assert "community_help.report.superseded" in _actions(captured)
     live = [c for c in db.task_completions.rows if not c.get("voided")]
     assert [c["id"] for c in live] == [canonical_id]
+
+    # Nothing left to review, and an approve attempt is refused as not pending.
+    queue = _client(ADMIN, db).get("/api/community-help/review-queue").json()
+    assert queue["reports"] == []
+    r = _client(ADMIN, db).post(f"/api/community-help/reports/{report['id']}/approve")
+    assert r.status_code == 409
+
+
+def test_approving_a_report_never_supersedes_itself(monkeypatch):
+    """The approval path completes through the engine under a community-help
+    completion id; that completion is the report, not a staff completion."""
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-feed").json()["report"]
+    r = _client(ADMIN, db).post(f"/api/community-help/reports/{report['id']}/approve")
+    assert r.status_code == 200, r.text
     stored = next(x for x in db[ch.REPORTS_COLLECTION].rows if x["id"] == report["id"])
-    assert stored["status"] == "approved" and stored["superseded_by_staff_completion"] is True
+    assert stored["status"] == "approved" and stored.get("superseded_at") is None
+    assert _notified(db, "rider-1", "community_help.report_superseded") == []
+
+
+def test_a_report_left_pending_on_a_task_staff_completed_earlier_closes_on_the_next_queue_read(monkeypatch):
+    """Production's case (7 Oct): the manager completed the feed task from
+    Today while the owner's report sat pending, before this rule existed.
+    The next read of the queue or board applies the rule."""
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-feed").json()["report"]
+    # A completion that happened without the hook (as before the rule shipped).
+    db.tasks.rows[0]["status"] = "completed"
+    db.task_completions.rows.append({"id": "comp-old", "task_id": "task-feed", "completed_by_user_id": "manager-1",
+                                     "completed_at": "2026-10-08T05:12:43Z", "client_completion_id": "today-swipe-1",
+                                     "voided": False})
+
+    queue = _client(ADMIN, db).get("/api/community-help/review-queue").json()
+
+    assert queue["reports"] == []
+    stored = next(x for x in db[ch.REPORTS_COLLECTION].rows if x["id"] == report["id"])
+    assert stored["status"] == "superseded_by_staff" and stored["superseded_by_user_id"] == "manager-1"
+    assert stored["completion_id"] == "comp-old"
+    assert len(_notified(db, "rider-1", "community_help.report_superseded")) == 1
+    assert _actions(captured).count("community_help.report.superseded") == 1
+    # A second read changes nothing more.
+    _client(ADMIN, db).get("/api/community-help/review-queue")
+    assert _actions(captured).count("community_help.report.superseded") == 1
 
 
 # ---------------------------------------------------------------------------
