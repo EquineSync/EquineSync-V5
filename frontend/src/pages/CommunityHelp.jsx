@@ -581,6 +581,7 @@ const ReviewQueue = ({ queue, onChange }) => {
 const ReportPill = ({ status }) => {
   if (status === "approved") return <StatusPill tone="success">Approved</StatusPill>;
   if (status === "rejected") return <StatusPill tone="neutral">Not approved</StatusPill>;
+  if (status === "superseded_by_staff") return <StatusPill tone="neutral" data-testid="community-help-superseded">Recorded by staff</StatusPill>;
   return <StatusPill tone="warning" data-testid="community-help-pending">Pending staff review</StatusPill>;
 };
 

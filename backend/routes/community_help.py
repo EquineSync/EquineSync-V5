@@ -97,7 +97,9 @@ def _safe_report(row: Dict[str, Any]) -> Dict[str, Any]:
             "notes", "payload_actual", "status", "reviewed_at", "reviewed_by_user_id", "review_note",
             "completion_id", "created_at", "updated_at",
             # G1 WS-E (HLF-118): who stepped aside, and the appeal if there was one
-            "reviewed_by_name", "recused_reviewer_ids", "recusals", "appeal")
+            "reviewed_by_name", "recused_reviewer_ids", "recusals", "appeal",
+            # FD-2026-10-09-52: staff recorded the task done first
+            "superseded_at", "superseded_by_name")
     return {k: row.get(k) for k in keys}
 
 
@@ -216,6 +218,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
     async def board(user=Depends(get_current_user)):
         barn_id = resolve_barn_id(user)
         scope = await _member_scope(user)
+        await ch.reconcile_stale_pending_reports(db, barn_id)
         tasks = await ch.board_tasks(db, barn_id, scope)
         horse_ids = sorted({h for t in tasks for h in t.get("linked_horse_ids") or []})
         horses = []
@@ -376,6 +379,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
     async def review_queue(request: Request, user=Depends(get_current_user)):
         barn_id = resolve_barn_id(user)
         _require_reviewer(user, request, "review_queue")
+        await ch.reconcile_stale_pending_reports(db, barn_id)
         reports = await db[ch.REPORTS_COLLECTION].find(
             {"barn_id": barn_id, "status": ch.REPORT_PENDING}, {"_id": 0},
         ).sort("created_at", 1).to_list(500)

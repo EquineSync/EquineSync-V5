@@ -75,6 +75,8 @@ REPORT_OUTCOMES: Set[str] = {"done", "partial"}
 REPORT_PENDING = "pending_community_review"
 REPORT_APPROVED = "approved"
 REPORT_REJECTED = "rejected"
+# FD-2026-10-09-52 (F-35-10): staff completed the task before the review.
+REPORT_SUPERSEDED = "superseded_by_staff"
 
 ALERT_OPEN = "open"
 ALERT_ACKNOWLEDGED = "acknowledged"
@@ -551,3 +553,80 @@ async def run_community_help_escalation_tick(db, *, barn_id: Optional[str] = Non
         stats["escalated"] += 1
         escalated.append({"alert_id": alert["id"], "barn_id": alert["barn_id"], "escalated_to": admins})
     return {"stats": stats, "escalated": escalated, "automation_enabled": escalation_automation_enabled()}
+
+
+# --- a member's report when staff complete the task first (FD-2026-10-09-52) ---
+
+COMMUNITY_COMPLETION_PREFIX = "community-help:"
+
+
+async def supersede_pending_reports(db, *, task: Dict[str, Any], completion: Dict[str, Any],
+                                    actor: Dict[str, Any], now: Optional[datetime] = None) -> List[str]:
+    """Staff recorded the task done while a member's report was waiting.
+
+    F-35-10 (founder decision FD-2026-10-09-52, option A): the staff
+    completion stands, the member's report closes as `superseded_by_staff`
+    with no credit and no reviewer action, and the member is told. The
+    approval path completes through the engine too, under a
+    `community-help:` completion id; that call is the report being approved,
+    never one to supersede. Returns the ids of the reports closed."""
+    if str(completion.get("client_completion_id") or "").startswith(COMMUNITY_COMPLETION_PREFIX):
+        return []
+    barn_id = task.get("barn_id")
+    pending = await db[REPORTS_COLLECTION].find(
+        {"barn_id": barn_id, "task_id": task.get("id"), "status": REPORT_PENDING}, {"_id": 0},
+    ).to_list(50)
+    if not pending:
+        return []
+    ts = iso(now or now_utc())
+    closed: List[str] = []
+    for report in pending:
+        update = {"status": REPORT_SUPERSEDED, "superseded_at": ts,
+                  "superseded_by_user_id": actor.get("id"), "superseded_by_name": _name(actor),
+                  "completion_id": completion.get("id"), "updated_at": ts}
+        await db[REPORTS_COLLECTION].update_one({"id": report["id"], "barn_id": barn_id}, {"$set": update})
+        await notify_users(
+            db, [report.get("reported_by_user_id")], event_type="community_help.report_superseded",
+            title=f"Recorded by staff: {report.get('task_title')}",
+            summary=f"{_name(actor)} recorded this as done before your report was reviewed; your report is closed",
+            resource_id=report["id"], task_id=task.get("id"), horse_ids=report.get("linked_horse_ids"), now=now,
+        )
+        await audit.record(
+            action="community_help.report.superseded", user=actor, barn_id=barn_id,
+            resource_type="community_help_report", resource_id=report["id"],
+            metadata={"task_id": task.get("id"), "completion_id": completion.get("id"),
+                      "reported_by_user_id": report.get("reported_by_user_id"), "outcome": report.get("outcome")},
+        )
+        closed.append(report["id"])
+    await db.tasks.update_one(
+        {"id": task.get("id"), "barn_id": barn_id},
+        {"$set": {"updated_at": ts}, "$unset": {"community_review_state": "", "community_report_id": ""}},
+    )
+    return closed
+
+
+async def reconcile_stale_pending_reports(db, barn_id: str, now: Optional[datetime] = None) -> List[str]:
+    """Apply the same rule to reports left pending from before it existed, or
+    by a completion the hook missed: a pending report on a task that staff
+    have already completed closes as superseded when the queue or board is
+    next read. A completion under the `community-help:` id is an approval in
+    flight and is left alone."""
+    pending = await db[REPORTS_COLLECTION].find(
+        {"barn_id": barn_id, "status": REPORT_PENDING}, {"_id": 0},
+    ).to_list(200)
+    if not pending:
+        return []
+    closed: List[str] = []
+    for report in pending:
+        task = await db.tasks.find_one({"id": report.get("task_id"), "barn_id": barn_id}, {"_id": 0})
+        if not task or task.get("status") not in TERMINAL_TASK_STATUSES:
+            continue
+        completion = await db.task_completions.find_one(
+            {"task_id": task["id"], "voided": {"$ne": True}}, {"_id": 0},
+        )
+        if not completion or str(completion.get("client_completion_id") or "").startswith(COMMUNITY_COMPLETION_PREFIX):
+            continue
+        actor = await db.users.find_one({"id": completion.get("completed_by_user_id")}, {"_id": 0}) or {
+            "id": completion.get("completed_by_user_id"), "full_name": "Barn staff", "role": "staff"}
+        closed += await supersede_pending_reports(db, task=task, completion=completion, actor=actor, now=now)
+    return closed
