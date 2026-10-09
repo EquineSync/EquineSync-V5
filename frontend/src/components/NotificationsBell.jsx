@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, fmtTime, fmtDate } from "../lib/api";
 import { Bell, CheckCheck, Inbox, Check, X, MessageSquare } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
 import { DECISION_STATES, decisionStateForServiceRequest } from "../lib/trustWorkflow";
@@ -39,7 +39,13 @@ const REQUEST_TYPE_LABEL = {
  */
 export default function NotificationsBell() {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const canDecide = DECIDER_ROLES.includes(user?.role);
+  // A notification is a door: the whole row opens its related page.
+  const openNotification = (n) => {
+    markOne(n.id);
+    if (n.link) { setOpen(false); navigate(n.link); }
+  };
 
   const [open, setOpen] = useState(false);
   const [data, setData] = useState({ items: [], unread: 0 });
@@ -310,7 +316,7 @@ export default function NotificationsBell() {
               data.items.map((n) => (
                 <button
                   key={n.id}
-                  onClick={() => markOne(n.id)}
+                  onClick={() => openNotification(n)}
                   data-testid={`notification-${n.id}`}
                   className={`w-full text-left px-4 py-3 hairline hover:bg-equine-soft/60 transition-colors ${
                     !n.read_at ? "bg-equine-lilac/5" : ""

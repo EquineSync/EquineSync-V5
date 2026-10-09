@@ -1,0 +1,67 @@
+"""Where a notification takes you (9 Oct 2026, founder: "clicking on
+notifications needs to take the user to the related page").
+
+Most notifications are written without a link; the money ones carry their
+own. This derives one for the rest from the event type, the ids on the row
+and the reader's role, so the bell can open the related page. Derived at
+read time: nothing is stored, old rows gain a link too, and a route rename
+is one edit here. An event with no sensible destination gets no link rather
+than a wrong one.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, Optional, Tuple
+
+STAFF_ROLES = {"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"}
+OWNER_ROLES = {"horse_owner", "parent", "rider"}
+PROVIDER_ROLES = {"service_provider", "veterinarian", "farrier"}
+
+
+def _role(user: Optional[Dict[str, Any]]) -> str:
+    return str((user or {}).get("role") or "").strip().lower()
+
+
+def _one_horse(notification: Dict[str, Any]) -> Optional[str]:
+    horses = [h for h in (notification.get("subject_horse_ids") or []) if h]
+    return horses[0] if len(horses) == 1 else None
+
+
+def _horse_page(notification: Dict[str, Any], role: str) -> Tuple[str, str]:
+    horse = _one_horse(notification)
+    if role in OWNER_ROLES:
+        return (f"/owner/horses/{horse}", "Open horse") if horse else ("/owner-portal", "Open owner portal")
+    return (f"/horses/{horse}", "Open horse") if horse else ("/horses", "Open horses")
+
+
+def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Optional[Tuple[str, str]]:
+    """(path, label) for a notification, or None when no page fits."""
+    if notification.get("link"):
+        return notification["link"], notification.get("link_label") or "Open"
+    et = str(notification.get("event_type") or "")
+    role = _role(user)
+
+    if et.startswith("community_help."):
+        return "/community-help", "Open community help"
+    if et == "care.missed":
+        return ("/today", "Open Today") if role in STAFF_ROLES else _horse_page(notification, role)
+    if et.startswith("task."):
+        return ("/today", "Open Today") if role in STAFF_ROLES else _horse_page(notification, role)
+    if et.startswith("incident."):
+        return "/incidents", "Open incidents"
+    if et.startswith("document."):
+        return ("/owner-documents", "Open documents") if role in OWNER_ROLES else ("/documents", "Open documents")
+    if et.startswith(("leasee_grant.", "ledger_grant.", "barn_board.")):
+        return _horse_page(notification, role)
+    if et.startswith("provider_client_request."):
+        return ("/dashboard/service-provider", "Open dashboard") if role in PROVIDER_ROLES else ("/owner-portal", "Open owner portal")
+    if et.startswith(("provider.kyc.", "practice.membership.")):
+        return "/billing", "Open billing"
+    return None
+
+
+def with_link(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    resolved = link_for(notification, user)
+    if not resolved:
+        return notification
+    link, label = resolved
+    return {**notification, "link": link, "link_label": notification.get("link_label") or label}
