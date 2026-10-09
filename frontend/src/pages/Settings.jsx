@@ -14,6 +14,7 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { Eye, EyeOff, RotateCcw, Trash2, ShieldAlert, Upload } from "lucide-react";
 import NotificationPrefsCard from "../components/NotificationPrefsCard";
+import SmsProofCard from "../components/SmsProofCard";
 import { SETUP_ROUTE } from "../lib/roleLanding";
 
 const VISIBILITY_POLICY_ROLES = new Set(["admin", "barn_admin", "barn_owner", "barn_manager"]);
@@ -226,6 +227,7 @@ export default function Settings() {
 
       {/* Audit X1 (2 Oct 2026): the reset reaches every barn, so it is the
           platform super admin's alone, and the server refuses it in production. */}
+      {["super_admin", "platform_admin"].includes(user?.platform_role) && <SmsProofCard />}
       {user?.platform_role === "super_admin" && (
         <Card className="mt-6 !border-equine-clay/30">
           <div className="flex items-start gap-3 mb-3">
