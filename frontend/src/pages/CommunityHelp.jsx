@@ -127,6 +127,22 @@ export default function CommunityHelp() {
 const ProgramPanel = ({ settings, onChange, isMember }) => {
   const [busy, setBusy] = useState(null);
 
+  const runEscalations = async () => {
+    setBusy("escalations");
+    try {
+      const r = await api.post("/community-help/escalations/run", {});
+      const stats = r.data?.stats || {};
+      toast.success(stats.escalated
+        ? `Checked ${stats.scanned} open alert${stats.scanned === 1 ? "" : "s"}; ${stats.escalated} escalated to the barn admin and manager.`
+        : `Checked ${stats.scanned || 0} open alert${stats.scanned === 1 ? "" : "s"}; none past 24 hours.`);
+      onChange();
+    } catch (err) {
+      toast.error(errorText(err, "Could not run the escalation check."));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const flip = async (key, url, payload, okMessage) => {
     setBusy(key);
     try {
@@ -160,6 +176,7 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
             {settings.can_manage_facility && (
               <button
                 className="btn-secondary"
+                data-testid="community-help-facility-toggle"
                 disabled={busy === "facility"}
                 onClick={() => flip("facility", "/community-help/settings/facility", { enabled: !settings.facility?.enabled }, settings.facility?.enabled ? "Community help turned off for the facility." : "Community help turned on for the facility.")}
               >
@@ -167,6 +184,24 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
               </button>
             )}
           </div>
+          {settings.can_manage_facility && (
+            // F-35-11 (9 Oct 2026): the page promised that a barn manager runs
+            // the escalation check by hand during the launch window; nothing
+            // offered it. Alerts unacknowledged for 24 hours escalate here.
+            <div className="mt-4 pt-3 border-t border-equine-hairline flex items-center justify-between gap-3">
+              <div className="text-[12.5px] text-equine-inkMuted">
+                Alerts nobody has acknowledged for 24 hours escalate to the barn admin and manager. Run the check now.
+              </div>
+              <button
+                className="btn-secondary whitespace-nowrap"
+                data-testid="community-help-run-escalations"
+                disabled={busy === "escalations"}
+                onClick={runEscalations}
+              >
+                Run escalation check
+              </button>
+            </div>
+          )}
         </Card>
 
         <Card hover={false} data-testid="community-help-trainer-switch">
