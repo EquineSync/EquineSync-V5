@@ -22,6 +22,7 @@ export const Logo = ({
   linkTo = "/",
   wordmarkSize = 22,
   taglineSize = 8.5,
+  withTagline = true,
 }) => {
   const dark = tone ? tone === "dark" : onNavy;
 
@@ -69,16 +70,18 @@ export const Logo = ({
     >
       {iconEl}
       <div className="leading-none">
-        <div className="font-display tracking-wide" style={{ fontSize: wordmarkSize }}>
+        <div className="font-display tracking-wide whitespace-nowrap" style={{ fontSize: wordmarkSize }}>
           <span style={{ color: equineColor }}>Equine-</span>
           <span style={{ color: syncColor }}>Sync</span>
         </div>
-        <div
-          className="tracking-[0.22em] uppercase mt-1.5 font-medium"
-          style={{ color: taglineColor, fontSize: taglineSize }}
-        >
-          Every Horse. Every Task. In Sync.
-        </div>
+        {withTagline && (
+          <div
+            className="tracking-[0.22em] uppercase mt-1.5 font-medium whitespace-nowrap"
+            style={{ color: taglineColor, fontSize: taglineSize }}
+          >
+            Every Horse. Every Task. In Sync.
+          </div>
+        )}
       </div>
     </Wrapper>
   );
