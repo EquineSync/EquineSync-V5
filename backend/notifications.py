@@ -42,13 +42,16 @@ PUSH_PROOF_TITLE = "EquineSync"
 PUSH_PROOF_BODY = "Urgent barn update. Please open EquineSync for details."
 PUSH_PROOF_DATA = {"type": "founder_push_proof", "privacy": "generic"}
 
+# FD-2026-10-09-53: SMS is EquineSync's urgent channel, matching the A2P
+# campaign registered for emergency notifications. Reminders, digests,
+# invites and support stay email and in-app; the wording promises no more.
 SMS_CONSENT_LANGUAGE = (
-    "Yes, I agree to receive automated customer care and urgent operational "
-    "text messages from EquineSync, including barn coordination, schedule or "
-    "task reminders, invite/account setup reminders, support follow-up, and "
-    "guardian/parent notices when applicable. Message frequency varies based "
-    "on account activity and urgent operational needs. Message and data rates "
-    "may apply. Reply STOP to opt out. Reply HELP for help."
+    "Yes, I agree to receive urgent and emergency text messages from "
+    "EquineSync about the horses and barns on my account: incidents, "
+    "escalated alerts, missed critical care, and time-sensitive barn "
+    "coordination, including guardian/parent notices when applicable. "
+    "Message frequency varies with urgent operational needs. Message and "
+    "data rates may apply. Reply STOP to opt out. Reply HELP for help."
 )
 SMS_HELP_MESSAGE = (
     "EquineSync: For help, sign in to EquineSync or contact support at "
@@ -58,9 +61,9 @@ SMS_OPTOUT_MESSAGE = (
     "EquineSync: You are opted out of SMS messages. Reply START to opt back in."
 )
 SMS_OPTIN_MESSAGE = (
-    "EquineSync: You are now opted in to receive EquineSync customer care and "
-    "urgent operational text messages. Message frequency varies. Message and "
-    "data rates may apply. Reply HELP for help. Reply STOP to opt out."
+    "EquineSync: You are now opted in to receive EquineSync urgent and "
+    "emergency text messages. Message frequency varies. Message and data "
+    "rates may apply. Reply HELP for help. Reply STOP to opt out."
 )
 PRIVACY_SAFE_PROOF_MESSAGE = (
     "EquineSync: A time-sensitive barn coordination update is available for "
