@@ -801,7 +801,7 @@ def register_lifecycle(app, *, send_nudges):
             "index_blocks_skipped=%s "
             "task_materializer=%s notifications=%s owner_digest=%s "
             "weekly_recap=%s auto_nudges=%s subscription_emails=%s "
-            "dunning_tick=%s community_help_escalation=%s retention_job=%s retention_apply=%s",
+            "dunning_tick=%s community_help_escalation=%s retention_job=%s retention_apply=%s sms_send=%s",
             "production" if os.environ.get("APP_ENV", "").lower() == "production" else "development",
             db_ok,
             snap["indexes_ensured"],
@@ -817,6 +817,8 @@ def register_lifecycle(app, *, send_nudges):
             _enabled("DISABLE_COMMUNITY_HELP_ESCALATION"),
             _enabled("DISABLE_RETENTION_JOB"),
             os.environ.get("RETENTION_JOB_APPLY", "").lower() in ("1", "true", "yes"),
+            # Directive 36: the startup line is the witness for the SMS switch.
+            os.environ.get("TWILIO_SMS_ENABLED", "false").lower() == "true",
         )
 
     @app.on_event("shutdown")

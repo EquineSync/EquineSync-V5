@@ -1,5 +1,7 @@
 # G2 to G7 close dates: engineering's proposal (FD-2026-09-20-26)
 
+**Accepted by the founder on 10 October 2026 (FD-2026-10-10-55)**, with one amendment: G4 starts at once, in parallel with G1's close-out. The dates below are the plan of record.
+
 Status: proposed 20 September 2026 for the founder's decision; nothing here is a commitment until accepted and written into the Flight Plan. Inputs: the Flight Plan's gate criteria (19 Sep update), the 20 Sep decisions package (`docs/FOUNDER_DECISIONS_2026-09-20.md`), the G1 completion plan, and one engineering session plus Cowork and the founder as the whole team.
 
 ## The constraints the dates sit inside

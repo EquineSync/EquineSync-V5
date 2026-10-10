@@ -1,4 +1,4 @@
-export const ADMIN_ROLES = ["admin", "barn_manager"];
+export const ADMIN_ROLES = ["admin", "barn_owner", "barn_manager"];
 export const STAFF_ROLES = ["admin", "barn_manager", "trainer", "groom", "working_student"];
 export const CARE_PARTNER_ROLES = ["veterinarian", "farrier"];
 export const OWNER_ROLES = ["horse_owner", "parent"];
