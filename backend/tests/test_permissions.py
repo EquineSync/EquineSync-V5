@@ -9,7 +9,7 @@ from core.permissions import (
     require_setup_role,
 )
 
-SETUP_ROLES = ("admin", "barn_manager")
+SETUP_ROLES = ("admin", "barn_owner", "barn_manager")
 NON_SETUP_ROLES = ("trainer", "groom", "working_student", "horse_owner",
                     "rider", "parent", "veterinarian", "farrier")
 

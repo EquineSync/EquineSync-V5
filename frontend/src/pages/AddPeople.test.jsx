@@ -21,6 +21,8 @@ beforeEach(() => {
 test("a trainer is offered client roles only; management is offered staff too", () => {
   expect(rolesFor("trainer").map((r) => r.v)).toEqual(["horse_owner", "parent", "rider"]);
   expect(rolesFor("barn_manager").map((r) => r.v)).toEqual(expect.arrayContaining(["horse_owner", "rider", "groom", "trainer"]));
+  // The facility owner is management (10 Oct 2026): the same list as a manager.
+  expect(rolesFor("barn_owner").map((r) => r.v)).toEqual(rolesFor("barn_manager").map((r) => r.v));
 });
 
 test("a trainer sends an invitation for a rider", async () => {
