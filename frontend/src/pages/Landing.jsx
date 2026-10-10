@@ -291,7 +291,7 @@ export default function Landing() {
   return (
     <div className="min-h-screen w-full bg-equine-navyDeep text-white font-sans" data-testid="landing-page">
       {/* Top nav */}
-      <header className="px-6 md:px-12 py-6 flex items-center justify-between max-w-7xl mx-auto">
+      <header className="px-6 md:px-12 py-6 pt-[max(1.5rem,env(safe-area-inset-top))] flex items-center justify-between max-w-7xl mx-auto">
         <Logo onNavy size={60} wordmarkSize={28} taglineSize={9.5} />
         <nav className="flex items-center gap-6">
           <a

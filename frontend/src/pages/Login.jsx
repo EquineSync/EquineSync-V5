@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useAuth } from "../context/AuthContext";
 import { Link, useNavigate } from "react-router-dom";
 import { Logo } from "../components/Logo";
@@ -69,9 +70,10 @@ export default function Login() {
       {/* Left visual */}
       <div className="relative hidden lg:block bg-equine-navy">
         <img
-          src="https://static.prod-images.emergentagent.com/jobs/137f7c6b-a2e1-41c0-9c38-96d2409d644a/images/3ca3908290d52bc07be0b5f45e2f358fac3cee0e8034aa339d3b62ddac3b3403.png"
-          alt="Equestrian arena"
-          className="absolute inset-0 w-full h-full object-cover opacity-40"
+          src={brandHorse}
+          alt=""
+          aria-hidden="true"
+          className="absolute inset-0 m-auto w-2/3 max-w-md object-contain opacity-20"
         />
         <div className="absolute inset-0 bg-gradient-to-br from-equine-navy via-equine-navy/85 to-equine-navyDeep" />
         <div className="relative z-10 h-full flex flex-col justify-between p-12 text-white">

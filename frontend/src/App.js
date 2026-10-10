@@ -1,3 +1,4 @@
+import { isNativeShell } from "./lib/nativeShell";
 import React, { useEffect, useRef, useState } from "react";
 import "./App.css";
 import "./index.css";
@@ -257,7 +258,7 @@ function App() {
           <Toaster position="top-right" theme="dark" />
           <AnalyticsRouteTracker />
           <Routes>
-            <Route path="/" element={<Landing />} />
+            <Route path="/" element={isNativeShell() ? <Navigate to="/login" replace /> : <Landing />} />
             <Route path="/enroll" element={<Enrollment />} />
             <Route path="/signup" element={<Signup />} />
             <Route path="/signup/success" element={<Navigate to="/billing/success" replace />} />
