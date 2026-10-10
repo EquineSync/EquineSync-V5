@@ -291,9 +291,26 @@ export default function Landing() {
   return (
     <div className="min-h-screen w-full bg-equine-navyDeep text-white font-sans" data-testid="landing-page">
       {/* Top nav */}
-      <header className="px-6 md:px-12 py-6 pt-[max(1.5rem,env(safe-area-inset-top))] flex items-center justify-between max-w-7xl mx-auto">
-        <Logo onNavy size={60} wordmarkSize={28} taglineSize={9.5} />
-        <nav className="flex items-center gap-6">
+      {/* The header sits below the status bar or Dynamic Island in the native
+          shell (viewport-fit=cover makes the inset real), and on a phone the
+          brand is compact so the wordmark, tagline and the two actions never
+          wrap (10 Oct 2026, seen on the first simulator run). */}
+      <header
+        className="px-5 md:px-12 py-4 md:py-6 flex items-center justify-between gap-3 max-w-7xl mx-auto"
+        style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}
+      >
+        <div className="md:hidden min-w-0">
+          <span className="hidden min-[360px]:block">
+            <Logo onNavy size={34} wordmarkSize={16} withTagline={false} />
+          </span>
+          <span className="min-[360px]:hidden">
+            <Logo onNavy size={36} withText={false} />
+          </span>
+        </div>
+        <div className="hidden md:block">
+          <Logo onNavy size={60} wordmarkSize={28} taglineSize={9.5} />
+        </div>
+        <nav className="flex items-center gap-3.5 md:gap-6 shrink-0 pl-3 md:pl-0">
           <a
             href="#pricing"
             className="hidden sm:inline text-[13px] tracking-wide text-white/70 hover:text-white transition-colors"
@@ -303,14 +320,14 @@ export default function Landing() {
           </a>
           <Link
             to="/login"
-            className="text-[13px] tracking-wide text-white/70 hover:text-white transition-colors"
+            className="text-[12.5px] md:text-[13px] tracking-wide text-white/70 hover:text-white transition-colors whitespace-nowrap"
             data-testid="nav-signin"
           >
             Sign in
           </Link>
           <button
             onClick={() => goToEnrollment()}
-            className="bg-equine-lavenderSoft text-equine-navyDeep hover:bg-white transition-colors px-5 py-2 text-[13px] tracking-wide font-medium rounded-full"
+            className="bg-equine-lavenderSoft text-equine-navyDeep hover:bg-white transition-colors px-3.5 md:px-5 py-1.5 md:py-2 text-[12.5px] md:text-[13px] tracking-wide font-medium rounded-full whitespace-nowrap"
             data-testid="nav-join-cta"
           >
             Join EquineSync
