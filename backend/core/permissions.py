@@ -15,9 +15,11 @@ from typing import Any, Callable, Dict, Iterable, Set
 
 from fastapi import Depends, HTTPException
 
-# Setup/management capability — matches today's require_setup_role gate exactly
-# (Stable Owner / Admin / Barn Manager edit barn-level setup).
-SETUP_ROLES: Set[str] = {"admin", "barn_manager"}
+# Setup/management capability (Stable Owner / Admin / Barn Manager edit
+# barn-level setup). The facility owner is management (FD-2026-10-02-43 item
+# 6; core/barn_scope.BARN_MANAGEMENT_ROLES); this set omitted the role until
+# 10 Oct 2026, so a barn owner could not run setup or invite anyone.
+SETUP_ROLES: Set[str] = {"admin", "barn_owner", "barn_manager"}
 
 # Additive role groups used by the Codex feature-backlog surfaces. They are
 # intentionally broad enough to preserve existing access while the founder-beta
