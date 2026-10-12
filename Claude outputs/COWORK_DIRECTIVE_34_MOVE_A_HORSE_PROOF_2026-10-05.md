@@ -161,3 +161,28 @@ tasks stay. Read at 34.10 and again at 34.14 (the return):
 On the return move, barn B releases nothing (no templates) and barn A's
 template stays inactive: the horse is back but not on the schedule until
 management switches the meal on again. Record it; do not switch it on.
+
+## Amendment, 12 October (F-34-1): give the copy checks something to copy
+
+Run on promotion 70 (`9c65db4`, deploy `dep-db5d2vbrjlhs73d8cogg`). Cowork's
+Part 0 read (18:13Z) found the horse has nothing in the five copied
+collections, so 34.11 (no private fields in copies) and 34.15 (no duplicates
+after the return) would pass empty. Three rulings, the founder's go pending:
+
+1. **Seed two records through the product before Part A**, as the bn12 barn
+   manager, with neutral values and no health detail:
+   `POST /api/vet-records` `{horse_id, type: "routine", title: "UAT move
+   proof record", date: <today>}` and `POST /api/medications` `{horse_id,
+   name: "UAT proof supplement", dosage: "1 scoop", frequency: "daily",
+   times: []}` (empty `times` so no task template is created). Farrier
+   history has no create route (engine-written on task completion); it stays
+   0 and is recorded as untested. Record both ids at 34.2; they are residue in
+   both barns and are listed as such. 34.11 then checks the two copies carry
+   only the listed fields; 34.15 checks each exists once at barn A after the
+   return.
+2. **Record turnout group and rider at 34.1** as values (a label and an id,
+   no name), so 34.16 can restore them. The directive's "stall and trainer
+   only" was too narrow.
+3. **SR-01 wording.** An inclusion-only projection that never names a secret
+   field satisfies SR-01 and is the stronger form; SR-01 now reads "secret
+   fields projected out, or an inclusion-only projection that omits them".
