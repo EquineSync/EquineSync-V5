@@ -31,7 +31,7 @@ Production is at `release/production` `37fa452` (promotion 65, 06:55Z). The tabl
 | Barns and accounts (not in the 18 Sep plan) | A public signup creates its own barn or asks to join one (FD-44); invited accounts attach to the inviting barn (FD-47); Add People (FD-48); Move a Horse (FD-49); one sign-in across several barns (FD-50). The shared barn `primary` is empty. |
 | Operating rules | SR-01 to SR-05 in force: secret fields never leave the server, Cowork moves secrets unseen, Stripe writes check account identity, production-writing scripts run only from `release/production` at a named commit, and every operator write carries its own audit row in the same apply. |
 | In flight | Directive 34 (Move a Horse live proof) held until INV-0002 settles, then runs against `37fa452`. F-25-10 live-delivery half behind it. |
-| Residuals | `barn_owner` cannot yet use Add People (`require_setup_role`). B5 to B7 proofs and A7 need the founder's time. |
+| Residuals | `barn_owner` Add People fixed 10 Oct (F-35-12, #375, promotion 70). A7 (now a G4 deliverable) and the pilot barn need the founder's time; B7 waits for the first recruited provider. |
 
 The target close, the week of 2 to 6 November, stands. What remains is proof work, not building: A7 and the pilot barn (B5 closed 10 Oct, D1 closed 11 Oct, B7 deferred 12 Oct to the first recruited provider).
 
