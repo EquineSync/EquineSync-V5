@@ -1042,8 +1042,15 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
 
     @router.post("/notifications/push-proof/send-me")
     async def send_push_proof_to_self(user=Depends(get_current_user)):
-        if user.get("role") not in ("admin", "barn_manager"):
-            raise HTTPException(403, "Admin/Manager only")
+        # A7 (12 Oct 2026): the founder's on-device proof. The founder's barn
+        # role is horse_owner and their platform role is super_admin, so the
+        # platform roles may fire it as well as a barn's admin or manager. It
+        # only ever sends to the caller's own registered device.
+        from core.permissions import has_platform_role
+        if user.get("role") not in ("admin", "barn_manager") and not has_platform_role(
+            user, "super_admin", "platform_admin"
+        ):
+            raise HTTPException(403, "Admin/Manager or platform role only")
         token_doc = await db[PUSH_TOKEN_COLLECTION].find_one(
             {"user_id": user["id"], "enabled": True},
             sort=[("updated_at", -1)],

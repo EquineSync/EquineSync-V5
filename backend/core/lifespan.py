@@ -17,6 +17,7 @@ import logging
 import os
 from datetime import datetime, timezone
 
+from core import fcm_push
 from core.config import auto_seed_enabled
 from core.db import client, db
 from core.analytics import _track
@@ -801,7 +802,7 @@ def register_lifecycle(app, *, send_nudges):
             "index_blocks_skipped=%s "
             "task_materializer=%s notifications=%s owner_digest=%s "
             "weekly_recap=%s auto_nudges=%s subscription_emails=%s "
-            "dunning_tick=%s community_help_escalation=%s retention_job=%s retention_apply=%s sms_send=%s",
+            "dunning_tick=%s community_help_escalation=%s retention_job=%s retention_apply=%s sms_send=%s push_send=%s",
             "production" if os.environ.get("APP_ENV", "").lower() == "production" else "development",
             db_ok,
             snap["indexes_ensured"],
@@ -819,6 +820,8 @@ def register_lifecycle(app, *, send_nudges):
             os.environ.get("RETENTION_JOB_APPLY", "").lower() in ("1", "true", "yes"),
             # Directive 36: the startup line is the witness for the SMS switch.
             os.environ.get("TWILIO_SMS_ENABLED", "false").lower() == "true",
+            # A7: and for the push switch (FCM project id + service account present).
+            fcm_push.fcm_configured(),
         )
 
     @app.on_event("shutdown")

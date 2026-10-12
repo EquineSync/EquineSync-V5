@@ -1,0 +1,56 @@
+// A7 (12 Oct 2026): the founder's on-device push proof from Settings. The
+// route (POST /notifications/push-proof/send-me) sends the generic proof
+// notification to the caller's own most recently registered device and
+// records only a token hash; so does this card. A device registers when the
+// native shell signs in, so the card says so when no token exists yet.
+import React, { useState } from "react";
+import { BellRing } from "lucide-react";
+import { toast } from "sonner";
+import { api } from "../lib/api";
+import { Card, StatusPill } from "./Primitives";
+
+export default function PushProofCard() {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+
+  const send = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post("/notifications/push-proof/send-me");
+      setResult(r.data);
+      toast.success("Proof notification sent to your most recently signed-in phone.");
+    } catch (err) {
+      const status = err?.response?.status;
+      const detail = err?.response?.data?.detail;
+      if (status === 404) {
+        toast.error("No phone is registered yet. Sign in on the EquineSync app on your phone first, then try again.");
+      } else {
+        toast.error(typeof detail === "string" ? detail : "Could not send the proof notification");
+      }
+      setResult(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card hover={false} data-testid="push-proof-card">
+      <div className="label-eyebrow mb-1">Platform</div>
+      <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2 mb-2">
+        <BellRing className="w-5 h-5 text-equine-lilac" /> Push proof
+      </h3>
+      <p className="text-[13px] text-equine-silver/80 mb-4">
+        Sends the generic proof notification through Firebase Cloud Messaging to the phone that most recently signed in to the EquineSync app with this account. The app keeps a hash of the device token, never the token. Refused while push is not configured.
+      </p>
+      <button type="button" className="btn-primary whitespace-nowrap disabled:opacity-50" disabled={busy} onClick={send} data-testid="push-proof-send">
+        Send proof notification
+      </button>
+      {result && (
+        <div className="mt-3 text-[12.5px] text-equine-silver/80 flex flex-wrap items-center gap-2" data-testid="push-proof-result">
+          <StatusPill tone="success">{result.provider || "sent"}</StatusPill>
+          <span>device hash <code className="text-equine-ivory">{String(result.token_hash || "").slice(0, 12)}…</code></span>
+        </div>
+      )}
+    </Card>
+  );
+}
