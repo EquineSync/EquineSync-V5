@@ -108,3 +108,46 @@ in any record; the card refusing the super admin.
 `evidence/directive37/d37_push_proof.md`: the 37.1 names, the 37.4 reading,
 the two registration rows by hash and platform, the two send rows, the log
 lines, and the close.
+
+## Amendment, 12 October 21:20Z: Part 0 findings, the install, the cast
+
+Cowork's Part 0 on promotion 70 (21:05Z and 21:13Z): no push variable and
+no secret file on the production API service; five device-token rows, none
+the founder's (four V4-era Expo rows, one iOS FCM row `cc78a905fe1d`
+registered to the UAT owner on 10 Oct, which is the session's simulator
+smoke that day, residue and harmless, a simulator token never delivers);
+five August Expo send attempts. 37.4 confirmed by the founder: the APNs key
+`LSU9MK656R` is present in both slots of `equinesync-pilot`.
+
+**The install (Part 0b, founder's "apply").** No new credential is needed:
+the vault already holds `firebase/fcm-service-account.json` (a service
+account of `equinesync-pilot`, verified by the session from its `project_id`
+and client domain without printing the key) and `FCM_PROJECT_ID`
+(`equinesync-pilot`). Through the vault → Render path, sight-unseen:
+
+- secret file `fcm-service-account.json` on the production API service from
+  the vault document (Render serves it at
+  `/etc/secrets/fcm-service-account.json`; API: `PUT
+  /v1/services/{service}/secret-files` with the existing list plus this
+  entry, the same merge care as env vars);
+- `FCM_PROJECT_ID=equinesync-pilot`;
+- `FCM_SERVICE_ACCOUNT_FILE=/etc/secrets/fcm-service-account.json`.
+
+No redeploy of promotion 70: promotion 71's deploy picks the variables up
+and its startup line reads `push_send=True`. If Cowork's path cannot write a
+secret file, the founder pastes the document's content into Render →
+Environment → Secret Files under that name and Cowork reads back presence
+by name. Record the deploy id as the witness, as in Directive 36 Part B.
+
+**The cast is `rian@equine-sync.com`.** Directive 24 (25 Sep) named `rian@`
+the super admin and demoted `info@`; Directive 23's record is superseded.
+Evidence on production: the Directive 36 proof sends on 11 Oct were accepted
+by `require_platform_role` for user `5c13fa5c-2309-4fb1-92e9-8a757f60a5d6`,
+barn role `horse_owner`, which is `rian@`. Cowork may confirm by reading that
+user's `platform_role` with an inclusion-only projection. Both phones and the
+web card sign in as `rian@`.
+
+**Project note.** A second Firebase project named "EquineSync" (sender
+488320470089) exists under the founder's Workspace sign-in with no apps;
+`equinesync-pilot` (sender 264520935306) is under the personal sign-in and
+is the only project the apps and the API use.
