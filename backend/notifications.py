@@ -28,6 +28,7 @@ import httpx
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from core import audit
 from core import fcm_push
 
 logger = logging.getLogger(__name__)
@@ -673,20 +674,34 @@ def build_sms_webhook_router(db) -> APIRouter:
         From: str = Form(...),  # noqa: N803 - Twilio form key
         Body: str = Form(""),  # noqa: N803 - Twilio form key
         MessageSid: str = Form(""),  # noqa: N803 - Twilio form key
+        OptOutType: str = Form(""),  # noqa: N803 - Twilio form key (Advanced Opt-Out)
     ):
         _validate_twilio_signature(request, await _twilio_form_params(request))
         phone_e164 = _normalize_phone(From)
         body = (Body or "").strip().upper()
         now = _iso(_now())
         phone_hash = _hash_value(phone_e164)
+        # F-36-1 (Directive 36, 11 Oct 2026): with Advanced Opt-Out enabled on
+        # the Messaging Service, Twilio answers STOP/START/HELP itself with the
+        # app's own wording and forwards the keyword here with ``OptOutType``
+        # set. The app still records the keyword and flips the preference, but
+        # returns an empty TwiML document so the member gets one reply, and so
+        # the app never tries to text a number Twilio has just opted out.
+        provider_replied = bool((OptOutType or "").strip())
         await db.sms_delivery_events.insert_one({
             "id": _new_id(),
             "message_sid": MessageSid,
             "direction": "inbound",
             "phone_hash": phone_hash,
             "keyword": body[:20],
+            "provider_replied": provider_replied,
             "created_at": now,
         })
+
+        def _reply(message: str) -> Response:
+            if provider_replied:
+                return Response(content="", media_type="application/xml")
+            return _twiml(message)
         if body in {"STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT"}:
             await db.notification_preferences.update_many(
                 {"sms_phone_hash": phone_hash},
@@ -705,7 +720,7 @@ def build_sms_webhook_router(db) -> APIRouter:
                 "keyword": body,
                 "created_at": now,
             })
-            return _twiml(SMS_OPTOUT_MESSAGE)
+            return _reply(SMS_OPTOUT_MESSAGE)
         if body in {"START", "YES", "UNSTOP"}:
             await db.notification_preferences.update_many(
                 {"sms_phone_hash": phone_hash},
@@ -727,9 +742,9 @@ def build_sms_webhook_router(db) -> APIRouter:
                 "consent_language": SMS_OPTIN_MESSAGE,
                 "created_at": now,
             })
-            return _twiml(SMS_OPTIN_MESSAGE)
+            return _reply(SMS_OPTIN_MESSAGE)
         if body == "HELP":
-            return _twiml(SMS_HELP_MESSAGE)
+            return _reply(SMS_HELP_MESSAGE)
         return Response(content="", media_type="application/xml")
 
     @router.post("/notifications/sms/status")
@@ -892,27 +907,49 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
                 data=data,
                 auth=(auth_user, auth_secret),
             )
+        phone_hash = _hash_value(phone_e164)
+        body_hash = _hash_value(message)
+        event_id = _new_id()
         if resp.status_code >= 400:
             await db.sms_delivery_events.insert_one({
-                "id": _new_id(),
+                "id": event_id,
                 "direction": "outbound_proof",
                 "status": "provider_error",
-                "phone_hash": _hash_value(phone_e164),
-                "body_hash": _hash_value(message),
+                "phone_hash": phone_hash,
+                "body_hash": body_hash,
                 "provider_status": resp.status_code,
                 "created_at": now,
             })
+            # 36-C (Directive 36): every proof send carries its own audit row.
+            await audit.record(
+                action="notifications.sms.proof_send", user=user,
+                resource_type="sms_delivery_event", resource_id=event_id,
+                outcome="failure", status_code=502,
+                # "digest" not "hash": the audit scrubber redacts keys containing
+                # "hash" (meant for password hashes); these are privacy digests.
+                metadata={"recipient_digest": phone_hash, "body_digest": body_hash,
+                          "provider_status": resp.status_code},
+                _db=db,
+            )
             raise HTTPException(502, "Twilio provider send failed")
         payload = resp.json()
         await db.sms_delivery_events.insert_one({
-            "id": _new_id(),
+            "id": event_id,
             "message_sid": payload.get("sid"),
             "direction": "outbound_proof",
             "status": payload.get("status"),
-            "phone_hash": _hash_value(phone_e164),
-            "body_hash": _hash_value(message),
+            "phone_hash": phone_hash,
+            "body_hash": body_hash,
             "created_at": now,
         })
+        await audit.record(
+            action="notifications.sms.proof_send", user=user,
+            resource_type="sms_delivery_event", resource_id=event_id,
+            metadata={"recipient_digest": phone_hash, "body_digest": body_hash,
+                      "message_sid_digest": _hash_value(payload.get("sid")),
+                      "status": payload.get("status")},
+            _db=db,
+        )
         return {
             "ok": True,
             "message_sid_hash": _hash_value(payload.get("sid")),

@@ -75,6 +75,7 @@ class _FakeDB:
         self.push_send_attempts = _Collection()
         self.sms_consent_records = _Collection()
         self.sms_delivery_events = _Collection()
+        self.audit_log = _Collection()
 
     def __getitem__(self, name):
         return getattr(self, name)
@@ -168,6 +169,137 @@ def test_twilio_help_keyword_returns_branded_help_message():
     assert response.status_code == 200
     assert "EquineSync: For help" in response.text
     assert "Reply STOP" in response.text
+
+
+def test_twilio_help_with_advanced_opt_out_returns_empty_reply_and_records_it():
+    """F-36-1 (Directive 36, 11 Oct 2026): when Twilio's Advanced Opt-Out has
+    already answered HELP (``OptOutType`` present), the app records the keyword
+    and sends no second reply."""
+    client, db = _client()
+
+    response = client.post(
+        "/api/notifications/sms/inbound",
+        data={"From": "+18166019036", "Body": "HELP", "MessageSid": "SM125", "OptOutType": "HELP"},
+    )
+
+    assert response.status_code == 200
+    assert "<Message>" not in response.text
+    assert db.sms_delivery_events.rows[0]["keyword"] == "HELP"
+    assert db.sms_delivery_events.rows[0]["provider_replied"] is True
+
+
+def test_twilio_stop_with_advanced_opt_out_still_opts_out_without_a_second_reply():
+    client, db = _client()
+    db.notification_preferences.rows.append({
+        "user_id": "founder-1",
+        "sms_enabled": True,
+        "sms_phone_hash": _hash_value("+18166019036"),
+        "sms_consent_status": "opted_in",
+    })
+
+    response = client.post(
+        "/api/notifications/sms/inbound",
+        data={"From": "+18166019036", "Body": "STOP", "MessageSid": "SM126", "OptOutType": "STOP"},
+    )
+
+    assert response.status_code == 200
+    assert "<Message>" not in response.text
+    assert db.notification_preferences.rows[0]["sms_consent_status"] == "opted_out"
+    assert db.sms_consent_records.rows[0]["status"] == "opted_out"
+
+
+def test_twilio_keyword_without_advanced_opt_out_still_gets_the_app_reply():
+    client, db = _client()
+
+    response = client.post(
+        "/api/notifications/sms/inbound",
+        data={"From": "+18166019036", "Body": "START", "MessageSid": "SM127"},
+    )
+
+    assert response.status_code == 200
+    assert "now opted in" in response.text
+    assert db.sms_delivery_events.rows[0]["provider_replied"] is False
+
+
+class _FakeTwilioResponse:
+    def __init__(self, status_code, payload):
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+
+class _FakeTwilioClient:
+    """Stands in for httpx.AsyncClient; records the send and answers like Twilio."""
+    sent: List[Dict[str, Any]] = []
+    status_code = 201
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def post(self, url, data=None, auth=None):
+        type(self).sent.append({"url": url, "data": data})
+        if type(self).status_code >= 400:
+            return _FakeTwilioResponse(type(self).status_code, {"message": "opted out"})
+        return _FakeTwilioResponse(201, {"sid": "SM900", "status": "queued"})
+
+
+def _enable_live_sms(monkeypatch):
+    monkeypatch.setenv("TWILIO_SMS_ENABLED", "true")
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC123")
+    monkeypatch.setenv("TWILIO_MESSAGING_SERVICE_SID", "MG123")
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "token")
+    monkeypatch.delenv("TWILIO_API_KEY_SID", raising=False)
+    monkeypatch.delenv("TWILIO_API_KEY_SECRET", raising=False)
+    import notifications as notifications_module
+    _FakeTwilioClient.sent = []
+    _FakeTwilioClient.status_code = 201
+    monkeypatch.setattr(notifications_module.httpx, "AsyncClient", _FakeTwilioClient)
+
+
+def test_sms_proof_send_writes_a_hashed_event_and_an_audit_row(monkeypatch):
+    """36-C (Directive 36): the proof send is a platform act on the founder's
+    own number; it carries an audit row with hashes only."""
+    _enable_live_sms(monkeypatch)
+    client, db = _client()
+
+    response = client.post("/api/notifications/sms/proof-send", json={"phone_number": "(816) 601-9036"})
+
+    assert response.status_code == 200
+    assert _FakeTwilioClient.sent[0]["data"]["To"] == "+18166019036"
+    event = db.sms_delivery_events.rows[0]
+    assert event["direction"] == "outbound_proof"
+    assert event["phone_hash"] == _hash_value("+18166019036")
+    assert "+18166019036" not in str(event)
+    assert len(db.audit_log.rows) == 1
+    entry = db.audit_log.rows[0]
+    assert entry["action"] == "notifications.sms.proof_send"
+    assert entry["outcome"] == "success"
+    assert entry["resource_id"] == event["id"]
+    assert entry["metadata"]["recipient_digest"] == event["phone_hash"]
+    assert entry["metadata"]["message_sid_digest"] == _hash_value("SM900")
+    assert "+18166019036" not in str(entry)
+    assert "SM900" not in str(entry)
+
+
+def test_sms_proof_send_provider_error_still_writes_an_audit_row(monkeypatch):
+    _enable_live_sms(monkeypatch)
+    _FakeTwilioClient.status_code = 400
+    client, db = _client()
+
+    response = client.post("/api/notifications/sms/proof-send", json={"phone_number": "+18166019036"})
+
+    assert response.status_code == 502
+    assert db.sms_delivery_events.rows[0]["status"] == "provider_error"
+    assert db.audit_log.rows[0]["outcome"] == "failure"
+    assert db.audit_log.rows[0]["resource_id"] == db.sms_delivery_events.rows[0]["id"]
 
 
 def test_twilio_inbound_rejects_bad_signature_when_validation_enabled(monkeypatch):
