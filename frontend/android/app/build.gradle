@@ -16,10 +16,30 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // G4 (12 Oct 2026): release builds are signed with the Play upload key
+    // when the environment carries it (the keystore and its password live in
+    // the vault and are written to a temporary path by the build script).
+    // Without the variables a release build is unsigned, so debug builds and
+    // CI are unaffected.
+    def uploadKeystorePath = System.getenv("ANDROID_UPLOAD_KEYSTORE_PATH")
+    def uploadKeystorePassword = System.getenv("ANDROID_UPLOAD_KEYSTORE_PASSWORD")
+    signingConfigs {
+        if (uploadKeystorePath && uploadKeystorePassword) {
+            release {
+                storeFile file(uploadKeystorePath)
+                storePassword uploadKeystorePassword
+                keyAlias System.getenv("ANDROID_UPLOAD_KEY_ALIAS") ?: "upload"
+                keyPassword uploadKeystorePassword
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (uploadKeystorePath && uploadKeystorePassword) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 }
