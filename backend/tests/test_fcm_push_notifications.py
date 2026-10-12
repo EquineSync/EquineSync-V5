@@ -230,3 +230,13 @@ def test_the_proof_route_dispatches_fcm_tokens_through_the_transport_and_records
     # a non-manager may not fire the proof
     owner = _client(db, {"id": "u-owner", "role": "horse_owner", "barn_id": "barn-1"})
     assert owner.post("/api/notifications/push-proof/send-me").status_code == 403
+
+    # A7: the founder is a horse_owner by barn role and super_admin by platform
+    # role; the platform role may fire the proof to its own registered device.
+    founder = _client(db, {"id": "u-founder", "role": "horse_owner", "platform_role": "super_admin", "barn_id": "barn-1"})
+    assert founder.post("/api/notifications/push-proof/send-me").status_code == 404  # no token of their own yet
+    founder_token = "Zm91bmRlci1kZXZpY2U:APA91bF" + "y" * 120
+    assert founder.post("/api/notifications/push-token", json={"provider": "fcm", "push_token": founder_token, "platform": "android"}).status_code == 200
+    r = founder.post("/api/notifications/push-proof/send-me")
+    assert r.status_code == 200, r.text
+    assert calls[-1]["token"] == founder_token
