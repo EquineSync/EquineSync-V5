@@ -34,7 +34,7 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 
 ## Status
 
-- **ADM-002:** In progress. The code is merged and on staging. **Staging specimens are pending** (plan revision 4 and the bounded script were technically APPROVED by Codex at `e21aed4`: 33 script tests, 63 focused checks. Staging capture complete 13 Oct 18:23Z, run 3 PASS. Codex reviewed the core specimen evidence at `7d125f6`: it passes within stated limits, with REWORK limited to the sender-evidence wording (R-E01), addressed in the follow-up), and so is Founder acceptance of the packet.
+- **ADM-002:** In progress. Code merged (`b7d39b1`); staging tooling approved (`e21aed4`) and merged (`3ae9b7f`); **staging capture complete** (13 Oct 18:23Z). **Codex technically APPROVED the evidence records at `de7124c` (#403)**: the functional specimens pass within stated limits, and the sender evidence is bounded (zero matching log lines for the specified filters, service and window, with a positive control and zero fixture notifications; not proof that no mail was attempted). **Pending: the Founder's packet-acceptance decision.** P01-I is still required before APG-01 closes.
 - **APG-01:** open.
 
 ## Codex delta review of the records follow-up #401: REWORK (13 Oct 2026)
@@ -110,3 +110,14 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 | Merge timing | #402 was approved on GitHub and squash auto-merged as `6a5c336` (19:09:15Z) **before** this review arrived, so the uncorrected wording reached `main`. The tree equals the reviewed `7d125f6`. The corrections land in the follow-up PR |
 | Stored copy | `reviews/codex_pr402_7d125f6_2026-10-13/` (Codex `SHA256SUMS.txt` 15/15 OK) |
 | Dispositions | R-E01: bounded wording in the specimen record, HANDOFF and ADM-002; sanitized connector receipt `P01-A_STAGING_LOG_RECEIPT_2026-10-13.md` (retrieved 19:10:07–19:10:18Z; 5 queries, all `hasMore: false`). N-E01: current pointers updated (historical entries kept). N-E02: both 401s recorded with cause not established. N-E03: helper roles separated (capture launcher vs provisioning, Render lookup, superseded log helper; archiving is not reuse approval). The three manifests are byte-for-byte unchanged |
+
+## Codex approval of #403 at `de7124c`: APPROVED (13 Oct 2026). Current
+
+| Item | Value |
+|---|---|
+| Reviewed | `de7124c54b4c968863e46661467e4edadaae3783` |
+| Decision | **APPROVED** records delta: R-E01, N-E02 and N-E03 resolved; N-E01 substantively resolved (two pointer labels fixed in the records-only commit that follows). No blocking findings. P01-A is ready for the Founder's packet-acceptance decision within the reviewed scope |
+| Codex checks | 14 guard tests passed; 86 stored checksum entries verified; script, runtime code, tests and the three staging manifests unchanged |
+| Log receipt | Accepted as bounded, builder-retrieved evidence; must not be restated as proof that no mail was attempted |
+| Stored copy | `reviews/codex_pr403_approval_de7124c_2026-10-13/` (Codex `SHA256SUMS.txt` 13/13 OK) |
+| Not implied | Founder packet acceptance, APG-01 closure, production authority, or any decision about the staging operator `UAT_PLATFORM_LOGIN_GATE_D` (support_admin, no MFA; D-03 open) |

@@ -1,0 +1,30 @@
+{
+  "captured_at_utc": "2026-10-13T19:18:13.835248+00:00",
+  "result": {
+    "baseRefOid": "3ae9b7fb6ebce7379b716e457d71d2632d1735d2",
+    "headRefOid": "7d125f6ff0125ed9b95658e88e111ee04fa8082d",
+    "mergeCommit": {
+      "oid": "6a5c336b8159aa18b2423ce87c7a3f7486c72196"
+    },
+    "mergedAt": "2026-10-13T19:09:15Z",
+    "reviews": [
+      {
+        "id": "PRR_kwDOUJ_xk88AAAABSFbZ5g",
+        "author": {
+          "login": "prspoon23"
+        },
+        "authorAssociation": "COLLABORATOR",
+        "body": "",
+        "submittedAt": "2026-10-13T19:06:39Z",
+        "includesCreatedEdit": false,
+        "reactionGroups": [],
+        "state": "APPROVED",
+        "commit": {
+          "oid": "7d125f6ff0125ed9b95658e88e111ee04fa8082d"
+        }
+      }
+    ],
+    "state": "MERGED",
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/402"
+  }
+}
