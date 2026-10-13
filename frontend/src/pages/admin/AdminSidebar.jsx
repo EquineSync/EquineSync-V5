@@ -2,6 +2,15 @@ import React, { useState } from "react";
 import { NavLink, Link } from "react-router-dom";
 import { Activity, ArrowLeftRight, BarChart3, Bell, Building2, CreditCard, Heart, KeyRound, LayoutDashboard, LifeBuoy, Menu, Plug, Receipt, ScrollText, Search, Settings, ShieldCheck, Users, X } from "lucide-react";
 import { canSeeAdminSection, getPlatformRole } from "../../lib/permissions";
+import { activeBarn } from "../../lib/api";
+
+// 13 Oct 2026: leaving the portal means working in a barn. Without a chosen
+// barn the landing resolver hands a platform admin straight back here, so the
+// link records the home barn as the choice (an earlier choice is kept).
+const homeBarnId = (user) => (Array.isArray(user?.barns) ? user.barns.find((b) => b.home)?.barn_id : null) || user?.barn_id || null;
+export const chooseBarnBeforeLeaving = (user) => {
+  if (!activeBarn.get()) activeBarn.set(homeBarnId(user));
+};
 
 // Section key → icon + label + route. Order matches the master spec.
 // Paths are namespaced under /admin/portal/* so the platform portal
@@ -106,6 +115,7 @@ export default function AdminSidebar({ user }) {
         <div className="px-3 pb-5 pt-3 border-t border-white/5 space-y-2">
           <Link
             to="/dashboard"
+            onClick={() => chooseBarnBeforeLeaving(user)}
             data-testid="admin-back-to-app"
             className="flex items-center gap-2 text-[11.5px] tracking-wide text-equinesync-lilac hover:text-equinesync-frost px-3 py-2 rounded-lg hover:bg-equinesync-slate/40"
           >
