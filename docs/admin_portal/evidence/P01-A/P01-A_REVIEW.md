@@ -34,7 +34,7 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 
 ## Status
 
-- **ADM-002:** In progress. The code is merged and on staging. **Staging specimens are pending** (plan revision 4 and the bounded script were technically APPROVED by Codex at `e21aed4`: 33 script tests, 63 focused checks. Staging specimens captured 13 Oct 18:23Z, run 3 PASS; evidence in P01-A_STAGING_SPECIMENS_2026-10-13.md awaits Codex review), and so is Founder acceptance of the packet.
+- **ADM-002:** In progress. The code is merged and on staging. **Staging specimens are pending** (plan revision 4 and the bounded script were technically APPROVED by Codex at `e21aed4`: 33 script tests, 63 focused checks. Staging capture complete 13 Oct 18:23Z, run 3 PASS. Codex reviewed the core specimen evidence at `7d125f6`: it passes within stated limits, with REWORK limited to the sender-evidence wording (R-E01), addressed in the follow-up), and so is Founder acceptance of the packet.
 - **APG-01:** open.
 
 ## Codex delta review of the records follow-up #401: REWORK (13 Oct 2026)
@@ -100,3 +100,13 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 | Stored copy | `reviews/codex_pr401_approval_e21aed4_2026-10-13/` (Codex `SHA256SUMS.txt` 12/12 OK) |
 | Founder | "Founder approves above actions" (13 Oct 2026): merge #401 under the standing method; run the bounded staging capture when access is available; return the evidence to Codex |
 | Records-only delta after approval | current pointers updated to plan revision 4 / 33 script tests / 63 focused checks (HANDOFF, this file, ADM-002 row); approval stored. **No runtime change.** |
+
+## Codex review of PR #402 at `7d125f6`: functional specimens pass; REWORK limited to R-E01 (13 Oct 2026)
+
+| Item | Value |
+|---|---|
+| Reviewed | `7d125f6ff0125ed9b95658e88e111ee04fa8082d` (base `3ae9b7f`) |
+| Result | Functional staging specimens **pass technical review within stated limits**: the 13 saved checks recompute identically; sessions and cleanup are consistent; script identity is confirmed; 14 guard tests passed; 71 checksum entries verified. **REWORK limited to R-E01**: the absolute "no mail activity / no mail attempted" wording. Nonblocking: N-E01 (stale pointers), N-E02 ("no such account" should read 401 with cause not established), N-E03 (helper roles) |
+| Merge timing | #402 was approved on GitHub and squash auto-merged as `6a5c336` (19:09:15Z) **before** this review arrived, so the uncorrected wording reached `main`. The tree equals the reviewed `7d125f6`. The corrections land in the follow-up PR |
+| Stored copy | `reviews/codex_pr402_7d125f6_2026-10-13/` (Codex `SHA256SUMS.txt` 15/15 OK) |
+| Dispositions | R-E01: bounded wording in the specimen record, HANDOFF and ADM-002; sanitized connector receipt `P01-A_STAGING_LOG_RECEIPT_2026-10-13.md` (retrieved 19:10:07–19:10:18Z; 5 queries, all `hasMore: false`). N-E01: current pointers updated (historical entries kept). N-E02: both 401s recorded with cause not established. N-E03: helper roles separated (capture launcher vs provisioning, Render lookup, superseded log helper; archiving is not reuse approval). The three manifests are byte-for-byte unchanged |

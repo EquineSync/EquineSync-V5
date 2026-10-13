@@ -2,9 +2,9 @@
 
 **Roles:** builder **Claude Code**; reviewer **Codex** (the Founder's assignment, 13 Oct 2026; Codex cites it as plan Revision 3.1, whose text is not in this repository). One active writer.
 **Active writer:** Claude Code. #399 merged as `67c341e`, so these records are on main; this follow-up is on branch `claude/admin-portal-records-2`. Merges: squash auto-merge to main pinned to the reviewed head (Founder instruction, 13 Oct).
-**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open: ADM-002 / P01-A merged (`b7d39b1`, #400). **Staging specimens captured 13 Oct 18:23Z** on `main` `3ae9b7f` (Render `dep-db770arl550s73avtaa0`) with the Codex-approved script: 13/13 checks, sessions confirmed, residual 0, no mail activity (`evidence/P01-A/P01-A_STAGING_SPECIMENS_2026-10-13.md`). Next: Codex reviews that evidence; then Founder packet acceptance; P01-I before APG-01 closes. A standing staging operator `UAT_PLATFORM_LOGIN_GATE_D` (support_admin, no MFA) exists on the Gate D database: keep it or demote it (Founder).
+**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open. ADM-002 / P01-A: code merged (`b7d39b1`, #400); staging tooling approved and merged (#401 → `3ae9b7f`); **staging capture complete** (13 Oct 18:23Z on `3ae9b7f`, Render `dep-db770arl550s73avtaa0`; evidence #402 → `6a5c336`). **Codex reviewed the core specimen evidence: it passes within stated limits.** The sender evidence is bounded: zero matching fixture-domain and sender log lines in the queried service and window, a seven-request positive control, and zero fixture notifications; not proof that no mail was attempted (receipt `evidence/P01-A/P01-A_STAGING_LOG_RECEIPT_2026-10-13.md`). ADM-002 stays **In progress** (Codex review of this R-E01 delta, then Founder packet acceptance; P01-I before APG-01 closes). A standing staging operator `UAT_PLATFORM_LOGIN_GATE_D` (support_admin, no MFA; D-03 open) remains on the Gate D database; retaining or demoting it is the Founder's separate decision.
 **APG-00 source baseline (historical snapshot, 13 Oct 2026):** `b4ee8ef`; production then `45e02ee` (code = `2f86de3`), staging then `b4ee8ef`.
-**Latest observed deployment (13 Oct 2026, 15:14Z):** staging (Gate D app-development) on `main` after `67c341e` (#399, docs); P01-A code since `b7d39b1` (deploy run `38418556935`, Render `dep-db74fvgm7kps73c0fpg0`). Production unchanged at `45e02ee` (promotion 73); no promotion authorized.
+**Latest observed deployment (13 Oct 2026):** staging (Gate D app-development, `srv-dac5ttp5efls73flnsgg`) on `main`. The capture ran on `3ae9b7f` (deploy run `38442330911`, Render `dep-db770arl550s73avtaa0`; Codex independently confirmed the workflow job). Later docs-only merges (`6a5c336`, #402) redeploy staging with no code change. Production unchanged at `45e02ee`; no promotion authorized. (Historical: the 15:14Z observation recorded earlier is superseded.)
 **Document identity:** reviewed set `a5fca9ad…` = `2f5efc6`; corrected set `bfb2d49d…` = `efe7ab1` (Codex re-reviewed: READY_FOR_FOUNDER_ACCEPTANCE); rev 3 (N-01/N-02 wording plus review record) = the next commit, whose hash is in its commit message.
 **Review state:** Codex re-review of `efe7ab1`: READY_FOR_FOUNDER_ACCEPTANCE. Rev 3 (`98d27c3`) applied N-01/N-02 wording only. **Founder acceptance recorded:** D-11 and D-13, "Once changes above made - founder approved", 13 Oct 2026. Not merge, release or deployment authority. Historical reviews in `APG-00_REVIEW.md`.
 **Canonical records:** `APG_BACKLOG.csv`, `APG_GATE_REGISTER.csv`, `APG_DECISION_LOG.md`, `APG-00_REVIEW.md`. The dated pack is in `pack_2026-10-13/` (unchanged; `shasum -a 256 -c SHA256SUMS.txt`). Codex review copies are in `reviews/codex_2026-10-13/`.
@@ -89,14 +89,7 @@ Present (13): Dashboard, Users, Platform Roles, Facilities, Horses, Subscription
 
 ## Next actions
 
-1. **#401:** Codex APPROVED `e21aed4` (stored under `reviews/codex_pr401_approval_e21aed4_2026-10-13/`). Merge by squash auto-merge pinned to the head, after GitHub approval and checks. Later commits on #401 are records only; the script and test hashes stay as reviewed.
-2. **Staging specimens:** after that review, the script is run from a terminal holding the access listed in the plan's access table. No new scope approval is needed. Ask only for a specific missing item.
-3. **Claude Code:** P01-I (revision 2), P01-B (ADM-004), P01-C (ADM-003 part 1) and P01-G (ADM-009) are dependency-ready and need no open decision.
-4. **Decisions still open, each attached to its dependent work:**
-   - D-03 → P01-D (admin MFA policy)
-   - D-06 → P01-F (MRR policy)
-   - D-08 → P01-E (audit failure policy)
-   - D-02 → P01-H (target role policy)
-   - D-01 / D-01b / D-01c → canonical customer account, multi-facility grouping and `population` flag, before trusted metric publication (ADM-008 totals labelled "customer", ADM-011, ADM-034+)
-   - D-14 → deferred to P03-GRANT
-   - D-04, D-05, D-09 → their own later packets
+1. **Codex:** review the R-E01 records delta (bounded sender wording, log receipt, N-E01 to N-E03 corrections).
+2. **Founder:** accept or return P01-A as a packet, after that review; separately, decide whether to retain or demote the staging operator `UAT_PLATFORM_LOGIN_GATE_D`.
+3. **Claude Code:** P01-I (required before APG-01 closes), P01-B (ADM-004), P01-C (ADM-003 part 1) and P01-G (ADM-009) are dependency-ready and need no open decision.
+4. **Decisions still open, each attached to its dependent work:** D-03 → P01-D (MFA); D-06 → P01-F; D-08 → P01-E; D-02 → P01-H; D-01 / D-01b / D-01c → trusted metric publication; D-14 → P03-GRANT (deferred); D-04, D-05, D-09 → their later packets.
