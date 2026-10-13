@@ -1,0 +1,31 @@
+import React from "react";
+import { Link } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
+import { Card, PageHeader } from "../components/Primitives";
+import SessionsCard from "../components/SessionsCard";
+import MfaCard from "../components/MfaCard";
+import { canAccessSubscriptionBilling } from "../lib/permissions";
+import { isMinorAccount } from "../lib/billingAccess";
+
+export default function Account() {
+  const { user } = useAuth();
+  return (
+    <div data-testid="account-page">
+      <PageHeader eyebrow="Your account" title="Account" subtitle="Manage your sign-in and security." />
+      <Card>
+        <h2 className="font-display text-2xl">Sign-in details</h2>
+        <p className="mt-2 break-words">{user?.email || "Email not provided"}</p>
+        <p className="mt-2 text-sm text-equine-inkMuted">View your identity and role details in <Link to="/profile" className="underline">My Profile</Link>.</p>
+      </Card>
+      <SessionsCard />
+      <MfaCard className="mt-6" />
+      {!isMinorAccount(user) && <Card className="mt-6" data-testid="account-subscription">
+        <h2 className="font-display text-2xl">EquineSync subscription</h2>
+        {canAccessSubscriptionBilling(user) ? <>
+          <p className="mt-2 text-sm text-equine-inkMuted">View your current plan and available subscription management options.</p>
+          <Link to="/billing/subscription" className="btn-primary inline-flex mt-4">Manage EquineSync subscription</Link>
+        </> : <p className="mt-2 text-sm text-equine-inkMuted">Subscription management is not available for your current role. <Link to="/support" className="underline">Contact support</Link> for help with your account.</p>}
+      </Card>}
+    </div>
+  );
+}

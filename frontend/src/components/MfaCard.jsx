@@ -64,14 +64,14 @@ export default function MfaCard({ className = "" }) {
           <div className="font-mono text-[14px] tracking-wider text-equine-ivory break-all" data-testid="mfa-secret">{enrol.secret}</div>
           <a href={enrol.otpauth_uri} className="text-[12px] text-equine-lilac underline break-all">Open in an authenticator app on this device</a>
           <input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" placeholder="6-digit code" data-testid="mfa-confirm-code" className={input} />
-          <div className="flex gap-2"><button type="submit" disabled={code.trim().length < 6 || busy} data-testid="mfa-confirm" className="btn-primary disabled:opacity-40">Confirm and turn on</button><button type="button" onClick={() => setEnrol(null)} className="btn-secondary">Cancel</button></div>
+          <div className="flex flex-wrap gap-2"><button type="submit" disabled={code.trim().length < 6 || busy} data-testid="mfa-confirm" className="btn-primary disabled:opacity-40">Confirm and turn on</button><button type="button" onClick={() => setEnrol(null)} className="btn-secondary">Cancel</button></div>
         </form>
       )}
       {status.enabled && !disabling && <button type="button" onClick={() => { setDisabling(true); setCode(""); }} data-testid="mfa-disable" className="btn-secondary mt-4">Turn off</button>}
       {status.enabled && disabling && (
         <form onSubmit={disable} className="mt-4 space-y-3" data-testid="mfa-disable-form">
           <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Current code or a recovery code" data-testid="mfa-disable-code" className={input} />
-          <div className="flex gap-2"><button type="submit" disabled={!code.trim() || busy} data-testid="mfa-disable-confirm" className="btn-primary disabled:opacity-40">Turn off and end other sessions</button><button type="button" onClick={() => setDisabling(false)} className="btn-secondary">Keep it on</button></div>
+          <div className="flex flex-wrap gap-2"><button type="submit" disabled={!code.trim() || busy} data-testid="mfa-disable-confirm" className="btn-primary disabled:opacity-40">Turn off and end other sessions</button><button type="button" onClick={() => setDisabling(false)} className="btn-secondary">Keep it on</button></div>
         </form>
       )}
     </Card>

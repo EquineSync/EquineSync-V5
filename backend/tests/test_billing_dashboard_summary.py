@@ -1,0 +1,118 @@
+"""Personal dashboard totals and privacy; no external services or effects."""
+from datetime import date
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from routes.billing_summary import build_router, summarize_invoices
+
+DAY = date(2026, 10, 13)
+
+
+def invoice(**values):
+    return {"owner_id": "payer", "barn_id": "barn", "status": "open", "total": 20,
+            "due_date": "2026-10-13", **values}
+
+
+class Collection:
+    def __init__(self, rows):
+        self.rows = rows
+        self.queries = []
+        self.lengths = []
+
+    def find(self, query, projection):
+        self.queries.append(query)
+        rows = [row for row in self.rows if all(row.get(k) == v for k, v in query.items())]
+        async def to_list(length):
+            self.lengths.append(length)
+            return rows[:length]
+        return SimpleNamespace(to_list=to_list)
+
+    async def find_one(self, query, projection):
+        return next((r for r in self.rows if all(r.get(k) == v for k, v in query.items())), None)
+
+
+def client(user, rows):
+    db = SimpleNamespace(invoices=Collection(rows), barns=Collection([{"id": "barn", "name": "Test facility"}]), barn=Collection([]),
+                         users=Collection([{"id": "trainer", "barn_id": "barn", "full_name": "Training program"}]))
+    app = FastAPI()
+    app.include_router(build_router(db=db, get_current_user=lambda: user), prefix="/api")
+    return TestClient(app), db
+
+
+def test_totals_use_every_scoped_invoice_and_per_invoice_fee_not_aggregate_fee():
+    user = {"id": "payer", "barn_id": "barn", "role": "horse_owner"}
+    rows = [invoice(total=1) for _ in range(501)]
+    rows += [invoice(owner_id="another"), invoice(barn_id="elsewhere"), invoice(status="draft", total=900)]
+    c, db = client(user, rows)
+    result = c.get("/api/billing/my-summary?as_of_date=2026-10-13")
+    assert result.status_code == 200, result.text
+    group = result.json()["groups"][0]
+    assert group["invoice_count"] == 501
+    assert group["service_amount_cents"] == 50100
+    assert group["platform_fee_cents"] == 100200
+    assert group["amount_due_cents"] == 150300
+    assert db.invoices.lengths == [None]
+    assert db.invoices.queries == [{"owner_id": "payer", "barn_id": "barn"}]
+
+
+def test_overdue_calendar_day_and_program_groups():
+    rows = [invoice(total=100, due_date="2026-10-12"), invoice(total=20, due_date="2026-10-13"),
+            invoice(total=10, created_by_user_id="trainer", created_by_role="trainer", due_date="2026-10-14")]
+    result = summarize_invoices(rows, barn_id="barn", as_of=DAY)
+    facility, trainer = result["groups"]
+    assert facility["amount_due_cents"] == 12700
+    assert facility["overdue_cents"] == 10500
+    assert facility["next_due_date"] == "2026-10-12"
+    assert trainer["issuer_id"] == "trainer" and trainer["amount_due_cents"] == 1200
+
+
+@pytest.mark.parametrize("status", ["paid", "void", "refunded", "partially_refunded"])
+def test_closed_bills_are_history_not_amount_due(status):
+    result = summarize_invoices([invoice(status=status)], barn_id="barn", as_of=DAY)
+    assert result["status"] == "ready" and result["has_invoices"] and result["groups"] == []
+
+
+@pytest.mark.parametrize("change", [
+    {"status": "credit", "total": -10}, {"status": "processing"}, {"currency": "EUR"},
+    {"total": None}, {"total": "NaN"}, {"total": -1}, {"total": "1.005"},
+    {"due_date": "2026-02-30"}, {"due_date": None}, {"paid_amount": 1}, {"payment_pending": True},
+    {"settlement_status": "processing"}, {"settlement_status": "awaiting_authorization"},
+    {"returned_payment_fee_due_cents": 2500},
+    {"amount_remaining": 0}, {"amount_remaining": None}, {"currency": None}, {"currency": ""},
+])
+def test_unreconciled_state_does_not_masquerade_as_zero_or_partial_balance(change):
+    result = summarize_invoices([invoice(), invoice(**change)], barn_id="barn", as_of=DAY)
+    assert result["status"] == "review_required"
+    assert result["groups"] == []
+
+
+@pytest.mark.parametrize("role,minor", [(r, "adult") for r in ["rider", "groom", "trainer", "barn_manager", "admin"]]
+                         + [(r, m) for r in ["horse_owner", "parent"] for m in ["minor_13_to_17", "under_13", "unknown"]])
+def test_denied_identity_never_queries_invoices(role, minor):
+    c, db = client({"id": "payer", "barn_id": "barn", "role": role, "minor_status": minor}, [invoice()])
+    assert c.get("/api/billing/my-summary").status_code == 403
+    assert db.invoices.queries == []
+
+
+def test_parent_only_sees_assigned_bills_and_issuer_name():
+    c, _ = client({"id": "payer", "barn_id": "barn", "role": "parent"}, [
+        invoice(created_by_user_id="trainer", created_by_role="trainer"), invoice(owner_id="other-parent")])
+    result = c.get("/api/billing/my-summary").json()
+    assert result["groups"][0]["invoice_count"] == 1
+    assert result["groups"][0]["issuer_name"] == "Training program"
+
+
+def test_no_bills_and_zero_balance_are_distinct_and_zero_has_no_fee():
+    assert not summarize_invoices([invoice(status="draft")], barn_id="barn", as_of=DAY)["has_invoices"]
+    zero = summarize_invoices([invoice(total=0)], barn_id="barn", as_of=DAY)
+    assert zero["has_invoices"] and zero["groups"] == []
+
+
+def test_facility_name_uses_canonical_legacy_profile_authority():
+    c, db = client({"id": "payer", "barn_id": "barn", "role": "horse_owner"}, [invoice()])
+    db.barn.rows.append({"id": "barn", "name": "Current facility name"})
+    result = c.get("/api/billing/my-summary").json()
+    assert result["facility_name"] == result["groups"][0]["issuer_name"] == "Current facility name"

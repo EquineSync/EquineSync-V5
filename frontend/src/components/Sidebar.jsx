@@ -1,9 +1,9 @@
 import React, { useEffect, useState, useCallback } from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink } from "react-router-dom";
 import {
   LayoutDashboard, UserCircle2, Users, GraduationCap,
   Stethoscope, Receipt, AlertTriangle, MessageSquare, BarChart3,
-  Settings, LogOut, Sparkles, ListChecks, Map, ClipboardList,
+  Settings, Sparkles, ListChecks, Map, ClipboardList,
   FileText, CalendarDays, UsersRound, PenLine, ShieldCheck,
   Building2, Heart, LifeBuoy,
 } from "lucide-react";
@@ -12,7 +12,7 @@ import HorseshoeIcon from "./icons/HorseshoeIcon";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
-import BarnSwitcher from "./BarnSwitcher";
+import ProfileMenu from "./ProfileMenu";
 
 const ICONS = {
   alert: AlertTriangle,
@@ -43,8 +43,7 @@ const ICONS = {
 const REVIEW_ROLES = ["admin", "barn_manager", "trainer"];
 
 export default function Sidebar({ onNavigate }) {
-  const { user, logout } = useAuth();
-  const navigate = useNavigate();
+  const { user } = useAuth();
   const canReview = REVIEW_ROLES.includes(user?.role);
   const [pendingCount, setPendingCount] = useState(0);
   const navSections = getRoleNavigation(user);
@@ -120,28 +119,8 @@ export default function Sidebar({ onNavigate }) {
         ))}
       </nav>
 
-      {/* User & sign out */}
       <div className="px-3 pb-5 pt-4 border-t border-white/[0.08]">
-        <BarnSwitcher user={user} />
-        {user && (
-          <div className="px-3 py-2.5 rounded-xl bg-white/[0.04] mb-2 flex items-center gap-3 border border-white/[0.08]">
-            <div className="w-9 h-9 rounded-full bg-gradient-to-br from-equine-lavender to-equine-lilac flex items-center justify-center font-display text-lg text-equine-navy shadow-inner">
-              {user.full_name?.[0]}
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="text-[13px] text-white truncate">{user.full_name}</div>
-              <div className="text-[9.5px] uppercase tracking-[0.22em] text-equine-lavender/80 mt-0.5">{user.role.replace(/_/g, ' ')}</div>
-            </div>
-          </div>
-        )}
-        <button
-          onClick={() => { logout(); navigate("/login"); }}
-          data-testid="logout-btn"
-          className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-equine-platinum/70 hover:text-equine-clay hover:bg-white/[0.04] transition-colors tap-44"
-        >
-          <LogOut strokeWidth={1.5} className="w-[18px] h-[18px]" />
-          <span className="text-[13px]">Sign out</span>
-        </button>
+        <ProfileMenu onNavigate={onNavigate} />
       </div>
     </aside>
   );

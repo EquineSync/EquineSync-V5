@@ -57,7 +57,7 @@ test("saves a draft with the invoice date defaulting to today, without sending",
   await userEvent.click(screen.getByTestId("new-invoice-submit"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({
     owner_id: "owner-1", horse_id: "h1", due_date: "2026-10-15", issue_date: today, status: "draft",
-    items: [{ description: "Board, October", quantity: 1, unit_amount: 800, amount: 800 }],
+    items: [{ description: "Board, October", quantity: 1, unit_amount: 800 }],
   })));
   expect(api.post).not.toHaveBeenCalledWith(expect.stringContaining("/send"), expect.anything());
   expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("Draft INV-0007 saved"));
@@ -193,4 +193,78 @@ test("send response loss preserves the saved invoice and reuses the same command
   expect(sends).toHaveLength(2);
   expect(sends[1][1]).toEqual(sends[0][1]);
   expect(api.post.mock.calls.filter(([url]) => url === "/invoices")).toHaveLength(1);
+});
+
+test("quantity edits update a saved-item line and subtotal without changing its unit price", async () => {
+  quickItems = [{ id: "q1", description: "Blanketing", unit_amount: 25 }];
+  await openForm();
+  await userEvent.click(screen.getByTestId("quick-add-toggle"));
+  await userEvent.click(await screen.findByTestId("quick-item-q1"));
+  await userEvent.click(screen.getByTestId("quick-add-selected"));
+  const quantity = screen.getByRole("spinbutton", { name: "Line 1 quantity" });
+  expect(quantity).toHaveValue(1);
+  await userEvent.clear(quantity);
+  await userEvent.type(quantity, "2");
+  expect(screen.getByTestId("new-invoice-line-amount-0")).toHaveValue(25);
+  expect(screen.getByTestId("new-invoice-line-total-0")).toHaveTextContent("$50");
+  await userEvent.click(screen.getByTestId("new-invoice-add-line"));
+  await userEvent.type(screen.getByTestId("new-invoice-line-desc-1"), "Manual service");
+  await userEvent.type(screen.getByTestId("new-invoice-line-amount-1"), "45");
+  expect(screen.getByTestId("new-invoice-subtotal")).toHaveTextContent("Subtotal $95");
+  await userEvent.click(screen.getByTestId("new-invoice-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({ items: [
+    { description: "Blanketing", quantity: 2, unit_amount: 25, catalog_item_id: "q1" },
+    { description: "Manual service", quantity: 1, unit_amount: 45 },
+  ] })));
+});
+
+test("quick add and failed submission retain an incomplete row until explicitly removed", async () => {
+  quickItems = [{ id: "q1", description: "Blanketing", unit_amount: 25 }];
+  await openForm();
+  await userEvent.type(screen.getByTestId("new-invoice-line-desc-0"), "Unfinished service");
+  await userEvent.click(screen.getByTestId("quick-add-toggle"));
+  await userEvent.click(await screen.findByTestId("quick-item-q1"));
+  await userEvent.click(screen.getByTestId("quick-add-selected"));
+  expect(screen.getByTestId("new-invoice-line-desc-0")).toHaveValue("Unfinished service");
+  expect(screen.getByTestId("new-invoice-line-desc-1")).toHaveValue("Blanketing");
+  await userEvent.click(screen.getByTestId("new-invoice-submit"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("No lines have been discarded");
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByTestId("new-invoice-line-amount-0")).toHaveAttribute("aria-invalid", "true");
+  await userEvent.click(screen.getByRole("button", { name: "Remove line 1" }));
+  expect(screen.getByTestId("new-invoice-line-desc-0")).toHaveValue("Blanketing");
+  await userEvent.click(screen.getByTestId("new-invoice-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({
+    items: [{ description: "Blanketing", quantity: 1, unit_amount: 25, catalog_item_id: "q1" }],
+  })));
+});
+
+test.each(["0", "-1", ""])("quantity %s blocks the save while retaining the row", async (quantity) => {
+  await openForm();
+  await userEvent.type(screen.getByTestId("new-invoice-line-desc-0"), "Lesson");
+  await userEvent.type(screen.getByTestId("new-invoice-line-amount-0"), "25");
+  await userEvent.clear(screen.getByTestId("new-invoice-line-quantity-0"));
+  if (quantity) await userEvent.type(screen.getByTestId("new-invoice-line-quantity-0"), quantity);
+  await userEvent.click(screen.getByTestId("new-invoice-submit"));
+  expect(screen.getByText("Enter a quantity greater than zero.")).toBeInTheDocument();
+  expect(screen.getByTestId("new-invoice-line-desc-0")).toHaveValue("Lesson");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("an exact fractional quantity is supported; a fractional-cent line is held with a visible explanation", async () => {
+  await openForm();
+  await userEvent.type(screen.getByTestId("new-invoice-line-desc-0"), "Training hours");
+  await userEvent.type(screen.getByTestId("new-invoice-line-amount-0"), "19.99");
+  await userEvent.clear(screen.getByTestId("new-invoice-line-quantity-0"));
+  await userEvent.type(screen.getByTestId("new-invoice-line-quantity-0"), "1.25");
+  await userEvent.click(screen.getByTestId("new-invoice-submit"));
+  expect(screen.getByText(/fraction of a cent/)).toHaveTextContent("no rounding rule is configured");
+  expect(api.post).not.toHaveBeenCalled();
+  await userEvent.clear(screen.getByTestId("new-invoice-line-amount-0"));
+  await userEvent.type(screen.getByTestId("new-invoice-line-amount-0"), "20");
+  expect(screen.getByTestId("new-invoice-line-total-0")).toHaveTextContent("$25");
+  await userEvent.click(screen.getByTestId("new-invoice-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({
+    items: [{ description: "Training hours", quantity: 1.25, unit_amount: 20 }],
+  })));
 });
