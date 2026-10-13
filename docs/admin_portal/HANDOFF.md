@@ -88,6 +88,6 @@ Present (13): Dashboard, Users, Platform Roles, Facilities, Horses, Subscription
 
 ## Next actions
 
-1. **Claude Code** builds P01-A rev 2 on `claude/admin-portal-p01a` under the recorded immediate-secret-repair basis, then brings Codex the diff, integrated revision, query-level projection captures, response/log checks and regression results.
+1. **P01-A built:** PR #400 (code `a17054e`, evidence `fbbed31`), ready for Codex code review. Finding F-P01A-1 (owner lookup lacks `minor_status`) is proposed as a separate small packet.
 2. **Codex** reviews P01-A. It reviews only and does not write.
 3. **Founder decisions still open:** D-12 (merge PR #399; also needs GitHub's required approval); D-03, D-06, D-08 and D-02 before P01-D, P01-F, P01-E and P01-H; D-14 deferred to the grant-restoration packet; D-01/D-01b/D-01c before trusted metric publication.
