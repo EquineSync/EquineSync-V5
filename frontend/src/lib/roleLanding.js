@@ -1,4 +1,11 @@
 import { isPlatformAdmin } from "./permissions";
+import { activeBarn } from "./api";
+
+// FD-2026-10-05-50 follow-up (13 Oct 2026): a platform admin lands on the
+// platform dashboard only while no barn has been chosen in the switcher. Once
+// they pick a barn they land there, in the role that membership gives them;
+// the platform dashboard stays one click away in the navigation.
+export const platformDashboardFirst = (user) => isPlatformAdmin(user) && !activeBarn.get();
 
 export const SETUP_ROUTE = "/setup/facility";
 export const LEGACY_SETUP_ROUTE = "/onboarding";
@@ -87,7 +94,7 @@ export const shouldRouteToSubscriptionBilling = (user) => {
 
 export const resolveDashboardPath = (user) => {
   if (!user) return "/login";
-  if (isPlatformAdmin(user)) return DASHBOARD_PATHS.platformAdmin;
+  if (platformDashboardFirst(user)) return DASHBOARD_PATHS.platformAdmin;
 
   const role = String(user.role || "").toLowerCase();
 
@@ -131,7 +138,7 @@ export const legacyIntakePathFor = (requestedPath) => {
 
 export const resolvePostLoginPath = (user) => {
   if (!user) return "/login";
-  if (isPlatformAdmin(user)) return DASHBOARD_PATHS.platformAdmin;
+  if (platformDashboardFirst(user)) return DASHBOARD_PATHS.platformAdmin;
 
   const role = String(user.role || "").toLowerCase();
 

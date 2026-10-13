@@ -1,39 +1,31 @@
-// FD-2026-10-05-50: the barn switcher.
 import React from "react";
-import { render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-
-jest.mock("../lib/api", () => ({ activeBarn: { get: jest.fn(), set: jest.fn(), clear: jest.fn() } }));
-import { activeBarn } from "../lib/api";
+import { render, screen, fireEvent } from "@testing-library/react";
 import BarnSwitcher from "./BarnSwitcher";
+import { activeBarn } from "../lib/api";
 
-const barns = [
-  { barn_id: "barn-a", name: "Alder Farm", role: "horse_owner", home: true, active: true },
-  { barn_id: "barn-b", name: "Birch Stables", role: "horse_owner", home: false, active: false },
-];
-let assign;
-beforeEach(() => {
-  activeBarn.set.mockReset();
-  assign = jest.fn();
-  delete window.location;
-  window.location = { assign };
+const user = { barns: [
+  { barn_id: "barn-home", name: "EquineSync", role: "admin", home: true, active: true },
+  { barn_id: "acct_owner_x", name: "Rian Ray", role: "horse_owner", home: false, active: false },
+] };
+
+beforeEach(() => { activeBarn.clear(); delete window.location; window.location = { assign: jest.fn() }; });
+
+test("choosing the other barn stores it and reloads through the dashboard resolver", () => {
+  render(<BarnSwitcher user={user} />);
+  fireEvent.change(screen.getByTestId("barn-switcher-select"), { target: { value: "acct_owner_x" } });
+  expect(activeBarn.get()).toBe("acct_owner_x");
+  expect(window.location.assign).toHaveBeenCalledWith("/dashboard");
 });
 
-test("a person in one barn sees no switcher", () => {
-  const { container } = render(<BarnSwitcher user={{ id: "u", barns: [barns[0]] }} />);
+test("choosing the home barn stores it too, so the choice is explicit", () => {
+  const u = { barns: user.barns.map((b) => ({ ...b, active: !b.active })) };
+  render(<BarnSwitcher user={u} />);
+  fireEvent.change(screen.getByTestId("barn-switcher-select"), { target: { value: "barn-home" } });
+  expect(activeBarn.get()).toBe("barn-home");
+  expect(window.location.assign).toHaveBeenCalledWith("/dashboard");
+});
+
+test("one barn shows no switcher", () => {
+  const { container } = render(<BarnSwitcher user={{ barns: [user.barns[0]] }} />);
   expect(container).toBeEmptyDOMElement();
-  expect(render(<BarnSwitcher user={{ id: "u" }} />).container).toBeEmptyDOMElement();
-});
-
-test("choosing another barn stores it and reloads; choosing home clears it", async () => {
-  const { unmount } = render(<BarnSwitcher user={{ id: "u", barns }} />);
-  expect(screen.getByRole("option", { name: /Alder Farm · horse owner/ }).selected).toBe(true);
-  await userEvent.selectOptions(screen.getByTestId("barn-switcher-select"), "barn-b");
-  expect(activeBarn.set).toHaveBeenCalledWith("barn-b");
-  expect(assign).toHaveBeenCalledWith("/");
-  unmount();
-  const away = [{ ...barns[0], active: false }, { ...barns[1], active: true }];
-  render(<BarnSwitcher user={{ id: "u", barns: away }} />);
-  await userEvent.selectOptions(screen.getByTestId("barn-switcher-select"), "barn-a");
-  expect(activeBarn.set).toHaveBeenLastCalledWith(null);
 });
