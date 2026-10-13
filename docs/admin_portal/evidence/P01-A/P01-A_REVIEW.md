@@ -34,5 +34,21 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 
 ## Status
 
-- **ADM-002:** In progress. The code is merged and on staging. **Staging specimens are pending** (plan: `P01-A_STAGING_SPECIMEN_PLAN.md`), and so is Founder acceptance of the packet.
+- **ADM-002:** In progress. The code is merged and on staging. **Staging specimens are pending** (plan revision 2 and the bounded script await Codex's review and the dry run), and so is Founder acceptance of the packet.
 - **APG-01:** open.
+
+## Codex delta review of the records follow-up #401: REWORK (13 Oct 2026)
+
+| Item | Value |
+|---|---|
+| Reviewed | #401 at `d67a060883995b9fa5398e7bf3f8c4ad8ba109da` (base `67c341e`); tests at predecessor `256b047` (14 passed); the rebase differs only in two status lines |
+| Recommendation | **REWORK** on the new instructions (R-D01, R-D02). P01-A's code review and the accepted APG-00 design stand |
+| Stored copy | `reviews/codex_pr401_delta_d67a060_2026-10-13/` (Codex `SHA256SUMS.txt` 5/5 OK) |
+
+| Finding | Disposition (builder, same day) |
+|---|---|
+| R-D01: P01-I expected explicit `unknown` minor status to be false | Corrected. MI-4 is split: explicit `unknown` → true; absent, null or empty → false; `under_13` → true; adult → false. Response and audit both checked. The classifier is preserved, and any policy change is a separate decision. If the owner projection is extended, QL-5 and the real-server expected projection change narrowly (add `minor_status` only) |
+| R-D02: staging plan not an execution contract | Corrected in plan revision 2 plus the bounded script `backend/scripts/apg_p01a_staging_specimens.py`, with 8 unit tests (no network or DB). Sentinel targets never sign in (integer `session_version`). Login actors (customer, Barn Admin) have valid per-run passwords and no sentinels. The operator is an existing staging login; no fixture gets a platform role. The full marker set is on every row, with a run id. The run-specific search must return the fixture (canary; an empty result fails). Host and database binding with production refusal; collision refusal; `finally` cleanup of this run's rows only; audit rows retained; app-created rows counted, not deleted; sender paths assessed with code references, timing windows and a log grep |
+| Authorization note | Corrected. The packet already authorizes staging test runs and the fixture policy permits synthetic staging data. The only concrete need is the Founder running the script with vault-held staging access, an existing staging platform login and their MFA |
+| Record cells | Corrected. HANDOFF separates the historical snapshot from the latest deployment; ADM-002 drops "pending merge"; APG-01 is IN_PROGRESS; D-12 records its outcome with source; the open-decision summary keeps D-01/D-01b/D-01c with their dependent work |
+| #401 auto-merge | **Disarmed** before the corrections, so it cannot merge ahead of Codex's review of the corrected head. Re-armed (squash, pinned) only after that review |

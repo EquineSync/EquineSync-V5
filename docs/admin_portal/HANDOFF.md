@@ -3,7 +3,8 @@
 **Roles:** builder **Claude Code**; reviewer **Codex** (the Founder's assignment, 13 Oct 2026; Codex cites it as plan Revision 3.1, whose text is not in this repository). One active writer.
 **Active writer:** Claude Code. #399 merged as `67c341e`, so these records are on main; this follow-up is on branch `claude/admin-portal-records-2`. Merges: squash auto-merge to main pinned to the reviewed head (Founder instruction, 13 Oct).
 **Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open: ADM-002 / P01-A **merged** (`b7d39b1`, #400) and on staging; staging specimens await the Founder's go (`evidence/P01-A/P01-A_STAGING_SPECIMEN_PLAN.md`); follow-up P01-I (F-P01A-1) is planned.
-**Source baseline:** `b4ee8ef` (`origin/main`, 13 Oct 2026). Production `45e02ee` (code = `2f86de3`). Staging `b4ee8ef`.
+**APG-00 source baseline (historical snapshot, 13 Oct 2026):** `b4ee8ef`; production then `45e02ee` (code = `2f86de3`), staging then `b4ee8ef`.
+**Latest observed deployment (13 Oct 2026, 15:14Z):** staging (Gate D app-development) on `main` after `67c341e` (#399, docs); P01-A code since `b7d39b1` (deploy run `38418556935`, Render `dep-db74fvgm7kps73c0fpg0`). Production unchanged at `45e02ee` (promotion 73); no promotion authorized.
 **Document identity:** reviewed set `a5fca9ad…` = `2f5efc6`; corrected set `bfb2d49d…` = `efe7ab1` (Codex re-reviewed: READY_FOR_FOUNDER_ACCEPTANCE); rev 3 (N-01/N-02 wording plus review record) = the next commit, whose hash is in its commit message.
 **Review state:** Codex re-review of `efe7ab1`: READY_FOR_FOUNDER_ACCEPTANCE. Rev 3 (`98d27c3`) applied N-01/N-02 wording only. **Founder acceptance recorded:** D-11 and D-13, "Once changes above made - founder approved", 13 Oct 2026. Not merge, release or deployment authority. Historical reviews in `APG-00_REVIEW.md`.
 **Canonical records:** `APG_BACKLOG.csv`, `APG_GATE_REGISTER.csv`, `APG_DECISION_LOG.md`, `APG-00_REVIEW.md`. The dated pack is in `pack_2026-10-13/` (unchanged; `shasum -a 256 -c SHA256SUMS.txt`). Codex review copies are in `reviews/codex_2026-10-13/`.
@@ -88,7 +89,14 @@ Present (13): Dashboard, Users, Platform Roles, Facilities, Horses, Subscription
 
 ## Next actions
 
-1. **Founder:** go/no-go for the staging specimen capture (synthetic fixture writes to the staging database, plus a staging platform login). See the plan.
-2. **Codex:** delta review of this records follow-up: the N-P01A-01/02 docs, the P01-A review record, the P01-I packet and the backlog update.
-3. **Claude Code:** P01-I, P01-B (ADM-004) and P01-C (ADM-003 part 1) are dependency-ready and need no open decision; P01-G (ADM-009) likewise.
-4. **Decisions still open:** D-03, D-06, D-08, D-02 (for P01-D, P01-F, P01-E, P01-H); D-14 deferred.
+1. **Codex:** delta review of the #401 corrections (R-D01 in P01-I; R-D02 staging plan revision 2 and the bounded script with its unit tests; the authorization correction; reconciled record cells). Squash auto-merge is disarmed until that review is done.
+2. **Staging specimens:** after Codex reviews the script's dry run, the Founder runs it in their own terminal (staging `MONGO_URL` from the vault, an existing staging platform login, MFA at the prompt). No new scope approval is needed; see the plan's Authority section.
+3. **Claude Code:** P01-I (revision 2), P01-B (ADM-004), P01-C (ADM-003 part 1) and P01-G (ADM-009) are dependency-ready and need no open decision.
+4. **Decisions still open, each attached to its dependent work:**
+   - D-03 → P01-D (admin MFA policy)
+   - D-06 → P01-F (MRR policy)
+   - D-08 → P01-E (audit failure policy)
+   - D-02 → P01-H (target role policy)
+   - D-01 / D-01b / D-01c → canonical customer account, multi-facility grouping and `population` flag, before trusted metric publication (ADM-008 totals labelled "customer", ADM-011, ADM-034+)
+   - D-14 → deferred to P03-GRANT
+   - D-04, D-05, D-09 → their own later packets
