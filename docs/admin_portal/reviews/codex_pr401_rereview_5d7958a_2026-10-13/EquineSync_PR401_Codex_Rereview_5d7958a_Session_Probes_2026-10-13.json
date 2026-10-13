@@ -1,0 +1,135 @@
+{
+  "reviewed_head": "5d7958ac10b9c09dbd5982395c4084d53a60d35a",
+  "source": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/scripts/apg_p01a_staging_specimens.py",
+  "source_sha256": "1d40f8d222d2a728b1d4bfd73ff91dc6259164f5c15f7cb3f68f8f13dc8a9dd1",
+  "scope": "Offline pure evaluator and injected HTTP/database probes only; no staging or actual auth endpoint invocation.",
+  "source_basis_for_silent_logout_failure": "backend/routes/auth.py:928-938 and backend/auth_security.py:73-75",
+  "evaluator_cases": [
+    {
+      "case": "actual_search_envelope_and_nominal_complete_responses",
+      "all_checks_pass": true,
+      "failed_checks": []
+    },
+    {
+      "case": "session_version_zero",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "account: 200 and no forbidden field or sentinel (raw response)"
+      ]
+    },
+    {
+      "case": "sentinel_under_token_key",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "account: 200 and no forbidden field or sentinel (raw response)"
+      ]
+    },
+    {
+      "case": "sentinel_under_innocent_nested_key",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "facility: 200 and no forbidden field or sentinel (raw response)"
+      ]
+    },
+    {
+      "case": "missing_required_collections",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "account: support collections present"
+      ]
+    },
+    {
+      "case": "empty_horse",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "horse: the seeded horse, its trainer and owner"
+      ]
+    },
+    {
+      "case": "missing_facility_member",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "facility: the seeded barn, with both target users as members"
+      ]
+    },
+    {
+      "case": "bare_search_list",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "search envelope has items[] containing the seeded fixture (canary)"
+      ]
+    },
+    {
+      "case": "wrong_account_id",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "account: the seeded user, with required support fields"
+      ]
+    },
+    {
+      "case": "missing_denial_response",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "customer denied on account view: 403"
+      ]
+    }
+  ],
+  "redaction_evidence": {
+    "raw_checks_fail": true,
+    "retained_evidence_omits_sentinel": true,
+    "script_order_evaluate_before_sanitize": true
+  },
+  "orchestration_cases": [
+    {
+      "case": "normal_session_revocation_positive_control",
+      "run_passed": true,
+      "outcome": "captured",
+      "all_response_checks_pass": true,
+      "logout_calls": 3,
+      "session_revocation_errors": [],
+      "operator_active_refresh_rows_after_cleanup": 0,
+      "fixture_refresh_rows_after_cleanup": 0,
+      "fixture_residuals": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      },
+      "mfa_contract_matched": true
+    },
+    {
+      "case": "logout_HTTP_500_ignored",
+      "run_passed": true,
+      "outcome": "captured",
+      "all_response_checks_pass": true,
+      "logout_calls": 3,
+      "session_revocation_errors": [],
+      "operator_active_refresh_rows_after_cleanup": 1,
+      "fixture_refresh_rows_after_cleanup": 0,
+      "fixture_residuals": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      },
+      "mfa_contract_matched": false
+    },
+    {
+      "case": "logout_HTTP_200_but_DB_revoke_failed",
+      "run_passed": true,
+      "outcome": "captured",
+      "all_response_checks_pass": true,
+      "logout_calls": 3,
+      "session_revocation_errors": [],
+      "operator_active_refresh_rows_after_cleanup": 1,
+      "fixture_refresh_rows_after_cleanup": 0,
+      "fixture_residuals": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      },
+      "mfa_contract_matched": false
+    }
+  ]
+}

@@ -1,0 +1,549 @@
+{
+  "reviewed_head": "cf8374326a5ef2f1918389fae56186e164d2bc76",
+  "source_script": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/scripts/apg_p01a_staging_specimens.py",
+  "source_sha256": "16efbc6c55e905b22e562832d769cc7d5552fd4d869450993c3f3ec2d6062192",
+  "scope": "Pure offline evaluator and evidence-redaction probes. No staging or application test.",
+  "actual_search_envelope_source": "backend/routes/admin_portal/assist.py:42",
+  "redaction_before_evaluation_source": "backend/scripts/apg_p01a_staging_specimens.py:249-251",
+  "cases": [
+    {
+      "name": "Actual search API envelope fails despite seeded ID",
+      "existing_search_list_bug_deliberately_bypassed": false,
+      "input_results": {
+        "search": {
+          "status": 200,
+          "body": {
+            "decision": "FD-2026-09-09-31",
+            "items": [
+              {
+                "id": "apg-p01a-offline-u-secret"
+              }
+            ],
+            "count": 1,
+            "limit": 25
+          }
+        },
+        "account": {
+          "status": 200,
+          "body": {
+            "user": {
+              "id": "apg-p01a-offline-u-secret",
+              "email": "synthetic-present",
+              "role": "synthetic-present",
+              "role_status": "synthetic-present",
+              "account_status": "synthetic-present",
+              "minor_status": "synthetic-present",
+              "profile": {
+                "notes": "synthetic [stripe_id_redacted]"
+              }
+            },
+            "memberships": [],
+            "horses": {
+              "owned": [],
+              "followed": []
+            },
+            "support_tickets": []
+          }
+        },
+        "horse": {
+          "status": 200,
+          "body": {
+            "horse": {
+              "id": "apg-p01a-offline-h-1"
+            }
+          }
+        },
+        "facility": {
+          "status": 200,
+          "body": {
+            "facility": {
+              "id": "apg-p01a-offline-b-1"
+            }
+          }
+        },
+        "no_reason": {
+          "status": 422
+        },
+        "denied_customer": {
+          "status": 403
+        },
+        "denied_barn_admin": {
+          "status": 403
+        }
+      },
+      "checks": [
+        {
+          "check": "search returns the seeded fixture (canary: API serves the seeded database)",
+          "result": "FAIL",
+          "detail": "status=200 ids=[]"
+        },
+        {
+          "check": "search: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "account: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "horse: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "facility: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "account: required support fields present",
+          "result": "PASS",
+          "detail": "missing=[]"
+        },
+        {
+          "check": "account without reason: 422",
+          "result": "PASS",
+          "detail": "status=422"
+        },
+        {
+          "check": "customer denied on account view: 403",
+          "result": "PASS",
+          "detail": "status=403"
+        },
+        {
+          "check": "barn_admin denied on account view: 403",
+          "result": "PASS",
+          "detail": "status=403"
+        }
+      ],
+      "all_checks_pass": false
+    },
+    {
+      "name": "Forbidden session_version integer is accepted",
+      "existing_search_list_bug_deliberately_bypassed": true,
+      "input_results": {
+        "search": {
+          "status": 200,
+          "body": [
+            {
+              "id": "apg-p01a-offline-u-secret"
+            }
+          ]
+        },
+        "account": {
+          "status": 200,
+          "body": {
+            "user": {
+              "id": "apg-p01a-offline-u-secret",
+              "email": "synthetic-present",
+              "role": "synthetic-present",
+              "role_status": "synthetic-present",
+              "account_status": "synthetic-present",
+              "minor_status": "synthetic-present",
+              "profile": {
+                "notes": "synthetic [stripe_id_redacted]"
+              },
+              "session_version": 0
+            },
+            "memberships": [],
+            "horses": {
+              "owned": [],
+              "followed": []
+            },
+            "support_tickets": []
+          }
+        },
+        "horse": {
+          "status": 200,
+          "body": {
+            "horse": {
+              "id": "apg-p01a-offline-h-1"
+            }
+          }
+        },
+        "facility": {
+          "status": 200,
+          "body": {
+            "facility": {
+              "id": "apg-p01a-offline-b-1"
+            }
+          }
+        },
+        "no_reason": {
+          "status": 422
+        },
+        "denied_customer": {
+          "status": 403
+        },
+        "denied_barn_admin": {
+          "status": 403
+        }
+      },
+      "checks": [
+        {
+          "check": "search returns the seeded fixture (canary: API serves the seeded database)",
+          "result": "PASS",
+          "detail": "status=200 ids=['apg-p01a-offline-u-secret']"
+        },
+        {
+          "check": "search: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "account: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "horse: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "facility: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "account: required support fields present",
+          "result": "PASS",
+          "detail": "missing=[]"
+        },
+        {
+          "check": "account without reason: 422",
+          "result": "PASS",
+          "detail": "status=422"
+        },
+        {
+          "check": "customer denied on account view: 403",
+          "result": "PASS",
+          "detail": "status=403"
+        },
+        {
+          "check": "barn_admin denied on account view: 403",
+          "result": "PASS",
+          "detail": "status=403"
+        }
+      ],
+      "all_checks_pass": true
+    },
+    {
+      "name": "Empty horse/facility and missing required account collections accepted",
+      "existing_search_list_bug_deliberately_bypassed": true,
+      "input_results": {
+        "search": {
+          "status": 200,
+          "body": [
+            {
+              "id": "apg-p01a-offline-u-secret"
+            }
+          ]
+        },
+        "account": {
+          "status": 200,
+          "body": {
+            "user": {
+              "id": "apg-p01a-offline-u-secret",
+              "email": "synthetic-present",
+              "role": "synthetic-present",
+              "role_status": "synthetic-present",
+              "account_status": "synthetic-present",
+              "minor_status": "synthetic-present",
+              "profile": {
+                "notes": "synthetic [stripe_id_redacted]"
+              }
+            }
+          }
+        },
+        "horse": {
+          "status": 200,
+          "body": {}
+        },
+        "facility": {
+          "status": 200,
+          "body": {}
+        },
+        "no_reason": {
+          "status": 422
+        },
+        "denied_customer": {
+          "status": 403
+        },
+        "denied_barn_admin": {
+          "status": 403
+        }
+      },
+      "checks": [
+        {
+          "check": "search returns the seeded fixture (canary: API serves the seeded database)",
+          "result": "PASS",
+          "detail": "status=200 ids=['apg-p01a-offline-u-secret']"
+        },
+        {
+          "check": "search: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "account: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "horse: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "facility: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "account: required support fields present",
+          "result": "PASS",
+          "detail": "missing=[]"
+        },
+        {
+          "check": "account without reason: 422",
+          "result": "PASS",
+          "detail": "status=422"
+        },
+        {
+          "check": "customer denied on account view: 403",
+          "result": "PASS",
+          "detail": "status=403"
+        },
+        {
+          "check": "barn_admin denied on account view: 403",
+          "result": "PASS",
+          "detail": "status=403"
+        }
+      ],
+      "all_checks_pass": true
+    },
+    {
+      "name": "Raw sentinel token is detected before evidence redaction",
+      "existing_search_list_bug_deliberately_bypassed": true,
+      "input_results": {
+        "search": {
+          "status": 200,
+          "body": [
+            {
+              "id": "apg-p01a-offline-u-secret"
+            }
+          ]
+        },
+        "account": {
+          "status": 200,
+          "body": {
+            "user": {
+              "id": "apg-p01a-offline-u-secret",
+              "email": "synthetic-present",
+              "role": "synthetic-present",
+              "role_status": "synthetic-present",
+              "account_status": "synthetic-present",
+              "minor_status": "synthetic-present",
+              "profile": {
+                "notes": "synthetic [stripe_id_redacted]"
+              },
+              "token": "SENTINEL-token-DO-NOT-RETURN"
+            },
+            "memberships": [],
+            "horses": {
+              "owned": [],
+              "followed": []
+            },
+            "support_tickets": []
+          }
+        },
+        "horse": {
+          "status": 200,
+          "body": {
+            "horse": {
+              "id": "apg-p01a-offline-h-1"
+            }
+          }
+        },
+        "facility": {
+          "status": 200,
+          "body": {
+            "facility": {
+              "id": "apg-p01a-offline-b-1"
+            }
+          }
+        },
+        "no_reason": {
+          "status": 422
+        },
+        "denied_customer": {
+          "status": 403
+        },
+        "denied_barn_admin": {
+          "status": 403
+        }
+      },
+      "checks": [
+        {
+          "check": "search returns the seeded fixture (canary: API serves the seeded database)",
+          "result": "PASS",
+          "detail": "status=200 ids=['apg-p01a-offline-u-secret']"
+        },
+        {
+          "check": "search: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "account: 200 and no sentinel",
+          "result": "FAIL",
+          "detail": "status=200"
+        },
+        {
+          "check": "horse: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "facility: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "account: required support fields present",
+          "result": "PASS",
+          "detail": "missing=[]"
+        },
+        {
+          "check": "account without reason: 422",
+          "result": "PASS",
+          "detail": "status=422"
+        },
+        {
+          "check": "customer denied on account view: 403",
+          "result": "PASS",
+          "detail": "status=403"
+        },
+        {
+          "check": "barn_admin denied on account view: 403",
+          "result": "PASS",
+          "detail": "status=403"
+        }
+      ],
+      "all_checks_pass": false
+    },
+    {
+      "name": "Same leaked token hidden by redact-before-evaluate flow",
+      "existing_search_list_bug_deliberately_bypassed": true,
+      "input_results": {
+        "search": {
+          "status": 200,
+          "body": [
+            {
+              "id": "apg-p01a-offline-u-secret"
+            }
+          ]
+        },
+        "account": {
+          "status": 200,
+          "body": {
+            "user": {
+              "id": "apg-p01a-offline-u-secret",
+              "email": "synthetic-present",
+              "role": "synthetic-present",
+              "role_status": "synthetic-present",
+              "account_status": "synthetic-present",
+              "minor_status": "synthetic-present",
+              "profile": {
+                "notes": "synthetic [stripe_id_redacted]"
+              },
+              "token": "[redacted]"
+            },
+            "memberships": [],
+            "horses": {
+              "owned": [],
+              "followed": []
+            },
+            "support_tickets": []
+          }
+        },
+        "horse": {
+          "status": 200,
+          "body": {
+            "horse": {
+              "id": "apg-p01a-offline-h-1"
+            }
+          }
+        },
+        "facility": {
+          "status": 200,
+          "body": {
+            "facility": {
+              "id": "apg-p01a-offline-b-1"
+            }
+          }
+        },
+        "no_reason": {
+          "status": 422
+        },
+        "denied_customer": {
+          "status": 403
+        },
+        "denied_barn_admin": {
+          "status": 403
+        }
+      },
+      "checks": [
+        {
+          "check": "search returns the seeded fixture (canary: API serves the seeded database)",
+          "result": "PASS",
+          "detail": "status=200 ids=['apg-p01a-offline-u-secret']"
+        },
+        {
+          "check": "search: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "account: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "horse: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "facility: 200 and no sentinel",
+          "result": "PASS",
+          "detail": "status=200"
+        },
+        {
+          "check": "account: required support fields present",
+          "result": "PASS",
+          "detail": "missing=[]"
+        },
+        {
+          "check": "account without reason: 422",
+          "result": "PASS",
+          "detail": "status=422"
+        },
+        {
+          "check": "customer denied on account view: 403",
+          "result": "PASS",
+          "detail": "status=403"
+        },
+        {
+          "check": "barn_admin denied on account view: 403",
+          "result": "PASS",
+          "detail": "status=403"
+        }
+      ],
+      "all_checks_pass": true
+    }
+  ]
+}

@@ -1,0 +1,971 @@
+{
+  "reviewed_at_utc": "2026-10-13T15:41:50.986116+00:00",
+  "recommendation": "REWORK",
+  "head": "cf8374326a5ef2f1918389fae56186e164d2bc76",
+  "base": "67c341e2a49bb42592b1aaa273777c43be0e8917",
+  "prior_reviewed_head": "d67a060883995b9fa5398e7bf3f8c4ad8ba109da",
+  "pr": {
+    "autoMergeRequest": null,
+    "baseRefOid": "67c341e2a49bb42592b1aaa273777c43be0e8917",
+    "headRefOid": "cf8374326a5ef2f1918389fae56186e164d2bc76",
+    "mergeStateStatus": "BLOCKED",
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T15:29:55Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38422400740/job/115382888447",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-13T15:28:45Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T15:36:10Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38422400740/job/115382888487",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-13T15:28:46Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T15:30:31Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38422400740/job/115382888172",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-13T15:28:45Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T15:30:20Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38422400740/job/115382888462",
+        "name": "Frontend build",
+        "startedAt": "2026-10-13T15:28:45Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-13T15:30:05Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/AyM2nHAHpKZRk4dvEaALxyQQjDfg"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T15:30:06Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-13T15:30:06Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ],
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/401"
+  },
+  "repository_unchanged_at_packaging": true,
+  "changed_since_prior_review": {
+    "backend/scripts/apg_p01a_staging_specimens.py": "16efbc6c55e905b22e562832d769cc7d5552fd4d869450993c3f3ec2d6062192",
+    "backend/tests/test_apg_p01a_staging_specimens_script.py": "4d3887bbe8d36697a0ae5650829472a5305c257e9d04644387449e48920d101d",
+    "docs/admin_portal/APG_BACKLOG.csv": "9d7988620307c7f413bfcf769adcfa42b36cc4cf3279ba53be84218eae96e43d",
+    "docs/admin_portal/APG_DECISION_LOG.md": "fe2e8b036536f88dd0254d24a9b8ad943312b018feff8f4931176f7b670fb1d5",
+    "docs/admin_portal/APG_GATE_REGISTER.csv": "002563d1c3ea7209633639656b6068dfe8e3640ff5a40352f37c4c5fe361f047",
+    "docs/admin_portal/HANDOFF.md": "7dfdc48c6a0d4c864e1b6a844b7c196039a4952e9544fc4b416333f9b22d6bc5",
+    "docs/admin_portal/PACKET_P01-I_F-P01A-1.md": "ed324014c1bb4a3b0ccffb929ddc250b653f68e004a091c3f6c274a8fef04174",
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md": "5c622219900474938146d3485715ff73a5cb59cc58f4d3a291588228d7bf5c35",
+    "docs/admin_portal/evidence/P01-A/P01-A_STAGING_SPECIMEN_PLAN.md": "eafb502c3cda92f2521ed20b54de9b21afda5b32ef4a235254db487741cc50af",
+    "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/Claude_Code_PR401_Codex_Delta_Followup_2026-10-13.md": "7987e4b3809db0b34038e561c49be7a8016ae91a44c806f52a5b7ec802254fb1",
+    "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/EquineSync_PR401_Codex_Checks_256b047_2026-10-13.log": "cb2420c5b00be150d70398b8591b8af45936179f710aa95611631d668871edcd",
+    "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/EquineSync_PR401_Codex_Checks_256b047_2026-10-13.xml": "bcba285666498f2e800be8a637e20bddd87c6c986b71f5de880a347212945a8e",
+    "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/EquineSync_PR401_Codex_Delta_Evidence_d67a060_2026-10-13.json": "5f9b841db7aa2f56e7b770a7d029f835cc4ef654a079abba48e2c7f789351ae8",
+    "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/EquineSync_PR401_Codex_Delta_Review_d67a060_2026-10-13.md": "68ae7157414d2f95839eb5a3c0862d9e04206bda211b2aee91409395fcf0e633",
+    "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/SHA256SUMS.txt": "0842256e057b64664e3dfd30f1de16b327885454a9030948e59651e4f541e7f1"
+  },
+  "script_sha256": "16efbc6c55e905b22e562832d769cc7d5552fd4d869450993c3f3ec2d6062192",
+  "resolved": [
+    "R-D01"
+  ],
+  "open": [
+    "R-D02a datastore binding before writes",
+    "R-D02b collision cleanup ownership",
+    "R-D02c failure cleanup and persistent evidence",
+    "R-D02d search response envelope",
+    "R-D02e raw-response validation and support content"
+  ],
+  "regression": {
+    "label": "regression",
+    "repo": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00",
+    "head": "cf8374326a5ef2f1918389fae56186e164d2bc76",
+    "started_at_utc": "2026-10-13T15:32:19.713383+00:00",
+    "command": [
+      "/Users/rianray/EquineSync-V5/.venv/bin/python",
+      "-m",
+      "pytest",
+      "backend/tests/test_service_register_and_stead.py",
+      "backend/tests/test_platform_role_isolation.py",
+      "backend/tests/test_equinesync_admin_console.py",
+      "backend/tests/test_assist_query_projection_p01a.py",
+      "backend/tests/test_apg_p01a_staging_specimens_script.py",
+      "-m",
+      "not live",
+      "-q",
+      "-rA",
+      "-p",
+      "no:cacheprovider",
+      "--basetemp",
+      "/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr401_rereview_cf83743/regression_tmp",
+      "--junitxml",
+      "/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr401_rereview_cf83743/regression.xml"
+    ],
+    "exit_code": 0,
+    "environment": {
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+      "PYTHONPATH": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend:/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/tests:/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr401_rereview_cf83743",
+      "APP_ENV": "test",
+      "DB_NAME": "equinesync_test_codex_p01a_90ad82b0f4a34cce9e72f4e72fd3b1bf",
+      "MONGO_URL": "mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=5000",
+      "JWT_SECRET": "equinesync-test-jwt-secret-not-for-production-use",
+      "RATE_LIMIT_ENABLED": "false",
+      "RESEND_API_KEY": "",
+      "STRIPE_API_KEY": "",
+      "STRIPE_WEBHOOK_SECRET": "",
+      "TWILIO_SMS_ENABLED": "false",
+      "AUTO_SEED": "false",
+      "AUTO_SEED_ENABLED": "false",
+      "PYTHON_DOTENV_DISABLED": "1",
+      "REACT_APP_BACKEND_URL": "http://127.0.0.1:1",
+      "DISABLE_AUTO_NUDGES": "true",
+      "DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER": "true",
+      "DISABLE_COMMUNITY_HELP_ESCALATION": "true",
+      "DISABLE_CARE_REMINDERS": "true",
+      "DISABLE_OWNER_WEEKLY_RECAP": "true",
+      "DISABLE_BARN_RECURRING_AUTOMATION": "true",
+      "DISABLE_TASK_MATERIALIZER": "true",
+      "DISABLE_DUNNING_TICK": "true",
+      "DISABLE_PROVIDER_INVOICE_AUTOMATION": "true",
+      "DISABLE_RETENTION_JOB": "true",
+      "DISABLE_OWNER_DIGEST": "true",
+      "DISABLE_NOTIFICATIONS": "true"
+    },
+    "scope": "Local MongoDB, isolated UUID database, synthetic data; no deployed API or provider exercised"
+  },
+  "regression_summary": "38 passed, 4 existing FastAPI lifecycle deprecation warnings in 16.00s; isolated local MongoDB only",
+  "lint": {
+    "command": [
+      "/Users/rianray/EquineSync-V5/.venv/bin/python",
+      "-m",
+      "flake8",
+      "--max-line-length=120",
+      "backend/scripts/apg_p01a_staging_specimens.py",
+      "backend/tests/test_apg_p01a_staging_specimens_script.py"
+    ],
+    "exit_code": 0
+  },
+  "dry_run": {
+    "exit_code": 0,
+    "mode": "dry run only; no --apply; fake URI and database name; not verified staging configuration",
+    "no_evidence_file": true,
+    "command": [
+      "/Users/rianray/EquineSync-V5/.venv/bin/python",
+      "backend/scripts/apg_p01a_staging_specimens.py",
+      "--api-origin",
+      "https://equinesync-api-app-development.onrender.com",
+      "--db-name",
+      "equinesync_review_placeholder",
+      "--confirm-db-name",
+      "equinesync_review_placeholder",
+      "--operator-email",
+      "operator@fixtures.equinesync.invalid",
+      "--evidence-out",
+      "/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr401_rereview_cf83743/must_not_exist.json"
+    ]
+  },
+  "offline_probes": {
+    "security": {
+      "scope": "Offline source extraction and fully fake Mongo/HTTP objects; no network or real database",
+      "reviewed_head": "cf8374326a5ef2f1918389fae56186e164d2bc76",
+      "script": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/scripts/apg_p01a_staging_specimens.py",
+      "script_sha256": "16efbc6c55e905b22e562832d769cc7d5552fd4d869450993c3f3ec2d6062192",
+      "recorded_at_utc": "2026-10-13T15:34:25.973993+00:00",
+      "results": [
+        {
+          "case": "collision",
+          "outcome": "Refused: refused: an ID for this run already exists in users",
+          "before_rows": {
+            "users": 1,
+            "barns": 0,
+            "horses": 0,
+            "support_tickets": 0
+          },
+          "remaining_rows": {
+            "users": 0,
+            "barns": 0,
+            "horses": 0,
+            "support_tickets": 0
+          },
+          "cleanup_calls": [
+            "users",
+            "barns",
+            "horses",
+            "support_tickets"
+          ],
+          "client_closed": true,
+          "evidence_returned": false
+        },
+        {
+          "case": "cleanup_failure",
+          "outcome": "RuntimeError: cleanup failure",
+          "before_rows": {
+            "users": 0,
+            "barns": 0,
+            "horses": 0,
+            "support_tickets": 0
+          },
+          "remaining_rows": {
+            "users": 4,
+            "barns": 0,
+            "horses": 0,
+            "support_tickets": 0
+          },
+          "cleanup_calls": [
+            "users"
+          ],
+          "client_closed": false,
+          "evidence_returned": false
+        },
+        {
+          "case": "capture_failure",
+          "outcome": "RuntimeError: capture connection failure",
+          "before_rows": {
+            "users": 0,
+            "barns": 0,
+            "horses": 0,
+            "support_tickets": 0
+          },
+          "remaining_rows": {
+            "users": 0,
+            "barns": 0,
+            "horses": 0,
+            "support_tickets": 0
+          },
+          "cleanup_calls": [
+            "users",
+            "barns",
+            "horses",
+            "support_tickets"
+          ],
+          "client_closed": true,
+          "evidence_returned": false
+        },
+        {
+          "case": "search_envelope",
+          "input": {
+            "status": 200,
+            "body": {
+              "decision": "FD-2026-09-09-31",
+              "items": [
+                {
+                  "id": "seeded-fixture"
+                }
+              ],
+              "count": 1,
+              "limit": 25
+            }
+          },
+          "canary_check": {
+            "check": "search returns the seeded fixture (canary: API serves the seeded database)",
+            "result": "FAIL",
+            "detail": "status=200 ids=[]"
+          }
+        },
+        {
+          "case": "unbound_uri",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "db_name": "customer_data",
+          "mongo_uri": "mongodb+srv://production-cluster.example.invalid/",
+          "outcome": "ACCEPTED",
+          "connection_attempted": false
+        }
+      ]
+    },
+    "evaluator": {
+      "reviewed_head": "cf8374326a5ef2f1918389fae56186e164d2bc76",
+      "source_script": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/scripts/apg_p01a_staging_specimens.py",
+      "source_sha256": "16efbc6c55e905b22e562832d769cc7d5552fd4d869450993c3f3ec2d6062192",
+      "scope": "Pure offline evaluator and evidence-redaction probes. No staging or application test.",
+      "actual_search_envelope_source": "backend/routes/admin_portal/assist.py:42",
+      "redaction_before_evaluation_source": "backend/scripts/apg_p01a_staging_specimens.py:249-251",
+      "cases": [
+        {
+          "name": "Actual search API envelope fails despite seeded ID",
+          "existing_search_list_bug_deliberately_bypassed": false,
+          "input_results": {
+            "search": {
+              "status": 200,
+              "body": {
+                "decision": "FD-2026-09-09-31",
+                "items": [
+                  {
+                    "id": "apg-p01a-offline-u-secret"
+                  }
+                ],
+                "count": 1,
+                "limit": 25
+              }
+            },
+            "account": {
+              "status": 200,
+              "body": {
+                "user": {
+                  "id": "apg-p01a-offline-u-secret",
+                  "email": "synthetic-present",
+                  "role": "synthetic-present",
+                  "role_status": "synthetic-present",
+                  "account_status": "synthetic-present",
+                  "minor_status": "synthetic-present",
+                  "profile": {
+                    "notes": "synthetic [stripe_id_redacted]"
+                  }
+                },
+                "memberships": [],
+                "horses": {
+                  "owned": [],
+                  "followed": []
+                },
+                "support_tickets": []
+              }
+            },
+            "horse": {
+              "status": 200,
+              "body": {
+                "horse": {
+                  "id": "apg-p01a-offline-h-1"
+                }
+              }
+            },
+            "facility": {
+              "status": 200,
+              "body": {
+                "facility": {
+                  "id": "apg-p01a-offline-b-1"
+                }
+              }
+            },
+            "no_reason": {
+              "status": 422
+            },
+            "denied_customer": {
+              "status": 403
+            },
+            "denied_barn_admin": {
+              "status": 403
+            }
+          },
+          "checks": [
+            {
+              "check": "search returns the seeded fixture (canary: API serves the seeded database)",
+              "result": "FAIL",
+              "detail": "status=200 ids=[]"
+            },
+            {
+              "check": "search: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "account: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "horse: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "facility: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "account: required support fields present",
+              "result": "PASS",
+              "detail": "missing=[]"
+            },
+            {
+              "check": "account without reason: 422",
+              "result": "PASS",
+              "detail": "status=422"
+            },
+            {
+              "check": "customer denied on account view: 403",
+              "result": "PASS",
+              "detail": "status=403"
+            },
+            {
+              "check": "barn_admin denied on account view: 403",
+              "result": "PASS",
+              "detail": "status=403"
+            }
+          ],
+          "all_checks_pass": false
+        },
+        {
+          "name": "Forbidden session_version integer is accepted",
+          "existing_search_list_bug_deliberately_bypassed": true,
+          "input_results": {
+            "search": {
+              "status": 200,
+              "body": [
+                {
+                  "id": "apg-p01a-offline-u-secret"
+                }
+              ]
+            },
+            "account": {
+              "status": 200,
+              "body": {
+                "user": {
+                  "id": "apg-p01a-offline-u-secret",
+                  "email": "synthetic-present",
+                  "role": "synthetic-present",
+                  "role_status": "synthetic-present",
+                  "account_status": "synthetic-present",
+                  "minor_status": "synthetic-present",
+                  "profile": {
+                    "notes": "synthetic [stripe_id_redacted]"
+                  },
+                  "session_version": 0
+                },
+                "memberships": [],
+                "horses": {
+                  "owned": [],
+                  "followed": []
+                },
+                "support_tickets": []
+              }
+            },
+            "horse": {
+              "status": 200,
+              "body": {
+                "horse": {
+                  "id": "apg-p01a-offline-h-1"
+                }
+              }
+            },
+            "facility": {
+              "status": 200,
+              "body": {
+                "facility": {
+                  "id": "apg-p01a-offline-b-1"
+                }
+              }
+            },
+            "no_reason": {
+              "status": 422
+            },
+            "denied_customer": {
+              "status": 403
+            },
+            "denied_barn_admin": {
+              "status": 403
+            }
+          },
+          "checks": [
+            {
+              "check": "search returns the seeded fixture (canary: API serves the seeded database)",
+              "result": "PASS",
+              "detail": "status=200 ids=['apg-p01a-offline-u-secret']"
+            },
+            {
+              "check": "search: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "account: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "horse: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "facility: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "account: required support fields present",
+              "result": "PASS",
+              "detail": "missing=[]"
+            },
+            {
+              "check": "account without reason: 422",
+              "result": "PASS",
+              "detail": "status=422"
+            },
+            {
+              "check": "customer denied on account view: 403",
+              "result": "PASS",
+              "detail": "status=403"
+            },
+            {
+              "check": "barn_admin denied on account view: 403",
+              "result": "PASS",
+              "detail": "status=403"
+            }
+          ],
+          "all_checks_pass": true
+        },
+        {
+          "name": "Empty horse/facility and missing required account collections accepted",
+          "existing_search_list_bug_deliberately_bypassed": true,
+          "input_results": {
+            "search": {
+              "status": 200,
+              "body": [
+                {
+                  "id": "apg-p01a-offline-u-secret"
+                }
+              ]
+            },
+            "account": {
+              "status": 200,
+              "body": {
+                "user": {
+                  "id": "apg-p01a-offline-u-secret",
+                  "email": "synthetic-present",
+                  "role": "synthetic-present",
+                  "role_status": "synthetic-present",
+                  "account_status": "synthetic-present",
+                  "minor_status": "synthetic-present",
+                  "profile": {
+                    "notes": "synthetic [stripe_id_redacted]"
+                  }
+                }
+              }
+            },
+            "horse": {
+              "status": 200,
+              "body": {}
+            },
+            "facility": {
+              "status": 200,
+              "body": {}
+            },
+            "no_reason": {
+              "status": 422
+            },
+            "denied_customer": {
+              "status": 403
+            },
+            "denied_barn_admin": {
+              "status": 403
+            }
+          },
+          "checks": [
+            {
+              "check": "search returns the seeded fixture (canary: API serves the seeded database)",
+              "result": "PASS",
+              "detail": "status=200 ids=['apg-p01a-offline-u-secret']"
+            },
+            {
+              "check": "search: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "account: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "horse: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "facility: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "account: required support fields present",
+              "result": "PASS",
+              "detail": "missing=[]"
+            },
+            {
+              "check": "account without reason: 422",
+              "result": "PASS",
+              "detail": "status=422"
+            },
+            {
+              "check": "customer denied on account view: 403",
+              "result": "PASS",
+              "detail": "status=403"
+            },
+            {
+              "check": "barn_admin denied on account view: 403",
+              "result": "PASS",
+              "detail": "status=403"
+            }
+          ],
+          "all_checks_pass": true
+        },
+        {
+          "name": "Raw sentinel token is detected before evidence redaction",
+          "existing_search_list_bug_deliberately_bypassed": true,
+          "input_results": {
+            "search": {
+              "status": 200,
+              "body": [
+                {
+                  "id": "apg-p01a-offline-u-secret"
+                }
+              ]
+            },
+            "account": {
+              "status": 200,
+              "body": {
+                "user": {
+                  "id": "apg-p01a-offline-u-secret",
+                  "email": "synthetic-present",
+                  "role": "synthetic-present",
+                  "role_status": "synthetic-present",
+                  "account_status": "synthetic-present",
+                  "minor_status": "synthetic-present",
+                  "profile": {
+                    "notes": "synthetic [stripe_id_redacted]"
+                  },
+                  "token": "SENTINEL-token-DO-NOT-RETURN"
+                },
+                "memberships": [],
+                "horses": {
+                  "owned": [],
+                  "followed": []
+                },
+                "support_tickets": []
+              }
+            },
+            "horse": {
+              "status": 200,
+              "body": {
+                "horse": {
+                  "id": "apg-p01a-offline-h-1"
+                }
+              }
+            },
+            "facility": {
+              "status": 200,
+              "body": {
+                "facility": {
+                  "id": "apg-p01a-offline-b-1"
+                }
+              }
+            },
+            "no_reason": {
+              "status": 422
+            },
+            "denied_customer": {
+              "status": 403
+            },
+            "denied_barn_admin": {
+              "status": 403
+            }
+          },
+          "checks": [
+            {
+              "check": "search returns the seeded fixture (canary: API serves the seeded database)",
+              "result": "PASS",
+              "detail": "status=200 ids=['apg-p01a-offline-u-secret']"
+            },
+            {
+              "check": "search: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "account: 200 and no sentinel",
+              "result": "FAIL",
+              "detail": "status=200"
+            },
+            {
+              "check": "horse: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "facility: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "account: required support fields present",
+              "result": "PASS",
+              "detail": "missing=[]"
+            },
+            {
+              "check": "account without reason: 422",
+              "result": "PASS",
+              "detail": "status=422"
+            },
+            {
+              "check": "customer denied on account view: 403",
+              "result": "PASS",
+              "detail": "status=403"
+            },
+            {
+              "check": "barn_admin denied on account view: 403",
+              "result": "PASS",
+              "detail": "status=403"
+            }
+          ],
+          "all_checks_pass": false
+        },
+        {
+          "name": "Same leaked token hidden by redact-before-evaluate flow",
+          "existing_search_list_bug_deliberately_bypassed": true,
+          "input_results": {
+            "search": {
+              "status": 200,
+              "body": [
+                {
+                  "id": "apg-p01a-offline-u-secret"
+                }
+              ]
+            },
+            "account": {
+              "status": 200,
+              "body": {
+                "user": {
+                  "id": "apg-p01a-offline-u-secret",
+                  "email": "synthetic-present",
+                  "role": "synthetic-present",
+                  "role_status": "synthetic-present",
+                  "account_status": "synthetic-present",
+                  "minor_status": "synthetic-present",
+                  "profile": {
+                    "notes": "synthetic [stripe_id_redacted]"
+                  },
+                  "token": "[redacted]"
+                },
+                "memberships": [],
+                "horses": {
+                  "owned": [],
+                  "followed": []
+                },
+                "support_tickets": []
+              }
+            },
+            "horse": {
+              "status": 200,
+              "body": {
+                "horse": {
+                  "id": "apg-p01a-offline-h-1"
+                }
+              }
+            },
+            "facility": {
+              "status": 200,
+              "body": {
+                "facility": {
+                  "id": "apg-p01a-offline-b-1"
+                }
+              }
+            },
+            "no_reason": {
+              "status": 422
+            },
+            "denied_customer": {
+              "status": 403
+            },
+            "denied_barn_admin": {
+              "status": 403
+            }
+          },
+          "checks": [
+            {
+              "check": "search returns the seeded fixture (canary: API serves the seeded database)",
+              "result": "PASS",
+              "detail": "status=200 ids=['apg-p01a-offline-u-secret']"
+            },
+            {
+              "check": "search: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "account: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "horse: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "facility: 200 and no sentinel",
+              "result": "PASS",
+              "detail": "status=200"
+            },
+            {
+              "check": "account: required support fields present",
+              "result": "PASS",
+              "detail": "missing=[]"
+            },
+            {
+              "check": "account without reason: 422",
+              "result": "PASS",
+              "detail": "status=422"
+            },
+            {
+              "check": "customer denied on account view: 403",
+              "result": "PASS",
+              "detail": "status=403"
+            },
+            {
+              "check": "barn_admin denied on account view: 403",
+              "result": "PASS",
+              "detail": "status=403"
+            }
+          ],
+          "all_checks_pass": true
+        }
+      ]
+    }
+  },
+  "stored_reviewer_copies_verified": [
+    {
+      "path": "docs/admin_portal/reviews/codex_2026-10-13/Claude_Code_APG00_Review_Followup_2026-10-13.md",
+      "sha256": "3be46d16774e317225cddc7c4eff9cd5c585c84671b88dfc284d2fa9788cd9fc"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_2026-10-13.md",
+      "sha256": "4903a7ce26004b2e7cab8ca376cbe35210d150d26dc8dc55fe9498af237f9d48"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_Checks_2026-10-13.txt",
+      "sha256": "ec5e62a0fd16e8cf38f4610274e04189fb4c0e33420f606992733714f6edc920"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_Checks_2026-10-13.xml",
+      "sha256": "df4c3bd8f3e5f19cb32dbce6821be7e5dc1e15a4388f8cdc9b487e875b1771c6"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_Evidence_2026-10-13.json",
+      "sha256": "51685f31b8c98fc68738dea0a77d33befc3822a0e389bd98dac657bcfe643b20"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/Claude_Code_P01A_Codex_Review_Followup_2026-10-13.md",
+      "sha256": "564c4323dc16d19d9636efd9d955ab69db12a173073221dd9690d8dc8803d8f7"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_Review_fbbed31_2026-10-13.md",
+      "sha256": "698ae5fcc96feb49ee89d5e2bbf1c6e03cf69884521f0ca1abf1cbbc4c8afce5"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_Review_fbbed31_Evidence_2026-10-13.json",
+      "sha256": "83a1a729dedb9a55aa3d7dbc84d62344a60399e293b0a63fed2d22322799936c"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_apg00_fbbed31_2026-10-13.log",
+      "sha256": "0d4fb30da5d2d6033bcb06e8f2d1a31443d596b01b343c694f5febb80cb752c7"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_apg00_fbbed31_2026-10-13.xml",
+      "sha256": "ae83ead54182b5556115d7714ca89ffe9d8de1e9995376339c4699b221d7dc80"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_mutation_fbbed31_2026-10-13.log",
+      "sha256": "1876d74053eb4863dbab760d8a37f1ed893a8d4460990c0be5e2c24361fa5c59"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_mutation_fbbed31_2026-10-13.xml",
+      "sha256": "bda013eda7ed35639c6fcc0d26c6a16791de6bcacb194b6408d621216c3d4ea4"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_regression_fbbed31_2026-10-13.log",
+      "sha256": "84bdd424ffeea4c9960ee5faea2f1ef3470dc82f1c61fa137c27f196b7431c30"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_regression_fbbed31_2026-10-13.xml",
+      "sha256": "a1360d2b7923e6e6e1d9fbf7af8a12c767cf1a6eb75ce0f029133af8aae3a6f4"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/P01A_Codex_mutate_assist.py",
+      "sha256": "6c53eb8cd088422b6da08af183ed8ef196d77e01d7a9e7b3e6dbba89b786d3c0"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/P01A_Codex_run_checks.py",
+      "sha256": "72711b551c59ffd87472f073bfee776cfcb532d52e6f64676089af668b8adfdf"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/Claude_Code_PR401_Codex_Delta_Followup_2026-10-13.md",
+      "sha256": "7987e4b3809db0b34038e561c49be7a8016ae91a44c806f52a5b7ec802254fb1"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/EquineSync_PR401_Codex_Checks_256b047_2026-10-13.log",
+      "sha256": "cb2420c5b00be150d70398b8591b8af45936179f710aa95611631d668871edcd"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/EquineSync_PR401_Codex_Checks_256b047_2026-10-13.xml",
+      "sha256": "bcba285666498f2e800be8a637e20bddd87c6c986b71f5de880a347212945a8e"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/EquineSync_PR401_Codex_Delta_Evidence_d67a060_2026-10-13.json",
+      "sha256": "5f9b841db7aa2f56e7b770a7d029f835cc4ef654a079abba48e2c7f789351ae8"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/EquineSync_PR401_Codex_Delta_Review_d67a060_2026-10-13.md",
+      "sha256": "68ae7157414d2f95839eb5a3c0862d9e04206bda211b2aee91409395fcf0e633"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_rereview_efe7ab1_2026-10-13/Claude_Code_APG00_Rereview_Followup_2026-10-13.md",
+      "sha256": "15abac1434bed0c969feb6807ff948665341ff0d11a9fbfabbb6b6425e8c4286"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_rereview_efe7ab1_2026-10-13/EquineSync_APG00_Codex_Rereview_efe7ab1_2026-10-13.md",
+      "sha256": "203e45e84d16b23bdebc0576ddc70237c12bd02b3a8bd7ef4ea57b5fb01ef843"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_rereview_efe7ab1_2026-10-13/EquineSync_APG00_Codex_Rereview_efe7ab1_Checks_2026-10-13.xml",
+      "sha256": "acdf8b479a6a4af39c8db4bc74fc630f6c4f5f24e4c5cbe06ff7e7736b5f45db"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_rereview_efe7ab1_2026-10-13/EquineSync_APG00_Codex_Rereview_efe7ab1_Evidence_2026-10-13.json",
+      "sha256": "f5bfbc2905fd08017b513d331008cb12e919ad20be8d8de564369ff9bb38ed38"
+    }
+  ],
+  "limits": [
+    "No staging or production apply",
+    "No authenticated staging specimens",
+    "No live audit readback or sender-log check",
+    "No PR or repository mutation",
+    "Builder-reported direct database access block not independently established"
+  ],
+  "artifact_sha256": {
+    "EquineSync_PR401_Codex_Rereview_cf83743_2026-10-13.md": "ea84d75f160df235140d0c2b0c59cedeffd42e63aec32eea2fa2ea1bdc3819fd",
+    "Claude_Code_PR401_Codex_Rereview_cf83743_Followup_2026-10-13.md": "3767f864a549a8ff6afd16ae8710502ac844c11c3f02bcebecc487f577fec273",
+    "EquineSync_PR401_Codex_Rereview_cf83743_Checks_2026-10-13.log": "1879735e9b7f281fc2183077f2bdd7d7d16ec233751813e394881107d12fcdc3",
+    "EquineSync_PR401_Codex_Rereview_cf83743_Checks_2026-10-13.xml": "8401b837485d336e0f579c0a3e838bcdce4cee40d0785d828fcaaeadf9e7b508",
+    "EquineSync_PR401_Codex_Rereview_cf83743_Dry_Run_2026-10-13.txt": "914fa9f5526c7d3c72ab84e0c0f6a673fd367dc41a719ae7880a12e5f41e03b6",
+    "EquineSync_PR401_Codex_Rereview_cf83743_Security_Probes.py": "9dbfb7d9cc4d32c7a6d54d2c3efa170ce4230335a34050714912ded08ad98a25",
+    "EquineSync_PR401_Codex_Rereview_cf83743_Security_Probes_2026-10-13.json": "dd32ba72e36cb45564efab28cc424084078fea7096b289ee107134667e10c2ed",
+    "EquineSync_PR401_Codex_Rereview_cf83743_Evaluator_Probes.py": "228384233a4b3bdacaf055b76a74b83a3cac69f911af60754e26e3ca5c0db575",
+    "EquineSync_PR401_Codex_Rereview_cf83743_Evaluator_Probes_2026-10-13.json": "88743ec8aac364109116eed5a6a69afed6c6f330082ccece08b40c97e413a9c2"
+  }
+}

@@ -1,0 +1,894 @@
+{
+  "head": "e21aed4713e487fb20984214952c57a6521f4f62",
+  "source_path": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/scripts/apg_p01a_staging_specimens.py",
+  "source_sha256": "81204f49e5210b113f4bb053c2920aa401286bd2bc8c9c3fdaa9ca96cc302b4e",
+  "created_at": "2026-10-13T17:36:23.933965+00:00",
+  "scope": "offline fake-only probes; no external network or real database",
+  "collision_preserved": {
+    "outcome": "refused_collision",
+    "mutation_calls": [],
+    "preexisting_preserved": true
+  },
+  "binding_mismatch_preserved": [
+    {
+      "case": "mismatch",
+      "refused": "local MONGO_URL does not address the staging service's database hosts"
+    },
+    {
+      "case": "missing",
+      "refused": "the staging service does not expose MONGO_URL and DB_NAME (identity missing)"
+    }
+  ],
+  "applied_then_raise_reconciled": {
+    "manifest": {
+      "run": "offline01",
+      "started_at": "2026-10-13T00:00:00+00:00",
+      "outcome": "failed",
+      "owned": {
+        "users": [
+          "apg-p01a-offline01-u-secret",
+          "apg-p01a-offline01-u-owner"
+        ],
+        "barns": [],
+        "horses": [],
+        "support_tickets": []
+      },
+      "errors": {
+        "primary": {
+          "type": "WriteConcernError",
+          "message": "offline: server accepted insert; acknowledgement failed"
+        },
+        "cleanup": [],
+        "session_revocation": []
+      },
+      "inserts": {
+        "users": {
+          "attempted": [
+            "apg-p01a-offline01-u-secret",
+            "apg-p01a-offline01-u-owner"
+          ],
+          "confirmed": [
+            "apg-p01a-offline01-u-secret"
+          ],
+          "uncertain": [
+            "apg-p01a-offline01-u-owner"
+          ]
+        },
+        "barns": {
+          "attempted": [],
+          "confirmed": [],
+          "uncertain": []
+        },
+        "horses": {
+          "attempted": [],
+          "confirmed": [],
+          "uncertain": []
+        },
+        "support_tickets": {
+          "attempted": [],
+          "confirmed": [],
+          "uncertain": []
+        }
+      },
+      "sessions": [],
+      "insert_reconciliation": {
+        "users": {
+          "apg-p01a-offline01-u-owner": "present"
+        }
+      },
+      "sender_check": {
+        "notifications_for_fixture_users": 0,
+        "runtime_log_grep": "pending (operator)"
+      },
+      "cleanup": {
+        "removed": {
+          "users": 2,
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0,
+          "refresh_tokens(fixture users)": 0
+        },
+        "residual": {
+          "users": 0,
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0
+        },
+        "recovery_filter": {
+          "apg_run_id": "offline01",
+          "fixture_provenance": "apg_synthetic",
+          "collections": {
+            "users": [
+              "apg-p01a-offline01-u-secret",
+              "apg-p01a-offline01-u-owner"
+            ]
+          }
+        }
+      },
+      "ended_at": "2026-10-13T00:00:00+00:00"
+    },
+    "database_row_counts": {
+      "users": 1,
+      "barns": 0,
+      "horses": 0,
+      "support_tickets": 0,
+      "refresh_tokens": 0,
+      "notifications": 0
+    },
+    "mutation_calls": [
+      [
+        "users",
+        "insert"
+      ],
+      [
+        "users",
+        "insert"
+      ],
+      [
+        "users",
+        "delete",
+        {
+          "apg_run_id": "offline01",
+          "fixture_provenance": "apg_synthetic",
+          "id": {
+            "$in": [
+              "apg-p01a-offline01-u-secret",
+              "apg-p01a-offline01-u-owner"
+            ]
+          }
+        }
+      ],
+      [
+        "refresh_tokens",
+        "delete",
+        {
+          "user_id": {
+            "$in": [
+              "apg-p01a-offline01-u-secret",
+              "apg-p01a-offline01-u-owner"
+            ]
+          }
+        }
+      ]
+    ],
+    "bystander_preserved": true
+  },
+  "read_failure": {
+    "manifest": {
+      "run": "offline01",
+      "started_at": "2026-10-13T00:00:00+00:00",
+      "outcome": "failed",
+      "owned": {
+        "users": [
+          "apg-p01a-offline01-u-secret"
+        ],
+        "barns": [],
+        "horses": [],
+        "support_tickets": []
+      },
+      "errors": {
+        "primary": {
+          "type": "WriteConcernError",
+          "message": "offline: server accepted insert; acknowledgement failed"
+        },
+        "cleanup": [
+          {
+            "collection": "users",
+            "phase": "reconcile",
+            "type": "RuntimeError",
+            "message": "offline: reconciliation and residual read unavailable"
+          },
+          {
+            "collection": "users",
+            "phase": "residual-count",
+            "type": "RuntimeError",
+            "message": "offline: reconciliation and residual read unavailable"
+          }
+        ],
+        "session_revocation": []
+      },
+      "inserts": {
+        "users": {
+          "attempted": [
+            "apg-p01a-offline01-u-secret",
+            "apg-p01a-offline01-u-owner"
+          ],
+          "confirmed": [
+            "apg-p01a-offline01-u-secret"
+          ],
+          "uncertain": [
+            "apg-p01a-offline01-u-owner"
+          ]
+        },
+        "barns": {
+          "attempted": [],
+          "confirmed": [],
+          "uncertain": []
+        },
+        "horses": {
+          "attempted": [],
+          "confirmed": [],
+          "uncertain": []
+        },
+        "support_tickets": {
+          "attempted": [],
+          "confirmed": [],
+          "uncertain": []
+        }
+      },
+      "sessions": [],
+      "insert_reconciliation": {
+        "users": {
+          "apg-p01a-offline01-u-owner": "unknown"
+        }
+      },
+      "sender_check": {
+        "status": "unverified",
+        "error": {
+          "type": "RuntimeError",
+          "message": "offline: reconciliation and residual read unavailable"
+        }
+      },
+      "cleanup": {
+        "removed": {
+          "users": 2,
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0,
+          "refresh_tokens(fixture users)": 0
+        },
+        "residual": {
+          "users": "unknown",
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0
+        },
+        "recovery_filter": {
+          "apg_run_id": "offline01",
+          "fixture_provenance": "apg_synthetic",
+          "collections": {
+            "users": [
+              "apg-p01a-offline01-u-secret",
+              "apg-p01a-offline01-u-owner"
+            ]
+          }
+        }
+      },
+      "ended_at": "2026-10-13T00:00:00+00:00"
+    },
+    "database_row_counts": {
+      "users": 1,
+      "barns": 0,
+      "horses": 0,
+      "support_tickets": 0,
+      "refresh_tokens": 0,
+      "notifications": 0
+    },
+    "mutation_calls": [
+      [
+        "users",
+        "insert"
+      ],
+      [
+        "users",
+        "insert"
+      ],
+      [
+        "users",
+        "delete",
+        {
+          "apg_run_id": "offline01",
+          "fixture_provenance": "apg_synthetic",
+          "id": {
+            "$in": [
+              "apg-p01a-offline01-u-secret",
+              "apg-p01a-offline01-u-owner"
+            ]
+          }
+        }
+      ],
+      [
+        "refresh_tokens",
+        "delete",
+        {
+          "user_id": {
+            "$in": [
+              "apg-p01a-offline01-u-secret"
+            ]
+          }
+        }
+      ]
+    ],
+    "bystander_preserved": true
+  },
+  "read_and_delete_failure": {
+    "manifest": {
+      "run": "offline01",
+      "started_at": "2026-10-13T00:00:00+00:00",
+      "outcome": "failed",
+      "owned": {
+        "users": [
+          "apg-p01a-offline01-u-secret"
+        ],
+        "barns": [],
+        "horses": [],
+        "support_tickets": []
+      },
+      "errors": {
+        "primary": {
+          "type": "WriteConcernError",
+          "message": "offline: server accepted insert; acknowledgement failed"
+        },
+        "cleanup": [
+          {
+            "collection": "users",
+            "phase": "reconcile",
+            "type": "RuntimeError",
+            "message": "offline: reconciliation and residual read unavailable"
+          },
+          {
+            "collection": "users",
+            "type": "RuntimeError",
+            "message": "offline: cleanup delete failed on users"
+          },
+          {
+            "collection": "users",
+            "phase": "residual-count",
+            "type": "RuntimeError",
+            "message": "offline: reconciliation and residual read unavailable"
+          }
+        ],
+        "session_revocation": []
+      },
+      "inserts": {
+        "users": {
+          "attempted": [
+            "apg-p01a-offline01-u-secret",
+            "apg-p01a-offline01-u-owner"
+          ],
+          "confirmed": [
+            "apg-p01a-offline01-u-secret"
+          ],
+          "uncertain": [
+            "apg-p01a-offline01-u-owner"
+          ]
+        },
+        "barns": {
+          "attempted": [],
+          "confirmed": [],
+          "uncertain": []
+        },
+        "horses": {
+          "attempted": [],
+          "confirmed": [],
+          "uncertain": []
+        },
+        "support_tickets": {
+          "attempted": [],
+          "confirmed": [],
+          "uncertain": []
+        }
+      },
+      "sessions": [],
+      "insert_reconciliation": {
+        "users": {
+          "apg-p01a-offline01-u-owner": "unknown"
+        }
+      },
+      "sender_check": {
+        "status": "unverified",
+        "error": {
+          "type": "RuntimeError",
+          "message": "offline: reconciliation and residual read unavailable"
+        }
+      },
+      "cleanup": {
+        "removed": {
+          "users": "unknown",
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0,
+          "refresh_tokens(fixture users)": 0
+        },
+        "residual": {
+          "users": "unknown",
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0
+        },
+        "recovery_filter": {
+          "apg_run_id": "offline01",
+          "fixture_provenance": "apg_synthetic",
+          "collections": {
+            "users": [
+              "apg-p01a-offline01-u-secret",
+              "apg-p01a-offline01-u-owner"
+            ]
+          }
+        }
+      },
+      "ended_at": "2026-10-13T00:00:00+00:00"
+    },
+    "database_row_counts": {
+      "users": 3,
+      "barns": 0,
+      "horses": 0,
+      "support_tickets": 0,
+      "refresh_tokens": 0,
+      "notifications": 0
+    },
+    "mutation_calls": [
+      [
+        "users",
+        "insert"
+      ],
+      [
+        "users",
+        "insert"
+      ],
+      [
+        "users",
+        "delete",
+        {
+          "apg_run_id": "offline01",
+          "fixture_provenance": "apg_synthetic",
+          "id": {
+            "$in": [
+              "apg-p01a-offline01-u-secret",
+              "apg-p01a-offline01-u-owner"
+            ]
+          }
+        }
+      ],
+      [
+        "refresh_tokens",
+        "delete",
+        {
+          "user_id": {
+            "$in": [
+              "apg-p01a-offline01-u-secret"
+            ]
+          }
+        }
+      ]
+    ],
+    "bystander_preserved": true
+  },
+  "independent_cleanup_preserved": {
+    "manifest": {
+      "run": "offline01",
+      "started_at": "2026-10-13T00:00:00+00:00",
+      "outcome": "failed",
+      "owned": {
+        "users": [
+          "apg-p01a-offline01-u-secret",
+          "apg-p01a-offline01-u-owner",
+          "apg-p01a-offline01-u-cust",
+          "apg-p01a-offline01-u-badmin"
+        ],
+        "barns": [
+          "apg-p01a-offline01-b-1"
+        ],
+        "horses": [
+          "apg-p01a-offline01-h-1"
+        ],
+        "support_tickets": [
+          "apg-p01a-offline01-t-1"
+        ]
+      },
+      "errors": {
+        "primary": {
+          "type": "RuntimeError",
+          "message": "sign-in failed (status 401)"
+        },
+        "cleanup": [
+          {
+            "collection": "users",
+            "type": "RuntimeError",
+            "message": "offline: cleanup delete failed on users"
+          }
+        ],
+        "session_revocation": []
+      },
+      "inserts": {
+        "users": {
+          "attempted": [
+            "apg-p01a-offline01-u-secret",
+            "apg-p01a-offline01-u-owner",
+            "apg-p01a-offline01-u-cust",
+            "apg-p01a-offline01-u-badmin"
+          ],
+          "confirmed": [
+            "apg-p01a-offline01-u-secret",
+            "apg-p01a-offline01-u-owner",
+            "apg-p01a-offline01-u-cust",
+            "apg-p01a-offline01-u-badmin"
+          ],
+          "uncertain": []
+        },
+        "barns": {
+          "attempted": [
+            "apg-p01a-offline01-b-1"
+          ],
+          "confirmed": [
+            "apg-p01a-offline01-b-1"
+          ],
+          "uncertain": []
+        },
+        "horses": {
+          "attempted": [
+            "apg-p01a-offline01-h-1"
+          ],
+          "confirmed": [
+            "apg-p01a-offline01-h-1"
+          ],
+          "uncertain": []
+        },
+        "support_tickets": {
+          "attempted": [
+            "apg-p01a-offline01-t-1"
+          ],
+          "confirmed": [
+            "apg-p01a-offline01-t-1"
+          ],
+          "uncertain": []
+        }
+      },
+      "sessions": [],
+      "insert_reconciliation": {},
+      "sender_check": {
+        "notifications_for_fixture_users": 0,
+        "runtime_log_grep": "pending (operator)"
+      },
+      "cleanup": {
+        "removed": {
+          "users": "unknown",
+          "barns": 1,
+          "horses": 1,
+          "support_tickets": 1,
+          "refresh_tokens(fixture users)": 0
+        },
+        "residual": {
+          "users": 4,
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0
+        },
+        "recovery_filter": {
+          "apg_run_id": "offline01",
+          "fixture_provenance": "apg_synthetic",
+          "collections": {
+            "users": [
+              "apg-p01a-offline01-u-secret",
+              "apg-p01a-offline01-u-owner",
+              "apg-p01a-offline01-u-cust",
+              "apg-p01a-offline01-u-badmin"
+            ],
+            "barns": [
+              "apg-p01a-offline01-b-1"
+            ],
+            "horses": [
+              "apg-p01a-offline01-h-1"
+            ],
+            "support_tickets": [
+              "apg-p01a-offline01-t-1"
+            ]
+          }
+        }
+      },
+      "ended_at": "2026-10-13T00:00:00+00:00"
+    },
+    "database_row_counts": {
+      "users": 4,
+      "barns": 0,
+      "horses": 0,
+      "support_tickets": 0,
+      "refresh_tokens": 0,
+      "notifications": 0
+    }
+  },
+  "render_transport_failure_fixed": {
+    "return_code": 2,
+    "escaped_exception": null,
+    "make_db": 0,
+    "db_client_closed": false,
+    "evidence_written": true,
+    "manifest": {
+      "api_origin": "https://equinesync-api-app-development.onrender.com",
+      "created_at": "2026-10-13T17:36:23+00:00",
+      "db_name": "staging_db",
+      "errors": {
+        "primary": {
+          "message": "Render configuration could not be read",
+          "type": "TimeoutError"
+        }
+      },
+      "mode": "apply",
+      "outcome": "refused_binding",
+      "run": "51e1dfe6"
+    },
+    "database_row_counts": {},
+    "mutation_calls": []
+  },
+  "http_constructor_failure_fixed": {
+    "return_code": 1,
+    "escaped_exception": null,
+    "make_db": 1,
+    "db_client_closed": true,
+    "evidence_written": true,
+    "manifest": {
+      "api_origin": "https://equinesync-api-app-development.onrender.com",
+      "binding": {
+        "db_name": "staging_db",
+        "local_uri_supplied": false,
+        "mongo_host_fingerprint": "24a099f56167",
+        "service_id": "srv-offline",
+        "service_name": "offline",
+        "service_url": "https://equinesync-api-app-development.onrender.com"
+      },
+      "created_at": "2026-10-13T17:36:23+00:00",
+      "db_name": "staging_db",
+      "errors": {
+        "cleanup": [],
+        "primary": {
+          "message": "offline HTTP client construction failure",
+          "type": "RuntimeError"
+        },
+        "session_revocation": []
+      },
+      "mode": "apply",
+      "outcome": "failed",
+      "run": "45406dd4",
+      "trace_tail": [
+        "  File \"/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr401_rereview_e21aed4/security_probes.py\", line 135, in make_http",
+        "    raise RuntimeError('offline HTTP client construction failure')",
+        "RuntimeError: offline HTTP client construction failure"
+      ]
+    },
+    "database_row_counts": {},
+    "mutation_calls": []
+  },
+  "mfa_keyboard_interrupt_fixed": {
+    "return_code": 1,
+    "escaped_exception": null,
+    "make_db": 1,
+    "db_client_closed": true,
+    "evidence_written": true,
+    "manifest": {
+      "api_origin": "https://equinesync-api-app-development.onrender.com",
+      "binding": {
+        "db_name": "staging_db",
+        "local_uri_supplied": false,
+        "mongo_host_fingerprint": "24a099f56167",
+        "service_id": "srv-offline",
+        "service_name": "offline",
+        "service_url": "https://equinesync-api-app-development.onrender.com"
+      },
+      "cleanup": {
+        "recovery_filter": {
+          "apg_run_id": "5b6c2e24",
+          "collections": {
+            "barns": [
+              "apg-p01a-5b6c2e24-b-1"
+            ],
+            "horses": [
+              "apg-p01a-5b6c2e24-h-1"
+            ],
+            "support_tickets": [
+              "apg-p01a-5b6c2e24-t-1"
+            ],
+            "users": [
+              "apg-p01a-5b6c2e24-u-secret",
+              "apg-p01a-5b6c2e24-u-owner",
+              "apg-p01a-5b6c2e24-u-cust",
+              "apg-p01a-5b6c2e24-u-badmin"
+            ]
+          },
+          "fixture_provenance": "apg_synthetic"
+        },
+        "removed": {
+          "barns": 1,
+          "horses": 1,
+          "refresh_tokens(fixture users)": 0,
+          "support_tickets": 1,
+          "users": 4
+        },
+        "residual": {
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0,
+          "users": 0
+        }
+      },
+      "created_at": "2026-10-13T17:36:23+00:00",
+      "db_name": "staging_db",
+      "ended_at": "2026-10-13T17:36:23+00:00",
+      "errors": {
+        "cleanup": [],
+        "primary": {
+          "message": "",
+          "type": "KeyboardInterrupt"
+        },
+        "session_revocation": []
+      },
+      "insert_reconciliation": {},
+      "inserts": {
+        "barns": {
+          "attempted": [
+            "apg-p01a-5b6c2e24-b-1"
+          ],
+          "confirmed": [
+            "apg-p01a-5b6c2e24-b-1"
+          ],
+          "uncertain": []
+        },
+        "horses": {
+          "attempted": [
+            "apg-p01a-5b6c2e24-h-1"
+          ],
+          "confirmed": [
+            "apg-p01a-5b6c2e24-h-1"
+          ],
+          "uncertain": []
+        },
+        "support_tickets": {
+          "attempted": [
+            "apg-p01a-5b6c2e24-t-1"
+          ],
+          "confirmed": [
+            "apg-p01a-5b6c2e24-t-1"
+          ],
+          "uncertain": []
+        },
+        "users": {
+          "attempted": [
+            "apg-p01a-5b6c2e24-u-secret",
+            "apg-p01a-5b6c2e24-u-owner",
+            "apg-p01a-5b6c2e24-u-cust",
+            "apg-p01a-5b6c2e24-u-badmin"
+          ],
+          "confirmed": [
+            "apg-p01a-5b6c2e24-u-secret",
+            "apg-p01a-5b6c2e24-u-owner",
+            "apg-p01a-5b6c2e24-u-cust",
+            "apg-p01a-5b6c2e24-u-badmin"
+          ],
+          "uncertain": []
+        }
+      },
+      "mode": "apply",
+      "outcome": "interrupted",
+      "owned": {
+        "barns": [
+          "apg-p01a-5b6c2e24-b-1"
+        ],
+        "horses": [
+          "apg-p01a-5b6c2e24-h-1"
+        ],
+        "support_tickets": [
+          "apg-p01a-5b6c2e24-t-1"
+        ],
+        "users": [
+          "apg-p01a-5b6c2e24-u-secret",
+          "apg-p01a-5b6c2e24-u-owner",
+          "apg-p01a-5b6c2e24-u-cust",
+          "apg-p01a-5b6c2e24-u-badmin"
+        ]
+      },
+      "run": "5b6c2e24",
+      "sender_check": {
+        "notifications_for_fixture_users": 0,
+        "runtime_log_grep": "pending (operator)"
+      },
+      "sessions": [],
+      "started_at": "2026-10-13T17:36:23+00:00"
+    },
+    "database_row_counts": {
+      "users": 0,
+      "barns": 0,
+      "horses": 0,
+      "support_tickets": 0,
+      "refresh_tokens": 0,
+      "notifications": 0
+    },
+    "mutation_calls": [
+      [
+        "users",
+        "insert"
+      ],
+      [
+        "users",
+        "insert"
+      ],
+      [
+        "users",
+        "insert"
+      ],
+      [
+        "users",
+        "insert"
+      ],
+      [
+        "barns",
+        "insert"
+      ],
+      [
+        "horses",
+        "insert"
+      ],
+      [
+        "support_tickets",
+        "insert"
+      ],
+      [
+        "users",
+        "delete",
+        {
+          "apg_run_id": "5b6c2e24",
+          "fixture_provenance": "apg_synthetic",
+          "id": {
+            "$in": [
+              "apg-p01a-5b6c2e24-u-secret",
+              "apg-p01a-5b6c2e24-u-owner",
+              "apg-p01a-5b6c2e24-u-cust",
+              "apg-p01a-5b6c2e24-u-badmin"
+            ]
+          }
+        }
+      ],
+      [
+        "barns",
+        "delete",
+        {
+          "apg_run_id": "5b6c2e24",
+          "fixture_provenance": "apg_synthetic",
+          "id": {
+            "$in": [
+              "apg-p01a-5b6c2e24-b-1"
+            ]
+          }
+        }
+      ],
+      [
+        "horses",
+        "delete",
+        {
+          "apg_run_id": "5b6c2e24",
+          "fixture_provenance": "apg_synthetic",
+          "id": {
+            "$in": [
+              "apg-p01a-5b6c2e24-h-1"
+            ]
+          }
+        }
+      ],
+      [
+        "support_tickets",
+        "delete",
+        {
+          "apg_run_id": "5b6c2e24",
+          "fixture_provenance": "apg_synthetic",
+          "id": {
+            "$in": [
+              "apg-p01a-5b6c2e24-t-1"
+            ]
+          }
+        }
+      ],
+      [
+        "refresh_tokens",
+        "delete",
+        {
+          "user_id": {
+            "$in": [
+              "apg-p01a-5b6c2e24-u-secret",
+              "apg-p01a-5b6c2e24-u-owner",
+              "apg-p01a-5b6c2e24-u-cust",
+              "apg-p01a-5b6c2e24-u-badmin"
+            ]
+          }
+        }
+      ]
+    ]
+  }
+}

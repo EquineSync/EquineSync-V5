@@ -1,0 +1,861 @@
+........................................................................ [ 51%]
+...................................................................      [100%]
+=============================== warnings summary ===============================
+backend/tests/test_assist_query_projection_p01a.py::test_ql1_search_reads_users_with_the_summary_projection
+  /Users/rianray/EquineSync-V5/.claude/worktrees/admin-p01a/backend/core/lifespan.py:161: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+backend/tests/test_assist_query_projection_p01a.py::test_ql1_search_reads_users_with_the_summary_projection
+backend/tests/test_assist_query_projection_p01a.py::test_ql1_search_reads_users_with_the_summary_projection
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+backend/tests/test_assist_query_projection_p01a.py::test_ql1_search_reads_users_with_the_summary_projection
+  /Users/rianray/EquineSync-V5/.claude/worktrees/admin-p01a/backend/core/lifespan.py:827: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+==================================== PASSES ====================================
+___________ test_ql1_search_reads_users_with_the_summary_projection ____________
+---------------------------- Captured stderr setup -----------------------------
+2026-10-13 09:14:55,989 WARNING core.billing_provisioning STRIPE_API_KEY not set — skipping Stripe provisioning. Local catalog rows still upserted with configured Stripe Price IDs.
+2026-10-13 09:14:57,908 INFO core.lifespan startup complete: env=development db_ok=True indexes_ensured=True index_blocks_failed=none index_blocks_skipped=owner_digest,retention task_materializer=False notifications=False owner_digest=False weekly_recap=False auto_nudges=False subscription_emails=False dunning_tick=False community_help_escalation=False retention_job=False retention_apply=False sms_send=False push_send=False
+_ test_responses_audit_and_logs_carry_no_secret_and_keep_support_fields[projection-applied] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:14:58,052 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:14:58,054 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=Fixture "HTTP/1.1 200 OK"
+2026-10-13 09:14:58,054 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:14:58,055 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+2026-10-13 09:14:58,056 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:14:58,057 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/horses/fx-h-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+2026-10-13 09:14:58,057 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:14:58,058 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/fx-b-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=Fixture "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/horses/fx-h-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/fx-b-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+_ test_responses_audit_and_logs_carry_no_secret_and_keep_support_fields[projection-ignored-scrub-only] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:14:58,097 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:14:58,099 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=Fixture "HTTP/1.1 200 OK"
+2026-10-13 09:14:58,099 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:14:58,100 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+2026-10-13 09:14:58,100 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:14:58,102 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/horses/fx-h-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+2026-10-13 09:14:58,102 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:14:58,103 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/fx-b-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=Fixture "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/horses/fx-h-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/fx-b-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+________ test_reason_is_still_required_and_customers_are_still_refused _________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:14:58,141 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:14:58,178 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 403 Forbidden"
+_____ test_assist_reads_need_a_platform_role_and_a_reason_and_are_audited ______
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:14:58,480 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+2026-10-13 09:14:58,481 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+2026-10-13 09:14:58,482 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 403 Forbidden"
+2026-10-13 09:14:58,520 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+2026-10-13 09:14:58,522 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+2026-10-13 09:14:58,523 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 403 Forbidden"
+2026-10-13 09:14:58,563 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+2026-10-13 09:14:58,564 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+2026-10-13 09:14:58,566 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 200 OK"
+2026-10-13 09:14:58,567 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/naming "HTTP/1.1 200 OK"
+2026-10-13 09:14:58,604 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+2026-10-13 09:14:58,605 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+2026-10-13 09:14:58,607 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 200 OK"
+2026-10-13 09:14:58,608 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/naming "HTTP/1.1 200 OK"
+2026-10-13 09:14:58,648 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2 "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:14:58,650 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=hi "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:14:58,694 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=Ticket%20t-1%3A%20invoice "HTTP/1.1 200 OK"
+2026-10-13 09:14:58,739 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=Ticket%20t-1%3A%20invoice "HTTP/1.1 200 OK"
+2026-10-13 09:14:58,867 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=Ticket%20t-1%3A%20invoice "HTTP/1.1 200 OK"
+2026-10-13 09:14:58,908 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/me "HTTP/1.1 200 OK"
+2026-10-13 09:14:58,951 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/me "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/naming "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=olive "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/features "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/naming "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2 "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=hi "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=Ticket%20t-1%3A%20invoice "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=Ticket%20t-1%3A%20invoice "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=Ticket%20t-1%3A%20invoice "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/me "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/me "HTTP/1.1 200 OK"
+___ test_assist_reaches_any_account_any_horse_and_any_facility_across_barns ____
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:14:58,997 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=OLIVE "HTTP/1.1 200 OK"
+2026-10-13 09:14:58,998 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=x.test "HTTP/1.1 200 OK"
+2026-10-13 09:14:59,000 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket%20t-1 "HTTP/1.1 200 OK"
+2026-10-13 09:14:59,002 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/horses/h-bella?reason=support%20ticket%20t-3 "HTTP/1.1 200 OK"
+2026-10-13 09:14:59,003 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-2?reason=facility%20review "HTTP/1.1 200 OK"
+2026-10-13 09:14:59,005 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/nobody?reason=looking%20for%20it "HTTP/1.1 404 Not Found"
+2026-10-13 09:14:59,006 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/horses/h-none?reason=looking%20for%20it "HTTP/1.1 404 Not Found"
+2026-10-13 09:14:59,007 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-none?reason=looking%20for%20it "HTTP/1.1 404 Not Found"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=OLIVE "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=x.test "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=support%20ticket%20t-1 "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/horses/h-bella?reason=support%20ticket%20t-3 "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-2?reason=facility%20review "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/nobody?reason=looking%20for%20it "HTTP/1.1 404 Not Found"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/horses/h-none?reason=looking%20for%20it "HTTP/1.1 404 Not Found"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-none?reason=looking%20for%20it "HTTP/1.1 404 Not Found"
+_______________ test_assist_strips_secrets_and_flags_minor_data ________________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:14:59,056 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=password%20reset%20help "HTTP/1.1 200 OK"
+2026-10-13 09:14:59,058 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-2?reason=billing%20question "HTTP/1.1 200 OK"
+2026-10-13 09:14:59,060 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/rider-3?reason=guardian%20asked "HTTP/1.1 200 OK"
+2026-10-13 09:14:59,061 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-3?reason=guardian%20asked "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/owner-2?reason=password%20reset%20help "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-2?reason=billing%20question "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/rider-3?reason=guardian%20asked "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/barn-3?reason=guardian%20asked "HTTP/1.1 200 OK"
+____ test_feature_usability_reports_function_activity_failures_and_support _____
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:14:59,104 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/features?days=7 "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/features?days=7 "HTTP/1.1 200 OK"
+________________ test_admin_and_barn_admin_are_named_distinctly ________________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:14:59,143 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/barn-admin-2?reason=who%20is%20this "HTTP/1.1 200 OK"
+2026-10-13 09:14:59,180 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/es-platform?reason=who%20is%20this "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/barn-admin-2?reason=who%20is%20this "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/es-platform?reason=who%20is%20this "HTTP/1.1 200 OK"
+____________________ test_admin_portal_exposes_no_mutations ____________________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:14:59,224 INFO equinesync.request request completed | rid=2627e3c8ad744fea849700b94e397708 method=POST path=/api/admin/portal/me status_code=405 duration_ms=1.14
+2026-10-13 09:14:59,234 INFO httpx HTTP Request: POST http://testserver/api/admin/portal/me "HTTP/1.1 405 Method Not Allowed"
+2026-10-13 09:14:59,235 INFO equinesync.request request completed | rid=fc73399966db45e4b4724d53f403fc9f method=PUT path=/api/admin/portal/me status_code=405 duration_ms=1.05
+2026-10-13 09:14:59,236 INFO httpx HTTP Request: PUT http://testserver/api/admin/portal/me "HTTP/1.1 405 Method Not Allowed"
+2026-10-13 09:14:59,237 INFO equinesync.request request completed | rid=49996486b68149a5a659eddfd6c4b617 method=PATCH path=/api/admin/portal/me status_code=405 duration_ms=0.85
+2026-10-13 09:14:59,237 INFO httpx HTTP Request: PATCH http://testserver/api/admin/portal/me "HTTP/1.1 405 Method Not Allowed"
+2026-10-13 09:14:59,238 INFO equinesync.request request completed | rid=155293b80eca4dcf82b70205a9ee54c3 method=DELETE path=/api/admin/portal/me status_code=405 duration_ms=0.86
+2026-10-13 09:14:59,239 INFO httpx HTTP Request: DELETE http://testserver/api/admin/portal/me "HTTP/1.1 405 Method Not Allowed"
+------------------------------ Captured log call -------------------------------
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/portal/me "HTTP/1.1 405 Method Not Allowed"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/portal/me "HTTP/1.1 405 Method Not Allowed"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/admin/portal/me "HTTP/1.1 405 Method Not Allowed"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: DELETE http://testserver/api/admin/portal/me "HTTP/1.1 405 Method Not Allowed"
+__________ test_public_sign_up_ignores_a_platform_role_in_the_request __________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:14:59,668 WARNING equinesync.mailer [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=owner@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title…
+2026-10-13 09:14:59,668 WARNING equinesync.mailer [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=owner@example.com subject=Welcome to EquineSync preview=             <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>               <div style='font-family: Cormorant Ga…
+2026-10-13 09:14:59,669 ERROR core.audit audit.record failed (fail-open) action=auth.marketplace_signup
+Traceback (most recent call last):
+  File "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-p01a/backend/core/audit.py", line 171, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+RuntimeError: Task <Task pending name='anyio.from_thread.BlockingPortal._call_func' coro=<BlockingPortal._call_func() running at /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/anyio/from_thread.py:259> cb=[TaskGroup._spawn.<locals>.task_done() at /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/anyio/_backends/_asyncio.py:821]> got Future <Future pending cb=[_chain_future.<locals>._call_check_cancel() at /opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/asyncio/futures.py:387]> attached to a different loop
+2026-10-13 09:14:59,672 INFO httpx HTTP Request: POST http://testserver/api/auth/signup "HTTP/1.1 200 OK"
+2026-10-13 09:15:00,023 WARNING equinesync.mailer [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=reg@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title…
+2026-10-13 09:15:00,025 INFO httpx HTTP Request: POST http://testserver/api/auth/register "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+WARNING  equinesync.mailer:mailer.py:96 [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=owner@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title…
+WARNING  equinesync.mailer:mailer.py:96 [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=owner@example.com subject=Welcome to EquineSync preview=             <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>               <div style='font-family: Cormorant Ga…
+ERROR    core.audit:audit.py:173 audit.record failed (fail-open) action=auth.marketplace_signup
+Traceback (most recent call last):
+  File "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-p01a/backend/core/audit.py", line 171, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+RuntimeError: Task <Task pending name='anyio.from_thread.BlockingPortal._call_func' coro=<BlockingPortal._call_func() running at /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/anyio/from_thread.py:259> cb=[TaskGroup._spawn.<locals>.task_done() at /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/anyio/_backends/_asyncio.py:821]> got Future <Future pending cb=[_chain_future.<locals>._call_check_cancel() at /opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/asyncio/futures.py:387]> attached to a different loop
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/signup "HTTP/1.1 200 OK"
+WARNING  equinesync.mailer:mailer.py:96 [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=reg@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title…
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/register "HTTP/1.1 200 OK"
+_ test_a_barn_admin_without_a_platform_role_is_refused_by_the_portal_with_an_audit_denial _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,057 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+2026-10-13 09:15:01,058 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/users "HTTP/1.1 403 Forbidden"
+2026-10-13 09:15:01,059 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/me "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/users "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/me "HTTP/1.1 403 Forbidden"
+__ test_the_holders_page_lists_platform_roles_for_super_admin_and_the_auditor __
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,098 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 200 OK"
+2026-10-13 09:15:01,147 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 200 OK"
+2026-10-13 09:15:01,269 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+2026-10-13 09:15:01,306 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+2026-10-13 09:15:01,345 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+_ test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/billing/overview-None] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,589 INFO httpx HTTP Request: GET http://testserver/api/admin/billing/overview "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/billing/overview "HTTP/1.1 403 Forbidden"
+_ test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/billing/subscriptions-None] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,600 INFO httpx HTTP Request: GET http://testserver/api/admin/billing/subscriptions "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/billing/subscriptions "HTTP/1.1 403 Forbidden"
+_ test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/billing/subscriptions/sub-1-None] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,610 INFO httpx HTTP Request: GET http://testserver/api/admin/billing/subscriptions/sub-1 "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/billing/subscriptions/sub-1 "HTTP/1.1 403 Forbidden"
+_ test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/billing/stuck-events-None] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,619 INFO httpx HTTP Request: GET http://testserver/api/admin/billing/stuck-events "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/billing/stuck-events "HTTP/1.1 403 Forbidden"
+_ test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/billing/stuck-emails-None] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,628 INFO httpx HTTP Request: GET http://testserver/api/admin/billing/stuck-emails "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/billing/stuck-emails "HTTP/1.1 403 Forbidden"
+_ test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/barns-None] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,639 INFO httpx HTTP Request: GET http://testserver/api/admin/barns "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/barns "HTTP/1.1 403 Forbidden"
+_ test_a_barn_admin_is_refused_on_every_cross_barn_route[post-/api/admin/users/u-1/grant-facility-access-body6] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,648 INFO httpx HTTP Request: POST http://testserver/api/admin/users/u-1/grant-facility-access "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/users/u-1/grant-facility-access "HTTP/1.1 403 Forbidden"
+_ test_a_barn_admin_is_refused_on_every_cross_barn_route[post-/api/admin/subscriptions/email-pass-None] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,658 INFO httpx HTTP Request: POST http://testserver/api/admin/subscriptions/email-pass "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/subscriptions/email-pass "HTTP/1.1 403 Forbidden"
+_ test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/review-queue-None] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,668 INFO httpx HTTP Request: GET http://testserver/api/admin/review-queue "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/review-queue "HTTP/1.1 403 Forbidden"
+_ test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/review-queue/history-None] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,679 INFO httpx HTTP Request: GET http://testserver/api/admin/review-queue/history "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/review-queue/history "HTTP/1.1 403 Forbidden"
+_ test_a_barn_admin_is_refused_on_every_cross_barn_route[post-/api/admin/review-queue/u-1/approve-None] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,688 INFO httpx HTTP Request: POST http://testserver/api/admin/review-queue/u-1/approve "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/review-queue/u-1/approve "HTTP/1.1 403 Forbidden"
+_ test_a_barn_admin_is_refused_on_every_cross_barn_route[post-/api/admin/review-queue/u-1/reject-body11] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,697 INFO httpx HTTP Request: POST http://testserver/api/admin/review-queue/u-1/reject "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/review-queue/u-1/reject "HTTP/1.1 403 Forbidden"
+_ test_a_barn_admin_is_refused_on_every_cross_barn_route[post-/api/admin/tenant-reset-body12] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,706 INFO httpx HTTP Request: POST http://testserver/api/admin/tenant-reset "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/tenant-reset "HTTP/1.1 403 Forbidden"
+_ test_the_review_queue_opens_to_review_roles_and_never_returns_secret_fields __
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,717 INFO httpx HTTP Request: GET http://testserver/api/admin/review-queue "HTTP/1.1 403 Forbidden"
+2026-10-13 09:15:01,725 INFO httpx HTTP Request: GET http://testserver/api/admin/review-queue "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/review-queue "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/review-queue "HTTP/1.1 200 OK"
+______ test_tenant_reset_is_the_super_admins_and_is_refused_in_production ______
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,734 INFO httpx HTTP Request: POST http://testserver/api/admin/tenant-reset "HTTP/1.1 403 Forbidden"
+2026-10-13 09:15:01,749 INFO httpx HTTP Request: POST http://testserver/api/admin/tenant-reset "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/tenant-reset "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/tenant-reset "HTTP/1.1 403 Forbidden"
+______________ test_billing_reads_open_to_platform_billing_roles _______________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,761 INFO httpx HTTP Request: GET http://testserver/api/admin/billing/stuck-emails "HTTP/1.1 200 OK"
+2026-10-13 09:15:01,773 INFO httpx HTTP Request: POST http://testserver/api/admin/users/u-1/grant-facility-access "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/billing/stuck-emails "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/users/u-1/grant-facility-access "HTTP/1.1 403 Forbidden"
+_ test_a_barn_member_who_is_not_management_trainer_or_the_owner_cannot_edit_a_horse _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,799 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 403 Forbidden"
+2026-10-13 09:15:01,821 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 403 Forbidden"
+___ test_nobody_changes_ownership_or_an_unknown_field_through_the_edit_route ___
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:01,843 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:01,863 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:01,883 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:01,902 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:01,923 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:01,943 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:01,964 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:01,985 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:02,004 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:02,025 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:02,044 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:02,065 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:02,084 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:02,161 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:02,181 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+_ test_the_owner_and_a_trainer_edit_descriptive_fields_and_only_management_assigns _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:02,201 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 200 OK"
+2026-10-13 09:15:02,221 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 200 OK"
+2026-10-13 09:15:02,240 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:02,262 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:02,282 INFO httpx HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: PATCH http://testserver/api/horses/h-duke "HTTP/1.1 200 OK"
+______________ test_a_review_decision_is_written_to_the_audit_log ______________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:02,295 INFO httpx HTTP Request: POST http://testserver/api/admin/review-queue/u-1/approve "HTTP/1.1 200 OK"
+2026-10-13 09:15:02,296 INFO httpx HTTP Request: POST http://testserver/api/admin/review-queue/u-2/reject "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/review-queue/u-1/approve "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/review-queue/u-2/reject "HTTP/1.1 200 OK"
+______ test_owner_ledger_is_the_full_ledger_despite_a_restrictive_policy _______
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:02,319 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella "HTTP/1.1 200 OK"
+2026-10-13 09:15:02,339 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella "HTTP/1.1 200 OK"
+2026-10-13 09:15:02,358 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella "HTTP/1.1 404 Not Found"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella "HTTP/1.1 404 Not Found"
+_______________ test_owner_reads_history_daily_checks_and_alerts _______________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:02,378 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella/daily-checks "HTTP/1.1 200 OK"
+2026-10-13 09:15:02,379 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella/alerts "HTTP/1.1 200 OK"
+2026-10-13 09:15:02,380 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella/history "HTTP/1.1 200 OK"
+2026-10-13 09:15:02,399 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella/daily-checks "HTTP/1.1 404 Not Found"
+2026-10-13 09:15:02,400 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella/alerts "HTTP/1.1 404 Not Found"
+2026-10-13 09:15:02,401 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella/history "HTTP/1.1 404 Not Found"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella/daily-checks "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella/alerts "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella/history "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella/daily-checks "HTTP/1.1 404 Not Found"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella/alerts "HTTP/1.1 404 Not Found"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella/history "HTTP/1.1 404 Not Found"
+_ test_owner_summary_carries_full_sections_and_the_manager_note_on_the_owners_request _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:02,421 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella/owner-summary "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella/owner-summary "HTTP/1.1 200 OK"
+____________ test_a_removed_custodian_gets_404_on_every_ledger_read ____________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:02,441 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella "HTTP/1.1 404 Not Found"
+2026-10-13 09:15:02,442 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella/history "HTTP/1.1 404 Not Found"
+2026-10-13 09:15:02,443 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella/daily-checks "HTTP/1.1 404 Not Found"
+2026-10-13 09:15:02,444 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella/alerts "HTTP/1.1 404 Not Found"
+2026-10-13 09:15:02,463 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella "HTTP/1.1 404 Not Found"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella/history "HTTP/1.1 404 Not Found"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella/daily-checks "HTTP/1.1 404 Not Found"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella/alerts "HTTP/1.1 404 Not Found"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella "HTTP/1.1 200 OK"
+_____ test_visibility_policy_writes_say_they_no_longer_apply_to_the_owner ______
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:02,483 INFO httpx HTTP Request: PUT http://testserver/api/horse-ledger/h-bella/owner-visibility-policy "HTTP/1.1 200 OK"
+2026-10-13 09:15:02,503 INFO httpx HTTP Request: GET http://testserver/api/horse-ledger/h-bella "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/horse-ledger/h-bella/owner-visibility-policy "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/horse-ledger/h-bella "HTTP/1.1 200 OK"
+_________ test_second_factor_enrolment_challenge_recovery_and_disable __________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:02,909 WARNING equinesync.mailer [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=e5b_61596574bd@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title… | rid=41bbc2992313444580b417121d5eb75a
+2026-10-13 09:15:02,909 WARNING equinesync.mailer [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=e5b_61596574bd@example.com subject=Welcome to EquineSync preview=             <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>               <div style='font-family: Cormorant Ga… | rid=41bbc2992313444580b417121d5eb75a
+2026-10-13 09:15:02,912 INFO equinesync.request request completed | rid=41bbc2992313444580b417121d5eb75a method=POST path=/api/auth/signup status_code=200 duration_ms=388.62
+2026-10-13 09:15:02,912 INFO httpx HTTP Request: POST http://testserver/api/auth/signup "HTTP/1.1 200 OK"
+2026-10-13 09:15:02,914 INFO equinesync.request request completed | rid=24f108be04874bb99e9f971dc6c8dea6 method=GET path=/api/auth/mfa status_code=200 duration_ms=1.47
+2026-10-13 09:15:02,914 INFO httpx HTTP Request: GET http://testserver/api/auth/mfa "HTTP/1.1 200 OK"
+2026-10-13 09:15:02,916 INFO equinesync.request request completed | rid=a5575edac885459ba284a4353450311c method=POST path=/api/auth/mfa/confirm status_code=409 duration_ms=1.28
+2026-10-13 09:15:02,916 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/confirm "HTTP/1.1 409 Conflict"
+2026-10-13 09:15:03,055 INFO equinesync.request request completed | rid=bbb5cb4fc8d7419ab944b1f839610f37 method=POST path=/api/auth/mfa/enroll status_code=200 duration_ms=138.08
+2026-10-13 09:15:03,055 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/enroll "HTTP/1.1 200 OK"
+2026-10-13 09:15:03,058 INFO equinesync.request request completed | rid=dcd2111927b4438f85ecc7d8824d0465 method=POST path=/api/auth/mfa/confirm status_code=422 duration_ms=2.24
+2026-10-13 09:15:03,058 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/confirm "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:03,062 INFO equinesync.request request completed | rid=e894f9db8adf432189170d5c46e66f4b method=POST path=/api/auth/mfa/confirm status_code=200 duration_ms=3.07
+2026-10-13 09:15:03,062 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/confirm "HTTP/1.1 200 OK"
+2026-10-13 09:15:03,065 INFO equinesync.request request completed | rid=cfc04760b5ed45a48de05985c7714edf method=GET path=/api/auth/mfa status_code=200 duration_ms=2.14
+2026-10-13 09:15:03,065 INFO httpx HTTP Request: GET http://testserver/api/auth/mfa "HTTP/1.1 200 OK"
+2026-10-13 09:15:03,433 INFO equinesync.request request completed | rid=5b53a769c6584985887a54e8cc3322fd method=POST path=/api/auth/login status_code=200 duration_ms=366.77
+2026-10-13 09:15:03,433 INFO httpx HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+2026-10-13 09:15:03,434 INFO equinesync.request request completed | rid=e200d0b9748e4bc18ba56d0eb447e775 method=POST path=/api/auth/mfa/verify status_code=401 duration_ms=0.28
+2026-10-13 09:15:03,434 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+2026-10-13 09:15:03,461 INFO equinesync.request request completed | rid=fc45c4bd1f984ed1a32bfe1f9b8e6d74 method=POST path=/api/auth/mfa/verify status_code=401 duration_ms=26.49
+2026-10-13 09:15:03,462 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+2026-10-13 09:15:03,467 INFO equinesync.request request completed | rid=22a7941bed9d4fd08663214e5e25c0db method=POST path=/api/auth/mfa/verify status_code=200 duration_ms=5.11
+2026-10-13 09:15:03,467 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 200 OK"
+2026-10-13 09:15:03,471 INFO equinesync.request request completed | rid=63a754f10ab64f8290580341e9c9f1ea method=GET path=/api/auth/me status_code=200 duration_ms=3.67
+2026-10-13 09:15:03,472 INFO httpx HTTP Request: GET http://testserver/api/auth/me "HTTP/1.1 200 OK"
+2026-10-13 09:15:03,823 INFO equinesync.request request completed | rid=c6a164148cb1403da4039700f7fc3d00 method=POST path=/api/auth/login status_code=200 duration_ms=350.63
+2026-10-13 09:15:03,823 INFO httpx HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+2026-10-13 09:15:03,830 INFO equinesync.request request completed | rid=141027ed289c48a1ab5f93584bf3d6c9 method=POST path=/api/auth/mfa/verify status_code=200 duration_ms=6.62
+2026-10-13 09:15:03,830 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 200 OK"
+2026-10-13 09:15:03,832 INFO equinesync.request request completed | rid=da7d3e87b1274fe7b5bd811821028a89 method=GET path=/api/auth/mfa status_code=200 duration_ms=1.75
+2026-10-13 09:15:03,833 INFO httpx HTTP Request: GET http://testserver/api/auth/mfa "HTTP/1.1 200 OK"
+2026-10-13 09:15:04,184 INFO equinesync.request request completed | rid=be05a07886734f429ee30bf5bdb3eecc method=POST path=/api/auth/login status_code=200 duration_ms=351.1
+2026-10-13 09:15:04,184 INFO httpx HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+2026-10-13 09:15:04,188 INFO equinesync.request request completed | rid=3ed91156d5734cf0bbbb88768dd55885 method=POST path=/api/auth/mfa/verify status_code=401 duration_ms=3.18
+2026-10-13 09:15:04,188 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+2026-10-13 09:15:04,540 INFO equinesync.request request completed | rid=d300e56f38d943c182e27052357374a4 method=POST path=/api/auth/login status_code=200 duration_ms=351.54
+2026-10-13 09:15:04,541 INFO httpx HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+2026-10-13 09:15:04,544 INFO equinesync.request request completed | rid=46f8e43ac50e4aa2a8a9033e75b8dbf4 method=POST path=/api/auth/mfa/verify status_code=401 duration_ms=2.32
+2026-10-13 09:15:04,544 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+2026-10-13 09:15:04,546 INFO equinesync.request request completed | rid=f0bfb95109904d64a511c9a4988d7333 method=POST path=/api/auth/mfa/verify status_code=401 duration_ms=1.84
+2026-10-13 09:15:04,546 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+2026-10-13 09:15:04,548 INFO equinesync.request request completed | rid=bf4867d341424860917dec911512c772 method=POST path=/api/auth/mfa/verify status_code=401 duration_ms=1.57
+2026-10-13 09:15:04,548 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+2026-10-13 09:15:04,550 INFO equinesync.request request completed | rid=595ca90adaa74aaf94dd9abc4398c199 method=POST path=/api/auth/mfa/verify status_code=401 duration_ms=1.64
+2026-10-13 09:15:04,551 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+2026-10-13 09:15:04,553 INFO equinesync.request request completed | rid=42c5c06994b64a85ad2fd0d19432f81d method=POST path=/api/auth/mfa/verify status_code=401 duration_ms=1.77
+2026-10-13 09:15:04,553 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+2026-10-13 09:15:04,554 INFO equinesync.request request completed | rid=2cb89c00377745608fa032046eed9fa2 method=POST path=/api/auth/mfa/verify status_code=423 duration_ms=1.07
+2026-10-13 09:15:04,555 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 423 Locked"
+2026-10-13 09:15:04,906 INFO equinesync.request request completed | rid=65b9f75d415448f19dff01b6a29c0fed method=POST path=/api/auth/login status_code=200 duration_ms=351.3
+2026-10-13 09:15:04,906 INFO httpx HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+2026-10-13 09:15:04,912 INFO equinesync.request request completed | rid=4c1345fe06c2450583fb9b78ac101243 method=POST path=/api/auth/mfa/verify status_code=200 duration_ms=5.01
+2026-10-13 09:15:04,912 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 200 OK"
+2026-10-13 09:15:04,914 INFO equinesync.request request completed | rid=92cef2d74cd1426493e80925ca11120e method=POST path=/api/auth/mfa/disable status_code=422 duration_ms=1.51
+2026-10-13 09:15:04,915 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/disable "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:04,918 INFO equinesync.request request completed | rid=8bf88a0b546f495fb566aca69f87d1c7 method=POST path=/api/auth/mfa/disable status_code=200 duration_ms=3.26
+2026-10-13 09:15:04,919 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/disable "HTTP/1.1 200 OK"
+2026-10-13 09:15:04,920 INFO equinesync.request request completed | rid=86bfe6dc84f440afac114ccc8191f230 method=GET path=/api/auth/me status_code=401 duration_ms=1.05
+2026-10-13 09:15:04,920 INFO httpx HTTP Request: GET http://testserver/api/auth/me "HTTP/1.1 401 Unauthorized"
+2026-10-13 09:15:05,287 INFO equinesync.request request completed | rid=1c8984701b054b56af0ba3e14ab41449 method=POST path=/api/auth/login status_code=200 duration_ms=365.67
+2026-10-13 09:15:05,287 INFO httpx HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+WARNING  equinesync.mailer:mailer.py:96 [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=e5b_61596574bd@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title…
+WARNING  equinesync.mailer:mailer.py:96 [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=e5b_61596574bd@example.com subject=Welcome to EquineSync preview=             <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>               <div style='font-family: Cormorant Ga…
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/signup "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/auth/mfa "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/confirm "HTTP/1.1 409 Conflict"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/enroll "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/confirm "HTTP/1.1 422 Unprocessable Entity"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/confirm "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/auth/mfa "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/auth/me "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/auth/mfa "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 401 Unauthorized"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 423 Locked"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/disable "HTTP/1.1 422 Unprocessable Entity"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/disable "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/auth/me "HTTP/1.1 401 Unauthorized"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+_ test_delegation_grants_a_capability_for_a_window_and_the_session_honours_it __
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:05,419 INFO equinesync.request request completed | rid=d418205b92be430d9d3e9fbabfcf6671 user=d_groom barn=barn_e5b method=POST path=/api/incidents/inc1/resolve status_code=403 duration_ms=7.49
+2026-10-13 09:15:05,420 INFO httpx HTTP Request: POST http://testserver/api/incidents/inc1/resolve "HTTP/1.1 403 Forbidden"
+2026-10-13 09:15:05,434 INFO equinesync.request request completed | rid=68687d74f1894865b55092bb2e3722d9 user=d_groom barn=barn_e5b method=POST path=/api/delegations status_code=403 duration_ms=12.43
+2026-10-13 09:15:05,435 INFO httpx HTTP Request: POST http://testserver/api/delegations "HTTP/1.1 403 Forbidden"
+2026-10-13 09:15:05,443 INFO equinesync.request request completed | rid=50ba2acb174f48f6bbd8cdc40d46b1fd user=d_admin barn=barn_e5b method=POST path=/api/delegations status_code=422 duration_ms=6.46
+2026-10-13 09:15:05,444 INFO httpx HTTP Request: POST http://testserver/api/delegations "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:05,452 INFO equinesync.request request completed | rid=695719959a294e43b78d278e20b684ce user=d_admin barn=barn_e5b method=POST path=/api/delegations status_code=404 duration_ms=7.11
+2026-10-13 09:15:05,452 INFO httpx HTTP Request: POST http://testserver/api/delegations "HTTP/1.1 404 Not Found"
+2026-10-13 09:15:05,460 INFO equinesync.request request completed | rid=2b3631ad3ff64fa0a0b41db7d29e52cd user=d_admin barn=barn_e5b method=POST path=/api/delegations status_code=422 duration_ms=6.8
+2026-10-13 09:15:05,461 INFO httpx HTTP Request: POST http://testserver/api/delegations "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:05,467 INFO equinesync.request request completed | rid=201f8b70143d4e20ad5e66690be489fb user=d_trainer barn=barn_e5b method=POST path=/api/delegations status_code=403 duration_ms=5.25
+2026-10-13 09:15:05,468 INFO httpx HTTP Request: POST http://testserver/api/delegations "HTTP/1.1 403 Forbidden"
+2026-10-13 09:15:05,505 INFO equinesync.request request completed | rid=3f4575b4689f4f96a4e698a68de1485c user=d_admin barn=barn_e5b method=POST path=/api/delegations status_code=201 duration_ms=35.9
+2026-10-13 09:15:05,505 INFO httpx HTTP Request: POST http://testserver/api/delegations "HTTP/1.1 201 Created"
+2026-10-13 09:15:05,514 INFO equinesync.request request completed | rid=e784a338091f44009e20167f3a91d890 user=d_groom barn=barn_e5b method=GET path=/api/delegations status_code=200 duration_ms=8.04
+2026-10-13 09:15:05,514 INFO httpx HTTP Request: GET http://testserver/api/delegations "HTTP/1.1 200 OK"
+2026-10-13 09:15:05,522 INFO equinesync.request request completed | rid=c8e44b973a5249bc801eef28f2d8168b method=GET path=/api/auth/me status_code=200 duration_ms=6.65
+2026-10-13 09:15:05,522 INFO httpx HTTP Request: GET http://testserver/api/auth/me "HTTP/1.1 200 OK"
+2026-10-13 09:15:05,532 INFO equinesync.request request completed | rid=8a782271c1b2401bafcb35ec0fbdc53b user=d_groom barn=barn_e5b method=POST path=/api/incidents/inc1/resolve status_code=200 duration_ms=9.31
+2026-10-13 09:15:05,532 INFO httpx HTTP Request: POST http://testserver/api/incidents/inc1/resolve "HTTP/1.1 200 OK"
+2026-10-13 09:15:05,537 INFO equinesync.request request completed | rid=51ae8cd27ca44c4ab1ac92f04a2ef23b user=d_admin barn=barn_e5b method=POST path=/api/delegations status_code=201 duration_ms=4.13
+2026-10-13 09:15:05,538 INFO httpx HTTP Request: POST http://testserver/api/delegations "HTTP/1.1 201 Created"
+2026-10-13 09:15:05,545 INFO equinesync.request request completed | rid=189f0604a8d04ad28a7a2e824323c508 user=d_owner barn=barn_e5b method=GET path=/api/delegations status_code=200 duration_ms=6.71
+2026-10-13 09:15:05,545 INFO httpx HTTP Request: GET http://testserver/api/delegations "HTTP/1.1 200 OK"
+2026-10-13 09:15:05,549 INFO equinesync.request request completed | rid=5619a1b04e44408bb126ced6c0b8b403 user=d_trainer barn=barn_e5b method=POST path=/api/delegations/dlg_0efc26855d6b4417bf998528/revoke status_code=403 duration_ms=2.94
+2026-10-13 09:15:05,549 INFO httpx HTTP Request: POST http://testserver/api/delegations/dlg_0efc26855d6b4417bf998528/revoke "HTTP/1.1 403 Forbidden"
+2026-10-13 09:15:05,553 INFO equinesync.request request completed | rid=98be25d43dc74a96865bfcc20d90a0e7 user=d_admin barn=barn_e5b method=POST path=/api/delegations/dlg_0efc26855d6b4417bf998528/revoke status_code=422 duration_ms=2.46
+2026-10-13 09:15:05,553 INFO httpx HTTP Request: POST http://testserver/api/delegations/dlg_0efc26855d6b4417bf998528/revoke "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:05,558 INFO equinesync.request request completed | rid=a7830bc1cf254bc69adcb565e330226a user=d_admin barn=barn_e5b method=POST path=/api/delegations/dlg_0efc26855d6b4417bf998528/revoke status_code=200 duration_ms=4.45
+2026-10-13 09:15:05,558 INFO httpx HTTP Request: POST http://testserver/api/delegations/dlg_0efc26855d6b4417bf998528/revoke "HTTP/1.1 200 OK"
+2026-10-13 09:15:05,562 INFO equinesync.request request completed | rid=eb63a4dbc15049e7968489c9210e6a4f user=d_groom barn=barn_e5b method=POST path=/api/incidents/inc2/resolve status_code=403 duration_ms=2.66
+2026-10-13 09:15:05,562 INFO httpx HTTP Request: POST http://testserver/api/incidents/inc2/resolve "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/incidents/inc1/resolve "HTTP/1.1 403 Forbidden"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/delegations "HTTP/1.1 403 Forbidden"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/delegations "HTTP/1.1 422 Unprocessable Entity"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/delegations "HTTP/1.1 404 Not Found"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/delegations "HTTP/1.1 422 Unprocessable Entity"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/delegations "HTTP/1.1 403 Forbidden"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/delegations "HTTP/1.1 201 Created"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/delegations "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/auth/me "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/incidents/inc1/resolve "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/delegations "HTTP/1.1 201 Created"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/delegations "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/delegations/dlg_0efc26855d6b4417bf998528/revoke "HTTP/1.1 403 Forbidden"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/delegations/dlg_0efc26855d6b4417bf998528/revoke "HTTP/1.1 422 Unprocessable Entity"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/delegations/dlg_0efc26855d6b4417bf998528/revoke "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/incidents/inc2/resolve "HTTP/1.1 403 Forbidden"
+______ test_enrolment_returns_a_qr_and_a_remembered_device_skips_the_code ______
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:06,036 WARNING equinesync.mailer [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=e5b_b7dde66cff@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title… | rid=2fd7730af9754eb6af95cbd8cc452c97
+2026-10-13 09:15:06,036 WARNING equinesync.mailer [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=e5b_b7dde66cff@example.com subject=Welcome to EquineSync preview=             <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>               <div style='font-family: Cormorant Ga… | rid=2fd7730af9754eb6af95cbd8cc452c97
+2026-10-13 09:15:06,040 INFO equinesync.request request completed | rid=2fd7730af9754eb6af95cbd8cc452c97 method=POST path=/api/auth/signup status_code=200 duration_ms=430.8
+2026-10-13 09:15:06,040 INFO httpx HTTP Request: POST http://testserver/api/auth/signup "HTTP/1.1 200 OK"
+2026-10-13 09:15:06,063 INFO equinesync.request request completed | rid=b7b90479cf6842c58d68e15fcb51e0d5 method=POST path=/api/auth/mfa/enroll status_code=200 duration_ms=22.53
+2026-10-13 09:15:06,063 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/enroll "HTTP/1.1 200 OK"
+2026-10-13 09:15:06,067 INFO equinesync.request request completed | rid=b6694e9836d044e4836042bc6e3deed3 method=POST path=/api/auth/mfa/confirm status_code=200 duration_ms=3.41
+2026-10-13 09:15:06,068 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/confirm "HTTP/1.1 200 OK"
+2026-10-13 09:15:06,445 INFO equinesync.request request completed | rid=3a9cf5a2e1e4422f960bd55c0e7bff7a method=POST path=/api/auth/login status_code=200 duration_ms=376.66
+2026-10-13 09:15:06,445 INFO httpx HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+2026-10-13 09:15:06,451 INFO equinesync.request request completed | rid=c05a01a129724806ad188afb4f244b1c method=POST path=/api/auth/mfa/verify status_code=200 duration_ms=5.62
+2026-10-13 09:15:06,452 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 200 OK"
+2026-10-13 09:15:06,900 INFO equinesync.request request completed | rid=b1b5811b9a4c4b05a8d7a1e95f60a94e method=POST path=/api/auth/login status_code=200 duration_ms=448.12
+2026-10-13 09:15:06,901 INFO httpx HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+2026-10-13 09:15:06,914 INFO equinesync.request request completed | rid=45dbb2a637cf4899a0617753e626424c method=POST path=/api/auth/mfa/verify status_code=200 duration_ms=11.84
+2026-10-13 09:15:06,914 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 200 OK"
+2026-10-13 09:15:07,276 INFO equinesync.request request completed | rid=4c7759b04aec4943b7a63b8ba01b9d41 method=POST path=/api/auth/login status_code=200 duration_ms=359.41
+2026-10-13 09:15:07,276 INFO httpx HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+2026-10-13 09:15:07,660 INFO equinesync.request request completed | rid=d0fe5df0e08446e8a1edd205c45ace79 method=POST path=/api/auth/login status_code=200 duration_ms=383.48
+2026-10-13 09:15:07,660 INFO httpx HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+2026-10-13 09:15:08,048 INFO equinesync.request request completed | rid=d31fa013ce7e44b8ba25699e3c66e975 method=POST path=/api/auth/login status_code=200 duration_ms=387.21
+2026-10-13 09:15:08,049 INFO httpx HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+2026-10-13 09:15:08,065 INFO equinesync.request request completed | rid=db70fff17dee48b7a11c38c14c486be4 method=POST path=/api/auth/logout-all status_code=200 duration_ms=4.61
+2026-10-13 09:15:08,065 INFO httpx HTTP Request: POST http://testserver/api/auth/logout-all "HTTP/1.1 200 OK"
+2026-10-13 09:15:08,477 INFO equinesync.request request completed | rid=0ad81c7218e14924835a8fdeeb8528a6 method=POST path=/api/auth/login status_code=200 duration_ms=411.04
+2026-10-13 09:15:08,478 INFO httpx HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+2026-10-13 09:15:08,484 INFO equinesync.request request completed | rid=cacdb88d41184e89bfd5922fcde1ffc7 method=POST path=/api/auth/mfa/verify status_code=200 duration_ms=5.42
+2026-10-13 09:15:08,485 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 200 OK"
+2026-10-13 09:15:08,489 INFO equinesync.request request completed | rid=7bcc6d30e5584a6fa2aa116ada8843e4 method=POST path=/api/auth/mfa/disable status_code=200 duration_ms=3.55
+2026-10-13 09:15:08,489 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/disable "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+WARNING  equinesync.mailer:mailer.py:96 [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=e5b_b7dde66cff@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title…
+WARNING  equinesync.mailer:mailer.py:96 [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=e5b_b7dde66cff@example.com subject=Welcome to EquineSync preview=             <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>               <div style='font-family: Cormorant Ga…
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/signup "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/enroll "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/confirm "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/logout-all "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/disable "HTTP/1.1 200 OK"
+______________ test_second_factor_secrets_never_reach_the_browser ______________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:08,903 WARNING equinesync.mailer [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=e5b_ea3cb7b97c@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title… | rid=8db33f0d8b774c17ac542f3b24f137d0
+2026-10-13 09:15:08,904 WARNING equinesync.mailer [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=e5b_ea3cb7b97c@example.com subject=Welcome to EquineSync preview=             <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>               <div style='font-family: Cormorant Ga… | rid=8db33f0d8b774c17ac542f3b24f137d0
+2026-10-13 09:15:08,908 INFO equinesync.request request completed | rid=8db33f0d8b774c17ac542f3b24f137d0 method=POST path=/api/auth/signup status_code=200 duration_ms=380.58
+2026-10-13 09:15:08,908 INFO httpx HTTP Request: POST http://testserver/api/auth/signup "HTTP/1.1 200 OK"
+2026-10-13 09:15:08,930 INFO equinesync.request request completed | rid=e938f02b8a154a7488524d4636d3d888 method=POST path=/api/auth/mfa/enroll status_code=200 duration_ms=20.5
+2026-10-13 09:15:08,930 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/enroll "HTTP/1.1 200 OK"
+2026-10-13 09:15:08,933 INFO equinesync.request request completed | rid=91a0ff05e8954d478625e1f78f30305e method=POST path=/api/auth/mfa/confirm status_code=200 duration_ms=2.99
+2026-10-13 09:15:08,934 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/confirm "HTTP/1.1 200 OK"
+2026-10-13 09:15:09,330 INFO equinesync.request request completed | rid=acb82e43bb144207ba38c245c2dff346 method=POST path=/api/auth/login status_code=200 duration_ms=395.58
+2026-10-13 09:15:09,330 INFO httpx HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+2026-10-13 09:15:09,346 INFO equinesync.request request completed | rid=f03875eea0c54b39a26f816a63056e17 method=POST path=/api/auth/mfa/verify status_code=200 duration_ms=15.21
+2026-10-13 09:15:09,347 INFO httpx HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 200 OK"
+2026-10-13 09:15:09,360 INFO equinesync.request request completed | rid=397a73cdc3f544a5811f93f1b4404cd3 method=GET path=/api/auth/me status_code=200 duration_ms=12.43
+2026-10-13 09:15:09,361 INFO httpx HTTP Request: GET http://testserver/api/auth/me "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+WARNING  equinesync.mailer:mailer.py:96 [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=e5b_ea3cb7b97c@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title…
+WARNING  equinesync.mailer:mailer.py:96 [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=e5b_ea3cb7b97c@example.com subject=Welcome to EquineSync preview=             <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>               <div style='font-family: Cormorant Ga…
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/signup "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/enroll "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/confirm "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/login "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/mfa/verify "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/auth/me "HTTP/1.1 200 OK"
+--------------------------- Captured stderr teardown ---------------------------
+2026-10-13 09:15:09,994 INFO core.lifespan shutting down: closing database client
+---------------------------- Captured log teardown -----------------------------
+INFO     core.lifespan:lifespan.py:829 shutting down: closing database client
+=========================== short test summary info ============================
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql1_search_reads_users_with_the_summary_projection
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql2_account_view_reads_the_user_with_the_account_projection
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql3_horse_view_reads_the_trainer_with_the_summary_projection
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql4_facility_view_reads_members_with_the_member_projection
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql5_owner_lookup_projection_is_preserved_unchanged
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql6_every_assist_projection_constant_is_safe_and_the_builder_refuses_unsafe_lists
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_responses_audit_and_logs_carry_no_secret_and_keep_support_fields[projection-applied]
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_responses_audit_and_logs_carry_no_secret_and_keep_support_fields[projection-ignored-scrub-only]
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_reason_is_still_required_and_customers_are_still_refused
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_scrub_alone_removes_every_user_secret_at_any_depth
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_projections_reach_the_server_and_mongodb_returns_no_secret
+PASSED backend/tests/test_equinesync_admin_console.py::test_assist_reads_need_a_platform_role_and_a_reason_and_are_audited
+PASSED backend/tests/test_equinesync_admin_console.py::test_assist_reaches_any_account_any_horse_and_any_facility_across_barns
+PASSED backend/tests/test_equinesync_admin_console.py::test_assist_strips_secrets_and_flags_minor_data
+PASSED backend/tests/test_equinesync_admin_console.py::test_feature_usability_reports_function_activity_failures_and_support
+PASSED backend/tests/test_equinesync_admin_console.py::test_admin_and_barn_admin_are_named_distinctly
+PASSED backend/tests/test_admin_portal_admin1.py::test_admin_portal_exposes_no_mutations
+PASSED backend/tests/test_admin_portal_admin1.py::test_no_app_js_admin_path_collision
+PASSED backend/tests/test_admin_portal_admin7a.py::test_helpers_module_exposes_locked_surface
+PASSED backend/tests/test_admin_portal_admin7a.py::test_helpers_are_identical_to_portal_definitions
+PASSED backend/tests/test_admin_portal_admin7a.py::test_build_router_importable_from_package
+PASSED backend/tests/test_admin_portal_admin7a.py::test_all_locked_admin_portal_routes_present
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/me]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/health]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/kpis]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/subscription-health]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/activity]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/users]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/platform-roles]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/users/{user_id}]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/approvals]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/facilities]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/facilities/{barn_id}]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/horses]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/horses/{horse_id}/ledger-summary]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/subscriptions]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/subscriptions/{admin_ref}]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/billing-events]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/payments]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/dunning]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/audit-logs]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/audit-logs/{audit_ref}]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/support]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/support/{ticket_ref}]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/alerts]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/reports/usage]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/reports/subscriptions]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/reports/facilities]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/reports/export.csv]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/integrations]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/integrations/{slug}]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/settings]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/assist/search]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/assist/accounts/{user_id}]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/assist/horses/{horse_id}]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/assist/facilities/{barn_id}]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/assist/features]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_get_routes_accept_get[/api/admin/portal/assist/naming]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_post_routes_accept_post[/api/admin/portal/users/{user_id}/approve]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_post_routes_accept_post[/api/admin/portal/users/{user_id}/reject]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_post_routes_accept_post[/api/admin/portal/users/{user_id}/suspend]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_post_routes_accept_post[/api/admin/portal/users/{user_id}/reactivate]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_post_routes_accept_post[/api/admin/portal/users/{user_id}/request-info]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_post_routes_accept_post[/api/admin/portal/support/{ticket_ref}/status]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_post_routes_accept_post[/api/admin/portal/support/{ticket_ref}/assign]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_post_routes_accept_post[/api/admin/portal/support/{ticket_ref}/notes]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_post_routes_accept_post[/api/admin/portal/facilities/{barn_id}/disable]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_post_routes_accept_post[/api/admin/portal/facilities/{barn_id}/reenable]
+PASSED backend/tests/test_admin_portal_admin7a.py::test_locked_patch_routes_accept_patch[/api/admin/portal/facilities/{barn_id}]
+PASSED backend/tests/test_admin_portal_admin7a2.py::test_reports_csv_roles_backend_frontend_mirror
+PASSED backend/tests/test_admin_portal_admin7a2.py::test_integrations_read_roles_backend_frontend_mirror
+PASSED backend/tests/test_admin_portal_admin7a2.py::test_settings_read_roles_backend_frontend_mirror
+PASSED backend/tests/test_admin_portal_admin7a2.py::test_reports_module_surface_contract
+PASSED backend/tests/test_admin_portal_admin7a2.py::test_integrations_module_surface_contract
+PASSED backend/tests/test_admin_portal_admin7a2.py::test_settings_module_surface_contract
+PASSED backend/tests/test_admin_portal_admin7a2.py::test_helpers_module_owns_implementations
+PASSED backend/tests/test_admin_portal_admin7a2.py::test_activity_exclude_prefixes_consolidated
+PASSED backend/tests/test_admin_portal_admin7a2.py::test_support_constants_at_module_scope
+PASSED backend/tests/test_admin_portal_admin7a2.py::test_alerts_constants_at_module_scope
+PASSED backend/tests/test_admin_portal_admin7a2.py::test_audit_logs_constants_at_module_scope
+PASSED backend/tests/test_admin_portal_admin7a2.py::test_facilities_constants_at_module_scope
+PASSED backend/tests/test_admin_portal_admin7a2.py::test_users_detail_barn_projection_excludes_subscription_id
+PASSED backend/tests/test_admin_portal_admin7a2.py::test_subscriptions_uses_ctx_facility_label_map
+PASSED backend/tests/test_admin_portal_route_lock_guard.py::test_no_admin_portal_route_decorator_is_unlocked
+PASSED backend/tests/test_admin_portal_route_lock_guard.py::test_no_locked_route_is_orphaned
+PASSED backend/tests/test_admin_portal_route_lock_guard.py::test_route_lock_total_count_matches_founder_decision
+PASSED backend/tests/test_admin_portal_route_lock_guard.py::test_every_admin_portal_decorator_lives_in_a_surface_module
+PASSED backend/tests/test_platform_role_isolation.py::test_public_sign_up_ignores_a_platform_role_in_the_request
+PASSED backend/tests/test_platform_role_isolation.py::test_no_route_sets_accepts_or_copies_platform_role
+PASSED backend/tests/test_platform_role_isolation.py::test_bootstrap_script_refuses_an_unknown_role_before_touching_the_database
+PASSED backend/tests/test_platform_role_isolation.py::test_a_barn_admin_without_a_platform_role_is_refused_by_the_portal_with_an_audit_denial
+PASSED backend/tests/test_platform_role_isolation.py::test_the_holders_page_lists_platform_roles_for_super_admin_and_the_auditor
+PASSED backend/tests/test_platform_role_isolation.py::test_section_maps_and_sidebar_carry_the_page_for_super_admin_and_the_auditor
+PASSED backend/tests/test_platform_role_isolation.py::test_program_admin_is_retired_and_clients_never_see_a_bare_admin
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/billing/overview-None]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/billing/subscriptions-None]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/billing/subscriptions/sub-1-None]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/billing/stuck-events-None]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/billing/stuck-emails-None]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/barns-None]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_barn_admin_is_refused_on_every_cross_barn_route[post-/api/admin/users/u-1/grant-facility-access-body6]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_barn_admin_is_refused_on_every_cross_barn_route[post-/api/admin/subscriptions/email-pass-None]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/review-queue-None]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_barn_admin_is_refused_on_every_cross_barn_route[get-/api/admin/review-queue/history-None]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_barn_admin_is_refused_on_every_cross_barn_route[post-/api/admin/review-queue/u-1/approve-None]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_barn_admin_is_refused_on_every_cross_barn_route[post-/api/admin/review-queue/u-1/reject-body11]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_barn_admin_is_refused_on_every_cross_barn_route[post-/api/admin/tenant-reset-body12]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_the_review_queue_opens_to_review_roles_and_never_returns_secret_fields
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_tenant_reset_is_the_super_admins_and_is_refused_in_production
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_billing_reads_open_to_platform_billing_roles
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_pending_or_rejected_account_is_blocked_outside_the_short_list[pending_review]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_pending_or_rejected_account_is_blocked_outside_the_short_list[rejected]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_pending_or_rejected_account_is_blocked_outside_the_short_list[ Pending_Review ]
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_an_active_account_is_never_blocked_by_the_pending_rule
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_get_current_user_applies_the_pending_rule_after_the_verification_check
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_barn_member_who_is_not_management_trainer_or_the_owner_cannot_edit_a_horse
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_nobody_changes_ownership_or_an_unknown_field_through_the_edit_route
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_the_owner_and_a_trainer_edit_descriptive_fields_and_only_management_assigns
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_invoice_creation_is_gated_to_staff_before_anything_is_read
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_the_legacy_admin_pages_redirect_and_the_reset_panel_is_the_super_admins
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_marketplace_signup_with_no_role_status_is_pending_and_an_invited_account_is_not
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_review_decision_is_written_to_the_audit_log
+PASSED backend/tests/test_role_scoping_audit_batch1.py::test_a_system_audit_row_belongs_to_no_barn
+PASSED backend/tests/test_owner_sees_everything.py::test_owner_ledger_is_the_full_ledger_despite_a_restrictive_policy
+PASSED backend/tests/test_owner_sees_everything.py::test_owner_reads_history_daily_checks_and_alerts
+PASSED backend/tests/test_owner_sees_everything.py::test_owner_summary_carries_full_sections_and_the_manager_note_on_the_owners_request
+PASSED backend/tests/test_owner_sees_everything.py::test_a_removed_custodian_gets_404_on_every_ledger_read
+PASSED backend/tests/test_owner_sees_everything.py::test_visibility_policy_writes_say_they_no_longer_apply_to_the_owner
+PASSED backend/tests/test_identity_e5b.py::test_second_factor_enrolment_challenge_recovery_and_disable
+PASSED backend/tests/test_identity_e5b.py::test_delegation_grants_a_capability_for_a_window_and_the_session_honours_it
+PASSED backend/tests/test_identity_e5b.py::test_enrolment_returns_a_qr_and_a_remembered_device_skips_the_code
+PASSED backend/tests/test_identity_e5b.py::test_second_factor_secrets_never_reach_the_browser
+PASSED backend/tests/test_service_register_and_stead.py::test_register_records_r2_atlas_and_supabase_as_approved_but_unused
+PASSED backend/tests/test_service_register_and_stead.py::test_register_carries_the_decided_retention_table_and_slas
+PASSED backend/tests/test_service_register_and_stead.py::test_rf14_reads_the_register_and_the_decision_docs_point_to_it
+PASSED backend/tests/test_service_register_and_stead.py::test_stead_note_records_supersession_until_an_accession_exists
+PASSED backend/tests/test_service_register_and_stead.py::test_repository_holds_no_stead_component
+PASSED backend/tests/test_service_register_and_stead.py::test_accession_record_is_byte_exact_and_stable
+PASSED backend/tests/test_service_register_and_stead.py::test_accession_cli_writes_the_record_and_touches_nothing_else
+139 passed, 23 deselected, 4 warnings in 21.26s

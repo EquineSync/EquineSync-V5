@@ -1,9 +1,10 @@
 # EquineSync Admin build: handoff (read first, update last)
 
 **Roles:** builder **Claude Code**; reviewer **Codex** (the Founder's assignment, 13 Oct 2026; Codex cites it as plan Revision 3.1, whose text is not in this repository). One active writer.
-**Active writer:** Claude Code. Records: worktree `.claude/worktrees/admin-apg00`, branch `claude/admin-portal-apg-00` (PR #399, not merged). P01-A: its own worktree and branch.
-**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026 (`APG-00_GATE_CLOSURE.md`). Next: APG-01 / ADM-002 / P01-A rev 2, on its own branch `claude/admin-portal-p01a`.
-**Source baseline:** `b4ee8ef` (`origin/main`, 13 Oct 2026). Production `45e02ee` (code = `2f86de3`). Staging `b4ee8ef`.
+**Active writer:** Claude Code. #399 merged as `67c341e`, so these records are on main; this follow-up is on branch `claude/admin-portal-records-2`. Merges: squash auto-merge to main pinned to the reviewed head (Founder instruction, 13 Oct).
+**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open: ADM-002 / P01-A **merged** (`b7d39b1`, #400) and on staging. The staging tooling is **technically approved** by Codex at `e21aed4` (plan revision 4; 33 script tests; 63 focused checks; script sha256 `81204f49…`). Next: merge #401 under the standing method, then the bounded staging capture once the access in the plan is available. Evidence goes to Codex. ADM-002 stays In progress.
+**APG-00 source baseline (historical snapshot, 13 Oct 2026):** `b4ee8ef`; production then `45e02ee` (code = `2f86de3`), staging then `b4ee8ef`.
+**Latest observed deployment (13 Oct 2026, 15:14Z):** staging (Gate D app-development) on `main` after `67c341e` (#399, docs); P01-A code since `b7d39b1` (deploy run `38418556935`, Render `dep-db74fvgm7kps73c0fpg0`). Production unchanged at `45e02ee` (promotion 73); no promotion authorized.
 **Document identity:** reviewed set `a5fca9ad…` = `2f5efc6`; corrected set `bfb2d49d…` = `efe7ab1` (Codex re-reviewed: READY_FOR_FOUNDER_ACCEPTANCE); rev 3 (N-01/N-02 wording plus review record) = the next commit, whose hash is in its commit message.
 **Review state:** Codex re-review of `efe7ab1`: READY_FOR_FOUNDER_ACCEPTANCE. Rev 3 (`98d27c3`) applied N-01/N-02 wording only. **Founder acceptance recorded:** D-11 and D-13, "Once changes above made - founder approved", 13 Oct 2026. Not merge, release or deployment authority. Historical reviews in `APG-00_REVIEW.md`.
 **Canonical records:** `APG_BACKLOG.csv`, `APG_GATE_REGISTER.csv`, `APG_DECISION_LOG.md`, `APG-00_REVIEW.md`. The dated pack is in `pack_2026-10-13/` (unchanged; `shasum -a 256 -c SHA256SUMS.txt`). Codex review copies are in `reviews/codex_2026-10-13/`.
@@ -88,6 +89,14 @@ Present (13): Dashboard, Users, Platform Roles, Facilities, Horses, Subscription
 
 ## Next actions
 
-1. **P01-A built:** PR #400 (code `a17054e`, evidence `fbbed31`), ready for Codex code review. Finding F-P01A-1 (owner lookup lacks `minor_status`) is proposed as a separate small packet.
-2. **Codex** reviews P01-A. It reviews only and does not write.
-3. **Founder decisions still open:** D-12 (merge PR #399; also needs GitHub's required approval); D-03, D-06, D-08 and D-02 before P01-D, P01-F, P01-E and P01-H; D-14 deferred to the grant-restoration packet; D-01/D-01b/D-01c before trusted metric publication.
+1. **#401:** Codex APPROVED `e21aed4` (stored under `reviews/codex_pr401_approval_e21aed4_2026-10-13/`). Merge by squash auto-merge pinned to the head, after GitHub approval and checks. Later commits on #401 are records only; the script and test hashes stay as reviewed.
+2. **Staging specimens:** after that review, the script is run from a terminal holding the access listed in the plan's access table. No new scope approval is needed. Ask only for a specific missing item.
+3. **Claude Code:** P01-I (revision 2), P01-B (ADM-004), P01-C (ADM-003 part 1) and P01-G (ADM-009) are dependency-ready and need no open decision.
+4. **Decisions still open, each attached to its dependent work:**
+   - D-03 → P01-D (admin MFA policy)
+   - D-06 → P01-F (MRR policy)
+   - D-08 → P01-E (audit failure policy)
+   - D-02 → P01-H (target role policy)
+   - D-01 / D-01b / D-01c → canonical customer account, multi-facility grouping and `population` flag, before trusted metric publication (ADM-008 totals labelled "customer", ADM-011, ADM-034+)
+   - D-14 → deferred to P03-GRANT
+   - D-04, D-05, D-09 → their own later packets

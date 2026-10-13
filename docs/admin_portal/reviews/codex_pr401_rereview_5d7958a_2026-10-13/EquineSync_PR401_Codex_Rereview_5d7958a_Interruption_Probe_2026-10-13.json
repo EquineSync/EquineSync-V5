@@ -1,0 +1,20 @@
+{
+  "scope": "Offline fakes only; no Render, MongoDB or HTTP connection",
+  "head": "5d7958ac10b9c09dbd5982395c4084d53a60d35a",
+  "source_sha256": "1d40f8d222d2a728b1d4bfd73ff91dc6259164f5c15f7cb3f68f8f13dc8a9dd1",
+  "case": "operator cancels MFA prompt with KeyboardInterrupt after seeding",
+  "result": {
+    "escaped_exception": "KeyboardInterrupt",
+    "manifest_written": false,
+    "remaining_rows": {
+      "users": 0,
+      "barns": 0,
+      "horses": 0,
+      "support_tickets": 0,
+      "refresh_tokens": 0,
+      "notifications": 0
+    },
+    "database_client_closed": true,
+    "http_client_closed": true
+  }
+}

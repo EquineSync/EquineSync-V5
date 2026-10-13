@@ -1,0 +1,191 @@
+.F.F......F                                                              [100%]
+=================================== FAILURES ===================================
+_______ test_ql2_account_view_reads_the_user_with_the_account_projection _______
+
+    def test_ql2_account_view_reads_the_user_with_the_account_projection():
+        db, log = _db()
+        view = asyncio.run(assist.account_view(db, "fx-u-secret"))
+        projs = _user_projections(log)
+>       assert projs == [assist.ACCOUNT_PROJECTION]
+E       AssertionError: assert [{'_id': 0}] == [{'_id': 0, '..._at': 1, ...}]
+E         
+E         At index 0 diff: {'_id': 0} != {'_id': 0, 'id': 1, 'email': 1, 'full_name': 1, 'role': 1, 'role_status': 1, 'platform_role': 1, 'barn_id': 1, 'profile_type': 1, 'enrollment_path': 1, 'created_at': 1, 'account_status': 1, 'email_verified': 1, 'workspace': 1, 'minor_status': 1, 'mfa_enabled': 1, 'last_login_at': 1, 'profile': 1}
+E         Use -v to get more diff
+
+backend/tests/test_assist_query_projection_p01a.py:167: AssertionError
+_______ test_ql4_facility_view_reads_members_with_the_member_projection ________
+
+    def test_ql4_facility_view_reads_members_with_the_member_projection():
+        db, log = _db()
+        view = asyncio.run(assist.facility_view(db, "fx-b-1"))
+>       assert _user_projections(log) == [assist.MEMBER_PROJECTION]
+E       AssertionError: assert [{'_id': 0}] == [{'_id': 0, '...ail': 1, ...}]
+E         
+E         At index 0 diff: {'_id': 0} != {'_id': 0, 'id': 1, 'email': 1, 'full_name': 1, 'role': 1, 'role_status': 1, 'platform_role': 1, 'barn_id': 1, 'profile_type': 1, 'enrollment_path': 1, 'created_at': 1, 'minor_status': 1, 'last_login_at': 1}
+E         Use -v to get more diff
+
+backend/tests/test_assist_query_projection_p01a.py:185: AssertionError
+_______ test_projections_reach_the_server_and_mongodb_returns_no_secret ________
+
+_require_mongo = None, _captured_audit = []
+
+    def test_projections_reach_the_server_and_mongodb_returns_no_secret(_require_mongo, _captured_audit):
+        from motor.motor_asyncio import AsyncIOMotorClient
+        from pymongo import monitoring
+    
+        class Listener(monitoring.CommandListener):
+            def __init__(self):
+                self.finds: List[Dict[str, Any]] = []
+    
+            def started(self, event):
+                if event.command_name == "find":
+                    self.finds.append({"collection": event.command.get("find"),
+                                       "filter": dict(event.command.get("filter") or {}),
+                                       "projection": dict(event.command.get("projection") or {})})
+    
+            def succeeded(self, event):
+                pass
+    
+            def failed(self, event):
+                pass
+    
+        async def run():
+            listener = Listener()
+            client = AsyncIOMotorClient(os.environ.get("MONGO_URL", "mongodb://localhost:27017"),
+                                        serverSelectionTimeoutMS=5000, event_listeners=[listener])
+            name = f"equinesync_test_p01a_{uuid.uuid4().hex[:8]}"
+            mdb = client[name]
+            try:
+                await mdb.users.insert_many([dict(SUPPORT), copy.deepcopy(SECRET_USER), copy.deepcopy(OWNER)])
+                await mdb.barns.insert_one(dict(BARN))
+                await mdb.horses.insert_one(dict(HORSE))
+                await mdb.subscriptions.insert_one(dict(SUBSCRIPTION))
+                listener.finds.clear()
+                views = [await assist.search_accounts(mdb, "Fixture Secret"),
+                         await assist.account_view(mdb, "fx-u-secret"),
+                         await assist.horse_view(mdb, "fx-h-1"),
+                         await assist.facility_view(mdb, "fx-b-1")]
+                raw = await mdb.users.find_one({"id": "fx-u-secret"}, assist.ACCOUNT_PROJECTION)
+                return listener.finds, views, raw
+            finally:
+                await client.drop_database(name)
+                client.close()
+    
+        finds, views, raw = asyncio.run(run())
+        user_finds = [f for f in finds if f["collection"] == "users"]
+        assert len(user_finds) >= 5, user_finds  # search, account, owner, trainer, members (+ the raw check)
+        for f in user_finds:
+>           _assert_safe_projection(f["projection"])
+
+backend/tests/test_assist_query_projection_p01a.py:338: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+proj = {'_id': 0}
+
+    def _assert_safe_projection(proj: Any) -> None:
+        assert isinstance(proj, dict) and proj, f"QL-6: projection must not be empty or None: {proj!r}"
+        assert proj.get("_id") == 0, proj
+        included = [k for k in proj if k != "_id"]
+        # {"_id": 0} alone means every field but _id: a full-row read.
+>       assert included, f"QL-6: projection must name at least one field: {proj!r}"
+E       AssertionError: QL-6: projection must name at least one field: {'_id': 0}
+E       assert []
+
+backend/tests/test_assist_query_projection_p01a.py:144: AssertionError
+--------------------------- Captured stderr teardown ---------------------------
+2026-10-13 09:15:55,652 INFO core.lifespan shutting down: closing database client
+---------------------------- Captured log teardown -----------------------------
+INFO     core.lifespan:lifespan.py:829 shutting down: closing database client
+=============================== warnings summary ===============================
+backend/tests/test_assist_query_projection_p01a.py::test_ql1_search_reads_users_with_the_summary_projection
+  /Users/rianray/EquineSync-V5/.claude/worktrees/admin-p01a/backend/core/lifespan.py:161: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+backend/tests/test_assist_query_projection_p01a.py::test_ql1_search_reads_users_with_the_summary_projection
+backend/tests/test_assist_query_projection_p01a.py::test_ql1_search_reads_users_with_the_summary_projection
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+backend/tests/test_assist_query_projection_p01a.py::test_ql1_search_reads_users_with_the_summary_projection
+  /Users/rianray/EquineSync-V5/.claude/worktrees/admin-p01a/backend/core/lifespan.py:827: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+==================================== PASSES ====================================
+___________ test_ql1_search_reads_users_with_the_summary_projection ____________
+---------------------------- Captured stderr setup -----------------------------
+2026-10-13 09:15:51,121 WARNING core.billing_provisioning STRIPE_API_KEY not set — skipping Stripe provisioning. Local catalog rows still upserted with configured Stripe Price IDs.
+2026-10-13 09:15:55,087 INFO core.lifespan startup complete: env=development db_ok=True indexes_ensured=True index_blocks_failed=none index_blocks_skipped=owner_digest,retention task_materializer=False notifications=False owner_digest=False weekly_recap=False auto_nudges=False subscription_emails=False dunning_tick=False community_help_escalation=False retention_job=False retention_apply=False sms_send=False push_send=False
+_ test_responses_audit_and_logs_carry_no_secret_and_keep_support_fields[projection-applied] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:55,225 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:15:55,227 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=Fixture "HTTP/1.1 200 OK"
+2026-10-13 09:15:55,231 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:15:55,232 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+2026-10-13 09:15:55,233 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:15:55,234 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/horses/fx-h-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+2026-10-13 09:15:55,236 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:15:55,237 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/fx-b-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=Fixture "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/horses/fx-h-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/fx-b-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+_ test_responses_audit_and_logs_carry_no_secret_and_keep_support_fields[projection-ignored-scrub-only] _
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:55,276 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:15:55,280 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=Fixture "HTTP/1.1 200 OK"
+2026-10-13 09:15:55,280 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:15:55,282 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+2026-10-13 09:15:55,285 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:15:55,287 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/horses/fx-h-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+2026-10-13 09:15:55,287 DEBUG asyncio Using selector: KqueueSelector
+2026-10-13 09:15:55,292 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/fx-b-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/search?q=Fixture "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/horses/fx-h-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+DEBUG    asyncio:selector_events.py:54 Using selector: KqueueSelector
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/facilities/fx-b-1?reason=ticket%20FX-T-NEW "HTTP/1.1 200 OK"
+________ test_reason_is_still_required_and_customers_are_still_refused _________
+----------------------------- Captured stderr call -----------------------------
+2026-10-13 09:15:55,330 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret "HTTP/1.1 422 Unprocessable Entity"
+2026-10-13 09:15:55,368 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret "HTTP/1.1 422 Unprocessable Entity"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/assist/accounts/fx-u-secret?reason=ticket%20FX-T-NEW "HTTP/1.1 403 Forbidden"
+=========================== short test summary info ============================
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql1_search_reads_users_with_the_summary_projection
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql3_horse_view_reads_the_trainer_with_the_summary_projection
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql5_owner_lookup_projection_is_preserved_unchanged
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_ql6_every_assist_projection_constant_is_safe_and_the_builder_refuses_unsafe_lists
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_responses_audit_and_logs_carry_no_secret_and_keep_support_fields[projection-applied]
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_responses_audit_and_logs_carry_no_secret_and_keep_support_fields[projection-ignored-scrub-only]
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_reason_is_still_required_and_customers_are_still_refused
+PASSED backend/tests/test_assist_query_projection_p01a.py::test_scrub_alone_removes_every_user_secret_at_any_depth
+FAILED backend/tests/test_assist_query_projection_p01a.py::test_ql2_account_view_reads_the_user_with_the_account_projection
+FAILED backend/tests/test_assist_query_projection_p01a.py::test_ql4_facility_view_reads_members_with_the_member_projection
+FAILED backend/tests/test_assist_query_projection_p01a.py::test_projections_reach_the_server_and_mongodb_returns_no_secret
+3 failed, 8 passed, 4 warnings in 12.93s

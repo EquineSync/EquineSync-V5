@@ -1,0 +1,159 @@
+# P01-A staging script dry run, rework 3 (builder, 2026-10-13T17:31:33Z)
+# Offline: placeholder db name and service id; RENDER_API_KEY and MONGO_URL unset; --check-binding NOT used.
+# Exit status 0. The dry run prints its plan, opens no connection and writes no evidence file.
+
+{
+ "run": "2637b69a",
+ "search_term": "APG P01A 2637b69a",
+ "binding": "not checked (use --check-binding)",
+ "rows": {
+  "users": [
+   {
+    "id": "apg-p01a-2637b69a-u-secret",
+    "email": "apg-p01a-2637b69a-u-secret@fixtures.equinesync.invalid",
+    "full_name": "APG P01A 2637b69a u-secret",
+    "role": "trainer",
+    "role_status": "active",
+    "account_status": "active",
+    "barn_id": "apg-p01a-2637b69a-b-1",
+    "workspace": "barn",
+    "email_verified": true,
+    "minor_status": "adult",
+    "mfa_enabled": false,
+    "profile": {
+     "notes": "synthetic fixture cus_1234567890abcdef"
+    },
+    "session_version": 0,
+    "fixture_provenance": "apg_synthetic",
+    "population": "synthetic",
+    "created_by_seed": "apg_fixtures",
+    "fixture_id": "apg-p01a-2637b69a-u-secret",
+    "apg_run_id": "2637b69a",
+    "created_at": "2026-10-13T17:31:33+00:00"
+   },
+   {
+    "id": "apg-p01a-2637b69a-u-owner",
+    "email": "apg-p01a-2637b69a-u-owner@fixtures.equinesync.invalid",
+    "full_name": "APG P01A 2637b69a u-owner",
+    "role": "horse_owner",
+    "role_status": "active",
+    "account_status": "active",
+    "barn_id": "apg-p01a-2637b69a-b-1",
+    "workspace": "barn",
+    "email_verified": true,
+    "minor_status": "adult",
+    "mfa_enabled": false,
+    "profile": {
+     "notes": "synthetic fixture cus_1234567890abcdef"
+    },
+    "session_version": 0,
+    "fixture_provenance": "apg_synthetic",
+    "population": "synthetic",
+    "created_by_seed": "apg_fixtures",
+    "fixture_id": "apg-p01a-2637b69a-u-owner",
+    "apg_run_id": "2637b69a",
+    "created_at": "2026-10-13T17:31:33+00:00"
+   },
+   {
+    "id": "apg-p01a-2637b69a-u-cust",
+    "email": "apg-p01a-2637b69a-u-cust@fixtures.equinesync.invalid",
+    "full_name": "APG P01A 2637b69a u-cust",
+    "role": "horse_owner",
+    "role_status": "active",
+    "account_status": "active",
+    "barn_id": "apg-p01a-2637b69a-w-cust",
+    "workspace": "barn",
+    "email_verified": true,
+    "minor_status": "adult",
+    "mfa_enabled": false,
+    "session_version": 0,
+    "fixture_provenance": "apg_synthetic",
+    "population": "synthetic",
+    "created_by_seed": "apg_fixtures",
+    "fixture_id": "apg-p01a-2637b69a-u-cust",
+    "apg_run_id": "2637b69a",
+    "created_at": "2026-10-13T17:31:33+00:00"
+   },
+   {
+    "id": "apg-p01a-2637b69a-u-badmin",
+    "email": "apg-p01a-2637b69a-u-badmin@fixtures.equinesync.invalid",
+    "full_name": "APG P01A 2637b69a u-badmin",
+    "role": "admin",
+    "role_status": "active",
+    "account_status": "active",
+    "barn_id": "apg-p01a-2637b69a-b-1",
+    "workspace": "barn",
+    "email_verified": true,
+    "minor_status": "adult",
+    "mfa_enabled": false,
+    "session_version": 0,
+    "fixture_provenance": "apg_synthetic",
+    "population": "synthetic",
+    "created_by_seed": "apg_fixtures",
+    "fixture_id": "apg-p01a-2637b69a-u-badmin",
+    "apg_run_id": "2637b69a",
+    "created_at": "2026-10-13T17:31:33+00:00"
+   }
+  ],
+  "barns": [
+   {
+    "id": "apg-p01a-2637b69a-b-1",
+    "name": "APG P01A 2637b69a Barn",
+    "status": "active",
+    "fixture_provenance": "apg_synthetic",
+    "population": "synthetic",
+    "created_by_seed": "apg_fixtures",
+    "fixture_id": "apg-p01a-2637b69a-b-1",
+    "apg_run_id": "2637b69a",
+    "created_at": "2026-10-13T17:31:33+00:00"
+   }
+  ],
+  "horses": [
+   {
+    "id": "apg-p01a-2637b69a-h-1",
+    "barn_id": "apg-p01a-2637b69a-b-1",
+    "name": "APG P01A 2637b69a Horse",
+    "primary_owner_id": "apg-p01a-2637b69a-u-owner",
+    "trainer_id": "apg-p01a-2637b69a-u-secret",
+    "fixture_provenance": "apg_synthetic",
+    "population": "synthetic",
+    "created_by_seed": "apg_fixtures",
+    "fixture_id": "apg-p01a-2637b69a-h-1",
+    "apg_run_id": "2637b69a",
+    "created_at": "2026-10-13T17:31:33+00:00"
+   }
+  ],
+  "support_tickets": [
+   {
+    "id": "apg-p01a-2637b69a-t-1",
+    "barn_id": "apg-p01a-2637b69a-b-1",
+    "status": "new",
+    "title": "APG P01A 2637b69a ticket",
+    "submitter_user_id": "apg-p01a-2637b69a-u-owner",
+    "fixture_provenance": "apg_synthetic",
+    "population": "synthetic",
+    "created_by_seed": "apg_fixtures",
+    "fixture_id": "apg-p01a-2637b69a-t-1",
+    "apg_run_id": "2637b69a",
+    "created_at": "2026-10-13T17:31:33+00:00"
+   }
+  ]
+ },
+ "sentinel_fields_on_targets": [
+  "mfa_pending_secret",
+  "mfa_recovery_hashes",
+  "mfa_secret",
+  "mfa_trusted_devices",
+  "password_hash",
+  "refresh_tokens"
+ ],
+ "markers": {
+  "fixture_provenance": "apg_synthetic",
+  "population": "synthetic",
+  "created_by_seed": "apg_fixtures",
+  "apg_run_id": "2637b69a"
+ },
+ "operator": "existing login (email given)",
+ "sessions": "only this run's sessions are revoked"
+}
+dry run: nothing written.

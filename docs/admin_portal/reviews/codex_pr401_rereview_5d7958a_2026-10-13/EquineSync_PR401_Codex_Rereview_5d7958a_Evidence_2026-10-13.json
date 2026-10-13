@@ -1,0 +1,697 @@
+{
+  "reviewed_at_utc": "2026-10-13T16:39:30.335545+00:00",
+  "head": "5d7958ac10b9c09dbd5982395c4084d53a60d35a",
+  "base": "67c341e2a49bb42592b1aaa273777c43be0e8917",
+  "prior_reviewed_head": "cf8374326a5ef2f1918389fae56186e164d2bc76",
+  "recommendation": "REWORK",
+  "pr": {
+    "autoMergeRequest": null,
+    "baseRefOid": "67c341e2a49bb42592b1aaa273777c43be0e8917",
+    "headRefOid": "5d7958ac10b9c09dbd5982395c4084d53a60d35a",
+    "mergeStateStatus": "BLOCKED",
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T15:57:11Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38426235663/job/115396246599",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-13T15:55:51Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T16:03:54Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38426235663/job/115396247211",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-13T15:55:51Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T15:57:55Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38426235663/job/115396246942",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-13T15:55:51Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T15:58:44Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38426235663/job/115396247262",
+        "name": "Frontend build",
+        "startedAt": "2026-10-13T15:55:51Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-13T15:57:27Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/8c2m6tPf2VDwsDq9mx8GWso24TW6"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T15:57:29Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-13T15:57:29Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ],
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/401"
+  },
+  "source_sha256": "1d40f8d222d2a728b1d4bfd73ff91dc6259164f5c15f7cb3f68f8f13dc8a9dd1",
+  "changed_since_prior_review": {
+    "backend/scripts/apg_p01a_staging_specimens.py": "1d40f8d222d2a728b1d4bfd73ff91dc6259164f5c15f7cb3f68f8f13dc8a9dd1",
+    "backend/tests/test_apg_p01a_staging_specimens_script.py": "2749ebed67567b3c24ad2e4babc5c1b29085cf06cee81de5bacd5ddfabfba5dd",
+    "docs/admin_portal/HANDOFF.md": "3633eb525fb4d794d7cd852c8062ddd9569e2a61ef2860efa1da49b9da50cde4",
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md": "43754c128175000ec54d86c337c1b624d5fba814d60ae129e7be68b66c839eb6",
+    "docs/admin_portal/evidence/P01-A/P01-A_STAGING_DRY_RUN_2026-10-13.txt": "70935ea97e3d1a068bc1a91673325048221fd4b27bf7766f5ce25dc78d39b13b",
+    "docs/admin_portal/evidence/P01-A/P01-A_STAGING_SPECIMEN_PLAN.md": "a48472b88903e5fc95b1fa232ee758bbf6bf3c15686db27049d0473bbc8ec94c",
+    "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/Claude_Code_PR401_Codex_Rereview_cf83743_Followup_2026-10-13.md": "3767f864a549a8ff6afd16ae8710502ac844c11c3f02bcebecc487f577fec273",
+    "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_2026-10-13.md": "ea84d75f160df235140d0c2b0c59cedeffd42e63aec32eea2fa2ea1bdc3819fd",
+    "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Checks_2026-10-13.log": "1879735e9b7f281fc2183077f2bdd7d7d16ec233751813e394881107d12fcdc3",
+    "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Checks_2026-10-13.xml": "8401b837485d336e0f579c0a3e838bcdce4cee40d0785d828fcaaeadf9e7b508",
+    "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Dry_Run_2026-10-13.txt": "914fa9f5526c7d3c72ab84e0c0f6a673fd367dc41a719ae7880a12e5f41e03b6",
+    "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Evaluator_Probes.py": "228384233a4b3bdacaf055b76a74b83a3cac69f911af60754e26e3ca5c0db575",
+    "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Evaluator_Probes_2026-10-13.json": "88743ec8aac364109116eed5a6a69afed6c6f330082ccece08b40c97e413a9c2",
+    "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Evidence_2026-10-13.json": "a991ffafc8ec670374cb5503501469440d9464a0dc9c5d542a2b2a82a9f32b81",
+    "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Pack_README.txt": "a09584751a9fa337587e7556cadd6cd869ad66c229583c573659cd5d2f1576f5",
+    "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Security_Probes.py": "9dbfb7d9cc4d32c7a6d54d2c3efa170ce4230335a34050714912ded08ad98a25",
+    "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Security_Probes_2026-10-13.json": "dd32ba72e36cb45564efab28cc424084078fea7096b289ee107134667e10c2ed",
+    "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/SHA256SUMS.txt": "c4846f0159e4bf2a825fbfc7bf9febb9062c753adec62983c4c94922ff16f596"
+  },
+  "resolved": [
+    "R-D01",
+    "R-D02a",
+    "R-D02b",
+    "R-D02d",
+    "R-D02e"
+  ],
+  "required": [
+    "R-D02c uncertain insert reconciliation and interruption evidence",
+    "R-S01 refresh-session revocation verification"
+  ],
+  "local_checks": {
+    "label": "regression",
+    "repo": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00",
+    "head": "5d7958ac10b9c09dbd5982395c4084d53a60d35a",
+    "started_at_utc": "2026-10-13T16:32:46.413719+00:00",
+    "command": [
+      "/Users/rianray/EquineSync-V5/.venv/bin/python",
+      "-m",
+      "pytest",
+      "backend/tests/test_service_register_and_stead.py",
+      "backend/tests/test_platform_role_isolation.py",
+      "backend/tests/test_equinesync_admin_console.py",
+      "backend/tests/test_assist_query_projection_p01a.py",
+      "backend/tests/test_apg_p01a_staging_specimens_script.py",
+      "-m",
+      "not live",
+      "-q",
+      "-rA",
+      "-p",
+      "no:cacheprovider",
+      "--basetemp",
+      "/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr401_rereview_5d7958a/regression_tmp",
+      "--junitxml",
+      "/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr401_rereview_5d7958a/regression.xml"
+    ],
+    "exit_code": 0,
+    "environment": {
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+      "PYTHONPATH": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend:/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/tests:/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr401_rereview_5d7958a",
+      "APP_ENV": "test",
+      "DB_NAME": "equinesync_test_codex_p01a_dad46b83d5c64206b652a3f4fdac2ff8",
+      "MONGO_URL": "mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=5000",
+      "JWT_SECRET": "equinesync-test-jwt-secret-not-for-production-use",
+      "RATE_LIMIT_ENABLED": "false",
+      "RESEND_API_KEY": "",
+      "STRIPE_API_KEY": "",
+      "STRIPE_WEBHOOK_SECRET": "",
+      "TWILIO_SMS_ENABLED": "false",
+      "AUTO_SEED": "false",
+      "AUTO_SEED_ENABLED": "false",
+      "PYTHON_DOTENV_DISABLED": "1",
+      "REACT_APP_BACKEND_URL": "http://127.0.0.1:1",
+      "DISABLE_NOTIFICATIONS": "true",
+      "DISABLE_TASK_MATERIALIZER": "true",
+      "DISABLE_PROVIDER_INVOICE_AUTOMATION": "true",
+      "DISABLE_DUNNING_TICK": "true",
+      "DISABLE_COMMUNITY_HELP_ESCALATION": "true",
+      "DISABLE_AUTO_NUDGES": "true",
+      "DISABLE_BARN_RECURRING_AUTOMATION": "true",
+      "DISABLE_OWNER_WEEKLY_RECAP": "true",
+      "DISABLE_RETENTION_JOB": "true",
+      "DISABLE_CARE_REMINDERS": "true",
+      "DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER": "true",
+      "DISABLE_OWNER_DIGEST": "true"
+    },
+    "scope": "Local MongoDB, isolated UUID database, synthetic data; no deployed API or provider exercised"
+  },
+  "local_summary": "54 passed; 4 existing deprecation warnings; 24.94s; isolated local MongoDB only",
+  "lint": {
+    "command": [
+      "/Users/rianray/EquineSync-V5/.venv/bin/python",
+      "-m",
+      "flake8",
+      "--max-line-length=120",
+      "backend/scripts/apg_p01a_staging_specimens.py",
+      "backend/tests/test_apg_p01a_staging_specimens_script.py"
+    ],
+    "exit_code": 0
+  },
+  "dry_run": {
+    "command": [
+      "/Users/rianray/EquineSync-V5/.venv/bin/python",
+      "backend/scripts/apg_p01a_staging_specimens.py",
+      "--api-origin",
+      "https://equinesync-api-app-development.onrender.com",
+      "--db-name",
+      "equinesync_review_placeholder",
+      "--confirm-db-name",
+      "equinesync_review_placeholder",
+      "--render-service-id",
+      "srv-review-placeholder",
+      "--operator-email",
+      "operator@fixtures.equinesync.invalid",
+      "--evidence-out",
+      "/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr401_rereview_5d7958a/must_not_exist.json"
+    ],
+    "exit_code": 0,
+    "no_evidence_file": true,
+    "no_sentinel_values": true,
+    "binding": "not checked; offline placeholders; no apply or check-binding",
+    "output_lines": 155
+  },
+  "probes": {
+    "security_probes": {
+      "head": "5d7958ac10b9c09dbd5982395c4084d53a60d35a",
+      "source_path": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/scripts/apg_p01a_staging_specimens.py",
+      "source_sha256": "1d40f8d222d2a728b1d4bfd73ff91dc6259164f5c15f7cb3f68f8f13dc8a9dd1",
+      "created_at": "2026-10-13T16:35:37.096130+00:00",
+      "scope": "offline fake-only probes; no external network or real database",
+      "collision_resolved": {
+        "outcome": "refused_collision",
+        "mutation_calls": [],
+        "preexisting_preserved": true
+      },
+      "independent_cleanup_resolved": {
+        "manifest": {
+          "run": "offline01",
+          "started_at": "2026-10-13T00:00:00+00:00",
+          "outcome": "failed",
+          "owned": {
+            "users": [
+              "apg-p01a-offline01-u-secret",
+              "apg-p01a-offline01-u-owner",
+              "apg-p01a-offline01-u-cust",
+              "apg-p01a-offline01-u-badmin"
+            ],
+            "barns": [
+              "apg-p01a-offline01-b-1"
+            ],
+            "horses": [
+              "apg-p01a-offline01-h-1"
+            ],
+            "support_tickets": [
+              "apg-p01a-offline01-t-1"
+            ]
+          },
+          "errors": {
+            "primary": {
+              "type": "RuntimeError",
+              "message": "sign-in failed (status 401)"
+            },
+            "cleanup": [
+              {
+                "collection": "users",
+                "type": "RuntimeError",
+                "message": "offline: cleanup delete failed on users"
+              }
+            ],
+            "session_revocation": []
+          },
+          "sessions_revoked_attempted": 0,
+          "sender_check": {
+            "notifications_for_fixture_users": 0,
+            "runtime_log_grep": "pending (operator)"
+          },
+          "cleanup": {
+            "removed": {
+              "users": "unknown",
+              "barns": 1,
+              "horses": 1,
+              "support_tickets": 1,
+              "refresh_tokens(fixture users)": 0
+            },
+            "residual": {
+              "users": 4,
+              "barns": 0,
+              "horses": 0,
+              "support_tickets": 0
+            }
+          },
+          "ended_at": "2026-10-13T00:00:00+00:00"
+        },
+        "database_row_counts": {
+          "users": 4,
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0,
+          "refresh_tokens": 0,
+          "notifications": 0
+        },
+        "mutation_calls": [
+          [
+            "users",
+            "insert"
+          ],
+          [
+            "users",
+            "insert"
+          ],
+          [
+            "users",
+            "insert"
+          ],
+          [
+            "users",
+            "insert"
+          ],
+          [
+            "barns",
+            "insert"
+          ],
+          [
+            "horses",
+            "insert"
+          ],
+          [
+            "support_tickets",
+            "insert"
+          ],
+          [
+            "users",
+            "delete",
+            {
+              "apg_run_id": "offline01",
+              "fixture_provenance": "apg_synthetic",
+              "id": {
+                "$in": [
+                  "apg-p01a-offline01-u-secret",
+                  "apg-p01a-offline01-u-owner",
+                  "apg-p01a-offline01-u-cust",
+                  "apg-p01a-offline01-u-badmin"
+                ]
+              }
+            }
+          ],
+          [
+            "barns",
+            "delete",
+            {
+              "apg_run_id": "offline01",
+              "fixture_provenance": "apg_synthetic",
+              "id": {
+                "$in": [
+                  "apg-p01a-offline01-b-1"
+                ]
+              }
+            }
+          ],
+          [
+            "horses",
+            "delete",
+            {
+              "apg_run_id": "offline01",
+              "fixture_provenance": "apg_synthetic",
+              "id": {
+                "$in": [
+                  "apg-p01a-offline01-h-1"
+                ]
+              }
+            }
+          ],
+          [
+            "support_tickets",
+            "delete",
+            {
+              "apg_run_id": "offline01",
+              "fixture_provenance": "apg_synthetic",
+              "id": {
+                "$in": [
+                  "apg-p01a-offline01-t-1"
+                ]
+              }
+            }
+          ],
+          [
+            "refresh_tokens",
+            "delete",
+            {
+              "user_id": {
+                "$in": [
+                  "apg-p01a-offline01-u-secret",
+                  "apg-p01a-offline01-u-owner",
+                  "apg-p01a-offline01-u-cust",
+                  "apg-p01a-offline01-u-badmin"
+                ]
+              }
+            }
+          ]
+        ]
+      },
+      "binding_mismatch_resolved": [
+        {
+          "case": "mismatch",
+          "refused": "local MONGO_URL does not address the staging service's database hosts"
+        },
+        {
+          "case": "missing",
+          "refused": "the staging service does not expose MONGO_URL and DB_NAME (identity missing)"
+        }
+      ],
+      "accepted_insert_then_acknowledgement_failure": {
+        "return_code": 1,
+        "escaped_exception": null,
+        "make_db": 1,
+        "db_client_closed": true,
+        "evidence_written": true,
+        "manifest": {
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "db_name": "staging_db",
+            "local_uri_supplied": false,
+            "mongo_host_fingerprint": "24a099f56167",
+            "service_id": "srv-offline",
+            "service_name": "offline",
+            "service_url": "https://equinesync-api-app-development.onrender.com"
+          },
+          "cleanup": {
+            "removed": {
+              "barns": 0,
+              "horses": 0,
+              "support_tickets": 0,
+              "users": 0
+            },
+            "residual": {
+              "barns": 0,
+              "horses": 0,
+              "support_tickets": 0,
+              "users": 0
+            }
+          },
+          "created_at": "2026-10-13T16:35:37+00:00",
+          "db_name": "staging_db",
+          "ended_at": "2026-10-13T16:35:37+00:00",
+          "errors": {
+            "cleanup": [],
+            "primary": {
+              "message": "offline: server accepted insert; acknowledgement failed",
+              "type": "WriteConcernError"
+            },
+            "session_revocation": []
+          },
+          "mode": "apply",
+          "outcome": "failed",
+          "owned": {
+            "barns": [],
+            "horses": [],
+            "support_tickets": [],
+            "users": []
+          },
+          "run": "9eac953a",
+          "sessions_revoked_attempted": 0,
+          "started_at": "2026-10-13T16:35:37+00:00"
+        },
+        "database_row_counts": {
+          "users": 1,
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0
+        },
+        "mutation_calls": [
+          [
+            "users",
+            "insert"
+          ]
+        ]
+      },
+      "render_transport_failure": {
+        "return_code": null,
+        "escaped_exception": {
+          "type": "TimeoutError",
+          "message": "offline Render transport timeout"
+        },
+        "make_db": 0,
+        "db_client_closed": false,
+        "evidence_written": false,
+        "manifest": null,
+        "database_row_counts": {},
+        "mutation_calls": []
+      },
+      "http_constructor_failure": {
+        "return_code": 1,
+        "escaped_exception": null,
+        "make_db": 1,
+        "db_client_closed": false,
+        "evidence_written": true,
+        "manifest": {
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "db_name": "staging_db",
+            "local_uri_supplied": false,
+            "mongo_host_fingerprint": "24a099f56167",
+            "service_id": "srv-offline",
+            "service_name": "offline",
+            "service_url": "https://equinesync-api-app-development.onrender.com"
+          },
+          "created_at": "2026-10-13T16:35:37+00:00",
+          "db_name": "staging_db",
+          "errors": {
+            "cleanup": [],
+            "primary": {
+              "message": "offline HTTP client construction failure",
+              "type": "RuntimeError"
+            },
+            "session_revocation": []
+          },
+          "mode": "apply",
+          "outcome": "failed",
+          "run": "89d69e4e",
+          "trace_tail": [
+            "  File \"/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr401_rereview_5d7958a/security_probes.py\", line 135, in make_http",
+            "    raise RuntimeError('offline HTTP client construction failure')",
+            "RuntimeError: offline HTTP client construction failure"
+          ]
+        },
+        "database_row_counts": {},
+        "mutation_calls": []
+      }
+    },
+    "evaluator_auth_probes": {
+      "reviewed_head": "5d7958ac10b9c09dbd5982395c4084d53a60d35a",
+      "source": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/scripts/apg_p01a_staging_specimens.py",
+      "source_sha256": "1d40f8d222d2a728b1d4bfd73ff91dc6259164f5c15f7cb3f68f8f13dc8a9dd1",
+      "scope": "Offline pure evaluator and injected HTTP/database probes only; no staging or actual auth endpoint invocation.",
+      "source_basis_for_silent_logout_failure": "backend/routes/auth.py:928-938 and backend/auth_security.py:73-75",
+      "evaluator_cases": [
+        {
+          "case": "actual_search_envelope_and_nominal_complete_responses",
+          "all_checks_pass": true,
+          "failed_checks": []
+        },
+        {
+          "case": "session_version_zero",
+          "all_checks_pass": false,
+          "failed_checks": [
+            "account: 200 and no forbidden field or sentinel (raw response)"
+          ]
+        },
+        {
+          "case": "sentinel_under_token_key",
+          "all_checks_pass": false,
+          "failed_checks": [
+            "account: 200 and no forbidden field or sentinel (raw response)"
+          ]
+        },
+        {
+          "case": "sentinel_under_innocent_nested_key",
+          "all_checks_pass": false,
+          "failed_checks": [
+            "facility: 200 and no forbidden field or sentinel (raw response)"
+          ]
+        },
+        {
+          "case": "missing_required_collections",
+          "all_checks_pass": false,
+          "failed_checks": [
+            "account: support collections present"
+          ]
+        },
+        {
+          "case": "empty_horse",
+          "all_checks_pass": false,
+          "failed_checks": [
+            "horse: the seeded horse, its trainer and owner"
+          ]
+        },
+        {
+          "case": "missing_facility_member",
+          "all_checks_pass": false,
+          "failed_checks": [
+            "facility: the seeded barn, with both target users as members"
+          ]
+        },
+        {
+          "case": "bare_search_list",
+          "all_checks_pass": false,
+          "failed_checks": [
+            "search envelope has items[] containing the seeded fixture (canary)"
+          ]
+        },
+        {
+          "case": "wrong_account_id",
+          "all_checks_pass": false,
+          "failed_checks": [
+            "account: the seeded user, with required support fields"
+          ]
+        },
+        {
+          "case": "missing_denial_response",
+          "all_checks_pass": false,
+          "failed_checks": [
+            "customer denied on account view: 403"
+          ]
+        }
+      ],
+      "redaction_evidence": {
+        "raw_checks_fail": true,
+        "retained_evidence_omits_sentinel": true,
+        "script_order_evaluate_before_sanitize": true
+      },
+      "orchestration_cases": [
+        {
+          "case": "normal_session_revocation_positive_control",
+          "run_passed": true,
+          "outcome": "captured",
+          "all_response_checks_pass": true,
+          "logout_calls": 3,
+          "session_revocation_errors": [],
+          "operator_active_refresh_rows_after_cleanup": 0,
+          "fixture_refresh_rows_after_cleanup": 0,
+          "fixture_residuals": {
+            "users": 0,
+            "barns": 0,
+            "horses": 0,
+            "support_tickets": 0
+          },
+          "mfa_contract_matched": true
+        },
+        {
+          "case": "logout_HTTP_500_ignored",
+          "run_passed": true,
+          "outcome": "captured",
+          "all_response_checks_pass": true,
+          "logout_calls": 3,
+          "session_revocation_errors": [],
+          "operator_active_refresh_rows_after_cleanup": 1,
+          "fixture_refresh_rows_after_cleanup": 0,
+          "fixture_residuals": {
+            "users": 0,
+            "barns": 0,
+            "horses": 0,
+            "support_tickets": 0
+          },
+          "mfa_contract_matched": false
+        },
+        {
+          "case": "logout_HTTP_200_but_DB_revoke_failed",
+          "run_passed": true,
+          "outcome": "captured",
+          "all_response_checks_pass": true,
+          "logout_calls": 3,
+          "session_revocation_errors": [],
+          "operator_active_refresh_rows_after_cleanup": 1,
+          "fixture_refresh_rows_after_cleanup": 0,
+          "fixture_residuals": {
+            "users": 0,
+            "barns": 0,
+            "horses": 0,
+            "support_tickets": 0
+          },
+          "mfa_contract_matched": false
+        }
+      ]
+    },
+    "interruption_probe": {
+      "scope": "Offline fakes only; no Render, MongoDB or HTTP connection",
+      "head": "5d7958ac10b9c09dbd5982395c4084d53a60d35a",
+      "source_sha256": "1d40f8d222d2a728b1d4bfd73ff91dc6259164f5c15f7cb3f68f8f13dc8a9dd1",
+      "case": "operator cancels MFA prompt with KeyboardInterrupt after seeding",
+      "result": {
+        "escaped_exception": "KeyboardInterrupt",
+        "manifest_written": false,
+        "remaining_rows": {
+          "users": 0,
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0,
+          "refresh_tokens": 0,
+          "notifications": 0
+        },
+        "database_client_closed": true,
+        "http_client_closed": true
+      }
+    }
+  },
+  "preservation": {
+    "new_review_copies_matching_originals": 11,
+    "all_stored_reviewer_copies_matching_originals": 36,
+    "checksum_manifest_entries_verified": 41,
+    "preexisting_pack_review_files_unchanged": 35
+  },
+  "limits": [
+    "No live staging or production apply",
+    "No live binding or credentials read",
+    "No runtime sender log verification",
+    "No source, PR setting, merge or deployment mutation"
+  ],
+  "primary_sources": [
+    {
+      "url": "https://www.mongodb.com/docs/manual/reference/write-concern/",
+      "used_for": "successful writes may precede acknowledgement timeout"
+    },
+    {
+      "url": "https://api-docs.render.com/reference/get-env-vars-for-service",
+      "used_for": "direct service env vars only; inherited group values not returned"
+    }
+  ],
+  "artifact_sha256": {
+    "EquineSync_PR401_Codex_Rereview_5d7958a_2026-10-13.md": "586d01cee95c49ccee1acae2adbbee2fba1391b540801349d2b1da5cb2117455",
+    "Claude_Code_PR401_Codex_Rereview_5d7958a_Followup_2026-10-13.md": "8cf9417c47c94d35ebf64dd92bcdf158c5ea1d4d50db8c8aab2f5e2d46a7dbd6",
+    "EquineSync_PR401_Codex_Rereview_5d7958a_Checks_2026-10-13.log": "a39f2614208684f136e8ac49e4a819e80c9d6fb08920e160e75d841ccfc54b0a",
+    "EquineSync_PR401_Codex_Rereview_5d7958a_Checks_2026-10-13.xml": "582d6e65c3841589ddf5ea596ecaca2ce7382a79a4f9ec9cc960df99ed4aa338",
+    "EquineSync_PR401_Codex_Rereview_5d7958a_Dry_Run_2026-10-13.txt": "c7e3369caa1016e196247e9d3a9ccf154521f49c5399a0fcc29adbae2881de1c",
+    "EquineSync_PR401_Codex_Rereview_5d7958a_Security_Probes.py": "77c2c0bb7296292b7cd49c2802ee786bd12ef6a3e1da023f9e3de2845b8f805b",
+    "EquineSync_PR401_Codex_Rereview_5d7958a_Security_Probes_2026-10-13.json": "8ec511a3c341678f3a1ebd7e5422da73c0e6a07225f8b191297f74c5e0498cd9",
+    "EquineSync_PR401_Codex_Rereview_5d7958a_Interruption_Probe.py": "942cf3b67dc9ac0f4b0e695259d12f9dcb6ce94daa701ddc722bf1c4b32fae5e",
+    "EquineSync_PR401_Codex_Rereview_5d7958a_Interruption_Probe_2026-10-13.json": "5c55c8df596ccfc9f0ef8af43e46a09e15821444d905ee9f07bd19880c95dc32",
+    "EquineSync_PR401_Codex_Rereview_5d7958a_Session_Probes.py": "9a64fd7ad2a828a8c6b1dd531e11aaf54a396983f191b6f20ec49ec4c2939ea2",
+    "EquineSync_PR401_Codex_Rereview_5d7958a_Session_Probes_2026-10-13.json": "215271abfd5ef7a8396dee369548c043a7b173f194c4822666b98f7b3c522d0b"
+  }
+}
