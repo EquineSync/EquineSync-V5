@@ -91,6 +91,8 @@ class FakeColl:
 
     async def count_documents(self, q):
         self.db.calls.append((self.name, "count"))
+        if self.db.reconcile_should_fail:
+            raise RuntimeError("simulated reconciliation failure")
         return sum(1 for r in self.rows if _match(r, q))
 
     async def insert_one(self, doc):
@@ -99,6 +101,25 @@ class FakeColl:
         if self.db.fail_insert_at is not None and self.db.inserts == self.db.fail_insert_at:
             raise RuntimeError("simulated insert failure")
         self.rows.append(copy.deepcopy(doc))
+        if self.db.apply_then_raise_at is not None and self.db.inserts == self.db.apply_then_raise_at:
+            self.db.reconcile_should_fail = self.db.fail_reconcile
+            raise RuntimeError("simulated lost acknowledgement (write applied)")
+
+    async def find_one(self, q, projection=None):
+        self.db.calls.append((self.name, "find_one"))
+        for r in self.rows:
+            if _match(r, q):
+                return copy.deepcopy(r)
+        return None
+
+    async def update_one(self, q, update):
+        self.db.calls.append((self.name, "update"))
+        if self.name in self.db.fail_update:
+            return None  # silently ineffective, like a write that never lands
+        for r in self.rows:
+            if _match(r, q):
+                r.update(update.get("$set") or {})
+                return
 
     async def delete_many(self, q):
         self.db.calls.append((self.name, "delete"))
@@ -111,12 +132,17 @@ class FakeColl:
 
 
 class FakeDB:
-    def __init__(self, fail_insert_at=None, fail_delete=()):
+    def __init__(self, fail_insert_at=None, fail_delete=(), apply_then_raise_at=None, fail_reconcile=False,
+                 fail_update=()):
         self.colls: Dict[str, FakeColl] = {}
         self.calls: List[Any] = []
         self.inserts = 0
         self.fail_insert_at = fail_insert_at
         self.fail_delete = set(fail_delete)
+        self.apply_then_raise_at = apply_then_raise_at
+        self.fail_reconcile = fail_reconcile
+        self.reconcile_should_fail = False
+        self.fail_update = set(fail_update)
 
     def __getitem__(self, name):
         if name not in self.colls:
@@ -124,12 +150,14 @@ class FakeDB:
         return self.colls[name]
 
     def __getattr__(self, name):
-        if name.startswith("_") or name in ("colls", "calls", "inserts", "fail_insert_at", "fail_delete"):
+        if name.startswith("_") or name in ("colls", "calls", "inserts", "fail_insert_at", "fail_delete",
+                                            "apply_then_raise_at", "fail_reconcile", "reconcile_should_fail",
+                                            "fail_update"):
             raise AttributeError(name)
         return self[name]
 
     def mutations(self):
-        return [c for c in self.calls if c[1] in ("insert", "delete")]
+        return [c for c in self.calls if c[1] in ("insert", "delete", "update")]
 
 
 class _Resp:
@@ -143,8 +171,9 @@ class _Resp:
 class FakeHTTP:
     """Sign-in, logout and audit readback are faked; Assist GETs run through the real router."""
 
-    def __init__(self, db: FakeDB, fx, *, login_fail=None, mutate=None, monkeypatch=None):
+    def __init__(self, db: FakeDB, fx, *, login_fail=None, mutate=None, monkeypatch=None, logout_mode="ok"):
         self.db, self.fx, self.login_fail, self.mutate = db, fx, login_fail, mutate or {}
+        self.logout_mode = logout_mode
         self.logouts: List[str] = []
         self.issued: Dict[str, str] = {}
         ids = fx["ids"]
@@ -169,10 +198,19 @@ class FakeHTTP:
                 return _Resp(401, {"detail": "Invalid credentials"})
             refresh = f"refresh-{who}-{self.fx['run']}"
             self.issued[who] = refresh
+            # like auth_security.issue_refresh_token: a stored row keyed by the token's hash
+            self.db["refresh_tokens"].rows.append({"id": f"rt-{who}", "user_id": who, "revoked": False,
+                                                   "token_hash": s._token_hash(refresh)})
             return _Resp(200, {"token": f"tok-{who}", "refresh_token": refresh, "user": {"id": "x"}})
         if path == "/api/auth/logout":
             self.logouts.append(json["refresh_token"])
-            return _Resp(200, {"ok": True})
+            if self.logout_mode == "http500":
+                return _Resp(500, {"detail": "error"})
+            if self.logout_mode == "ok":
+                for r in self.db["refresh_tokens"].rows:
+                    if r["token_hash"] == s._token_hash(json["refresh_token"]):
+                        r["revoked"] = True
+            return _Resp(200, {"ok": True})  # "200_no_revoke": the route swallowed a revocation error
         return _Resp(404, {})
 
     def _client(self, who):
@@ -382,7 +420,8 @@ def test_successful_run_passes_every_check_revokes_only_its_sessions_and_stores_
     rc, manifest, made, db, out = _main(tmp_path, monkeypatch)
     failed = [c for c in manifest["checks"] if c["result"] != "PASS"]
     assert rc == 0 and not failed, failed
-    assert manifest["sessions_revoked_attempted"] == 3
+    assert [x["state"] for x in manifest["sessions"]] == ["confirmed"] * 3
+    assert {x["method"] for x in manifest["sessions"]} == {"logout"}
     text = out.read_text()
     assert s.SENTINEL not in text and "refresh-op-" not in text and "tok-op" not in text
     assert "u:p" not in text and manifest["binding"]["mongo_host_fingerprint"]
@@ -462,3 +501,158 @@ def test_a_sentinel_value_under_an_innocent_key_is_caught_before_sanitization(mo
                            lambda b: {**b, "facility": {**b["facility"], "notes": "SENTINEL-mfa_secret-copy"}})
     assert results["facility: 200 and no forbidden field or sentinel (raw response)"] == "FAIL"
     assert "SENTINEL-mfa_secret-copy" not in json.dumps(m["responses"])
+
+
+# ---------------------------------------------------------------------------
+# R-D02c (rework 3): uncertain inserts and interruption evidence
+# ---------------------------------------------------------------------------
+
+def test_an_applied_insert_whose_acknowledgement_failed_is_reconciled_and_removed(monkeypatch):
+    fx = _fx()
+    db = FakeDB(apply_then_raise_at=2)
+    bystander = {"id": "unrelated", "apg_run_id": "other", "fixture_provenance": "apg_synthetic"}
+    db["users"].rows.append(bystander)
+    m = _orchestrate(db, FakeHTTP(db, fx, monkeypatch=monkeypatch), fx)
+    second = fx["rows"]["users"][1]["id"]
+    assert m["outcome"] == "failed" and m["inserts"]["users"]["uncertain"] == [second]
+    assert m["insert_reconciliation"]["users"][second] == "present" and second in m["owned"]["users"]
+    assert m["cleanup"]["residual"]["users"] == 0 and db["users"].rows == [bystander]
+    assert not s.run_passed(m)
+
+
+def test_failed_reconciliation_reports_unknown_residue_never_zero_and_spares_unrelated_rows(monkeypatch):
+    fx = _fx()
+    db = FakeDB(apply_then_raise_at=2, fail_reconcile=True)
+    bystander = {"id": "unrelated", "apg_run_id": "other", "fixture_provenance": "apg_synthetic"}
+    db["users"].rows.append(bystander)
+    m = _orchestrate(db, FakeHTTP(db, fx, monkeypatch=monkeypatch), fx)
+    second = fx["rows"]["users"][1]["id"]
+    assert m["insert_reconciliation"]["users"][second] == "unknown"
+    assert m["cleanup"]["residual"]["users"] == "unknown"           # never inferred as 0
+    assert bystander in db["users"].rows
+    assert m["cleanup"]["recovery_filter"]["collections"]["users"][:2] == [r["id"] for r in fx["rows"]["users"][:2]]
+    assert not s.run_passed(m)
+
+
+def test_operator_cancelling_mfa_saves_an_interrupted_manifest_with_cleanup_and_exits_non_zero(tmp_path,
+                                                                                               monkeypatch):
+    def cancel():
+        raise KeyboardInterrupt
+
+    db = FakeDB()
+    holder = {}
+    monkeypatch.setenv("RENDER_API_KEY", "rnd_test")
+    monkeypatch.setenv("APG_OPERATOR_PASSWORD", "pw")
+    monkeypatch.delenv("MONGO_URL", raising=False)
+    real_build = s.build_fixtures
+
+    def build(run, now, hasher=None):
+        holder["fx"] = real_build(run, now, hasher=lambda pw: "$2b$12$fixturehash")
+        return holder["fx"]
+
+    class MfaHTTP(FakeHTTP):
+        async def post(self, path, json=None, headers=None):
+            if path == "/api/auth/login" and json["email"] == OPERATOR["email"]:
+                return _Resp(200, {"mfa_required": True, "challenge": "c"})
+            return await super().post(path, json=json, headers=headers)
+
+    monkeypatch.setattr(s, "build_fixtures", build)
+    out = tmp_path / "e.json"
+    rc = s.main(["--api-origin", ORIGIN, "--db-name", "staging_db", "--confirm-db-name", "staging_db",
+                 "--render-service-id", "srv-test", "--operator-email", OPERATOR["email"],
+                 "--evidence-out", str(out), "--apply"],
+                deps={"render_fetch": lambda sid, key: (_service(), _env()),
+                      "make_db": lambda uri, name: (None, db),
+                      "make_http": lambda origin: MfaHTTP(db, holder["fx"], monkeypatch=monkeypatch),
+                      "mfa_prompt": cancel})
+    manifest = json.loads(out.read_text())
+    assert rc == 1 and manifest["outcome"] == "interrupted"
+    assert manifest["errors"]["primary"]["type"] == "KeyboardInterrupt"
+    assert all(v == 0 for v in manifest["cleanup"]["residual"].values())
+    assert all(not c.rows for name, c in db.colls.items() if name in s.SEED_ORDER)
+
+
+# ---------------------------------------------------------------------------
+# R-S01: refresh-session cleanup is verified, not assumed
+# ---------------------------------------------------------------------------
+
+def _sessions_run(monkeypatch, **http_kw):
+    fx = _fx()
+    db = FakeDB(fail_update=http_kw.pop("fail_update", ()))
+    unrelated = {"id": "rt-other", "user_id": "op", "revoked": False, "token_hash": s._token_hash("someone-else")}
+    db["refresh_tokens"].rows.append(unrelated)
+    http = FakeHTTP(db, fx, monkeypatch=monkeypatch, **http_kw)
+    m = _orchestrate(db, http, fx)
+    return m, db, http, unrelated
+
+
+def test_successful_logout_is_confirmed_by_readback_and_an_unrelated_session_is_untouched(monkeypatch):
+    m, db, http, unrelated = _sessions_run(monkeypatch)
+    assert [x["state"] for x in m["sessions"]] == ["confirmed"] * 3 and s.run_passed(m)
+    assert unrelated in db["refresh_tokens"].rows and unrelated["revoked"] is False
+    assert "/api/auth/logout-all" not in json.dumps(m)
+
+
+@pytest.mark.parametrize("mode", ["http500", "200_no_revoke"])
+def test_logout_that_did_not_revoke_is_caught_and_this_runs_row_is_revoked_directly(monkeypatch, mode):
+    m, db, http, unrelated = _sessions_run(monkeypatch, logout_mode=mode)
+    op = [x for x in m["sessions"] if x["actor"] == "operator"][0]
+    assert op["state"] == "confirmed" and op["method"].startswith("direct revocation")
+    assert op["logout_http"] == (500 if mode == "http500" else 200)
+    run_rows = [r for r in db["refresh_tokens"].rows if r["id"] == "rt-op"]
+    assert run_rows and run_rows[0]["revoked"] is True
+    assert unrelated["revoked"] is False                        # the operator's other session is preserved
+
+
+def test_unconfirmable_revocation_fails_the_run(monkeypatch):
+    m, db, http, unrelated = _sessions_run(monkeypatch, logout_mode="200_no_revoke", fail_update=("refresh_tokens",))
+    assert any(x["state"] == "failed" for x in m["sessions"]) and not s.run_passed(m)
+    assert unrelated["revoked"] is False
+    text = json.dumps(s.sanitize(m))
+    assert "refresh-op-" not in text and s._token_hash("refresh-op-abcd1234") not in text
+
+
+# ---------------------------------------------------------------------------
+# Lifecycle: Render transport failure and resource construction
+# ---------------------------------------------------------------------------
+
+def test_render_transport_failure_writes_a_sanitized_pre_mutation_manifest(tmp_path, monkeypatch):
+    monkeypatch.setenv("RENDER_API_KEY", "rnd_secret_value")
+    made = []
+
+    def boom(sid, key):
+        raise TimeoutError(f"timed out calling render with {key}")
+
+    out = tmp_path / "e.json"
+    rc = s.main(["--api-origin", ORIGIN, "--db-name", "staging_db", "--confirm-db-name", "staging_db",
+                 "--render-service-id", "srv-test", "--operator-email", OPERATOR["email"],
+                 "--evidence-out", str(out), "--apply"],
+                deps={"render_fetch": boom, "make_db": lambda *a: made.append("db"),
+                      "make_http": lambda *a: made.append("http")})
+    text = out.read_text()
+    assert rc == 2 and made == [] and json.loads(text)["outcome"] == "refused_binding"
+    assert "rnd_secret_value" not in text
+
+
+def test_http_client_construction_failure_closes_the_database_client_and_writes_a_manifest(tmp_path,
+                                                                                           monkeypatch):
+    closed = []
+
+    class Client:
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setenv("RENDER_API_KEY", "rnd_test")
+    monkeypatch.setenv("APG_OPERATOR_PASSWORD", "pw")
+    monkeypatch.delenv("MONGO_URL", raising=False)
+
+    def bad_http(origin):
+        raise RuntimeError("cannot construct http client")
+
+    out = tmp_path / "e.json"
+    rc = s.main(["--api-origin", ORIGIN, "--db-name", "staging_db", "--confirm-db-name", "staging_db",
+                 "--render-service-id", "srv-test", "--operator-email", OPERATOR["email"],
+                 "--evidence-out", str(out), "--apply"],
+                deps={"render_fetch": lambda sid, key: (_service(), _env()),
+                      "make_db": lambda uri, name: (Client(), FakeDB()), "make_http": bad_http})
+    assert rc == 1 and closed == [True] and json.loads(out.read_text())["outcome"] == "failed"

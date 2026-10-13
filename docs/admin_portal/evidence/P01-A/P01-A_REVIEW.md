@@ -34,7 +34,7 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 
 ## Status
 
-- **ADM-002:** In progress. The code is merged and on staging. **Staging specimens are pending** (plan revision 2 and the bounded script await Codex's review and the dry run), and so is Founder acceptance of the packet.
+- **ADM-002:** In progress. The code is merged and on staging. **Staging specimens are pending** (plan revision 3 and the bounded script, rework 3, await Codex's review of the code and the dry run; execution access is listed in the plan; evidence not yet collected), and so is Founder acceptance of the packet.
 - **APG-01:** open.
 
 ## Codex delta review of the records follow-up #401: REWORK (13 Oct 2026)
@@ -69,3 +69,22 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 | R-D02d search envelope | `body.items` parsed; empty, missing, bare-list and malformed results fail. Positive responses come from the real admin-portal router over the run's fixture rows |
 | R-D02e raw evaluation | Evaluated in memory before sanitization; forbidden keys at any depth (including numeric `session_version`, `token`, `hash`); sentinel values under any key; identities, support collections and redacted notes. Ten mutation cases plus a leaked-token case and an innocent-key sentinel case. A builder mutation (evaluating sanitized bodies) fails the innocent-key test |
 | Record statements | Refresh-token sessions are recorded, and only this run's sessions are revoked (via `/auth/logout`). Audit rows carry the real operator's attribution; evidence stores action names only; the readback is labelled API-visible, not durable proof. The sender rationale is now source-based (`owner_id` selection) and timing windows are no longer claimed; the runtime log grep is pending. HANDOFF distinguishes script review, access prerequisites and evidence collection. The database-access block is cited as a 21 Sep observation, not re-established |
+
+## Codex re-review of #401 at `5d7958a`: REWORK (13 Oct 2026)
+
+| Item | Value |
+|---|---|
+| Reviewed | `5d7958ac10b9c09dbd5982395c4084d53a60d35a`; 54 passed; flake8 clean; dry run exit 0 (prints its plan; no evidence file, no connection) |
+| Resolved at that head | R-D01, R-D02a, R-D02b, R-D02d, R-D02e |
+| Remaining | R-D02c (uncertain inserts; interruption evidence), R-S01 (refresh-session cleanup), plus lifecycle and record notes |
+| Stored copy | `reviews/codex_pr401_rereview_5d7958a_2026-10-13/` (Codex `SHA256SUMS.txt` 13/13 OK), including the interruption, security and session probe programs. Diagnostic only; never run them against a real datastore |
+
+| Finding | Disposition (rework 3) |
+|---|---|
+| R-D02c uncertain inserts | Each id is recorded as attempted before the write, then confirmed, or uncertain when the insert raised. Uncertain ids are reconciled with a scoped count (present, absent or unknown) before cleanup is reported. Unknown residue is reported as `unknown`, with a recovery filter, and never as zero. The collision refusal is still zero-mutation. Tests: applied-then-raise (row reconciled and removed; unrelated row kept) and failed reconciliation (residual `unknown`; unrelated row kept) |
+| R-D02c interruption | `KeyboardInterrupt`, cancellation and `SystemExit` inside orchestration produce outcome `interrupted` after cleanup and session verification; `main` also records an interrupt outside orchestration. Exit non-zero. Test: operator cancels MFA through `main` → `interrupted` manifest, zero residue, exit 1 |
+| R-S01 sessions | Logout HTTP status recorded. That run's refresh-token row is read back by SHA-256 hash (in memory, never stored) and must be revoked or absent. If logout did not take effect, exactly that row is revoked and re-read. Each session is confirmed, failed or unknown, and a failed or unknown session fails the run. No logout-all; the operator's other sessions are untouched. Tests: success with an unrelated session intact; HTTP 500 and HTTP 200-without-revocation (both caught, then directly revoked and confirmed); unconfirmable revocation fails the run; no token or hash in the sanitized output |
+| Render transport failure | Caught as a sanitized `refused_binding` manifest (key redacted), exit 2, no database or HTTP construction. Test included |
+| Resource lifecycle | Database and HTTP clients are constructed inside the closing `try`. Test: HTTP construction failure closes the database client and writes a manifest |
+| Record notes | `APG_BACKLOG.csv` ADM-002 status no longer says "Founder's go"; this record's status line names plan revision 3+; plan revision 4 states attempted-versus-verified cleanup, the dry run's printed output, and pending runtime logs and staging evidence |
+| Builder mutation check | Disabling uncertain-insert reconciliation fails the applied-then-raise test; trusting logout without readback fails the three session tests |

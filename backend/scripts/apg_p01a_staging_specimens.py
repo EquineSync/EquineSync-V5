@@ -321,12 +321,22 @@ async def orchestrate(db, http, fx: Dict[str, Any], *, operator_email: str, oper
             m["errors"]["primary"] = {"type": "Refused", "message": f"planned id already exists in {coll}"}
             m["ended_at"] = now()
             return m
-    sessions: List[Tuple[str, str]] = []  # (access token, refresh token) created by this run
+    sessions: List[Tuple[str, str, str]] = []  # (actor label, access token, refresh token) created by this run
+    inserts = {c: {"attempted": [], "confirmed": [], "uncertain": []} for c in SEED_ORDER}
+    m["inserts"] = inserts
     try:
-        # 4. seed one document at a time; own only what was inserted
+        # 4. seed one document at a time. The id (unique to this invocation via the run id) is recorded
+        #    as attempted BEFORE the write; a raised insert is "uncertain" (it may have been applied
+        #    before its acknowledgement failed) and is reconciled before cleanup is reported.
         for coll in SEED_ORDER:
             for row in fx["rows"][coll]:
-                await db[coll].insert_one(dict(row))
+                inserts[coll]["attempted"].append(row["id"])
+                try:
+                    await db[coll].insert_one(dict(row))
+                except BaseException:
+                    inserts[coll]["uncertain"].append(row["id"])
+                    raise
+                inserts[coll]["confirmed"].append(row["id"])
                 m["owned"][coll].append(row["id"])
 
         async def login(email: str, password: str, *, allow_mfa: bool) -> str:
@@ -338,12 +348,15 @@ async def orchestrate(db, http, fx: Dict[str, Any], *, operator_email: str, oper
                 b = r.json() if r.status_code < 500 else {}
             if r.status_code != 200 or not isinstance(b, dict) or not b.get("token"):
                 raise RuntimeError(f"sign-in failed (status {r.status_code})")
-            sessions.append((b["token"], b.get("refresh_token") or ""))
+            sessions.append((label, b["token"], b.get("refresh_token") or ""))
             return b["token"]
 
+        label = "operator"
         op = await login(operator_email, operator_password, allow_mfa=True)
+        label = "customer"
         cust = await login(f"{fx['ids']['cust']}@{FIXTURE_DOMAIN}", fx["passwords"][fx["ids"]["cust"]],
                            allow_mfa=False)
+        label = "barn_admin"
         badmin = await login(f"{fx['ids']['badmin']}@{FIXTURE_DOMAIN}", fx["passwords"][fx["ids"]["badmin"]],
                              allow_mfa=False)
         base, ids = "/api/admin/portal/assist", fx["ids"]
@@ -378,24 +391,35 @@ async def orchestrate(db, http, fx: Dict[str, Any], *, operator_email: str, oper
         except Exception as exc:  # noqa: BLE001
             m["audit_readback"] = {"status": "unverified", "error": _err(exc)}
         m["outcome"] = "captured"
-    except Exception as exc:  # noqa: BLE001
-        m["outcome"] = "failed"
+    except BaseException as exc:  # noqa: BLE001 - includes KeyboardInterrupt at the MFA prompt
+        interrupted = isinstance(exc, (KeyboardInterrupt, asyncio.CancelledError, SystemExit))
+        m["outcome"] = "interrupted" if interrupted else "failed"
         m["errors"]["primary"] = _err(exc)
     finally:
-        # 6. revoke only the sessions this run created
-        for access, refresh in sessions:
-            try:
-                if refresh:
-                    await http.post("/api/auth/logout", json={"refresh_token": refresh},
-                                    headers={"Authorization": f"Bearer {access}"})
-            except Exception as exc:  # noqa: BLE001
-                m["errors"]["session_revocation"].append(_err(exc))
-        m["sessions_revoked_attempted"] = len(sessions)
-        # 7. cleanup: every owned collection independently, plus fixture users' refresh-token rows
+        # 6. revoke and VERIFY only the sessions this run created (R-S01). /auth/logout can return
+        #    200 after a caught revocation error, so the run's own refresh-token row is read back by
+        #    hash (in memory only; never stored) and must be revoked or absent.
+        m["sessions"] = await _revoke_and_verify(db, http, sessions, m["errors"]["session_revocation"])
+        # 7. reconcile uncertain inserts, then clean up every collection independently
+        reconciliation: Dict[str, Dict[str, str]] = {}
+        for coll in SEED_ORDER:
+            for doc_id in inserts[coll]["uncertain"]:
+                try:
+                    present = await db[coll].count_documents(owned_filter(run, [doc_id]))
+                    reconciliation.setdefault(coll, {})[doc_id] = "present" if present else "absent"
+                    if present:
+                        m["owned"][coll].append(doc_id)
+                except Exception as exc:  # noqa: BLE001
+                    reconciliation.setdefault(coll, {})[doc_id] = "unknown"
+                    m["errors"]["cleanup"].append({"collection": coll, "phase": "reconcile", **_err(exc)})
+        m["insert_reconciliation"] = reconciliation
         removed: Dict[str, Any] = {}
         residual: Dict[str, Any] = {}
         for coll in SEED_ORDER:
-            owned = m["owned"][coll]
+            # Demonstrably owned rows, plus rows whose insert could not be reconciled. The filter needs
+            # this invocation's run id: the preflight proved no row with these ids existed before.
+            unknown_ids = [i for i, st in reconciliation.get(coll, {}).items() if st == "unknown"]
+            owned = m["owned"][coll] + unknown_ids
             if not owned:
                 removed[coll], residual[coll] = 0, 0
                 continue
@@ -422,18 +446,63 @@ async def orchestrate(db, http, fx: Dict[str, Any], *, operator_email: str, oper
                     {"user_id": {"$in": fixture_users}}), "runtime_log_grep": "pending (operator)"}
             except Exception as exc:  # noqa: BLE001
                 m["sender_check"] = {"status": "unverified", "error": _err(exc)}
-        m["cleanup"] = {"removed": removed, "residual": residual}
+        m["cleanup"] = {"removed": removed, "residual": residual,
+                        "recovery_filter": {"apg_run_id": run, "fixture_provenance": MARKERS["fixture_provenance"],
+                                            "collections": {c: inserts[c]["attempted"] for c in SEED_ORDER
+                                                            if inserts[c]["attempted"]}}}
         m["ended_at"] = now()
     return m
+
+
+def _token_hash(raw: str) -> str:
+    # Same digest as auth_security._hash_token; computed in memory, never written to evidence.
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+async def _revoke_and_verify(db, http, sessions, errors: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    out = []
+    for label, access, refresh in sessions:
+        rec: Dict[str, Any] = {"actor": label, "attempted": bool(refresh)}
+        if not refresh:
+            rec["state"] = "unknown"
+            rec["detail"] = "no refresh token was returned at sign-in"
+            out.append(rec)
+            continue
+        try:
+            r = await http.post("/api/auth/logout", json={"refresh_token": refresh},
+                                headers={"Authorization": f"Bearer {access}"})
+            rec["logout_http"] = r.status_code
+        except Exception as exc:  # noqa: BLE001
+            rec["logout_http"] = "error"
+            errors.append({"actor": label, **_err(exc)})
+        th = _token_hash(refresh)
+        try:
+            row = await db.refresh_tokens.find_one({"token_hash": th}, {"_id": 0, "revoked": 1})
+            if row is None or row.get("revoked"):
+                rec["state"], rec["method"] = "confirmed", "logout"
+            else:
+                # Logout did not take effect: revoke exactly this run's row (what logout would have done).
+                await db.refresh_tokens.update_one({"token_hash": th}, {"$set": {"revoked": True}})
+                row = await db.refresh_tokens.find_one({"token_hash": th}, {"_id": 0, "revoked": 1})
+                ok = row is None or bool(row.get("revoked"))
+                rec["state"] = "confirmed" if ok else "failed"
+                rec["method"] = "direct revocation of this run's row after logout did not revoke it"
+        except Exception as exc:  # noqa: BLE001
+            rec["state"] = "unknown"
+            errors.append({"actor": label, "phase": "verify", **_err(exc)})
+        out.append(rec)
+    return out
 
 
 def run_passed(m: Dict[str, Any]) -> bool:
     checks = m.get("checks") or []
     residual = (m.get("cleanup") or {}).get("residual") or {}
     errors = m.get("errors") or {}
+    sessions = m.get("sessions") or []
     return bool(m.get("outcome") == "captured" and checks and all(c["result"] == "PASS" for c in checks)
                 and all(v == 0 for v in residual.values()) and not errors.get("cleanup")
-                and not errors.get("primary") and not errors.get("session_revocation"))
+                and not errors.get("primary") and not errors.get("session_revocation")
+                and len(sessions) == 3 and all(x.get("state") == "confirmed" for x in sessions))
 
 
 # ---------------------------------------------------------------------------
@@ -496,11 +565,14 @@ def main(argv: Optional[List[str]] = None, deps: Optional[Dict[str, Callable]] =
             service, env_vars = deps["render_fetch"](args.render_service_id, api_key)
             uri, binding = resolve_binding(args.api_origin, args.db_name, service, env_vars,
                                            os.environ.get("MONGO_URL"))
-        except Refused as exc:
+        except Exception as exc:  # noqa: BLE001 - Refused, or a Render transport failure
+            message = str(exc) if isinstance(exc, Refused) else "Render configuration could not be read"
+            if api_key:
+                message = message.replace(api_key, "[redacted]")
             manifest.update({"outcome": "refused_binding",
-                             "errors": {"primary": {"type": "Refused", "message": str(exc)}}})
+                             "errors": {"primary": {"type": type(exc).__name__, "message": message[:300]}}})
             _write(args.evidence_out, manifest)
-            print(f"refused before any write: {exc}; manifest written to {args.evidence_out}")
+            print(f"refused before any write: {message}; manifest written to {args.evidence_out}")
             return 2
         manifest["binding"] = binding
     fx = build_fixtures(run, now(), hasher=(None if args.apply else (lambda pw: "[not hashed in dry run]")))
@@ -520,9 +592,10 @@ def main(argv: Optional[List[str]] = None, deps: Optional[Dict[str, Callable]] =
         return 2
 
     async def go() -> Dict[str, Any]:
-        client, db = deps["make_db"](uri, args.db_name)
-        http = deps["make_http"](args.api_origin)
+        client = http = None
         try:
+            client, db = deps["make_db"](uri, args.db_name)
+            http = deps["make_http"](args.api_origin)
             return await orchestrate(db, http, fx, operator_email=args.operator_email,
                                      operator_password=os.environ["APG_OPERATOR_PASSWORD"],
                                      mfa_prompt=deps["mfa_prompt"], now=now)
@@ -538,8 +611,9 @@ def main(argv: Optional[List[str]] = None, deps: Optional[Dict[str, Callable]] =
 
     try:
         manifest.update(asyncio.run(go()))
-    except Exception as exc:  # noqa: BLE001
-        manifest.update({"outcome": "failed",
+    except BaseException as exc:  # noqa: BLE001 - failures before orchestration, or an interrupt there
+        interrupted = isinstance(exc, (KeyboardInterrupt, SystemExit))
+        manifest.update({"outcome": "interrupted" if interrupted else "failed",
                          "errors": {"primary": _err(exc), "cleanup": [], "session_revocation": []},
                          "trace_tail": traceback.format_exc().splitlines()[-3:]})
     _write(args.evidence_out, manifest)

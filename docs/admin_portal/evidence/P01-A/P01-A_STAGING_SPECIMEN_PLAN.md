@@ -1,6 +1,6 @@
-# P01-A staging specimen plan (execution contract, revision 3)
+# P01-A staging specimen plan (execution contract, revision 4)
 
-Revision 3 corrects Codex re-review findings R-D02a–e and the record statements. Revision 2 is in `cf83743`, revision 1 in `d67a060`. The specimens complement the local query-level and real-MongoDB proof; they do not replace it. **Nobody runs `--apply` until Codex has reviewed this revision and its dry-run output. Staging is not marked verified until the run's evidence has been reviewed.**
+Revision 4 corrects Codex's review of `5d7958a`: uncertain inserts and interruption evidence (R-D02c), verified refresh-session cleanup (R-S01), Render transport failures and resource lifecycle. Revision 3 corrected R-D02a–e and the record statements. Revision 2 is in `cf83743`, revision 1 in `d67a060`. The specimens complement the local query-level and real-MongoDB proof; they do not replace it. **Nobody runs `--apply` until Codex has reviewed this revision and its dry-run output. Runtime sender logs and staging evidence remain pending. Staging is not marked verified until the run's evidence has been reviewed.**
 
 ## Authority
 
@@ -28,9 +28,9 @@ If one of these is unavailable, ask only for that item. Never paste secrets into
 ## Safety order (what the script enforces)
 
 1. **Static:** the API origin must be `https://equinesync-api-app-development.onrender.com`; the database name must be confirmed and must not be `equinesync_production`, `equinesync`, `equinesync_app` or contain `prod`; the evidence file must not exist and its directory must be writable. All of this is checked **before any connection**.
-2. **Destination binding (R-D02a):** fetch the Render service. Its URL must equal the API origin. Its `MONGO_URL` hosts and `DB_NAME` define the destination, and `--db-name` and any local URI must match them. Missing identity or any mismatch: a refusal manifest, exit 2, **zero inserts and zero deletes** (no database connection is opened). Evidence stores only a 12-character host fingerprint, never a URI or credential.
+2. **Destination binding (R-D02a):** fetch the Render service. Its URL must equal the API origin. Its `MONGO_URL` hosts and `DB_NAME` define the destination, and `--db-name` and any local URI must match them. Missing identity, any mismatch, or a Render transport failure: a sanitized refusal manifest (the Render key is never written), exit 2, **zero inserts and zero deletes** (no database connection is opened). Render's env-vars endpoint returns only variables set directly on the service; values inherited from an env group are absent, so the run fails closed rather than falling back to an unverified URI. Evidence stores only a 12-character host fingerprint, never a URI or credential.
 3. **Collision preflight (R-D02b):** a read-only check. If any planned ID exists, the run stops with zero writes and zero deletes, even when the existing row carries the same markers.
-4. **Seed one document at a time**, owning only what was actually inserted. A partial insert leaves exactly those rows owned.
+4. **Seed one document at a time.** Each id, unique to this invocation through the run id, is recorded as *attempted* before the write. It becomes *confirmed* when acknowledged, or *uncertain* when the insert raised, because the write may have been applied before its acknowledgement failed. Before cleanup is reported, each uncertain id is reconciled with a scoped count: present (now owned), absent, or **unknown**. Unknown residue is reported as `unknown`, never as zero, together with a recovery filter (`apg_run_id`, `fixture_provenance` and the attempted ids). That filter is safe because the preflight proved no row with these ids existed before this run.
 5. **Sign in** (operator with MFA if required; customer and Barn Admin with per-run passwords), then **capture**. The **raw** responses are evaluated in memory (R-D02e) before anything is sanitized:
    - every view returns 200, with no forbidden key at any depth (including a numeric `session_version`, `token`, `hash`) and no sentinel value under any key;
    - search: the envelope `{decision, items, count, limit}` has `items[]` containing the seeded ID (R-D02d). Empty, missing or malformed items fail;
@@ -39,9 +39,15 @@ If one of these is unavailable, ask only for that item. Never paste secrets into
    - facility: the seeded barn, with both target users among the members;
    - account without a reason: 422; as the customer: 403; as the Barn Admin: 403.
 6. **Audit readback:** `GET /api/admin/portal/audit-logs?action_prefix=admin.assist.read.&from_ts=<run start>` with the operator's token. The run records the action names it sees. If the readback fails, it is recorded as **unverified**. This is an API readback of rows visible to the operator, **not** durable-audit proof (that is P01-E).
-7. **Sessions:** sign-in mints a stored refresh-token session for each actor (`routes/auth.py:790-801`, `auth_security.issue_refresh_token`), including **the real operator**. The script calls `/auth/logout` with each refresh token **this run received**, which revokes those sessions only. It never calls logout-all and never touches the operator's other sessions. The fixture users' refresh-token rows are deleted with them, since those users are owned by the run.
+7. **Sessions (R-S01):** sign-in mints a stored refresh-token session for each actor (`routes/auth.py:790-801`, `auth_security.issue_refresh_token`), including **the real operator**.
+   - For each session **this run received**, the script calls `/auth/logout` and records its HTTP status.
+   - Because that route can return 200 after a caught revocation error, it then **reads back that run's own row** by the token's SHA-256 hash, computed in memory and never stored, and requires it to be revoked or absent.
+   - If logout did not take effect, it revokes exactly that row (the same update logout performs) and re-reads it.
+   - Each session is recorded as `confirmed`, `failed` or `unknown`, with its HTTP status and method. A failed or unknown session fails the run.
+
+   It never calls logout-all and never touches the operator's other sessions. The fixture users' refresh-token rows are then deleted with them, since those users are owned by the run.
 8. **Cleanup (R-D02c):** each owned collection is attempted independently. Removed and residual counts are recorded (or `"unknown"` when a count fails). Primary and cleanup errors are kept apart. The database and HTTP clients are closed in an outer finalizer. A failed delete does not stop the others.
-9. **Manifest on every path:** binding refusal, collision, seed failure, sign-in or capture failure, cleanup failure and success all produce one. It is sanitized: no tokens, challenges, credentials, forbidden values or sentinels. Exit 0 only when every check passed, residual counts are zero and no error occurred. Otherwise exit 1, or 2 for a pre-write refusal.
+9. **Manifest on every path:** binding refusal (including Render transport failure), collision, seed failure, sign-in or capture failure, an operator **interrupt** at the MFA prompt (`interrupted`, recorded after cleanup), cleanup failure and success all produce one. Database and HTTP clients are constructed inside the closing lifecycle, so a construction failure still closes whatever was opened. It is sanitized: no tokens, challenges, credentials, forbidden values or sentinels. Exit 0 only when every check passed, residual counts are zero and no error occurred. Otherwise exit 1, or 2 for a pre-write refusal.
 
 ## Fixtures and actors
 
@@ -72,7 +78,7 @@ The API's audit rows for these sign-ins and reads carry normal attribution: the 
 
 ## Steps
 
-1. **Dry run (no connection):** `python backend/scripts/apg_p01a_staging_specimens.py --api-origin https://equinesync-api-app-development.onrender.com --db-name <staging> --confirm-db-name <staging> --render-service-id <id> --operator-email <operator> --evidence-out <new file>`. Adding `--check-binding` also performs the read-only Render binding.
+1. **Dry run (no connection; prints the plan; writes no evidence file):** `python backend/scripts/apg_p01a_staging_specimens.py --api-origin https://equinesync-api-app-development.onrender.com --db-name <staging> --confirm-db-name <staging> --render-service-id <id> --operator-email <operator> --evidence-out <new file>`. Adding `--check-binding` also performs the read-only Render binding.
 2. Codex reviews the dry-run output and this revision.
-3. **Apply:** add `--apply`. The script writes the manifest and exits non-zero on any failure.
+3. **Apply:** add `--apply`. The script writes the manifest and exits non-zero on any failure. The manifest's cleanup and session records are **attempted-and-verified results**: a `confirmed` or zero entry was read back; anything not read back is `unknown`.
 4. **Record:** the manifest, the Render log grep and the deploy identity go in `P01-A_STAGING_SPECIMENS_<date>.md`, then to Codex.
