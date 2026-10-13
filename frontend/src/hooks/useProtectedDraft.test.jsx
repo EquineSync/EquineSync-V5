@@ -10,7 +10,7 @@ jest.mock("../lib/api", () => ({ api: {}, activeBarn: { get: () => null } }));
 jest.mock("../lib/protectedDraftJournal", () => ({
   recoveryError: () => "Recovery unavailable",
   ProtectedDraftSession: class {
-    constructor(options) { this.options = options; this.write = jest.fn(async () => {}); this.flush = jest.fn(async () => true); this.mirror = jest.fn(); mockSessions.push(this); }
+    constructor(options) { this.options = options; this.write = jest.fn(async () => {}); this.flush = jest.fn(async () => true); this.mirror = jest.fn(); this.retryMirror = jest.fn(async () => true); mockSessions.push(this); }
     async open() { const result = await mockOpen(); if (!this.locked) { this.key = {}; this.options.onState({ status: "ready" }); } return result; }
     async seal() { this.locked = true; this.key = null; return true; }
   },
@@ -60,4 +60,16 @@ test("forced session sealing clears component plaintext and blocks later writes"
   expect(screen.getByText("locked")).toBeInTheDocument();
   fireEvent.click(screen.getByText("Submit"));
   expect(await screen.findByText("blocked")).toBeInTheDocument();
+});
+
+test("reconnect retries only the active authorized private mirror and unregisters on unmount", async () => {
+  const view = render(<Form />); await screen.findByText("ready");
+  fireEvent(window, new Event("online"));
+  expect(mockSessions[0].retryMirror).toHaveBeenCalledTimes(1);
+  expect(mockSessions[0].write).not.toHaveBeenCalled();
+  await act(async () => { await sealRecovery(); });
+  fireEvent(window, new Event("online"));
+  expect(mockSessions[0].retryMirror).toHaveBeenCalledTimes(1);
+  view.unmount(); fireEvent(window, new Event("online"));
+  expect(mockSessions[0].retryMirror).toHaveBeenCalledTimes(1);
 });

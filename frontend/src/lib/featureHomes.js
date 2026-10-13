@@ -22,6 +22,7 @@ export const featureHomeForPath = (pathname) => {
   const path = String(pathname || "").replace(/\/$/, "") || "/";
   if (ALIASES[path]) return ALIASES[path];
   if (HOMES.includes(path)) return path;
+  if (/^\/billing\/(invoices|provider-invoices)\/[^/]+$/.test(path)) return "/my-bills";
   if (/^\/horses\/[^/]+$/.test(path)) return "/horses";
   if (/^\/owner\/horses\/[^/]+$/.test(path)) return "/owner-portal";
   if (path === "/settings/import") return "/settings";

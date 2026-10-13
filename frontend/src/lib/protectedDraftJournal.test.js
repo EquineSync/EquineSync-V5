@@ -262,3 +262,36 @@ test("own mirror acknowledgment during a later local commit rebases without a fa
   expect(f.states.at(-1).status).toBe("account");
   await f.session.seal();
 });
+
+test("reconnect after an offline failure mirrors ciphertext without a domain command", async () => {
+  const f = fixture(); await open(f.session);
+  const realPut = f.api.put.getMockImplementation(); f.api.put.mockRejectedValue(new Error("offline"));
+  await f.session.write({ sourceText: "offline final character" }); await f.session.mirror();
+  expect(f.states.at(-1).status).toBe("device");
+  f.api.put.mockImplementation(realPut); await f.session.retryMirror();
+  expect(f.states.at(-1).status).toBe("account");
+  expect(await decryptDraft(f.session.key, binding, f.server.snapshot)).toEqual({ sourceText: "offline final character" });
+  expect(f.api.post.mock.calls.map(([url]) => url)).toEqual(["/recovery-drafts/open"]);
+  await f.session.seal();
+});
+test("online retry is not lost when the preceding offline mirror is still in flight", async () => {
+  const f = fixture(); await open(f.session);
+  const network = deferred(); f.api.put.mockImplementationOnce(() => network.promise);
+  await f.session.write({ sourceText: "offline input" });
+  const retrying = f.session.retryMirror();
+  network.reject(new Error("offline request finally rejected"));
+  await retrying;
+  expect(f.api.put).toHaveBeenCalledTimes(2);
+  expect(f.api.put.mock.calls[1][1]).toEqual(f.api.put.mock.calls[0][1]);
+  expect(f.states.at(-1).status).toBe("account");
+  await f.session.seal();
+});
+test("reconnect never resolves a genuine conflict or reuses a sealed session key", async () => {
+  const f = fixture(); await open(f.session);
+  f.api.put.mockRejectedValue({ response: { status: 409 } });
+  await f.session.write({ sourceText: "conflicting input" }); await f.session.mirror();
+  const calls = f.api.put.mock.calls.length;
+  expect(await f.session.retryMirror()).toBe(false); expect(f.api.put).toHaveBeenCalledTimes(calls);
+  await f.session.seal(); expect(await f.session.retryMirror()).toBe(false);
+  expect(f.api.put).toHaveBeenCalledTimes(calls);
+});

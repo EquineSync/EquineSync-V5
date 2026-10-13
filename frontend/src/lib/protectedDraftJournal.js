@@ -266,9 +266,18 @@ export class ProtectedDraftSession {
       else this.state("device", "Preserved on this device. Account synchronization needs attention.");
     } finally {
       this.mirroring = false;
-      // Do not spin on a failed network request. A new edit or explicit flush
+      // Do not spin on a failed network request. A new edit, reconnect or explicit flush
       // can retry the same write identity; no domain action is ever retried.
     }
+  }
+  async retryMirror() {
+    // The online event may arrive before an offline request rejects. Wait
+    // for that attempt, then retry the same encrypted private write only.
+    await this.localChain;
+    if (this.mirrorTask) await this.mirrorTask;
+    if (!this.key || this.locked || this.sealing || this.conflicted || this.completed) return false;
+    await this.mirror();
+    return true;
   }
   async synchronize() {
     await this.localChain;

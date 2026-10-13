@@ -54,6 +54,10 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       if (alive) setState((old) => ({ ...old, status: "locked", ready: false }));
       return ok;
     } });
+    const reconnect = () => {
+      if (alive && current.key && !current.locked && !current.completed) current.retryMirror().catch(() => {});
+    };
+    window.addEventListener("online", reconnect);
     current.open({ adapter, subject_id: subjectId, record_id: recordId, source_version: sourceVersion }, userId, barnId).then((result) => {
       if (!alive || !result || result.conflict || result.completed) return;
       setState((old) => ({ ...old, retainedCopies: Boolean(result.retainedCopies) }));
@@ -71,7 +75,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       current.seal();
       if (alive) setState({ status: error?.response?.status === 409 ? "conflict" : "unavailable", error: recoveryError(error), restored: false, ready: false });
     });
-    return () => { alive = false; removeLifecycle(); current.seal(); if (session.current === current) session.current = null; };
+    return () => { alive = false; window.removeEventListener("online", reconnect); removeLifecycle(); current.seal(); if (session.current === current) session.current = null; };
     // Identity is deliberately primitive: callback/options changes cannot
     // reopen a key or reset a user's draft mid-edit.
     // eslint-disable-next-line react-hooks/exhaustive-deps

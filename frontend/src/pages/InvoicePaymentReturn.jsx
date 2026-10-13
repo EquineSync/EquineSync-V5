@@ -1,17 +1,19 @@
 /**
- * InvoicePaymentReturn — where Stripe Checkout sends an owner back after
+ * InvoicePaymentReturn — where Stripe Checkout sends an authorized payer back after
  * paying a barn invoice (/billing/invoices/:invoiceId) or a provider invoice
- * (/billing/provider-invoices/:invoiceId). Reads the owner's own invoices and
+ * (/billing/provider-invoices/:invoiceId). Reads the payer's own invoices and
  * shows this one: paid with an itemised receipt (terms section 6), a bank
  * transfer still processing (terms 3.2), a returned transfer (3.4, 3.6), or a
  * checkout that was not completed. `?paid=1` means Checkout finished; the
  * webhook may not have landed yet, so a card payment is re-read a few times.
  */
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { CheckCircle2, ArrowRight, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
+import { useAuth } from "../context/AuthContext";
+import { isMinorAccount } from "../lib/billingAccess";
 
 const cents = (c) => `$${(Number(c || 0) / 100).toFixed(2)}`;
 const TONE = { paid: "success", open: "warning", overdue: "warning", refunded: "neutral", partially_refunded: "neutral", void: "neutral" };
@@ -21,53 +23,70 @@ export function headline(row, paid) {
   if (row === undefined) return "Loading…";
   if (row === null) return "We could not find this invoice.";
   if (row.status === "paid") return "Paid — thank you.";
-  if (["refunded", "partially_refunded"].includes(row.status)) return "This payment was refunded.";
+  if (row.status === "refunded") return "This payment was refunded.";
+  if (row.status === "partially_refunded") return "Part of this payment was refunded.";
+  if (row.status === "void") return "This invoice was voided.";
   if (row.settlement_status === "returned") return "Your bank transfer was returned; the invoice is still due.";
   if (row.payment_rail === "bank_transfer" && row.settlement_status === "processing") return "Thanks — your bank transfer is processing.";
-  if (paid) return "Thanks — your payment is being confirmed.";
-  return "This payment was not completed.";
+  if (paid) return "No completed payment has been confirmed yet.";
+  return "No completed payment is confirmed for this invoice.";
 }
 
 export default function InvoicePaymentReturn({ kind = "barn" }) {
+  const { user } = useAuth();
   const { invoiceId } = useParams();
   const [params] = useSearchParams();
   const paid = params.get("paid") === "1";
-  const [row, setRow] = useState(undefined);
+  const [result, setResult] = useState(null);
   const [tries, setTries] = useState(0);
-  const [brand, setBrand] = useState(null);
-  const listPath = kind === "provider" ? "/provider-invoices" : "/invoices";
+  const [branding, setBranding] = useState(null);
+  const listPath = kind === "provider" ? "/billing/my-provider-invoices" : "/billing/my-invoices";
   const title = kind === "provider" ? "Provider invoice" : "Barn invoice";
+  const minor = isMinorAccount(user);
+  const context = `${user?.id}:${user?.barn_id || user?.primary_barn_id || "primary"}:${user?.role}:${user?.minor_status || ""}:${kind}:${invoiceId}`;
+  const row = result?.context === context ? result.row : undefined;
+  const error = result?.context === context && result.error;
+  const brand = branding?.context === context ? branding.value : null;
+  const signedIn = Boolean(user?.id);
 
-  const load = useCallback(async () => {
-    try {
-      const { data } = await api.get(listPath);
-      setRow((data || []).find((i) => i.id === invoiceId) || null);
-    } catch {
-      setRow(null);
-    }
-  }, [invoiceId, listPath]);
-
-  useEffect(() => { load(); }, [load, tries]);
+  useEffect(() => { setTries(0); }, [context]);
   useEffect(() => {
-    if (kind !== "provider" || !row?.id) return;
-    api.get(`/provider-invoices/${row.id}/branding`).then((r) => setBrand(r.data || null)).catch(() => setBrand(null));
-  }, [kind, row?.id]);
+    let current = true;
+    if (minor || !signedIn) return () => { current = false; };
+    api.get(listPath).then(({ data }) => {
+      if (!Array.isArray(data)) throw new Error("Invalid invoice response");
+      if (current) setResult({ context, row: data.find((i) => i.id === invoiceId) || null });
+    }).catch(() => { if (current) setResult({ context, error: true }); });
+    return () => { current = false; };
+  }, [context, invoiceId, listPath, minor, signedIn, tries]);
   useEffect(() => {
-    if (!paid || !row || row.status === "paid" || row.payment_rail === "bank_transfer" || tries >= 5) return undefined;
+    let current = true;
+    if (minor || !signedIn || kind !== "provider" || !row?.id) return () => { current = false; };
+    api.get(`/provider-invoices/${row.id}/branding`).then((r) => {
+      if (current) setBranding({ context, value: r.data || null });
+    }).catch(() => { if (current) setBranding({ context, value: null }); });
+    return () => { current = false; };
+  }, [context, kind, row?.id, minor, signedIn]);
+  useEffect(() => {
+    if (!paid || !row || !["open", "overdue"].includes(row.status) || row.settlement_status === "returned" || row.payment_rail === "bank_transfer" || tries >= 5) return undefined;
     const t = setTimeout(() => setTries((n) => n + 1), 2000);
     return () => clearTimeout(t);
   }, [paid, row, tries]);
 
   const processing = row && row.status !== "paid" && row.payment_rail === "bank_transfer" && row.settlement_status === "processing";
   const returned = row && row.status !== "paid" && row.settlement_status === "returned";
+  const unconfirmed = row && ["open", "overdue"].includes(row.status) && !processing && !returned;
   const charged = row?.amount_charged_cents ?? row?.buyer_price_cents;
   const totalCents = row ? Math.round(Number(row.total || 0) * 100) : 0;
 
+  if (minor || !signedIn) return <p>Billing is not available on this account.</p>;
+
   return (
     <div data-testid="invoice-payment-return-page">
-      <PageHeader eyebrow="Billing" title={title} subtitle={headline(row, paid)} />
+      <PageHeader eyebrow="Billing" title={title} subtitle={error ? "Invoice status is unavailable." : headline(row, paid)} />
       <Card>
-        {row === undefined && <div className="text-[13px] text-equine-inkMuted">Loading…</div>}
+        {error && <div role="alert"><p>We could not load the current invoice status. Try again before taking another payment action.</p><button className="btn-secondary mt-3" onClick={() => setTries((n) => n + 1)}>Try again</button></div>}
+        {!error && row === undefined && <div className="text-[13px] text-equine-inkMuted">Loading…</div>}
         {row === null && <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-missing">We could not find this invoice on your account.</div>}
         {row && (
           <div data-testid={`invoice-payment-${row.id}`}>
@@ -114,22 +133,23 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
                 Your bank transfer was returned unpaid. The invoice is still due, and a ${((row.returned_payment_fee_due_cents ?? 2500) / 100).toFixed(2)} returned-payment fee applies. You can pay it again by card.
               </div>
             )}
-            {row.status !== "paid" && !processing && !returned && paid && (
+            {unconfirmed && paid && (
               <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-pending">
-                {tries < 5 ? "Waiting for the payment confirmation…" : "The payment is still being confirmed. This page updates as soon as it lands; nothing further is needed from you."}
+                {tries < 5 ? "Checking for a completed payment. Return to My bills to check the current status before retrying payment." : "No completed payment has been confirmed. Return to My bills to check the current status before retrying payment."}
               </div>
             )}
-            {row.status !== "paid" && !processing && !returned && !paid && (
-              <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-not-completed">Checkout was closed before payment. The invoice is unchanged; nothing was charged.</div>
+            {unconfirmed && !paid && (
+              <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-not-completed">No completed payment is confirmed for this invoice. A payment may still be in progress; return to My bills to check its current status before retrying payment.</div>
             )}
             {kind === "provider" && brand?.footer && (
               <div className="text-[11.5px] text-equine-inkMuted mt-3 whitespace-pre-line" data-testid="invoice-payment-footer">{brand.footer}</div>
             )}
-            <Link to="/owner-portal" className="inline-flex items-center gap-2 mt-4 text-[13px] text-equine-navy" data-testid="invoice-payment-back">
-              Back to your portal <ArrowRight className="w-4 h-4" />
-            </Link>
           </div>
         )}
+        {row && <button className="btn-secondary mt-4 mr-4" onClick={() => setTries((n) => n + 1)}>Refresh status</button>}
+        <Link to="/my-bills" className="inline-flex items-center gap-2 mt-4 text-[13px] text-equine-navy" data-testid="invoice-payment-back">
+          Back to My bills <ArrowRight className="w-4 h-4" />
+        </Link>
       </Card>
     </div>
   );

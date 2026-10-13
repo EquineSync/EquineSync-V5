@@ -76,6 +76,20 @@ def test_owner_guardian_provider_nav_no_longer_links_to_operational_messaging():
     assert 'item("/messaging", "Messages", "messages")' in _section(nav, "STAFF_NAVIGATION")
 
 
+def test_personal_invoice_receipts_use_authenticated_scope_instead_of_static_role_grants():
+    app = _read(FRONTEND / "App.js")
+    authenticated_shell = app.index('<Route element={<Protected><AppShell /></Protected>}>')
+    for path, kind in [("/billing/invoices/:invoiceId", "barn"), ("/billing/provider-invoices/:invoiceId", "provider")]:
+        receipt = f'<Route path="{path}" element={{<InvoicePaymentReturn kind="{kind}" />}} />'
+        assert app.index(receipt) > authenticated_shell
+        assert f'permit(<InvoicePaymentReturn kind="{kind}" />' not in app
+    component = _read(FRONTEND / "pages" / "InvoicePaymentReturn.jsx")
+    assert '"/billing/my-invoices"' in component
+    assert '"/billing/my-provider-invoices"' in component
+    assert 'isMinorAccount(user)' in component
+    assert 'to="/my-bills"' in component
+
+
 def test_bn17d_production_copy_cleanup_removes_flagged_strings():
     sources = [
         FRONTEND / "components" / "onboarding" / "StaffStep.jsx",

@@ -14,6 +14,8 @@ test("a horse detail title opens the horse directory and drops detail filters", 
 test("billing, AI and owner homes stay in their own feature", () => {
   expect(featureHomeForPath("/billing")).toBe("/billing");
   expect(featureHomeForPath("/my-bills")).toBe("/my-bills");
+  expect(featureHomeForPath("/billing/invoices/invoice-1")).toBe("/my-bills");
+  expect(featureHomeForPath("/billing/provider-invoices/provider-1/")).toBe("/my-bills");
   expect(featureHomeForPath("/ai-automation")).toBe("/ai-automation");
   expect(featureHomeForPath("/owner-portal")).toBe("/owner-portal");
   expect(featureHomeForPath("/owner/horses/horse-1")).toBe("/owner-portal");

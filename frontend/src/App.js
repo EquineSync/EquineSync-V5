@@ -392,8 +392,9 @@ function App() {
               <Route path="/billing/subscription" element={permit(<SubscriptionBilling />, ROLE_GROUPS.subscriptionBilling)} />
               <Route path="/billing/success" element={permit(<SubscriptionSuccess />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
               <Route path="/billing/trainer-packages/:purchaseId" element={permit(<TrainerPackagePurchase />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
-              <Route path="/billing/invoices/:invoiceId" element={permit(<InvoicePaymentReturn kind="barn" />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
-              <Route path="/billing/provider-invoices/:invoiceId" element={permit(<InvoicePaymentReturn kind="provider" />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
+              {/* Personal receipt access is authenticated here and authorized per record by the billing APIs. */}
+              <Route path="/billing/invoices/:invoiceId" element={<InvoicePaymentReturn kind="barn" />} />
+              <Route path="/billing/provider-invoices/:invoiceId" element={<InvoicePaymentReturn kind="provider" />} />
               <Route path="/review-queue" element={permit(<ReviewQueue />, ROLE_GROUPS.communication)} />
               <Route path="/admin/review-queue" element={<Navigate to="/admin/portal/approvals" replace />} />
               <Route path="/admin/billing" element={<Navigate to="/admin/portal/billing" replace />} />
