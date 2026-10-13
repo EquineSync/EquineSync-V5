@@ -194,7 +194,7 @@ def test_push_registration_uses_firebase_messaging_and_the_fcm_provider():
     assert 'await import("@capacitor-firebase/messaging")' in push
     assert 'const PROVIDER = "fcm";' in push
     assert 'api.post("/notifications/push-token", {' in push and "provider: PROVIDER," in push and "push_token: token," in push
-    assert 'api.post("/notifications/push-token/disable")' in push
+    assert 'api.post("/notifications/push-token/disable", { device_id: deviceId() })' in push
     assert "requestPermissions()" in push and "getToken()" in push and "deleteToken" in push
     assert "if (!isNativeShell()) return null;" in push  # never runs in a browser
     auth = _read("frontend/src/context/AuthContext.jsx")
