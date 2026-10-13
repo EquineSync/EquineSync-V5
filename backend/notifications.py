@@ -101,6 +101,13 @@ class NotificationPrefsIn(BaseModel):
     email_rules: Optional[dict] = None
 
 
+class PushTokenDisableIn(BaseModel):
+    """F-37-1 (13 Oct 2026): a sign-out names its own device so only that
+    device's token is disabled. With no body (the web, which registers no
+    device) every enabled token of the account is disabled, as before."""
+    device_id: Optional[str] = None
+
+
 class PushTokenIn(BaseModel):
     """A device push registration.
 
@@ -957,6 +964,19 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             "status": payload.get("status"),
         }
 
+    async def _audit_push_proof(user: dict, record: dict, *, outcome: str, status_code=None) -> None:
+        # F-37-1 (Directive 37): every push proof carries its own audit row,
+        # digests only ("digest" not "hash": the audit scrubber redacts keys
+        # containing "hash").
+        await audit.record(
+            action="notifications.push.proof_send", user=user,
+            resource_type="push_send_attempt", resource_id=record.get("id"),
+            outcome=outcome, status_code=status_code,
+            metadata={"device_digest": (record.get("token_hash") or "")[:16], "provider": record.get("provider"),
+                      "provider_ok": record.get("provider_ok"), "platform_target": "most_recent_device"},
+            _db=db,
+        )
+
     async def _send_fcm_proof(user: dict, token_doc: dict) -> dict:
         """The founder's push proof through Firebase Cloud Messaging (FD-2026-09-11-02).
         Same generic body, same record shape, no token in the record."""
@@ -982,9 +1002,12 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             )
             record.update({"provider_ok": False, "error": "send_failed"})
             await db[PUSH_SEND_COLLECTION].insert_one(record)
+            await _audit_push_proof(user, record, outcome="failure", status_code=502)
             raise HTTPException(502, "FCM push proof failed")
         record.update({k: v for k, v in result.items() if k != "provider"})
         await db[PUSH_SEND_COLLECTION].insert_one(record)
+        await _audit_push_proof(user, record, outcome="success" if result.get("provider_ok") else "failure",
+                                status_code=None if result.get("provider_ok") else 502)
         if not result.get("provider_ok"):
             raise HTTPException(502, "FCM push provider rejected proof send")
         return {
@@ -1032,13 +1055,19 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         }
 
     @router.post("/notifications/push-token/disable")
-    async def disable_push_tokens(user=Depends(get_current_user)):
+    async def disable_push_tokens(body: Optional[PushTokenDisableIn] = None, user=Depends(get_current_user)):
         now = _iso(_now())
+        query = {"user_id": user["id"], "enabled": True}
+        device_id = (body.device_id or "").strip() if body else ""
+        if device_id:
+            # F-37-1: the founder's Android sign-out (13 Oct) disabled the
+            # iPhone too. A sign-out that names its device touches only that
+            # device's token; the other phones keep receiving.
+            query["device_id"] = device_id
         result = await db[PUSH_TOKEN_COLLECTION].update_many(
-            {"user_id": user["id"], "enabled": True},
-            {"$set": {"enabled": False, "disabled_at": now, "updated_at": now}},
+            query, {"$set": {"enabled": False, "disabled_at": now, "updated_at": now}},
         )
-        return {"ok": True, "disabled_count": result.modified_count}
+        return {"ok": True, "disabled_count": result.modified_count, "scope": "device" if device_id else "account"}
 
     @router.post("/notifications/push-proof/send-me")
     async def send_push_proof_to_self(user=Depends(get_current_user)):
