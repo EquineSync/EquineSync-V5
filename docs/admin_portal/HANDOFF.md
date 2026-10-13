@@ -2,7 +2,7 @@
 
 **Roles:** builder **Claude Code**; reviewer **Codex** (the Founder's assignment, 13 Oct 2026; Codex cites it as plan Revision 3.1, whose text is not in this repository). One active writer.
 **Active writer:** Claude Code. #399 merged as `67c341e`, so these records are on main; this follow-up is on branch `claude/admin-portal-records-2`. Merges: squash auto-merge to main pinned to the reviewed head (Founder instruction, 13 Oct).
-**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open: ADM-002 / P01-A **merged** (`b7d39b1`, #400) and on staging; staging specimens await the Founder's go (`evidence/P01-A/P01-A_STAGING_SPECIMEN_PLAN.md`); follow-up P01-I (F-P01A-1) is planned.
+**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open: ADM-002 / P01-A **merged** (`b7d39b1`, #400) and on staging. Staging specimens: (1) the bounded script and plan revision 3 await Codex's review of the code and its dry run; (2) execution access is stated in the plan (Render key, service id, staging DB name, an existing staging operator login, MFA), with no new scope approval; (3) evidence collection follows. Follow-up P01-I (F-P01A-1) is planned (revision 2).
 **APG-00 source baseline (historical snapshot, 13 Oct 2026):** `b4ee8ef`; production then `45e02ee` (code = `2f86de3`), staging then `b4ee8ef`.
 **Latest observed deployment (13 Oct 2026, 15:14Z):** staging (Gate D app-development) on `main` after `67c341e` (#399, docs); P01-A code since `b7d39b1` (deploy run `38418556935`, Render `dep-db74fvgm7kps73c0fpg0`). Production unchanged at `45e02ee` (promotion 73); no promotion authorized.
 **Document identity:** reviewed set `a5fca9ad…` = `2f5efc6`; corrected set `bfb2d49d…` = `efe7ab1` (Codex re-reviewed: READY_FOR_FOUNDER_ACCEPTANCE); rev 3 (N-01/N-02 wording plus review record) = the next commit, whose hash is in its commit message.
@@ -89,8 +89,8 @@ Present (13): Dashboard, Users, Platform Roles, Facilities, Horses, Subscription
 
 ## Next actions
 
-1. **Codex:** delta review of the #401 corrections (R-D01 in P01-I; R-D02 staging plan revision 2 and the bounded script with its unit tests; the authorization correction; reconciled record cells). Squash auto-merge is disarmed until that review is done.
-2. **Staging specimens:** after Codex reviews the script's dry run, the Founder runs it in their own terminal (staging `MONGO_URL` from the vault, an existing staging platform login, MFA at the prompt). No new scope approval is needed; see the plan's Authority section.
+1. **Codex:** review of the #401 rework for R-D02a–e: the rewritten script, its 24 offline orchestration tests, the dry-run output and plan revision 3. Squash auto-merge stays disarmed until that review is done.
+2. **Staging specimens:** after that review, the script is run from a terminal holding the access listed in the plan's access table. No new scope approval is needed. Ask only for a specific missing item.
 3. **Claude Code:** P01-I (revision 2), P01-B (ADM-004), P01-C (ADM-003 part 1) and P01-G (ADM-009) are dependency-ready and need no open decision.
 4. **Decisions still open, each attached to its dependent work:**
    - D-03 → P01-D (admin MFA policy)

@@ -52,3 +52,20 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 | Authorization note | Corrected. The packet already authorizes staging test runs and the fixture policy permits synthetic staging data. The only concrete need is the Founder running the script with vault-held staging access, an existing staging platform login and their MFA |
 | Record cells | Corrected. HANDOFF separates the historical snapshot from the latest deployment; ADM-002 drops "pending merge"; APG-01 is IN_PROGRESS; D-12 records its outcome with source; the open-decision summary keeps D-01/D-01b/D-01c with their dependent work |
 | #401 auto-merge | **Disarmed** before the corrections, so it cannot merge ahead of Codex's review of the corrected head. Re-armed (squash, pinned) only after that review |
+
+## Codex re-review of #401 at `cf83743`: REWORK (13 Oct 2026)
+
+| Item | Value |
+|---|---|
+| Reviewed | `cf8374326a5ef2f1918389fae56186e164d2bc76` (base `67c341e`); 38 tests passed; flake8 clean; CLI dry run exit 0. Offline probes reproduced five script defects |
+| Recommendation | **REWORK**; keep auto-merge off; no `--apply`. R-D01 resolved. P01-A's merged code approval and APG-00 stand |
+| Stored copy | `reviews/codex_pr401_rereview_cf83743_2026-10-13/` (Codex `SHA256SUMS.txt` 11/11 OK), including the evaluator and security probe programs. They are diagnostic references only; never run them against a real datastore |
+
+| Finding | Disposition |
+|---|---|
+| R-D02a destination binding | The staging service's Render config is authoritative: service URL = API origin; its `MONGO_URL` hosts and `DB_NAME` define the destination; a local URI and `--db-name` must match. Missing identity or a mismatch gives a refusal manifest, exit 2, and no database connection opened. Tests: `test_binding_accepts_only_the_staging_services_own_destination` (including Codex's `customer_data` / production-cluster probe) and `test_mismatched_or_unknown_destination_performs_zero_inserts_and_zero_deletes` |
+| R-D02b collision | The read-only preflight returns before any write; ownership is tracked per actual insert. Test: an existing row with the same run markers survives, with zero mutations |
+| R-D02c cleanup / evidence | Per-collection independent cleanup with removed and residual counts (or `unknown`); primary, cleanup and session errors kept apart; clients closed in an outer finalizer; evidence path validated before any connection; a sanitized manifest on every path; non-zero exit. Tests: partial insert, failed sign-in, failed capture through `main`, one failed delete |
+| R-D02d search envelope | `body.items` parsed; empty, missing, bare-list and malformed results fail. Positive responses come from the real admin-portal router over the run's fixture rows |
+| R-D02e raw evaluation | Evaluated in memory before sanitization; forbidden keys at any depth (including numeric `session_version`, `token`, `hash`); sentinel values under any key; identities, support collections and redacted notes. Ten mutation cases plus a leaked-token case and an innocent-key sentinel case. A builder mutation (evaluating sanitized bodies) fails the innocent-key test |
+| Record statements | Refresh-token sessions are recorded, and only this run's sessions are revoked (via `/auth/logout`). Audit rows carry the real operator's attribution; evidence stores action names only; the readback is labelled API-visible, not durable proof. The sender rationale is now source-based (`owner_id` selection) and timing windows are no longer claimed; the runtime log grep is pending. HANDOFF distinguishes script review, access prerequisites and evidence collection. The database-access block is cited as a 21 Sep observation, not re-established |
