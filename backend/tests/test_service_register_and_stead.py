@@ -160,6 +160,11 @@ def test_repository_holds_no_stead_component():
                "backend/scripts/stead_accession.py", "backend/tests/test_service_register_and_stead.py",
                # the Codex APG-00 review evidence names this test module's tests; kept byte-exact for its checksum
                "docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_Evidence_2026-10-13.json",
+               # Codex #403 approval evidence cites backend/scripts/stead_gate_d_capture.py by path (byte-exact)
+               "docs/admin_portal/reviews/codex_pr403_approval_de7124c_2026-10-13/preservation_review.py",
+               "docs/admin_portal/reviews/codex_pr403_approval_de7124c_2026-10-13/preservation_review.json",
+               "docs/admin_portal/reviews/codex_pr403_approval_de7124c_2026-10-13/"
+               "EquineSync_PR403_Codex_Approval_de7124c_Evidence_2026-10-13.json",
                # the authorized implementation (FD-2026-09-20-29)
                "frontend/src/lib/steadPolicy.js", "frontend/src/lib/steadPolicy.test.js",
                "frontend/src/components/stead/Stead.jsx", "frontend/src/components/stead/stead.css",

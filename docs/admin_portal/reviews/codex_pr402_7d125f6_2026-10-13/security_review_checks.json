@@ -1,0 +1,243 @@
+{
+  "head": "7d125f6ff0125ed9b95658e88e111ee04fa8082d",
+  "scope": "Local read-only review of saved staging evidence. No provider query, credentials, or real database connection.",
+  "script_sha256": "81204f49e5210b113f4bb053c2920aa401286bd2bc8c9c3fdaa9ca96cc302b4e",
+  "manifests": [
+    {
+      "file": "docs/admin_portal/evidence/P01-A/P01-A_STAGING_MANIFEST_20261013T181106Z.json",
+      "sha256": "819fc9b99851145411f7836ef504da3f75bc22c920b94f7956ed4d8a61ce1528",
+      "run": "f1603ad6",
+      "outcome": "failed",
+      "started_at": "2026-10-13T18:11:40+00:00",
+      "ended_at": "2026-10-13T18:11:43+00:00",
+      "recorded_checks": 0,
+      "recorded_failed_checks": [],
+      "run_passed_recomputed": false,
+      "errors": {
+        "cleanup": [],
+        "primary": {
+          "message": "sign-in failed (status 401)",
+          "type": "RuntimeError"
+        },
+        "session_revocation": []
+      },
+      "cleanup": {
+        "recovery_filter": {
+          "apg_run_id": "f1603ad6",
+          "collections": {
+            "barns": [
+              "apg-p01a-f1603ad6-b-1"
+            ],
+            "horses": [
+              "apg-p01a-f1603ad6-h-1"
+            ],
+            "support_tickets": [
+              "apg-p01a-f1603ad6-t-1"
+            ],
+            "users": [
+              "apg-p01a-f1603ad6-u-secret",
+              "apg-p01a-f1603ad6-u-owner",
+              "apg-p01a-f1603ad6-u-cust",
+              "apg-p01a-f1603ad6-u-badmin"
+            ]
+          },
+          "fixture_provenance": "apg_synthetic"
+        },
+        "removed": {
+          "barns": 1,
+          "horses": 1,
+          "refresh_tokens(fixture users)": 0,
+          "support_tickets": 1,
+          "users": 4
+        },
+        "residual": {
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0,
+          "users": 0
+        }
+      },
+      "sessions": [],
+      "confirmed_insert_count": 7,
+      "uncertain_insert_count": 0,
+      "notifications_for_fixture_users": 0
+    },
+    {
+      "file": "docs/admin_portal/evidence/P01-A/P01-A_STAGING_MANIFEST_20261013T181716Z.json",
+      "sha256": "48c6affc3435297356e55ba817eb8d590e7d8b525c284b9d8bb00b6715860117",
+      "run": "c2ed6338",
+      "outcome": "failed",
+      "started_at": "2026-10-13T18:18:11+00:00",
+      "ended_at": "2026-10-13T18:18:14+00:00",
+      "recorded_checks": 0,
+      "recorded_failed_checks": [],
+      "run_passed_recomputed": false,
+      "errors": {
+        "cleanup": [],
+        "primary": {
+          "message": "sign-in failed (status 401)",
+          "type": "RuntimeError"
+        },
+        "session_revocation": []
+      },
+      "cleanup": {
+        "recovery_filter": {
+          "apg_run_id": "c2ed6338",
+          "collections": {
+            "barns": [
+              "apg-p01a-c2ed6338-b-1"
+            ],
+            "horses": [
+              "apg-p01a-c2ed6338-h-1"
+            ],
+            "support_tickets": [
+              "apg-p01a-c2ed6338-t-1"
+            ],
+            "users": [
+              "apg-p01a-c2ed6338-u-secret",
+              "apg-p01a-c2ed6338-u-owner",
+              "apg-p01a-c2ed6338-u-cust",
+              "apg-p01a-c2ed6338-u-badmin"
+            ]
+          },
+          "fixture_provenance": "apg_synthetic"
+        },
+        "removed": {
+          "barns": 1,
+          "horses": 1,
+          "refresh_tokens(fixture users)": 0,
+          "support_tickets": 1,
+          "users": 4
+        },
+        "residual": {
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0,
+          "users": 0
+        }
+      },
+      "sessions": [],
+      "confirmed_insert_count": 7,
+      "uncertain_insert_count": 0,
+      "notifications_for_fixture_users": 0
+    },
+    {
+      "file": "docs/admin_portal/evidence/P01-A/P01-A_STAGING_MANIFEST_20261013T182304Z.json",
+      "sha256": "ad853b12aa07da7255273a7e9493bb5fd6e5f450a8dfd42bff3683fab8b5cb59",
+      "run": "3561e743",
+      "outcome": "captured",
+      "started_at": "2026-10-13T18:23:31+00:00",
+      "ended_at": "2026-10-13T18:23:38+00:00",
+      "recorded_checks": 13,
+      "recorded_failed_checks": [],
+      "run_passed_recomputed": true,
+      "errors": {
+        "cleanup": [],
+        "primary": null,
+        "session_revocation": []
+      },
+      "cleanup": {
+        "recovery_filter": {
+          "apg_run_id": "3561e743",
+          "collections": {
+            "barns": [
+              "apg-p01a-3561e743-b-1"
+            ],
+            "horses": [
+              "apg-p01a-3561e743-h-1"
+            ],
+            "support_tickets": [
+              "apg-p01a-3561e743-t-1"
+            ],
+            "users": [
+              "apg-p01a-3561e743-u-secret",
+              "apg-p01a-3561e743-u-owner",
+              "apg-p01a-3561e743-u-cust",
+              "apg-p01a-3561e743-u-badmin"
+            ]
+          },
+          "fixture_provenance": "apg_synthetic"
+        },
+        "removed": {
+          "barns": 1,
+          "horses": 1,
+          "refresh_tokens(fixture users)": 2,
+          "support_tickets": 1,
+          "users": 4
+        },
+        "residual": {
+          "barns": 0,
+          "horses": 0,
+          "support_tickets": 0,
+          "users": 0
+        }
+      },
+      "sessions": [
+        {
+          "actor": "operator",
+          "attempted": true,
+          "logout_http": 200,
+          "method": "logout",
+          "state": "confirmed"
+        },
+        {
+          "actor": "customer",
+          "attempted": true,
+          "logout_http": 200,
+          "method": "logout",
+          "state": "confirmed"
+        },
+        {
+          "actor": "barn_admin",
+          "attempted": true,
+          "logout_http": 200,
+          "method": "logout",
+          "state": "confirmed"
+        }
+      ],
+      "confirmed_insert_count": 7,
+      "uncertain_insert_count": 0,
+      "notifications_for_fixture_users": 0,
+      "saved_response_evaluation_matches_record": true,
+      "saved_response_forbidden_paths": []
+    }
+  ],
+  "helpers": [
+    {
+      "file": "docs/admin_portal/evidence/P01-A/session_helpers/apg_create_staging_operator.py",
+      "sha256": "d1bde60f0cb46ab77bc4ea6577c7715f6a49f42f20ef9ab0e7e7e53840c18b24",
+      "checksum_matches": true,
+      "syntax": "AST parsed only; not executed"
+    },
+    {
+      "file": "docs/admin_portal/evidence/P01-A/session_helpers/apg_p01a_staging_run.sh",
+      "sha256": "fe31823cf7448b4491cdfeb8bea6b7e50588548b6a97c92d95c7717279506268",
+      "checksum_matches": true,
+      "syntax_exit_code": 0
+    },
+    {
+      "file": "docs/admin_portal/evidence/P01-A/session_helpers/apg_render_lookup.py",
+      "sha256": "1f80df371ee4bc5cb1b9ee925cd58de68b0c6779f6621b6996931fa563998530",
+      "checksum_matches": true,
+      "syntax": "AST parsed only; not executed"
+    },
+    {
+      "file": "docs/admin_portal/evidence/P01-A/session_helpers/apg_staging_log_check.sh",
+      "sha256": "c3d4fb67c3e48422346ff20bcce85f07ebbcdf8d5d960f129e5538755ec378fe",
+      "checksum_matches": true,
+      "syntax_exit_code": 0
+    },
+    {
+      "file": "docs/admin_portal/evidence/P01-A/session_helpers/apg_staging_operator_setup.sh",
+      "sha256": "09991aaefd23d951e951d0fdfc1467ed4ca34a99b36d044aa7bc482f1604cfc2",
+      "checksum_matches": true,
+      "syntax_exit_code": 0
+    }
+  ],
+  "source_review": {
+    "authority_record": "P01-A_STAGING_SPECIMENS_2026-10-13.md:58 explicitly records Founder request to create a staging operator; no unauthorized-action inference.",
+    "operator_disposition": "Standing support_admin without MFA is explicitly disclosed at specimen record:60-62 and HANDOFF:5; retain/demote decision is not resolved by fixture/session cleanup.",
+    "operator_creation_pipeline": "Shell setup derives MONGO_URL and DB_NAME from the Render service matched by staging host, confirms exact DB name, inserts one user after email collision check, then calls existing bootstrap_platform_admin with support_admin.",
+    "limitations": "Helper copies are historical session tooling. This review does not execute them, independently retrieve provider logs, verify live role-holder state, or establish durable audit storage. Re-evaluation is of retained sanitized responses, not unavailable raw responses."
+  }
+}
