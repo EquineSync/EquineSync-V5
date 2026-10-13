@@ -1,0 +1,473 @@
+{
+  "reviewed_head": "e21aed4713e487fb20984214952c57a6521f4f62",
+  "source": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/scripts/apg_p01a_staging_specimens.py",
+  "source_sha256": "81204f49e5210b113f4bb053c2920aa401286bd2bc8c9c3fdaa9ca96cc302b4e",
+  "scope": "Offline in-memory stand-ins. No staging, provider, MongoDB or real auth endpoint connection.",
+  "prior_definition_source": "/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr401_rereview_5d7958a/evaluator_auth_probes.py",
+  "prior_definition_sha256": "9a64fd7ad2a828a8c6b1dd531e11aaf54a396983f191b6f20ec49ec4c2939ea2",
+  "evaluator_cases": [
+    {
+      "case": "actual_search_envelope_and_nominal_complete_responses",
+      "all_checks_pass": true,
+      "failed_checks": []
+    },
+    {
+      "case": "session_version_zero",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "account: 200 and no forbidden field or sentinel (raw response)"
+      ]
+    },
+    {
+      "case": "sentinel_under_token_key",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "account: 200 and no forbidden field or sentinel (raw response)"
+      ]
+    },
+    {
+      "case": "sentinel_under_innocent_nested_key",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "facility: 200 and no forbidden field or sentinel (raw response)"
+      ]
+    },
+    {
+      "case": "missing_required_collections",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "account: support collections present"
+      ]
+    },
+    {
+      "case": "empty_horse",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "horse: the seeded horse, its trainer and owner"
+      ]
+    },
+    {
+      "case": "missing_facility_member",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "facility: the seeded barn, with both target users as members"
+      ]
+    },
+    {
+      "case": "bare_search_list",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "search envelope has items[] containing the seeded fixture (canary)"
+      ]
+    },
+    {
+      "case": "wrong_account_id",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "account: the seeded user, with required support fields"
+      ]
+    },
+    {
+      "case": "missing_denial_response",
+      "all_checks_pass": false,
+      "failed_checks": [
+        "customer denied on account view: 403"
+      ]
+    }
+  ],
+  "redaction_evidence": {
+    "raw_checks_fail": true,
+    "retained_evidence_omits_sentinel": true,
+    "script_order_evaluate_before_sanitize": true
+  },
+  "session_cases": [
+    {
+      "case": "successful_logout_with_MFA",
+      "run_passed": true,
+      "outcome": "captured",
+      "sessions": [
+        {
+          "actor": "operator",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "confirmed",
+          "method": "logout"
+        },
+        {
+          "actor": "customer",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "confirmed",
+          "method": "logout"
+        },
+        {
+          "actor": "barn_admin",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "confirmed",
+          "method": "logout"
+        }
+      ],
+      "session_errors": [],
+      "active_operator_run_rows": 0,
+      "unrelated_operator_session_preserved": true,
+      "all_session_reads_writes_scoped_to_received_token_hash": true,
+      "session_hashes_or_tokens_retained": false,
+      "fixture_residuals": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      }
+    },
+    {
+      "case": "HTTP_500_then_exact_row_direct_revocation",
+      "run_passed": true,
+      "outcome": "captured",
+      "sessions": [
+        {
+          "actor": "operator",
+          "attempted": true,
+          "logout_http": 500,
+          "state": "confirmed",
+          "method": "direct revocation of this run's row after logout did not revoke it"
+        },
+        {
+          "actor": "customer",
+          "attempted": true,
+          "logout_http": 500,
+          "state": "confirmed",
+          "method": "direct revocation of this run's row after logout did not revoke it"
+        },
+        {
+          "actor": "barn_admin",
+          "attempted": true,
+          "logout_http": 500,
+          "state": "confirmed",
+          "method": "direct revocation of this run's row after logout did not revoke it"
+        }
+      ],
+      "session_errors": [],
+      "active_operator_run_rows": 0,
+      "unrelated_operator_session_preserved": true,
+      "all_session_reads_writes_scoped_to_received_token_hash": true,
+      "session_hashes_or_tokens_retained": false,
+      "fixture_residuals": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      }
+    },
+    {
+      "case": "HTTP_200_no_revocation_then_direct_revocation",
+      "run_passed": true,
+      "outcome": "captured",
+      "sessions": [
+        {
+          "actor": "operator",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "confirmed",
+          "method": "direct revocation of this run's row after logout did not revoke it"
+        },
+        {
+          "actor": "customer",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "confirmed",
+          "method": "logout"
+        },
+        {
+          "actor": "barn_admin",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "confirmed",
+          "method": "logout"
+        }
+      ],
+      "session_errors": [],
+      "active_operator_run_rows": 0,
+      "unrelated_operator_session_preserved": true,
+      "all_session_reads_writes_scoped_to_received_token_hash": true,
+      "session_hashes_or_tokens_retained": false,
+      "fixture_residuals": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      }
+    },
+    {
+      "case": "readback_unavailable",
+      "run_passed": false,
+      "outcome": "captured",
+      "sessions": [
+        {
+          "actor": "operator",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "unknown"
+        },
+        {
+          "actor": "customer",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "unknown"
+        },
+        {
+          "actor": "barn_admin",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "unknown"
+        }
+      ],
+      "session_errors": [
+        {
+          "actor": "operator",
+          "phase": "verify",
+          "type": "RuntimeError",
+          "message": "offline readback unavailable"
+        },
+        {
+          "actor": "customer",
+          "phase": "verify",
+          "type": "RuntimeError",
+          "message": "offline readback unavailable"
+        },
+        {
+          "actor": "barn_admin",
+          "phase": "verify",
+          "type": "RuntimeError",
+          "message": "offline readback unavailable"
+        }
+      ],
+      "active_operator_run_rows": 1,
+      "unrelated_operator_session_preserved": true,
+      "all_session_reads_writes_scoped_to_received_token_hash": true,
+      "session_hashes_or_tokens_retained": false,
+      "fixture_residuals": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      }
+    },
+    {
+      "case": "direct_write_unavailable",
+      "run_passed": false,
+      "outcome": "captured",
+      "sessions": [
+        {
+          "actor": "operator",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "unknown"
+        },
+        {
+          "actor": "customer",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "confirmed",
+          "method": "logout"
+        },
+        {
+          "actor": "barn_admin",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "confirmed",
+          "method": "logout"
+        }
+      ],
+      "session_errors": [
+        {
+          "actor": "operator",
+          "phase": "verify",
+          "type": "RuntimeError",
+          "message": "offline revocation write unavailable"
+        }
+      ],
+      "active_operator_run_rows": 1,
+      "unrelated_operator_session_preserved": true,
+      "all_session_reads_writes_scoped_to_received_token_hash": true,
+      "session_hashes_or_tokens_retained": false,
+      "fixture_residuals": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      }
+    },
+    {
+      "case": "direct_write_noop",
+      "run_passed": false,
+      "outcome": "captured",
+      "sessions": [
+        {
+          "actor": "operator",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "failed",
+          "method": "direct revocation of this run's row after logout did not revoke it"
+        },
+        {
+          "actor": "customer",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "confirmed",
+          "method": "logout"
+        },
+        {
+          "actor": "barn_admin",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "confirmed",
+          "method": "logout"
+        }
+      ],
+      "session_errors": [],
+      "active_operator_run_rows": 1,
+      "unrelated_operator_session_preserved": true,
+      "all_session_reads_writes_scoped_to_received_token_hash": true,
+      "session_hashes_or_tokens_retained": false,
+      "fixture_residuals": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      }
+    },
+    {
+      "case": "transport_error_then_successful_direct_cleanup",
+      "run_passed": false,
+      "outcome": "captured",
+      "sessions": [
+        {
+          "actor": "operator",
+          "attempted": true,
+          "logout_http": "error",
+          "state": "confirmed",
+          "method": "direct revocation of this run's row after logout did not revoke it"
+        },
+        {
+          "actor": "customer",
+          "attempted": true,
+          "logout_http": "error",
+          "state": "confirmed",
+          "method": "direct revocation of this run's row after logout did not revoke it"
+        },
+        {
+          "actor": "barn_admin",
+          "attempted": true,
+          "logout_http": "error",
+          "state": "confirmed",
+          "method": "direct revocation of this run's row after logout did not revoke it"
+        }
+      ],
+      "session_errors": [
+        {
+          "actor": "operator",
+          "type": "RuntimeError",
+          "message": "offline logout transport unavailable"
+        },
+        {
+          "actor": "customer",
+          "type": "RuntimeError",
+          "message": "offline logout transport unavailable"
+        },
+        {
+          "actor": "barn_admin",
+          "type": "RuntimeError",
+          "message": "offline logout transport unavailable"
+        }
+      ],
+      "active_operator_run_rows": 0,
+      "unrelated_operator_session_preserved": true,
+      "all_session_reads_writes_scoped_to_received_token_hash": true,
+      "session_hashes_or_tokens_retained": false,
+      "fixture_residuals": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      }
+    },
+    {
+      "case": "session_row_absent",
+      "run_passed": true,
+      "outcome": "captured",
+      "sessions": [
+        {
+          "actor": "operator",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "confirmed",
+          "method": "logout"
+        },
+        {
+          "actor": "customer",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "confirmed",
+          "method": "logout"
+        },
+        {
+          "actor": "barn_admin",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "confirmed",
+          "method": "logout"
+        }
+      ],
+      "session_errors": [],
+      "active_operator_run_rows": 0,
+      "unrelated_operator_session_preserved": true,
+      "all_session_reads_writes_scoped_to_received_token_hash": true,
+      "session_hashes_or_tokens_retained": false,
+      "fixture_residuals": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      }
+    },
+    {
+      "case": "missing_returned_refresh_token",
+      "run_passed": false,
+      "outcome": "captured",
+      "sessions": [
+        {
+          "actor": "operator",
+          "attempted": false,
+          "state": "unknown",
+          "detail": "no refresh token was returned at sign-in"
+        },
+        {
+          "actor": "customer",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "confirmed",
+          "method": "logout"
+        },
+        {
+          "actor": "barn_admin",
+          "attempted": true,
+          "logout_http": 200,
+          "state": "confirmed",
+          "method": "logout"
+        }
+      ],
+      "session_errors": [],
+      "active_operator_run_rows": 1,
+      "unrelated_operator_session_preserved": true,
+      "all_session_reads_writes_scoped_to_received_token_hash": true,
+      "session_hashes_or_tokens_retained": false,
+      "fixture_residuals": {
+        "users": 0,
+        "barns": 0,
+        "horses": 0,
+        "support_tickets": 0
+      }
+    }
+  ]
+}

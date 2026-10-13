@@ -34,7 +34,7 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 
 ## Status
 
-- **ADM-002:** In progress. The code is merged and on staging. **Staging specimens are pending** (plan revision 3 and the bounded script, rework 3, await Codex's review of the code and the dry run; execution access is listed in the plan; evidence not yet collected), and so is Founder acceptance of the packet.
+- **ADM-002:** In progress. The code is merged and on staging. **Staging specimens are pending** (plan revision 4 and the bounded script were technically APPROVED by Codex at `e21aed4`: 33 script tests, 63 focused checks. Staging capture is pending the access listed in the plan; evidence not yet collected), and so is Founder acceptance of the packet.
 - **APG-01:** open.
 
 ## Codex delta review of the records follow-up #401: REWORK (13 Oct 2026)
@@ -88,3 +88,15 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 | Resource lifecycle | Database and HTTP clients are constructed inside the closing `try`. Test: HTTP construction failure closes the database client and writes a manifest |
 | Record notes | `APG_BACKLOG.csv` ADM-002 status no longer says "Founder's go"; this record's status line names plan revision 3+; plan revision 4 states attempted-versus-verified cleanup, the dry run's printed output, and pending runtime logs and staging evidence |
 | Builder mutation check | Disabling uncertain-insert reconciliation fails the applied-then-raise test; trusting logout without readback fails the three session tests |
+
+## Codex technical approval of #401 at `e21aed4`: APPROVED (13 Oct 2026). Current
+
+| Item | Value |
+|---|---|
+| Reviewed | `e21aed4713e487fb20984214952c57a6521f4f62` (base `67c341e`, delta from `5d7958a`) |
+| Decision | **APPROVED for the reviewed scope**: R-D02c and R-S01 resolved; R-D01 and R-D02a/b/d/e still resolved. Technical approval only: not staging passed, packet acceptance, APG-01 closure or production authority |
+| Codex runs | 63 passed (all 33 script tests); flake8 clean; dry run exit 0 (placeholder, no binding, not a live destination check); 9 cleanup/lifecycle probe groups; 9 session scenarios; 10 evaluator cases |
+| Reviewed file hashes | `backend/scripts/apg_p01a_staging_specimens.py` sha256 `81204f49e5210b113f4bb053c2920aa401286bd2bc8c9c3fdaa9ca96cc302b4e`; `backend/tests/test_apg_p01a_staging_specimens_script.py` sha256 `96000662b14295f1c762b48b04c74cbc0f78496d054be09b7140612b361367e1` |
+| Stored copy | `reviews/codex_pr401_approval_e21aed4_2026-10-13/` (Codex `SHA256SUMS.txt` 12/12 OK) |
+| Founder | "Founder approves above actions" (13 Oct 2026): merge #401 under the standing method; run the bounded staging capture when access is available; return the evidence to Codex |
+| Records-only delta after approval | current pointers updated to plan revision 4 / 33 script tests / 63 focused checks (HANDOFF, this file, ADM-002 row); approval stored. **No runtime change.** |
