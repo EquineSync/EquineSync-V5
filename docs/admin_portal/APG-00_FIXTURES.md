@@ -96,7 +96,7 @@ Inside the isolated harness, rows marked "eligible" below have `population: "cus
 | Excluded, not counted | TRIAL, CANCELLED, UAT, SYNTH, STORE-SANDBOX | 0 |
 | Diagnostic only (not MRR inputs) | PAID-LOCKED, DUP | n/a |
 
-Under the current code's half-to-even rounding, FX-S-HALF gives 12498, so a current-code headline would be 52,488. The one-cent difference is intended: it shows which policy is running.
+Applying the current helper's half-to-even rounding (`admin_billing.py:124`) to this proposed eligible cohort yields 52,488 cents (FX-S-HALF gives 12498). This is a controlled calculation, not the output of any existing dashboard. The existing surfaces also differ in normalisation, status and exclusion rules, and were not exercised. The one-cent difference is intended: it shows which rounding policy an implementation applies.
 
 **Exclusion tests (operational rule unchanged):** EX-1, in the harness, the same rows with `population: "synthetic"` contribute **0** to every total. EX-2, `FX-S-UAT` and `FX-S-SYNTH` contribute 0. EX-3, if the harness is started with a `DB_NAME` that is not a test database, it refuses before writing.
 

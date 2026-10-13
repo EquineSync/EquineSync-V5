@@ -1,0 +1,155 @@
+{
+  "reviewed_at": "2026-10-13T13:20:19.781278+00:00",
+  "reviewer": "Codex",
+  "builder": "Claude Code",
+  "recommendation": "READY_FOR_FOUNDER_ACCEPTANCE",
+  "pr": {
+    "headRefOid": "efe7ab1bd098b4b1f4deabd58bedeb79a2a13819",
+    "mergeStateStatus": "BLOCKED",
+    "mergeable": "MERGEABLE",
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T12:34:18Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38398123059/job/115298457023",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-13T12:33:12Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T12:38:13Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38398123059/job/115298456470",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-13T12:33:11Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T12:35:10Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38398123059/job/115298456813",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-13T12:33:11Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T12:35:41Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38398123059/job/115298456769",
+        "name": "Frontend build",
+        "startedAt": "2026-10-13T12:33:11Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-13T12:34:00Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/8gUjXLmHGRRTvtPfxc25y7oHHroQ"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T12:34:02Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-13T12:34:02Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ],
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/399"
+  },
+  "identity_validation": {
+    "head": "efe7ab1bd098b4b1f4deabd58bedeb79a2a13819",
+    "predecessor_document_count": 18,
+    "predecessor_document_hash": "a5fca9adc5d31b8a121f9f203177b079bb3d3f6a309cc005607e3a45675b7c37",
+    "corrected_document_count": 24,
+    "corrected_document_hash": "bfb2d49d85d29b07bf64c380199f2dd982dd6f46efdbe691f2a76351bfb8fe4f",
+    "checksums": {
+      "pack_2026-10-13": 5,
+      "reviews/codex_2026-10-13": 5
+    },
+    "route_rows": 100,
+    "csv_scope_and_dependencies": "unchanged",
+    "guard_change": "One exact evidence-file allowlist addition, bytes equal original Codex evidence",
+    "reviewed_files": {
+      "docs/admin_portal/APG-00_BASELINE_MANIFEST.md": "9713ba4f44f9ee791f85bea61691cf34b4af62fad172a36220d783794f198ef6",
+      "docs/admin_portal/APG-00_ENTITY_MAP.md": "7a2a0840d403223bc9bc2d33de77c04901ed1bab99d11d1195238fbada71c2b1",
+      "docs/admin_portal/APG-00_FIXTURES.md": "73f49377e13ebfd64657d8d67a3d685b29e7e24d52466af474cca7dea1ec2cd9",
+      "docs/admin_portal/APG-00_REVALIDATION.md": "649e2abb49de257e708d42a79b457735eb46e4c92360989cf7a1c8ba4ae930ad",
+      "docs/admin_portal/APG-00_REVIEW.md": "517c5e5f357618b7c19672ef8316f61971a698479380fb571dc277959ddea146",
+      "docs/admin_portal/APG-00_ROLES_SCOPES_ACTIONS.md": "ec5185aabed8f37a2bfe79ca2561f5dfdb328b53ad55424813e04ec5c138dc92",
+      "docs/admin_portal/APG-00_ROUTE_ROLE_ACTION_MATRIX.csv": "30033ea322b02daacefc1c319803fb4c1a49d7cdf5add119c617572d297fc1df",
+      "docs/admin_portal/APG_BACKLOG.csv": "a9e6b09818d8ad9ec8e1975cf79ad71173fb678179b07a4dc13007c56944a427",
+      "docs/admin_portal/APG_DECISION_LOG.md": "97d10a798ac09e72503b23d1b0362a20e1a9d01e2fd91a0af0516aad2864373b",
+      "docs/admin_portal/APG_GATE_REGISTER.csv": "727c0e129a9f385e95ec65dad092673bb6a21b113e798e1192b4e32193e03467",
+      "docs/admin_portal/HANDOFF.md": "5dd24912a13e1cb37bd0357a2c80d036c2e9caf776aa57c3d3f2ee9980ab4367",
+      "docs/admin_portal/PACKET_P01-A_ADM-002.md": "7748b36402eae451a609fd3be3cf8a94368a6e19209cf26e7bde3bd31e89a3cb",
+      "docs/admin_portal/pack_2026-10-13/EquineSync_Admin_Portal_Build_Backlog_2026-10-13.csv": "bca0463b4f4ccd859533603cc34947e209dd4b4d3041daeab5f99ebe32205846",
+      "docs/admin_portal/pack_2026-10-13/EquineSync_Admin_Portal_Build_Plan_2026-10-13.md": "7073445f984c625d988a4eb7707d9d70b1df070299b738c6b0dc8ffb78519f45",
+      "docs/admin_portal/pack_2026-10-13/EquineSync_Admin_Portal_Gate_Register_2026-10-13.csv": "dbc155d792a957cbd6e305ddb0c5d0d71730293d07bc0c56de3820b549fce2c0",
+      "docs/admin_portal/pack_2026-10-13/EquineSync_Admin_Portal_Introduction_Prompt_2026-10-13.md": "134da575658026d883faa532f9a77eded94c3f89a32ecc9c900ca5429b83e09e",
+      "docs/admin_portal/pack_2026-10-13/README_START_HERE.md": "f09175f64f41331a5cf779a49a276393599caa64c4d1a0242c265f31bf400913",
+      "docs/admin_portal/pack_2026-10-13/SHA256SUMS.txt": "ff2b77642d5bb37e254b407e2c455f4f1a7220784d9dff20b5248c59398864e4",
+      "docs/admin_portal/reviews/codex_2026-10-13/Claude_Code_APG00_Review_Followup_2026-10-13.md": "3be46d16774e317225cddc7c4eff9cd5c585c84671b88dfc284d2fa9788cd9fc",
+      "docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_2026-10-13.md": "4903a7ce26004b2e7cab8ca376cbe35210d150d26dc8dc55fe9498af237f9d48",
+      "docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_Checks_2026-10-13.txt": "ec5e62a0fd16e8cf38f4610274e04189fb4c0e33420f606992733714f6edc920",
+      "docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_Checks_2026-10-13.xml": "df4c3bd8f3e5f19cb32dbce6821be7e5dc1e15a4388f8cdc9b487e875b1771c6",
+      "docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_Evidence_2026-10-13.json": "51685f31b8c98fc68738dea0a77d33befc3822a0e389bd98dac657bcfe643b20",
+      "docs/admin_portal/reviews/codex_2026-10-13/SHA256SUMS.txt": "4325145e5fcd807fa8ab9dee1ac07ab5a56b7c4c2dad07a8c626508b7ea1d46e"
+    }
+  },
+  "test_execution": {
+    "started_at": "2026-10-13T13:15:03.215459+00:00",
+    "reviewed_sha": "efe7ab1bd098b4b1f4deabd58bedeb79a2a13819",
+    "environment": "Isolated offline; no shared conftest app startup; fake database; no provider credentials; no real database",
+    "command_module_reference": "Same two modules named in docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_Evidence_2026-10-13.json at checks_metadata.command",
+    "flags": [
+      "--noconftest",
+      "-q",
+      "-p",
+      "no:cacheprovider",
+      "-rA",
+      "--basetemp <review temp directory>",
+      "--junitxml <review results XML>"
+    ],
+    "exit_code": 0,
+    "passed": 14,
+    "failed": 0,
+    "errors": 0,
+    "duration_seconds": 5.49,
+    "raw_results": "EquineSync_APG00_Codex_Rereview_efe7ab1_Checks_2026-10-13.xml"
+  },
+  "findings": {
+    "R-01": "Resolved",
+    "R-02": "Resolved",
+    "R-03": "Resolved",
+    "R-04": "Resolved",
+    "R-05": "Resolved",
+    "R-06": "Resolved",
+    "R-07": "Resolved; R-07 retains nonblocking N-02 wording note",
+    "R-08": "Resolved",
+    "R-09": "Resolved"
+  },
+  "nonblocking_notes": {
+    "N-01": "52,488 is a rounding comparison on the proposed cohort, not a verified current dashboard total",
+    "N-02": "Qualify no runtime environment exercised as no deployed runtime environment exercised"
+  },
+  "limits": [
+    "Design/baseline review, not implemented Assist fix proof",
+    "No deployed admin workflow or durable audit verification",
+    "Founder acceptance not recorded",
+    "No GitHub approval, comment, merge or deployment performed by Codex"
+  ]
+}

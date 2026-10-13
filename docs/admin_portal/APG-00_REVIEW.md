@@ -4,7 +4,29 @@ Any AI review here is technical review only. **It is not a second human approver
 
 **Assigned roles (from 13 Oct 2026):** Claude Code is the builder; Codex is the reviewer. This follows the Founder's assignment in the builder session on 13 Oct 2026, which Codex cites as plan Revision 3.1. The Revision 3.1 text was not given to the builder and is not in this repository; the preserved Revision 3 pack is unchanged. Reviews 1 and 2 below were Claude Code self-review sessions, made before the assignment. They are kept as **historical** evidence and do not replace the assigned Codex review.
 
-## Current recommendation: REWORK (Codex, 13 Oct 2026)
+## Current recommendation: READY_FOR_FOUNDER_ACCEPTANCE (Codex re-review, 13 Oct 2026)
+
+| Item | Value |
+|---|---|
+| Reviewer | Codex (assigned reviewer); no repository changes, approvals, merges or comments |
+| Reviewed identity | commit `efe7ab1bd098b4b1f4deabd58bedeb79a2a13819` (PR #399); correction diff `2f5efc6..efe7ab1`; application baseline `b4ee8ef`; corrected document set (24 files) SHA-256 `bfb2d49d85d29b07bf64c380199f2dd982dd6f46efdbe691f2a76351bfb8fe4f`, recomputed by Codex from committed contents |
+| Recommendation | **READY_FOR_FOUNDER_ACCEPTANCE**. R-01…R-09 are resolved (R-07 substantively). Two non-blocking wording notes: N-01 and N-02 |
+| Codex check run | 14 passed, 0 failed (isolated offline, shared `conftest` disabled, fake DB, no credentials); separate from builder run C |
+| Other Codex checks | pack 5/5; stored Codex review 5/5; evidence JSON byte-identical; IDs/criteria/dependencies/gates unchanged; matrix 100 unique rows; the one test change is an exact allowlist addition; six PR checks green at `efe7ab1` (a green known-failure gate does not mean every backend test passed) |
+| Limits | No end-to-end, staging, production, MFA, durable-audit or repaired-Assist behaviour verified. Not Founder acceptance, GitHub approval, merge or deployment authority |
+| Stored copies | `reviews/codex_rereview_efe7ab1_2026-10-13/` (review, evidence JSON, checks XML, follow-up; Codex's own `SHA256SUMS.txt`, 4/4 OK) |
+
+### Revision 3 (this record update): N-01, N-02 and impact
+
+| Note | Change | Impact assessment |
+|---|---|---|
+| N-01 | FIXTURES §2 and HANDOFF: 52,488 is now described as "applying the current helper's half-to-even rounding to this proposed eligible cohort", a controlled calculation, not an existing dashboard's output | Wording only. No number, rule, fixture, acceptance case or dependency changed |
+| N-02 | `verified_environment` on ADM-001/006/007/010 and APG-00: "No deployed runtime environment exercised; local test environments and runs recorded in APG-00_REVIEW.md." | Wording only, consistent with the canonical check record |
+| Records | This section; the re-review pack is stored; technical-review fields updated; HANDOFF state updated | Review-record update; no design content changed |
+
+Per Codex, these notes do not reopen the resolved design findings. The rev 3 commit message records the new document-set hash. The checks rerun on rev 3 are the two focused modules (the guards scan these docs), recorded in the commit message.
+
+## Historical: Codex review 1, REWORK (13 Oct 2026)
 
 | Item | Value |
 |---|---|
@@ -14,7 +36,7 @@ Any AI review here is technical review only. **It is not a second human approver
 | Codex check run | 14/14 PASS of the same two modules, run in isolation and offline (shared `conftest` app startup disabled, fake-database handler tests, no provider credentials, no real database), 2026-10-13T12:01:50Z |
 | Stored copies | `reviews/codex_2026-10-13/` (review, evidence JSON, check logs, follow-up; `SHA256SUMS.txt`) |
 
-Dispositions of R-01…R-09 are in `HANDOFF.md` ("Codex review dispositions"). A new READY_FOR_FOUNDER_ACCEPTANCE recommendation requires Codex to review the corrected packet. The gate remains unpassed until its remaining criteria are met **and** Founder acceptance is separately recorded.
+Dispositions of R-01…R-09 are in `HANDOFF.md` ("Codex review dispositions"). *Superseded by the re-review above, which resolved them.*
 
 ## Check record (canonical description of the 14 checks; R-07)
 
@@ -33,7 +55,9 @@ The two modules hold **14 mixed local checks**:
 | Builder run A | worktree at `fcf03c3` + docs; shared `conftest` app startup against local `mongod` 27017, `DB_NAME=equinesync_test` | `python -m pytest backend/tests/test_service_register_and_stead.py backend/tests/test_platform_role_isolation.py -q -p no:cacheprovider` | 12 passed, 2 FAILED (guards matched HANDOFF wording) |
 | Builder run B | worktree at `b4ee8ef` + docs (set `a5fca9ad`), same environment | same, with `-rA` | 14 passed (2026-10-13T10:07:31Z) |
 | Codex run | isolated offline, no shared `conftest` startup, fake DB, no credentials | per `reviews/codex_2026-10-13/…_Evidence_….json` | 14 passed (2026-10-13T12:01:50Z) |
-| Builder run C | corrected set (this revision); same environment as run B | recorded in `HANDOFF.md` | recorded in `HANDOFF.md` |
+| Builder run C | corrected set `efe7ab1` (`bfb2d49d…`); same environment as run B | same, with `-rA` | 14 passed (2026-10-13T12:32:10Z; commit message of `efe7ab1`) |
+| Codex re-review run | `efe7ab1`; isolated offline, no shared `conftest` startup, fake DB, no credentials | per `reviews/codex_rereview_efe7ab1_2026-10-13/…_Evidence_….json` | 14 passed, 0 failed |
+| Builder run D | rev 3 wording/record set; same environment as run B | same | recorded in the rev 3 commit message |
 
 ## Historical: Claude Code self-review sessions (before the reviewer assignment)
 
