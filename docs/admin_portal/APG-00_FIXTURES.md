@@ -12,12 +12,12 @@ Mapped to plan Section 9 and the scenario-to-gate map. "Unavailable" capabilitie
 |---|---|---|---|---|
 | WF-1 | Sign in to `/admin/portal/login` with MFA | Challenge completes; customer and Barn Admin accounts get no platform data through URL, API or export | APG-01 / ADM-003, ADM-006 | employee sign-in; any non-MFA platform session (target) |
 | WF-2 | Open a customer from a ticket, stating the ticket as the reason | Account shows the person, memberships, horses, plan and **that ticket**, with no secret field at any depth; the read is durably audited with operator and reason | APG-01 / ADM-002, ADM-004, ADM-005 → APG-02 / ADM-011 | any edit; raw JSON dump as the operator view (ADM-011) |
-| WF-3 | "Why can't this owner see their horse?" | Explanation names the governing membership/grant/role/plan state using product policy code; unrelated restricted content not shown | APG-02 / ADM-013 | correcting the access (APG-03 / ADM-017) |
+| WF-3 | "Why can't this owner see their horse?" | Explanation names the governing membership/grant/role/plan state using product policy code; unrelated restricted content not shown | APG-02 / ADM-013 | **any correction of the access.** Restoring a revoked horse-ledger grant is not in ADM-017 (verification, invitation and session recovery only) and is not granted by ADM-016 (action controls only). It needs a separately scoped grant-policy/action packet (P03-GRANT, proposed; owning task D-14) |
 | WF-4 | Read initial billing figures | Monthly / six-month / annual, trial, past-due, missing-amount fixtures produce the expected normalised MRR on **both** admin surfaces; a failed query shows "unavailable", never 0 | APG-01 / ADM-008, ADM-009 | revenue bridge (APG-06); reconciliation actions (APG-05) |
 | WF-5 | Spot a paid-but-locked-out account | Diagnostic queue lists the fixture mismatch with provider/channel and freshness | APG-02 / ADM-018 | fixing it (APG-05 / ADM-031) |
 | WF-6 (first support release) | Resend a verification/invite to the verified address, or revoke sessions, for a test account | One effect, throttled, audited with preview, version and idempotency | APG-03 / ADM-016, ADM-017 | email/MFA change, refunds, grants, deletion |
 
-**Intended first support scenario for the APG-00 Founder walkthrough.** `FX-U-OWNER-LOCKED` opens a ticket saying "I can't see my horse". The Founder signs in with MFA (WF-1), opens the account from the ticket (WF-2), sees the ticket on the account, and gets the explanation "ledger grant revoked on <date> by <owner>" (WF-3). **Expected result:** a correct diagnosis with no data edit. **Permitted scope:** read-only, audited. **Unavailable:** restoring the grant (needs ADM-016/017 at APG-03), messaging the customer (ADM-015).
+**Intended first support scenario for the APG-00 Founder walkthrough.** `FX-U-OWNER-LOCKED` opens a ticket saying "I can't see my horse". The Founder signs in with MFA (WF-1), opens the account from the ticket (WF-2), sees the ticket on the account, and gets the explanation "ledger grant revoked on <date> by <owner>" (WF-3). **Expected result:** a correct diagnosis with no data edit. **Permitted scope:** read-only, audited. **Unavailable:** restoring the grant (no task currently covers it; requires the separate grant-policy/action packet P03-GRANT, D-14, built on the ADM-016 controls), and messaging the customer (ADM-015). The first scenario is read-only end to end.
 
 ## 2. Sanitized fixture definitions
 
@@ -25,7 +25,11 @@ Rules (ADM-010 acceptance: "no test fixture contains real private customer data"
 
 - Every fixture is synthetic, created by test code or a seed in the **test database or staging only**. Production is never used.
 - Email domain `@fixtures.equinesync.invalid` (RFC 2606 `.invalid` cannot deliver). Names are generic ("Fixture Owner A"). No real phone numbers, addresses, card or bank data, clinical text, or minors' details. A minor fixture uses a synthetic birth date only.
-- Every fixture row carries `population: "synthetic"` and `fixture_id`. Until D-01c lands, they also carry `created_by_seed: "apg_fixtures"` so the derived-exclusion rule removes them from metrics.
+- **Provenance and simulated eligibility are separate fields** (R-02):
+  - `fixture_id` and `fixture_provenance: "apg_synthetic"` are on **every** fixture row in every environment. They record where the row came from, and they never change.
+  - `population` is the customer classification the fixture **simulates**. In a **shared environment** (staging, or any seed outside the isolated test database) every fixture row has `population: "synthetic"` (and `created_by_seed: "apg_fixtures"` until D-01c), so the normal operational exclusion removes it from every metric. Exclusion tests EX-1..EX-3 below prove this.
+  - Only inside the **isolated metric harness** may a fixture row have `population: "customer"`, to simulate an eligible customer.
+- **Isolated metric harness.** The harness runs only when `APP_ENV=test` and `DB_NAME` starts with `equinesync_test` (the `conftest.py` defaults), and refuses to start otherwise. It writes its rows into a database that it creates and drops. The production metric code is called **unchanged**: no flag, parameter or environment option includes synthetic or fixture-provenance rows, and adding one is out of scope for any packet. Before each run the harness asserts that the target database holds no row lacking `fixture_provenance`.
 - Secret sentinels use the obvious marker value `SENTINEL-<field>-DO-NOT-RETURN`, so any leak is detectable by a plain string search of responses and logs.
 - Stripe/store references use test-mode-shaped ids only (`sub_test_FX…`, `cus_test_FX…`) and never reach a live provider.
 
@@ -46,7 +50,7 @@ Rules (ADM-010 acceptance: "no test fixture contains real private customer data"
 | `FX-U-OWNER-LOCKED` | horse_owner | none | owns no horse; had a `ledger_view` grant on `FX-H-1`, now `revoked` |
 | `FX-U-ARCHIVED` | horse_owner | none | `account_status: "deleted"` tombstone |
 | `FX-U-SUSPENDED` | groom | none | `account_status: "suspended"` |
-| `FX-U-UAT` | horse_owner | none | `uat_seed: true` (excluded population) |
+| `FX-U-UAT` | horse_owner | none | `uat_seed: true`, `population: "uat"` (excluded population) |
 
 ### Facilities, accounts, horses
 
@@ -60,6 +64,8 @@ Rules (ADM-010 acceptance: "no test fixture contains real private customer data"
 
 ### Subscriptions and billing (expected normalised MRR in cents; independent of code)
 
+Inside the isolated harness, rows marked "eligible" below have `population: "customer"` (simulated). All amounts are USD. The harness catalog is a fixture row, not the production `plans` collection: `FX-PLAN-1` with `tier_code: "fx_plan_1"` and `monthly_price_cents: 4999`, `currency: "usd"`.
+
 | Fixture | Cycle | Amount source | Status | Expected monthly-equivalent | Counted in proposed MRR |
 |---|---|---|---|---|---|
 | `FX-S-MONTHLY` | monthly | `amount_cents` 9999 | active | 9999 | yes |
@@ -68,15 +74,33 @@ Rules (ADM-010 acceptance: "no test fixture contains real private customer data"
 | `FX-S-TRIAL` | monthly | 9999 | trialing | 9999 | **no** (trial excluded: plan Section 5) |
 | `FX-S-PASTDUE` | monthly | 9999 | past_due | 9999 | shown **separately** as past-due recurring value |
 | `FX-S-HALF` | six_month | `amount_cents` 74991 | active | 12499 under proposed half-up (74991/6 = 12498.5); current code `round()` gives 12498 (half-to-even, `admin_billing.py:124`) | yes; distinguishes the D-06 rounding policy from current behaviour |
-| `FX-S-NOAMOUNT` | monthly | missing `amount_cents`; catalog has a price | active | catalog price ÷ 1, labelled "catalog fallback" | yes, flagged |
+| `FX-S-NOAMOUNT` | monthly | `amount_cents` absent; `plan_tier_code: "fx_plan_1"` → harness catalog `FX-PLAN-1` `monthly_price_cents` 4999 USD | active | 4999 (4999 ÷ 1), labelled "catalog fallback" | yes, flagged |
 | `FX-S-UNKNOWNCYCLE` | missing | 5000 | active | **unknown**, not 0 | excluded and disclosed |
 | `FX-S-CANCELLED` | monthly | 9999 | canceled | 0 | no |
-| `FX-S-UAT` | monthly | 9999 | active, owner `FX-U-UAT` | 9999 | **no** (excluded population) |
+| `FX-S-UAT` | monthly | 9999 | active, owner `FX-U-UAT` (`population: "uat"`) | 9999 | **no** (excluded population) |
+| `FX-S-SYNTH` | monthly | 9999 | active, `population: "synthetic"` (as in a shared environment) | 9999 | **no** (excluded population; proves the shared-environment rule) |
 | `FX-S-STORE-SANDBOX` | six_month | store, `store_environment: "Sandbox"` | active | 12500 | **no** (sandbox) |
 | `FX-S-PAID-LOCKED` | monthly | provider says active; local `status: "canceled"` | mismatch | n/a | diagnostic fixture for ADM-018 |
 | `FX-S-DUP` | two active rows for one `account_id` | | active ×2 | n/a | duplicate-plan fixture for ADM-018 |
 
-The rounding policy (half-up per subscription, then summed) and the trial/past-due treatment are proposals within D-06. They let ADM-008 compute expected values independently of the implementation.
+**Independent expected totals** (proposed D-06 policy; harness only):
+
+| Total | Members | Cents |
+|---|---|---|
+| Eligible explicit-amount MRR | MONTHLY 9999 + SIX 12500 + ANNUAL 12492 + HALF 12499 | **47,490** |
+| Catalog-fallback contribution | NOAMOUNT 4999 | **4,999** |
+| **Normalised active MRR (headline)** | 47,490 + 4,999 | **52,489** |
+| of which flagged "catalog fallback" | NOAMOUNT | 4,999 (1 subscription) |
+| Past-due recurring value (shown separately, not in headline) | PASTDUE | **9,999** |
+| Excluded and disclosed as unknown | UNKNOWNCYCLE | count 1, value not summed |
+| Excluded, not counted | TRIAL, CANCELLED, UAT, SYNTH, STORE-SANDBOX | 0 |
+| Diagnostic only (not MRR inputs) | PAID-LOCKED, DUP | n/a |
+
+Under the current code's half-to-even rounding, FX-S-HALF gives 12498, so a current-code headline would be 52,488. The one-cent difference is intended: it shows which policy is running.
+
+**Exclusion tests (operational rule unchanged):** EX-1, in the harness, the same rows with `population: "synthetic"` contribute **0** to every total. EX-2, `FX-S-UAT` and `FX-S-SYNTH` contribute 0. EX-3, if the harness is started with a `DB_NAME` that is not a test database, it refuses before writing.
+
+The rounding policy (half-up per subscription, then summed), the trial and past-due treatment, and the catalog-fallback flag are proposals within D-06.
 
 ### Tickets
 
@@ -98,6 +122,7 @@ One active writer. Each packet has its own branch and worktree, review session a
 | P01-E | ADM-005 | Durable audit policy for privileged reads/actions; dunning tick and email-pass audited; denials audited | P01-A, D-08 | medium / high |
 | P01-F | ADM-008 | One normalised MRR function shared by both surfaces; `plan_tier_code` mapping; fixture totals from section 2 | ADM-007, D-06 | medium / money |
 | P01-G | ADM-009 | Failed queries show unavailable/partial; configured is distinct from observed in integrations | ADM-001 | medium / medium |
+| P03-GRANT (proposed; owner D-14) | new APG-03 row, or ADM-017 extension per D-14 | Restore a revoked horse-ledger grant through a grant policy (who may restore, owner consent) on the ADM-016 action contract | ADM-013, ADM-016, D-14 | medium / access |
 | P01-H | ADM-006 follow-through | Server-enforced section map; legacy billing double gate removed; route lock extended to all platform routes | D-02 | medium / access |
 
 The first dependency-ready build packet is **P01-A**. Its full packet text is in `PACKET_P01-A_ADM-002.md`.

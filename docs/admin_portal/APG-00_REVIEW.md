@@ -1,8 +1,44 @@
 # APG-00 technical review record
 
-A separate AI review session is technical review only. **It is not a second human approver, not Founder acceptance and not release authorization.**
+Any AI review here is technical review only. **It is not a second human approver, not Founder acceptance and not release authorization.**
 
-## Review 1: 13 Oct 2026
+**Assigned roles (from 13 Oct 2026):** Claude Code is the builder; Codex is the reviewer. This follows the Founder's assignment in the builder session on 13 Oct 2026, which Codex cites as plan Revision 3.1. The Revision 3.1 text was not given to the builder and is not in this repository; the preserved Revision 3 pack is unchanged. Reviews 1 and 2 below were Claude Code self-review sessions, made before the assignment. They are kept as **historical** evidence and do not replace the assigned Codex review.
+
+## Current recommendation: REWORK (Codex, 13 Oct 2026)
+
+| Item | Value |
+|---|---|
+| Reviewer | Codex (assigned reviewer); no repository edits, commits, deployments, production data or messages |
+| Reviewed identity | source baseline `b4ee8ef`; document set SHA-256 `a5fca9adc5d31b8a121f9f203177b079bb3d3f6a309cc005607e3a45675b7c37` (18 files). The builder recomputed it with Codex's method and got the same value, and committed exactly that set as `2f5efc6` |
+| Recommendation | **REWORK**: findings R-01…R-09 |
+| Codex check run | 14/14 PASS of the same two modules, run in isolation and offline (shared `conftest` app startup disabled, fake-database handler tests, no provider credentials, no real database), 2026-10-13T12:01:50Z |
+| Stored copies | `reviews/codex_2026-10-13/` (review, evidence JSON, check logs, follow-up; `SHA256SUMS.txt`) |
+
+Dispositions of R-01…R-09 are in `HANDOFF.md` ("Codex review dispositions"). A new READY_FOR_FOUNDER_ACCEPTANCE recommendation requires Codex to review the corrected packet. The gate remains unpassed until its remaining criteria are met **and** Founder acceptance is separately recorded.
+
+## Check record (canonical description of the 14 checks; R-07)
+
+The two modules hold **14 mixed local checks**:
+
+| Kind | Count | Tests |
+|---|---|---|
+| Source/document scans | 7 | register R2/Atlas/Supabase; retention table and SLAs; RF14 register pointers; supersession note; no mascot component in the repository; no route sets/accepts/copies `platform_role` (scan of `backend/routes` and the bootstrap script); retired-lexicon scan |
+| Unit / script tests | 4 | accession record byte-exact (`tmp_path`); accession CLI subprocess; bootstrap script refuses an unknown role (subprocess, before any DB access); section-map constants plus frontend source mirrors |
+| In-process API behaviour (FastAPI `TestClient`, **fake database**) | 3 | public sign-up ignores `platform_role` (signup/register, `_FakeDB`); Barn Admin refused by the portal with a denial audit; holders page for SA and AUD, refused for other roles |
+
+**What they are not.** The denial and read audits in these tests are captured by **monkeypatching** `core.audit.record` / `record_denial`. That is *mocked audit capture, not persisted-audit proof*. None of the checks is an end-to-end, staging, production, MFA, durable-audit or repaired-Assist test. **Deployed admin workflows were not verified.**
+
+| Run | Environment | Command | Result |
+|---|---|---|---|
+| Builder run A | worktree at `fcf03c3` + docs; shared `conftest` app startup against local `mongod` 27017, `DB_NAME=equinesync_test` | `python -m pytest backend/tests/test_service_register_and_stead.py backend/tests/test_platform_role_isolation.py -q -p no:cacheprovider` | 12 passed, 2 FAILED (guards matched HANDOFF wording) |
+| Builder run B | worktree at `b4ee8ef` + docs (set `a5fca9ad`), same environment | same, with `-rA` | 14 passed (2026-10-13T10:07:31Z) |
+| Codex run | isolated offline, no shared `conftest` startup, fake DB, no credentials | per `reviews/codex_2026-10-13/…_Evidence_….json` | 14 passed (2026-10-13T12:01:50Z) |
+| Builder run C | corrected set (this revision); same environment as run B | recorded in `HANDOFF.md` | recorded in `HANDOFF.md` |
+
+## Historical: Claude Code self-review sessions (before the reviewer assignment)
+
+
+### Review 1 (historical): 13 Oct 2026
 
 - Reviewer: a fresh Claude Code review session (read-only), using the plan's Section 13 reviewer prompt and RV-01/02/04/05/07/08/10/11.
 - Reviewed: the uncommitted `docs/admin_portal/*` on worktree `claude/admin-portal-apg-00` at base `fcf03c3`.
@@ -20,9 +56,9 @@ A separate AI review session is technical review only. **It is not a second huma
 | F7: no exact .5 rounding fixture | minor | `FX-S-HALF` added (74991/6 = 12498.5 → half-up 12499; current `round()` gives 12498) | Resolved |
 | F8: wrong derivation citation; unused random-id generator unmentioned | minor | Corrected to `account_context.py:87-94` / `account_memberships.py:64-76`; generator at `:53-61` noted | Resolved |
 
-## Raw check results (builder runs)
+### Raw check results for builder run B (historical)
 
-**Doc-guard tests.** Worktree `admin-apg00`, HEAD `b4ee8ef212037ed97bfa741d1f0578bac00e7444` plus uncommitted `docs/admin_portal/`. Local `mongod` on 27017; `DB_NAME=equinesync_test`. Run at 2026-10-13T10:07:31Z.
+**Two test modules (14 mixed checks; see the canonical check record above).** Worktree `admin-apg00`, HEAD `b4ee8ef212037ed97bfa741d1f0578bac00e7444` plus uncommitted `docs/admin_portal/`. Local `mongod` on 27017; `DB_NAME=equinesync_test`. Run at 2026-10-13T10:07:31Z.
 Command: `python -m pytest backend/tests/test_service_register_and_stead.py backend/tests/test_platform_role_isolation.py -q -p no:cacheprovider -rA`
 
 ```text
@@ -49,7 +85,7 @@ The first run (at `fcf03c3` + docs) **failed 2 of 14**: both guards matched `HAN
 
 **Other checks:** pack `shasum -a 256 -c` gave 5/5 OK. The matrix CSV parses to 99 rows with 12 fields each. Working backlog/register IDs are identical to the pack, and only APG-00 rows changed.
 
-## Review 2: 13 Oct 2026 (same reviewer session, resumed; read-only, no network)
+### Review 2 (historical): 13 Oct 2026 (same Claude session, resumed; read-only, no network)
 
 **Recommendation: READY_FOR_FOUNDER_ACCEPTANCE.** F1, F2 and F4–F8 are RESOLVED, each verified against the files with line references. F3 is OPEN-BY-DESIGN: it is correctly represented as BLOCKED with D-13 as the alternative. The reviewer did not re-run the doc-guard tests; the 14/14 above is the builder's run. No deliverable claims a PASS, acceptance, release authorization or deployment.
 
@@ -65,4 +101,4 @@ New wording items from the Review 1 edits, all fixed by the builder the same day
 
 The reviewer also verified that F-06-14's open question is answered by `core/minor_contact_restrictions.py:163-167`: the list is limited to the caller's own barn and never includes the reason. F-06-14 is downgraded to Low.
 
-After these fixes, gate closure depends only on Founder decisions: D-11 (accept APG-00 scope), D-13 (or the shell build→commit input), and recorded Founder acceptance. The other open decisions block only their own APG-01 packets.
+*Superseded:* Review 2 concluded that "gate closure depends only on Founder decisions". The assigned Codex review (above) found R-01…R-09, so that conclusion no longer holds. It is kept here unaltered in substance as a historical record.

@@ -158,6 +158,8 @@ def test_repository_holds_no_stead_component():
                "backend/scripts/stead_gate_d_capture.py",
                "docs/stead/v0.3.1/EquineSync_Core_Navigation_Visual_System_PIA_Section_V0_3_1_Founder_Approved.md",
                "backend/scripts/stead_accession.py", "backend/tests/test_service_register_and_stead.py",
+               # the Codex APG-00 review evidence names this test module's tests; kept byte-exact for its checksum
+               "docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_Evidence_2026-10-13.json",
                # the authorized implementation (FD-2026-09-20-29)
                "frontend/src/lib/steadPolicy.js", "frontend/src/lib/steadPolicy.test.js",
                "frontend/src/components/stead/Stead.jsx", "frontend/src/components/stead/stead.css",

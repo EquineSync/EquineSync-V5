@@ -60,7 +60,7 @@ Proposed canonical identifiers for metrics and the customer workspace:
 | Trainer who is a member of 2 barns and buys nothing | 1 | 0 new | 0 | users 1 |
 | Standalone owner on Private Owner Plus | 1 | 0 | 1 (`acct_owner_*`) | users 1, **facilities 1** (lazy personal `barns` row) |
 | Free private signup that never checks out | 1 | 0 | 0 paying; 1 free workspace | users 1, facilities 0 |
-| Provider on Provider plan with practice Connect | 1 | 0 | 1 (subscription account) + income identity linked, counted once | users 1 |
+| Provider on Provider plan with practice Connect | 1 | 0 | 1 (subscription account) + income identity, **intended** to be counted once. The join/precedence rule linking an income identity to a subscription account, and its fixtures, are **unresolved under D-01**; this metric must not be published until they exist | users 1 |
 | Same person owns one barn and also subscribes privately | 1 | 1 | 2 (two billing workspaces, two subscriptions) | users 1, facilities 2 |
 
 ## 4. Test / synthetic / internal flags (PROPOSED: decision D-01c)
@@ -77,7 +77,9 @@ Proposed canonical identifiers for metrics and the customer workspace:
 | Fee test money | `platform_fee_is_live:false` | `core/barn_platform_fee.py` |
 | Store sandbox | `store_environment` | `core/store_subscriptions.py` |
 
-**Proposed rule.** Add one explicit field, `population`, on `users` and on billing-workspace `barns` rows. Values: `customer` (default), `internal_staff`, `founder`, `uat`, `demo`, `synthetic`. A one-off backfill would set it from the markers above. That backfill is a production write, so it runs under SR-04 and needs its own authorization. Metric eligibility = `population == "customer"` AND not deleted AND (for money) live mode. Until the field exists, metric code must derive exclusions from the marker list above **and label the result "derived exclusion"**. The Founder's own customer barn (if any) is classified per D-01c, not by email.
+**Proposed rule.** Add one explicit field, `population`, on `users` and on billing-workspace `barns` rows. Values: `customer` (default), `internal_staff`, `founder`, `uat`, `demo`, `synthetic`. A one-off backfill would set it from the markers above. That backfill is a production write, so it runs under SR-04 and SR-05 (one audit row per changed record) and needs its own authorization. Metric eligibility = `population == "customer"` AND not deleted AND (for money) live mode. Until the field exists, metric code must derive exclusions from the marker list above **and label the result "derived exclusion"**. The Founder's own customer barn (if any) is classified per D-01c, not by email.
+
+**Provenance is separate from population (R-02).** `population` classifies who a row *represents*; it is the only field metric eligibility reads. Fixture provenance (`fixture_id`, `fixture_provenance`) is a separate, immutable record of origin. In every shared environment a fixture row carries `population: "synthetic"` and is excluded. Only the isolated metric harness, which refuses to run outside a test database, may give a fixture `population: "customer"` to simulate eligibility (`APG-00_FIXTURES.md` §2). No production code path, flag or option includes synthetic rows.
 
 ## 5. Inconsistencies to repair (owners)
 

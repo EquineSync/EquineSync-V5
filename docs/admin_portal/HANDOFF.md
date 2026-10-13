@@ -1,84 +1,86 @@
 # EquineSync Admin build: handoff (read first, update last)
 
-**Active writer:** Claude Code builder session, worktree `.claude/worktrees/admin-apg00`, branch `claude/admin-portal-apg-00` (docs only).
-**Current gate / task / packet:** APG-00 / ADM-001, ADM-006, ADM-007, ADM-010 / P00 (baseline and scope).
-**Baseline:** `b4ee8ef` (`origin/main`, 13 Oct 2026; re-pinned from `fcf03c3` after review F2, no cited file changed). Production `45e02ee` (code = `2f86de3`). Staging `b4ee8ef`.
-**Review state:** Review 1 = REWORK; Review 2 = READY_FOR_FOUNDER_ACCEPTANCE (F1, F2, F4–F8 resolved; F3 open by design pending D-13 or shell input; N1–N5 wording fixed). See `APG-00_REVIEW.md`.
-**Canonical records:** `APG_BACKLOG.csv`, `APG_GATE_REGISTER.csv`, `APG_DECISION_LOG.md` in this folder. The dated pack is in `pack_2026-10-13/` (unchanged; `shasum -a 256 -c SHA256SUMS.txt` there).
+**Roles:** builder **Claude Code**; reviewer **Codex** (the Founder's assignment, 13 Oct 2026; Codex cites it as plan Revision 3.1, whose text is not in this repository). One active writer.
+**Active writer:** Claude Code, worktree `.claude/worktrees/admin-apg00`, branch `claude/admin-portal-apg-00` (docs plus one test allowlist line).
+**Current gate / task / packet:** APG-00 / ADM-001, ADM-006, ADM-007, ADM-010 / P00 revision 2 (Codex corrections).
+**Source baseline:** `b4ee8ef` (`origin/main`, 13 Oct 2026). Production `45e02ee` (code = `2f86de3`). Staging `b4ee8ef`.
+**Document identity:** reviewed set `a5fca9ad…` = commit `2f5efc6`. The corrected set is the next commit on this branch; its SHA and document-set hash are recorded in the commit message and in the PR description. This file cannot contain its own hash.
+**Review state:** current recommendation **REWORK** (Codex, on set `a5fca9ad`). Corrections for R-01…R-09 are applied below and **await Codex re-review**. Historical Claude self-reviews: REWORK, then READY_FOR_FOUNDER_ACCEPTANCE; both are superseded by the Codex review. See `APG-00_REVIEW.md`.
+**Canonical records:** `APG_BACKLOG.csv`, `APG_GATE_REGISTER.csv`, `APG_DECISION_LOG.md`, `APG-00_REVIEW.md`. The dated pack is in `pack_2026-10-13/` (unchanged; `shasum -a 256 -c SHA256SUMS.txt`). Codex review copies are in `reviews/codex_2026-10-13/`.
+
+## Codex review dispositions (R-01…R-09)
+
+| Finding | Disposition | Where |
+|---|---|---|
+| R-01: P01-A protected only `account_view` at the query | **Corrected.** All four Assist user queries are inventoried (search `:129`, account `:144`, horse trainer `:196`, facility members `:227`); the projected owner lookup (`horse_ledger_grants.py:579`) is preserved. Every projection must be inclusion-only: revision 1's "allowlist and exclude USER_SECRET_FIELDS" would have been an invalid MongoDB projection, so this was fixed too. Query-level assertions QL-1…QL-6 are now the primary SR-01 proof; response/log sentinel checks are secondary | `PACKET_P01-A_ADM-002.md` rev 2 |
+| R-02: fixtures both excluded and included | **Corrected.** Provenance (`fixture_id`, `fixture_provenance`, immutable) is separate from simulated `population`. Shared environments: always `synthetic`, so excluded. An isolated harness that refuses non-test databases may simulate `customer`. No production inclusion option. Fallback row specified (`FX-PLAN-1`, monthly 4999 USD). Expected totals: explicit eligible **47,490**, fallback **4,999**, headline **52,489**, past-due **9,999** separate; current-code headline 52,488 (half-even). Exclusion tests EX-1…EX-3 | `APG-00_FIXTURES.md` §2; `APG-00_ENTITY_MAP.md` §4 |
+| R-03: first scenario promised grant restoration via ADM-017 | **Corrected.** The first scenario is read-only end to end. Restoration is unavailable and needs the separate grant-policy/action packet P03-GRANT (owner D-14). Pack inconsistency recorded as C-06 | `APG-00_FIXTURES.md` §1, §3; `APG_DECISION_LOG.md` D-14, C-06 |
+| R-04: Today Pulse missing | **Corrected.** Row added (`routes/pulse.py:346/387`, global aggregate counts, no audit). A sweep defines the inventory boundary and lists cross-cutting non-endpoint branches. F-06-15, AC-06-27/28. Matrix now **100 rows** (94 platform-gated `/admin` + seed + 2 barn-scoped `/admin` + 3 platform-branch product routes) | matrix CSV; `APG-00_ROLES_SCOPES_ACTIONS.md` intro, §2, §4 |
+| R-05: AC-06-10 contradicted the retention dry run | **Corrected.** Split into AC-06-10a (money/user/config mutations: 403), 10b (dry run: **200 today**, persists a run row and audit row; SA PA proposed, ADM-041/P01-H), 10c (apply: 403), 10d (mixed customer/platform routes follow the customer branch) | `APG-00_ROLES_SCOPES_ACTIONS.md` §4 |
+| R-06: minors target removed guardian/barn access; scope wording | **Corrected.** The guardian and barn branches are preserved unchanged; any restriction applies to the platform branch only. Scope = **effective authorized barn** (`core/auth.py:116`, legacy `primary`; validated `X-Active-Barn` at `core/active_barn.py:48-63`, called at `auth.py:121-122`). A non-member header returns 403 `NOT_A_MEMBER`. Preservation/denial cases AC-06-24…26 | matrix row; F-06-14; §4 |
+| R-07: test labels contradictory | **Corrected.** One canonical description: 14 mixed local checks (7 source/document, 4 unit/script, 3 in-process API on a fake DB with mocked audit capture). Not end-to-end, staging, production, MFA or durable-audit proof. Builder and Codex runs kept separate. Manifest, backlog, register and handoff now use the same wording | `APG-00_REVIEW.md` check record |
+| R-08: roles | **Corrected** in the working records only. Backlog `ai_implementation_role` / `ai_review_role` (all 52 rows) and register `technical_reviewer` (all 10) now read Claude Code / Codex. Pack unchanged; progress not reset (C-07) | CSVs; decision log C-07 |
+| R-09: review identity and current recommendation | **Corrected.** Codex review appended as current (REWORK) and stored with checksums. Claude reviews marked historical. The "only Founder decisions remain" assertion is marked superseded. The reviewed set is committed as `2f5efc6`; the corrected set is identified by the next commit and a document-set hash | `APG-00_REVIEW.md`; this file; commit messages |
+| Codex source-precision notes | **Tracked.** The income-identity "counted once" rule needs a join/precedence rule and fixtures before publication (D-01, open). R-12 is marked memory-sourced and not release authority; R-13's breadth is marked provisional | `APG-00_ENTITY_MAP.md` §3; decision log R-12, R-13 |
 
 ## Builder completion handoff (plan Section 13 template)
 
 ```text
 Gate / task / packet / section review IDs:
-  APG-00 / ADM-001, ADM-006, ADM-007, ADM-010 / P00 /
+  APG-00 / ADM-001, ADM-006, ADM-007, ADM-010 / P00 rev 2 /
   RV-01, RV-02, RV-04, RV-05, RV-07, RV-10, RV-11, RV-08
 In-scope capability; excluded or still-disabled capability:
-  Design and baseline deliverables only. No application code, schema,
-  provider, data or deployment change. All admin capabilities unchanged.
+  Design and baseline deliverables only. No application behaviour change.
+  All admin capabilities unchanged. One test allowlist line added (below).
 Repository, baseline SHA, integrated SHA and environment:
-  rianray2012-coder/EquineSync-V5; baseline b4ee8ef; integrated: none (docs
-  not yet committed; D-12); environment: source inspection only.
+  rianray2012-coder/EquineSync-V5; source baseline b4ee8ef; reviewed docs
+  2f5efc6; corrections = next commit on claude/admin-portal-apg-00; not
+  merged; environment: source inspection plus the local check runs below.
 Provider mode / app platform / relevant configuration version:
   none exercised.
 Prerequisite gate records and task dependencies:
-  APG-00 has no prerequisite gate. ADM-001 first; ADM-006 and ADM-007 used
-  ADM-001's baseline; ADM-010 used ADM-001 and ADM-006.
+  APG-00 has no prerequisite gate; ADM-006/007 after ADM-001; ADM-010
+  after ADM-001 and ADM-006 (unchanged, acyclic; confirmed by Codex).
 Changed files and schema/migration impact:
-  docs/admin_portal/* (new). No schema or migration impact.
-Acceptance criterion -> check -> expected -> actual -> evidence:
-  see "Task acceptance status" below.
+  docs/admin_portal/* (corrections); docs/admin_portal/reviews/codex_2026-10-13/*
+  (new); backend/tests/test_service_register_and_stead.py (one allowlist
+  entry for the byte-exact Codex evidence JSON, per the established practice
+  that any doc naming the mascot is allowlisted in the same change). No
+  schema or migration impact.
 Tests/checks passed, failed, not run or stale:
-  - Pack integrity: shasum -c → 5/5 OK (original and repo copy).
-  - Source revalidation of S2–S13 at fcf03c3 → all CONFIRMED (read-only).
-  - Matrix CSV: 99 rows (94 platform-gated /admin + 5 context rows); portal subset 36 GET / 10 POST / 1 PATCH = route lock.
-  - Working CSV diff vs pack: IDs identical; only APG-00 rows changed.
-  - Application tests: NOT RUN (not required for a design gate; none of the
-    APG-00 acceptance criteria call for runtime evidence).
-  - Repository doc guards (mascot-name guard and retired-lexicon guard):
-    first run FAILED on this file's own wording; wording fixed; rerun result
-    recorded in APG-00_REVIEW.md (test_service_register_and_stead.py,
-    test_platform_role_isolation.py; local Mongo, worktree, b4ee8ef + docs: 14/14 PASS).
-Persisted state and audit proof: none (no runtime action).
+  - Two test modules (14 mixed local checks; see APG-00_REVIEW.md):
+    builder run C on the corrected set is recorded in the PR description
+    and the commit message.
+  - Not run: application suites (not affected by prose corrections, per
+    Codex); end-to-end, staging, production, MFA, durable-audit.
 Rollback/compensation; known findings; unresolved decisions:
-  Rollback = delete docs/admin_portal/. Findings F-06-1…14, E-07-1…8.
-  Decisions D-01…D-13 open (APG_DECISION_LOG.md §B).
+  Rollback = revert the corrections commit. Findings F-06-1…15, E-07-1…8.
+  Decisions open: D-01…D-14 except where marked prepared/recorded.
 What was deployed, if anything: nothing.
 Recommended next dependency-ready packet:
-  P01-A (ADM-002 Assist secret repair), now under D-07 or after APG-00 PASS.
+  Codex re-review of P00 rev 2. In parallel, under the recorded narrow basis
+  (D-07 confirms or withdraws it): build P01-A rev 2 on its own branch.
 ```
 
 ## Task acceptance status (builder's assessment; not a review result)
 
 | Task | Acceptance criterion | Status | Evidence / gap |
 |---|---|---|---|
-| ADM-001 | Map source SHA to each deployed surface | Met for API + web (prod, staging). **Native shells BLOCKED**: build→commit not recorded; Founder input or D-13 (web-only admin) | Manifest §2 |
-| ADM-001 | Classify each admin route present/partial/proposed | Met: 18 portal pages (13 present / 4 partial / 1 placeholder) plus the login page (partial); 99 matrix rows (94 platform-gated `/admin` endpoints + 5 context rows); proposed APIs listed in plan §7 remain "proposed" | Matrix CSV; ROLES doc; frontend summary below |
-| ADM-001 | Distinguish test/provider/live evidence | Met: evidence-limits paragraph; no live claims | Manifest §2, §4 |
+| ADM-001 | Map source SHA to each deployed surface | Met for API + web (prod, staging). **Native shells BLOCKED**: build→commit not recorded; Founder input or D-13 (web-only admin, recommended) | Manifest §2 |
+| ADM-001 | Classify each admin route present/partial/proposed | Met: 18 portal pages (13 present / 4 partial / 1 placeholder) plus the login page (partial); 100 matrix rows with a stated inventory boundary | Matrix CSV; ROLES intro |
+| ADM-001 | Distinguish test/provider/live evidence | Met; check record labels local mixed checks | Manifest §2, §4; REVIEW check record |
 | ADM-001 | Record unrelated working changes | Met | Manifest §3 |
-| ADM-001 | One canonical handoff and isolated AI ownership | Met in draft; landing depends on D-12 | Manifest §6; this file |
-| ADM-006 | Matrix covers direct API/record/export, distinguishes customer roles | Met for API and export (99 rows, export.csv row). **Record-level scoping is noted per surface but not exhaustively enumerated per field** (BA audit scope, alerts keys) | Matrix; ROLES §2 |
-| ADM-006 | Founder-only initial provisioning recorded | Met from decision record (R-03); **live holder read not performed** | ROLES §1 |
-| ADM-006 | Allow and deny acceptance fixtures defined | Met: AC-06-01…23 with fixtures | ROLES §4; FIXTURES §2 |
-| ADM-007 | User/account/facility/practice/horse/subscription distinct | Met | ENTITY §1–3 |
-| ADM-007 | Multi-facility and standalone customers map without duplicates | Met for standalone and multi-barn people; multi-facility organisation recorded as **not supported** (D-01b) | ENTITY §3 scenarios |
-| ADM-007 | Test/synthetic/internal flags defined | Defined as PROPOSED `population` (D-01c) with derived-exclusion fallback | ENTITY §4 |
-| ADM-010 | Founder accepts scenario scope and named outcomes | **Pending Founder (D-11)** | FIXTURES §1 |
-| ADM-010 | Critical-action policy decisions tracked | Met (D-04, D-05, D-08) | DECISION LOG |
-| ADM-010 | No fixture contains real private data | Met by rule; fixtures are definitions only (nothing created) | FIXTURES §2 |
-| ADM-010 | Split into reviewable packets with Founder acceptance | Met: P01-A…H; P01-A written in full | FIXTURES §3; PACKET_P01-A |
-
-## APG-00 checklist application (builder self-check; the independent review is recorded separately)
-
-| RV | Check | Result |
-|---|---|---|
-| RV-01 | Founder problem, first read-only slice, later mutations, employee boundary restated; no hire/AI-speed assumption | Done (FIXTURES §1; no dates or speed claims) |
-| RV-02 | SHA, working changes, environment, provider mode confirmed; dated findings reproduced at source level; presence vs running behaviour vs deployment distinguished | Done; running behaviour not exercised (stated) |
-| RV-04 | Action-policy matrix with actor/scope/purpose; sole-operator limits reviewed | Matrix + D-05; preview/version/idempotency are ADM-016 (APG-03) |
-| RV-05 | Entity dedup, exclusions; expectations independent of code | Entity scenarios + MRR fixture expected values computed independently |
-| RV-07 | Reuse of policy/domain code; tenant filters; server-only secrets | Findings F-06-2/3, S3/S4 recorded; no design copies policy |
-| RV-10 | Decisions with authority vs needing a decision; blocks only dependent work | DECISION LOG A/B |
-| RV-11 | Source pointers followed; historical observations kept as dated evidence; no secrets in evidence | Done; no secret values copied |
-| RV-08 | Raw evidence before conclusion; dependencies; no conflicting writers; clear handoff | One writer; reviewer session separate |
+| ADM-001 | One canonical handoff and isolated AI ownership | Met; roles Claude Code / Codex | this file; Manifest §6 |
+| ADM-006 | Matrix covers direct API/record/export, distinguishes customer roles | Met for API and export; mixed customer/platform routes are separated (AC-06-10d, R-06 branches). Record-level scoping noted per surface | Matrix; ROLES §2, §4 |
+| ADM-006 | Founder-only initial provisioning recorded | Met from decision record (R-03); live holder read not performed | ROLES §1 |
+| ADM-006 | Allow and deny acceptance fixtures defined | Met: AC-06-01…28 (10 split a–d) | ROLES §4; FIXTURES §2 |
+| ADM-007 | Entities distinct | Met | ENTITY §1–3 |
+| ADM-007 | No duplicate account counts | Met for standalone and multi-barn people. Multi-facility organisations not supported (D-01b). Income-identity linkage unresolved (D-01) | ENTITY §3 |
+| ADM-007 | Test/synthetic/internal flags defined | PROPOSED `population` (D-01c); provenance is a separate field (R-02) | ENTITY §4 |
+| ADM-010 | Founder accepts scenario scope and named outcomes | **Pending Founder (D-11)**, after Codex re-review | FIXTURES §1 |
+| ADM-010 | Critical-action policy decisions tracked | Met (D-04, D-05, D-08, D-14) | DECISION LOG |
+| ADM-010 | No fixture contains real private data | Met by rule; definitions only | FIXTURES §2 |
+| ADM-010 | Reviewable packets with Founder acceptance | Met: P01-A (rev 2, full), P01-B…H, P03-GRANT | FIXTURES §3 |
 
 ## Frontend inventory summary (ADM-001)
 
@@ -86,6 +88,6 @@ Present (13): Dashboard, Users, Platform Roles, Facilities, Horses, Subscription
 
 ## Next actions
 
-1. Technical review complete (Review 2 READY_FOR_FOUNDER_ACCEPTANCE); gate closure now depends only on Founder decisions D-11 and D-13 (or shell input) and recorded acceptance.
-2. Founder: D-07 (start P01-A), D-11 (accept APG-00 scope), D-13 (web-only admin surface, or supply shell build→commit), D-12 (land the records); then D-01/D-02/D-03/D-06/D-08 before their APG-01 packets.
-3. On D-07 = yes: open worktree `claude/admin-portal-p01a` and build P01-A.
+1. **Codex** reviews P00 rev 2: the corrections commit and its document-set hash.
+2. **Claude Code** builds P01-A rev 2 on its own branch under the recorded narrow basis (immediate secret repair). Merge/deploy are separate.
+3. **Founder decisions:** D-11 (after Codex re-review), D-13 (web-only recommended), D-07 (confirm the early-start basis), D-14 (grant-restoration owner), D-12 merge; D-01/02/03/06/08 before their own APG-01 packets.
