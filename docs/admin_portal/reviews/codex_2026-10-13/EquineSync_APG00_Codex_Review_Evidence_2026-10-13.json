@@ -1,0 +1,171 @@
+{
+  "review_date": "2026-10-13",
+  "recommendation": "REWORK",
+  "builder": "Claude Code",
+  "reviewer": "Codex",
+  "source_baseline": "b4ee8ef212037ed97bfa741d1f0578bac00e7444",
+  "review_worktree": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00",
+  "review_branch": "claude/admin-portal-apg-00",
+  "review_change": "Untracked docs/admin_portal only; no application source change",
+  "document_set_sha256": "a5fca9adc5d31b8a121f9f203177b079bb3d3f6a309cc005607e3a45675b7c37",
+  "document_hash_method": "SHA-256 of UTF-8 JSON encoding of path->SHA256 map, sorted keys, separators comma and colon without spaces",
+  "reviewed_document_hashes": {
+    "docs/admin_portal/APG-00_BASELINE_MANIFEST.md": "9ccbab127c3cd6b5a3f4cb8ed13160f72904d5208ba464b377d831a9f8565146",
+    "docs/admin_portal/APG-00_ENTITY_MAP.md": "c5935d08013e7b4f4c8b073d8d3b37c71cdc1da890c06cb725997f4e7f171270",
+    "docs/admin_portal/APG-00_FIXTURES.md": "216a0a853f0c9510b5c7b72c319880ab8f1963ed22c3fa4e4cd7086b8a618f68",
+    "docs/admin_portal/APG-00_REVALIDATION.md": "649e2abb49de257e708d42a79b457735eb46e4c92360989cf7a1c8ba4ae930ad",
+    "docs/admin_portal/APG-00_REVIEW.md": "7299e85425e4126a0ee15343e82f600f711f560e16209980157ce78adb39a426",
+    "docs/admin_portal/APG-00_ROLES_SCOPES_ACTIONS.md": "b36c134eda440540d9278d2b5e5d0307b426afb78095c7747bf43068c413b3be",
+    "docs/admin_portal/APG-00_ROUTE_ROLE_ACTION_MATRIX.csv": "97d182ae1eb59bfae33d8fe199ff830eded7ab7879274d55f1c484c614afa002",
+    "docs/admin_portal/APG_BACKLOG.csv": "dc1b96745f1939b1200f1a6bc36f497525c8971244f1ebbd66a153b719e91900",
+    "docs/admin_portal/APG_DECISION_LOG.md": "e9db9dc4bc7b4b3f66f228fe19145f2403f6b943eec198ea1db8888ba6b78144",
+    "docs/admin_portal/APG_GATE_REGISTER.csv": "bd8b4e4064d874421f9ed7bee182abac8294184ca8dabebc99946934de05586d",
+    "docs/admin_portal/HANDOFF.md": "bdb29a81d77cdbe6847a9529852e08c0234bb407f0d36547dcb26f4bd3f76bf3",
+    "docs/admin_portal/PACKET_P01-A_ADM-002.md": "4e1997ee6fbd3b985246217a0d6c68db100d3dea708a84a9e70e9391f2c76aab",
+    "docs/admin_portal/pack_2026-10-13/EquineSync_Admin_Portal_Build_Backlog_2026-10-13.csv": "bca0463b4f4ccd859533603cc34947e209dd4b4d3041daeab5f99ebe32205846",
+    "docs/admin_portal/pack_2026-10-13/EquineSync_Admin_Portal_Build_Plan_2026-10-13.md": "7073445f984c625d988a4eb7707d9d70b1df070299b738c6b0dc8ffb78519f45",
+    "docs/admin_portal/pack_2026-10-13/EquineSync_Admin_Portal_Gate_Register_2026-10-13.csv": "dbc155d792a957cbd6e305ddb0c5d0d71730293d07bc0c56de3820b549fce2c0",
+    "docs/admin_portal/pack_2026-10-13/EquineSync_Admin_Portal_Introduction_Prompt_2026-10-13.md": "134da575658026d883faa532f9a77eded94c3f89a32ecc9c900ca5429b83e09e",
+    "docs/admin_portal/pack_2026-10-13/README_START_HERE.md": "f09175f64f41331a5cf779a49a276393599caa64c4d1a0242c265f31bf400913",
+    "docs/admin_portal/pack_2026-10-13/SHA256SUMS.txt": "ff2b77642d5bb37e254b407e2c455f4f1a7220784d9dff20b5248c59398864e4"
+  },
+  "checks_metadata": {
+    "started_at": "2026-10-13T12:01:50.714273+00:00",
+    "base_sha": "b4ee8ef212037ed97bfa741d1f0578bac00e7444",
+    "command": [
+      "/Users/rianray/EquineSync-V5/.venv/bin/python",
+      "-m",
+      "pytest",
+      "--noconftest",
+      "backend/tests/test_service_register_and_stead.py",
+      "backend/tests/test_platform_role_isolation.py",
+      "-q",
+      "-p",
+      "no:cacheprovider",
+      "-rA",
+      "--basetemp",
+      "/Users/rianray/Documents/Codex/2026-10-13/hel/work/apg00_codex_review/pytest_tmp",
+      "--junitxml",
+      "/Users/rianray/Documents/Codex/2026-10-13/hel/work/apg00_codex_review/review_checks.xml"
+    ],
+    "scope": "Same two test modules, isolated offline run without shared conftest app startup; fake DB handler tests and artifact/source checks; not equivalent to staging or live verification.",
+    "exit_code": 0
+  },
+  "check_results": [
+    {
+      "name": "test_register_records_r2_atlas_and_supabase_as_approved_but_unused",
+      "class": "backend.tests.test_service_register_and_stead",
+      "result": "PASS"
+    },
+    {
+      "name": "test_register_carries_the_decided_retention_table_and_slas",
+      "class": "backend.tests.test_service_register_and_stead",
+      "result": "PASS"
+    },
+    {
+      "name": "test_rf14_reads_the_register_and_the_decision_docs_point_to_it",
+      "class": "backend.tests.test_service_register_and_stead",
+      "result": "PASS"
+    },
+    {
+      "name": "test_stead_note_records_supersession_until_an_accession_exists",
+      "class": "backend.tests.test_service_register_and_stead",
+      "result": "PASS"
+    },
+    {
+      "name": "test_repository_holds_no_stead_component",
+      "class": "backend.tests.test_service_register_and_stead",
+      "result": "PASS"
+    },
+    {
+      "name": "test_accession_record_is_byte_exact_and_stable",
+      "class": "backend.tests.test_service_register_and_stead",
+      "result": "PASS"
+    },
+    {
+      "name": "test_accession_cli_writes_the_record_and_touches_nothing_else",
+      "class": "backend.tests.test_service_register_and_stead",
+      "result": "PASS"
+    },
+    {
+      "name": "test_public_sign_up_ignores_a_platform_role_in_the_request",
+      "class": "backend.tests.test_platform_role_isolation",
+      "result": "PASS"
+    },
+    {
+      "name": "test_no_route_sets_accepts_or_copies_platform_role",
+      "class": "backend.tests.test_platform_role_isolation",
+      "result": "PASS"
+    },
+    {
+      "name": "test_bootstrap_script_refuses_an_unknown_role_before_touching_the_database",
+      "class": "backend.tests.test_platform_role_isolation",
+      "result": "PASS"
+    },
+    {
+      "name": "test_a_barn_admin_without_a_platform_role_is_refused_by_the_portal_with_an_audit_denial",
+      "class": "backend.tests.test_platform_role_isolation",
+      "result": "PASS"
+    },
+    {
+      "name": "test_the_holders_page_lists_platform_roles_for_super_admin_and_the_auditor",
+      "class": "backend.tests.test_platform_role_isolation",
+      "result": "PASS"
+    },
+    {
+      "name": "test_section_maps_and_sidebar_carry_the_page_for_super_admin_and_the_auditor",
+      "class": "backend.tests.test_platform_role_isolation",
+      "result": "PASS"
+    },
+    {
+      "name": "test_program_admin_is_retired_and_clients_never_see_a_bare_admin",
+      "class": "backend.tests.test_platform_role_isolation",
+      "result": "PASS"
+    }
+  ],
+  "checks_limits": [
+    "No shared conftest app startup; not identical to builder Mongo environment",
+    "No end-to-end or live provider verification",
+    "Fake database handler behavior does not prove durable audit",
+    "None of these checks verifies an implemented P01-A repair"
+  ],
+  "pipeline_records_checked": [
+    {
+      "provider": "GitHub Actions",
+      "run_id": 38373025112,
+      "sha": "45e02eed032ecaa13a94bc1e5cfb943b282f6955",
+      "conclusion": "success",
+      "environment": "production"
+    },
+    {
+      "provider": "GitHub Actions",
+      "run_id": 38379850632,
+      "sha": "b4ee8ef212037ed97bfa741d1f0578bac00e7444",
+      "conclusion": "success",
+      "environment": "staging"
+    },
+    {
+      "provider": "Vercel commit status",
+      "deployment_id": "BDLBFtncNjms71JWch132u8mLC77",
+      "sha": "45e02eed032ecaa13a94bc1e5cfb943b282f6955",
+      "state": "success"
+    },
+    {
+      "provider": "Vercel commit status",
+      "deployment_id": "aoan5cae5EN2YANJmjFmGHpypWto",
+      "sha": "b4ee8ef212037ed97bfa741d1f0578bac00e7444",
+      "state": "success"
+    }
+  ],
+  "provider_limit": "No independent live admin behavior check; Render deployment ID not independently rechecked in provider logs",
+  "inventory_checks": {
+    "backlog_tasks": 52,
+    "gates": 10,
+    "route_matrix_rows": 99,
+    "original_pack_checksums_verified": 5,
+    "task_dependencies": "acyclic and unchanged from preserved pack"
+  },
+  "repository_changes_by_reviewer": "None; review artifacts saved in Codex outputs only",
+  "founder_acceptance": "NOT_RECORDED",
+  "release_authorization": "No new authorization"
+}
