@@ -1,11 +1,11 @@
 # EquineSync Admin build: handoff (read first, update last)
 
 **Roles:** builder **Claude Code**; reviewer **Codex** (the Founder's assignment, 13 Oct 2026; Codex cites it as plan Revision 3.1, whose text is not in this repository). One active writer.
-**Active writer:** Claude Code, worktree `.claude/worktrees/admin-apg00`, branch `claude/admin-portal-apg-00` (docs plus one test allowlist line).
-**Current gate / task / packet:** APG-00 / ADM-001, ADM-006, ADM-007, ADM-010 / P00 revision 2 (Codex corrections).
+**Active writer:** Claude Code. Records: worktree `.claude/worktrees/admin-apg00`, branch `claude/admin-portal-apg-00` (PR #399, not merged). P01-A: its own worktree and branch.
+**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026 (`APG-00_GATE_CLOSURE.md`). Next: APG-01 / ADM-002 / P01-A rev 2, on its own branch `claude/admin-portal-p01a`.
 **Source baseline:** `b4ee8ef` (`origin/main`, 13 Oct 2026). Production `45e02ee` (code = `2f86de3`). Staging `b4ee8ef`.
 **Document identity:** reviewed set `a5fca9ad…` = `2f5efc6`; corrected set `bfb2d49d…` = `efe7ab1` (Codex re-reviewed: READY_FOR_FOUNDER_ACCEPTANCE); rev 3 (N-01/N-02 wording plus review record) = the next commit, whose hash is in its commit message.
-**Review state:** current recommendation **READY_FOR_FOUNDER_ACCEPTANCE** (Codex re-review of `efe7ab1`, set `bfb2d49d…`). Codex's first review (REWORK) and the Claude self-reviews are historical. Rev 3 applies Codex's non-blocking wording notes N-01/N-02 only. See `APG-00_REVIEW.md`.
+**Review state:** Codex re-review of `efe7ab1`: READY_FOR_FOUNDER_ACCEPTANCE. Rev 3 (`98d27c3`) applied N-01/N-02 wording only. **Founder acceptance recorded:** D-11 and D-13, "Once changes above made - founder approved", 13 Oct 2026. Not merge, release or deployment authority. Historical reviews in `APG-00_REVIEW.md`.
 **Canonical records:** `APG_BACKLOG.csv`, `APG_GATE_REGISTER.csv`, `APG_DECISION_LOG.md`, `APG-00_REVIEW.md`. The dated pack is in `pack_2026-10-13/` (unchanged; `shasum -a 256 -c SHA256SUMS.txt`). Codex review copies are in `reviews/codex_2026-10-13/`.
 
 ## Codex review dispositions (R-01…R-09)
@@ -66,7 +66,7 @@ Recommended next dependency-ready packet:
 
 | Task | Acceptance criterion | Status | Evidence / gap |
 |---|---|---|---|
-| ADM-001 | Map source SHA to each deployed surface | Met for API + web (prod, staging). **Native shells BLOCKED**: build→commit not recorded; Founder input or D-13 (web-only admin, recommended) | Manifest §2 |
+| ADM-001 | Map source SHA to each deployed surface | Met for API + web (prod, staging). Native shells **N/A** under D-13 (accepted: web-only admin); identities unknown | Manifest §2 |
 | ADM-001 | Classify each admin route present/partial/proposed | Met: 18 portal pages (13 present / 4 partial / 1 placeholder) plus the login page (partial); 100 matrix rows with a stated inventory boundary | Matrix CSV; ROLES intro |
 | ADM-001 | Distinguish test/provider/live evidence | Met; check record labels local mixed checks | Manifest §2, §4; REVIEW check record |
 | ADM-001 | Record unrelated working changes | Met | Manifest §3 |
@@ -77,7 +77,7 @@ Recommended next dependency-ready packet:
 | ADM-007 | Entities distinct | Met | ENTITY §1–3 |
 | ADM-007 | No duplicate account counts | Met for standalone and multi-barn people. Multi-facility organisations not supported (D-01b). Income-identity linkage unresolved (D-01) | ENTITY §3 |
 | ADM-007 | Test/synthetic/internal flags defined | PROPOSED `population` (D-01c); provenance is a separate field (R-02) | ENTITY §4 |
-| ADM-010 | Founder accepts scenario scope and named outcomes | **Pending Founder (D-11)**, after Codex re-review | FIXTURES §1 |
+| ADM-010 | Founder accepts scenario scope and named outcomes | **Accepted** (D-11, 13 Oct 2026) | FIXTURES §1; DECISION LOG §A2 |
 | ADM-010 | Critical-action policy decisions tracked | Met (D-04, D-05, D-08, D-14) | DECISION LOG |
 | ADM-010 | No fixture contains real private data | Met by rule; definitions only | FIXTURES §2 |
 | ADM-010 | Reviewable packets with Founder acceptance | Met: P01-A (rev 2, full), P01-B…H, P03-GRANT | FIXTURES §3 |
@@ -88,6 +88,6 @@ Present (13): Dashboard, Users, Platform Roles, Facilities, Horses, Subscription
 
 ## Next actions
 
-1. **Codex** reviews P00 rev 2: the corrections commit and its document-set hash.
-2. **Claude Code** builds P01-A rev 2 on its own branch under the recorded narrow basis (immediate secret repair). Merge/deploy are separate.
-3. **Founder decisions:** D-11 (after Codex re-review), D-13 (web-only recommended), D-07 (confirm the early-start basis), D-14 (grant-restoration owner), D-12 merge; D-01/02/03/06/08 before their own APG-01 packets.
+1. **Claude Code** builds P01-A rev 2 on `claude/admin-portal-p01a` under the recorded immediate-secret-repair basis, then brings Codex the diff, integrated revision, query-level projection captures, response/log checks and regression results.
+2. **Codex** reviews P01-A. It reviews only and does not write.
+3. **Founder decisions still open:** D-12 (merge PR #399; also needs GitHub's required approval); D-03, D-06, D-08 and D-02 before P01-D, P01-F, P01-E and P01-H; D-14 deferred to the grant-restoration packet; D-01/D-01b/D-01c before trusted metric publication.
