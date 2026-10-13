@@ -39,3 +39,21 @@ test("buyers reach Lesson Packages from the menu, and managers reach Billing", (
   expect(has(RIDER_NAVIGATION, "/owner-portal")).toBe(false);
 });
 
+
+// 13 Oct 2026: a platform admin working in a chosen barn gets that barn role's
+// menu (so Settings is the owner's Settings), with the Admin Portal one item away.
+test("a platform admin sees the platform menu until a barn is chosen, then the barn role's menu plus Admin Portal", () => {
+  const { getRoleNavigation, PLATFORM_NAVIGATION } = require("./roleNavigation");
+  const { activeBarn } = require("./api");
+  const founder = { id: "u", role: "horse_owner", platform_role: "super_admin", barn_id: "acct_owner_x" };
+  activeBarn.clear();
+  expect(getRoleNavigation(founder)).toBe(PLATFORM_NAVIGATION);
+  activeBarn.set("acct_owner_x");
+  const nav = getRoleNavigation(founder);
+  const items = nav.flatMap((g) => g.items);
+  expect(items.some((i) => i.to === "/settings")).toBe(true);
+  expect(items.some((i) => i.to === "/admin/portal/settings")).toBe(false);
+  expect(items.find((i) => i.label === "Admin Portal")?.to).toBe("/admin/portal/dashboard");
+  expect(nav).not.toBe(PLATFORM_NAVIGATION);
+  activeBarn.clear();
+});

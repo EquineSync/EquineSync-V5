@@ -1,5 +1,5 @@
 import { isPlatformAdmin } from "./permissions";
-import { DASHBOARD_PATHS, SERVICE_PROVIDER_ROLES, SETUP_ROUTE } from "./roleLanding";
+import { DASHBOARD_PATHS, SERVICE_PROVIDER_ROLES, SETUP_ROUTE, platformDashboardFirst } from "./roleLanding";
 
 const dashboardFor = (profile) => DASHBOARD_PATHS[profile] || "/dashboard";
 
@@ -271,8 +271,7 @@ export const isIndividualOwnerNavigation = (user) => {
   return !user?.barn_id && !user?.facility_id;
 };
 
-export const getRoleNavigation = (user) => {
-  if (isPlatformAdmin(user)) return PLATFORM_NAVIGATION;
+const barnNavigation = (user) => {
 
   const role = String(user?.role || "").toLowerCase();
 
@@ -289,4 +288,18 @@ export const getRoleNavigation = (user) => {
   }
 
   return DEFAULT_NAVIGATION;
+};
+
+// 13 Oct 2026 (FD-50 follow-up): a platform admin sees the platform menu only
+// while no barn has been chosen in the switcher. Working in a chosen barn they
+// get that barn role's menu, with the Admin Portal one item away.
+export const PLATFORM_RETURN_SECTION = {
+  label: "Platform",
+  items: [item("/admin/portal/dashboard", "Admin Portal", "shield")],
+};
+
+export const getRoleNavigation = (user) => {
+  if (platformDashboardFirst(user)) return PLATFORM_NAVIGATION;
+  const nav = barnNavigation(user);
+  return isPlatformAdmin(user) ? [...nav, PLATFORM_RETURN_SECTION] : nav;
 };
