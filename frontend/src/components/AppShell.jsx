@@ -7,6 +7,7 @@ import NotificationsBell from "./NotificationsBell";
 import { api } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { isNativeShell } from "../lib/nativeShell";
+import { attachEdgeSwipe } from "../lib/edgeSwipe";
 
 const MIN_SEARCH_LENGTH = 2;
 const MAX_ENTITY_RESULTS = 6;
@@ -48,6 +49,15 @@ const searchSources = [
 
 export default function AppShell() {
   const [open, setOpen] = useState(false);
+  const openRef = useRef(false);
+  openRef.current = open;
+  // G4 (13 Oct 2026): swipe in from the left edge opens the drawer on a phone,
+  // swipe left closes it. Touch events only, so the desktop is unaffected.
+  useEffect(() => attachEdgeSwipe(document, {
+    isOpen: () => openRef.current,
+    onOpen: () => setOpen(true),
+    onClose: () => setOpen(false),
+  }), []);
   const [searchValue, setSearchValue] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchState, setSearchState] = useState({ loading: false, error: false, records: [] });

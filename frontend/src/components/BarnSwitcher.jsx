@@ -13,8 +13,11 @@ export default function BarnSwitcher({ user }) {
   const choose = (barnId) => {
     const target = barns.find((b) => b.barn_id === barnId);
     if (!target || target.active) return;
-    activeBarn.set(target.home ? null : target.barn_id);
-    window.location.assign("/");
+    // The home barn is stored too: the server treats it as "no switch", and
+    // the stored choice is what lets a platform admin land in the barn's
+    // role dashboard instead of the platform one (lib/roleLanding).
+    activeBarn.set(target.barn_id);
+    window.location.assign("/dashboard");
   };
   return (
     <label className="block px-3 pb-2" data-testid="barn-switcher">

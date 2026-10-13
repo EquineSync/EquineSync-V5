@@ -72,7 +72,7 @@ export default function Sidebar({ onNavigate }) {
   return (
     <aside className="h-full w-[290px] bg-equine-navy border-r border-equine-navyDeep flex flex-col text-equine-platinum/90" data-testid="sidebar">
       {/* Header */}
-      <div className="px-6 pt-7 pb-5 border-b border-white/[0.08]">
+      <div className="px-6 pt-7 pb-5 border-b border-white/[0.08]" style={{ paddingTop: "max(1.75rem, env(safe-area-inset-top))" }}>
         <Logo onNavy />
       </div>
 
