@@ -1,0 +1,634 @@
+{
+ "captured_at": "2026-10-13T13:33:22+00:00",
+ "environment": {
+  "fake": "recording wrapper over the _RichDB fake (applies projections with MongoDB semantics)",
+  "provider": "none",
+  "server": "local mongod 27017, throwaway database, pymongo CommandListener"
+ },
+ "fake_db_capture": {
+  "account": {
+   "reads": [
+    {
+     "collection": "users",
+     "filter": {
+      "id": "fx-u-secret"
+     },
+     "op": "find_one",
+     "projection": {
+      "_id": 0,
+      "account_status": 1,
+      "barn_id": 1,
+      "created_at": 1,
+      "email": 1,
+      "email_verified": 1,
+      "enrollment_path": 1,
+      "full_name": 1,
+      "id": 1,
+      "last_login_at": 1,
+      "mfa_enabled": 1,
+      "minor_status": 1,
+      "platform_role": 1,
+      "profile": 1,
+      "profile_type": 1,
+      "role": 1,
+      "role_status": 1,
+      "workspace": 1
+     }
+    },
+    {
+     "collection": "barns",
+     "filter": {
+      "id": "fx-b-1"
+     },
+     "op": "find_one",
+     "projection": {
+      "_id": 0,
+      "account_type": 1,
+      "address": 1,
+      "billing_scope": 1,
+      "contact_email": 1,
+      "contact_phone": 1,
+      "created_at": 1,
+      "created_by": 1,
+      "created_by_seed": 1,
+      "demo_seed": 1,
+      "disabled_at": 1,
+      "disabled_reason": 1,
+      "disciplines": 1,
+      "dunning_restricted": 1,
+      "dunning_stage": 1,
+      "facility_type": 1,
+      "id": 1,
+      "name": 1,
+      "owner_user_id": 1,
+      "payout_eligibility": 1,
+      "reenabled_at": 1,
+      "source": 1,
+      "status": 1,
+      "stripe_connect_status": 1,
+      "stripe_customer_id": 1,
+      "subscription_status": 1,
+      "subscription_tier_code": 1,
+      "subscription_updated_at": 1,
+      "timezone": 1,
+      "updated_at": 1
+     }
+    }
+   ],
+   "response_contains_sentinel": false
+  },
+  "facility": {
+   "reads": [
+    {
+     "collection": "barns",
+     "filter": {
+      "id": "fx-b-1"
+     },
+     "op": "find_one",
+     "projection": {
+      "_id": 0,
+      "account_type": 1,
+      "address": 1,
+      "billing_scope": 1,
+      "contact_email": 1,
+      "contact_phone": 1,
+      "created_at": 1,
+      "created_by": 1,
+      "created_by_seed": 1,
+      "demo_seed": 1,
+      "disabled_at": 1,
+      "disabled_reason": 1,
+      "disciplines": 1,
+      "dunning_restricted": 1,
+      "dunning_stage": 1,
+      "facility_type": 1,
+      "id": 1,
+      "name": 1,
+      "owner_user_id": 1,
+      "payout_eligibility": 1,
+      "reenabled_at": 1,
+      "source": 1,
+      "status": 1,
+      "stripe_connect_status": 1,
+      "stripe_customer_id": 1,
+      "subscription_status": 1,
+      "subscription_tier_code": 1,
+      "subscription_updated_at": 1,
+      "timezone": 1,
+      "updated_at": 1
+     }
+    },
+    {
+     "collection": "users",
+     "filter": {
+      "barn_id": "fx-b-1"
+     },
+     "op": "find",
+     "projection": {
+      "_id": 0,
+      "barn_id": 1,
+      "created_at": 1,
+      "email": 1,
+      "enrollment_path": 1,
+      "full_name": 1,
+      "id": 1,
+      "last_login_at": 1,
+      "minor_status": 1,
+      "platform_role": 1,
+      "profile_type": 1,
+      "role": 1,
+      "role_status": 1
+     }
+    },
+    {
+     "collection": "subscriptions",
+     "filter": {
+      "barn_id": "fx-b-1"
+     },
+     "op": "find_one",
+     "projection": {
+      "_id": 0,
+      "amount_cents": 1,
+      "apple_original_transaction_id": 1,
+      "apple_product_id": 1,
+      "barn_id": 1,
+      "billing_cycle": 1,
+      "billing_provider": 1,
+      "cancel_at_period_end": 1,
+      "canceled_at": 1,
+      "created_at": 1,
+      "currency": 1,
+      "current_period_end": 1,
+      "current_period_start": 1,
+      "dunning_stage": 1,
+      "id": 1,
+      "owner_user_id": 1,
+      "plan_id": 1,
+      "plan_tier_code": 1,
+      "purchase_platform": 1,
+      "source_conflict": 1,
+      "status": 1,
+      "store": 1,
+      "store_environment": 1,
+      "store_product_id": 1,
+      "stripe_customer_id": 1,
+      "stripe_price_id": 1,
+      "stripe_subscription_id": 1,
+      "trial_end": 1,
+      "updated_at": 1
+     }
+    }
+   ],
+   "response_contains_sentinel": false
+  },
+  "horse": {
+   "reads": [
+    {
+     "collection": "users",
+     "filter": {
+      "id": "fx-u-owner"
+     },
+     "op": "find_one",
+     "projection": {
+      "_id": 0,
+      "barn_id": 1,
+      "email": 1,
+      "full_name": 1,
+      "id": 1,
+      "role": 1
+     }
+    },
+    {
+     "collection": "users",
+     "filter": {
+      "id": "fx-u-secret"
+     },
+     "op": "find_one",
+     "projection": {
+      "_id": 0,
+      "barn_id": 1,
+      "created_at": 1,
+      "email": 1,
+      "enrollment_path": 1,
+      "full_name": 1,
+      "id": 1,
+      "platform_role": 1,
+      "profile_type": 1,
+      "role": 1,
+      "role_status": 1
+     }
+    },
+    {
+     "collection": "barns",
+     "filter": {
+      "id": "fx-b-1"
+     },
+     "op": "find_one",
+     "projection": {
+      "_id": 0,
+      "account_type": 1,
+      "address": 1,
+      "billing_scope": 1,
+      "contact_email": 1,
+      "contact_phone": 1,
+      "created_at": 1,
+      "created_by": 1,
+      "created_by_seed": 1,
+      "demo_seed": 1,
+      "disabled_at": 1,
+      "disabled_reason": 1,
+      "disciplines": 1,
+      "dunning_restricted": 1,
+      "dunning_stage": 1,
+      "facility_type": 1,
+      "id": 1,
+      "name": 1,
+      "owner_user_id": 1,
+      "payout_eligibility": 1,
+      "reenabled_at": 1,
+      "source": 1,
+      "status": 1,
+      "stripe_connect_status": 1,
+      "stripe_customer_id": 1,
+      "subscription_status": 1,
+      "subscription_tier_code": 1,
+      "subscription_updated_at": 1,
+      "timezone": 1,
+      "updated_at": 1
+     }
+    }
+   ],
+   "response_contains_sentinel": false
+  },
+  "search": {
+   "reads": [
+    {
+     "collection": "users",
+     "filter": {
+      "$or": [
+       {
+        "email": {
+         "$options": "i",
+         "$regex": "Fixture\\ Secret"
+        }
+       },
+       {
+        "full_name": {
+         "$options": "i",
+         "$regex": "Fixture\\ Secret"
+        }
+       },
+       {
+        "id": "Fixture Secret"
+       }
+      ]
+     },
+     "op": "find",
+     "projection": {
+      "_id": 0,
+      "barn_id": 1,
+      "created_at": 1,
+      "email": 1,
+      "enrollment_path": 1,
+      "full_name": 1,
+      "id": 1,
+      "platform_role": 1,
+      "profile_type": 1,
+      "role": 1,
+      "role_status": 1
+     }
+    }
+   ],
+   "response_contains_sentinel": false
+  }
+ },
+ "forbidden_fields": [
+  "access_token",
+  "api_key",
+  "client_secret",
+  "jwt",
+  "mfa_pending_secret",
+  "mfa_recovery_hashes",
+  "mfa_secret",
+  "mfa_trusted_devices",
+  "password",
+  "password_hash",
+  "refresh_token",
+  "refresh_tokens",
+  "reset_token",
+  "session_version",
+  "stripe_secret_key",
+  "stripe_webhook_secret",
+  "subscription_id",
+  "token",
+  "totp_secret",
+  "verification_token"
+ ],
+ "packet": "P01-A (ADM-002)",
+ "repo_head": "a17054eb5d8de910dc829673ba9d214268973406",
+ "server_capture": {
+  "account": {
+   "response_contains_sentinel": false,
+   "server_find_commands": [
+    {
+     "collection": "users",
+     "filter": {
+      "id": "fx-u-secret"
+     },
+     "projection": {
+      "_id": 0,
+      "account_status": 1,
+      "barn_id": 1,
+      "created_at": 1,
+      "email": 1,
+      "email_verified": 1,
+      "enrollment_path": 1,
+      "full_name": 1,
+      "id": 1,
+      "last_login_at": 1,
+      "mfa_enabled": 1,
+      "minor_status": 1,
+      "platform_role": 1,
+      "profile": 1,
+      "profile_type": 1,
+      "role": 1,
+      "role_status": 1,
+      "workspace": 1
+     }
+    },
+    {
+     "collection": "barns",
+     "filter": {
+      "id": "fx-b-1"
+     },
+     "projection": {
+      "_id": 0,
+      "account_type": 1,
+      "address": 1,
+      "billing_scope": 1,
+      "contact_email": 1,
+      "contact_phone": 1,
+      "created_at": 1,
+      "created_by": 1,
+      "created_by_seed": 1,
+      "demo_seed": 1,
+      "disabled_at": 1,
+      "disabled_reason": 1,
+      "disciplines": 1,
+      "dunning_restricted": 1,
+      "dunning_stage": 1,
+      "facility_type": 1,
+      "id": 1,
+      "name": 1,
+      "owner_user_id": 1,
+      "payout_eligibility": 1,
+      "reenabled_at": 1,
+      "source": 1,
+      "status": 1,
+      "stripe_connect_status": 1,
+      "stripe_customer_id": 1,
+      "subscription_status": 1,
+      "subscription_tier_code": 1,
+      "subscription_updated_at": 1,
+      "timezone": 1,
+      "updated_at": 1
+     }
+    }
+   ]
+  },
+  "facility": {
+   "response_contains_sentinel": false,
+   "server_find_commands": [
+    {
+     "collection": "barns",
+     "filter": {
+      "id": "fx-b-1"
+     },
+     "projection": {
+      "_id": 0,
+      "account_type": 1,
+      "address": 1,
+      "billing_scope": 1,
+      "contact_email": 1,
+      "contact_phone": 1,
+      "created_at": 1,
+      "created_by": 1,
+      "created_by_seed": 1,
+      "demo_seed": 1,
+      "disabled_at": 1,
+      "disabled_reason": 1,
+      "disciplines": 1,
+      "dunning_restricted": 1,
+      "dunning_stage": 1,
+      "facility_type": 1,
+      "id": 1,
+      "name": 1,
+      "owner_user_id": 1,
+      "payout_eligibility": 1,
+      "reenabled_at": 1,
+      "source": 1,
+      "status": 1,
+      "stripe_connect_status": 1,
+      "stripe_customer_id": 1,
+      "subscription_status": 1,
+      "subscription_tier_code": 1,
+      "subscription_updated_at": 1,
+      "timezone": 1,
+      "updated_at": 1
+     }
+    },
+    {
+     "collection": "users",
+     "filter": {
+      "barn_id": "fx-b-1"
+     },
+     "projection": {
+      "_id": 0,
+      "barn_id": 1,
+      "created_at": 1,
+      "email": 1,
+      "enrollment_path": 1,
+      "full_name": 1,
+      "id": 1,
+      "last_login_at": 1,
+      "minor_status": 1,
+      "platform_role": 1,
+      "profile_type": 1,
+      "role": 1,
+      "role_status": 1
+     }
+    },
+    {
+     "collection": "subscriptions",
+     "filter": {
+      "barn_id": "fx-b-1"
+     },
+     "projection": {
+      "_id": 0,
+      "amount_cents": 1,
+      "apple_original_transaction_id": 1,
+      "apple_product_id": 1,
+      "barn_id": 1,
+      "billing_cycle": 1,
+      "billing_provider": 1,
+      "cancel_at_period_end": 1,
+      "canceled_at": 1,
+      "created_at": 1,
+      "currency": 1,
+      "current_period_end": 1,
+      "current_period_start": 1,
+      "dunning_stage": 1,
+      "id": 1,
+      "owner_user_id": 1,
+      "plan_id": 1,
+      "plan_tier_code": 1,
+      "purchase_platform": 1,
+      "source_conflict": 1,
+      "status": 1,
+      "store": 1,
+      "store_environment": 1,
+      "store_product_id": 1,
+      "stripe_customer_id": 1,
+      "stripe_price_id": 1,
+      "stripe_subscription_id": 1,
+      "trial_end": 1,
+      "updated_at": 1
+     }
+    }
+   ]
+  },
+  "horse": {
+   "response_contains_sentinel": false,
+   "server_find_commands": [
+    {
+     "collection": "users",
+     "filter": {
+      "id": "fx-u-owner"
+     },
+     "projection": {
+      "_id": 0,
+      "barn_id": 1,
+      "email": 1,
+      "full_name": 1,
+      "id": 1,
+      "role": 1
+     }
+    },
+    {
+     "collection": "users",
+     "filter": {
+      "id": "fx-u-secret"
+     },
+     "projection": {
+      "_id": 0,
+      "barn_id": 1,
+      "created_at": 1,
+      "email": 1,
+      "enrollment_path": 1,
+      "full_name": 1,
+      "id": 1,
+      "platform_role": 1,
+      "profile_type": 1,
+      "role": 1,
+      "role_status": 1
+     }
+    },
+    {
+     "collection": "barns",
+     "filter": {
+      "id": "fx-b-1"
+     },
+     "projection": {
+      "_id": 0,
+      "account_type": 1,
+      "address": 1,
+      "billing_scope": 1,
+      "contact_email": 1,
+      "contact_phone": 1,
+      "created_at": 1,
+      "created_by": 1,
+      "created_by_seed": 1,
+      "demo_seed": 1,
+      "disabled_at": 1,
+      "disabled_reason": 1,
+      "disciplines": 1,
+      "dunning_restricted": 1,
+      "dunning_stage": 1,
+      "facility_type": 1,
+      "id": 1,
+      "name": 1,
+      "owner_user_id": 1,
+      "payout_eligibility": 1,
+      "reenabled_at": 1,
+      "source": 1,
+      "status": 1,
+      "stripe_connect_status": 1,
+      "stripe_customer_id": 1,
+      "subscription_status": 1,
+      "subscription_tier_code": 1,
+      "subscription_updated_at": 1,
+      "timezone": 1,
+      "updated_at": 1
+     }
+    }
+   ]
+  },
+  "raw_server_document_keys_for_secret_user": [
+   "account_status",
+   "barn_id",
+   "created_at",
+   "email",
+   "email_verified",
+   "full_name",
+   "id",
+   "last_login_at",
+   "mfa_enabled",
+   "minor_status",
+   "profile",
+   "role",
+   "role_status",
+   "workspace"
+  ],
+  "search": {
+   "response_contains_sentinel": false,
+   "server_find_commands": [
+    {
+     "collection": "users",
+     "filter": {
+      "$or": [
+       {
+        "email": {
+         "$options": "i",
+         "$regex": "Fixture\\ Secret"
+        }
+       },
+       {
+        "full_name": {
+         "$options": "i",
+         "$regex": "Fixture\\ Secret"
+        }
+       },
+       {
+        "id": "Fixture Secret"
+       }
+      ]
+     },
+     "projection": {
+      "_id": 0,
+      "barn_id": 1,
+      "created_at": 1,
+      "email": 1,
+      "enrollment_path": 1,
+      "full_name": 1,
+      "id": 1,
+      "platform_role": 1,
+      "profile_type": 1,
+      "role": 1,
+      "role_status": 1
+     }
+    }
+   ]
+  }
+ },
+ "working_tree_dirty": false
+}
