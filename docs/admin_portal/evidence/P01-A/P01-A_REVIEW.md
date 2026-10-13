@@ -34,7 +34,7 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 
 ## Status
 
-- **ADM-002:** In progress. The code is merged and on staging. **Staging specimens are pending** (plan revision 4 and the bounded script were technically APPROVED by Codex at `e21aed4`: 33 script tests, 63 focused checks. Staging capture is pending the access listed in the plan; evidence not yet collected), and so is Founder acceptance of the packet.
+- **ADM-002:** In progress. The code is merged and on staging. **Staging specimens are pending** (plan revision 4 and the bounded script were technically APPROVED by Codex at `e21aed4`: 33 script tests, 63 focused checks. Staging specimens captured 13 Oct 18:23Z, run 3 PASS; evidence in P01-A_STAGING_SPECIMENS_2026-10-13.md awaits Codex review), and so is Founder acceptance of the packet.
 - **APG-01:** open.
 
 ## Codex delta review of the records follow-up #401: REWORK (13 Oct 2026)
