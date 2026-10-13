@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { api, tokens, activeBarn } from "../lib/api";
-import { clearAll as clearWriteQueue } from "../lib/writeQueue";
+import { api, tokens, activeBarn, sessionIdentity } from "../lib/api";
+import { setWriteQueueContext } from "../lib/writeQueue";
+import { requestRecoveryLeave, sealRecovery } from "../lib/recoveryLifecycle";
 import { disableNativePush, registerNativePush } from "../native/pushRegistration";
 import { configureStoreBilling, logOutStoreBilling } from "../native/storeBilling";
 import { EVENTS, resetAnalytics, setRoleContext, track } from "../lib/analytics";
@@ -16,12 +17,14 @@ export const AuthProvider = ({ children }) => {
 
   // Analytics carries the role type only (never the account id or email).
   useEffect(() => { setRoleContext(user?.role || null); }, [user?.role]);
+  useEffect(() => { setWriteQueueContext(user); }, [user]);
 
   useEffect(() => {
     const access = tokens.getAccess();
     if (!access) { setLoading(false); return; }
     api.get("/auth/me")
       .then((r) => {
+        sessionIdentity.set(r.data);
         setUser(r.data);
         // FD-2026-09-11-02: the Capacitor shell registers its push token
         // whenever a session is live; a plain browser is a no-op.
@@ -35,6 +38,7 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const finishSession = useCallback((data) => {
+    sessionIdentity.set(data.user);
     tokens.set({ token: data.token, refresh_token: data.refresh_token });
     setUser(data.user);
     registerNativePush();
@@ -75,7 +79,10 @@ export const AuthProvider = ({ children }) => {
     return finishSession(data);
   }, [finishSession]);
 
-  const logout = useCallback(async () => {
+  const logout = useCallback(() => requestRecoveryLeave(async () => {
+    if (!await sealRecovery()) throw new Error("Private recovery needs attention before signing out.");
+    sessionIdentity.set(null);
+    setWriteQueueContext(null);
     track(EVENTS.LOGOUT_CLICKED);
     const refresh_token = tokens.getRefresh();
     // Disable this device's push tokens before the session ends (no-op on the web).
@@ -91,14 +98,18 @@ export const AuthProvider = ({ children }) => {
     }
     tokens.clear();
     activeBarn.clear();
-    clearWriteQueue();
+    // Bound queued writes remain private to their original account/barn and
+    // cannot replay until that same authorized context signs in again.
     resetAnalytics();
     setUser(null);
-  }, []);
+    return true;
+  }), []);
 
   const refreshMe = useCallback(async () => {
     try {
       const { data } = await api.get("/auth/me");
+      if (sessionIdentity.get()?.userId && sessionIdentity.get().userId !== data.id) return null;
+      sessionIdentity.set(data);
       setUser(data);
       return data;
     } catch {
@@ -106,7 +117,7 @@ export const AuthProvider = ({ children }) => {
     }
   }, []);
 
-  const setSession = useCallback((newUser) => setUser(newUser), []);
+  const setSession = useCallback((newUser) => { sessionIdentity.set(newUser); setUser(newUser); }, []);
 
   const value = useMemo(
     () => ({ user, login, verifyMfa, logout, loading, setSession, refreshMe }),

@@ -1,3 +1,6 @@
+import MyBills from "./pages/MyBills";
+import BillingResponsibilities from "./pages/BillingResponsibilities";
+import { InputRecoveryProvider } from "./context/InputRecoveryContext";
 import { isNativeShell } from "./lib/nativeShell";
 import React, { useEffect, useRef, useState } from "react";
 import "./App.css";
@@ -257,6 +260,7 @@ function App() {
     <div className="App">
       <BrowserRouter>
         <AuthProvider>
+          <InputRecoveryProvider>
           <Toaster position="top-right" theme="dark" />
           <AnalyticsRouteTracker />
           <Routes>
@@ -374,6 +378,8 @@ function App() {
               <Route path="/health-documents" element={permit(<HealthDocuments />, ROLE_GROUPS.care)} />
               <Route path="/health-care-logs" element={permit(<HealthCareLogs />, ROLE_GROUPS.care)} />
               <Route path="/weight-trends" element={permit(<WeightTrends />, ROLE_GROUPS.care)} />
+              <Route path="/my-bills" element={<MyBills />} />
+              <Route path="/billing/responsibilities" element={permit(<BillingResponsibilities />, ["admin", "barn_owner", "barn_manager"])} />
               <Route path="/billing" element={permit(<Billing />, ROLE_GROUPS.financial)} />
               {/* F-27-3: Stripe returns Express onboarding to these addresses; each
                   lands on the page that hosts that surface's payouts panel. */}
@@ -433,6 +439,7 @@ function App() {
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </InputRecoveryProvider>
         </AuthProvider>
       </BrowserRouter>
     </div>

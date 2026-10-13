@@ -1,0 +1,74 @@
+import React, { useEffect } from "react";
+import { UNSAFE_NavigationContext } from "react-router-dom";
+import { fireEvent, render, screen, waitFor, act } from "@testing-library/react";
+import { InputRecoveryProvider, useInputRecovery } from "./InputRecoveryContext";
+
+let entry, leave;
+function Form() {
+  const recovery = useInputRecovery();
+  useEffect(() => recovery.register("test", entry), [recovery]);
+  return <button onClick={() => recovery.requestLeave(leave).catch(() => {})}>Leave</button>;
+}
+const mount = () => render(<InputRecoveryProvider><Form /></InputRecoveryProvider>);
+beforeEach(() => { entry = { label: "Draft", dirty: () => true, flush: jest.fn(async () => true), discard: jest.fn(async () => true), submit: jest.fn(async () => true) }; leave = jest.fn(async () => true); });
+test.each([["Save draft", "flush"], ["Submit changes", "submit"], ["Delete draft", "discard"]])("%s awaits its owning action before leaving", async (label, method) => {
+  let resolve; entry[method].mockImplementation(() => new Promise((done) => { resolve = done; }));
+  mount(); fireEvent.click(screen.getByText("Leave")); fireEvent.click(screen.getByText(label));
+  expect(leave).not.toHaveBeenCalled();
+  await act(async () => resolve(true));
+  await waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+});
+test("storage failure keeps the dialog and all input on screen", async () => {
+  entry.flush.mockRejectedValue(new Error("Device storage is full"));
+  mount(); fireEvent.click(screen.getByText("Leave")); fireEvent.click(screen.getByText("Save draft"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Device storage is full");
+  expect(leave).not.toHaveBeenCalled();
+});
+test("owner validation refusal does not navigate or discard", async () => {
+  entry.submit.mockResolvedValue(false); mount(); fireEvent.click(screen.getByText("Leave")); fireEvent.click(screen.getByText("Submit changes"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("required validation");
+  expect(leave).not.toHaveBeenCalled(); expect(entry.discard).not.toHaveBeenCalled();
+});
+test("Escape stays and restores the original focus", async () => {
+  mount(); const button = screen.getByText("Leave"); button.focus(); fireEvent.click(button);
+  expect(screen.getByText("Save draft")).toHaveFocus();
+  fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(); expect(button).toHaveFocus();
+  expect(leave).not.toHaveBeenCalled();
+});
+
+test("an asynchronous context-change failure remains visible and does not finish leaving", async () => {
+  let reject; leave.mockImplementation(() => new Promise((_resolve, fail) => { reject = fail; }));
+  mount(); fireEvent.click(screen.getByText("Leave")); fireEvent.click(screen.getByText("Save draft"));
+  await waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+  await act(async () => reject(new Error("Context change could not be completed")));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Context change could not be completed");
+  fireEvent.click(screen.getByText("Stay")); expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+});
+
+test.each(["browser Back", "programmatic go"])("%s uses one indexed popstate guard and preserves Stay", async (kind) => {
+  const navigation = { navigator: { push: jest.fn(), replace: jest.fn(), go: jest.fn() } };
+  const originalGo = navigation.navigator.go;
+  const historyGo = jest.spyOn(window.history, "go").mockImplementation(() => {});
+  const observer = jest.fn(); window.addEventListener("popstate", observer);
+  window.history.replaceState({ idx: 2 }, "", "/current");
+  const view = render(<UNSAFE_NavigationContext.Provider value={navigation}><InputRecoveryProvider><Form /></InputRecoveryProvider></UNSAFE_NavigationContext.Provider>);
+  const pop = (idx) => { window.history.replaceState({ idx }, "", idx === 2 ? "/current" : "/previous"); window.dispatchEvent(new PopStateEvent("popstate", { state: { idx } })); };
+  if (kind === "programmatic go") {
+    navigation.navigator.go(-1);
+    expect(originalGo).toHaveBeenCalledWith(-1);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  }
+  act(() => pop(1)); expect(historyGo).toHaveBeenCalledWith(1); expect(observer).not.toHaveBeenCalled();
+  act(() => pop(2)); expect(screen.getByRole("alertdialog")).toBeInTheDocument(); expect(observer).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Stay")); expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(window.history.state.idx).toBe(2);
+  act(() => pop(1)); act(() => pop(2)); fireEvent.click(screen.getByText("Save draft"));
+  await waitFor(() => expect(historyGo).toHaveBeenLastCalledWith(-1));
+  act(() => pop(1));
+  expect(observer).toHaveBeenCalledTimes(1); expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(entry.flush).toHaveBeenCalledTimes(1); expect(entry.submit).not.toHaveBeenCalled();
+  view.unmount(); window.removeEventListener("popstate", observer); historyGo.mockRestore(); window.history.replaceState({}, "", "/");
+});

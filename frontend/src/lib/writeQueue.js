@@ -6,8 +6,8 @@
  * `client_write_id` (the idempotency key the server stores) and `queued_at`
  * (when it left the device), so a retry after a lost response returns the
  * original record and a late arrival can be audited. Items live in
- * localStorage until synced, held or dismissed; the queue is per browser and
- * cleared on sign-out. No sensitive body lives longer than its item.
+ * localStorage until synced, held or dismissed; the queue is bound to the
+ * authenticated person and facility. No sensitive body lives longer than its item.
  *
  * States shown to the person: queued, syncing, synced, failed (a 4xx other
  * than 408/429: the item stays with its reason until dismissed, never
@@ -20,7 +20,7 @@
 import { api } from "./api";
 
 export const QUEUE_KEY = "equine_write_queue_v1";
-const LEGACY_TASK_QUEUE_KEY = "equine_task_completion_queue_v1";
+
 export const RETRY_DELAYS = [1000, 5000, 15000, 60000, 5 * 60000, 30 * 60000];
 const SYNCED_TTL_MS = 60_000;
 export const WRITE_KINDS = Object.freeze([
@@ -29,6 +29,14 @@ export const WRITE_KINDS = Object.freeze([
 
 const subscribers = new Set();
 let storage = () => (typeof window !== "undefined" ? window.localStorage : null);
+let currentContext = null;
+const contextKey = (context) => context ? `${QUEUE_KEY}:${encodeURIComponent(context.userId)}:${encodeURIComponent(context.barnId)}` : null;
+export const setWriteQueueContext = (user) => {
+  const barnId = user?.barn_id || user?.primary_barn_id;
+  currentContext = user?.id && barnId ? { userId: user.id, barnId } : null;
+  subscribers.forEach((fn) => { try { fn(load()); } catch { /* isolated observer */ } });
+};
+const sameContext = (a, b) => contextKey(a) === contextKey(b);
 
 export const newClientWriteId = () =>
   (typeof crypto !== "undefined" && crypto.randomUUID)
@@ -36,43 +44,85 @@ export const newClientWriteId = () =>
     : `cw-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 // ── storage ────────────────────────────────────────────────────────────────
-const migrateLegacy = () => {
-  try {
-    const raw = storage()?.getItem(LEGACY_TASK_QUEUE_KEY);
-    if (!raw) return [];
-    const old = JSON.parse(raw) || [];
-    storage()?.removeItem(LEGACY_TASK_QUEUE_KEY);
-    return old.filter((x) => x.state !== "synced").map((x) => ({
-      id: x.id,
-      kind: x.kind === "bulk" ? "task_bulk_complete" : (x.action === "skip" ? "task_skip" : "task_complete"),
-      method: "post",
-      path: x.kind === "bulk" ? "/tasks/bulk-complete" : `/tasks/${x.task_id}/${x.action || "complete"}`,
-      body: x.body, state: x.state === "syncing" ? "queued" : x.state, attempts: x.attempts || 0,
-      enqueuedAt: x.enqueuedAt, nextAttemptAt: 0, error: x.error || null,
-      meta: { task_id: x.task_id, task_ids: x.task_ids },
-    }));
-  } catch { return []; }
-};
-
-export const load = () => {
-  try {
-    const q = JSON.parse(storage()?.getItem(QUEUE_KEY) || "[]");
-    const legacy = migrateLegacy();
-    return legacy.length ? [...q, ...legacy] : q;
-  } catch (err) {
-    console.warn("[writeQueue] read failed", err);
-    return [];
+// Each command is an immutable, independently acknowledged storage write.
+// No shared-array read/modify/write can erase another tab's enqueue. Status
+// events are separate; a receipt or dismissal wins over any late failure.
+// Legacy unbound arrays are retained but never guessed into an active account.
+const recordPrefix = (context) => contextKey(context) ? `${contextKey(context)}:records:` : null;
+const records = (context = currentContext) => {
+  const prefix = recordPrefix(context);
+  if (!prefix) return [];
+  const target = storage();
+  if (!target) throw new Error("Device storage is unavailable. Keep this form open.");
+  const keys = [];
+  for (let index = 0; index < target.length; index += 1) {
+    const key = target.key(index);
+    if (key?.startsWith(prefix)) keys.push(key);
   }
+  return keys.flatMap((key) => {
+    const raw = target.getItem(key);
+    if (raw === null) return [];
+    const value = JSON.parse(raw);
+    if (!value || !["command", "event", "dismiss"].includes(value.type) || typeof value.id !== "string") throw new Error("The saved work queue needs recovery. Keep this form open.");
+    return [{ key, ...value }];
+  });
 };
-
-const save = (q) => {
-  try { storage()?.setItem(QUEUE_KEY, JSON.stringify(q)); } catch (err) { console.warn("[writeQueue] write failed", err); }
-  subscribers.forEach((s) => { try { s(q); } catch (err) { console.warn("[writeQueue] subscriber error", err); } });
+const canonical = (value) => {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+  return value;
 };
-
+const commandSignature = (item) => {
+  const { queued_at: _queued, ...body } = item.body;
+  return JSON.stringify(canonical({ kind: item.kind, method: item.method, path: item.path, body }));
+};
+export const load = (context = currentContext) => {
+  const rows = records(context);
+  const dismissed = new Set(rows.filter((r) => r.type === "dismiss").map((r) => r.id));
+  const grouped = new Map();
+  rows.filter((r) => r.type === "command" && !dismissed.has(r.id)).forEach((r) => {
+    if (!grouped.has(r.id)) grouped.set(r.id, []);
+    grouped.get(r.id).push(r.item);
+  });
+  return [...grouped.entries()].map(([id, commands]) => {
+    const item = commands[0];
+    const events = rows.filter((r) => r.type === "event" && r.id === id).sort((a, b) => a.order - b.order || a.eventId.localeCompare(b.eventId));
+    // A known server receipt must never be downgraded by a competing tab's
+    // timeout. Held conflicts also stay visible until explicitly dismissed.
+    const terminal = events.filter((r) => r.change.state === "synced").pop() || events.filter((r) => r.change.state === "held").pop();
+    const result = { ...item, ...(terminal || events[events.length - 1])?.change };
+    if (new Set(commands.map(commandSignature)).size > 1) return { ...result, state: "held", error: "Separate inputs use this submission id. Review the retained copies before continuing.", commandCopies: commands };
+    return result;
+  }).sort((a, b) => a.enqueuedAt.localeCompare(b.enqueuedAt));
+};
+const notify = (context = currentContext) => {
+  if (sameContext(context, currentContext)) subscribers.forEach((fn) => { try { fn(load(context)); } catch { /* isolated observer */ } });
+};
+let eventOrder = 0;
+const append = (value, context = currentContext) => {
+  const prefix = recordPrefix(context);
+  const target = storage();
+  if (!prefix || !target) throw new Error("A current account and device storage are required to preserve this submission.");
+  const eventId = newClientWriteId();
+  eventOrder = Math.max(eventOrder, Date.now(), ...records(context).map((row) => row.order || 0)) + 1;
+  const record = { ...value, eventId, order: eventOrder };
+  const key = `${prefix}${eventId}`;
+  const serialized = JSON.stringify(record);
+  target.setItem(key, serialized);
+  if (target.getItem(key) !== serialized) throw new Error("Your submission could not be preserved on this device. Keep the form open.");
+  notify(context);
+};
+const retire = (id, context = currentContext) => {
+  // A small marker survives body cleanup so an old response cannot resurrect
+  // explicitly dismissed work. No domain payload is kept in this marker.
+  append({ type: "dismiss", id }, context);
+  const target = storage();
+  records(context).filter((r) => r.id === id && r.type !== "dismiss").forEach((r) => target.removeItem(r.key));
+  notify(context);
+};
 export const subscribe = (fn) => {
   subscribers.add(fn);
-  fn(load());
+  try { fn(load()); } catch { fn([]); }
   return () => subscribers.delete(fn);
 };
 
@@ -92,15 +142,24 @@ const detailText = (detail) => {
   return detail.message || detail.code || JSON.stringify(detail);
 };
 
-const attemptItem = async (item, q) => {
+const saveAttempt = (item, context) => {
+  const current = load(context).find((entry) => entry.id === item.id);
+  if (!current || current.state === "synced" || (current.state === "held" && item.state !== "synced")) return false;
+  const { body: _body, meta: _meta, commandCopies: _copies, ...change } = item;
+  append({ type: "event", id: item.id, change }, context);
+  return true;
+};
+
+const attemptItem = async (item, context) => {
+  if (!sameContext(context, currentContext)) return false;
   if (["synced", "failed", "held"].includes(item.state)) return false;
   if (item.nextAttemptAt && Date.now() < item.nextAttemptAt) return false;
   item.state = "syncing";
   item.attempts = (item.attempts || 0) + 1;
-  save(q);
+  if (!saveAttempt(item, context) || !sameContext(context, currentContext)) return false;
   try {
     const method = (item.method || "post").toLowerCase();
-    const res = await api[method](item.path, item.body);
+    const res = await api[method](item.path, item.body, { _expectedUser: context.userId, _expectedBarn: context.barnId, headers: { "X-Active-Barn": context.barnId } });
     const data = res?.data || {};
     if (res?.status === 202 && data.conflict) {
       item.state = "held";
@@ -124,7 +183,7 @@ const attemptItem = async (item, q) => {
       item.error = err?.message || "network";
     }
   }
-  save(q);
+  saveAttempt(item, context);
   return true;
 };
 
@@ -135,25 +194,30 @@ const purgeOldSynced = (q) => {
 
 let processing = false;
 export const processQueue = async () => {
-  if (processing) return;
+  if (processing || !currentContext) return;
+  const context = currentContext;
   processing = true;
   try {
     let progressed = true;
-    while (progressed) {
+    while (progressed && sameContext(context, currentContext)) {
       progressed = false;
-      const q = load();
+      const q = load(context);
       for (const item of q) {
-        if (await attemptItem(item, q)) progressed = true;
+        if (await attemptItem(item, context)) progressed = true;
       }
-      const cleaned = purgeOldSynced(load());
-      if (cleaned.length !== load().length) save(cleaned);
+      const latest = load(context);
+      const retained = new Set(purgeOldSynced(latest).map((item) => item.id));
+      latest.filter((item) => !retained.has(item.id)).forEach((item) => retire(item.id, context));
     }
   } finally { processing = false; }
 };
 
 if (typeof window !== "undefined") {
-  setInterval(processQueue, 4000);
-  window.addEventListener("online", () => processQueue());
+  setInterval(() => { processQueue().catch(() => {}); }, 4000);
+  window.addEventListener("online", () => { processQueue().catch(() => {}); });
+  window.addEventListener("storage", (event) => {
+    if (event.key?.startsWith(recordPrefix(currentContext))) { notify(); processQueue().catch(() => {}); }
+  });
 }
 
 // ── public API ─────────────────────────────────────────────────────────────
@@ -171,10 +235,14 @@ export const enqueue = (kind, { method = "post", path, body = {}, meta = {} }) =
     id: client_write_id, kind, method, path, body: stamped, meta,
     state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: new Date().toISOString(), error: null,
   };
-  const q = load();
-  q.push(item);
-  save(q);
-  processQueue();
+  const existing = load().find((entry) => entry.id === item.id);
+  if (existing) {
+    if (commandSignature(existing) !== commandSignature(item) || existing.commandCopies) throw new Error("This submission id is already attached to different input. Review the pending item.");
+    return existing.id;
+  }
+  if (records().some((r) => r.id === item.id && r.type === "dismiss")) throw new Error("This submission was already completed or dismissed. Review its recorded outcome before making a new command.");
+  append({ type: "command", id: item.id, item });
+  processQueue().catch(() => {});
   return item.id;
 };
 
@@ -196,17 +264,17 @@ export const retryFailed = () => {
   for (const item of q) {
     if (item.state === "failed") { item.state = "queued"; item.nextAttemptAt = 0; item.attempts = 0; item.error = null; }
   }
-  save(q);
-  processQueue();
+  q.filter((item) => item.state === "queued").forEach((item) => saveAttempt(item, currentContext));
+  processQueue().catch(() => {});
 };
 
 /** A failed or held item leaves the queue only by an explicit dismissal. */
-export const dismiss = (id) => save(load().filter((x) => x.id !== id));
+export const dismiss = (id) => retire(id);
 
-export const clearSynced = () => save(load().filter((x) => x.state !== "synced"));
+export const clearSynced = () => load().filter((item) => item.state === "synced").forEach((item) => retire(item.id));
 
-/** Sign-out: the queue is per browser and per person; nothing is kept. */
-export const clearAll = () => save([]);
+/** Explicit clearing is scoped to this person/facility; sign-out only seals context. */
+export const clearAll = () => { if (currentContext) load().forEach((item) => retire(item.id)); };
 
 export const stateLabel = (state) => ({
   queued: "Unsent, will retry", syncing: "Sending", synced: "Saved",
@@ -215,3 +283,6 @@ export const stateLabel = (state) => ({
 
 // test seam
 export const __setStorageForTests = (fn) => { storage = fn; };
+
+export const __queueStorageKeyForTests = () => recordPrefix(currentContext);
+export const __setNextAttemptForTests = (id, nextAttemptAt) => { const item = load().find((r) => r.id === id); if (item) saveAttempt({ ...item, nextAttemptAt }, currentContext); };

@@ -17,7 +17,7 @@ beforeEach(() => {
 test.each(["network", "malformed"])("%s failure leaves the balance unknown and supports recovery", async (failure) => {
   let invoiceRequests = 0;
   api.get.mockImplementation((url) => {
-    if (url !== "/invoices") return Promise.resolve({ data: { rails: [{ rail: "card" }] } });
+    if (url !== "/billing/my-invoices") return Promise.resolve({ data: { rails: [{ rail: "card" }] } });
     invoiceRequests += 1;
     if (invoiceRequests === 1) return failure === "network"
       ? Promise.reject(new Error("Unavailable"))
@@ -45,7 +45,7 @@ test("a successful empty response shows no invoices without asserting every acco
 
 test("an old account request cannot mark invoices viewed after its component unmounts", async () => {
   let finish;
-  api.get.mockImplementation((url) => url === "/invoices"
+  api.get.mockImplementation((url) => url === "/billing/my-invoices"
     ? new Promise((resolve) => { finish = resolve; })
     : Promise.resolve({ data: {} }));
   const { unmount } = render(<OwnerBillingCard />);

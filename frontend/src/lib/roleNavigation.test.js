@@ -82,3 +82,14 @@ test.each(["groom", "working_student", "parent", "rider", "veterinarian", "farri
   expect(getRoleNavigation({ role, barn_id: "barn-a" }).flatMap((section) => section.items)
     .some((entry) => entry.to === "/ai-automation")).toBe(false);
 });
+
+
+test("accepted adult payer and mixed staff have separate personal and management paths", () => {
+  const { getRoleNavigation } = require("./roleNavigation");
+  const rider = getRoleNavigation({ id: "r", barn_id: "barn", role: "rider", minor_status: "adult", billing_capabilities: { my_bills: true } }).flatMap((s) => s.items);
+  expect(rider.find((entry) => entry.label === "My bills")?.to).toBe("/my-bills");
+  expect(rider.some((entry) => entry.to === "/billing")).toBe(false);
+  const staff = getRoleNavigation({ id: "s", barn_id: "barn", role: "barn_manager", minor_status: "adult", billing_capabilities: { my_bills: true, manage_invoices: true } }).flatMap((s) => s.items);
+  expect(staff.find((entry) => entry.label === "Manage invoices")?.to).toBe("/billing");
+  expect(staff.find((entry) => entry.label === "My bills")?.to).toBe("/my-bills");
+});

@@ -193,6 +193,14 @@ def user_safe(user: dict) -> dict:
 
 async def user_safe_with_context(db, user: dict) -> dict:
     safe = user_safe(user)
+    from core.billing_responsibility import capabilities
+    try:
+        safe["billing_capabilities"] = await capabilities(db, user)
+    except Exception:
+        # A billing projection outage must not prevent signing in. Its own
+        # endpoints still enforce current authority and the UI offers retry.
+        safe["billing_capabilities"] = {"manage_invoices": False, "manage_responsibilities": False,
+                                        "my_bills": False, "review_responsibility": False, "unavailable": True}
     role = (safe.get("role") or "").strip().lower()
     # The Settings account card shows the barn's name, falling back to its id;
     # the response never carried the name, so production showed the id.

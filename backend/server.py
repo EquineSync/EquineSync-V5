@@ -131,6 +131,7 @@ from routes.manager_intake import build_router as build_manager_intake_router
 from routes.staff_intake import build_router as build_staff_intake_router
 from routes.support import build_router as build_support_router
 from routes.ai_assistant import build_router as build_ai_assistant_router
+from routes.input_recovery import build_router as build_input_recovery_router
 from seed_data import run_seed
 
 # Phase Admin-4b: tenancy enforcement for soft-disabled facilities.
@@ -665,6 +666,12 @@ api_router.include_router(build_support_router(
 # upload intents and review-required draft jobs only; it does not save official
 # product records or perform mutation-capable AI actions.
 api_router.include_router(build_ai_assistant_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# Protected unfinished inputs remain private and have no domain side effects.
+api_router.include_router(build_input_recovery_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)

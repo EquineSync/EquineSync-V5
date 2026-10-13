@@ -149,7 +149,7 @@ def build_rf7_owner_client_portal_hardening(root: Path = ROOT) -> Dict[str, obje
                     '@router.get("/horse-ledger/{horse_id}/owner-service-requests")',
                     "_owner_request_projection",
                     "_OWNER_RATE_CAP",
-                    'role not in {"horse_owner", "parent"}',
+                    'role not in {"horse_owner", "parent", "rider"}',
                     "_is_horse_guardian_for",
                     "_can_use_owner_request_contract",
                     'role in {"admin", "barn_manager"}',

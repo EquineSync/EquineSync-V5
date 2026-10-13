@@ -1,3 +1,4 @@
+import { isBillingPayer, isMinorAccount } from "./billingAccess";
 import { isPlatformAdmin } from "./permissions";
 import { DASHBOARD_PATHS, SERVICE_PROVIDER_ROLES, SETUP_ROUTE } from "./roleLanding";
 import { platformDashboardFirst } from "./roleLanding";
@@ -307,6 +308,20 @@ export const PLATFORM_RETURN_SECTION = {
 
 export const getRoleNavigation = (user) => {
   if (platformDashboardFirst(user)) return PLATFORM_NAVIGATION;
-  const nav = barnNavigation(user);
+  let nav = barnNavigation(user);
+  if (!isMinorAccount(user)) {
+    const personal = isBillingPayer(user) || user?.billing_capabilities?.review_responsibility;
+    if (personal) {
+      nav = nav.map((section) => ({ ...section, items: section.items.map((entry) =>
+        ["horse_owner", "parent"].includes(user?.role) && entry.label === "Billing" ? { ...entry, to: "/my-bills" }
+          : user?.billing_capabilities?.manage_invoices && entry.to === "/billing" ? { ...entry, label: "Manage invoices" } : entry) }));
+      if (!nav.some((section) => section.items.some((entry) => entry.to === "/my-bills"))) {
+        nav = [...nav, { label: "Personal", items: [item("/my-bills", "My bills", "billing")] }];
+      }
+    }
+    if (user?.billing_capabilities?.manage_responsibilities) {
+      nav = [...nav, { label: "Billing setup", items: [item("/billing/responsibilities", "Billing responsibilities", "billing")] }];
+    }
+  }
   return isPlatformAdmin(user) ? [...nav, PLATFORM_RETURN_SECTION] : nav;
 };

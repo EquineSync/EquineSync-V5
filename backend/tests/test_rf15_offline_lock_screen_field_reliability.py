@@ -143,3 +143,17 @@ def test_rf15_proof_code_does_not_mutate_external_state():
     ]
     for token in forbidden_tokens:
         assert token not in joined
+
+def test_rf15_private_recovery_is_separate_from_broad_offline_capability(tmp_path):
+    from core.rf15_offline_lock_screen_field_reliability import ABSENCE_CHECKS, _evaluate_absence_check
+    check = next(row for row in ABSENCE_CHECKS if row.key == "indexeddb_universal_outbox")
+    journal = tmp_path / "frontend/src/lib/protectedDraftJournal.js"
+    journal.parent.mkdir(parents=True)
+    journal.write_text("indexedDB.open('private-journal')")
+    assert _evaluate_absence_check(tmp_path, check)["status"] == "absent"
+    (journal.parent / "unreviewedCache.js").write_text("indexedDB.open('all-horses')")
+    assert _evaluate_absence_check(tmp_path, check)["status"] == "present"
+    report = build_rf15_offline_lock_screen_field_reliability(ROOT)
+    rows = {row["key"]: row for row in report["source_rows"]}
+    assert rows["protected_private_journal"]["status"] == "present"
+    assert "deployment" in rows["protected_recovery_authority"]["evidence"]

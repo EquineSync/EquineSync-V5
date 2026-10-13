@@ -38,6 +38,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import uuid
+import hashlib
+import json
+import re
+from pymongo.errors import DuplicateKeyError
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -2548,18 +2552,42 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # _scrub_strings handles Stripe-shape redaction on every string.
         return _scrub_strings(payload)
 
+    def _owner_request_receipt_key(horse_id, user, request_id):
+        if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{12,128}", request_id):
+            raise HTTPException(422, "A valid owner request id is required.")
+        scope = [resolve_barn_id(user), user["id"], horse_id, request_id]
+        return hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode()).hexdigest()
+
+    async def _owner_request_actor(horse_id, user):
+        if (user.get("role") or "").strip().lower() not in {"horse_owner", "parent"}:
+            raise HTTPException(403, "Owner/guardian-only.")
+        horse = await _load_horse_for_owner_or_404(horse_id, user)
+        if user["id"] in (horse.get("removed_custodian_user_ids") or []):
+            raise HTTPException(404, "Not found.")
+        return horse
+
+    def _owner_request_ack(row, *, replayed=False):
+        # The existing command creates a service request, not a delivery job.
+        return {"ok": True, "id": row["id"], "request_created": True, "receipt_replayed": replayed,
+                "notification": {"status": "not_emitted", "reason": "owner_request_saved_only"}}
+
+    @router.get("/horse-ledger/{horse_id}/owner-service-requests/create-receipts/{request_id}")
+    async def owner_request_receipt(horse_id: str, request_id: str, user=Depends(get_current_user)):
+        horse = await _owner_request_actor(horse_id, user)
+        key = _owner_request_receipt_key(horse_id, user, request_id)
+        row = await db.service_requests.find_one({"_id": key, "horse_id": horse_id, "barn_id": horse["barn_id"], "owner_user_id": user["id"], "source": "owner_care_ledger"}, {"_id": 0, "create_request_hash": 0})
+        if not row:
+            # No row is not proof a previous in-flight request cannot finish.
+            return {"state": "unknown", "request_id": request_id, "request_created": None}
+        return _scrub_strings({"state": "complete", "request": _owner_request_projection(row), **_owner_request_ack(row, replayed=True)})
+
     @router.post("/horse-ledger/{horse_id}/owner-service-requests")
     async def create_owner_request(horse_id: str, body: Dict[str, Any],
                                    user=Depends(get_current_user)):
-        # Owner/guardian create. Staff/admin previewing the owner page
-        # does NOT get write access here.
-        role = (user.get("role") or "").strip().lower()
-        if role not in {"horse_owner", "parent"}:
-            raise HTTPException(403, "Owner/guardian-only.")
-        horse = await _load_horse_for_owner_or_404(horse_id, user)
+        horse = await _owner_request_actor(horse_id, user)
         if not isinstance(body, dict):
             raise HTTPException(422, "Body must be an object.")
-        allowed = {"request_type", "message", "preferred_contact"}
+        allowed = {"request_type", "message", "preferred_contact", "request_id"}
         bad = [k for k in body if k not in allowed]
         if bad:
             raise HTTPException(422, f"Field not editable: {bad[0]!r}")
@@ -2574,18 +2602,30 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, "message is required.")
         if len(msg) > _OWNER_MSG_MAX:
             raise HTTPException(422, f"message too long (max {_OWNER_MSG_MAX}).")
+        request_id = body.get("request_id")
+        receipt_key = _owner_request_receipt_key(horse_id, user, request_id) if request_id is not None else None
+        payload_hash = hashlib.sha256(json.dumps({key: value for key, value in body.items() if key != "request_id"}, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+        receipt_scope = {"_id": receipt_key, "horse_id": horse_id, "barn_id": horse["barn_id"], "owner_user_id": user["id"], "source": "owner_care_ledger"}
+        def existing_receipt(row):
+            if not row or row.get("create_request_hash") != payload_hash:
+                raise HTTPException(409, "This owner request id belongs to different input.")
+            return _owner_request_ack(row, replayed=True)
+        if receipt_key:
+            previous = await db.service_requests.find_one(receipt_scope)
+            if previous:
+                return existing_receipt(previous)
         # Rate-limit: 5 per (owner, horse) per rolling 1h.
         cutoff = datetime.now(timezone.utc).timestamp() - _OWNER_RATE_WINDOW_S
         cutoff_iso = datetime.fromtimestamp(cutoff, tz=timezone.utc).isoformat()
         recent = await db.service_requests.count_documents({
             "source": "owner_care_ledger",
-            "owner_user_id": user["id"], "horse_id": horse_id,
+            "owner_user_id": user["id"], "horse_id": horse_id, "barn_id": horse["barn_id"],
             "created_at": {"$gte": cutoff_iso},
         })
         if recent >= _OWNER_RATE_CAP:
             raise HTTPException(429, "Too many requests. Please try again later.")
         now_iso = datetime.now(timezone.utc).isoformat()
-        rid = f"osr_{uuid.uuid4().hex[:24]}"
+        rid = f"osr_{receipt_key[:32]}" if receipt_key else f"osr_{uuid.uuid4().hex[:24]}"
         doc = {
             "id": rid,
             "source": "owner_care_ledger",
@@ -2599,8 +2639,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "resolved_at": None, "resolved_by_user_id": None,
             "staff_note": None,
         }
-        await db.service_requests.insert_one(doc)
-        return {"ok": True, "id": rid}
+        if receipt_key:
+            doc.update(_id=receipt_key, create_request_hash=payload_hash, request_id=request_id)
+        await _owner_request_actor(horse_id, user)  # current relationship before insert
+        try:
+            await db.service_requests.insert_one(doc)
+        except DuplicateKeyError:
+            if not receipt_key:
+                raise
+            return existing_receipt(await db.service_requests.find_one(receipt_scope))
+        return _owner_request_ack(doc)
 
     @router.get("/horse-ledger/{horse_id}/owner-service-requests")
     async def list_owner_requests(horse_id: str, user=Depends(get_current_user)):

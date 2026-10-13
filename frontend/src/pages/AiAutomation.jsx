@@ -4,6 +4,9 @@ import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import OfficialRecordsSection from "../components/OfficialRecordsSection";
+import useProtectedDraft from "../hooks/useProtectedDraft";
+import { RecoveryStatus } from "../context/InputRecoveryContext";
+import { useAuth } from "../context/AuthContext";
 
 // G1 A15 (V5F-137): where a draft came from, without the filename or the text.
 const provenanceLine = (source) => {
@@ -411,7 +414,20 @@ const formatBytes = (value) => {
 
 const jsonPreview = (value) => JSON.stringify(value || {}, null, 2);
 
+function AiJobRecovery({ job, reviewNote, edits, dispositions, pendingSave, onRestore, onLock, controls }) {
+  const value = useMemo(() => ({ reviewNote: reviewNote || "", candidateEdits: edits, candidateDisposition: dispositions, pendingSave: pendingSave || null }), [reviewNote, edits, dispositions, pendingSave]);
+  const recovery = useProtectedDraft({
+    adapter: "ai_review", recordId: job.id, sourceVersion: job.output_version,
+    enabled: Boolean(job.output_version) && job.review_status === "pending_review" && !job.save_reconciliation,
+    value, label: "AI draft review", onRestore, onLock,
+    onSubmit: () => { toast.error("Review this AI draft and use its explicit confirmation before saving official records."); return false; },
+  });
+  useEffect(() => { const current = controls.current; current[job.id] = recovery; return () => { delete current[job.id]; }; }, [controls, job.id, recovery]);
+  return <RecoveryStatus recovery={recovery} className="mb-3" />;
+}
+
 export default function AiAutomation() {
+  const recoveryUser = useAuth()?.user;
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -419,6 +435,10 @@ export default function AiAutomation() {
   const [sourceText, setSourceText] = useState("");
   const [prompt, setPrompt] = useState(defaultPromptFor("invoice"));
   const [file, setFile] = useState(null);
+  const [attachment, setAttachment] = useState(null);
+  const [pendingCreate, setPendingCreate] = useState(null);
+  const [intakeReset, setIntakeReset] = useState(0);
+  const reviewRecovery = useRef({});
   const [creating, setCreating] = useState(false);
   const [reviewingId, setReviewingId] = useState(null);
   const [reviewNotes, setReviewNotes] = useState({});
@@ -432,6 +452,19 @@ export default function AiAutomation() {
   const [saveErrors, setSaveErrors] = useState({});
   const [usagePolicy, setUsagePolicy] = useState(null);
 
+  const sourceSnapshot = useMemo(() => ({ sourceType, sourceText, prompt, attachment, pendingCreate }), [sourceType, sourceText, prompt, attachment, pendingCreate]);
+  const intakeRecovery = useProtectedDraft({
+    adapter: "ai_intake", value: sourceSnapshot, resetToken: intakeReset, label: "AI source intake",
+    onRestore: (saved) => {
+      setSourceType(saved.sourceType || "invoice"); setSourceText(saved.sourceText || "");
+      setPrompt(saved.prompt || ""); setAttachment(saved.attachment || null); setFile(null);
+      setPendingCreate(saved.pendingCreate || null); setOfficialSaveChecked(false); setOfficialSaveConfirm(null);
+    },
+    onLock: () => { setSourceText(""); setPrompt(""); setAttachment(null); setFile(null); setPendingCreate(null); setOfficialSaveChecked(false); setOfficialSaveConfirm(null); },
+    onSubmit: () => createDraft(),
+    onDiscard: () => { setSourceText(""); setFile(null); setAttachment(null); setPendingCreate(null); },
+  });
+
   const loadJobs = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -440,7 +473,20 @@ export default function AiAutomation() {
         api.get("/ai/draft-jobs?limit=25"),
         api.get("/ai/draft-jobs/usage-policy").catch(() => null),
       ]);
-      const nextJobs = jobsResponse.data.jobs || [];
+      const nextJobs = [...(jobsResponse.data.jobs || [])];
+      if (recoveryUser?.id) {
+        try {
+          let after = null;
+          do {
+            const discovered = await api.get("/recovery-drafts", { params: { adapter: "ai_review", ...(after ? { after } : {}) } });
+            for (const draft of discovered.data.drafts || []) {
+              if (!draft.record_id || nextJobs.some((item) => item.id === draft.record_id)) continue;
+              try { const recoveredJob = await api.get(`/ai/draft-jobs/${draft.record_id}`); const item = recoveredJob.data.job || recoveredJob.data; if (item?.id) nextJobs.push(item); } catch { /* revoked or stale source stays withheld */ }
+            }
+            after = discovered.data.has_more ? discovered.data.next_after : null;
+          } while (after);
+        } catch { /* recovery being unavailable does not hide existing server jobs */ }
+      }
       nextJobs.forEach((job) => {
         const pending = pendingSaves.current[job.id];
         if (!pending) return;
@@ -458,7 +504,7 @@ export default function AiAutomation() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [recoveryUser?.id]);
 
   useEffect(() => { loadJobs(); }, [loadJobs]);
 
@@ -475,13 +521,19 @@ export default function AiAutomation() {
   };
 
   const createDraft = async () => {
-    if (!file && !sourceText.trim()) {
+    if (pendingCreate) { toast.error("The extraction outcome needs reconciliation before another paid request. Your source is retained."); return false; }
+    if (attachment && !file && attachment.status !== "confirmed") { toast.error("Reattach the file before creating this extraction; its bytes were not saved with the private draft."); return false; }
+    if (!file && !sourceText.trim() && !attachment?.source_id) {
       toast.error("Add a file or source text first.");
-      return;
+      return false;
     }
     setCreating(true);
+    let jobAttempted = false;
+    let acknowledged = false;
     try {
-      let sourceId = null;
+      await intakeRecovery.preserve(sourceSnapshot);
+      let sourceId = attachment?.status === "confirmed" ? attachment.source_id : null;
+      let currentAttachment = attachment;
       if (file) {
         const mimeType = inferMimeType(file);
         const intent = await api.post("/ai/draft-jobs/upload-intents", {
@@ -491,6 +543,9 @@ export default function AiAutomation() {
           byte_size: file.size,
           prompt_hint: prompt,
         });
+        currentAttachment = { name: file.name, size: file.size, type: mimeType, source_id: intent.data.source.id, status: "uploading" };
+        setAttachment(currentAttachment);
+        await intakeRecovery.update({ ...sourceSnapshot, attachment: currentAttachment }).catch(() => {});
         await fetch(intent.data.upload.url, {
           method: "PUT",
           headers: intent.data.upload.headers || { "Content-Type": mimeType },
@@ -499,25 +554,37 @@ export default function AiAutomation() {
           if (!response.ok) throw new Error(`Private upload failed with ${response.status}`);
         });
         sourceId = intent.data.source.id;
+        const digest = await sha256File(file);
         await api.post(`/ai/draft-jobs/upload-intents/${sourceId}/confirm`, {
           source_id: sourceId,
-          sha256: await sha256File(file),
+          sha256: digest,
           byte_size: file.size,
         });
+        currentAttachment = { ...currentAttachment, sha256: digest, status: "confirmed" };
+        setAttachment(currentAttachment);
       }
 
+      const pending = { state: "unknown", source_id: sourceId, started_at: new Date().toISOString() };
+      setPendingCreate(pending);
+      await intakeRecovery.preserve({ ...sourceSnapshot, attachment: currentAttachment, pendingCreate: pending });
+      jobAttempted = true;
       await api.post("/ai/draft-jobs", {
         source_type: sourceType,
         requested_output: "draft_extraction",
         prompt,
         ...(sourceId ? { source_id: sourceId } : { source_text: sourceText }),
       });
+      acknowledged = true;
+      await intakeRecovery.complete();
       toast.success("Draft extraction created for review");
-      setFile(null);
-      setSourceText("");
+      setFile(null); setAttachment(null); setPendingCreate(null);
+      setSourceText(""); setIntakeReset((value) => value + 1);
       await loadJobs();
+      return true;
     } catch (err) {
-      toast.error(err?.response?.data?.detail || err?.message || "Could not create draft extraction.");
+      if (!jobAttempted || (err?.response?.status >= 400 && err.response.status < 500)) setPendingCreate(null);
+      toast.error(acknowledged ? "The extraction was created. Refresh the review list; do not create it again." : err?.response?.data?.detail || err?.message || "Could not create draft extraction.");
+      return acknowledged;
     } finally {
       setCreating(false);
     }
@@ -535,6 +602,7 @@ export default function AiAutomation() {
         note: reviewNotes[job.id] || null,
         expected_output_version: job.output_version,
       });
+      await reviewRecovery.current[job.id]?.complete();
       toast.success(action === "rejected" ? "Draft rejected" : "Draft marked reviewed without saving");
       await loadJobs();
     } catch (err) {
@@ -623,17 +691,30 @@ export default function AiAutomation() {
       toast.error("This draft changed. Review it again before saving.");
       return;
     }
+    const hadPendingSave = Boolean(pendingSaves.current[job.id]);
+    let saveStarted = false;
     savingRequests.current.add(job.id);
     pendingSaves.current[job.id] = payload;
     setSavingOfficialId(`${job.id}:${lane}`);
     setSaveErrors((current) => ({ ...current, [job.id]: null }));
     try {
+      const existing = reviewRecovery.current[job.id];
+      const prefix = `${job.id}:${job.output_version}:`;
+      if (!existing) throw new Error("Private recovery is not ready. The official save has not been submitted.");
+      await existing.preserve({ reviewNote: reviewNotes[job.id] || "", candidateEdits: Object.fromEntries(Object.entries(candidateEdits).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value])), candidateDisposition: Object.fromEntries(Object.entries(candidateDisposition).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value])), pendingSave: payload });
+      saveStarted = true;
       await api.post(`/ai/draft-jobs/${job.id}/official-save`, payload);
+      await existing?.complete();
       delete pendingSaves.current[job.id];
       toast.success(`${OFFICIAL_SAVE_LANES[lane].collectionLabel} saved after human confirmation`);
       cancelOfficialSaveConfirm();
       await loadJobs();
     } catch (err) {
+      if (!saveStarted && !hadPendingSave) {
+        delete pendingSaves.current[job.id]; cancelOfficialSaveConfirm();
+        setSaveErrors((current) => ({ ...current, [job.id]: `The official save was not submitted. ${err?.message || "Private recovery needs attention."}` }));
+        return;
+      }
       const status = err?.response?.status;
       const detail = err?.response?.data?.detail;
       const message = typeof detail === "string" ? detail : detail?.message;
@@ -796,6 +877,9 @@ export default function AiAutomation() {
       </div>
 
       <Card hover={false} className="mb-7" data-testid="ai-draft-create-card">
+        <RecoveryStatus recovery={intakeRecovery} className="mb-3" />
+        {pendingCreate && <div role="alert" className="mb-3 text-sm text-equine-clay">The previous extraction request has an unknown outcome. Check the review list before requesting another extraction.</div>}
+        {attachment && !file && attachment.status !== "confirmed" && <div role="status" className="mb-3 text-sm">Reattach {attachment.name || "the file"}; its bytes are not preserved in this private draft.</div>}
         <div className="grid grid-cols-1 xl:grid-cols-[0.95fr_1.35fr] gap-5">
           <div>
             <div className="font-display text-2xl text-equine-ink mb-2">Create Review Draft</div>
@@ -829,7 +913,7 @@ export default function AiAutomation() {
                 <input
                   className="block w-full text-[13px] text-equine-ink"
                   data-testid="ai-draft-file"
-                  onChange={(event) => setFile(event.target.files?.[0] || null)}
+                  onChange={(event) => { const selected = event.target.files?.[0] || null; setFile(selected); setAttachment(selected ? { name: selected.name, size: selected.size, type: inferMimeType(selected), status: "selected" } : null); }}
                   type="file"
                 />
                 {file && <div className="mt-2 text-[12px] text-equine-inkMuted">{file.name} · {Math.round(file.size / 1024)} KB</div>}
@@ -848,7 +932,7 @@ export default function AiAutomation() {
             <button
               className="btn-primary inline-flex items-center gap-2 disabled:opacity-50"
               data-testid="ai-draft-create"
-              disabled={creating}
+              disabled={creating || Boolean(pendingCreate)}
               onClick={createDraft}
               type="button"
             >
@@ -878,6 +962,28 @@ export default function AiAutomation() {
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
           {jobs.map((job) => (
             <Card key={job.id} hover={false} data-testid={`ai-draft-job-${job.id}`}>
+              <AiJobRecovery job={job} controls={reviewRecovery} reviewNote={reviewNotes[job.id]}
+                edits={Object.fromEntries(Object.entries(candidateEdits).filter(([key]) => key.startsWith(`${job.id}:${job.output_version}:`)).map(([key, value]) => [key.slice(`${job.id}:${job.output_version}:`.length), value]))}
+                dispositions={Object.fromEntries(Object.entries(candidateDisposition).filter(([key]) => key.startsWith(`${job.id}:${job.output_version}:`)).map(([key, value]) => [key.slice(`${job.id}:${job.output_version}:`.length), value]))}
+                pendingSave={pendingSaves.current[job.id]}
+                onRestore={(saved) => {
+                  setOfficialSaveChecked(false); setOfficialSaveConfirm(null);
+                  setReviewNotes((old) => ({ ...old, [job.id]: saved.reviewNote || "" }));
+                  const prefix = `${job.id}:${job.output_version}:`;
+                  setCandidateEdits((old) => ({ ...old, ...Object.fromEntries(Object.entries(saved.candidateEdits || {}).map(([index, value]) => [prefix + index, value])) }));
+                  setCandidateDisposition((old) => ({ ...old, ...Object.fromEntries(Object.entries(saved.candidateDisposition || {}).map(([index, value]) => [prefix + index, value])) }));
+                  if (saved.pendingSave && saved.pendingSave.expected_output_version === job.output_version && !job.save_receipt) {
+                    pendingSaves.current[job.id] = saved.pendingSave;
+                    setSaveErrors((old) => ({ ...old, [job.id]: "An earlier save needs reconciliation. Open its confirmation to retry the exact request; confirmation must be checked again." }));
+                  }
+                }}
+                onLock={() => {
+                  const prefix = `${job.id}:`;
+                  setCandidateEdits((old) => Object.fromEntries(Object.entries(old).filter(([key]) => !key.startsWith(prefix))));
+                  setCandidateDisposition((old) => Object.fromEntries(Object.entries(old).filter(([key]) => !key.startsWith(prefix))));
+                  setReviewNotes((old) => { const next = { ...old }; delete next[job.id]; return next; });
+                  delete pendingSaves.current[job.id]; setOfficialSaveChecked(false); setOfficialSaveConfirm(null);
+                }} />
               <div className="flex items-start justify-between gap-3 mb-4">
                 <div className="min-w-0">
                   <div className="font-display text-2xl text-equine-ink truncate">{labelFor(job.source_type)}</div>

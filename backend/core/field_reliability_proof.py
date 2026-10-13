@@ -27,6 +27,7 @@ class CapabilityProbe:
     terms: tuple[str, ...]
     expected: str
     note: str
+    bounded_paths: tuple[str, ...] = ()
 
 
 SOURCE_MARKERS: tuple[SourceMarker, ...] = (
@@ -48,7 +49,9 @@ SOURCE_MARKERS: tuple[SourceMarker, ...] = (
         label="Shared field write queue (WS-D4)",
         path="frontend/src/lib/writeQueue.js",
         required_terms=(
-            "equine_task_completion_queue_v1",
+            "equine_write_queue_v1",
+            "setWriteQueueContext",
+            "_expectedUser",
             'window.addEventListener("online"',
             "client_write_id",
             "queued_at",
@@ -87,24 +90,36 @@ SOURCE_MARKERS: tuple[SourceMarker, ...] = (
         label="QuickAdd draft preservation",
         path="frontend/src/components/QuickAddSheet.jsx",
         required_terms=(
-            "sessionStorage",
-            "equine_draft_",
-            "Saved as draft",
-            "try again when you have signal",
+            "useProtectedDraft",
+            "quickAddRecoveryAdapter",
+            "await recovery.preserve",
+            "await recovery.complete",
         ),
-        note="QuickAdd sheet drafts are preserved locally and cleared on successful submit.",
+        note="Registered QuickAdd raw inputs use authorized encrypted private recovery; preservation is separate from domain submission and configuration remains gated.",
     ),
     SourceMarker(
         key="horseops_drafts",
         label="HorseOps draft preservation",
-        path="frontend/src/lib/horseOpsDrafts.js",
+        path="frontend/src/pages/CareLedgerTab.jsx",
         required_terms=(
-            "equinesync:horseops:draft:v1",
-            "localStorage",
-            "saved_at",
-            "clearHorseOpsDraft",
+            "useProtectedDraft",
+            'adapter: "care_daily_check"',
+            "subjectId: horseId",
+            "await recovery.preserve",
         ),
-        note="HorseOps form drafts have a local per-user/per-horse draft helper.",
+        note="Daily care raw inputs use protected per-person/facility/horse recovery; existing care submission queue authority is unchanged.",
+    ),
+    SourceMarker(
+        key="protected_private_journal", label="Protected private recovery journal",
+        path="frontend/src/lib/protectedDraftJournal.js",
+        required_terms=("AES-GCM", "tx.oncomplete", "validateContext", "_expectedUser", "_expectedBarn", "conflict_archive", "async complete"),
+        note="Bounded ciphertext draft journal with authorized keys, durable commit, retained branches and known-completion markers; not a domain outbox or offline bootstrap.",
+    ),
+    SourceMarker(
+        key="protected_recovery_authority", label="Recovery authorization and activation gate",
+        path="backend/core/input_recovery.py",
+        required_terms=("INPUT_RECOVERY_ENABLED", "INPUT_RECOVERY_RETENTION_POLICY_ID", "INPUT_RECOVERY_KEYRING_JSON", "async def authorize", "source_version", "expected_revision"),
+        note="Source presence does not prove activation, key custody, retention approval, executed device acceptance, or deployment.",
     ),
     SourceMarker(
         key="mobile_readiness_scaffold",
@@ -148,7 +163,8 @@ CAPABILITY_PROBES: tuple[CapabilityProbe, ...] = (
         paths=("frontend/src",),
         terms=("indexedDB", "openDB", "createObjectStore"),
         expected="absent",
-        note="The current source uses narrow local/session storage helpers, not a universal durable outbox.",
+        note="An authorized encrypted private-draft journal is present; it is not a universal domain outbox, cached reads, offline authentication or native sync.",
+        bounded_paths=("frontend/src/lib/protectedDraftJournal.js",),
     ),
     CapabilityProbe(
         key="conflict_review_ui",
@@ -193,14 +209,14 @@ WORKFLOW_ROWS: tuple[dict[str, str], ...] = (
     {
         "workflow": "QuickAdd task or event draft",
         "current_state": "draft_only",
-        "source": "QuickAddSheet sessionStorage draft preservation.",
+        "source": "Registered QuickAdd adapters use protected encrypted private draft recovery; no new queued domain writes.",
         "launch_gate": "Founder can accept draft-only limitation or approve queue build.",
         "privacy": "facility",
     },
     {
         "workflow": "HorseOps form draft",
         "current_state": "draft_only",
-        "source": "horseOpsDrafts localStorage helper.",
+        "source": "Daily care and owner request adapters use protected encrypted private recovery; adjacent forms are not implied covered.",
         "launch_gate": "Founder can accept draft-only limitation or approve queue build.",
         "privacy": "horse/staff",
     },
@@ -514,6 +530,9 @@ def _evaluate_capability_probe(base: Path, probe: CapabilityProbe) -> dict[str, 
         else:
             candidates = []
         for candidate in candidates:
+            relative_name = str(candidate.relative_to(base))
+            if relative_name in probe.bounded_paths or ".test." in candidate.name:
+                continue
             text = _read_text(candidate)
             if any(term in text for term in probe.terms):
                 matches.append(str(candidate.relative_to(base)))

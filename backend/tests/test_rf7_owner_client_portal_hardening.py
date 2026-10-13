@@ -76,7 +76,7 @@ def test_rf7_backend_owner_safe_contracts_remain_present():
     assert "_OWNER_RATE_CAP" in horse_ledger
     assert "_is_horse_guardian_for" in horse_ledger
     assert "_can_use_owner_request_contract" in horse_ledger
-    assert 'role not in {"horse_owner", "parent"}' in horse_ledger
+    assert 'role not in {"horse_owner", "parent", "rider"}' in horse_ledger
     assert 'owner_uid = (user.get("id") if role in {"horse_owner", "parent"}' in horse_ledger
 
     assert rows["owner_portal_backlog_feeds_use_stable_clauses"].status == "ready"

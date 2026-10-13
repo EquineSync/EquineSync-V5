@@ -27,6 +27,7 @@ from core.tenancy import barn_filter, stamp_barn
 from core.permissions import require, require_capability
 from core import audit
 from core import billing_access
+from core import billing_responsibility as br
 from core.minor_safety import (
     DECISION_ALLOW,
     MINOR_STATUS_ADULT,
@@ -64,6 +65,8 @@ _VALID_CADENCE = {"monthly"}
 
 
 class RecurringChargeIn(BaseModel):
+    payer_assignment_id: Optional[str] = None
+    payer_assignment_version: Optional[int] = None
     owner_id: str
     horse_id: Optional[str] = None
     rider_id: Optional[str] = None
@@ -413,15 +416,12 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         return None
 
     async def _validate_refs(user, owner_id, horse_id):
-        # FD-2026-10-02-41: a parent may be the payer of a monthly charge.
-        owner = await db.users.find_one(
-            barn_filter(user, {"id": owner_id, "role": {"$in": ["horse_owner", "parent"]}}),
-            {"_id": 0, "id": 1, "role": 1, "minor_status": 1},
-        )
-        if owner and billing_access.is_minor_account(owner):
-            owner = None  # a minor is never billed; same generic refusal
-        if not owner:
-            raise HTTPException(404, "Owner not found in this barn")
+        try:
+            owner = await br.require_adult(db, user, owner_id)
+        except HTTPException:
+            raise HTTPException(404, "Payer not found in this facility") from None
+        if owner.get("role") not in billing_access.PAYER_ROLES:
+            raise HTTPException(404, "Payer not found in this facility")
         if horse_id:
             # Bind the horse to the selected owner — a same-barn horse owned by a
             # different owner must be rejected (generic 404, no existence leak).
@@ -438,12 +438,20 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         _validate_scalars(body.discount, body.tax_rate, body.day_of_month, body.due_days)
         _validate_date_window(body.start_date, body.end_date)
         items = _validate_items(body.items)
-        await _validate_refs(user, body.owner_id, body.horse_id)
+        if body.payer_assignment_id:
+            br.require_issuer(user)
+            await br.resolve_assignment(db, user, body.model_dump(), service_date=body.start_date)
+        else:
+            if body.payer_assignment_version is not None:
+                raise HTTPException(409, "Billing responsibility is incomplete")
+            await _validate_refs(user, body.owner_id, body.horse_id)
         rc_id = new_id()
         now = _iso(_now_utc())
         doc = {
             "id": rc_id,
             "owner_id": body.owner_id,
+            "payer_assignment_id": body.payer_assignment_id,
+            "payer_assignment_version": body.payer_assignment_version,
             "horse_id": body.horse_id,
             "rider_id": body.rider_id,
             "student_profile_id": body.student_profile_id,
@@ -524,6 +532,7 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             updates["items"] = _validate_items(body.items)
         updates["updated_at"] = _iso(_now_utc())
         guarded_doc = {**existing, **updates}
+        await br.resolve_assignment(db, user, guarded_doc, service_date=guarded_doc.get("start_date"))
         await _payment_gate(
             user=user,
             request=request,
@@ -591,6 +600,12 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             if line:
                 charge, old_item = rc, board_items[line["catalog_item_id"]]
                 break
+        matching = [rc for rc in charges if rc.get("active") and any(li.get("catalog_item_id") in board_items for li in rc.get("items") or [])]
+        if len(matching) > 1:
+            raise HTTPException(409, "Multiple active board charges need billing responsibility review before this move")
+        if charge and charge.get("payer_assignment_id"):
+            await br.resolve_assignment(db, user, charge, service_date=effective.isoformat())
+            owner_id = charge["owner_id"]
         if old_item and old_item["id"] == new_item["id"]:
             raise HTTPException(409, f"This horse is already on {new_item['description']}")
         period_key = f"{today.year:04d}-{today.month:02d}"
@@ -726,6 +741,7 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         generated = 0
         skipped = 0
         generated_invoice_ids = []
+        held = []
         cur = db.recurring_charges.find(barn_filter(user, {}), {"_id": 0})
         async for rc in cur:
             if not _eligible_for_period(rc, year, month):
@@ -734,6 +750,21 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             if due_by_day is not None and int(rc.get("day_of_month") or 1) > due_by_day:
                 skipped += 1  # not this charge's bill day yet
                 continue
+            if rc.get("payer_assignment_id"):
+                try:
+                    issue_day = date(year, month, min(int(rc.get("day_of_month") or 1), calendar.monthrange(year, month)[1])).isoformat()
+                    await br.resolve_assignment(db, user, rc, service_date=issue_day)
+                except HTTPException:
+                    skipped += 1
+                    held.append({"recurring_charge_id": rc["id"], "reason": "responsibility_changed"})
+                    continue
+            else:
+                try:
+                    await _validate_refs(user, rc.get("owner_id"), rc.get("horse_id"))
+                except HTTPException:
+                    skipped += 1
+                    held.append({"recurring_charge_id": rc["id"], "reason": "payer_or_subject_unavailable"})
+                    continue
             gate = await _payment_gate(
                 user=user,
                 request=request,
@@ -784,6 +815,8 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                 "sent_at": _iso(_now_utc()),
                 "viewed_at": None,
                 "owner_id": rc["owner_id"],
+                "payer_assignment_id": rc.get("payer_assignment_id"),
+                "payer_assignment_version": rc.get("payer_assignment_version"),
                 "horse_id": rc.get("horse_id"),
                 "rider_id": rc.get("rider_id"),
                 "student_profile_id": rc.get("student_profile_id"),
@@ -806,6 +839,12 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                 "guardian_guard_state_token": gate.get("state_token"),
             }
             stamp_barn(user, doc)
+            try:
+                await br.resolve_assignment(db, user, doc, service_date=doc["issue_date"])
+            except HTTPException:
+                skipped += 1
+                held.append({"recurring_charge_id": rc["id"], "reason": "responsibility_changed"})
+                continue
             try:
                 await db.invoices.insert_one(doc)
             except DuplicateKeyError:
@@ -848,6 +887,8 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             "generated_count": generated,
             "skipped_count": skipped,
             "generated_invoice_ids": generated_invoice_ids,
+            "held_count": len(held),
+            "held": held,
         }
 
     # ---- automatic monthly generation, an option the barn turns on (FD-2026-10-02-41) ----

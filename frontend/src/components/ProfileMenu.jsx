@@ -56,7 +56,7 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
     if (busy) return;
     setBusy(true);
     try {
-      await logout();
+      if (await logout() === false) return;
       setOpen(false);
       onNavigate?.();
       navigate("/login", { replace: true });
@@ -83,7 +83,7 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
         toast.error("That workspace is no longer available. Your current workspace has not changed.");
         return;
       }
-      activateBarnContext(target.barn_id);
+      await activateBarnContext(target.barn_id);
     } catch {
       toast.error("Could not switch workspace. Your current workspace has not changed.");
     } finally {

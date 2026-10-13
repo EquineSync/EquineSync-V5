@@ -9,6 +9,9 @@ jest.mock("../lib/api", () => {
   const actual = jest.requireActual("../lib/api");
   return { ...actual, api: { get: jest.fn(), post: jest.fn(), delete: jest.fn() } };
 });
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
+import useProtectedDraft from "../hooks/useProtectedDraft";
+const readyRecovery = () => ({ status: "ready", ready: true, preserve: jest.fn().mockResolvedValue(true), update: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true), guardLeave: (action) => action() });
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() } }));
 import { api } from "../lib/api";
 import { toast } from "sonner";
@@ -19,6 +22,7 @@ let invoices = [];
 let quickItems = [];
 
 beforeEach(() => {
+  useProtectedDraft.mockImplementation(readyRecovery);
   invoices = [];
   quickItems = [];
   api.get.mockImplementation((url) => {
@@ -267,4 +271,68 @@ test("an exact fractional quantity is supported; a fractional-cent line is held 
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({
     items: [{ description: "Training hours", quantity: 1.25, unit_amount: 20 }],
   })));
+});
+
+
+test("a lost create response freezes its command and only checks the receipt", async () => {
+  await openForm();
+  await userEvent.type(screen.getByTestId("new-invoice-line-desc-0"), "October board");
+  await userEvent.type(screen.getByTestId("new-invoice-line-amount-0"), "800");
+  api.post.mockRejectedValueOnce(new Error("response lost"));
+  await userEvent.click(screen.getByTestId("new-invoice-submit"));
+  const createBody = api.post.mock.calls.find(([url]) => url === "/invoices")[1];
+  expect(createBody.request_id).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Check invoice creation" })).toBeEnabled();
+  expect(screen.getByTestId("new-invoice-submit")).toBeDisabled();
+  const originalGet = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => url.startsWith("/invoices/create-receipts/") ? Promise.resolve({ data: { state: "complete", invoice: { id: "recovered", invoice_number: "INV-0008" } } }) : originalGet(url));
+  await userEvent.click(screen.getByRole("button", { name: "Check invoice creation" }));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(`/invoices/create-receipts/${createBody.request_id}`));
+  expect(api.post.mock.calls.filter(([url]) => url === "/invoices")).toHaveLength(1);
+  expect(api.post.mock.calls.filter(([url]) => url.endsWith("/send"))).toHaveLength(0);
+  expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("INV-0008"));
+});
+
+test("designated payer selection preserves accepted version and rider subject", async () => {
+  const originalGet = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => url === "/invoices/payers" ? Promise.resolve({ data: [{ id: "rider-payer", full_name: "Adult lesson client", payer_assignment_id: "assignment-1", payer_assignment_version: 3, rider_id: "rider-1", billing_agreement_id: "agreement-1", reviewed_terms: "Weekly private lessons" }] }) : originalGet(url));
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await userEvent.click(screen.getByTestId("new-invoice-toggle"));
+  await userEvent.selectOptions(await screen.findByTestId("new-invoice-owner"), "assignment-1");
+  await userEvent.type(screen.getByTestId("new-invoice-line-desc-0"), "Lessons");
+  await userEvent.type(screen.getByTestId("new-invoice-line-amount-0"), "240");
+  await userEvent.click(screen.getByTestId("new-invoice-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({ owner_id: "rider-payer", horse_id: null, payer_assignment_id: "assignment-1", payer_assignment_version: 3, rider_id: "rider-1", billing_agreement_id: "agreement-1" })));
+});
+
+test("unavailable private storage blocks invoice creation and preserves editable input", async () => {
+  useProtectedDraft.mockImplementation(() => ({ ...readyRecovery(), preserve: jest.fn().mockRejectedValue(new Error("Private storage unavailable")) }));
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await userEvent.click(screen.getByTestId("new-invoice-toggle"));
+  await userEvent.selectOptions(await screen.findByTestId("new-invoice-owner"), "owner-1");
+  await userEvent.type(screen.getByTestId("new-invoice-line-desc-0"), "Board");
+  await userEvent.type(screen.getByTestId("new-invoice-line-amount-0"), "240");
+  await userEvent.click(screen.getByTestId("new-invoice-submit"));
+  await screen.findByText("Private storage unavailable");
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByTestId("new-invoice-line-desc-0")).toHaveValue("Board");
+  expect(screen.getByTestId("new-invoice-line-desc-0")).toBeEnabled();
+});
+test("a reusable item with a lost response is reconciled without creating a second item", async () => {
+  api.post.mockRejectedValue(new Error("Response lost"));
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await userEvent.click(screen.getByTestId("new-invoice-toggle"));
+  await userEvent.click(screen.getByTestId("quick-add-toggle"));
+  await userEvent.type(screen.getByTestId("quick-item-new-desc"), "Hauling");
+  await userEvent.type(screen.getByTestId("quick-item-new-amount"), "50");
+  await userEvent.click(screen.getByTestId("quick-item-create"));
+  await screen.findByText("Check saved item");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  const command = api.post.mock.calls[0][1];
+  const original = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => url.includes("quick-items/create-receipts") ? Promise.resolve({ data: { state: "complete", item: { id: "q1" } } }) : original(url));
+  await userEvent.click(screen.getByTestId("quick-item-create"));
+  await waitFor(() => expect(screen.getByTestId("quick-item-new-desc")).toHaveValue(""));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.get).toHaveBeenCalledWith(`/invoices/quick-items/create-receipts/${command.request_id}`);
 });

@@ -116,6 +116,10 @@ jobs:
     env:
       MONGO_URL: mongodb://localhost:27017
       DB_NAME: equinesync_ci
+      INPUT_RECOVERY_TEST_MONGO_URL: mongodb://localhost:27017
+      INVOICE_RECEIPTS_TEST_MONGO_URL: mongodb://localhost:27017
+      PAYER_TEST_MONGO_URL: mongodb://localhost:27017
+      OWNER_REQUEST_RECEIPTS_TEST_MONGO_URL: mongodb://localhost:27017
 
     steps:
       - uses: actions/checkout@v7

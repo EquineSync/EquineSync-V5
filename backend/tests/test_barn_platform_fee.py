@@ -202,7 +202,8 @@ def test_fee_does_not_apply_to_unpaid_draft_voided_failed_or_test_invoices(monke
         db.invoices.rows.append(_invoice(status=status))
         client, _ = _billing_client(_owner(), db)
         r = client.post("/api/invoices/inv-1/checkout")
-        assert r.status_code == 409, (status, r.text)
+        # An issuer's unissued draft is not visible to its eventual payer.
+        assert r.status_code == (404 if status == "draft" else 409), (status, r.text)
         assert calls == []
         assert "platform_fee_cents" not in db.invoices.rows[0]
         assert "platform_fee_status" not in db.invoices.rows[0]

@@ -6,4 +6,4 @@ const MINOR_STATUSES = ["minor_13_to_17", "under_13", "unknown"];
 export const PAYER_ROLES = ["horse_owner", "parent"];
 
 export const isMinorAccount = (user) => MINOR_STATUSES.includes(String(user?.minor_status || "").toLowerCase());
-export const isBillingPayer = (user) => PAYER_ROLES.includes(user?.role) && !isMinorAccount(user);
+export const isBillingPayer = (user) => !isMinorAccount(user) && (user?.billing_capabilities ? user.billing_capabilities.my_bills === true : PAYER_ROLES.includes(user?.role));

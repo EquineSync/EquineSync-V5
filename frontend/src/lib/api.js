@@ -1,25 +1,35 @@
 import axios from "axios";
+import { sealRecovery } from "./recoveryLifecycle";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 export const API = `${BACKEND_URL}/api`;
 
 const ACCESS_KEY  = "equine_token";
 const REFRESH_KEY = "equine_refresh_token";
+let confirmedAccessToken = null;
 
 export const tokens = {
   getAccess: () => localStorage.getItem(ACCESS_KEY),
   getRefresh: () => localStorage.getItem(REFRESH_KEY),
   set: ({ token, refresh_token }) => {
-    if (token) localStorage.setItem(ACCESS_KEY, token);
+    if (token) { localStorage.setItem(ACCESS_KEY, token); confirmedAccessToken = token; }
     if (refresh_token) localStorage.setItem(REFRESH_KEY, refresh_token);
   },
   clear: () => {
+    confirmedAccessToken = null;
     localStorage.removeItem(ACCESS_KEY);
     localStorage.removeItem(REFRESH_KEY);
   },
 };
 
 export const api = axios.create({ baseURL: API });
+// Memory only. A queued/private write captured for one authenticated person
+// must not replay through a later person's token, even in the same barn.
+let currentSessionIdentity = null;
+export const sessionIdentity = {
+  get: () => currentSessionIdentity,
+  set: (user) => { currentSessionIdentity = user?.id ? { userId: user.id, barnId: user.barn_id || user.primary_barn_id || null } : null; confirmedAccessToken = user?.id ? tokens.getAccess() : null; },
+};
 
 // FD-2026-10-05-50: one sign-in, several barns. The barn the person chose to
 // work in travels on every request; the server checks the membership each
@@ -32,10 +42,25 @@ export const activeBarn = {
 };
 
 api.interceptors.request.use((config) => {
+  const authEndpoint = /^\/?auth\//.test(config.url || "");
+  // Capture authority on the first dispatch, then keep it on every retry.
+  // A body created in one session must never inherit a replacement token.
+  if (!authEndpoint && currentSessionIdentity && !config._expectedUser) {
+    config._expectedUser = currentSessionIdentity.userId;
+    config._expectedBarn = activeBarn.get() || currentSessionIdentity.barnId;
+  }
+  if (!authEndpoint && currentSessionIdentity && tokens.getAccess() !== confirmedAccessToken) {
+    sealRecovery(); sessionIdentity.set(null);
+    return Promise.reject(new Error("The signed-in session changed in another tab. Reload to confirm your access."));
+  }
+  if (config._expectedUser && currentSessionIdentity?.userId !== config._expectedUser) return Promise.reject(new Error("This saved work belongs to another session."));
   const token = tokens.getAccess();
   if (token) config.headers.Authorization = `Bearer ${token}`;
   const barn = activeBarn.get();
-  if (barn) config.headers["X-Active-Barn"] = barn;
+  if (config._expectedBarn) {
+    if ((barn || currentSessionIdentity?.barnId) !== config._expectedBarn) return Promise.reject(new Error("The queued work belongs to another active barn."));
+    config.headers["X-Active-Barn"] = config._expectedBarn;
+  } else if (barn) config.headers["X-Active-Barn"] = barn;
   return config;
 });
 
@@ -44,20 +69,28 @@ let refreshInFlight = null;
 
 const doRefresh = async () => {
   const refresh_token = tokens.getRefresh();
+  const identity = currentSessionIdentity;
   if (!refresh_token) throw new Error("no_refresh_token");
   const { data } = await axios.post(`${API}/auth/refresh`, { refresh_token });
+  if (tokens.getRefresh() !== refresh_token || currentSessionIdentity !== identity) {
+    const error = new Error("The signed-in session changed during refresh."); error.sessionChanged = true; throw error;
+  }
   tokens.set({ token: data.token, refresh_token: data.refresh_token });
   return data;
 };
 
+const requestContextIsCurrent = (config) => (!config?._expectedUser || config._expectedUser === currentSessionIdentity?.userId)
+  && (!config?._expectedBarn || config._expectedBarn === (activeBarn.get() || currentSessionIdentity?.barnId));
 api.interceptors.response.use(
-  (r) => r,
+  (r) => { if (!requestContextIsCurrent(r.config)) return Promise.reject(new Error("The response belongs to an earlier session or barn.")); return r; },
   async (error) => {
     const original = error?.config || {};
     const status = error?.response?.status;
+    if (!requestContextIsCurrent(original)) return Promise.reject(new Error("The request belongs to an earlier session or barn."));
     // The chosen barn is no longer one this person belongs to (the membership
     // ended): fall back to the home barn rather than fail every request.
     if (status === 403 && error?.response?.data?.detail === "You are not a member of that barn" && activeBarn.get()) {
+      await sealRecovery();
       activeBarn.clear();
       if (typeof window !== "undefined") window.location.reload();
       return Promise.reject(error);
@@ -75,6 +108,9 @@ api.interceptors.response.use(
         original.headers = { ...(original.headers || {}), Authorization: `Bearer ${token}` };
         return api(original);
       } catch (refreshErr) {
+        if (refreshErr.sessionChanged) return Promise.reject(refreshErr);
+        await sealRecovery();
+        sessionIdentity.set(null);
         tokens.clear();
         if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
           window.location.assign("/login");

@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from core import billing_access, platform_service_fee as psf
+from core import billing_access, billing_responsibility as br, platform_service_fee as psf
 from core.tenancy import barn_filter, find_barn_doc, resolve_barn_id
 
 
@@ -23,6 +23,18 @@ def _cents(value):
         raise ValueError("Balance requires reconciliation") from None
 
 
+def reconciliation_reason(row):
+    if row.get("status") == "credit":
+        return "Credit allocation must be reconciled with the issuer."
+    if row.get("settlement_status") in {"processing", "awaiting_authorization"} or row.get("payment_pending"):
+        return "Payment confirmation is pending; do not pay again."
+    if row.get("settlement_status") == "returned" or row.get("returned_payment_fee_due_cents"):
+        return "The returned payment and any fee need issuer reconciliation."
+    if "amount_remaining" in row or any(row.get(k) for k in ("paid_amount", "amount_paid", "credit_applied")):
+        return "Partial payment or credit allocation needs an authoritative remaining balance."
+    return None
+
+
 def summarize_invoices(rows, *, barn_id, as_of):
     """Aggregate the entire authorized projection, never a paginated page.
 
@@ -33,6 +45,10 @@ def summarize_invoices(rows, *, barn_id, as_of):
     groups = {}
     review_needed = False
     visible_count = 0
+    reconciliation = []
+    def hold(row, reason):
+        reconciliation.append({"invoice_id": row.get("id"), "reason": reason,
+                               "action_owner": "invoice_issuer", "next_action": "Ask the issuer to reconcile this bill before another payment."})
     for row in rows:
         status = row.get("status")
         if status == "draft":
@@ -42,11 +58,14 @@ def summarize_invoices(rows, *, barn_id, as_of):
             continue
         if status not in {"open", "overdue"} or str(row.get("currency", "USD")).upper() != "USD":
             review_needed = True
+            hold(row, reconciliation_reason(row) or "The invoice status or currency requires issuer review.")
             continue
         # A partial/pending payment cannot be safely priced as a new whole
         # invoice. The current checkout contract does not allocate credits.
-        if "amount_remaining" in row or any(row.get(key) for key in ("paid_amount", "amount_paid", "payment_pending", "credit_applied", "returned_payment_fee_due_cents")) or row.get("settlement_status") in {"processing", "awaiting_authorization", "returned"}:
+        reason = reconciliation_reason(row)
+        if reason:
             review_needed = True
+            hold(row, reason)
             continue
         try:
             cents = _cents(row.get("total"))
@@ -56,6 +75,7 @@ def summarize_invoices(rows, *, barn_id, as_of):
                 raise ValueError
         except (ValueError, TypeError):
             review_needed = True
+            hold(row, "The invoice amount or due date needs correction by its issuer.")
             continue
         if not cents:
             continue
@@ -83,6 +103,8 @@ def summarize_invoices(rows, *, barn_id, as_of):
         # is the full balance. The Billing link remains available.
         "groups": [] if review_needed else list(groups.values()),
         "pricing_version": psf.PRICING_VERSION,
+        "reconciliation": reconciliation,
+        "balance_scope": "facility_and_training_invoices_only",
     }
 
 
@@ -91,18 +113,12 @@ def build_router(*, db, get_current_user):
 
     @router.get("/billing/my-summary")
     async def my_summary(as_of_date: date = None, user=Depends(get_current_user)):
-        if billing_access.billing_access(user) != "payer":
+        if not (await br.capabilities(db, user))["my_bills"]:
             raise HTTPException(403, billing_access.REFUSAL)
         # The display day affects only this read projection, never an invoice
         # state or payment eligibility. The web sends its local calendar day.
         day = as_of_date or date.today()
-        rows = await db.invoices.find(barn_filter(user, {"owner_id": user["id"]}), {
-            "_id": 0, "status": 1, "currency": 1, "total": 1, "due_date": 1,
-            "created_by_user_id": 1, "created_by_role": 1,
-            "paid_amount": 1, "amount_paid": 1, "payment_pending": 1,
-            "credit_applied": 1, "amount_remaining": 1,
-            "settlement_status": 1, "returned_payment_fee_due_cents": 1,
-        }).to_list(length=None)
+        rows = await br.personal_invoices(db, user)
         result = summarize_invoices(rows, barn_id=resolve_barn_id(user), as_of=day)
         barn = await find_barn_doc(db, result["barn_id"], {"_id": 0, "name": 1}) or {}
         result["facility_name"] = barn.get("name") or "Current facility"

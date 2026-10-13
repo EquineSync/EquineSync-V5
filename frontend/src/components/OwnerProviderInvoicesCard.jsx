@@ -76,16 +76,20 @@ function Row({ inv, rails }) {
   );
 }
 
-export default function OwnerProviderInvoicesCard({ className = "" }) {
+export default function OwnerProviderInvoicesCard({ className = "", endpoint = "/provider-invoices" }) {
   const [invoices, setInvoices] = useState(null);
+  const [loadError, setLoadError] = useState(false);
   const [rails, setRails] = useState([{ rail: "card", label: "Card", discount_bps: 0 }]);
   const load = useCallback(() => {
-    api.get("/provider-invoices").then((r) => setInvoices(Array.isArray(r.data) ? r.data : [])).catch(() => setInvoices([]));
+    setLoadError(false);
+    api.get(endpoint).then((r) => { if (!Array.isArray(r.data)) throw new Error("Invalid response"); setInvoices(r.data); }).catch(() => setLoadError(true));
     api.get("/provider-invoices/payment-options").then((r) => { if (r.data?.rails?.length) setRails(r.data.rails); }).catch(() => {});
-  }, []);
+  }, [endpoint]);
   useEffect(() => { load(); }, [load]);
 
-  if (invoices === null || invoices.length === 0) return null;
+  if (loadError) return <div role="alert" className="my-4"><p>Provider bills are unavailable.</p><button className="btn-secondary" onClick={load}>Try again</button></div>;
+  if (invoices === null) return <p role="status">Loading provider bills…</p>;
+  if (invoices.length === 0) return null;
   return (
     <Card className={className} data-testid="owner-provider-invoices-card">
       <div className="flex items-center gap-3 mb-4">

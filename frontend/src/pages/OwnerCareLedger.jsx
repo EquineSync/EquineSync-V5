@@ -1,3 +1,4 @@
+import FeatureHomeTitle from "../components/FeatureHomeTitle";
 /**
  * OwnerCareLedger — Phase HorseOps-1E.
  *
@@ -12,7 +13,8 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
-import { buildHorseOpsDraftKey, clearHorseOpsDraft, loadHorseOpsDraft, saveHorseOpsDraft } from "../lib/horseOpsDrafts";
+import useProtectedDraft from "../hooks/useProtectedDraft";
+import { RecoveryStatus } from "../context/InputRecoveryContext";
 import LeaseeGrantsPanel from "../components/LeaseeGrantsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
@@ -122,6 +124,7 @@ export default function OwnerCareLedger() {
   const [err, setErr]   = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
+  const [requestNotice, setRequestNotice] = useState("");
 
   const refetch = useCallback(() => {
     return api.get(`/horse-ledger/${horseId}/owner-summary`)
@@ -138,9 +141,10 @@ export default function OwnerCareLedger() {
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="owner-care-ledger">
+      {requestNotice && <p role="status">{requestNotice}</p>}
       <header className="space-y-2">
         <div className="label-eyebrow">Care ledger</div>
-        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver">Your horse's care</h1>
+        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><FeatureHomeTitle>Your horse's care</FeatureHomeTitle></h1>
       </header>
 
       {/* care_status banner */}
@@ -234,7 +238,7 @@ export default function OwnerCareLedger() {
       ) : null}
 
       {drawerOpen ? (
-        <OwnerRequestDrawer horseId={horseId} onClose={() => setDrawerOpen(false)} onSaved={() => { setDrawerOpen(false); refetch(); }} />
+        <OwnerRequestDrawer horseId={horseId} onClose={() => setDrawerOpen(false)} onSaved={() => { setDrawerOpen(false); setRequestNotice("Your request is recorded in the care ledger. A separate staff notification was not sent."); refetch(); }} />
       ) : null}
 
       {transferOpen ? (
@@ -462,60 +466,55 @@ function PassportTransferDrawer({ horseId, onClose }) {
   );
 }
 
-function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
+export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
   const { user } = useAuth();
-  const draftKey = buildHorseOpsDraftKey({
-    userId: user?.id || user?.email,
-    horseId,
-    form: "owner-request",
-  });
   const [type, setType]       = useState("question");
   const [contact, setContact] = useState("app");
   const [message, setMessage] = useState("");
   const [saving, setSaving]   = useState(false);
   const [error, setError]     = useState(null);
-  const [draftRestored, setDraftRestored] = useState(false);
-  const [draftReady, setDraftReady] = useState(false);
+  const [submission, setSubmission] = useState(null);
+  const recovery = useProtectedDraft({ adapter: "owner_request", subjectId: horseId,
+    value: { request_type: type, preferred_contact: contact, message, submission }, label: "Owner request",
+    onRestore: (value) => { setType(value.request_type || "question"); setContact(value.preferred_contact || "app"); setMessage(value.message || ""); setSubmission(value.submission || null); },
+    onLock: () => { setMessage(""); setSubmission(null); onClose(); },
+    onSubmit: () => save(), onDiscard: () => { setType("question"); setContact("app"); setMessage(""); } });
+  const close = () => recovery.guardLeave(onClose);
 
-  useEffect(() => {
-    const draft = loadHorseOpsDraft(draftKey);
-    if (!draft) { setDraftReady(true); return; }
-    if (draft.type) setType(draft.type);
-    if (draft.contact) setContact(draft.contact);
-    if (typeof draft.message === "string") setMessage(draft.message);
-    setDraftRestored(true);
-    setDraftReady(true);
-  }, [draftKey]);
-
-  useEffect(() => {
-    if (!draftReady) return;
-    if (type !== "question" || contact !== "app" || message.trim()) {
-      saveHorseOpsDraft(draftKey, { type, contact, message });
-    } else {
-      clearHorseOpsDraft(draftKey);
-    }
-  }, [draftKey, draftReady, type, contact, message]);
-
+  const finish = async () => {
+    await recovery.complete(); setSubmission(null); onSaved(); return true;
+  };
   const save = async () => {
     setError(null);
-    if (!message.trim()) { setError("Please add a short message."); return; }
-    if (message.length > 1000) { setError("Message too long."); return; }
-    setSaving(true);
+    if (!submission && !message.trim()) { setError("Please add a short message."); return false; }
+    if (!submission && message.length > 1000) { setError("Message too long."); return false; }
+    setSaving(true); let submitted = false;
     try {
-      await api.post(`/horse-ledger/${horseId}/owner-service-requests`, {
-        request_type: type, message, preferred_contact: contact,
-      });
-      clearHorseOpsDraft(draftKey);
-      onSaved();
+      if (submission) {
+        if (!submission.request_id) { setError("This older request has no confirmation reference. Review your request history; it will not be sent again automatically."); return false; }
+        const { data: receipt } = await api.get(`/horse-ledger/${horseId}/owner-service-requests/create-receipts/${encodeURIComponent(submission.request_id)}`);
+        if (receipt.state === "complete" && receipt.request) return await finish();
+        setError("The request outcome is still unknown. Keep this reference and check again; another request was not sent."); return false;
+      }
+      const body = { request_type: type, message, preferred_contact: contact };
+      const request_id = globalThis.crypto?.randomUUID?.() || `request-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const pending = { state: "unknown", request_id, body };
+      await recovery.preserve({ request_type: type, preferred_contact: contact, message, submission: pending });
+      setSubmission(pending); submitted = true;
+      await api.post(`/horse-ledger/${horseId}/owner-service-requests`, { ...body, request_id });
+      return await finish();
     } catch (e) {
-      setError(e?.response?.data?.detail || "Could not send your request.");
+      const code = e?.response?.status;
+      if (!submission && (!submitted || (code && code >= 400 && code < 500 && ![408,409,429].includes(code)))) setSubmission(null);
+      setError(e?.response?.data?.detail || (!submitted && !submission ? (e.message || "Private recovery is unavailable. No request was sent.") : "The request outcome needs confirmation. Check this request before sending again."));
     } finally { setSaving(false); }
+    return false;
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-stretch justify-end" data-testid="owner-request-drawer">
-      <div className="flex-1 bg-equine-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 flex flex-col">
+      <div className="flex-1 bg-equine-black/70 backdrop-blur-sm" onClick={close} />
+      <div onKeyDown={(event) => { if (event.key === "Escape") close(); }} className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 flex flex-col">
         <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 flex items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="label-eyebrow text-equine-platinum/55">Ask the barn</div>
@@ -523,7 +522,7 @@ function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={close}
             disabled={saving}
             aria-label="Close"
             data-testid="owner-request-drawer-close"
@@ -533,14 +532,9 @@ function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
           </button>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 pb-6 space-y-3">
-          {draftRestored ? (
-            <div
-              data-testid="owner-request-draft-restored"
-              className="text-[12.5px] text-equine-platinum/70 border border-equine-silver/20 bg-equine-silver/5 px-3 py-2 rounded"
-            >
-              Draft restored on this device.
-            </div>
-          ) : null}
+          <RecoveryStatus recovery={recovery} />
+          {submission && <div role="alert" className="text-sm text-equine-clay">The request outcome needs confirmation. Check this saved request; it will not send automatically.</div>}
+          <fieldset disabled={saving || Boolean(submission)} className="space-y-3">
           <label className="block">
             <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">Type</span>
             <select
@@ -579,6 +573,7 @@ function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
             />
             <div className="text-[11px] text-equine-platinum/45 mt-1">{message.length}/1000</div>
           </label>
+          </fieldset>
           {error ? (
             <div
               data-testid="owner-request-error"
@@ -591,7 +586,7 @@ function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
         <footer className="shrink-0 px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] border-t border-equine-silver/10 flex justify-end gap-2">
           <button
             type="button"
-            onClick={onClose}
+            onClick={close}
             disabled={saving}
             data-testid="owner-request-cancel"
             className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-platinum/55 px-4 py-2 hover:text-equine-silver"
@@ -605,7 +600,7 @@ function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
             data-testid="owner-request-submit"
             className="min-h-11 text-[12px] tracking-[0.18em] uppercase bg-equine-silver/15 hover:bg-equine-silver/25 text-equine-silver border border-equine-silver/25 px-5 py-2 rounded disabled:opacity-40"
           >
-            {saving ? "Sending…" : "Send"}
+            {saving ? "Working…" : submission ? "Check saved request" : "Send"}
           </button>
         </footer>
       </div>

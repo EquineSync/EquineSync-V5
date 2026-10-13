@@ -16,7 +16,7 @@ const invoice = { id: "inv-1", total: 800, status: "open", due_date: "2026-10-05
 
 beforeEach(() => {
   api.get.mockImplementation((url) => {
-    if (url === "/invoices") return Promise.resolve({ data: [invoice] });
+    if (url === "/billing/my-invoices") return Promise.resolve({ data: [invoice] });
     if (url === "/invoices/payment-options") return Promise.resolve({ data: { rails: [
       { rail: "card", label: "Card", discount_bps: 0 },
       { rail: "bank_transfer", label: "Bank transfer", discount_bps: 200, settlement_business_days: 4, returned_payment_fee_cents: 2500 },
@@ -59,7 +59,7 @@ test("a refusal from the API is shown and nothing navigates", async () => {
 
 test("a paid invoice and one awaiting a bank transfer have no Pay control", async () => {
   api.get.mockImplementation((url) => {
-    if (url === "/invoices") return Promise.resolve({ data: [
+    if (url === "/billing/my-invoices") return Promise.resolve({ data: [
       { ...invoice, id: "inv-paid", status: "paid" },
       { ...invoice, id: "inv-ach", payment_rail: "bank_transfer", settlement_status: "processing" },
     ] });

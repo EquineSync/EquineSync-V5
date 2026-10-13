@@ -37,6 +37,7 @@ bookkeeping-only too; `/stripe-refund` is the processor-backed reversal.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import os
@@ -57,6 +58,8 @@ from core import audit
 from core import barn_grants
 from core import provider_kyc as kyc
 from core import billing_access
+from core import billing_responsibility as br
+from core.invoice_create_receipts import create_or_replay, lookup_receipt
 from core import provider_payouts as payouts
 from core import barn_platform_fee as barn_fee
 from core import platform_service_fee as psf
@@ -123,6 +126,9 @@ def _invoice_date(value: str) -> str:
 
 
 class InvoiceIn(BaseModel):
+    request_id: Optional[str] = Field(None, min_length=12, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    payer_assignment_id: Optional[str] = None
+    payer_assignment_version: Optional[int] = Field(None, gt=0)
     owner_id: str
     horse_id: Optional[str] = None
     rider_id: Optional[str] = None
@@ -178,19 +184,21 @@ class SendInvoiceIn(BaseModel):
 
 
 class QuickItemIn(BaseModel):
+    request_id: Optional[str] = Field(None, min_length=12, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
     """A barn's reusable invoice line (board, a service) for the quick-add
     multi-select on the New invoice form."""
     description: str = Field(..., min_length=1, max_length=120)
-    unit_amount: float = Field(..., gt=0)
+    unit_amount: float = Field(..., gt=0, allow_inf_nan=False)
 
 
 class CatalogItemIn(BaseModel):
+    request_id: Optional[str] = Field(None, min_length=12, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
     """Barn service catalogue (approved 27 Sep 2026): a named thing the barn
     sells, with a price and a billing kind. `recurring` items are attached to
     an owner or horse as a monthly charge; `per_occurrence` items are picked
     onto an invoice when they happen."""
     description: str = Field(..., min_length=1, max_length=120)
-    unit_amount: float = Field(..., gt=0)
+    unit_amount: float = Field(..., gt=0, allow_inf_nan=False)
     billing_kind: Literal["per_occurrence", "recurring"] = "per_occurrence"
     # "board" marks a board level (stall, pasture, dry lot): a monthly item a
     # horse is on one of at a time, changed by a board move (27 Sep 2026).
@@ -259,6 +267,7 @@ class InvoiceCheckoutIn(BaseModel):
     """FD-2026-09-28-39: the rail is chosen in EquineSync's own UI before the
     Checkout Session exists; amount and application fee differ by rail."""
     payment_rail: Literal["card", "bank_transfer"] = "card"
+    payer_assignment_version: Optional[int] = Field(None, gt=0)
 
 
 _BARN_PROJECTION_FOR_FEE = {
@@ -393,7 +402,7 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
             "id": notification_id, "user_id": owner_id, "event_id": event_id,
             "event_type": event_type, "category": "billing",
             "title": title, "summary": summary,
-            "link": "/owner-portal", "link_label": "View billing",
+            "link": "/my-bills", "link_label": "View billing",
             "task_id": None, "subject_horse_ids": [horse_id] if horse_id else [],
             "occurred_at": _iso(now), "read_at": None, "created_at": _iso(now),
         })
@@ -431,7 +440,7 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
                 d["address"], title, template="barn_invoice_notice",
                 variables={"barn_name": barn_name, "title": title, "summary": summary,
                            "owner_name": owner.get("full_name") or "there",
-                           "invoice_url": f"{base_url}/owner-portal"},
+                           "invoice_url": f"{base_url}/my-bills"},
             )
             result = result if isinstance(result, dict) else {}
             status = result.get("status")
@@ -458,11 +467,20 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
 async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[str, Any], new_id) -> Dict[str, Any]:
     """Founder notes, 30 Sep 2026: sending an invoice tells the owner. Shared
     by Send on the staff form and the monthly recurring run."""
+    if invoice.get("payer_assignment_id"):
+        try:
+            await br.resolve_assignment(db, actor, invoice)
+        except HTTPException:
+            delivery = {"inbox": False, "emails": 0, "in_app": {"status": "held", "reason": "responsibility_changed"},
+                        "email": {"status": "held", "attempted": 0, "provider_accepted": 0, "delivered": 0, "held": 1,
+                                  "outcomes": [{"status": "held", "reason": "responsibility_changed"}]}, "attempted_at": _iso(_now_utc())}
+            await db.invoices.update_one(barn_filter(actor, {"id": invoice["id"]}), {"$set": {"last_delivery": delivery}})
+            return delivery
     barn = await find_barn_doc(db, actor.get("barn_id") or "primary", {"_id": 0, "name": 1}) or {}
     barn_name = barn.get("name") or "Your barn"
     title = f"Invoice {invoice.get('invoice_number') or ''} from {barn_name}".replace("  ", " ").strip()
     summary = (f"{money_text(invoice.get('total'))} due {invoice.get('due_date')}. "
-               f"Open your Owner Portal to view and pay.")
+               f"Open My bills to view and pay.")
     delivery = await notify_owner_billing(
         db, owner_id=invoice.get("owner_id"), title=title, summary=summary, event_type="barn_invoice.sent",
         event_id=invoice["id"], horse_id=invoice.get("horse_id"), actor=actor, new_id=new_id,
@@ -629,6 +647,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     router = APIRouter(tags=["billing"])
     from routes.billing_summary import build_router as build_summary_router
     router.include_router(build_summary_router(db=db, get_current_user=get_current_user))
+    from routes.billing_responsibilities import build_router as build_responsibility_router
+    router.include_router(build_responsibility_router(db=db, get_current_user=get_current_user))
 
     def _minor_status_from_age(age) -> str:
         try:
@@ -789,8 +809,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         rows = await db.invoices.find(barn_filter(user, extra), {"_id": 0}).sort("due_date", -1).to_list(length=500)
         if access == "payer":
             # A draft is the barn's unsent work; the payer never sees it.
-            rows = [r for r in rows if r.get("status") != "draft"]
+            rows = [r for r in rows if await br.can_read_personal(db, user, r)]
         return await _with_names(rows)
+
+    @router.get("/billing/my-invoices")
+    async def my_invoices(user=Depends(get_current_user)):
+        caps = await br.capabilities(db, user)
+        if not caps["my_bills"]:
+            raise HTTPException(403, billing_access.REFUSAL)
+        return await _with_names(await br.personal_invoices(db, user))
 
     async def _with_names(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Founder notes, 30 Sep 2026: the list groups by owner or by horse and
@@ -818,6 +845,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                            user=Depends(get_current_user)):
         """Founder notes, 30 Sep 2026: Save draft and Send are separate acts.
         Sending a draft opens it; sending an open invoice again re-notifies."""
+        billing_access.require_not_minor(user)
         if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
             raise HTTPException(403, "Barn staff only")
         existing = await db.invoices.find_one(barn_filter(user, {"id": invoice_id}), {"_id": 0})
@@ -845,6 +873,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         previous = await attempts.find_one({"_id": attempt_key})
         if previous:
             return replay_attempt(previous)
+        if existing.get("payer_assignment_id"):
+            br.require_issuer(user)
+            await br.resolve_assignment(db, user, existing, service_date=body.issue_date or existing.get("issue_date"))
+        else:
+            recipient = await br.require_adult(db, user, existing.get("owner_id"))
+            if recipient.get("role") not in billing_access.PAYER_ROLES:
+                raise HTTPException(409, "Choose an accepted adult payer responsibility")
         if existing.get("status") not in {"draft", "open", "overdue"}:
             raise HTTPException(409, f"An invoice that is {existing.get('status')} cannot be sent")
         if body.due_date and existing.get("status") != "draft" and body.due_date != existing.get("due_date"):
@@ -903,8 +938,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.invoices.find_one(barn_filter(user, {"id": invoice_id}), {"_id": 0})
         if not existing or existing.get("owner_id") != user.get("id"):
             raise HTTPException(404, "Invoice not found")
-        if existing.get("status") == "draft":
-            raise HTTPException(404, "Invoice not found")
+        await br.require_personal(db, user, existing)
         if not existing.get("viewed_at"):
             await db.invoices.update_one({"id": invoice_id}, {"$set": {"viewed_at": _iso(_now_utc())}})
             existing["viewed_at"] = _iso(_now_utc())
@@ -912,6 +946,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     # ---- barn service catalogue (approved 27 Sep 2026) ----
     def _require_catalog_staff(user):
+        billing_access.require_not_minor(user)
         if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
             raise HTTPException(403, "Barn staff only")
 
@@ -920,20 +955,46 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         views = [catalog_view(r) for r in rows]
         return views if include_inactive else [v for v in views if v["active"]]
 
-    async def _create_catalog_item(user, request, description: str, unit_amount: float, billing_kind: str, category: Optional[str] = None):
+    async def _create_catalog_item(user, request, description: str, unit_amount: float, billing_kind: str, category: Optional[str] = None, request_id: Optional[str] = None):
         if category == "board" and billing_kind != "recurring":
             raise HTTPException(422, "A board level is a monthly item")
+        if not description.strip():
+            raise HTTPException(422, "Enter a catalogue item name")
+        key = _catalog_request_key(user, request_id) if request_id else None
+        command = {"description": description.strip(), "unit_amount": unit_amount, "billing_kind": billing_kind, "category": category}
+        payload_hash = hashlib.sha256(json.dumps(command, sort_keys=True, allow_nan=False).encode()).hexdigest()
         now = _iso(_now_utc())
-        doc = {"id": new_id(), "description": description.strip(), "unit_amount": _money(unit_amount),
+        doc = {"id": f"catalog_{key[:32]}" if key else new_id(), "description": description.strip(), "unit_amount": _money(unit_amount),
                "billing_kind": billing_kind, "category": category, "active": True,
                "price_history": [{"at": now, "unit_amount": _money(unit_amount), "by": user.get("id")}],
                "created_by": user.get("id"), "created_at": now, "updated_at": now}
         stamp_barn(user, doc)
-        await db[CATALOG_COLLECTION].insert_one(doc)
+        if key:
+            doc.update(_id=key, create_request_hash=payload_hash)
+        try:
+            await db[CATALOG_COLLECTION].insert_one(doc)
+        except DuplicateKeyError:
+            prior = await db[CATALOG_COLLECTION].find_one({"_id": key, "barn_id": user.get("barn_id") or "primary", "created_by": user["id"]})
+            if not prior or prior.get("create_request_hash") != payload_hash:
+                raise HTTPException(409, "This catalogue request was already used with different details")
+            return catalog_view(prior)
         await audit.record(action="billing.catalog_item.created", user=user, request=request,
                            resource_type="catalog_item", resource_id=doc["id"],
                            metadata={"unit_amount": doc["unit_amount"], "billing_kind": billing_kind})
         return catalog_view(doc)
+
+    def _catalog_request_key(user, request_id):
+        return hashlib.sha256(json.dumps([user.get("barn_id") or "primary", user["id"], request_id]).encode()).hexdigest()
+
+    @router.get("/invoices/quick-items/create-receipts/{request_id}")
+    @router.get("/billing/catalog/create-receipts/{request_id}")
+    async def catalog_create_receipt(request_id: str, user=Depends(get_current_user)):
+        _require_catalog_staff(user)
+        row = await db[CATALOG_COLLECTION].find_one({"_id": _catalog_request_key(user, request_id),
+            "barn_id": user.get("barn_id") or "primary", "created_by": user["id"]}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Catalogue creation receipt not found")
+        return {"state": "complete", "item": catalog_view(row)}
 
     @router.get("/billing/catalog")
     async def list_catalog(include_inactive: bool = False, user=Depends(get_current_user)):
@@ -943,7 +1004,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     @router.post("/billing/catalog")
     async def create_catalog_item(body: CatalogItemIn, request: Request, user=Depends(get_current_user)):
         _require_catalog_staff(user)
-        return await _create_catalog_item(user, request, body.description, body.unit_amount, body.billing_kind, body.category)
+        return await _create_catalog_item(user, request, body.description, body.unit_amount, body.billing_kind, body.category, body.request_id)
 
     @router.patch("/billing/catalog/{item_id}")
     async def update_catalog_item(item_id: str, body: CatalogItemUpdate, request: Request, user=Depends(get_current_user)):
@@ -990,7 +1051,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     @router.post("/invoices/quick-items")
     async def create_quick_item(body: QuickItemIn, request: Request, user=Depends(get_current_user)):
         _require_catalog_staff(user)
-        return await _create_catalog_item(user, request, body.description, body.unit_amount, "per_occurrence")
+        return await _create_catalog_item(user, request, body.description, body.unit_amount, "per_occurrence", request_id=body.request_id)
 
     @router.delete("/invoices/quick-items/{item_id}")
     async def delete_quick_item(item_id: str, request: Request, user=Depends(get_current_user)):
@@ -1007,17 +1068,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.get("/invoices/payers")
     async def invoice_payers(user=Depends(get_current_user)):
-        """Who a barn invoice can be addressed to: the barn's owner-side
-        accounts (horse owners and parents) by user id, which is what
-        `invoices.owner_id` and the owner's own billing card key on. Staff only;
-        no secret fields (B4 prep, 29 Sep 2026)."""
+        return await br.payer_choices(db, user)
+
+    @router.get("/invoices/create-receipts/{request_id}")
+    async def create_receipt(request_id: str, user=Depends(get_current_user)):
+        billing_access.require_not_minor(user)
         if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
             raise HTTPException(403, "Barn staff only")
-        rows = await db.users.find(
-            barn_filter(user, {"role": {"$in": ["horse_owner", "parent"]}}),
-            {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1},
-        ).sort([("full_name", 1)]).to_list(length=500)
-        return [{"id": r.get("id"), "full_name": r.get("full_name") or r.get("email"), "email": r.get("email"), "role": r.get("role")} for r in rows]
+        return await lookup_receipt(db, user, request_id)
 
     @router.post("/invoices")
     async def create_invoice(body: InvoiceIn, request: Request, user=Depends(get_current_user)):
@@ -1028,50 +1086,82 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if body.status not in _VALID_STATUS:
             raise HTTPException(422, f"Invalid status; must be one of {sorted(_VALID_STATUS)}")
         items, subtotal, discount, tax_rate, tax_amount, total = _compute_invoice(body)
-        invoice_id = new_id()
-        barn_id_for_number = (user.get("barn_id") or "primary")
-        doc = {
-            "id": invoice_id,
-            "invoice_number": await next_invoice_number(db, barn_id_for_number),
-            "issue_date": body.issue_date or _today_iso(),
-            "sent_at": None,
-            "viewed_at": None,
-            "owner_id": body.owner_id,
-            "horse_id": body.horse_id,
-            "rider_id": body.rider_id,
-            "student_profile_id": body.student_profile_id,
-            "billing_agreement_id": body.billing_agreement_id,
-            "items": items,
-            "subtotal": subtotal,
-            "discount": discount,
-            "tax_rate": tax_rate,
-            "tax_amount": tax_amount,
-            "total": total,  # server-computed; client-supplied total ignored
-            "due_date": body.due_date,
-            "status": body.status,
-            "notes": body.notes,
-            "created_at": _iso(_now_utc()),
-            "guardian_guard_scope_reference": body.guardian_guard_scope_reference,
-            "guardian_guard_state_token": body.guardian_state_token,
-            "guardian_guard_policy_version": body.billing_policy_version or "billing-payment-v1",
-        }
-        stamp_barn(user, doc)
-        # FD-2026-10-02-43 item 6: who raised it decides whose program it is.
-        doc["created_by_user_id"] = user.get("id")
-        doc["created_by_role"] = user.get("role")
-        await _enforce_payment_guard(user=user, request=request, invoice_doc=doc, action="invoice.create")
-        await db.invoices.insert_one(doc)
-        await audit.record(
-            action="invoice.created", user=user, request=request,
-            resource_type="invoice", resource_id=invoice_id,
-            metadata={
-                "amount": total,
-                "status": doc.get("status"),
-                "line_item_count": len(items),
-                "invoice_number": doc.get("invoice_number"),
-            },
-        )
-        return clean(doc)
+        billing_access.require_not_minor(user)
+        binding = body.model_dump()
+        if body.payer_assignment_id:
+            br.require_issuer(user)
+            await br.resolve_assignment(db, user, binding, service_date=body.issue_date or _today_iso())
+        elif body.payer_assignment_version is not None:
+            raise HTTPException(409, "Billing responsibility is incomplete")
+        else:
+            # Legacy owner/parent billing remains, but it cannot be used to
+            # bypass the new explicit responsibility path for another role.
+            recipient = await br.require_adult(db, user, body.owner_id)
+            if recipient.get("role") not in billing_access.PAYER_ROLES:
+                raise HTTPException(409, "Choose an accepted adult payer responsibility")
+            if body.horse_id:
+                horse = await db.horses.find_one(barn_filter(user, {"id": body.horse_id, "owner_id": body.owner_id}), {"_id": 0, "id": 1})
+                if not horse:
+                    raise HTTPException(409, "Choose an accepted responsibility for a horse belonging to another person")
+
+        async def create_document(*, invoice_id, receipt_key, payload_hash):
+            invoice_id = invoice_id or new_id()
+            barn_id_for_number = (user.get("barn_id") or "primary")
+            doc = {
+                "id": invoice_id,
+                "invoice_number": await next_invoice_number(db, barn_id_for_number),
+                "issue_date": body.issue_date or _today_iso(),
+                "sent_at": None,
+                "viewed_at": None,
+                "owner_id": body.owner_id,
+                "payer_assignment_id": body.payer_assignment_id,
+                "payer_assignment_version": body.payer_assignment_version,
+                "horse_id": body.horse_id,
+                "rider_id": body.rider_id,
+                "student_profile_id": body.student_profile_id,
+                "billing_agreement_id": body.billing_agreement_id,
+                "items": items,
+                "subtotal": subtotal,
+                "discount": discount,
+                "tax_rate": tax_rate,
+                "tax_amount": tax_amount,
+                "total": total,  # server-computed; client-supplied total ignored
+                "due_date": body.due_date,
+                "status": body.status,
+                "notes": body.notes,
+                "created_at": _iso(_now_utc()),
+                "guardian_guard_scope_reference": body.guardian_guard_scope_reference,
+                "guardian_guard_state_token": body.guardian_state_token,
+                "guardian_guard_policy_version": body.billing_policy_version or "billing-payment-v1",
+            }
+            stamp_barn(user, doc)
+            # FD-2026-10-02-43 item 6: who raised it decides whose program it is.
+            doc["created_by_user_id"] = user.get("id")
+            doc["created_by_role"] = user.get("role")
+            await _enforce_payment_guard(user=user, request=request, invoice_doc=doc, action="invoice.create")
+            if receipt_key:
+                doc["_id"] = receipt_key
+                doc["create_request_hash"] = payload_hash
+            await br.resolve_assignment(db, user, doc, service_date=doc["issue_date"])
+            if not doc.get("payer_assignment_id"):
+                current_recipient = await br.require_adult(db, user, doc["owner_id"])
+                if current_recipient.get("role") not in billing_access.PAYER_ROLES:
+                    raise HTTPException(409, "Billing responsibility changed before invoice creation")
+            await db.invoices.insert_one(doc)
+            await audit.record(
+                action="invoice.created", user=user, request=request,
+                resource_type="invoice", resource_id=invoice_id,
+                metadata={
+                    "amount": total,
+                    "status": doc.get("status"),
+                    "line_item_count": len(items),
+                    "invoice_number": doc.get("invoice_number"),
+                },
+            )
+            return clean(doc)
+
+        canonical = body.model_dump(mode="json", exclude={"request_id"})
+        return await create_or_replay(db, user, body.request_id, canonical, create_document)
 
     @router.post("/invoices/{invoice_id}/pay")
     async def pay_invoice(invoice_id: str, request: Request, user=Depends(get_current_user)):
@@ -1195,6 +1285,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         billing_access.require_not_minor(user)  # FD-2026-10-02-41
         return psf.payment_options(_barn_bank_transfer_available())
 
+    async def _collection_hold(invoice, user):
+        from routes.billing_summary import reconciliation_reason
+        reason = reconciliation_reason(invoice)
+        if reason:
+            return reason
+        credit = await db.invoices.find_one(barn_filter(user, {"credit_for_invoice_id": invoice["id"], "status": "credit"}), {"_id": 0, "id": 1})
+        return "A credit note needs issuer allocation before another payment." if credit else None
+
     @router.get("/invoices/{invoice_id}/fee-preview")
     async def invoice_fee_preview(invoice_id: str, user=Depends(get_current_user)):
         billing_access.require_not_minor(user)  # FD-2026-10-02-41
@@ -1207,6 +1305,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not existing:
             raise HTTPException(404, "Invoice not found")
         is_owner = existing.get("owner_id") == user.get("id")
+        if is_owner:
+            await br.require_personal(db, user, existing)
         if not is_owner and user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
             raise HTTPException(404, "Invoice not found")
         barn = await db.barns.find_one(
@@ -1214,10 +1314,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             _BARN_PROJECTION_FOR_FEE,
         ) or {}
         preview = _barn_fee_preview(existing, barn)
+        collection_hold = await _collection_hold(existing, user)
         preview.update({
             "invoice_id": invoice_id,
             "invoice_status": existing.get("status"),
+            "collection_hold": collection_hold,
             "collectable": (
+                not collection_hold and
                 existing.get("status") in {"open", "overdue"}
                 and bool(barn.get("stripe_connect_account_id"))
                 and barn.get("stripe_connect_status") == "active"
@@ -1240,8 +1343,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.invoices.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Invoice not found")
+        await br.require_personal(db, user, existing, action="pay_assigned", expected_version=body.payer_assignment_version if body else None)
         if existing.get("status") not in {"open", "overdue"}:
             raise HTTPException(409, f"Invoice is {existing.get('status')}, not open for payment.")
+        collection_hold = await _collection_hold(existing, user)
+        if collection_hold:
+            raise HTTPException(409, collection_hold)
         total = _money(existing.get("total") or 0)
         if total <= 0:
             raise HTTPException(409, "Invoice total must be greater than zero to collect payment.")
@@ -1298,6 +1405,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if rail == psf.RAIL_BANK_TRANSFER:
             session_params["custom_text"] = {"submit": {"message": psf.ach_authorisation_text("This payment")}}
             session_params["payment_method_options"] = dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS)
+        # Re-read responsibility immediately before the provider effect.
+        await br.require_personal(db, user, existing, action="pay_assigned", expected_version=body.payer_assignment_version if body else None)
         session = client.v1.checkout.sessions.create(params=session_params)
         session_obj = session if isinstance(session, dict) else session.to_dict()
 
@@ -1451,6 +1560,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "rider_id": existing.get("rider_id"),
             "student_profile_id": existing.get("student_profile_id"),
             "credit_for_invoice_id": invoice_id,
+            "payer_assignment_id": existing.get("payer_assignment_id"),
+            "payer_assignment_version": existing.get("payer_assignment_version"),
+            "billing_agreement_id": existing.get("billing_agreement_id"),
             "items": [{"description": f"Credit: {body.reason}", "amount": -amount}],
             "subtotal": -amount,
             "discount": 0.0,

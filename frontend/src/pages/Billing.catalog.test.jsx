@@ -9,6 +9,9 @@ jest.mock("../lib/api", () => {
   const actual = jest.requireActual("../lib/api");
   return { ...actual, api: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), put: jest.fn(), delete: jest.fn() } };
 });
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
+import useProtectedDraft from "../hooks/useProtectedDraft";
+const readyRecovery = () => ({ status: "ready", ready: true, preserve: jest.fn().mockResolvedValue(true), update: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true), guardLeave: (action) => action() });
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 import { api } from "../lib/api";
 import { toast } from "sonner";
@@ -18,6 +21,7 @@ let catalog = [];
 let charges = [];
 
 beforeEach(() => {
+  useProtectedDraft.mockImplementation(readyRecovery);
   catalog = [
     { id: "c1", description: "Blanketing", unit_amount: 25, billing_kind: "recurring", active: true, price_history: [] },
     { id: "c2", description: "Extra flake", unit_amount: 3, billing_kind: "per_occurrence", active: true, price_history: [] },
@@ -78,7 +82,7 @@ test("a monthly charge is built from monthly catalogue items and carries their r
   })));
 });
 
-test("an existing charge shows the current catalogue price, and generating reports what was sent", async () => {
+test("an existing charge shows the current catalogue price, and generating reports creation separately from delivery", async () => {
   charges = [{ id: "rc1", owner_id: "owner-1", horse_id: "h1", active: true, day_of_month: 1, last_run_period: null,
                items: [{ description: "Blanketing", quantity: 1, unit_amount: 20, amount: 20, catalog_item_id: "c1" }] }];
   api.post.mockImplementation((url) => (url === "/admin/recurring-charges/run"
@@ -89,7 +93,7 @@ test("an existing charge shows the current catalogue price, and generating repor
   await waitFor(() => expect(row).toHaveTextContent("Olive Owner (Bella)"));
   await waitFor(() => expect(row).toHaveTextContent("$25"));
   await userEvent.click(screen.getByTestId("recurring-generate"));
-  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("1 invoice generated and sent for 2026-10"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("1 invoice generated for 2026-10. Review delivery status on each invoice."));
 });
 
 test("quick add on the invoice form keeps the catalogue reference on the line", async () => {
@@ -155,3 +159,11 @@ test("automatic monthly generation is an option the barn turns on", async () => 
   expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("on each charge's bill day"));
 });
 
+
+
+test("a monthly run reports held responsibility instead of saying everything was sent", async () => {
+  api.post.mockResolvedValue({ data: { period: "2026-10", generated_count: 0, held_count: 2 } });
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("recurring-generate"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("0 invoices generated; 2 charges held for billing responsibility review."));
+});

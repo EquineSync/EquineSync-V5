@@ -1,0 +1,238 @@
+import { webcrypto } from "crypto";
+import { TextEncoder, TextDecoder } from "util";
+import { ProtectedDraftSession, importDraftKey, encryptDraft, decryptDraft, recoveryAAD } from "./protectedDraftJournal";
+
+Object.defineProperty(globalThis, "crypto", { value: webcrypto, configurable: true });
+globalThis.TextEncoder = TextEncoder; globalThis.TextDecoder = TextDecoder;
+const clone = (value) => JSON.parse(JSON.stringify(value));
+const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+const descriptor = { adapter: "ai_intake", subject_id: null, record_id: null, source_version: null };
+const binding = { adapter: "ai_intake", barn_id: "barn-a", draft_id: "draft-a", record_id: null, schema_version: 1, source_version: null, subject_id: null, user_id: "user-a" };
+const rawKey = Buffer.alloc(32, 7).toString("base64");
+
+function fixture() {
+  const records = new Map();
+  const journal = {
+    list: jest.fn(async (id) => [...records.values()].filter((r) => r.draft_id === id).map(clone)),
+    put: jest.fn(async (record) => { records.set(record.id, clone(record)); return [...records.values()].filter((r) => r.draft_id === record.draft_id && r.id !== record.id && !r.acknowledged && !r.completed && !r.conflict_archive); }),
+    acknowledge: jest.fn(async (record) => { if (records.get(record.id)?.write_id !== record.write_id) return false; records.set(record.id, { ...clone(record), acknowledged: true }); return true; }),
+    adopt: jest.fn(async (record, id) => { if (records.get(record.id)?.write_id !== record.write_id) throw new Error("Concurrent branch"); const next = { ...clone(record), id }; records.set(id, next); records.delete(record.id); return next; }),
+    archive: jest.fn(async (values, extraCopies = []) => {
+      if (values.some((r) => records.get(r.id)?.write_id !== r.write_id)) throw new Error("Concurrent branch");
+      for (const r of values) records.set(r.id, { ...clone(r), conflict_archive: true });
+      for (const copy of extraCopies) records.set(copy.id, clone(copy));
+    }),
+    remove: jest.fn(async (id) => records.delete(id)),
+    finish: jest.fn(async (id, record) => records.set(`${id}:completed:${record.write_id}`, { ...clone(record), id: `${id}:completed:${record.write_id}`, draft_id: id, completed: true, record_id: record.id })),
+    removeDraft: jest.fn(async (id) => { for (const [key, r] of records) if (r.draft_id === id) records.delete(key); }),
+  };
+  const server = { revision: 0, snapshot: null, deleted: false };
+  const response = () => ({ data: { draft_id: binding.draft_id, binding: clone(binding), key_b64: rawKey, revision: server.revision, snapshot: clone(server.snapshot) } });
+  const api = {
+    post: jest.fn(async () => response()), get: jest.fn(async () => response()),
+    put: jest.fn(async (_url, body) => {
+      if (body.expected_revision !== server.revision) throw { response: { status: 409, data: { detail: { code: "recovery_conflict" } } } };
+      server.revision += 1;
+      server.snapshot = { revision: server.revision, nonce_b64: body.nonce_b64, ciphertext_b64: body.ciphertext_b64 };
+      return { data: { revision: server.revision } };
+    }),
+    delete: jest.fn(async () => { server.deleted = true; return { data: { discarded: true } }; }),
+  };
+  const states = [];
+  const session = new ProtectedDraftSession({ api, journal, onState: (value) => states.push(value) });
+  return { records, journal, server, api, states, session };
+}
+const open = (session) => session.open(descriptor, "user-a", "barn-a");
+
+test("AES-GCM preserves raw values, binds scope/revision and imports a nonextractable key", async () => {
+  const key = await importDraftKey(rawKey);
+  expect(key.extractable).toBe(false);
+  const value = { sourceText: "Private: 1.25 × 19.99", unknown: null, zero: 0, no: false, incomplete: "1." };
+  const cipher = { revision: 1, ...await encryptDraft(key, binding, 1, value) };
+  expect(await decryptDraft(key, binding, cipher)).toEqual(value);
+  expect(JSON.stringify(cipher)).not.toContain("Private:");
+  await expect(decryptDraft(key, { ...binding, barn_id: "wrong-barn" }, cipher)).rejects.toThrow();
+  await expect(decryptDraft(key, binding, { ...cipher, revision: 2 })).rejects.toThrow();
+  expect(new TextDecoder().decode(recoveryAAD(binding, 1))).toBe('{"adapter":"ai_intake","barn_id":"barn-a","draft_id":"draft-a","record_id":null,"revision":1,"schema_version":1,"source_version":null,"subject_id":null,"user_id":"user-a"}');
+});
+
+test.each(["user_id", "barn_id", "adapter", "subject_id", "record_id", "source_version", "schema_version", "draft_id"])("a wrong %s is rejected before key import or local lookup", async (field) => {
+  const f = fixture();
+  f.api.post.mockResolvedValue({ data: { draft_id: "draft-a", binding: { ...binding, [field]: "other" }, key_b64: "not-a-key", revision: 0 } });
+  await expect(open(f.session)).rejects.toThrow("context");
+  expect(f.journal.list).not.toHaveBeenCalled();
+});
+
+test("latest local edit commits while an earlier network mirror is still pending", async () => {
+  const f = fixture(); await open(f.session);
+  const network = deferred(); f.api.put.mockImplementation(() => network.promise);
+  await f.session.write({ sourceText: "first" });
+  await f.session.write({ sourceText: "last character" });
+  const saved = [...f.records.values()][0];
+  expect(await decryptDraft(f.session.key, binding, saved)).toEqual({ sourceText: "last character" });
+  expect(f.api.put).toHaveBeenCalledTimes(1);
+  expect(f.states.at(-1).status).toBe("device");
+  await f.session.seal(); network.resolve({ data: { revision: 1 } });
+});
+
+test("device preservation status appears only after the journal commits", async () => {
+  const f = fixture(); await open(f.session);
+  const commit = deferred(); f.journal.put.mockImplementationOnce(() => commit.promise);
+  f.api.put.mockRejectedValue(new Error("offline"));
+  const saving = f.session.write({ sourceText: "still committing" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(f.states.at(-1).status).toBe("preserving");
+  expect(f.api.put).not.toHaveBeenCalled();
+  commit.resolve([]); await saving;
+  expect(f.states.some((s) => s.status === "device")).toBe(true);
+});
+
+test("quota failure does not acknowledge storage or mirror unpreserved input", async () => {
+  const f = fixture(); await open(f.session);
+  f.journal.put.mockRejectedValue(new Error("quota"));
+  await expect(f.session.write({ sourceText: "do not lose" })).rejects.toThrow("quota");
+  expect(f.states.at(-1).status).toBe("error");
+  expect(f.api.put).not.toHaveBeenCalled();
+  expect(await f.session.seal()).toBe(false);
+  expect(f.session.key).toBeNull();
+});
+
+test("reopen requires authenticated API access and restores ciphertext without any stored key", async () => {
+  const f = fixture(); await open(f.session);
+  f.api.put.mockRejectedValue(new Error("offline"));
+  await f.session.write({ sourceText: "secret hay notes", prompt: "untouched" });
+  await f.session.seal();
+  const stored = JSON.stringify([...f.records.values()]);
+  expect(stored).not.toContain("secret hay notes"); expect(stored).not.toContain(rawKey); expect(stored).not.toContain("key_b64");
+  const next = new ProtectedDraftSession({ api: f.api, journal: f.journal });
+  expect((await open(next)).value).toEqual({ sourceText: "secret hay notes", prompt: "untouched" });
+  expect(f.api.post).toHaveBeenCalledTimes(2);
+  expect(f.api.post.mock.calls.every(([path]) => path === "/recovery-drafts/open")).toBe(true);
+  await next.seal();
+});
+
+test("committed mirror with lost response is recognized by exact ciphertext on reopen", async () => {
+  const f = fixture(); await open(f.session);
+  const realPut = f.api.put.getMockImplementation();
+  f.api.put.mockImplementation(async (...args) => { await realPut(...args); throw new Error("response lost"); });
+  await f.session.write({ sourceText: "already mirrored" });
+  await f.session.mirror(); await f.session.seal();
+  const next = new ProtectedDraftSession({ api: f.api, journal: f.journal });
+  expect((await open(next)).value.sourceText).toBe("already mirrored");
+  expect(f.api.put).toHaveBeenCalledTimes(1);
+  f.api.put.mockImplementation(realPut);
+  await next.write({ sourceText: "edited after single-tab reopen" }); await next.synchronize();
+  expect(next.conflicted).toBe(false);
+  await next.seal();
+});
+
+test("two offline tabs keep distinct encrypted branches and explicit selection archives both", async () => {
+  const f = fixture(); await open(f.session);
+  const second = new ProtectedDraftSession({ api: f.api, journal: f.journal }); await open(second);
+  const realPut = f.api.put.getMockImplementation(); f.api.put.mockRejectedValue(new Error("offline"));
+  await f.session.write({ sourceText: "tab one" }); await second.write({ sourceText: "tab two" });
+  expect(second.conflicted).toBe(true); expect(f.records.size).toBe(2);
+  const choices = await second.readConflicts({ sourceText: "tab two" });
+  expect(choices.map((x) => x.value.sourceText).sort()).toEqual(["tab one", "tab two"]);
+  f.api.put.mockImplementation(realPut);
+  const one = choices.find((x) => x.value.sourceText === "tab one");
+  await second.resolveConflict(one.id); await second.synchronize();
+  expect([...f.records.values()].filter((x) => x.conflict_archive)).toHaveLength(2);
+  expect(await decryptDraft(second.key, binding, f.server.snapshot)).toEqual({ sourceText: "tab one" });
+  expect(f.api.delete).not.toHaveBeenCalled();
+  await f.session.seal(); await second.seal();
+});
+
+test("known domain completion writes an encrypted receipt marker without deleting shared keys", async () => {
+  const f = fixture(); await open(f.session);
+  await f.session.write({ sourceText: "input", pendingCreate: { state: "unknown" } }); await f.session.synchronize();
+  const key = f.session.key;
+  expect(await f.session.complete()).toBe(true);
+  expect(await decryptDraft(key, binding, f.server.snapshot)).toEqual({ _recovery_completed: true });
+  expect(f.server.deleted).toBe(false); expect([...f.records.values()].some((record) => record.completed)).toBe(true);
+  expect(f.api.post.mock.calls).toHaveLength(1);
+});
+
+test("failed completion mirror leaves a receipt and authorized reopen resumes fresh without re-submitting", async () => {
+  const f = fixture(); await open(f.session);
+  await f.session.write({ sourceText: "input", pendingCreate: { state: "unknown" } }); await f.session.synchronize();
+  const realPut = f.api.put.getMockImplementation();
+  f.api.put.mockRejectedValue(new Error("offline"));
+  await f.session.complete();
+  f.api.put.mockImplementation(realPut);
+  expect([...f.records.values()].some((r) => r.completed)).toBe(true);
+  const next = new ProtectedDraftSession({ api: f.api, journal: f.journal });
+  expect((await open(next)).restored).toBe(false);
+  expect(f.api.delete).not.toHaveBeenCalled();
+  expect(f.api.post.mock.calls.every(([path]) => path === "/recovery-drafts/open")).toBe(true);
+});
+
+test("sealing drops keys/plaintext and refuses later writes", async () => {
+  const f = fixture(); await open(f.session);
+  await f.session.write({ sourceText: "private" }); await f.session.synchronize();
+  await f.session.seal();
+  expect(f.session.key).toBeNull(); expect(f.session.latest).toBeNull(); expect(f.session.conflictChoices).toBeNull();
+  await expect(f.session.write({ sourceText: "late context" })).rejects.toThrow("not ready");
+});
+
+test("in-memory conflict input is encrypted and remains available after choosing the account copy", async () => {
+  const f = fixture(); await open(f.session);
+  await f.session.write({ sourceText: "account value" }); await f.session.synchronize();
+  f.session.conflicted = true;
+  const choices = await f.session.readConflicts({ sourceText: "new input before key ready" });
+  expect(choices.some((copy) => copy.id === "current")).toBe(true);
+  await f.session.resolveConflict("account"); await f.session.synchronize();
+  expect(JSON.stringify([...f.records.values()])).not.toContain("new input before key ready");
+  const reopened = new ProtectedDraftSession({ api: f.api, journal: f.journal });
+  expect((await open(reopened)).retainedCopies).toBe(true);
+  expect((await reopened.readConflicts()).some((copy) => copy.value.sourceText === "new input before key ready")).toBe(true);
+  await f.session.seal(); await reopened.seal();
+});
+
+test("all recovery requests carry the originally authorized person and barn", async () => {
+  const f = fixture(); await open(f.session);
+  await f.session.write({ sourceText: "scoped" }); await f.session.synchronize();
+  await f.session.readConflicts(); await f.session.discard();
+  const expected = { _expectedUser: "user-a", _expectedBarn: "barn-a" };
+  expect(f.api.post.mock.calls[0][2]).toMatchObject(expected);
+  expect(f.api.put.mock.calls[0][2]).toMatchObject(expected);
+  expect(f.api.get.mock.calls[0][1]).toMatchObject(expected);
+  expect(f.api.delete.mock.calls[0][1]).toMatchObject(expected);
+});
+
+test("another tab's unfinished input survives a concurrent domain completion and reload", async () => {
+  const f = fixture(); await open(f.session);
+  await f.session.write({ sourceText: "submitted command", pendingCreate: { state: "unknown" } }); await f.session.synchronize();
+  const other = new ProtectedDraftSession({ api: f.api, journal: f.journal }); await open(other);
+  const realPut = f.api.put.getMockImplementation();
+  f.api.put.mockRejectedValue(new Error("offline"));
+  await other.write({ sourceText: "other tab's unsent input", pendingCreate: null });
+  await f.session.complete();
+  expect(f.api.delete).not.toHaveBeenCalled();
+  const reopened = new ProtectedDraftSession({ api: f.api, journal: f.journal });
+  expect((await open(reopened)).conflict).toBe(true);
+  const choices = await reopened.readConflicts();
+  expect(choices.some((copy) => copy.value.sourceText === "other tab's unsent input")).toBe(true);
+  expect(choices.some((copy) => copy.value.sourceText === "submitted command")).toBe(false);
+  expect(f.records.size).toBeGreaterThan(1);
+  f.api.put.mockImplementation(realPut);
+  const unfinished = choices.find((copy) => copy.value.sourceText === "other tab's unsent input");
+  await reopened.resolveConflict(unfinished.id); await reopened.synchronize();
+  const laterChoices = await reopened.readConflicts();
+  expect(laterChoices.some((copy) => copy.value.sourceText === "submitted command")).toBe(false);
+  expect(laterChoices.some((copy) => copy.value.sourceText === "other tab's unsent input")).toBe(true);
+  await other.seal(); await reopened.seal();
+});
+
+test("a late offline edit after another tab completes remains decryptable and held", async () => {
+  const f = fixture(); await open(f.session);
+  await f.session.write({ sourceText: "submitted", pendingCreate: { state: "unknown" } }); await f.session.synchronize();
+  const late = new ProtectedDraftSession({ api: f.api, journal: f.journal }); await open(late);
+  await f.session.complete();
+  await late.write({ sourceText: "late separate input", pendingCreate: null }); await late.mirror();
+  expect(late.conflicted).toBe(true);
+  const reopened = new ProtectedDraftSession({ api: f.api, journal: f.journal });
+  expect((await open(reopened)).conflict).toBe(true);
+  expect((await reopened.readConflicts()).some((copy) => copy.value.sourceText === "late separate input")).toBe(true);
+  expect(f.api.delete).not.toHaveBeenCalled(); await late.seal(); await reopened.seal();
+});

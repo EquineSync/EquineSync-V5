@@ -1,3 +1,4 @@
+import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import React, { useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { api, fmtDate, money } from "../lib/api";
@@ -53,7 +54,7 @@ export default function HorseProfile() {
           </div>
           <div className="p-6">
             <div className="label-eyebrow">{horse.discipline}</div>
-            <h1 className="font-display text-4xl text-equine-ivory mt-2">{horse.name}</h1>
+            <h1 className="font-display text-4xl text-equine-ivory mt-2"><FeatureHomeTitle>{horse.name}</FeatureHomeTitle></h1>
             <div className="text-equine-silver/70 mt-1">{horse.breed} · {horse.age} yrs · {horse.color} · {horse.height_hands}hh</div>
             <div className="mt-4 flex gap-2 flex-wrap">
               <StatusPill tone={horse.status === "active" ? "success" : horse.status === "stall_rest" ? "critical" : "warning"}>{horse.status.replace('_', ' ')}</StatusPill>

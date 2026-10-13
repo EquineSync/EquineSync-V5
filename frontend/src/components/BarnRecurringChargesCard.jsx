@@ -34,9 +34,11 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   }, [catalogVersion]);
 
   const fail = (err, fallback) => toast.error(err?.response?.data?.detail || fallback);
-  const owners = payers.filter((p) => ["horse_owner", "parent"].includes(p.role));  // FD-2026-10-02-41: parents are payers
+  const owners = payers;
+  const payerKey = (p) => p.payer_assignment_id || p.id;
+  const selectedPayer = payers.find((p) => payerKey(p) === (form.payer_key || form.owner_id));
   const monthly = catalog.filter((c) => c.billing_kind === "recurring");
-  const ownerHorses = horses.filter((h) => form.owner_id && h.owner_id === form.owner_id);
+  const ownerHorses = horses.filter((h) => selectedPayer?.payer_assignment_id ? h.id === selectedPayer.horse_id : form.owner_id && h.owner_id === form.owner_id);
   const names = useMemo(() => ({
     owner: Object.fromEntries(payers.map((p) => [p.id, p.full_name])),
     horse: Object.fromEntries(horses.map((h) => [h.id, h.name])),
@@ -51,11 +53,15 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   const create = async (e) => {
     e.preventDefault();
     const items = monthly.filter((c) => picked.includes(c.id)).map((c) => ({ description: c.description, quantity: 1, unit_amount: Number(c.unit_amount), catalog_item_id: c.id }));
-    if (!form.owner_id || items.length === 0) { toast.error("Choose an owner and at least one monthly item."); return; }
+    if (!form.owner_id || items.length === 0) { toast.error("Choose a payer and at least one monthly item."); return; }
     setBusy(true);
     try {
       await api.post("/recurring-charges", {
         owner_id: form.owner_id, horse_id: form.horse_id || null,
+        ...(selectedPayer?.payer_assignment_id ? { payer_assignment_id: selectedPayer.payer_assignment_id,
+          payer_assignment_version: selectedPayer.payer_assignment_version, horse_id: selectedPayer.horse_id || null,
+          rider_id: selectedPayer.rider_id || null, student_profile_id: selectedPayer.student_profile_id || null,
+          billing_agreement_id: selectedPayer.billing_agreement_id } : {}),
         description: items.map((i) => i.description).join(", "), items,
         day_of_month: Number(form.day_of_month) || 1, start_date: form.start_date || todayIso(), due_days: Number(form.due_days) || 0,
       });
@@ -106,7 +112,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
     try {
       const { data } = await api.post("/admin/recurring-charges/run", {});
       const n = data.generated_count || 0;
-      toast.success(n === 0 ? "No new invoices: this month is already generated." : `${n} invoice${n === 1 ? "" : "s"} generated and sent for ${data.period}`);
+      toast.success(data.held_count ? `${n} invoices generated; ${data.held_count} charges held for billing responsibility review.` : n === 0 ? "No new invoices generated. Check charge dates and eligibility." : `${n} invoice${n === 1 ? "" : "s"} generated for ${data.period}. Review delivery status on each invoice.`);
       onGenerated?.();
     } catch (err) { fail(err, "Could not generate this month's invoices."); } finally { setBusy(false); }
   };
@@ -162,13 +168,13 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
 
       {open && (
         <form onSubmit={create} className="grid grid-cols-1 md:grid-cols-4 gap-3 rounded-xl border border-equine-hairline p-4 mb-4" data-testid="recurring-form">
-          <div className="md:col-span-2"><span className={label}>Owner</span>
-            <select value={form.owner_id} onChange={(e) => setForm({ ...form, owner_id: e.target.value, horse_id: "" })} className={input} data-testid="recurring-owner">
-              <option value="">Owner…</option>
-              {owners.map((p) => <option key={p.id} value={p.id}>{p.full_name}{p.role === "parent" ? " (parent)" : ""}</option>)}
+          <div className="md:col-span-2"><span className={label}>Payer</span>
+            <select value={form.payer_key || form.owner_id} onChange={(e) => { const payer = payers.find((p) => payerKey(p) === e.target.value); setForm({ ...form, payer_key: e.target.value, owner_id: payer?.id || "", horse_id: payer?.horse_id || "" }); }} className={input} data-testid="recurring-owner">
+              <option value="">Payer…</option>
+              {owners.map((p) => <option key={payerKey(p)} value={payerKey(p)}>{p.full_name}{p.role === "parent" ? " (parent)" : ""}{p.payer_assignment_id ? ` · ${p.reviewed_terms}` : ""}</option>)}
             </select></div>
           <div className="md:col-span-2"><span className={label}>Horse (optional)</span>
-            <select value={form.horse_id} onChange={(e) => setForm({ ...form, horse_id: e.target.value })} className={input} data-testid="recurring-horse">
+            <select disabled={Boolean(selectedPayer?.payer_assignment_id)} value={form.horse_id} onChange={(e) => setForm({ ...form, horse_id: e.target.value })} className={input} data-testid="recurring-horse">
               <option value="">Horse (optional)</option>
               {ownerHorses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </select></div>

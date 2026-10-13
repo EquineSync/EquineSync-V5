@@ -38,6 +38,7 @@ def _seed_billing_authority_fixture(db):
         },
         {
             "id": "owner_one",
+            "minor_status": "adult",
             "email": "owner_one@example.test",
             "full_name": "Owner One",
             "role": "horse_owner",
@@ -48,6 +49,7 @@ def _seed_billing_authority_fixture(db):
         },
         {
             "id": "owner_two",
+            "minor_status": "adult",
             "email": "owner_two@example.test",
             "full_name": "Owner Two",
             "role": "horse_owner",

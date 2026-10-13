@@ -217,6 +217,12 @@ async def _list_collection(coll, query=None, sort_field=None, limit=500):  # unu
 
 def _billing_client(user: Dict[str, Any], db: _FakeDB | None = None):
     fake_db = db or _FakeDB()
+    # New invoice creation verifies a real, current adult recipient. Legacy
+    # fixtures previously relied on writing an arbitrary owner string.
+    if isinstance(fake_db, _FakeDB) and not any(r.get("id") == "owner-1" for r in fake_db.users.rows):
+        fake_db.users.rows.append(_owner(minor_status="adult"))
+    if isinstance(fake_db, _FakeDB) and not any(r.get("id") == "parent-1" for r in fake_db.users.rows):
+        fake_db.users.rows.append(_owner(id="parent-1", role="parent", minor_status="adult"))
 
     async def get_current_user():
         return dict(user)
@@ -251,7 +257,7 @@ def _admin(**overrides):
 
 
 def _owner(**overrides):
-    row = {"id": "owner-1", "role": "horse_owner", "barn_id": "barn-1", "email": "owner@barn.test"}
+    row = {"id": "owner-1", "role": "horse_owner", "barn_id": "barn-1", "email": "owner@barn.test", "minor_status": "adult"}
     row.update(overrides)
     return row
 
@@ -884,8 +890,8 @@ def test_create_assigns_a_per_barn_invoice_number_and_issue_date():
 
 def test_owner_list_hides_drafts_and_staff_list_carries_names_and_delivery_state():
     db = _FakeDB()
-    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1"})
-    db.horses.rows.append({"id": "horse-1", "name": "Valencia", "barn_id": "barn-1"})
+    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1", "minor_status": "adult"})
+    db.horses.rows.append({"id": "horse-1", "name": "Valencia", "barn_id": "barn-1", "owner_id": "owner-1"})
     staff, _ = _billing_client(_admin(), db)
     staff.post("/api/invoices", json=_invoice_body(horse_id="horse-1"))
     staff.post("/api/invoices", json=_invoice_body(status="draft"))
@@ -1059,7 +1065,7 @@ def test_a_catalogue_price_change_applies_forward_to_the_recurring_run(monkeypat
 
 def test_a_retired_catalogue_item_leaves_the_recurring_line_as_stored():
     db = _FakeDB()
-    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1"})
+    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1", "minor_status": "adult"})
     staff, _ = _billing_client(_admin(), db)
     recurring = _recurring_client(_admin(), db)
     item = staff.post("/api/billing/catalog", json={"description": "Individual turnout", "unit_amount": 40, "billing_kind": "recurring"}).json()
@@ -1249,7 +1255,7 @@ def test_only_staff_and_payers_can_list_invoices_and_a_minor_account_never_can()
 def test_a_parent_can_be_the_payer_of_a_monthly_charge_and_a_minor_cannot():
     db = _FakeDB()
     db.users.rows.extend([
-        {"id": "parent-1", "full_name": "Pat Parent", "email": "p@example.test", "role": "parent", "barn_id": "barn-1"},
+        {"id": "parent-1", "full_name": "Pat Parent", "email": "p@example.test", "role": "parent", "barn_id": "barn-1", "minor_status": "adult"},
         {"id": "kid-1", "full_name": "Kit Kid", "email": "k@example.test", "role": "horse_owner", "barn_id": "barn-1",
          "minor_status": "minor_13_to_17"},
         {"id": "rider-1", "full_name": "Rae Rider", "email": "r@example.test", "role": "rider", "barn_id": "barn-1"},
@@ -1286,7 +1292,7 @@ def test_the_daily_pass_generates_only_for_opted_in_barns_and_only_charges_due_b
         return {"ok": True}
     monkeypatch.setattr(billing_module, "mailer_send", fake_send)
     db = _FakeDB()
-    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1"})
+    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1", "minor_status": "adult"})
     db.barns.rows.append({"id": "barn-1", "name": "Pilot Stable"})
     recurring = _recurring_client(_admin(), db)
     today = _dt.now(timezone.utc).date()

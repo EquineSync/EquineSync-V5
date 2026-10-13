@@ -5,6 +5,8 @@ import AiAutomation from "./AiAutomation";
 import { api } from "../lib/api";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (x) => x }));
+const mockRecoveryPreserve = jest.fn(async () => true);
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({ status: "ready", ready: true, preserve: mockRecoveryPreserve, update: async () => true, complete: async () => true, guardLeave: (action) => action() }) }));
 jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
 jest.mock("../components/OfficialRecordsSection", () => () => <div>Official records</div>);
 
@@ -16,6 +18,7 @@ const job = {
 let currentJob;
 beforeEach(() => {
   jest.clearAllMocks();
+  mockRecoveryPreserve.mockImplementation(async () => true);
   currentJob = { ...job };
   api.get.mockImplementation((url) => Promise.resolve({ data: url.includes("usage-policy") ? {} : { jobs: [currentJob] } }));
 });
@@ -131,4 +134,12 @@ test("an unknown review status never claims completed review", async () => {
   render(<AiAutomation />);
   expect(await screen.findByText("Unavailable")).toBeInTheDocument();
   expect(screen.queryByText("Completed")).not.toBeInTheDocument();
+});
+
+test("official save never starts if protected preservation fails", async () => {
+  mockRecoveryPreserve.mockRejectedValue(new Error("Private recovery unavailable"));
+  render(<AiAutomation />);
+  await userEvent.click(await confirm());
+  expect(await screen.findByRole("alert")).toHaveTextContent("not submitted");
+  expect(api.post).not.toHaveBeenCalled();
 });

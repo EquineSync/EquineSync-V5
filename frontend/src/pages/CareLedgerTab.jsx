@@ -29,7 +29,8 @@ import HorseDocumentsSection from "../components/HorseDocumentsSection";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
 import { useAuth } from "../context/AuthContext";
-import { buildHorseOpsDraftKey, clearHorseOpsDraft, loadHorseOpsDraft, saveHorseOpsDraft } from "../lib/horseOpsDrafts";
+import useProtectedDraft from "../hooks/useProtectedDraft";
+import { RecoveryStatus } from "../context/InputRecoveryContext";
 
 const SECTION_LABELS = {
   feeding:           "Feeding",
@@ -1441,17 +1442,12 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
 // Drawer: create / amend a daily check.
 // On amend, only `status` / `notes` / `payload` go through.
 // ---------------------------------------------------------------------
-function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved }) {
+export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved }) {
   const { user } = useAuth();
   const isAmend = mode === "amend";
   const seedType = isAmend ? check?.check_type : (initialType || "general");
   const seedStatus = isAmend ? (check?.status || "ok") : "ok";
   const seedNotes = isAmend ? (check?.notes || "") : "";
-  const draftKey = buildHorseOpsDraftKey({
-    userId: user?.id || user?.email,
-    horseId,
-    form: isAmend ? `daily-check-amend-${check?.id || "unknown"}` : `daily-check-new-${seedType}`,
-  });
 
   const [checkType] = useState(seedType);
   const [status,  setStatus]  = useState(seedStatus);
@@ -1469,27 +1465,15 @@ function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved 
   });
   const [saving, setSaving] = useState(false);
   const [error,  setError]  = useState(null);
-  const [draftRestored, setDraftRestored] = useState(false);
-  const [draftReady, setDraftReady] = useState(false);
-
-  useEffect(() => {
-    const draft = loadHorseOpsDraft(draftKey);
-    if (!draft) { setDraftReady(true); return; }
-    if (draft.status) setStatus(draft.status);
-    if (typeof draft.notes === "string") setNotes(draft.notes);
-    if (draft.payload && typeof draft.payload === "object") {
-      setPayload((p) => ({
-        hay_net:    draft.payload.hay_net    || p.hay_net,
-        hay_access: draft.payload.hay_access || p.hay_access,
-        water:      draft.payload.water      || p.water,
-        feed:       draft.payload.feed       || p.feed,
-        bedding:    draft.payload.bedding    || p.bedding,
-        general:    draft.payload.general    || p.general,
-      }));
-    }
-    setDraftRestored(true);
-    setDraftReady(true);
-  }, [draftKey]);
+  const [submissionId, setSubmissionId] = useState(null);
+  const [submission, setSubmission] = useState(null);
+  const recovery = useProtectedDraft({ adapter: "care_daily_check", subjectId: horseId,
+    recordId: isAmend ? check?.id : null, sourceVersion: isAmend ? (check?.amended_at || "original") : `check_type:${seedType}`,
+    value: { check_type: checkType, status, notes, payload, submission_id: submissionId, submission },
+    onLock: () => { setNotes(""); setPayload({ hay_net: {}, hay_access: {}, water: {}, feed: {}, bedding: {}, general: {} }); onClose(); },
+    label: "Daily care check", onSubmit: () => save(),
+    onRestore: (draft) => { setStatus(draft.status || seedStatus); setNotes(draft.notes || ""); if (draft.payload) setPayload(draft.payload); setSubmissionId(draft.submission_id || null); setSubmission(draft.submission || null); },
+    onDiscard: () => { setStatus(seedStatus); setNotes(seedNotes); setPayload({ hay_net: {}, hay_access: {}, water: {}, feed: {}, bedding: {}, general: {} }); setSubmission(null); setSubmissionId(null); } });
 
   const setPL = (section, key, value) =>
     setPayload((p) => ({ ...p, [section]: { ...p[section], [key]: value } }));
@@ -1604,20 +1588,6 @@ function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved 
     return out;
   }, [checkType, payload]);
 
-  useEffect(() => {
-    if (!draftReady) return;
-    const pl = cleanedPayload();
-    const hasDraftValue =
-      status !== seedStatus ||
-      notes !== seedNotes ||
-      Object.keys(pl).length > 0;
-    if (hasDraftValue) {
-      saveHorseOpsDraft(draftKey, { status, notes, payload });
-    } else {
-      clearHorseOpsDraft(draftKey);
-    }
-  }, [cleanedPayload, draftKey, draftReady, status, notes, payload, seedStatus, seedNotes]);
-
   // WS-D4 (FD-2026-09-20-06): the write joins the shared queue. It shows as
   // unsent until the server confirms, retries on its own, is idempotent on
   // its client id, and a same-window duplicate is held for review rather
@@ -1625,23 +1595,29 @@ function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved 
   const save = async () => {
     setError(null); setSaving(true);
     try {
-      const body = { status };
-      if (notes) body.notes = notes;
-      const pl = cleanedPayload();
-      if (Object.keys(pl).length > 0) body.payload = pl;
-      const label = `${CHECK_TYPE_LABELS[checkType] || checkType} check`;
-      if (isAmend) {
-        body.base_amended_at = check?.amended_at || null;
-        enqueueWrite("daily_check_amend", { method: "patch", path: `/horse-ledger/${horseId}/daily-checks/${check.id}`, body, meta: { horse_id: horseId, label: `${label} amendment` } });
-      } else {
-        body.check_type = checkType;
-        body.checked_at = new Date().toISOString();
-        enqueueWrite("daily_check", { path: `/horse-ledger/${horseId}/daily-checks`, body, meta: { horse_id: horseId, label } });
+      let command = submission;
+      if (!command) {
+        const commandId = submissionId || globalThis.crypto?.randomUUID?.() || `care-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const body = { status, client_write_id: commandId };
+        if (notes) body.notes = notes;
+        const pl = cleanedPayload();
+        if (Object.keys(pl).length > 0) body.payload = pl;
+        if (isAmend) body.base_amended_at = check?.amended_at || null;
+        else { body.check_type = checkType; body.checked_at = new Date().toISOString(); }
+        command = { id: commandId, kind: isAmend ? "daily_check_amend" : "daily_check",
+          path: `/horse-ledger/${horseId}/daily-checks${isAmend ? `/${check.id}` : ""}`, body };
       }
-      clearHorseOpsDraft(draftKey);
+      await recovery.preserve({ check_type: checkType, status, notes, payload, submission_id: command.id, submission: command });
+      setSubmissionId(command.id); setSubmission(command);
+      const label = `${CHECK_TYPE_LABELS[checkType] || checkType} check${isAmend ? " amendment" : ""}`;
+      enqueueWrite(command.kind, { id: command.id, method: isAmend ? "patch" : "post", path: command.path,
+        body: command.body, meta: { horse_id: horseId, label } });
+      await recovery.complete();
       onSaved();
+      return true;
     } catch (e) {
       setError(e?.message || "Could not queue the daily check.");
+      return false;
     } finally { setSaving(false); }
   };
 
@@ -1650,17 +1626,12 @@ function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved 
       open={true}
       eyebrow={isAmend ? "Amend · Daily check" : "New · Daily check"}
       title={CHECK_TYPE_LABELS[checkType] || "Daily check"}
-      onClose={onClose} onSave={save} saving={saving} error={error}
+      onClose={() => recovery.guardLeave(onClose)} onSave={save} saving={saving} error={error}
       saveLabel={isAmend ? "Save amendment" : "Record check"}
     >
-      {draftRestored ? (
-        <div
-          data-testid="daily-check-draft-restored"
-          className="text-[12.5px] text-equine-platinum/70 border border-equine-silver/20 bg-equine-silver/5 px-3 py-2 rounded"
-        >
-          Draft restored on this device.
-        </div>
-      ) : null}
+      <RecoveryStatus recovery={recovery} />
+      {submission && <p role="status">This check is awaiting a durable queue handoff. Retry uses the same recorded details.</p>}
+      <fieldset disabled={saving || Boolean(submission)}>
       <Select label="Status" name="status" value={status} onChange={(_, v) => setStatus(v)}
               options={["ok", "needs_attention", "missed", "not_applicable"]}
               testid="daily-check-drawer-status" />
@@ -1668,6 +1639,7 @@ function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved 
       <TextArea label="Notes (the horse's owner sees these)"
                 name="notes" value={notes} onChange={(_, v) => setNotes(v)}
                 testid="daily-check-drawer-notes" rows={3} />
+      </fieldset>
     </Drawer>
   );
 }

@@ -33,7 +33,7 @@ function OwnerInvoiceRow({ inv, rails }) {
       const { data } = await api.get(`/invoices/${inv.id}/fee-preview`);
       setPricing({ proceeds_cents: data.amount_cents, platform_service_fee_cents: data.fee_cents, buyer_price_cents: data.buyer_price_cents,
         ach_discount_cents: data.ach_discount_cents, ach_price_cents: data.ach_price_cents, collectable: data.collectable });
-      if (data.collectable === false) setNotice("This barn has not finished setting up payments yet. Nothing was charged.");
+      if (data.collectable === false) setNotice(data.collection_hold || "This barn has not finished setting up payments yet. Nothing was charged.");
     } catch (err) {
       setNotice(err?.response?.data?.detail || "Could not price this invoice. Nothing was charged.");
       setPaying(false);
@@ -43,7 +43,7 @@ function OwnerInvoiceRow({ inv, rails }) {
     setBusy(true);
     setNotice(null);
     try {
-      const { data } = await api.post(`/invoices/${inv.id}/checkout`, { payment_rail: rail });
+      const { data } = await api.post(`/invoices/${inv.id}/checkout`, { payment_rail: rail, ...(inv.payer_assignment_id ? { payer_assignment_version: inv.payer_assignment_version } : {}) });
       if (data?.url) { window.location.assign(data.url); return; }
       setNotice("Checkout could not be started. Nothing was charged.");
     } catch (err) {
@@ -97,7 +97,7 @@ function OwnerInvoiceRow({ inv, rails }) {
   );
 }
 
-export default function OwnerBillingCard() {
+export default function OwnerBillingCard({ endpoint = "/billing/my-invoices" }) {
   const [invoices, setInvoices] = useState(null);
   const [billingError, setBillingError] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -108,7 +108,7 @@ export default function OwnerBillingCard() {
     setInvoices(null);
     setBillingError(false);
     api
-      .get("/invoices")
+      .get(endpoint)
       .then((r) => {
         if (!active) return;
         // An unavailable or malformed response is not evidence of a zero balance.
@@ -122,7 +122,7 @@ export default function OwnerBillingCard() {
       .catch(() => { if (active) setBillingError(true); });
     api.get("/invoices/payment-options").then((r) => { if (active && r.data?.rails?.length) setRails(r.data.rails); }).catch(() => {});
     return () => { active = false; };
-  }, [loadAttempt]);
+  }, [loadAttempt, endpoint]);
 
   const { balance, nextDue } = useMemo(() => {
     // Explicit allow-list of "owing" statuses (the invoice model uses open/paid/overdue).

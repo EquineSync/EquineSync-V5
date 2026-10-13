@@ -1,0 +1,633 @@
+"""Private input recovery: ciphertext snapshots, never domain commands.
+
+QR-088/090 permit unfinished and unconfirmed input preservation. Activation
+requires an explicitly configured durable keyring and retention-policy pin;
+this module invents no retention duration and performs no automatic purge.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import math
+import os
+import secrets
+import uuid
+from datetime import datetime, timezone
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from fastapi import HTTPException
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
+
+from core import barn_scope, billing_access
+from core.tenancy import resolve_barn_id
+from core.permissions import require_permission
+
+COLLECTION = "private_input_recovery"
+MAX_BYTES = 256 * 1024
+SCHEMA_VERSION = 1
+AI_ROLES = {"admin", "barn_owner", "barn_manager", "trainer", "horse_owner"}
+CARE_ROLES = {"admin", "barn_manager", "groom", "trainer", "vet", "staff"}
+FIELDS = {
+    "invoice_composer": {"form", "lines", "open", "pendingCreate"},
+    "billing_responsibility": {"form", "pendingCreate"},
+    "invoice_quick_item": {"description", "unit_amount", "picked", "pendingCreate"},
+    "invoice_send_date": {"due_date", "sendAttempt"},
+    "invoice_send_attempts": {"attempts"},
+    "ai_intake": {"sourceType", "sourceText", "prompt", "attachment", "pendingCreate"},
+    "ai_review": {"reviewNote", "candidateEdits", "candidateDisposition", "pendingSave"},
+    "quick_add_owner": {"form"}, "quick_add_rider": {"form"},
+    "quick_add_horse": {"form"}, "quick_add_incident": {"form"},
+    "care_daily_check": {"check_type", "status", "notes", "payload", "submission_id", "submission"},
+    "owner_request": {"request_type", "preferred_contact", "message", "submission"},
+}
+FORM_FIELDS = {
+    "billing_responsibility": {"request_id", "payer_user_id", "subject", "source_reference", "source_version", "reviewed_terms", "effective_from", "effective_through"},
+    "invoice_composer": {"owner_id", "horse_id", "issue_date", "due_date", "notes", "payer_assignment_id", "payer_assignment_version", "rider_id", "student_profile_id", "billing_agreement_id"},
+    "quick_add_owner": {"full_name", "email", "phone"},
+    "quick_add_rider": {"full_name", "age", "skill_level", "goals", "emergency_contact"},
+    "quick_add_horse": {"name", "barn_name", "owner_id", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "status", "feed_plan"},
+    "quick_add_incident": {"type", "severity", "horse_id", "medication_name", "dose_given", "dose_expected", "route", "last_seen_location", "containment", "title", "occurred_at", "description", "follow_up"},
+}
+# Explicit mounted QuickAdd schemas; generic/unmounted workspaces are not
+# registered. Permissions remain those of each existing command endpoint.
+QUICK_MODULES = {
+    "arena-schedule", "competitions", "emergency-contacts", "emergency-workflows",
+    "equipment", "expenses", "forms-signatures", "handoff-reports", "health-documents",
+    "health-reminders", "integrations", "pasture-schedule", "payments", "recurring-billing",
+    "ride-gps", "staff-scheduling", "stall-map", "time-clock", "training-plans", "waitlist",
+    "weight-trends", "farrier-history", "medication-logs", "injury-tracking", "offline-sync",
+    "document-scans", "qr-horse-id",
+}
+QUICK_MODULE_ADAPTERS = {"quick_add_" + name.replace("-", "_"): name for name in QUICK_MODULES}
+# Pinned to routes/backlog.py MODULES; tests compare this contract to that
+# source registry without importing application startup or provider clients.
+_MODULES = {'arena-schedule': {'fields': ['arena_name',
+                               'title',
+                               'date',
+                               'start_time',
+                               'end_time',
+                               'rental_duration',
+                               'status',
+                               'visibility',
+                               'horse_name',
+                               'owner_name',
+                               'notes'],
+                    'write_permission': 'barn:manage'},
+ 'competitions': {'fields': ['show_name', 'horse_name', 'rider_name', 'start_date', 'entry_status', 'results'],
+                  'write_permission': 'training:write'},
+ 'document-scans': {'fields': ['document_type', 'horse_name', 'file_url', 'linked_module', 'scan_status', 'notes'],
+                    'write_permission': 'integration:write'},
+ 'emergency-contacts': {'fields': ['person_name', 'relationship', 'phone', 'horse_name', 'priority', 'notes'],
+                        'write_permission': 'communication:write'},
+ 'emergency-workflows': {'fields': ['horse_name',
+                                    'emergency_type',
+                                    'primary_contact',
+                                    'vet_status',
+                                    'owner_status',
+                                    'workflow_status',
+                                    'started_at',
+                                    'notes'],
+                         'write_permission': 'communication:write'},
+ 'equipment': {'fields': ['name', 'category', 'assigned_to', 'condition', 'location', 'serial_number', 'notes'],
+               'write_permission': 'operations:write'},
+ 'expenses': {'fields': ['vendor', 'category', 'amount', 'spent_at', 'receipt_url', 'notes'],
+              'write_permission': 'financial:write'},
+ 'farrier-history': {'fields': ['horse_name',
+                                'farrier_name',
+                                'scheduled_at',
+                                'completed_at',
+                                'service_type',
+                                'status',
+                                'notes'],
+                     'write_permission': 'health:write'},
+ 'forms-signatures': {'fields': ['form_name', 'recipient_name', 'status', 'signature_provider', 'signed_at'],
+                      'write_permission': 'communication:write'},
+ 'handoff-reports': {'fields': ['shift_date',
+                                'outgoing_staff',
+                                'incoming_staff',
+                                'area',
+                                'summary',
+                                'open_items',
+                                'linked_task_ids',
+                                'evidence_completion_ids',
+                                'signoff_user_ids',
+                                'priority',
+                                'status'],
+                     'write_permission': 'staff:write'},
+ 'health-documents': {'fields': ['horse_name', 'document_type', 'document_url', 'shared_with', 'expires_at', 'notes'],
+                      'write_permission': 'health:write'},
+ 'health-reminders': {'fields': ['horse_name', 'reminder_type', 'due_date', 'provider', 'status', 'notes'],
+                      'write_permission': 'health:write'},
+ 'injury-tracking': {'fields': ['horse_name', 'case_title', 'severity', 'observed_at', 'status', 'care_plan', 'notes'],
+                     'write_permission': 'health:write'},
+ 'integrations': {'fields': ['provider', 'status', 'external_ref', 'notes'], 'write_permission': 'integration:write'},
+ 'medication-logs': {'fields': ['horse_name',
+                                'medication_name',
+                                'dosage',
+                                'administered_at',
+                                'administered_by',
+                                'status',
+                                'notes'],
+                     'write_permission': 'health:write'},
+ 'offline-sync': {'fields': ['action_type', 'target_module', 'payload_summary', 'captured_at', 'sync_status'],
+                  'write_permission': 'integration:write'},
+ 'pasture-schedule': {'fields': ['pasture',
+                                 'group_name',
+                                 'horse_names',
+                                 'start_time',
+                                 'end_time',
+                                 'status',
+                                 'weather_rule'],
+                      'write_permission': 'operations:write'},
+ 'payments': {'fields': ['owner_name', 'provider', 'autopay_status', 'customer_ref', 'notes'],
+              'write_permission': 'financial:write'},
+ 'qr-horse-id': {'fields': ['horse_name', 'qr_code', 'profile_url', 'stall_location', 'status'],
+                 'write_permission': 'integration:write'},
+ 'recurring-billing': {'fields': ['name', 'owner_name', 'horse_name', 'amount', 'frequency', 'next_run_date', 'status'],
+                       'write_permission': 'financial:write'},
+ 'ride-gps': {'fields': ['horse_name', 'rider_name', 'started_at', 'distance_miles', 'duration_minutes', 'track_url'],
+              'write_permission': 'training:write'},
+ 'staff-scheduling': {'fields': ['staff_name', 'role', 'shift_start', 'shift_end', 'area', 'notes'],
+                      'write_permission': 'staff:write'},
+ 'stall-map': {'fields': ['stall_id', 'horse_name', 'barn_area', 'row', 'column', 'status', 'notes'],
+               'write_permission': 'operations:write'},
+ 'time-clock': {'fields': ['staff_name', 'clock_in', 'clock_out', 'break_minutes', 'notes'],
+                'write_permission': 'staff:write'},
+ 'training-plans': {'fields': ['horse_name', 'trainer_name', 'goal', 'plan_notes', 'target_date', 'status'],
+                    'write_permission': 'training:write'},
+ 'waitlist': {'fields': ['client_name', 'horse_name', 'service_type', 'priority', 'status', 'target_date', 'notes'],
+              'write_permission': 'operations:write'},
+ 'weight-trends': {'fields': ['horse_name', 'recorded_at', 'weight_lbs', 'body_condition', 'notes'],
+                   'write_permission': 'health:write'}}
+for _adapter, _module in QUICK_MODULE_ADAPTERS.items():
+    FORM_FIELDS[_adapter] = set(_MODULES[_module]["fields"])
+# RF8/RF9 callers submit stable identity IDs; the legacy module display
+# registry still contains derived names. Preserve the actual raw form input.
+FORM_FIELDS["quick_add_handoff_reports"].update({"outgoing_staff_user_id", "incoming_staff_user_id", "priority", "status"})
+FORM_FIELDS["quick_add_staff_scheduling"].add("staff_user_id")
+FORM_FIELDS["quick_add_time_clock"].add("staff_user_id")
+FORM_FIELDS["quick_add_training_plans"].update({"horse_id", "trainer_user_id"})
+FORM_FIELDS.update({
+    "quick_add_inventory": {"category", "name", "quantity", "unit", "reorder_at", "vendor", "cost_per_unit", "notes"},
+    "quick_add_lesson": {"rider_id", "horse_id", "start_time", "duration_min", "focus"},
+    "quick_add_training": {"horse_id", "date", "discipline", "exercises", "notes", "rating", "homework"},
+    "quick_add_document_template": {"document_type", "provider_template_id", "version", "status"},
+    "quick_add_document_request": {"template_id", "subject_user_id", "subject_student_profile_id", "minor_status", "guardian_user_ids", "facility_countersigner_user_id", "expires_at", "note"},
+})
+for _adapter in FORM_FIELDS:
+    if _adapter.startswith("quick_add_"):
+        FIELDS[_adapter] = {"form", "submission"}
+FORBIDDEN_FIELDS = {"password", "password_hash", "token", "access_token", "refresh_token", "authorization", "secret", "secret_key", "key_b64", "upload_url", "signed_url", "confirmed", "officialsavechecked"}
+
+
+def fail(status, code, message, **extra):
+    raise HTTPException(status, {"code": code, "message": message, **extra})
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+
+
+def b64(value):
+    return base64.b64encode(value).decode()
+
+
+def unb64(value, length=None):
+    try:
+        decoded = base64.b64decode(value, validate=True)
+        if length is not None and len(decoded) != length:
+            raise ValueError
+        return decoded
+    except (ValueError, TypeError):
+        fail(422, "recovery_invalid", "Recovery encryption data is invalid.")
+
+
+def configuration():
+    """No generated defaults, JWT-derived keys, or plaintext fallback."""
+    try:
+        if os.environ.get("INPUT_RECOVERY_ENABLED", "").lower() != "true":
+            raise ValueError
+        policy = os.environ.get("INPUT_RECOVERY_RETENTION_POLICY_ID", "").strip()
+        active = os.environ.get("INPUT_RECOVERY_ACTIVE_KEY_ID", "").strip()
+        encoded = json.loads(os.environ.get("INPUT_RECOVERY_KEYRING_JSON", "{}"))
+        keys = {key: base64.b64decode(value, validate=True) for key, value in encoded.items()}
+        if not policy or not active or active not in keys or any(len(value) != 32 for value in keys.values()):
+            raise ValueError
+        return active, keys, policy
+    except (ValueError, TypeError, AttributeError):
+        fail(503, "recovery_unavailable", "Protected recovery is not configured. Keep this screen open to retain unsaved input.")
+
+
+def binding_for(row):
+    return {key: row.get(key) for key in (
+        "user_id", "barn_id", "adapter", "subject_id", "record_id", "source_version", "draft_id", "schema_version",
+    )}
+
+
+def snapshot_aad(row, revision):
+    return canonical({**binding_for(row), "revision": revision})
+
+
+def _wrap(key, row, active, master):
+    nonce = secrets.token_bytes(12)
+    return {"key_id": active, "nonce": b64(nonce), "ciphertext": b64(AESGCM(master).encrypt(nonce, key, canonical(binding_for(row))))}
+
+
+def _unwrap(row, keys):
+    wrapped = row["wrapped_key"]
+    master = keys.get(wrapped["key_id"])
+    if master is None:
+        fail(503, "recovery_key_unavailable", "This protected draft's encryption key is unavailable.")
+    try:
+        return AESGCM(master).decrypt(unb64(wrapped["nonce"], 12), unb64(wrapped["ciphertext"]), canonical(binding_for(row)))
+    except InvalidTag:
+        fail(503, "recovery_key_unavailable", "This protected draft cannot currently be unlocked.")
+
+
+def _object(value, allowed):
+    if not isinstance(value, dict) or not set(value).issubset(allowed):
+        fail(422, "recovery_schema_invalid", "These fields are not registered for private recovery.")
+
+
+def validate_payload(adapter, payload):
+    if isinstance(payload, dict) and "_recovery_completed" in payload:
+        # Private lifecycle marker only: no business fields, command receipt,
+        # consent or release authority. Keeping the active key lets a late
+        # offline writer retain/decrypt its separate branch for review.
+        if adapter not in FIELDS or set(payload) != {"_recovery_completed"} or payload["_recovery_completed"] is not True:
+            fail(422, "recovery_schema_invalid", "The private completion marker must not contain form fields.")
+        return
+    _object(payload, FIELDS[adapter])
+    def walk(value, depth=0):
+        if depth > 12:
+            fail(422, "recovery_schema_invalid", "Recovery data is too deeply nested.")
+        if isinstance(value, dict):
+            if len(value) > 500 or any(key.lower() in FORBIDDEN_FIELDS or key.startswith("$") or "." in key for key in value):
+                fail(422, "recovery_schema_invalid", "Recovery data includes unregistered protected fields.")
+            for item in value.values():
+                walk(item, depth + 1)
+        elif isinstance(value, list):
+            if len(value) > 500:
+                fail(422, "recovery_schema_invalid", "Recovery data has too many items.")
+            for item in value:
+                walk(item, depth + 1)
+        elif isinstance(value, float) and not math.isfinite(value):
+            fail(422, "recovery_schema_invalid", "Recovery data contains an invalid number.")
+        elif value is not None and not isinstance(value, (str, int, float, bool)):
+            fail(422, "recovery_schema_invalid", "Recovery data must contain field values only.")
+    walk(payload)
+    if adapter in FORM_FIELDS and "form" in payload:
+        _object(payload["form"], FORM_FIELDS[adapter])
+    if payload.get("submission") is not None:
+        if adapter == "care_daily_check":
+            _object(payload["submission"], {"id", "kind", "path", "body"})
+            _object(payload["submission"].get("body"), {"status", "client_write_id", "notes", "payload", "base_amended_at", "check_type", "checked_at"})
+            # Nested care values obey the same raw care schema.
+            body = payload["submission"]["body"]
+            validate_payload("care_daily_check", {key: body[key] for key in ("status", "notes", "payload", "check_type") if key in body})
+        elif adapter == "owner_request":
+            _object(payload["submission"], {"state", "request_id", "body"})
+            if "body" in payload["submission"]:
+                _object(payload["submission"]["body"], {"request_type", "message", "preferred_contact"})
+        else:
+            _object(payload["submission"], {"state", "request_id", "started_at"})
+    if adapter == "invoice_send_attempts" and "attempts" in payload:
+        if not isinstance(payload["attempts"], dict):
+            fail(422, "recovery_schema_invalid", "Invoice send attempts must be an object.")
+        for attempt in payload["attempts"].values():
+            _object(attempt, {"request_id", "issue_date", "due_date"})
+    if adapter == "invoice_composer" and "lines" in payload:
+        if not isinstance(payload["lines"], list):
+            fail(422, "recovery_schema_invalid", "Invoice recovery lines must be a list.")
+        for line in payload["lines"]:
+            _object(line, {"id", "description", "quantity", "unit_amount", "placeholder", "catalog_item_id"})
+    if adapter == "ai_intake" and payload.get("attachment") is not None:
+        _object(payload["attachment"], {"name", "size", "type", "source_id", "sha256", "status"})
+    if adapter == "ai_review":
+        edits_by_item = payload.get("candidateEdits") or {}
+        if not isinstance(edits_by_item, dict):
+            fail(422, "recovery_schema_invalid", "Candidate recovery edits must be an object.")
+        for edits in edits_by_item.values():
+            _object(edits, {"item_name", "name", "category", "quantity", "storage_location", "title", "description", "ticket_type", "priority", "assigned_to", "review_status", "source_confidence", "confidence"})
+    if adapter == "care_daily_check" and "payload" in payload:
+        sections = {
+            "hay_net": {"nets_checked", "nets_refilled", "hay_net_id"},
+            "hay_access": {"free_choice_available", "exception"},
+            "water": {"bucket_ok", "automatic_waterer_ok", "refilled"},
+            "feed": {"given", "missed_reason", "amount_value", "amount_unit"},
+            "bedding": {"condition", "top_off_needed", "full_strip_needed"},
+            "general": {"observation"},
+        }
+        _object(payload["payload"], set(sections))
+        for section, fields in payload["payload"].items():
+            _object(fields, sections[section])
+
+
+async def _check_experience(db, user, horse_id, kind):
+    if kind in {"feed", "hay", "hay_net", "water", "bedding"} and user.get("role") not in {"admin", "barn_manager"}:
+        profile = await db.horse_care_profiles.find_one({"horse_id": horse_id}) or {}
+        required = (profile.get("handling_behavior") or {}).get("required_staff_experience_level")
+        ranks = {"novice": 0, "intermediate": 1, "experienced": 2, "advanced": 3}
+        if required in ranks and ranks.get(user.get("experience_level") or "novice", 0) < ranks[required]:
+            fail(403, "recovery_denied", "This recovery context is unavailable.")
+
+
+async def authorize(db, user, context):
+    """Rechecked before every key release, snapshot read/write and discard."""
+    adapter = context["adapter"]
+    if adapter not in FIELDS:
+        fail(422, "recovery_adapter_unknown", "This form does not support protected recovery yet.")
+    if (not user.get("id") or user.get("disabled")
+            or str(user.get("account_status") or "").strip().lower() in {"disabled", "deleted", "suspended"}
+            or str(user.get("status") or "").strip().lower() in {"disabled", "deleted", "suspended"}):
+        fail(403, "recovery_denied", "This recovery context is unavailable.")
+    role = barn_scope.role_of(user)
+    barn = resolve_barn_id(user)
+    subject, record = context.get("subject_id"), context.get("record_id")
+    if adapter == "billing_responsibility":
+        from core.billing_responsibility import require_issuer
+        require_issuer(user)
+    elif adapter.startswith("invoice_"):
+        if billing_access.billing_access(user) != "staff":
+            fail(403, "recovery_denied", "This recovery context is unavailable.")
+        if adapter == "invoice_send_date":
+            invoice = await db.invoices.find_one({"id": subject, "barn_id": barn})
+            if not invoice or invoice.get("status") not in {"draft", "open", "overdue"}:
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
+    elif adapter.startswith("ai_"):
+        if role not in AI_ROLES:
+            fail(403, "recovery_denied", "This recovery context is unavailable.")
+        if adapter == "ai_review":
+            from routes.ai_assistant import _output_version
+            job = await db.ai_draft_jobs.find_one({"id": record, "user_id": user["id"], "barn_id": barn})
+            if not job:
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
+            if _output_version(job) != context.get("source_version"):
+                fail(409, "recovery_source_changed", "The source changed. Open its current review before restoring edits.")
+    elif adapter in QUICK_MODULE_ADAPTERS:
+        mod = _MODULES[QUICK_MODULE_ADAPTERS[adapter]]
+        require_permission(user, mod["write_permission"])
+    elif adapter == "quick_add_inventory":
+        require_permission(user, "barn:manage")
+    elif adapter in {"quick_add_lesson", "quick_add_training"}:
+        require_permission(user, "training:write")
+    elif adapter in {"quick_add_document_template", "quick_add_document_request"}:
+        if role not in {"admin", "barn_manager"}:
+            fail(403, "recovery_denied", "This recovery context is unavailable.")
+    elif adapter == "quick_add_owner":
+        barn_scope.require_barn_management(user)
+    elif adapter == "quick_add_rider":
+        barn_scope.require_barn_lead(user)
+    elif adapter == "quick_add_horse":
+        if not barn_scope.is_barn_lead(user) and role != "horse_owner":
+            fail(403, "recovery_denied", "This recovery context is unavailable.")
+    elif adapter == "quick_add_incident":
+        # Bound to the current web careWorkflow route, not a new grant.
+        if role not in {"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"}:
+            fail(403, "recovery_denied", "This recovery context is unavailable.")
+    elif adapter in {"care_daily_check", "owner_request"}:
+        horse = await db.horses.find_one({"id": subject, "barn_id": barn})
+        if not horse or user["id"] in (horse.get("removed_custodian_user_ids") or []):
+            fail(404, "recovery_denied", "This recovery context is unavailable.")
+        if adapter == "owner_request":
+            owner = user["id"] in [horse.get("owner_id"), horse.get("primary_owner_id"), *(horse.get("secondary_owner_ids") or []), *(horse.get("lessee_user_ids") or [])]
+            guardian = user["id"] in [horse.get("guardian_user_id"), *(horse.get("guardian_user_ids") or []), *(horse.get("lessee_user_ids") or [])]
+            if not ((role == "horse_owner" and owner) or (role == "parent" and guardian)):
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
+        elif record:
+            check = await db.horse_daily_check_logs.find_one({"id": record, "horse_id": subject, "barn_id": barn})
+            if not check or not (role in {"admin", "barn_manager"} or check.get("checked_by_user_id") == user["id"]):
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
+            if (check.get("amended_at") or "original") != context.get("source_version"):
+                fail(409, "recovery_source_changed", "This check changed. Review the current record before restoring edits.")
+            await _check_experience(db, user, subject, check.get("check_type"))
+        elif role not in CARE_ROLES:
+            fail(403, "recovery_denied", "This recovery context is unavailable.")
+        else:
+            version = context.get("source_version") or ""
+            kind = version.removeprefix("check_type:")
+            if version != f"check_type:{kind}" or kind not in {"general", "feed", "hay", "hay_net", "water", "bedding"}:
+                fail(422, "recovery_context_invalid", "The daily-check type must be bound to its recovery context.")
+            await _check_experience(db, user, subject, kind)
+
+
+async def validate_subject_fields(db, user, row, payload):
+    """Editable references cannot become a shortcut around subject access."""
+    barn = row["barn_id"]
+    form = payload.get("form") or {}
+    horse_id = form.get("horse_id") if isinstance(form, dict) else None
+    if horse_id and horse_id != "__none__":
+        horse = await db.horses.find_one({"id": horse_id, "barn_id": barn})
+        if not horse or user["id"] in (horse.get("removed_custodian_user_ids") or []):
+            fail(404, "recovery_denied", "This recovery context is unavailable.")
+    adapter = row["adapter"]
+    if adapter == "billing_responsibility":
+        from core.billing_responsibility import require_adult
+        if form.get("payer_user_id"):
+            await require_adult(db, user, form["payer_user_id"])
+        if form.get("subject"):
+            kind, _, subject_id = str(form["subject"]).partition(":")
+            collection = {"horse": "horses", "rider": "riders", "student": "student_profiles"}.get(kind)
+            if not collection or not subject_id or not await db[collection].find_one({"id": subject_id, "barn_id": barn}):
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
+    if adapter == "invoice_send_attempts":
+        for invoice_id in payload.get("attempts", {}):
+            if not await db.invoices.find_one({"id": invoice_id, "barn_id": barn}):
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
+    if adapter in QUICK_MODULE_ADAPTERS:
+        from core.permissions import STAFF_ROLES
+        module = QUICK_MODULE_ADAPTERS[adapter]
+        staff_fields = {
+            "staff-scheduling": ("staff_user_id",), "handoff-reports": ("outgoing_staff_user_id", "incoming_staff_user_id"),
+            "time-clock": ("staff_user_id",),
+        }
+        for field in staff_fields.get(module, ()):
+            if form.get(field):
+                target = await db.users.find_one({"id": form[field], "barn_id": barn})
+                if not target or target.get("role") not in STAFF_ROLES:
+                    fail(404, "recovery_denied", "This recovery context is unavailable.")
+        if module == "training-plans" and form.get("trainer_user_id"):
+            trainer_id = form["trainer_user_id"]
+            if user.get("role") == "trainer" and trainer_id != user["id"]:
+                fail(403, "recovery_denied", "This recovery context is unavailable.")
+            if not await db.users.find_one({"id": trainer_id, "barn_id": barn, "role": "trainer"}):
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
+    if adapter == "quick_add_lesson" and form.get("rider_id"):
+        if not await db.riders.find_one({"id": form["rider_id"], "barn_id": barn}):
+            fail(404, "recovery_denied", "This recovery context is unavailable.")
+    if adapter == "quick_add_document_request":
+        from core.document_workflows import DOCUMENT_TEMPLATES_COLLECTION
+        for key, collection in (("template_id", DOCUMENT_TEMPLATES_COLLECTION), ("subject_student_profile_id", "student_profiles"),
+                                ("subject_user_id", "users"), ("facility_countersigner_user_id", "users")):
+            if form.get(key) and not await db[collection].find_one({"id": form[key], "barn_id": barn}):
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
+        guardians = form.get("guardian_user_ids") or []
+        if isinstance(guardians, str):
+            guardians = [value.strip() for value in guardians.split(",") if value.strip()]
+        for guardian in guardians:
+            if not await db.users.find_one({"id": guardian, "barn_id": barn}):
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
+    if adapter == "care_daily_check" and payload.get("submission"):
+        command = payload["submission"]
+        expected_kind = "daily_check_amend" if row.get("record_id") else "daily_check"
+        expected_path = f"/horse-ledger/{row['subject_id']}/daily-checks" + (f"/{row['record_id']}" if row.get("record_id") else "")
+        if (command.get("kind") != expected_kind or command.get("path") != expected_path
+                or not command.get("id") or command["body"].get("client_write_id") != command["id"]):
+            fail(422, "recovery_context_invalid", "This submitted care action belongs to a different context.")
+        if not row.get("record_id") and row.get("source_version") != f"check_type:{command['body'].get('check_type')}":
+            fail(422, "recovery_context_invalid", "This submitted care action has a different check type.")
+    if row["adapter"] == "care_daily_check" and not row.get("record_id"):
+        kind = payload.get("check_type")
+        if kind is not None and row.get("source_version") != f"check_type:{kind}":
+            fail(422, "recovery_context_invalid", "These inputs belong to a different daily-check type.")
+
+
+class RecoveryStore:
+    def __init__(self, db):
+        self.db = db
+        self.rows = db[COLLECTION]
+
+    async def _owned(self, draft_id, user, *, active=True):
+        query = {"draft_id": draft_id, "user_id": user["id"], "barn_id": resolve_barn_id(user)}
+        if active:
+            query["state"] = "active"
+        row = await self.rows.find_one(query)
+        if not row:
+            fail(404, "recovery_not_found", "This private recovery draft is unavailable.")
+        await authorize(self.db, user, row)
+        return row
+
+    def _decrypt_snapshot(self, row, key):
+        snapshot = row.get("snapshot")
+        if snapshot is None:
+            return {}
+        try:
+            plain = AESGCM(key).decrypt(unb64(snapshot["nonce_b64"], 12), unb64(snapshot["ciphertext_b64"]), snapshot_aad(row, snapshot["revision"]))
+            return json.loads(plain)
+        except (InvalidTag, ValueError, UnicodeDecodeError):
+            fail(422, "recovery_invalid", "The encrypted recovery snapshot could not be verified.")
+
+    async def _response(self, row, user, keys):
+        key = _unwrap(row, keys)
+        # Current referenced-subject and experience permissions also apply
+        # before releasing an older snapshot/key, not only on its first write.
+        payload = self._decrypt_snapshot(row, key)
+        await validate_subject_fields(self.db, user, row, payload)
+        return {**{k: row.get(k) for k in ("draft_id", "adapter", "subject_id", "record_id", "source_version", "schema_version", "revision", "snapshot", "updated_at")},
+                "binding": binding_for(row), "key_b64": b64(key), "retention_policy_id": row["retention_policy_id"]}
+
+    async def open(self, user, context):
+        active, keys, policy = configuration()
+        await authorize(self.db, user, context)
+        if context.get("draft_id"):
+            row = await self._owned(context["draft_id"], user)
+            if any(row.get(k) != context.get(k) for k in ("adapter", "subject_id", "record_id", "source_version")):
+                fail(409, "recovery_context_changed", "This private draft belongs to another context.")
+            return await self._response(row, user, keys)
+        scope = {k: context.get(k) for k in ("adapter", "subject_id", "record_id", "source_version")}
+        scope.update(user_id=user["id"], barn_id=resolve_barn_id(user))
+        scope_key = hashlib.sha256(canonical(scope)).hexdigest()
+        # One active default draft per exact protected context. Concurrent
+        # tab updates are revision fenced; a discarded row remains separate.
+        await self.rows.create_index([("scope_key", 1)], unique=True, partialFilterExpression={"state": "active"}, name="active_recovery_scope")
+        row = await self.rows.find_one({"scope_key": scope_key, "state": "active"})
+        if row is None:
+            stamp = now()
+            row = {**scope, "_id": str(uuid.uuid4()), "scope_key": scope_key, "state": "active", "schema_version": SCHEMA_VERSION,
+                   "revision": 0, "snapshot": None, "created_at": stamp, "updated_at": stamp, "retention_policy_id": policy}
+            row["draft_id"] = row["_id"]
+            row["wrapped_key"] = _wrap(secrets.token_bytes(32), row, active, keys[active])
+            try:
+                await self.rows.insert_one(row)
+            except DuplicateKeyError:
+                row = await self.rows.find_one({"scope_key": scope_key, "state": "active"})
+                if row is None:
+                    fail(409, "recovery_conflict", "The recovery context changed. Reopen this form.")
+        return await self._response(row, user, keys)
+
+    async def discover(self, user, adapter, after=None):
+        # Metadata only. Every candidate receives current authorization;
+        # plaintext input, wrapped keys and key material are never listed.
+        configuration()
+        if adapter != "ai_review":
+            fail(422, "recovery_adapter_unknown", "Discovery is not registered for this form.")
+        query = {"user_id": user["id"], "barn_id": resolve_barn_id(user), "adapter": adapter, "state": "active"}
+        if after:
+            query["draft_id"] = {"$gt": after}
+        rows = await self.rows.find(query).sort("draft_id", 1).to_list(100)
+        drafts = []
+        for row in rows:
+            try:
+                await authorize(self.db, user, row)
+            except HTTPException as exc:
+                if exc.status_code in {403, 404, 409}:
+                    continue
+                raise
+            drafts.append({key: row.get(key) for key in ("draft_id", "record_id", "source_version")})
+        return {"drafts": drafts, "has_more": len(rows) == 100, "next_after": rows[-1]["draft_id"] if len(rows) == 100 else None}
+
+    async def get(self, draft_id, user):
+        _, keys, _ = configuration()
+        return await self._response(await self._owned(draft_id, user), user, keys)
+
+    async def save(self, draft_id, user, body):
+        _, keys, _ = configuration()
+        row = await self._owned(draft_id, user)
+        # Exact retries remain scoped even when a referenced record's access
+        # changed after the prior acknowledgement was lost.
+        await validate_subject_fields(self.db, user, row, self._decrypt_snapshot(row, _unwrap(row, keys)))
+        request_hash = hashlib.sha256(canonical(body)).hexdigest()
+        if (row.get("last_write") or {}).get("write_id") == body["write_id"]:
+            if row["last_write"]["hash"] != request_hash:
+                fail(409, "recovery_conflict", "This save identity was already used with different input.", current_revision=row["revision"])
+            return {**row["last_write"]["receipt"], "replayed": True}
+        if row["revision"] != body["expected_revision"]:
+            fail(409, "recovery_conflict", "Another tab or device saved this draft. Your input has not replaced it.", current_revision=row["revision"])
+        revision = row["revision"] + 1
+        snapshot = {"revision": revision, "nonce_b64": body["nonce_b64"], "ciphertext_b64": body["ciphertext_b64"]}
+        cipher = unb64(snapshot["ciphertext_b64"])
+        if len(cipher) > MAX_BYTES + 16:
+            fail(413, "recovery_too_large", "This recovery draft exceeds the supported size.")
+        # Schema verification does not persist plaintext or call an adapter's
+        # domain endpoint. Incomplete values are deliberately permitted.
+        payload = self._decrypt_snapshot({**row, "snapshot": snapshot}, _unwrap(row, keys))
+        validate_payload(row["adapter"], payload)
+        await validate_subject_fields(self.db, user, row, payload)
+        stamp = now()
+        receipt = {"draft_id": draft_id, "revision": revision, "updated_at": stamp, "replayed": False}
+        result = await self.rows.update_one({"_id": row["_id"], "state": "active", "revision": row["revision"]}, {"$set": {
+            "snapshot": snapshot, "revision": revision, "updated_at": stamp,
+            "last_write": {"write_id": body["write_id"], "hash": request_hash, "receipt": receipt},
+        }})
+        if result.matched_count != 1:
+            current = await self._owned(draft_id, user)
+            if (current.get("last_write") or {}).get("hash") == request_hash:
+                return {**current["last_write"]["receipt"], "replayed": True}
+            fail(409, "recovery_conflict", "Another tab or device saved this draft. Your input has not replaced it.", current_revision=current["revision"])
+        return receipt
+
+    async def discard(self, draft_id, user, expected_revision):
+        _, keys, _ = configuration()
+        row = await self._owned(draft_id, user, active=False)
+        if row["state"] == "discarded" and row.get("discarded_revision") == expected_revision:
+            return {"draft_id": draft_id, "discarded": True, "revision": row["revision"]}
+        payload = self._decrypt_snapshot(row, _unwrap(row, keys))
+        if any(payload.get(key) for key in ("pendingCreate", "pendingSave", "sendAttempt", "submission", "attempts")):
+            fail(409, "recovery_submission_unresolved", "Check the submitted action's outcome before discarding its recovery copy.")
+        updated = await self.rows.find_one_and_update(
+            {"_id": row["_id"], "state": "active", "revision": expected_revision},
+            {"$set": {"state": "discarded", "discarded_at": now(), "discarded_revision": expected_revision}, "$inc": {"revision": 1}},
+            return_document=ReturnDocument.AFTER,
+        )
+        if updated is None:
+            fail(409, "recovery_conflict", "This draft changed before it could be discarded.", current_revision=row["revision"])
+        # Tombstone only: no key destruction, object deletion or invented TTL.
+        # Legal holds and physical disposition belong to the pinned policy.
+        return {"draft_id": draft_id, "discarded": True, "revision": updated["revision"]}

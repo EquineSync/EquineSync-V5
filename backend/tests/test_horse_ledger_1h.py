@@ -31,23 +31,26 @@ def test_horseops_draft_helper_is_local_field_only():
     assert "password" not in src.lower()
 
 
-def test_staff_daily_check_drawer_persists_and_clears_local_draft():
+def test_staff_daily_check_uses_authorized_private_recovery_before_queue_handoff():
     src = _read("frontend/src/pages/CareLedgerTab.jsx")
-    assert "buildHorseOpsDraftKey" in src
-    assert "daily-check-new-" in src
-    assert "daily-check-amend-" in src
-    assert "daily-check-draft-restored" in src
-    assert "saveHorseOpsDraft(draftKey" in src
-    assert "clearHorseOpsDraft(draftKey)" in src
+    assert 'adapter: "care_daily_check"' in src
+    assert "subjectId: horseId" in src and "sourceVersion:" in src
+    assert "await recovery.preserve(" in src
+    assert "submission: command" in src
+    assert "await recovery.complete()" in src
+    assert "<RecoveryStatus recovery={recovery}" in src
+    assert "saveHorseOpsDraft" not in src and "clearHorseOpsDraft" not in src
 
 
-def test_owner_request_drawer_persists_and_clears_local_draft():
+def test_owner_request_uses_private_recovery_and_reconciles_unknown_submission():
     src = _read("frontend/src/pages/OwnerCareLedger.jsx")
-    assert "buildHorseOpsDraftKey" in src
-    assert 'form: "owner-request"' in src
-    assert "owner-request-draft-restored" in src
-    assert "saveHorseOpsDraft(draftKey" in src
-    assert "clearHorseOpsDraft(draftKey)" in src
+    assert 'adapter: "owner_request"' in src
+    assert "subjectId: horseId" in src
+    assert "await recovery.preserve(" in src
+    assert "await recovery.complete()" in src
+    assert "owner-service-requests/create-receipts/" in src
+    assert "<RecoveryStatus recovery={recovery}" in src
+    assert "saveHorseOpsDraft" not in src and "clearHorseOpsDraft" not in src
 
 
 def test_mobile_drawers_have_safe_height_sticky_actions_and_tap_targets():

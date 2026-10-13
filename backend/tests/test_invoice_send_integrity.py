@@ -19,7 +19,7 @@ class UniqueAttempts(_Collection):
 def setup(monkeypatch):
     db = _FakeDB()
     db.invoice_send_attempts = UniqueAttempts()
-    db.users.rows.append({"id": "owner-1", "full_name": "Synthetic Owner"})
+    db.users.rows.append({"id": "owner-1", "full_name": "Synthetic Owner", "role": "horse_owner", "barn_id": "barn-1", "minor_status": "adult"})
     calls = []
 
     async def resolve(*args, **kwargs):
