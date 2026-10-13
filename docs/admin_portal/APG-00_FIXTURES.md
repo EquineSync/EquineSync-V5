@@ -122,6 +122,7 @@ One active writer. Each packet has its own branch and worktree, review session a
 | P01-E | ADM-005 | Durable audit policy for privileged reads/actions; dunning tick and email-pass audited; denials audited | P01-A, D-08 | medium / high |
 | P01-F | ADM-008 | One normalised MRR function shared by both surfaces; `plan_tier_code` mapping; fixture totals from section 2 | ADM-007, D-06 | medium / money |
 | P01-G | ADM-009 | Failed queries show unavailable/partial; configured is distinct from observed in integrations | ADM-001 | medium / medium |
+| P01-I (F-P01A-1) | ADM-002 follow-up | Horse-view minor-owner flag and audit classification correct (owner lookup gains `minor_status`); secrets still excluded | P01-A merged; required before APG-01 closes and before ADM-011 | small / minors + audit |
 | P03-GRANT (proposed; owner D-14) | new APG-03 row, or ADM-017 extension per D-14 | Restore a revoked horse-ledger grant through a grant policy (who may restore, owner consent) on the ADM-016 action contract | ADM-013, ADM-016, D-14 | medium / access |
 | P01-H | ADM-006 follow-through | Server-enforced section map; legacy billing double gate removed; route lock extended to all platform routes | D-02 | medium / access |
 

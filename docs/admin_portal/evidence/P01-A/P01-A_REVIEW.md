@@ -1,0 +1,38 @@
+# P01-A review and status record
+
+Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is not Founder acceptance, a GitHub approval, or merge/deployment authority. A record kept by the builder does not accept anything on the Founder's behalf.
+
+## Current technical recommendation: READY_FOR_FOUNDER_MERGE_DECISION (Codex, 13 Oct 2026)
+
+| Item | Value |
+|---|---|
+| Reviewed heads | P01-A code `a17054eb5d8de910dc829673ba9d214268973406`; PR #400 with evidence `fbbed3193b294139af6ff78e2719957ee29e4fdb`; APG records PR #399 `15cd5b0eef4c95fb9862cabe348ac6bfb8849464`; base `b4ee8ef` |
+| Recommendation | READY_FOR_FOUNDER_MERGE_DECISION for #400; no blocking defect introduced. **Not** full P01-A acceptance: staging evidence is still required |
+| Codex runs | 139 passed, 23 live-only deselected (11 modules: P01-A, Assist, admin/identity/role regressions, doc guards). Reviewer mutation (an in-memory reload restoring the account/member whole-row reads): 3 expected failures (QL-2, QL-4, real-server), 8 passes. APG-00 modules at `15cd5b0`: 14 passed. GitHub: six successful checks on each reviewed head |
+| Non-blocking notes | N-P01A-01 (stale "whole user row" wording in `docs/EQUINESYNC_ADMIN.md`) and N-P01A-02 (profile writer/key inventory) |
+| Tracked finding | F-P01A-1 (horse-view minor-owner flag and audit classification) |
+| Stored copies | `docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/`: report, evidence JSON, logs, JUnit, runner and mutation source. Codex `SHA256SUMS.txt` 11/11 OK. The stored mutation source is for reproduction only; **never run it against a deployed or customer datastore** |
+
+## Dispositions
+
+| Item | Disposition | Where |
+|---|---|---|
+| N-P01A-01 | Applied. The account row describes the explicit support fields, and "What never crosses" describes the query projections plus the recursive strip, with the `profile` limitation stated | `docs/EQUINESYNC_ADMIN.md` |
+| N-P01A-02 | Applied. Writer inventory (sign-up `auth.py:586` is the only production writer; `profile: Optional[dict]` accepts arbitrary keys), key sources, and the top-level location of current auth secrets. `profile` is not described as a closed schema, and scrubbing is not treated as query proof | `P01-A_PROFILE_INVENTORY.md` |
+| F-P01A-1 | Named follow-up packet **P01-I**. Owner: Claude Code builds, Codex reviews. Required before APG-01 closes and before ADM-011 or any broader sensitive-read completion claim. Tests: projection-respecting minor-owner fixture, response and audit flags, adult control, unknown status, continued secret exclusion, real-MongoDB variant. Not bundled into the reviewed P01-A code | `../../PACKET_P01-I_F-P01A-1.md` |
+
+## Merge and deployment record (observed facts)
+
+| Event | Detail |
+|---|---|
+| Founder decision | "Founder approves" (13 Oct 2026, builder session), the merge decision Codex's recommendation called for. Then: "Moving forward set PRs to auto merge as commits or squashes so they aren't completed incorrectly", and "update branch of 399 and set for auto merge as commit or squash which ever is needed" |
+| GitHub approvals observed before merge | #399 APPROVED and CLEAN at `15cd5b0`; #400 APPROVED and CLEAN at `fbbed31` (both by the Founder's reviewer account), all six checks SUCCESS on each |
+| #400 merged | A direct CLI merge was refused by the session's permission classifier; per the Founder's instruction, squash auto-merge was armed, pinned to `fbbed31`, and GitHub completed it at once as `b7d39b10e5650a5d69654d133330b50313c4f509` (single parent `b4ee8ef`). **`git diff fbbed31 b7d39b1` is empty**: main's tree equals the reviewed head |
+| Staging deploy | Deploy workflow run `38418556935` (push to main), job "Deploy Gate D app-development" success; Render deploy `dep-db74fvgm7kps73c0fpg0`; Vercel built `b7d39b1` (deployment `54kS2zXLoa4RWFxbuQY2B9wAsvBU`). This is a pipeline record, **not** staging verification |
+| #399 | Updated by merging main into the branch (`4f4e925`; the button was not used). Approval retained; squash auto-merge pinned to `4f4e925`; GitHub merged it after CI (six checks pass) as `67c341e2a49bb42592b1aaa273777c43be0e8917` at 15:12:47Z. **`git diff 4f4e925 67c341e` is empty** |
+| Production | Not promoted; no promotion is authorized by this work |
+
+## Status
+
+- **ADM-002:** In progress. The code is merged and on staging. **Staging specimens are pending** (plan: `P01-A_STAGING_SPECIMEN_PLAN.md`), and so is Founder acceptance of the packet.
+- **APG-01:** open.

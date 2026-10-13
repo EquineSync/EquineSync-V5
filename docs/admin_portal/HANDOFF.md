@@ -1,8 +1,8 @@
 # EquineSync Admin build: handoff (read first, update last)
 
 **Roles:** builder **Claude Code**; reviewer **Codex** (the Founder's assignment, 13 Oct 2026; Codex cites it as plan Revision 3.1, whose text is not in this repository). One active writer.
-**Active writer:** Claude Code. Records: worktree `.claude/worktrees/admin-apg00`, branch `claude/admin-portal-apg-00` (PR #399, not merged). P01-A: its own worktree and branch.
-**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026 (`APG-00_GATE_CLOSURE.md`). Next: APG-01 / ADM-002 / P01-A rev 2, on its own branch `claude/admin-portal-p01a`.
+**Active writer:** Claude Code. #399 merged as `67c341e`, so these records are on main; this follow-up is on branch `claude/admin-portal-records-2`. Merges: squash auto-merge to main pinned to the reviewed head (Founder instruction, 13 Oct).
+**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open: ADM-002 / P01-A **merged** (`b7d39b1`, #400) and on staging; staging specimens await the Founder's go (`evidence/P01-A/P01-A_STAGING_SPECIMEN_PLAN.md`); follow-up P01-I (F-P01A-1) is planned.
 **Source baseline:** `b4ee8ef` (`origin/main`, 13 Oct 2026). Production `45e02ee` (code = `2f86de3`). Staging `b4ee8ef`.
 **Document identity:** reviewed set `a5fca9ad…` = `2f5efc6`; corrected set `bfb2d49d…` = `efe7ab1` (Codex re-reviewed: READY_FOR_FOUNDER_ACCEPTANCE); rev 3 (N-01/N-02 wording plus review record) = the next commit, whose hash is in its commit message.
 **Review state:** Codex re-review of `efe7ab1`: READY_FOR_FOUNDER_ACCEPTANCE. Rev 3 (`98d27c3`) applied N-01/N-02 wording only. **Founder acceptance recorded:** D-11 and D-13, "Once changes above made - founder approved", 13 Oct 2026. Not merge, release or deployment authority. Historical reviews in `APG-00_REVIEW.md`.
@@ -88,6 +88,7 @@ Present (13): Dashboard, Users, Platform Roles, Facilities, Horses, Subscription
 
 ## Next actions
 
-1. **P01-A built:** PR #400 (code `a17054e`, evidence `fbbed31`), ready for Codex code review. Finding F-P01A-1 (owner lookup lacks `minor_status`) is proposed as a separate small packet.
-2. **Codex** reviews P01-A. It reviews only and does not write.
-3. **Founder decisions still open:** D-12 (merge PR #399; also needs GitHub's required approval); D-03, D-06, D-08 and D-02 before P01-D, P01-F, P01-E and P01-H; D-14 deferred to the grant-restoration packet; D-01/D-01b/D-01c before trusted metric publication.
+1. **Founder:** go/no-go for the staging specimen capture (synthetic fixture writes to the staging database, plus a staging platform login). See the plan.
+2. **Codex:** delta review of this records follow-up: the N-P01A-01/02 docs, the P01-A review record, the P01-I packet and the backlog update.
+3. **Claude Code:** P01-I, P01-B (ADM-004) and P01-C (ADM-003 part 1) are dependency-ready and need no open decision; P01-G (ADM-009) likewise.
+4. **Decisions still open:** D-03, D-06, D-08, D-02 (for P01-D, P01-F, P01-E, P01-H); D-14 deferred.
