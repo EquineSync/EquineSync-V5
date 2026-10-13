@@ -231,6 +231,18 @@ export class ProtectedDraftSession {
     this.mirroring = true;
     const sent = this.record;
     try {
+      // Encryption/IndexedDB commit may overlap the prior network receipt.
+      // Rebase only against a revision already acknowledged to this session;
+      // a genuine external 409 still stops below without fetching/overwriting.
+      if (sent.expected_revision < this.revision) {
+        await this.write(this.latest);
+        return;
+      }
+      if (sent.expected_revision > this.revision) {
+        this.conflicted = true;
+        this.state("conflict", "This private revision needs review before it can be synchronized.");
+        return;
+      }
       const { data } = await this.api.put(`/recovery-drafts/${this.id}`, {
         expected_revision: sent.expected_revision, write_id: sent.write_id,
         nonce_b64: sent.nonce_b64, ciphertext_b64: sent.ciphertext_b64,
@@ -241,7 +253,7 @@ export class ProtectedDraftSession {
         const acknowledged = { ...sent, acknowledged: true };
         await this.journal.acknowledge(acknowledged);
         // A newer local write may have completed during this transaction.
-        if (this.record?.write_id === sent.write_id) { this.record = acknowledged; if (!this.conflicted) this.state("account"); }
+        if (this.record?.write_id === sent.write_id) { this.record = acknowledged; if (!this.conflicted && sent.sequence === this.sequence) this.state("account"); }
       } else {
         // A local edit committed while this network write was pending. Rebase
         // only this writer's latest raw value after the known server receipt.
@@ -262,9 +274,11 @@ export class ProtectedDraftSession {
     await this.localChain;
     for (let attempt = 0; this.record && !this.record.acknowledged && attempt < 10; attempt += 1) {
       const before = this.record.write_id;
-      await this.mirror();
+      const task = this.mirror();
+      await task;
       await this.localChain;
-      if (this.conflicted || this.locked || (before === this.record?.write_id && !this.record?.acknowledged)) throw new Error("Private account synchronization needs attention.");
+      const nextMirrorPending = this.mirrorTask && this.mirrorTask !== task;
+      if (this.conflicted || this.locked || (before === this.record?.write_id && !this.record?.acknowledged && !nextMirrorPending)) throw new Error("Private account synchronization needs attention.");
     }
     if (this.record && !this.record.acknowledged) throw new Error("Private account synchronization needs attention.");
   }

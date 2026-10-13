@@ -236,3 +236,29 @@ test("a late offline edit after another tab completes remains decryptable and he
   expect((await reopened.readConflicts()).some((copy) => copy.value.sourceText === "late separate input")).toBe(true);
   expect(f.api.delete).not.toHaveBeenCalled(); await late.seal(); await reopened.seal();
 });
+
+test("own mirror acknowledgment during a later local commit rebases without a false conflict", async () => {
+  const f = fixture(); await open(f.session);
+  const network = deferred(), enteredCommit = deferred(), releaseCommit = deferred();
+  const realPut = f.api.put.getMockImplementation();
+  f.api.put.mockImplementationOnce(() => network.promise);
+  await f.session.write({ sourceText: "first" });
+  const firstRequest = f.api.put.mock.calls[0];
+  const realCommit = f.journal.put.getMockImplementation();
+  f.journal.put.mockImplementationOnce(async (record) => {
+    enteredCommit.resolve(record); await releaseCommit.promise; return realCommit(record);
+  });
+  const writing = f.session.write({ sourceText: "last character" });
+  const pendingRecord = await enteredCommit.promise;
+  expect(pendingRecord.expected_revision).toBe(0);
+  network.resolve(await realPut(...firstRequest));
+  await f.session.mirror();
+  expect(f.session.revision).toBe(1);
+  expect(f.states.at(-1).status).toBe("preserving");
+  releaseCommit.resolve(); await writing; await f.session.synchronize();
+  expect(f.session.conflicted).toBe(false);
+  expect(f.api.put.mock.calls.map(([, body]) => body.expected_revision)).toEqual([0, 1]);
+  expect(await decryptDraft(f.session.key, binding, f.server.snapshot)).toEqual({ sourceText: "last character" });
+  expect(f.states.at(-1).status).toBe("account");
+  await f.session.seal();
+});
