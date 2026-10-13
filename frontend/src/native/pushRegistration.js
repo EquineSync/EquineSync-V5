@@ -108,7 +108,8 @@ const ensureTokenListener = async (messaging) => {
 export const disableNativePush = async () => {
   if (!isNativeShell()) return { disabled: false, reason: "not_native" };
   try {
-    const { data } = await api.post("/notifications/push-token/disable");
+    // F-37-1: name this device so the other phones keep their tokens.
+    const { data } = await api.post("/notifications/push-token/disable", { device_id: deviceId() });
     const messaging = await loadMessaging();
     if (messaging && typeof messaging.deleteToken === "function") {
       try { await messaging.deleteToken(); } catch { /* token already gone */ }
