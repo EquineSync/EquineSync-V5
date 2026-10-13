@@ -55,7 +55,10 @@ def test_first_login_role_destination_matrix_is_locked():
         # facility roles land on their dashboard, or facility setup while it
         # is incomplete; client and staff roles land on the role intake shell
         # until intake is complete, then on their dashboard.
-        'if (isPlatformAdmin(user)) return DASHBOARD_PATHS.platformAdmin;',
+        # 13 Oct 2026: a platform admin lands on the admin portal only while no
+        # barn has been chosen in the switcher; a chosen barn wins (FD-50).
+        'export const platformDashboardFirst = (user) => isPlatformAdmin(user) && !activeBarn.get();',
+        'if (platformDashboardFirst(user)) return DASHBOARD_PATHS.platformAdmin;',
         'if (role === "admin" || role === "barn_owner") return DASHBOARD_PATHS.facility;',
         'export const SETUP_ROUTE = "/setup/facility";',
         'export const LEGACY_SETUP_ROUTE = "/onboarding";',
