@@ -1,5 +1,6 @@
 import { isPlatformAdmin } from "./permissions";
-import { DASHBOARD_PATHS, SERVICE_PROVIDER_ROLES, SETUP_ROUTE, platformDashboardFirst } from "./roleLanding";
+import { DASHBOARD_PATHS, SERVICE_PROVIDER_ROLES, SETUP_ROUTE } from "./roleLanding";
+import { platformDashboardFirst } from "./roleLanding";
 
 const dashboardFor = (profile) => DASHBOARD_PATHS[profile] || "/dashboard";
 
