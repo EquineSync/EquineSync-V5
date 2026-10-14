@@ -47,3 +47,9 @@ test('draft links return trainers and role profiles to their actual editor', () 
   expect(privateDraftHome('role_profile_barn_owner')).toBe('/role-intake/barn-owner');
   expect(privateDraftHome('role_profile_staff')).toBe('/role-intake/staff');
 });
+
+test('restored active draft never implies a discard expiry deadline', async () => {
+  api.get.mockResolvedValue({ data: { items: [{ ...row, state: 'active', can_restore: false, restore_until: '2026-11-13' }] } });
+  mount(); await screen.findByRole('heading', { name: 'support ticket' });
+  expect(screen.queryByText(/Recovery window ends/)).toBeNull();
+});

@@ -17,6 +17,8 @@ from core.tenancy import resolve_barn_id
 
 
 def restore_until(row):
+    if row.get('state') != 'discarded':
+        return None
     stamp = _date(row.get('discarded_at'))
     return stamp + timedelta(days=SOFT_DELETE_RECOVERY_DAYS) if stamp else None
 

@@ -114,3 +114,10 @@ def test_real_mongo_catalogue_paging_scope_restore_collision_and_receipt_filter(
         finally:
             await mongo.drop_database(db.name);mongo.close()
     asyncio.run(check())
+
+
+def test_active_restored_draft_has_no_expiry_presentation():
+    from core.recovery_custody import restore_until
+    stamp = datetime.now(timezone.utc).isoformat()
+    assert restore_until({'state': 'discarded', 'discarded_at': stamp}) is not None
+    assert restore_until({'state': 'active', 'discarded_at': stamp}) is None
