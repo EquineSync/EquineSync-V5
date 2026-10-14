@@ -34,8 +34,8 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 
 ## Status
 
-- **ADM-002:** In progress. Code merged (`b7d39b1`); staging tooling approved (`e21aed4`) and merged (`3ae9b7f`); **staging capture complete** (13 Oct 18:23Z). **Codex technically APPROVED the evidence records at `de7124c` (#403)**: the functional specimens pass within stated limits, and the sender evidence is bounded (zero matching log lines for the specified filters, service and window, with a positive control and zero fixture notifications; not proof that no mail was attempted). **Pending: the Founder's packet-acceptance decision.** P01-I is still required before APG-01 closes.
-- **APG-01:** open.
+- **ADM-002:** **Complete for its original Assist secret-exposure fix.** Founder accepted P01-A on 14 Oct 2026 within the reviewed scope and documented evidence limitations (D-15; record below). Code `b7d39b1`; staging tooling `3ae9b7f`; staging capture 13 Oct 18:23Z; evidence approved by Codex at `de7124c`. The sender evidence stays bounded as recorded: not proof that no mail was attempted. **P01-I / F-P01A-1 stays open**, owner and acceptance criteria unchanged; required before APG-01 closes and before ADM-011 or the broader sensitive-read workflow is considered complete.
+- **APG-01:** open (P01-I and the other APG-01 tasks remain).
 
 ## Codex delta review of the records follow-up #401: REWORK (13 Oct 2026)
 
@@ -121,3 +121,13 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 | Log receipt | Accepted as bounded, builder-retrieved evidence; must not be restated as proof that no mail was attempted |
 | Stored copy | `reviews/codex_pr403_approval_de7124c_2026-10-13/` (Codex `SHA256SUMS.txt` 13/13 OK) |
 | Not implied | Founder packet acceptance, APG-01 closure, production authority, or any decision about the staging operator `UAT_PLATFORM_LOGIN_GATE_D` (support_admin, no MFA; D-03 open) |
+
+## #403 merge and Founder packet acceptance (14 Oct 2026). Current
+
+| Item | Value |
+|---|---|
+| #403 merge | Squash auto-merge pinned to the final head `d9ee66e` (Founder: "Use squash auto-merge at d9ee66e"); GitHub merged it as `2614072`. `git diff d9ee66e 2614072` is empty: main's tree equals the approved head |
+| Founder decision | "Founder accepts P01-A within the reviewed scope and documented evidence limitations" (14 Oct 2026, builder session). Recorded as D-15 in `APG_DECISION_LOG.md` |
+| Effect | ADM-002 complete for its original Assist secret-exposure fix. The original evidence, the three manifests and the bounded mail conclusion are unchanged |
+| Still open | P01-I / F-P01A-1 (`PACKET_P01-I_F-P01A-1.md`, owner and acceptance criteria unchanged): required before APG-01 closes and before ADM-011 or the broader sensitive-read workflow is considered complete |
+| Not implied | APG-01 closure, production promotion, MFA policy (D-03), or the staging-operator decision |
