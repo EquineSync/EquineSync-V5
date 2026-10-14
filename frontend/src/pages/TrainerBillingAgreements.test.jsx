@@ -12,9 +12,17 @@ let mockOptions;
 jest.mock('../hooks/useProtectedDraft', () => ({ __esModule: true, default: (options) => { mockOptions = options; return { status: 'ready', ready: true, preserve: mockPreserve, complete: mockComplete }; } }));
 const workspace = { programs: [], agreements: [], payers: [{ id: 'payer', full_name: 'Adult rider' }], beneficiaries: [{ kind: 'rider', id: 'rider', name: 'No horse rider' }], can_review: true };
 const saved = { request_id: 'binding-request-001', program_id: '', program_name: 'Trainer program', agreement_id: '', payer_user_id: 'payer', subject: 'rider:rider', source_reference: 'source-123', source_version: '1', reviewed_terms: 'Two private lessons each week for the named rider.', price_cents: '30000', currency: 'USD', cadence: 'monthly', allowance_count: '2', allowance_unit: 'private lessons', allowance_period: 'weekly', effective_from: '2026-10-14', effective_through: '' };
-const page = () => <MemoryRouter><TrainerBillingAgreements /></MemoryRouter>;
+const page = () => <MemoryRouter initialEntries={['/billing/trainer-agreements']}><TrainerBillingAgreements /></MemoryRouter>;
 const restore = (value = { form: saved, pendingCreate: null }) => act(() => mockOptions.onRestore(value));
 beforeEach(() => { jest.clearAllMocks(); mockUser = { id: 'trainer', barn_id: 'barn', role: 'trainer', minor_status: 'adult' }; mockPreserve.mockResolvedValue(true); mockComplete.mockResolvedValue(true); api.get.mockImplementation(async () => ({ data: workspace })); });
+
+test.each([['trainer', '/dashboard/trainer'], ['rider', '/dashboard/rider']])('%s title and return paths require no facility invoice access', async (role, dashboard) => {
+  mockUser = { ...mockUser, role };
+  render(page());
+  expect(screen.getByTestId('feature-home-title')).toHaveAttribute('href', '/billing/trainer-agreements');
+  expect(screen.getByRole('link', { name: 'Back to dashboard' })).toHaveAttribute('href', dashboard);
+  await screen.findByText('Recorded agreements');
+});
 
 test('restored review keeps exact raw input but never approval or submission', async () => {
   render(page()); await screen.findByText('Record reviewed agreement'); restore();

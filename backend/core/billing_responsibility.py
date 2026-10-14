@@ -147,7 +147,7 @@ async def personal_invoices(db, user):
 
 
 async def capabilities(db, user):
-    empty = {'manage_invoices': False, 'manage_responsibilities': False, 'my_bills': False, 'review_responsibility': False}
+    empty = {'manage_invoices': False, 'manage_responsibilities': False, 'my_bills': False, 'review_responsibility': False, 'trainer_agreements': False}
     if billing_access.is_minor_account(user):
         return empty
     pending = await db[COLLECTION].find_one(barn_filter(user, {'payer_user_id': user['id'], 'status': 'pending'}), {'_id': 0, 'id': 1})
@@ -155,10 +155,12 @@ async def capabilities(db, user):
     adult = user.get('minor_status') == 'adult'
     provider_bill = await db.provider_invoices.find_one(barn_filter(user, {'owner_id': user['id'], 'status': {'$in': ['open', 'paid', 'refunded', 'void']}}), {'_id': 0, 'id': 1}) if adult else None
     purchase = await db.trainer_package_purchases.find_one(barn_filter(user, {'purchased_by_user_id': user['id']}), {'_id': 0, 'id': 1}) if adult else None
+    from core.trainer_billing_authority import can_discover_workspace
     return {'manage_invoices': user.get('role') in billing_access.STAFF_ROLES,
             'manage_responsibilities': user.get('role') in ISSUER_ROLES,
             'my_bills': user.get('role') in billing_access.PAYER_ROLES or (adult and (any(_active(r) for r in active) or bool(provider_bill) or bool(purchase))),
-            'review_responsibility': adult and bool(pending)}
+            'review_responsibility': adult and bool(pending),
+            'trainer_agreements': await can_discover_workspace(db, user)}
 
 
 async def payer_choices(db, user):

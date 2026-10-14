@@ -304,6 +304,40 @@ async def workspace(db, user):
         'held_reason': 'Trainer program invoice and payee integration is still required. Recording or accepting terms does not issue invoices or collect payment.'}
 
 
+async def can_discover_workspace(db, user):
+    """A navigation hint for the current trainer or exact current adult party.
+
+    This is deliberately separate from invoice read, issue and payment rights.
+    The workspace rechecks the same authority before returning any terms.
+    """
+    if user.get('minor_status') != 'adult':
+        return False
+    try:
+        await current_actor(db, user)
+    except HTTPException:
+        return False
+    if user.get('role') == 'trainer':
+        return True
+    rows = await db[AGREEMENTS].find(barn_filter(user, {'status': 'active',
+        'versions': {'$elemMatch': {'payer_user_id': user['id'], 'status': {'$in': ['pending', 'accepted']}}}}),
+        {'_id': 0, 'program_id': 1, 'versions': 1}).to_list(length=None)
+    for row in rows:
+        try:
+            await program(db, user, row['program_id'])
+        except HTTPException:
+            continue
+        for version in row['versions']:
+            if version['payer_user_id'] != user['id'] or version['status'] not in {'pending', 'accepted'}:
+                continue
+            try:
+                beneficiary = version['beneficiary']
+                await subject(db, user, user['id'], beneficiary['kind'], beneficiary['id'])
+            except HTTPException:
+                continue
+            return True
+    return False
+
+
 async def legacy_review(db, user, *, after='', limit=50):
     await require_trainer(db, user)
     # Attribution selects a content-free review inventory, never authority.

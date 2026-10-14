@@ -310,13 +310,23 @@ export const getRoleNavigation = (user) => {
   if (platformDashboardFirst(user)) return PLATFORM_NAVIGATION;
   let nav = barnNavigation(user);
   if (!isMinorAccount(user)) {
+    if (user?.billing_capabilities?.trainer_agreements) {
+      const sectionLabel = user?.role === "trainer" ? "Program" : "Personal";
+      const agreementEntry = item("/billing/trainer-agreements", "Trainer agreements", "documents");
+      nav = nav.some((section) => section.label === sectionLabel)
+        ? nav.map((section) => section.label === sectionLabel ? { ...section, items: [...section.items, agreementEntry] } : section)
+        : [...nav, { label: sectionLabel, items: [agreementEntry] }];
+    }
     const personal = isBillingPayer(user) || user?.billing_capabilities?.review_responsibility;
     if (personal) {
       nav = nav.map((section) => ({ ...section, items: section.items.map((entry) =>
         ["horse_owner", "parent"].includes(user?.role) && entry.label === "Billing" ? { ...entry, to: "/my-bills" }
           : user?.billing_capabilities?.manage_invoices && entry.to === "/billing" ? { ...entry, label: "Manage invoices" } : entry) }));
       if (!nav.some((section) => section.items.some((entry) => entry.to === "/my-bills"))) {
-        nav = [...nav, { label: "Personal", items: [item("/my-bills", "My bills", "billing")] }];
+        const billsEntry = item("/my-bills", "My bills", "billing");
+        nav = nav.some((section) => section.label === "Personal")
+          ? nav.map((section) => section.label === "Personal" ? { ...section, items: [...section.items, billsEntry] } : section)
+          : [...nav, { label: "Personal", items: [billsEntry] }];
       }
     }
     if (user?.billing_capabilities?.manage_responsibilities) {

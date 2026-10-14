@@ -7,7 +7,7 @@ const HOMES = [
   "/stall-map", "/barn-locations", "/arena-schedule", "/waitlist", "/pasture-schedule",
   "/feed", "/inventory", "/equipment", "/health-reminders", "/health-documents",
   "/health-care-logs", "/weight-trends", "/billing", "/my-bills", "/billing/responsibilities",
-  "/billing/subscription", "/review-queue", "/payments", "/recurring-billing",
+  "/billing/subscription", "/billing/trainer-agreements", "/review-queue", "/payments", "/recurring-billing",
   "/expenses", "/financial-dashboard", "/incidents", "/shows", "/staff",
   "/handoff-reports", "/time-clock", "/messaging", "/forms-signatures",
   "/emergency-contacts", "/emergency-workflows", "/training-plans", "/ride-gps",

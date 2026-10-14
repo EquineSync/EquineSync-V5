@@ -93,3 +93,18 @@ test("accepted adult payer and mixed staff have separate personal and management
   expect(staff.find((entry) => entry.label === "Manage invoices")?.to).toBe("/billing");
   expect(staff.find((entry) => entry.label === "My bills")?.to).toBe("/my-bills");
 });
+
+test("trainer agreement discovery is separate from facility invoice and payment access", () => {
+  const { getRoleNavigation } = require("./roleNavigation");
+  const navFor = (role, caps = {}, minor_status = "adult") => getRoleNavigation({ id: "actor", role, barn_id: "barn", minor_status, billing_capabilities: caps });
+  const trainer = navFor("trainer", { trainer_agreements: true });
+  expect(trainer.find((section) => section.label === "Program").items.find((entry) => entry.label === "Trainer agreements")?.to).toBe("/billing/trainer-agreements");
+  expect(trainer.flatMap((section) => section.items).some((entry) => entry.to === "/billing")).toBe(false);
+  const pendingPayer = navFor("rider", { trainer_agreements: true });
+  expect(pendingPayer.flatMap((section) => section.items).map((entry) => entry.to)).toContain("/billing/trainer-agreements");
+  expect(pendingPayer.flatMap((section) => section.items).some((entry) => ["/billing", "/my-bills"].includes(entry.to))).toBe(false);
+  for (const nav of [navFor("rider"), navFor("rider", { trainer_agreements: true }, "minor_13_to_17"), navFor("trainer", { trainer_agreements: true }, "unknown")]) {
+    expect(nav.flatMap((section) => section.items).some((entry) => entry.to === "/billing/trainer-agreements")).toBe(false);
+  }
+  expect(navFor("rider", { trainer_agreements: true, my_bills: true }).filter((section) => section.label === "Personal")).toHaveLength(1);
+});

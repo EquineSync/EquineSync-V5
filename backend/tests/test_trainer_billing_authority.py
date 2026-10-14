@@ -96,6 +96,25 @@ def test_no_horse_rider_exact_acceptance_and_receipt_without_effects(monkeypatch
     asyncio.run(scenario(run, monkeypatch))
 
 
+def test_exact_current_parties_discover_agreements_without_invoice_or_payment_rights(monkeypatch):
+    async def run(c, db, actors, holder):
+        caps = await tba.br.capabilities(db, actors['trainer'])
+        assert caps['trainer_agreements'] and not caps['my_bills']
+        assert not (await tba.br.capabilities(db, actors['payer']))['trainer_agreements']
+        row = await create(c)
+        caps = await tba.br.capabilities(db, actors['payer'])
+        assert caps['trainer_agreements'] and not caps['my_bills'] and not caps['manage_invoices']
+        assert not (await tba.br.capabilities(db, actors['facility']))['trainer_agreements']
+        holder['actor'] = actors['payer']
+        assert (await c.post(f"/api/billing/trainer-bindings/agreements/{row['agreement_id']}/respond", json={'version': 1, 'accept': True, 'confirmed': True})).status_code == 200
+        assert (await tba.br.capabilities(db, actors['payer']))['trainer_agreements']
+        await db[tba.PROGRAMS].update_one({'id': row['program_id']}, {'$set': {'status': 'revoked'}})
+        assert not (await tba.br.capabilities(db, actors['payer']))['trainer_agreements']
+        await db.users.update_one({'id': 'trainer'}, {'$set': {'role': 'rider'}})
+        assert not (await tba.br.capabilities(db, actors['trainer']))['trainer_agreements']
+    asyncio.run(scenario(run, monkeypatch))
+
+
 def test_concurrent_duplicate_request_single_binding_and_payload_conflict(monkeypatch):
     async def run(c, db, actors, holder):
         results = await asyncio.gather(*[c.post('/api/billing/trainer-bindings', json=terms()) for _ in range(5)])
@@ -141,9 +160,11 @@ def test_guardian_acceptance_requires_current_verified_link(monkeypatch):
         assert (await c.post('/api/billing/trainer-bindings', json=terms(**changes))).status_code == 409
         await db.guardian_links.insert_one({'id': 'guardian-link', 'barn_id': 'barn', 'student_profile_id': 'child', 'guardian_user_id': 'guardian', 'status': 'active'})
         row = await accepted(c, actors, holder, **changes)
+        assert (await tba.br.capabilities(db, actors['guardian']))['trainer_agreements']
         resolved = await tba.resolve_binding(db, actors['trainer'], record(row, owner_id='guardian', beneficiary=changes['beneficiary']), action='read_issuer', service_from=date.today().isoformat())
         assert not resolved['effect_ready']
         await db.guardian_links.update_one({'id': 'guardian-link'}, {'$set': {'status': 'revoked'}})
+        assert not (await tba.br.capabilities(db, actors['guardian']))['trainer_agreements']
         with pytest.raises(HTTPException):
             await tba.resolve_binding(db, actors['trainer'], record(row, owner_id='guardian', beneficiary=changes['beneficiary']), action='issue_invoice', service_from=date.today().isoformat())
     asyncio.run(scenario(run, monkeypatch))

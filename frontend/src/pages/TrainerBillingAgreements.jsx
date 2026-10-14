@@ -6,6 +6,8 @@ import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { isMinorAccount } from "../lib/billingAccess";
+import FeatureHomeTitle from "../components/FeatureHomeTitle";
+import { resolveDashboardPath } from "../lib/roleLanding";
 
 const fresh = () => ({ request_id: globalThis.crypto?.randomUUID?.() || `agreement-${Date.now()}-${Math.random().toString(36).slice(2)}`, program_id: "", program_name: "", agreement_id: "", payer_user_id: "", subject: "", source_reference: "", source_version: "", reviewed_terms: "", price_cents: "", currency: "USD", cadence: "monthly", allowance_count: "0", allowance_unit: "lessons", allowance_period: "not_included", effective_from: new Date().toISOString().slice(0, 10), effective_through: "" });
 const detail = (e, fallback) => typeof e?.response?.data?.detail === "string" ? e.response.data.detail : fallback;
@@ -115,8 +117,8 @@ function Workspace({ user, barnId }) {
   if (locked) return <p>Protected agreement details are locked. Reopen this page after signing in again.</p>;
   const input = "block w-full border rounded px-3 py-2 mt-1";
   return <main className="max-w-4xl mx-auto p-5">
-    <h1 className="font-display text-3xl">Trainer agreements</h1>
-    <Link to={canReview ? "/billing" : "/my-bills"} className="inline-block my-3">Back to Billing</Link>
+    <h1 className="font-display text-3xl"><FeatureHomeTitle>Trainer agreements</FeatureHomeTitle></h1>
+    <Link to={resolveDashboardPath(user)} className="inline-block my-3">Back to dashboard</Link>
     <p>Review the program, services, adult payer and exact agreement version. These records are separate from the host facility&apos;s billing.</p>
     <p className="my-3" role="note">Recording or accepting terms does not issue an invoice, collect payment, enable scheduled billing or grant access to earlier invoices. Trainer invoice and payment support is still awaiting implementation.</p>
     {error && <p role="alert" className="my-3">{error}</p>}
