@@ -1,0 +1,794 @@
+{
+  "head": "c654f054f84d56193026885110ba5ef74646bb45",
+  "source": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/scripts/apg_staging_operator_verify.py",
+  "source_sha256": "01c006939f1c82195cd45041e8fc1ce00cbb2579c357211417a6c1488fed7a00",
+  "python": "3.11.16 (main, Aug 12 2026, 23:03:19) [Clang 21.0.0 (clang-2100.1.1.101)]",
+  "scope": "Six targeted local subprocess probes: actual SIGINT and SIGTERM, fake DB/HTTP, 0.2s deferral, delayed fake-server insert. No network or real database. Prior unchanged signal-path coverage at d37759b is carried forward explicitly; default20s bound not rerun.",
+  "assertions": "all passed",
+  "cases": [
+    {
+      "name": "late_insert_SIGINT",
+      "phase": "late_insert",
+      "signals": [
+        "SIGINT"
+      ],
+      "events_seen": [
+        "login_in_flight",
+        "server_insert_after_cleanup"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "sign-in in flight; interrupt deferred until its response or 0.2s\n",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T12:28:19+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "FAIL",
+              "detail": "no response"
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_user_email",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "session_revoked",
+              "result": "FAIL",
+              "detail": "unknown: login outcome uncertain and no attributable row visible yet"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGINT"
+              ]
+            }
+          ],
+          "diagnostics": [
+            {
+              "phase": "login",
+              "type": "DeferralExpired"
+            }
+          ],
+          "session": {
+            "state": "unknown: login outcome uncertain and no attributable row visible yet",
+            "attributed_rows": 0
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "login_uncertain": {
+            "reason": "deferral_expired",
+            "meaning": "the server may still have issued a session; see recovery"
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "recovery": "python scripts/apg_staging_operator_verify.py --recover-run 0123456789abcdef0123456789abcdef (revokes only this run's attributed rows; a row the marker never reached cannot be found this way)",
+          "finished_at": "2026-10-14T12:28:20+00:00",
+          "passed": false
+        },
+        "events": [
+          "login_in_flight",
+          "server_insert_after_cleanup"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": false,
+        "this_session_created": true,
+        "this_session_revoked": false,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.2042363749933429,
+        "defer_seconds": 0.2,
+        "late_row_explicit_recovery": {
+          "mode": "recover",
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "active_rows_found": 1,
+          "revoked_confirmed": 1,
+          "remaining_active": 0,
+          "outcome": "recovered"
+        },
+        "late_row_revoked_after_explicit_recovery": true
+      }
+    },
+    {
+      "name": "hung_login_reconciled_SIGINT",
+      "phase": "hung_login",
+      "signals": [
+        "SIGINT"
+      ],
+      "events_seen": [
+        "login_in_flight"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "sign-in in flight; interrupt deferred until its response or 0.2s\n",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T12:28:20+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "FAIL",
+              "detail": "no response"
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_user_email",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "session_revoked",
+              "result": "FAIL",
+              "detail": "confirmed"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGINT"
+              ]
+            }
+          ],
+          "diagnostics": [
+            {
+              "phase": "login",
+              "type": "DeferralExpired"
+            }
+          ],
+          "session": {
+            "state": "confirmed",
+            "attributed_rows": 1,
+            "reconciled_rows": 1
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "login_uncertain": {
+            "reason": "deferral_expired",
+            "meaning": "the server may still have issued a session; see recovery"
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "recovery": "python scripts/apg_staging_operator_verify.py --recover-run 0123456789abcdef0123456789abcdef (revokes only this run's attributed rows; a row the marker never reached cannot be found this way)",
+          "finished_at": "2026-10-14T12:28:20+00:00",
+          "passed": false
+        },
+        "events": [
+          "login_in_flight"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": false,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.20423133301665075,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "transport_no_rows",
+      "phase": "transport_no_rows",
+      "signals": [],
+      "events_seen": [],
+      "process_returncode": 1,
+      "timed_out": false,
+      "stderr": "",
+      "record": {
+        "code": 1,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T12:28:20+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "FAIL",
+              "detail": "no response"
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_user_email",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "session_revoked",
+              "result": "FAIL",
+              "detail": "unknown: login outcome uncertain and no attributable row visible yet"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "PASS",
+              "detail": ""
+            }
+          ],
+          "diagnostics": [
+            {
+              "phase": "login",
+              "type": "ConnectionError"
+            }
+          ],
+          "session": {
+            "state": "unknown: login outcome uncertain and no attributable row visible yet",
+            "attributed_rows": 0
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "login_uncertain": {
+            "reason": "transport_error",
+            "meaning": "the server may still have issued a session; see recovery"
+          },
+          "outcome": "failed_login",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "recovery": "python scripts/apg_staging_operator_verify.py --recover-run 0123456789abcdef0123456789abcdef (revokes only this run's attributed rows; a row the marker never reached cannot be found this way)",
+          "finished_at": "2026-10-14T12:28:20+00:00",
+          "passed": false
+        },
+        "events": [],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": false,
+        "this_session_created": false,
+        "this_session_revoked": null,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.0020305420039221644,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "transport_reconciled",
+      "phase": "transport_reconciled",
+      "signals": [],
+      "events_seen": [],
+      "process_returncode": 1,
+      "timed_out": false,
+      "stderr": "",
+      "record": {
+        "code": 1,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T12:28:20+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "FAIL",
+              "detail": "no response"
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_user_email",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "session_revoked",
+              "result": "FAIL",
+              "detail": "confirmed"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "PASS",
+              "detail": ""
+            }
+          ],
+          "diagnostics": [
+            {
+              "phase": "login",
+              "type": "ConnectionError"
+            }
+          ],
+          "session": {
+            "state": "confirmed",
+            "attributed_rows": 1,
+            "reconciled_rows": 1
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "login_uncertain": {
+            "reason": "transport_error",
+            "meaning": "the server may still have issued a session; see recovery"
+          },
+          "outcome": "failed_login",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "recovery": "python scripts/apg_staging_operator_verify.py --recover-run 0123456789abcdef0123456789abcdef (revokes only this run's attributed rows; a row the marker never reached cannot be found this way)",
+          "finished_at": "2026-10-14T12:28:20+00:00",
+          "passed": false
+        },
+        "events": [],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": false,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.0029550000035669655,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "transport_after_read_error",
+      "phase": "transport_after_read_error",
+      "signals": [],
+      "events_seen": [],
+      "process_returncode": 1,
+      "timed_out": false,
+      "stderr": "",
+      "record": {
+        "code": 1,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T12:28:21+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "FAIL",
+              "detail": "no response"
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_user_email",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "session_revoked",
+              "result": "FAIL",
+              "detail": "confirmed"
+            },
+            {
+              "name": "after_state_read",
+              "result": "FAIL",
+              "detail": "unknown"
+            },
+            {
+              "name": "no_interrupt",
+              "result": "PASS",
+              "detail": ""
+            }
+          ],
+          "diagnostics": [
+            {
+              "phase": "login",
+              "type": "ConnectionError"
+            },
+            {
+              "phase": "after",
+              "type": "OSError"
+            }
+          ],
+          "session": {
+            "state": "confirmed",
+            "attributed_rows": 1,
+            "reconciled_rows": 1
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "login_uncertain": {
+            "reason": "transport_error",
+            "meaning": "the server may still have issued a session; see recovery"
+          },
+          "outcome": "failed_login",
+          "recovery": "python scripts/apg_staging_operator_verify.py --recover-run 0123456789abcdef0123456789abcdef",
+          "finished_at": "2026-10-14T12:28:21+00:00",
+          "passed": false
+        },
+        "events": [],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": false,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.004662499995902181,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "recover_SIGTERM",
+      "phase": "recover_signal",
+      "signals": [
+        "SIGTERM"
+      ],
+      "events_seen": [
+        "recovery_update"
+      ],
+      "process_returncode": 0,
+      "timed_out": false,
+      "stderr": "cleanup in progress; interrupt noted, cleanup continues\n",
+      "record": {
+        "code": 0,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "mode": "recover",
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "active_rows_found": 1,
+          "revoked_confirmed": 1,
+          "remaining_active": 0,
+          "outcome": "recovered",
+          "interrupt_noted": [
+            "SIGTERM"
+          ],
+          "passed": true
+        },
+        "events": [
+          "recovery_update"
+        ],
+        "db_closed": true,
+        "http_closed": false,
+        "login_attempted": false,
+        "logout_attempted": false,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.5042713340080809,
+        "defer_seconds": 0.2
+      }
+    }
+  ]
+}
