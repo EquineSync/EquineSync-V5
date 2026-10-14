@@ -406,6 +406,36 @@ def test_pinned_module_fields_and_write_permissions_match_current_command_source
     assert "quick_add_supply_inventory" not in recovery.FIELDS
 
 
+def _require_local_test_mongo(uri):
+    from urllib.parse import urlsplit
+    try:
+        target = urlsplit(uri)
+        valid = (target.scheme == "mongodb" and target.hostname in {"127.0.0.1", "localhost", "::1"}
+                 and not target.username and not target.password and "," not in target.netloc
+                 and (target.port is None or 0 < target.port <= 65535))
+    except ValueError:
+        valid = False
+    assert valid, "Only an explicit credential-free single loopback Mongo test server is allowed"
+
+
+@pytest.mark.parametrize("uri", [
+    "mongodb://localhost:27017", "mongodb://127.0.0.1:28073/",
+    "mongodb://127.0.0.1:28072/?replicaSet=esIntegrityLocal", "mongodb://[::1]:27017/",
+])
+def test_local_mongo_guard_accepts_explicit_loopback_ci_and_developer_servers(uri):
+    _require_local_test_mongo(uri)
+
+
+@pytest.mark.parametrize("uri", [
+    "mongodb://remote.example:27017", "mongodb+srv://localhost/", "https://localhost:27017",
+    "mongodb://user:password@localhost:27017", "mongodb://localhost:27017,remote.example:27017/",
+    "mongodb://localhost:invalid/", "mongodb://127.0.0.1:99999/", "mongodb://127.0.0.1:0/",
+])
+def test_local_mongo_guard_rejects_remote_credentials_multiple_hosts_and_invalid_ports(uri):
+    with pytest.raises(AssertionError):
+        _require_local_test_mongo(uri)
+
+
 def test_real_mongo_concurrency_and_authorized_discovery(monkeypatch):
     """Opt-in isolated local database; never contacts configured production DB."""
     import os
@@ -413,13 +443,15 @@ def test_real_mongo_concurrency_and_authorized_discovery(monkeypatch):
     uri = os.environ.get("INPUT_RECOVERY_TEST_MONGO_URL")
     if not uri:
         pytest.skip("Set INPUT_RECOVERY_TEST_MONGO_URL to an isolated local Mongo instance")
-    assert uri.startswith("mongodb://127.0.0.1:28072/"), "Only the designated local test replica is allowed"
+    _require_local_test_mongo(uri)
     from motor.motor_asyncio import AsyncIOMotorClient
     from fastapi import HTTPException
     from routes.ai_assistant import _output_version
 
     async def run():
-        connection = AsyncIOMotorClient(uri, serverSelectionTimeoutMS=2000)
+        # Direct connection prevents a local seed from discovering remote
+        # replica members. Both CI's standalone and local primary are valid.
+        connection = AsyncIOMotorClient(uri, serverSelectionTimeoutMS=2000, directConnection=True)
         database_name = "es_input_recovery_test_" + uuid.uuid4().hex
         db = connection[database_name]
         store = recovery.RecoveryStore(db)
