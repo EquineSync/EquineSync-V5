@@ -9,6 +9,7 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDa
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "me", role: "barn_manager" } }) }));
 jest.mock("../lib/uploads", () => ({ sha256Hex: jest.fn(), putToIntent: jest.fn() }));
 
+jest.mock("../hooks/usePrivateAttachments",()=>({__esModule:true,default:()=>({files:[],ready:true,busy:false,clearDisplay:()=>{}})}));
 import { toast } from "sonner";
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({ ready: true, status: "ready", preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true) }) }));
 import { api } from "../lib/api";

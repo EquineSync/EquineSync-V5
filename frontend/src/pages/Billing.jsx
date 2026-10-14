@@ -1,3 +1,4 @@
+import InvoiceFinancialReview from "../components/InvoiceFinancialReview";
 import { Link } from "react-router-dom";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
@@ -61,7 +62,7 @@ const deliveryTone = (inv) => {
   return statusTone(inv.status);
 };
 
-function InvoiceRow({ inv, onPay, onSend, sending }) {
+function InvoiceRow({ inv, onPay, onSend, sending, onChanged }) {
   const [open, setOpen] = useState(false);
   const d = normalizeInvoiceForDisplay(inv);
   const pastDue = isPastDue(inv);
@@ -92,7 +93,7 @@ function InvoiceRow({ inv, onPay, onSend, sending }) {
             {sending ? "Working…" : inv.sent_at ? "Send again" : "Send"}
           </button>
         )}
-        {inv.status !== "paid" && inv.status !== "draft" && (
+        {!inv.financial_ledger && inv.status !== "paid" && inv.status !== "draft" && (
           <button onClick={() => onPay(inv.id)} data-testid={`pay-${inv.id}`} className="btn-secondary !py-1.5 !px-4 text-[12.5px] shrink-0">Mark Paid</button>
         )}
       </div>
@@ -102,6 +103,7 @@ function InvoiceRow({ inv, onPay, onSend, sending }) {
           {inv.notes && <div className="text-[12.5px] text-equine-inkMuted mb-2">{inv.notes}</div>}
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines} />
           <InvoiceBreakdown invoiceId={inv.id} {...d} />
+          {inv.status !== "draft" && <InvoiceFinancialReview invoice={inv} onChanged={onChanged} />}
         </div>
       )}
     </div>
@@ -533,7 +535,7 @@ export default function Billing() {
                 <div className="text-[12.5px] text-equine-inkMuted">Outstanding</div>
                 <div className="font-display text-xl text-equine-ink w-24 text-right">{money(g.outstanding)}</div>
               </button>
-              {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onPay={pay} onSend={send} sending={sending[inv.id]} />)}</div>}
+              {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onPay={pay} onChanged={load} onSend={send} sending={sending[inv.id]} />)}</div>}
             </div>
           );
         })}

@@ -438,6 +438,8 @@ class TaskEngine:
 
     async def _record_task_evidence(self, task: dict, completion: dict, body: CompleteBody,
                                     user: dict, tenant_id: str, barn_id: str) -> List[dict]:
+        from core.recovery_attachments import accept_task_references
+        await accept_task_references(self.db, user, task["id"], completion["id"], body.evidence_attachments)
         rows: List[dict] = []
         linked_horse_ids = list(task.get("linked_horse_ids") or [])
         now = iso(now_utc())
@@ -471,6 +473,8 @@ class TaskEngine:
                 "evidence_type": item.get("type") or "attachment",
                 "media_id": item.get("media_id"),
                 "document_url": item.get("document_url") or item.get("url"),
+                "private_draft_id": item.get("private_draft_id"),
+                "private_attachment_id": item.get("private_attachment_id"),
                 "label": item.get("label"),
                 "metadata": item.get("metadata") or {},
                 "source": "task_completion",
@@ -667,6 +671,9 @@ class TaskEngine:
         )
         if existing:
             return {"task": task, "completion": existing, "deduped": True}
+
+        from core.recovery_attachments import validate_task_references
+        await validate_task_references(self.db, user, task_id, body.evidence_attachments)
 
         canonical = await self.db.task_completions.find_one(
             {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,

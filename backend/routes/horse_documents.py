@@ -99,6 +99,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def download_document(horse_id: str, document_id: str, request: Request, user=Depends(get_current_user)):
         horse, viewer = await hdocs.resolve_horse_for_reader(db, user, horse_id)
         row = await hdocs.document_for_read(db, horse, document_id)
+        if row.get("storage_provider") == "protected_recovery":
+            from core.recovery_attachments import raw_file
+            from fastapi.responses import Response
+            from urllib.parse import quote
+            if row.get("status") not in {hdocs.STATUS_UPLOADED,hdocs.STATUS_DECLINED}:
+                raise hdocs.HTTPException(409, "This document is not available for download")
+            metadata,content=await raw_file(db,row["private_draft_id"],row["private_attachment_id"])
+            return Response(content,media_type=metadata["type"],headers={"Cache-Control":"no-store, private","Content-Disposition":"attachment; filename*=UTF-8''"+quote(metadata["name"])})
         result = hdocs.read_url(row)
         await audit.record(
             action="horse.document.read", user=user, request=request, barn_id=row.get("barn_id"),
@@ -106,6 +114,39 @@ def build_router(*, db, get_current_user) -> APIRouter:
             metadata={"horse_id": horse_id, "kind": row.get("kind"), "viewer": viewer},
         )
         return result
+
+    @router.post("/horses/{horse_id}/documents/{document_id}/share")
+    async def share_document(horse_id: str, document_id: str, request: Request, user=Depends(get_current_user)):
+        import secrets,hashlib
+        from datetime import datetime,timedelta,timezone
+        horse,viewer=await hdocs.resolve_horse_for_reader(db,user,horse_id)
+        row=await hdocs.document_for_read(db,horse,document_id)
+        if row.get('storage_provider')!='protected_recovery':return hdocs.read_url(row)
+        if row.get('status') not in {hdocs.STATUS_UPLOADED,hdocs.STATUS_DECLINED}:raise hdocs.HTTPException(409,'Document is not available for sharing')
+        token=secrets.token_urlsafe(32)
+        await db.private_document_share_links.insert_one({'_id':hashlib.sha256(token.encode()).hexdigest(),'horse_id':horse_id,'document_id':document_id,'shared_by':user['id'],'expires_at':(datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat()})
+        await audit.record(action='horse.document.share',user=user,request=request,barn_id=row.get('barn_id'),resource_type='horse_document',resource_id=document_id,metadata={'horse_id':horse_id,'viewer':viewer})
+        return {'url':str(request.base_url).rstrip('/')+'/api/shared-horse-document/'+token,'ttl_minutes':15}
+
+    @router.get('/shared-horse-document/{token}')
+    async def shared_document(token:str):
+        import hashlib
+        from datetime import datetime,timezone
+        from core.recovery_disposition import _date
+        from core.recovery_attachments import raw_file
+        from fastapi.responses import Response
+        from urllib.parse import quote
+        if not 40<=len(token)<=100:raise hdocs.HTTPException(404,'Shared document unavailable')
+        grant=await db.private_document_share_links.find_one({'_id':hashlib.sha256(token.encode()).hexdigest()})
+        if not grant or _date(grant['expires_at'])<=datetime.now(timezone.utc):raise hdocs.HTTPException(404,'Shared document unavailable')
+        sharer=await db.users.find_one({'id':grant['shared_by']})
+        if not sharer or sharer.get('disabled') or sharer.get('deleted_at') or sharer.get('account_status') in {'suspended','disabled','deleted'}:raise hdocs.HTTPException(404,'Shared document unavailable')
+        try:horse,_=await hdocs.resolve_horse_for_reader(db,sharer,grant['horse_id'])
+        except hdocs.HTTPException:raise hdocs.HTTPException(404,'Shared document unavailable')
+        row=await hdocs.document_for_read(db,horse,grant['document_id'])
+        if row.get('status') not in {hdocs.STATUS_UPLOADED,hdocs.STATUS_DECLINED}:raise hdocs.HTTPException(404,'Shared document unavailable')
+        metadata,content=await raw_file(db,row['private_draft_id'],row['private_attachment_id'])
+        return Response(content,media_type=metadata['type'],headers={'Cache-Control':'no-store, private','Referrer-Policy':'no-referrer','Content-Disposition':"attachment; filename*=UTF-8''"+quote(metadata['name'])})
 
     # ---- G1 WS-E documents (ES-FEAT-DOCUMENTS-006, -009, -010, -011) ----
 
@@ -171,4 +212,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         return doc
 
+    from core.document_editor_commands import register
+    register(router, db, get_current_user)
     return router

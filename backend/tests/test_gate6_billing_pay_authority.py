@@ -121,7 +121,7 @@ class _FakeRefunds:
 
     def create(self, *, params, options=None):
         self.calls.append(params)
-        return {"id": "re_test_refund", "status": "succeeded", "currency": "usd"}
+        return {"id": "re_test_refund", "status": "succeeded", "currency": "usd", "amount": params["amount"], "payment_intent": params.get("payment_intent"), "charge": params.get("charge")}
 
 
 class _FakeStripeV1:

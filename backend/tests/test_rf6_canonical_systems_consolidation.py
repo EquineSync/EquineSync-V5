@@ -59,7 +59,7 @@ def test_rf6_inventory_owner_updates_and_documents_have_canonical_sources():
 
     assert rows["inventory"].canonical_system.startswith("Inventory")
     assert '@router.get("/inventory")' in onboarding
-    assert "db.inventory.insert_one" in onboarding
+    assert 'insert_quick_record(db,"inventory",doc)' in onboarding
     assert rows["owner_updates"].canonical_system.startswith("Owner Updates")
     assert "db.owner_updates" in owner_updates
     assert '@router.post("/owner-updates")' in owner_updates

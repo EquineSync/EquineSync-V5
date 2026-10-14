@@ -1,8 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate, money } from "../lib/api";
+import useFinanceEditor from "../hooks/useFinanceEditor";
+import usePrivateAttachments from "../hooks/usePrivateAttachments";
+import FinanceRecovery from "../components/FinanceRecovery";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { statusTone } from "../lib/invoices";
 
@@ -47,45 +50,60 @@ export default function ProviderInvoices() {
   const [recurring, setRecurring] = useState([]);
   const [recForm, setRecForm] = useState({ horse_id: "", description: "", amount: "", cadence: "monthly", day_of_month: "1", weekday: "monday", start_date: "", due_days: "14" });
 
-  const load = useCallback(async () => {
+  const [logoAttachment, setLogoAttachment] = useState(null);
+  const restored = useRef(false);
+  const brandingEdited = useRef(false);
+  const privateForm = useMemo(() => ({ invoice: form, lines, payee, branding: brandingForm, recurring: recForm, actionFor, actionReason, refundCents, logoAttachment }), [form, lines, payee, brandingForm, recForm, actionFor, actionReason, refundCents, logoAttachment]);
+  const editor = useFinanceEditor({ adapter: "provider_finance", subjectId: "provider-invoices", form: privateForm,
+    emptyForm: { invoice: { horse_id: "", due_date: "", notes: "", discount: "", tax_rate: "" }, lines: [emptyLine()], payee: "", branding: { business_name: "", tagline: "", footer: "" }, recurring: { horse_id: "", description: "", amount: "", cadence: "monthly", day_of_month: "1", weekday: "monday", start_date: "", due_days: "14" }, actionFor: null, actionReason: "", refundCents: "", logoAttachment: null },
+    setForm: value => { setForm(value.invoice); setLines(value.lines); setPayee(value.payee); setBrandingForm(value.branding); setRecForm(value.recurring); setActionFor(value.actionFor); setActionReason(value.actionReason); setRefundCents(value.refundCents); setLogoAttachment(value.logoAttachment); },
+    label: "Provider invoicing", retainOnSuccess: () => true, onRestore: () => { restored.current = true; setChoiceRequired(false); },
+    onLock: () => { setHorses([]); setInvoices([]); setPayeeOptions(null); setLogoUrl(null); setRecurring([]); }, onSuccess: (result,action) => {if(action==="confirm_logo")setLogoAttachment(null);return load(false);} });
+  const { capture, requestConfig, setError: setRecoveryError } = editor;
+  const privateFiles = usePrivateAttachments({ adapter: "provider_finance", subjectId: "provider-invoices", sourceVersion: "everyday-editor:v1" });
+
+  const load = useCallback(async (initialize = true) => {
+    const current = capture();
     setLoading(true);
     setError(null);
     try {
       const [center, list, options] = await Promise.all([
-        api.get("/service-provider/operating-center"),
-        api.get("/service-provider/invoices"),
-        api.get("/service-provider/payee-options"),
+        api.get("/service-provider/operating-center", requestConfig),
+        api.get("/service-provider/invoices", requestConfig),
+        api.get("/service-provider/payee-options", requestConfig),
       ]);
+      if (!current()) return;
       const shared = center.data?.shared_horses || [];
       setHorses(shared);
       const recState = center.data?.entitlements?.capabilities?.recurring_invoices || "locked";
       const brState = center.data?.entitlements?.capabilities?.branded_invoices || "locked";
       setBrandingState(brState);
       if (brState === "granted") {
-        api.get("/service-provider/branding").then((r) => {
+        api.get("/service-provider/branding", requestConfig).then((r) => {
+          if (!current()) return;
           const b = r.data || {};
-          setBrandingForm({ business_name: b.business_name || "", tagline: b.tagline || "", footer: b.footer || "" });
+          if (initialize && !restored.current && !brandingEdited.current) setBrandingForm({ business_name: b.business_name || "", tagline: b.tagline || "", footer: b.footer || "" });
           setLogoUrl(b.logo_url || null);
         }).catch(() => {});
       }
       setRecurringState(recState);
       if (recState === "granted") {
-        api.get("/service-provider/recurring-invoices").then((r) => setRecurring(Array.isArray(r.data) ? r.data : [])).catch(() => setRecurring([]));
+        api.get("/service-provider/recurring-invoices", requestConfig).then((r) => { if (current()) setRecurring(Array.isArray(r.data) ? r.data : []); }).catch(() => { if(current()) setRecurring([]); });
       }
-      setRecForm((f) => (f.horse_id || !shared.length ? f : { ...f, horse_id: shared[0].id }));
+      if (initialize && !restored.current) setRecForm((f) => (f.horse_id || !shared.length ? f : { ...f, horse_id: shared[0].id }));
       setInvoices(Array.isArray(list.data) ? list.data : []);
       setPayeeOptions(options.data);
-      setForm((f) => (f.horse_id || !shared.length ? f : { ...f, horse_id: shared[0].id }));
+      if (initialize && !restored.current) setForm((f) => (f.horse_id || !shared.length ? f : { ...f, horse_id: shared[0].id }));
       const preset = options.data?.default;
-      if (preset?.kind === "practice") setPayee(`practice:${preset.practice_id}`);
+      if (initialize && !restored.current) { if (preset?.kind === "practice") setPayee(`practice:${preset.practice_id}`);
       else if (preset?.kind === "individual") setPayee("individual");
-      else setPayee("");
+      else setPayee(""); }
     } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load provider invoicing.");
+      if (current()) setError(err?.response?.data?.detail || "Could not load provider invoicing.");
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
-  }, []);
+  }, [capture, requestConfig]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -113,9 +131,9 @@ export default function ProviderInvoices() {
   const submit = async (e) => {
     e.preventDefault();
     if (!form.horse_id) { toast.error("Choose a horse you hold a grant for."); return; }
-    const items = lines
-      .filter((l) => l.description.trim() || l.amount !== "")
-      .map((l) => ({ description: l.description.trim() || "Service", amount: Number(l.amount) || 0 }));
+    const entered = lines.filter(line => line.description.trim() || line.amount !== "");
+    if (entered.some(line => !line.description.trim() || !/^\d+(?:\.\d{1,2})?$/.test(line.amount) || !Number.isFinite(Number(line.amount))) || [form.discount,form.tax_rate].some(value => value !== "" && (!/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(Number(value))))) { toast.error("Correct each entered line, discount and tax value. No inputs have been discarded."); return; }
+    const items = entered.map(line => ({description:line.description.trim(),amount:Number(line.amount)}));
     if (!items.length) { toast.error("Add at least one line item."); return; }
     setSaving(true);
     setChoiceRequired(false);
@@ -130,11 +148,11 @@ export default function ProviderInvoices() {
       };
       const chosen = payeeBody();
       if (chosen) body.payee = chosen;
-      const r = await api.post("/service-provider/invoices", body);
-      toast.success(`Invoice created, billed by ${r.data?.billed_by || "you"}.`);
+      if (!await editor.execute("create", { payload: body })) return;
+      toast.success("Invoice recorded. Review the saved invoice for its payee and notification status.");
       setLines([emptyLine()]);
       setForm((f) => ({ ...f, due_date: "", notes: "", discount: "", tax_rate: "" }));
-      await load();
+      await load(false);
     } catch (err) {
       const detail = err?.response?.data?.detail;
       if (detail?.code === "payee_choice_required") {
@@ -153,18 +171,18 @@ export default function ProviderInvoices() {
     setSaving(true);
     try {
       if (kind === "void") {
-        await api.post(`/service-provider/invoices/${inv.id}/void`, { reason: actionReason.trim() });
+        if (!await editor.execute("void", { target_id: inv.id, payload: { reason: actionReason.trim() } })) return;
         toast.success("Invoice voided.");
       } else {
         const body = { reason: actionReason.trim() };
         if (refundCents) body.amount_cents = Number(refundCents);
-        const r = await api.post(`/service-provider/invoices/${inv.id}/refund`, body);
-        toast.success(`Refund ${r.data?.stripe_refund_id || "recorded"} for ${money((r.data?.amount_cents || 0) / 100)}.`);
+        if (!await editor.execute("refund", { target_id: inv.id, payload: body })) return;
+        toast.success("Refund recorded. Review its current processor status before another action.");
       }
       setActionFor(null);
       setActionReason("");
       setRefundCents("");
-      await load();
+      await load(false);
     } catch (err) {
       const detail = err?.response?.data?.detail;
       toast.error(typeof detail === "string" ? detail : detail?.message || "Could not complete that action.");
@@ -177,51 +195,65 @@ export default function ProviderInvoices() {
     event.preventDefault();
     setSaving(true);
     try {
-      const { data } = await api.put("/service-provider/branding", brandingForm);
-      setLogoUrl(data?.logo_url || null);
+      if (!await editor.execute("branding", { payload: brandingForm })) return;
       toast.success("Branding saved. New invoices carry it.");
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Could not save branding.");
     } finally { setSaving(false); }
   };
-  const uploadLogo = async (event) => {
-    const file = event.target.files?.[0];
+  const selectLogo = async (event) => {
+    const file = event.target.files?.[0]; event.target.value = "";
     if (!file) return;
-    setLogoBusy(true);
+    const current = capture();
+    try { const saved = await privateFiles.preserve(file); if (current()) setLogoAttachment(saved.attachment_id); }
+    catch (failure) { if (current()) setRecoveryError(failure.message || "The original logo could not be privately retained."); }
+  };
+  const uploadLogo = async () => {
+    if (!logoAttachment || logoBusy) return;
+    const current = capture(); setLogoBusy(true);
     try {
-      const { data } = await api.post("/service-provider/branding/logo/upload-intent", { filename: file.name, mime_type: file.type, byte_size: file.size });
+      const file = await privateFiles.restore(logoAttachment);
+      if (!current()) return;
+      const { data } = await api.post("/service-provider/branding/logo/upload-intent", { filename: file.name, mime_type: file.type, byte_size: file.size, request_id: logoAttachment }, requestConfig);
+      if (!current()) return;
       const put = await fetch(data.upload.upload_url, { method: data.upload.upload_method || "PUT", headers: { "Content-Type": file.type }, body: file });
       if (!put.ok) throw new Error(`Upload failed (${put.status})`);
-      const confirmed = await api.post("/service-provider/branding/logo/confirm", { byte_size: file.size });
-      setLogoUrl(confirmed.data?.logo_url || null);
-      toast.success("Logo uploaded.");
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || err?.message || "Could not upload the logo.");
-    } finally { setLogoBusy(false); event.target.value = ""; }
+      if (!current()) return;
+      const sourceVersion = await editor.refreshSource(true);
+      if (!sourceVersion || !current()) return;
+      if (!await editor.execute("confirm_logo", { payload: { byte_size: file.size, storage_key: data.storage_key } }, sourceVersion)) return;
+      // The command receipt includes the durable private-source dependency.
+      // Receipt recovery binds the same dependency without another upload.
+      if (!current()) return;
+      setLogoAttachment(null); toast.success("Logo recorded.");
+    } catch (failure) { if (current()) setRecoveryError(failure.message || "The upload result is unconfirmed. Your original file is retained privately."); }
+    finally { if (current()) setLogoBusy(false); }
   };
   const removeLogo = async () => {
-    try { await api.delete("/service-provider/branding/logo"); setLogoUrl(null); }
+    try { if (await editor.execute("delete_logo", { payload: {} })) setLogoUrl(null); }
     catch (err) { toast.error(err?.response?.data?.detail || "Could not remove the logo."); }
   };
 
   const saveRecurring = async (event) => {
     event.preventDefault();
     const amount = Number(recForm.amount);
-    if (!recForm.horse_id || !(amount > 0) || !recForm.start_date) { toast.error("Choose a horse, an amount and a start date."); return; }
+    if (!recForm.horse_id || !/^\d+(?:\.\d{1,2})?$/.test(recForm.amount) || !(amount > 0) || !recForm.start_date) { toast.error("Choose a horse, an amount and a start date."); return; }
+    if (!/^\d+$/.test(recForm.day_of_month) || Number(recForm.day_of_month)<1 || Number(recForm.day_of_month)>28 || !/^\d+$/.test(recForm.due_days) || !Number.isSafeInteger(Number(recForm.due_days))) { toast.error("Enter a bill day from 1 to 28 and whole due days. Your inputs are retained."); return; }
+    const current = capture();
     setSaving(true);
     try {
       const body = {
         horse_id: recForm.horse_id, description: recForm.description.trim() || null,
         items: [{ description: recForm.description.trim() || "Recurring service", quantity: 1, unit_amount: amount, amount }],
-        cadence: recForm.cadence, day_of_month: Number(recForm.day_of_month) || 1, weekday: recForm.weekday,
-        start_date: recForm.start_date, due_days: Number(recForm.due_days) || 14,
+        cadence: recForm.cadence, day_of_month: Number(recForm.day_of_month), weekday: recForm.weekday,
+        start_date: recForm.start_date, due_days: Number(recForm.due_days),
       };
       if (payee) body.payee = payee.startsWith("practice:") ? { kind: "practice", practice_id: payee.slice(9) } : { kind: payee };
-      await api.post("/service-provider/recurring-invoices", body);
+      if (!await editor.execute("recurring", { payload: body })) return;
       toast.success("Recurring invoice saved. Each invoice is created on the day and the owner is told.");
       setRecForm((f) => ({ ...f, description: "", amount: "", start_date: "" }));
-      const r = await api.get("/service-provider/recurring-invoices");
-      setRecurring(Array.isArray(r.data) ? r.data : []);
+      const r = await api.get("/service-provider/recurring-invoices", requestConfig);
+      if (current()) setRecurring(Array.isArray(r.data) ? r.data : []);
     } catch (err) {
       const detail = err?.response?.data?.detail;
       toast.error((detail && (detail.message || detail)) || "Could not save the recurring invoice.");
@@ -229,15 +261,15 @@ export default function ProviderInvoices() {
   };
   const recurringAction = async (tpl, action) => {
     try {
-      if (action === "end") await api.delete(`/service-provider/recurring-invoices/${tpl.id}`);
-      else await api.post(`/service-provider/recurring-invoices/${tpl.id}/${action}`);
-      const r = await api.get("/service-provider/recurring-invoices");
-      setRecurring(Array.isArray(r.data) ? r.data : []);
+      if (!await editor.execute(action === "end" ? "delete_recurring" : action, { target_id: tpl.id, payload: {} })) return;
+      const r = await api.get("/service-provider/recurring-invoices", requestConfig);
+      if (current()) setRecurring(Array.isArray(r.data) ? r.data : []);
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Could not update the recurring invoice.");
     }
   };
 
+  if (editor.locked) return <p>Protected provider inputs are locked. Reopen after signing in.</p>;
   return (
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="provider-invoices-page">
       <Link to="/dashboard/service-provider" className="inline-flex items-center gap-2 text-equine-inkMuted hover:text-equine-ink mb-6 text-[13px]">
@@ -249,6 +281,8 @@ export default function ProviderInvoices() {
         subtitle="Invoice a horse's owner for a visit. Payment collects through Stripe Checkout to the account that bills the invoice."
       />
 
+      <FinanceRecovery editor={editor} />
+      <fieldset disabled={editor.disabled}>
       {error && (
         <Card hover={false} className="mb-6"><div className="text-[13px] text-equine-clay">{error}</div></Card>
       )}
@@ -275,7 +309,7 @@ export default function ProviderInvoices() {
                 {lines.map((line, index) => (
                   <div key={index} className="flex gap-2">
                     <input value={line.description} onChange={(e) => setLine(index, { description: e.target.value })} placeholder="Description" className={fieldClass} data-testid={`provider-invoice-line-desc-${index}`} />
-                    <input value={line.amount} onChange={(e) => setLine(index, { amount: e.target.value })} placeholder="0.00" type="number" min="0" step="0.01" className={`${fieldClass} w-32`} data-testid={`provider-invoice-line-amount-${index}`} />
+                    <input value={line.amount} onChange={(e) => setLine(index, { amount: e.target.value })} placeholder="0.00" type="text" inputMode="decimal" min="0" step="0.01" className={`${fieldClass} w-32`} data-testid={`provider-invoice-line-amount-${index}`} />
                     <button type="button" onClick={() => setLines((c) => (c.length > 1 ? c.filter((_, i) => i !== index) : c))} className="text-equine-inkSoft hover:text-equine-clay" aria-label="Remove line">
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -289,11 +323,11 @@ export default function ProviderInvoices() {
               <div className="grid grid-cols-2 gap-3 mb-4">
                 <label className="block">
                   <div className="label-eyebrow-muted mb-1.5">Discount ($)</div>
-                  <input value={form.discount} onChange={(e) => setForm({ ...form, discount: e.target.value })} type="number" min="0" step="0.01" className={fieldClass} />
+                  <input value={form.discount} onChange={(e) => setForm({ ...form, discount: e.target.value })} type="text" inputMode="decimal" min="0" step="0.01" className={fieldClass} />
                 </label>
                 <label className="block">
                   <div className="label-eyebrow-muted mb-1.5">Tax rate (%)</div>
-                  <input value={form.tax_rate} onChange={(e) => setForm({ ...form, tax_rate: e.target.value })} type="number" min="0" step="0.01" className={fieldClass} />
+                  <input value={form.tax_rate} onChange={(e) => setForm({ ...form, tax_rate: e.target.value })} type="text" inputMode="decimal" min="0" step="0.01" className={fieldClass} />
                 </label>
                 <label className="block">
                   <div className="label-eyebrow-muted mb-1.5">Due date</div>
@@ -353,15 +387,17 @@ export default function ProviderInvoices() {
               </div>
             ) : (
               <form onSubmit={saveBranding} className="grid grid-cols-1 md:grid-cols-3 gap-3" data-testid="provider-branding-form">
-                <input value={brandingForm.business_name} onChange={(e) => setBrandingForm({ ...brandingForm, business_name: e.target.value })} placeholder="Business name on invoices" className={fieldClass} data-testid="provider-branding-name" />
-                <input value={brandingForm.tagline} onChange={(e) => setBrandingForm({ ...brandingForm, tagline: e.target.value })} placeholder="Tagline (optional)" className={fieldClass} data-testid="provider-branding-tagline" />
-                <input value={brandingForm.footer} onChange={(e) => setBrandingForm({ ...brandingForm, footer: e.target.value })} placeholder="Footer: licence, address, contact (optional)" className={fieldClass} data-testid="provider-branding-footer" />
+                <input value={brandingForm.business_name} onChange={(e) => {brandingEdited.current=true;setBrandingForm({ ...brandingForm, business_name: e.target.value });}} placeholder="Business name on invoices" className={fieldClass} data-testid="provider-branding-name" />
+                <input value={brandingForm.tagline} onChange={(e) => {brandingEdited.current=true;setBrandingForm({ ...brandingForm, tagline: e.target.value });}} placeholder="Tagline (optional)" className={fieldClass} data-testid="provider-branding-tagline" />
+                <input value={brandingForm.footer} onChange={(e) => {brandingEdited.current=true;setBrandingForm({ ...brandingForm, footer: e.target.value });}} placeholder="Footer: licence, address, contact (optional)" className={fieldClass} data-testid="provider-branding-footer" />
                 <div className="md:col-span-3 flex items-center gap-3 flex-wrap">
                   {logoUrl ? <img src={logoUrl} alt="Your logo" className="h-10 w-auto rounded" data-testid="provider-branding-logo" /> : <span className="text-[12.5px] text-equine-inkMuted">No logo yet.</span>}
                   <label className="btn-secondary text-[12px] cursor-pointer">
-                    {logoBusy ? "Uploading…" : "Upload logo"}
-                    <input type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadLogo} className="hidden" data-testid="provider-branding-logo-input" />
+                    {privateFiles.busy ? "Preserving…" : "Choose logo"}
+                    <input type="file" accept="image/png,image/jpeg,image/webp" onChange={selectLogo} className="hidden" data-testid="provider-branding-logo-input" />
                   </label>
+                  {logoAttachment && <button type="button" disabled={logoBusy || editor.disabled} onClick={uploadLogo} className="btn-secondary">Upload retained logo</button>}
+                  {privateFiles.error && <p role="alert">{privateFiles.error}</p>}
                   {logoUrl && <button type="button" onClick={removeLogo} className="text-[12px] text-equine-inkMuted underline" data-testid="provider-branding-logo-remove">Remove logo</button>}
                   <button type="submit" disabled={saving} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-branding-save">{saving ? "Saving" : "Save branding"}</button>
                 </div>
@@ -387,20 +423,20 @@ export default function ProviderInvoices() {
                     {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
                   </select>
                   <input value={recForm.description} onChange={(e) => setRecForm({ ...recForm, description: e.target.value })} placeholder="What for (e.g. Monthly wellness check)" className={`${fieldClass} md:col-span-2`} data-testid="provider-recurring-description" />
-                  <input type="number" min="0.01" step="0.01" value={recForm.amount} onChange={(e) => setRecForm({ ...recForm, amount: e.target.value })} placeholder="Amount you receive (USD)" className={fieldClass} data-testid="provider-recurring-amount" />
+                  <input type="text" inputMode="decimal" min="0.01" step="0.01" value={recForm.amount} onChange={(e) => setRecForm({ ...recForm, amount: e.target.value })} placeholder="Amount you receive (USD)" className={fieldClass} data-testid="provider-recurring-amount" />
                   <select value={recForm.cadence} onChange={(e) => setRecForm({ ...recForm, cadence: e.target.value })} className={fieldClass} data-testid="provider-recurring-cadence">
                     <option value="monthly">Monthly</option>
                     <option value="weekly">Weekly</option>
                   </select>
                   {recForm.cadence === "monthly" ? (
-                    <input type="number" min="1" max="28" value={recForm.day_of_month} onChange={(e) => setRecForm({ ...recForm, day_of_month: e.target.value })} placeholder="Day of month (1 to 28)" className={fieldClass} data-testid="provider-recurring-day" />
+                    <input type="text" inputMode="decimal" min="1" max="28" value={recForm.day_of_month} onChange={(e) => setRecForm({ ...recForm, day_of_month: e.target.value })} placeholder="Day of month (1 to 28)" className={fieldClass} data-testid="provider-recurring-day" />
                   ) : (
                     <select value={recForm.weekday} onChange={(e) => setRecForm({ ...recForm, weekday: e.target.value })} className={fieldClass} data-testid="provider-recurring-weekday">
                       {["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].map((d) => <option key={d} value={d}>{d[0].toUpperCase() + d.slice(1)}</option>)}
                     </select>
                   )}
                   <input type="date" value={recForm.start_date} onChange={(e) => setRecForm({ ...recForm, start_date: e.target.value })} className={fieldClass} aria-label="Start date" data-testid="provider-recurring-start" />
-                  <input type="number" min="0" max="90" value={recForm.due_days} onChange={(e) => setRecForm({ ...recForm, due_days: e.target.value })} placeholder="Days until due" className={fieldClass} data-testid="provider-recurring-due-days" />
+                  <input type="text" inputMode="decimal" min="0" max="90" value={recForm.due_days} onChange={(e) => setRecForm({ ...recForm, due_days: e.target.value })} placeholder="Days until due" className={fieldClass} data-testid="provider-recurring-due-days" />
                   <div className="md:col-span-4"><button type="submit" disabled={saving} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-recurring-save">{saving ? "Saving" : "Save recurring invoice"}</button></div>
                 </form>
                 {recurring.length === 0 ? (
@@ -462,11 +498,11 @@ export default function ProviderInvoices() {
                     {actionFor?.id === inv.id && (
                       <div className="mt-3 flex flex-col sm:flex-row gap-2">
                         {actionFor.kind === "refund" && (
-                          <input value={refundCents} onChange={(e) => setRefundCents(e.target.value)} type="number" min="1" placeholder="Cents (blank = remaining)" className={`${fieldClass} sm:w-52`} data-testid="provider-invoice-refund-cents" />
+                          <input value={refundCents} onChange={(e) => setRefundCents(e.target.value)} type="text" inputMode="decimal" min="1" placeholder="Cents (blank = remaining)" className={`${fieldClass} sm:w-52`} data-testid="provider-invoice-refund-cents" />
                         )}
                         <input value={actionReason} onChange={(e) => setActionReason(e.target.value)} placeholder="Reason" className={fieldClass} data-testid="provider-invoice-action-reason" />
                         <button type="button" disabled={saving} onClick={() => runAction(inv, actionFor.kind)} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-invoice-action-confirm">Confirm {actionFor.kind}</button>
-                        <button type="button" onClick={() => setActionFor(null)} className="btn-secondary text-[12px]">Cancel</button>
+                        <button type="button" onClick={() => editor.guardLeave(() => setActionFor(null))} className="btn-secondary text-[12px]">Cancel</button>
                       </div>
                     )}
                   </div>
@@ -476,6 +512,7 @@ export default function ProviderInvoices() {
           </Card>
         </div>
       )}
+      </fieldset>
     </div>
   );
 }

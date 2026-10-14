@@ -132,4 +132,11 @@ def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
                            outcome="success", status_code=200, metadata={"order_id": order["id"], "outcome": body.outcome}, _db=db)
         return out
 
+    from core import care_editor_commands as editors
+    for name in ("miss", "stall_start", "stall_end", "task_evidence"):
+        editors.register_source(router, db, get_current_user, name)
+    editors.bind(router, db, get_current_user, "miss", "acknowledge", acknowledge_missed_care, model=AcknowledgeMissIn, arguments={"miss_id": "subject_id"})
+    editors.bind(router, db, get_current_user, "stall_start", "start", start_stall_rest, model=StallRestIn, arguments={"horse_id": "subject_id"})
+    editors.bind(router, db, get_current_user, "stall_end", "end", end_stall_rest, model=EndStallRestIn, arguments={"horse_id": "subject_id"})
+
     return router

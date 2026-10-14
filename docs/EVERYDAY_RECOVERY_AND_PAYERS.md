@@ -1,5 +1,7 @@
 # Everyday input recovery and explicit adult payers
 
+The original bounded rollout below is retained as provenance. For the subsequent 81-site integration, trainer finance, custody controls and current verification boundaries, see [14 October completion work](EVERYDAY_ITEM2_IMPLEMENTATION_2026-10-14.md). Its current status supersedes the historical remaining-work list below.
+
 This continuation is stacked on the item-2 interaction changes in PR405. It implements the selected recovery, feature-home and facility payer lanes. It does not establish production availability, complete all editable forms, or close the matched workflow audit.
 
 ## Source authority

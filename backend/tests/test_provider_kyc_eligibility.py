@@ -122,6 +122,15 @@ class _Coll:
         self.name = name
         self.db = db
         self.rows: List[Dict[str, Any]] = []
+        self.indexes = {}
+
+    async def index_information(self):
+        return copy.deepcopy(self.indexes)
+
+    async def create_index(self, keys, **options):
+        name = options.get("name", "_".join(f"{key}_{direction}" for key, direction in keys))
+        self.indexes[name] = {"key": keys, **options}
+        return name
 
     def find(self, query=None, projection=None):
         return _Cursor([r for r in self.rows if _matches(r, query or {})])
@@ -144,6 +153,9 @@ class _Coll:
                     _set_path(row, k, v)
                 for k in (update.get("$unset") or {}):
                     row.pop(k, None)
+                for k, v in (update.get("$push") or {}).items():
+                    values = _get(row, k) or []
+                    _set_path(row, k, values + [copy.deepcopy(v)])
                 return type("R", (), {"matched_count": 1})()
         if upsert:
             row = dict(query or {})
@@ -189,8 +201,8 @@ class _FakeStripe:
         self.calls.append({"kind": "account_link", "params": params})
         return _FakeStripeObj({"url": "https://connect.stripe.com/setup/test"})
 
-    def _checkout_create(self, params):
-        self.calls.append({"kind": "checkout_session", "params": params})
+    def _checkout_create(self, params, options=None):
+        self.calls.append({"kind": "checkout_session", "params": params, "options": options})
         return _FakeStripeObj({"id": "cs_test_1", "url": "https://checkout.stripe.com/c/test"})
 
 

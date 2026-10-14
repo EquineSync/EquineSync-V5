@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from copy import deepcopy
+from types import SimpleNamespace
+from pymongo.errors import DuplicateKeyError
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -36,8 +39,10 @@ class FakeCursor:
     def __init__(self, rows):
         self.rows = list(rows)
 
+    def sort(self,key,direction):
+        self.rows.sort(key=lambda row:row.get(key),reverse=direction<0);return self
     async def to_list(self, length=100):
-        return [dict(r) for r in self.rows[:length]]
+        return deepcopy(self.rows[:length])
 
 
 def _matches(row, filt):
@@ -72,10 +77,19 @@ class FakeCollection:
         return FakeCursor([r for r in self.rows if _matches(r, filt)])
 
     async def insert_one(self, doc):
-        self.rows.append(dict(doc))
+        if '_id' in doc and any(r.get('_id')==doc['_id'] for r in self.rows):raise DuplicateKeyError('duplicate primary key')
+        self.rows.append(deepcopy(doc))
 
     async def update_one(self, filt, update, upsert=False):
-        return None
+        for row in self.rows:
+            if _matches(row,filt):
+                row.update(deepcopy(update.get('$set',{})))
+                for key in update.get('$unset',{}):row.pop(key,None)
+                return SimpleNamespace(matched_count=1,modified_count=1,upserted_id=None)
+        if upsert:
+            row={**filt,**deepcopy(update.get('$setOnInsert',{})),**deepcopy(update.get('$set',{}))};self.rows.append(row)
+            return SimpleNamespace(matched_count=0,modified_count=0,upserted_id=row.get('_id'))
+        return SimpleNamespace(matched_count=0,modified_count=0,upserted_id=None)
 
     async def delete_one(self, filt):
         self.rows = [r for r in self.rows if not _matches(r, filt)]
@@ -86,6 +100,9 @@ class FakeDb:
         for name in COLLECTIONS:
             setattr(self, name, FakeCollection())
 
+    def __getattr__(self,name):
+        if name.startswith('_'):raise AttributeError(name)
+        value=FakeCollection();setattr(self,name,value);return value
     def __getitem__(self, name):
         return getattr(self, name)
 
@@ -189,7 +206,7 @@ def test_riders_import_holds_minors_and_unknown_ages_and_creates_adults():
     assert db.riders.rows == []
 
     result = _commit(client, "riders", preview["rows"])
-    assert result == {"created": 1, "skipped": 0, "held": 3, "errors": 0, "reviewed": True,
+    assert {k:result[k] for k in ('created','skipped','held','errors','reviewed','review_required','kind')} == {"created": 1, "skipped": 0, "held": 3, "errors": 0, "reviewed": True,
                       "review_required": True, "kind": "riders"}
     assert [r["full_name"] for r in db.riders.rows] == ["Grown Rider"]
     created = db.riders.rows[0]

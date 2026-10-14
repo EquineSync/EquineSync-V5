@@ -47,7 +47,7 @@ export function InputRecoveryProvider({ children }) {
   const dialogRef = useRef(null);
   const priorFocus = useRef(null);
   const dirtyEntries = useCallback(() => [...entries.current.values()].filter((entry) => entry.dirty()), []);
-  const requestLeave = useCallback((action) => {
+  const requestLeave = useCallback(async (action) => {
     if (bypass.current || dirtyEntries().length === 0) return action();
     if (pending.current) return Promise.resolve(false);
     const decision = new Promise((resolve, reject) => { pending.current = { action, resolve, reject }; });

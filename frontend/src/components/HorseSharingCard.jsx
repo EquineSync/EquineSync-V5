@@ -1,3 +1,6 @@
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import useCareEditor from "../hooks/useCareEditor";
+import CareEditorStatus from "./CareEditorStatus";
 // FD-2026-10-02-43 item 7: a horse's owner decides what fellow barn members
 // see beyond the basics (name, breed, colour, photo, stall). Barn staff and the
 // horse's own people always see the full record; this card does not change that.
@@ -9,22 +12,15 @@ import { Card } from "./Primitives";
 
 export default function HorseSharingCard({ className = "" }) {
   const [horses, setHorses] = useState([]);
-  const load = useCallback(
-    () => api.get("/horses/member-sharing").then((r) => setHorses(Array.isArray(r.data) ? r.data : [])).catch(() => setHorses([])),
-    [],
-  );
+  const { capture, requestConfig } = useOperationalContext(() => setHorses([]));
+  const load = useCallback(async () => {
+    const current = capture(); if (!current()) return;
+    try { const response = await api.get("/horses/member-sharing", requestConfig); if (current()) setHorses(Array.isArray(response.data) ? response.data : []); }
+    catch { if (current()) setHorses([]); }
+  }, [capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
   if (!horses.length) return null;
 
-  const toggle = async (horse, group) => {
-    try {
-      const r = await api.put(`/horses/${horse.horse_id}/member-sharing`, { [group.key]: !group.shared });
-      setHorses((rows) => rows.map((h) => (h.horse_id === horse.horse_id ? { ...h, groups: r.data.groups } : h)));
-      toast.success(group.shared ? "No longer shared" : "Shared with barn members");
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not save");
-    }
-  };
 
   return (
     <Card className={className} data-testid="horse-sharing-card">
@@ -33,19 +29,21 @@ export default function HorseSharingCard({ className = "" }) {
       <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">
         Other members of the barn always see a horse's name, breed, colour, photo and stall. Everything else stays private until you turn it on here. Barn staff see the full record either way, so they can care for the horse.
       </p>
-      {horses.map((horse) => (
-        <div key={horse.horse_id} className="mt-4 pt-3 hairline" data-testid={`horse-sharing-${horse.horse_id}`}>
-          <div className="text-equine-ivory text-[15px] mb-2">{horse.name || "Horse"}</div>
-          <div className="space-y-2">
-            {horse.groups.map((group) => (
-              <label key={group.key} className="flex items-center gap-2.5 text-[13.5px] text-equine-platinum/85 min-h-[32px]">
-                <input type="checkbox" checked={!!group.shared} onChange={() => toggle(horse, group)} data-testid={`horse-sharing-${horse.horse_id}-${group.key}`} />
-                {group.label}
-              </label>
-            ))}
-          </div>
-        </div>
-      ))}
+      {horses.map(horse => <HorseSharingEditor key={horse.horse_id} horse={horse} onSaved={load} />)}
     </Card>
   );
+}
+
+function HorseSharingEditor({ horse, onSaved }) {
+  const [groups, setGroups] = useState(() => Object.fromEntries(horse.groups.map(group => [group.key, !!group.shared])));
+  const editor = useCareEditor({ name: "access_sharing", subjectId: horse.horse_id, form: { groups }, setForm: saved => setGroups(saved.groups || {}), label: "Horse member sharing", onSuccess: () => onSaved() });
+  const save = async () => { if (editor.disabled) return; if (await editor.execute("save", groups)) toast.success("Sharing choices saved"); };
+  return <div className="mt-4 pt-3 hairline" data-testid={`horse-sharing-${horse.horse_id}`}>
+    <div className="text-equine-ivory text-[15px] mb-2">{horse.name || "Horse"}</div>
+    <CareEditorStatus editor={editor} />
+    <div className="space-y-2">{horse.groups.map(group => <label key={group.key} className="flex items-center gap-2.5 min-h-[44px]">
+      <input type="checkbox" checked={!!groups[group.key]} disabled={editor.busy || editor.locked || Boolean(editor.pending)} onChange={e => setGroups({ ...groups, [group.key]: e.target.checked })} data-testid={`horse-sharing-${horse.horse_id}-${group.key}`} />{group.label}
+    </label>)}</div>
+    <button type="button" className="btn-secondary mt-3" disabled={editor.disabled} onClick={save}>Save sharing choices</button>
+  </div>;
 }

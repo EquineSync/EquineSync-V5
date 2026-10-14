@@ -98,6 +98,15 @@ def test_real_mongo_catalogue_paging_scope_restore_collision_and_receipt_filter(
                 second=(await c.get('/api/recovery-drafts/catalogue',params={'after':first['next_after']})).json()
                 assert len(first['items'])==50 and len(second['items'])==6 and second['next_after'] is None
                 assert 'sensitive' not in str(first) and 'wrapped_key' not in str(first)
+                assert all('record_id' in item for item in first['items'])
+                await db.private_input_recovery.update_one({'draft_id':opened['draft_id']},{'$set':{'record_id':'exact-editor-record'}})
+                refreshed=(await c.get('/api/recovery-drafts/catalogue')).json()
+                detail=next((x for x in refreshed['items'] if x['draft_id']==opened['draft_id']),None)
+                if detail is None:
+                    more=(await c.get('/api/recovery-drafts/catalogue',params={'after':refreshed['next_after']})).json()
+                    detail=next(x for x in more['items'] if x['draft_id']==opened['draft_id'])
+                assert detail['record_id']=='exact-editor-record'
+                await db.private_input_recovery.update_one({'draft_id':opened['draft_id']},{'$set':{'record_id':None}})
                 path='/api/recovery-drafts/'+opened['draft_id']
                 receipt=(await c.delete(path,params={'expected_revision':1})).json()
                 dispositions=await c.post('/api/recovery-drafts/dispositions',json={'draft_ids':[opened['draft_id'],unrelated['draft_id'],str(uuid4())]})

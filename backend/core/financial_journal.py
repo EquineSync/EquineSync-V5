@@ -1,0 +1,221 @@
+"""Invoice allocations in exact minor units, with an append-only evidence trail.
+
+These writers record issuer-reviewed external payments, credits and refunds.
+They never manufacture a processor settlement or trigger a money movement.
+"""
+import hashlib
+import json
+from copy import deepcopy
+from datetime import datetime, timezone
+from fastapi import HTTPException
+from core import invoice_financial_commands as commands
+
+VERSION = 'invoice-allocation-ledger-v1'
+MAX_CENTS = 9007199254740991
+KINDS = {'external_payment', 'credit', 'external_refund', 'payment_returned', 'returned_fee', 'returned_fee_payment', 'waive_returned_fee'}
+
+
+def integer(value):
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_CENTS:
+        raise ValueError('Financial amounts must be exact nonnegative minor units.')
+    return value
+
+
+def position(row):
+    ledger = row.get('financial_ledger')
+    if not isinstance(ledger, dict) or ledger.get('version') != VERSION or ledger.get('currency') != str(row.get('currency', 'USD')).upper():
+        raise ValueError('Allocation evidence is unavailable or uses another currency.')
+    from core.billing_projection import cents
+    issued = integer(ledger.get('issued_cents'))
+    if issued != cents(row.get('total')): raise ValueError('Issued amount differs from allocation evidence.')
+    paid, credit, refunded, returned, fee, fee_waived, fee_paid = 0, 0, 0, 0, 0, 0, 0
+    entries, ids, references = ledger.get('entries'), set(), set()
+    if not isinstance(entries, list): raise ValueError('Allocation entries are invalid.')
+    payments, credit_notes = {}, set()
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get('id') or entry['id'] in ids or entry.get('currency') != ledger['currency']:
+            raise ValueError('Duplicate or invalid allocation evidence.')
+        ids.add(entry['id'])
+        value = integer(entry.get('amount_cents'))
+        kind = entry.get('kind')
+        if kind in {'external_payment', 'processor_payment'}:
+            if not entry.get('evidence_reference') or entry['evidence_reference'] in references:
+                raise ValueError('Payment evidence must identify one unique payment.')
+            references.add(entry['evidence_reference'])
+            payments[entry['id']] = {'amount': value, 'returned': 0, 'refunded': 0}
+            paid += value
+        elif kind == 'credit':
+            if entry.get('credit_note_id'):
+                if entry['credit_note_id'] in credit_notes: raise ValueError('A credit note cannot be allocated twice.')
+                credit_notes.add(entry['credit_note_id'])
+            credit += value
+        elif kind in {'external_refund', 'processor_refund', 'payment_returned'}:
+            parent = payments.get(entry.get('related_entry_id'))
+            if not parent or parent['returned'] + parent['refunded'] + value > parent['amount']:
+                raise ValueError('Refund or return exceeds its exact original payment allocation.')
+            if kind in {'external_refund', 'processor_refund'}: refunded += value; parent['refunded'] += value
+            else: returned += value; parent['returned'] += value
+        elif kind == 'returned_fee': fee += value
+        elif kind == 'waive_returned_fee': fee_waived += value
+        elif kind == 'returned_fee_payment': fee_paid += value
+        else: raise ValueError('Unsupported allocation entry.')
+        if credit > issued or paid - returned + credit > issued or fee_waived + fee_paid > fee:
+            raise ValueError('Allocations exceed the issued obligation or available fee.')
+        if max(paid, credit, refunded, returned, fee) > MAX_CENTS: raise ValueError('Allocation totals exceed supported exact amounts.')
+    return {'issued_cents': issued, 'paid_cents': paid, 'credited_cents': credit,
+            'refunded_cents': refunded, 'returned_cents': returned,
+            'remaining_service_cents': issued - credit - paid + returned,
+            'returned_fee_due_cents': fee - fee_waived - fee_paid, 'currency': ledger['currency'],
+            'entry_count': len(entries)}
+
+
+def initialize(row):
+    if row.get('financial_ledger'):
+        position(row)
+        return deepcopy(row['financial_ledger'])
+    if row.get('status') not in {'open', 'overdue'} or any(row.get(k) is not None for k in ('amount_remaining', 'paid_amount', 'amount_paid', 'credit_applied', 'allocations', 'payment_allocations')):
+        raise HTTPException(409, 'This legacy balance needs explicit source reconciliation before allocation.')
+    if row.get('stripe_checkout_session_id') or row.get('stripe_payment_intent_id') or row.get('settlement_status') or row.get('refunded_amount'):
+        raise HTTPException(409, 'Existing payment evidence must be reconciled before recording a new allocation.')
+    from core.billing_projection import cents
+    return {'version': VERSION, 'currency': str(row.get('currency', 'USD')).upper(), 'issued_cents': cents(row.get('total')), 'entries': []}
+
+
+async def record(db, user, invoice, body, *, authorize):
+    from core.trainer_program_commands import invoice_authority_lock
+    async with invoice_authority_lock(db, user, invoice, action="record", request_id=body["request_id"]):
+        return await _record(db, user, invoice, body, authorize=authorize)
+
+
+async def _record(db, user, invoice, body, *, authorize):
+    """One invoice CAS appends one entry. Unknown claim failures stay held."""
+    await authorize(invoice)
+    from core.finance_editor_commands import assert_source_record
+    assert_source_record("invoices", invoice)
+    kind = body.get('kind')
+    if kind not in KINDS or not body.get('confirmed'):
+        raise HTTPException(422, 'Confirm one supported financial adjustment')
+    try: amount = integer(body.get('amount_cents'))
+    except ValueError as error: raise HTTPException(422, str(error)) from None
+    if amount <= 0 or len(str(body.get('reason', '')).strip()) < 3 or not str(body.get('evidence_reference', '')).strip():
+        raise HTTPException(422, 'Enter an amount, reason and exact source evidence reference')
+    request_id = body['request_id']
+    key = hashlib.sha256(f"{invoice['barn_id']}:{invoice['id']}:{user['id']}:{request_id}".encode()).hexdigest()
+    fingerprint = hashlib.sha256(json.dumps({k: body.get(k) for k in ('kind', 'amount_cents', 'reason', 'evidence_reference', 'related_entry_id', 'credit_note_id')}, sort_keys=True).encode()).hexdigest()
+    existing_entry = next((e for e in (invoice.get('financial_ledger') or {}).get('entries', []) if e.get('id') == key), None)
+    if existing_entry:
+        if existing_entry.get('payload_hash') != fingerprint: raise HTTPException(409, 'This adjustment request contains different content')
+        return {'state': 'completed', 'invoice_id': invoice['id'], 'entry_id': key}
+    if invoice.get('financial_command'): raise HTTPException(409, commands.BUSY)
+    if invoice.get("status") not in {"open", "overdue", "paid", "refunded", "partially_refunded"}:
+        raise HTTPException(409, "This invoice is not available for financial allocations")
+    if kind == 'returned_fee':
+        from core.platform_service_fee import RETURNED_PAYMENT_FEE_CENTS
+        if amount != RETURNED_PAYMENT_FEE_CENTS: raise HTTPException(422, 'Use the governed returned-payment fee amount')
+    ledger = initialize(invoice)
+    entry = {'id': key, 'request_id': request_id, 'kind': kind, 'amount_cents': amount,
+             'currency': ledger['currency'], 'reason': body['reason'], 'evidence_reference': body['evidence_reference'],
+             'related_entry_id': body.get('related_entry_id'), 'payload_hash': fingerprint,
+             'recorded_by': user['id'], 'recorded_at': datetime.now(timezone.utc).isoformat(),
+             'payment_basis': 'issuer_reviewed_external_evidence'}
+    await bind_credit_note(db, invoice, entry, body.get('credit_note_id'))
+    ledger['entries'].append(entry)
+    try: projected = position({**invoice, 'financial_ledger': ledger})
+    except ValueError as error: raise HTTPException(409, str(error)) from None
+    command = await commands.claim(db, invoice, actor_id=user['id'], kind='allocation', details={'request_id': request_id, 'entry_id': key})
+    # A known authority denial occurs before any allocation effect.
+    try: await authorize(invoice)
+    except HTTPException:
+        await commands.finish(db, invoice, command, state='rejected')
+        raise
+    status = 'paid' if projected['remaining_service_cents'] == 0 else 'open'
+    result = await db.invoices.update_one({'id': invoice['id'], 'barn_id': invoice['barn_id'], 'financial_command.id': command['id']},
+        {'$set': {'financial_ledger': ledger, 'status': status, 'financial_projection_version': VERSION, 'returned_payment_fee_due_cents': projected['returned_fee_due_cents']}} )
+    if result.matched_count != 1: raise HTTPException(409, 'The allocation outcome requires receipt review; do not repeat it')
+    await commands.finish(db, invoice, command)
+    return {'state': 'completed', 'invoice_id': invoice['id'], 'entry_id': key}
+
+
+async def receipt(db, user, invoice, request_id):
+    entry = next((e for e in (invoice.get('financial_ledger') or {}).get('entries', []) if e.get('request_id') == request_id and e.get('recorded_by') == user['id']), None)
+    if entry: return {'state': 'completed', 'invoice_id': invoice['id'], 'entry_id': entry['id']}
+    claim = await db[commands.COLLECTION].find_one({'invoice_id': invoice['id'], 'barn_id': invoice['barn_id'], 'actor_id': user['id'], 'details.request_id': request_id}, {'_id': 0})
+    if not claim: raise HTTPException(404, 'Adjustment receipt not found')
+    return {'state': 'rejected' if claim.get('state') == 'rejected' else 'pending', 'invoice_id': invoice['id']}
+
+
+async def reconcile_legacy(db, user, invoice, body, *, authorize):
+    from core.trainer_program_commands import invoice_authority_lock
+    async with invoice_authority_lock(db, user, invoice, action="reconcile_legacy", request_id=body["request_id"]):
+        return await _reconcile_legacy(db, user, invoice, body, authorize=authorize)
+
+
+async def _reconcile_legacy(db, user, invoice, body, *, authorize):
+    """Replace ambiguous legacy arithmetic only with a reviewed exact ledger.
+
+    Original facts remain in the reconciliation snapshot. Pending provider
+    attempts cannot be declared settled by this accounting action.
+    """
+    await authorize(invoice)
+    from core.finance_editor_commands import assert_source_record
+    assert_source_record('invoices', invoice)
+    if invoice.get('financial_ledger'):
+        saved = invoice['financial_ledger'].get('reconciliation', {})
+        if saved.get('request_id') == body['request_id'] and saved.get('recorded_by') == user['id']:
+            return {'id': invoice['id'], 'state': 'completed'}
+        raise HTTPException(409, 'This invoice already has an allocation ledger; append a reviewed adjustment instead')
+    if not body.get('confirmed') or len(body.get('reason', '').strip()) < 3:
+        raise HTTPException(422, 'Review and confirm the complete historical source evidence')
+    if invoice.get('status') not in {'open', 'overdue', 'paid', 'refunded', 'partially_refunded'}:
+        raise HTTPException(409, 'This invoice cannot receive a historical allocation ledger')
+    if invoice.get('financial_command') or invoice.get('payment_pending') or invoice.get('settlement_status') in {'processing', 'awaiting_authorization'}:
+        raise HTTPException(409, 'A payment outcome is still unknown; reconcile its exact provider receipt first')
+    if (invoice.get('stripe_checkout_session_id') or invoice.get('stripe_payment_intent_id')) and invoice.get('settlement_status') not in {'settled', 'returned'}:
+        raise HTTPException(409, 'The existing processor attempt requires verified terminal evidence')
+    from core.billing_projection import cents
+    ledger = {'version': VERSION, 'currency': str(invoice.get('currency') or 'USD').upper(), 'issued_cents': cents(invoice['total']), 'entries': []}
+    stamp = datetime.now(timezone.utc).isoformat()
+    for entry in body.get('entries', []):
+        saved = {**entry, 'currency': ledger['currency'], 'recorded_by': user['id'], 'recorded_at': stamp, 'request_id': body['request_id'], 'payment_basis': 'issuer_reviewed_historical_evidence'}
+        await bind_credit_note(db, invoice, saved, entry.get('credit_note_id'))
+        ledger['entries'].append(saved)
+    try:
+        result = position({**invoice, 'financial_ledger': ledger})
+    except ValueError as error: raise HTTPException(422, str(error)) from None
+    if invoice.get('status') in {'paid', 'refunded', 'partially_refunded'} and result['remaining_service_cents']:
+        raise HTTPException(409, 'The reviewed allocations do not explain the historical paid status')
+    # Where the legacy system recorded exact arithmetic, it must agree with the
+    # entered evidence. A correction needs its own append-only adjustment.
+    mappings = {'amount_paid': 'paid_cents', 'paid_amount': 'paid_cents', 'credit_applied': 'credited_cents', 'amount_remaining': 'remaining_service_cents', 'refunded_amount': 'refunded_cents'}
+    for old, new in mappings.items():
+        if invoice.get(old) is not None and cents(invoice[old]) != result[new]:
+            raise HTTPException(409, f'The entered evidence does not reconcile {old.replace("_", " ")}')
+    original = {key: deepcopy(invoice.get(key)) for key in commands.FIELDS if key not in {'financial_ledger', 'financial_command'}}
+    ledger['reconciliation'] = {'request_id': body['request_id'], 'recorded_by': user['id'], 'recorded_at': stamp,
+        'reason': body['reason'], 'evidence_reference': body['evidence_reference'], 'original': original}
+    claim = await commands.claim(db, invoice, actor_id=user['id'], kind='legacy_reconciliation', details={'request_id': body['request_id']})
+    try: await authorize(invoice)
+    except HTTPException:
+        await commands.finish(db, invoice, claim, state='rejected')
+        raise
+    changed = await db.invoices.update_one({'id': invoice['id'], 'barn_id': invoice['barn_id'], 'financial_command.id': claim['id']},
+        {'$set': {'financial_ledger': ledger, 'financial_projection_version': VERSION}})
+    if changed.matched_count != 1: raise HTTPException(409, 'Check the reconciliation receipt before another action')
+    await commands.finish(db, invoice, claim)
+    return {'id': invoice['id'], 'state': 'completed'}
+
+
+
+def credit_note_identity(note):
+    keys = ('id', 'barn_id', 'owner_id', 'currency', 'total', 'status', 'credit_for_invoice_id')
+    return hashlib.sha256(json.dumps({k: note.get(k) for k in keys}, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+async def bind_credit_note(db, invoice, entry, credit_note_id):
+    if not credit_note_id: return
+    note = await db.invoices.find_one({'id': credit_note_id, 'barn_id': invoice['barn_id'], 'credit_for_invoice_id': invoice['id'], 'status': 'credit'}, {'_id': 0})
+    from core.billing_projection import cents
+    if not note or entry['kind'] != 'credit' or note.get('owner_id') != invoice.get('owner_id') or str(note.get('currency') or 'USD').upper() != str(invoice.get('currency') or 'USD').upper() or cents(note.get('total'), signed=True) != -entry['amount_cents']:
+        raise HTTPException(409, 'The credit note must match this exact payer, invoice, currency and credit amount')
+    entry['credit_note_id'] = note['id']
+    entry['credit_note_identity'] = credit_note_identity(note)

@@ -46,7 +46,7 @@ def summarize_invoices(rows, *, barn_id, as_of):
         cents = p["remaining_service_amount_cents"]
         raw_day = row["due_date"]
         due = date.fromisoformat(raw_day)
-        issuer = p["issuer_id"] if p["issuer_kind"] == "trainer" else None
+        issuer = p["issuer_id"] if p["issuer_kind"] in {"trainer", "trainer_program"} else None
         group = groups.setdefault((p["issuer_kind"], p["issuer_id"], p["currency"]), {
             "issuer_id": issuer, "issuer_kind": p["issuer_kind"],
             "currency": p["currency"], "invoice_count": 0, "amount_due_cents": 0,
@@ -95,12 +95,18 @@ def build_router(*, db, get_current_user):
         # state or payment eligibility. The web sends its local calendar day.
         day = as_of_date or date.today()
         rows = await br.personal_invoices(db, user)
+        if user.get('minor_status') == 'adult':
+            from core.trainer_invoice_operations import list_invoices
+            rows += [row for row in await list_invoices(db, user) if row.get('owner_id') == user['id']]
         result = summarize_invoices(await enrich_invoices(db, rows), barn_id=resolve_barn_id(user), as_of=day)
         barn = await find_barn_doc(db, result["barn_id"], {"_id": 0, "name": 1}) or {}
         result["facility_name"] = barn.get("name") or "Current facility"
         for group in result["groups"]:
             issuer = await db.users.find_one(barn_filter(user, {"id": group["issuer_id"]}),
                                            {"_id": 0, "full_name": 1}) if group["issuer_id"] else None
+            if group["issuer_kind"] == "trainer_program":
+                program = await db.trainer_billing_programs.find_one(barn_filter(user, {'id': group['issuer_id']}), {'_id':0,'name':1})
+                issuer = {'full_name': (program or {}).get('name')}
             group["issuer_name"] = (issuer or {}).get("full_name") or ("Training program" if group["issuer_id"] else result["facility_name"])
         return result
 

@@ -193,7 +193,8 @@ def test_rf3_owner_preview_warns_on_duplicate_email_even_with_full_name():
 
 
 def test_rf3_csv_commit_requires_review_marker_before_mutation():
-    db = FakeDb()
+    from test_csv_import_expansion import FakeDb as ReceiptDb
+    db = ReceiptDb()
     client = _app(db)
     payload = {"kind": "owners", "rows": [{"full_name": "Owner One", "email": "owner@example.com"}]}
 

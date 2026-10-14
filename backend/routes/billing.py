@@ -813,6 +813,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         )
         raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(gate))
 
+    from routes.financial_reconciliation import build_router as build_reconciliation_router
+    router.include_router(build_reconciliation_router(db=db, get_current_user=get_current_user, payment_guard=_enforce_payment_guard))
+
     # ---------------- Invoices ----------------
 
     @router.get("/invoices")
@@ -998,7 +1001,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if key:
             doc.update(_id=key, create_request_hash=payload_hash)
         try:
-            await db[CATALOG_COLLECTION].insert_one(doc)
+            from core.finance_editor_commands import stamp_creation
+            await db[CATALOG_COLLECTION].insert_one(stamp_creation(doc))
         except DuplicateKeyError:
             prior = await db[CATALOG_COLLECTION].find_one({"_id": key, "barn_id": user.get("barn_id") or "primary", "created_by": user["id"]})
             if not prior or prior.get("create_request_hash") != payload_hash:
@@ -1041,6 +1045,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db[CATALOG_COLLECTION].find_one(barn_filter(user, {"id": item_id}), {"_id": 0})
         if not existing:
             raise HTTPException(404, "Catalogue item not found")
+        from core.finance_editor_commands import assert_source_record
+        assert_source_record(CATALOG_COLLECTION, existing)
         now = _iso(_now_utc())
         update: Dict[str, Any] = {"updated_at": now}
         changed: Dict[str, Any] = {}
@@ -1063,7 +1069,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 {"at": now, "unit_amount": update["unit_amount"], "by": user.get("id")}]
             changed["unit_amount"] = {"from": existing.get("unit_amount"), "to": update["unit_amount"]}
         if changed:
-            await db[CATALOG_COLLECTION].update_one({"id": item_id}, {"$set": update})
+            from core.finance_editor_commands import proven_update
+            changed_row = await db[CATALOG_COLLECTION].update_one({**barn_filter(user, {"id": item_id}), **{key: existing[key] if key in existing else {"$exists": False} for key in ("description", "billing_kind", "category", "active", "unit_amount", "price_history", "updated_at")}}, proven_update({"$set": update}))
+            if changed_row.matched_count != 1:
+                raise HTTPException(409, "The catalogue item changed; review its current price before submitting another change")
             await audit.record(action="billing.catalog_item.updated", user=user, request=request,
                                resource_type="catalog_item", resource_id=item_id, metadata=changed)
         return catalog_view({**existing, **update})
@@ -1198,6 +1207,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not existing:
             raise HTTPException(404, "Invoice not found")
         await barn_grants.require_invoice_authority(db, user, existing)  # FD-2026-10-02-43 item 6
+        if existing.get("financial_ledger"):
+            raise HTTPException(409, "Use this invoice’s allocation ledger to preserve its remaining balance and original payment evidence.")
         await _enforce_payment_guard(user=user, request=request, invoice_doc=existing, action="invoice.pay")
         command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="record_payment")
         await db.invoices.update_one(
@@ -1563,6 +1574,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             existing = await _load_facility_invoice(scope)
             if not existing:
                 raise HTTPException(404, "Invoice not found")
+            if existing.get("financial_ledger"):
+                raise HTTPException(409, "Use this invoice’s allocation ledger to preserve its remaining balance and original payment evidence.")
             if existing.get("status") not in ("paid", "refunded"):
                 raise HTTPException(409, "Only a paid invoice can be refunded")
             total = _money(existing.get("total") or 0)
@@ -1607,6 +1620,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not existing:
             raise HTTPException(404, "Invoice not found")
         await barn_grants.require_invoice_authority(db, user, existing)  # FD-2026-10-02-43 item 6
+        if existing.get("financial_ledger"):
+            raise HTTPException(409, "Use this invoice’s allocation ledger to preserve its remaining balance and original payment evidence.")
         amount = _money(body.amount) if body.amount is not None else _money(existing.get("total") or 0)
         if amount <= 0:
             raise HTTPException(422, "Credit amount must be positive")
@@ -1666,6 +1681,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not existing:
             raise HTTPException(404, "Invoice not found")
         await barn_grants.require_invoice_authority(db, user, existing)  # FD-2026-10-02-43 item 6
+        if existing.get("financial_ledger"):
+            raise HTTPException(409, "Use this invoice’s allocation ledger to preserve its remaining balance and original payment evidence.")
         if existing.get("status") not in {"paid", "partially_refunded"}:
             raise HTTPException(409, "Only paid invoices can be refunded")
 
@@ -1727,7 +1744,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         idempotency_key = (
             f"invoice-refund:{invoice_id}:{_cents(already_refunded)}:{_cents(refund_amount)}"
         )
-        command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="processor_refund")
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="processor_refund", details={
+            "amount_cents":params["amount"],"payment_intent":payment_intent_id,"charge":charge_id,"reason":reason,
+            "initial_refunded_cents":_cents(already_refunded),"charged_cents":_cents(invoice_total),
+            "platform_fee_cents":existing.get("platform_fee_cents"),"platform_fee_refunded_cents":existing.get("platform_fee_refunded_cents"),
+            "destination_account":existing.get("stripe_destination_account_id")})
         try:
             refund = stripe_client().v1.refunds.create(
                 params=params, options={"idempotency_key": idempotency_key}
@@ -1735,86 +1756,24 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         except stripe.StripeError as exc:
             raise HTTPException(502, "Stripe refund failed") from exc
 
-        refund_id = _stripe_value(refund, "id")
-        refund_status = _stripe_value(refund, "status")
-        currency = _stripe_value(refund, "currency", "usd")
-        refund_doc = {
-            "id": refund_id,
-            "amount": refund_amount,
-            "currency": currency,
-            "status": refund_status,
-            "reason": reason,
-            "stripe_payment_intent_id": payment_intent_id,
-            "stripe_charge_id": charge_id,
-            "created_at": _iso(_now_utc()),
-            "created_by_user_id": user.get("id"),
-        }
-        # Accumulate with $inc instead of a read-then-$set of a locally
-        # computed sum: two concurrent refunds on the same invoice both read
-        # the same already_refunded, so a $set here would let one refund's
-        # write silently overwrite the other's contribution. $inc is atomic
-        # per request, so the running total always reflects every refund
-        # actually applied, regardless of request ordering.
-        updated = await db.invoices.find_one_and_update(
-            scope,
-            {
-                "$inc": {"refunded_amount": refund_amount},
-                "$set": {
-                    "guardian_guard_scope_reference": existing.get("guardian_guard_scope_reference"),
-                    "guardian_guard_state_token": existing.get("guardian_guard_state_token"),
-                },
-                "$push": {"refunds": refund_doc},
-            },
-            return_document=True,
-        )
-        new_refunded_amount = _money((updated or {}).get("refunded_amount") or 0)
-        local_refund_status = (
-            "refunded" if new_refunded_amount >= invoice_total else "partially_refunded"
-        )
-        status_update: Dict[str, Any] = {
-            "$set": {
-                "status": local_refund_status,
-                "refund_status": local_refund_status,
-                "refunded_at": refund_doc["created_at"],
-            },
-        }
-        # Record the platform fee Stripe is handing back with this refund
-        # (`refund_application_fee` above): proportional on a partial refund,
-        # everything still outstanding on a full one, so the books show the
-        # fee EquineSync actually kept on this invoice.
-        fee_reversed = 0
-        if existing.get("stripe_destination_account_id"):
-            fee_reversed = barn_fee.proportional_fee_reversal(
-                existing.get("platform_fee_cents") or 0,
-                _cents(refund_amount),
-                _cents(invoice_total),
-                existing.get("platform_fee_refunded_cents") or 0,
-                is_full=local_refund_status == "refunded",
-            )
-        if fee_reversed > 0 or existing.get("platform_fee_status"):
-            status_update["$set"]["platform_fee_status"] = (
-                barn_fee.FEE_STATUS_REFUNDED if local_refund_status == "refunded"
-                else barn_fee.FEE_STATUS_PARTIALLY_REFUNDED
-            )
-        if fee_reversed > 0:
-            status_update["$inc"] = {"platform_fee_refunded_cents": fee_reversed}
-            refund_doc["platform_fee_refunded_cents"] = fee_reversed
-        await db.invoices.update_one(scope, status_update)
-        await financial_commands.finish(db, existing, command,
-                                        state="complete" if refund_status == "succeeded" else "refund_pending",
-                                        release=refund_status == "succeeded")
-        await audit.record(
-            action="invoice.refunded", user=user, request=request,
-            resource_type="invoice", resource_id=invoice_id,
-            metadata={
-                "amount": refund_amount,
-                "currency": currency,
-                "refund_status": local_refund_status,
-                "stripe_refund_id": refund_id,
-                "payment_reference_type": "payment_intent" if payment_intent_id else "charge",
-                "reason": reason,
-            },
-        )
-        return await db.invoices.find_one(scope, {"_id": 0})
+        from core import legacy_processor_refunds
+        refund = legacy_processor_refunds.result_dict(refund)
+        if refund.get("id"):
+            await db[financial_commands.COLLECTION].update_one({"_id":command["id"]},{"$set":{"provider_refund_id":refund["id"]}})
+        stored = await db[financial_commands.COLLECTION].find_one({"_id":command["id"]})
+        await legacy_processor_refunds.finish(db,existing,stored,refund)
+        updated = await db.invoices.find_one(scope, {"_id": 0})
+        await audit.record(action="invoice.refunded",user=user,request=request,resource_type="invoice",resource_id=invoice_id,
+            metadata={"amount":refund_amount,"currency":"usd","stripe_refund_id":refund["id"],"reason":reason,
+                      "refund_status":updated["status"],"payment_reference_type":"payment_intent" if payment_intent_id else "charge"})
+        return updated
 
+    from core.finance_editor_commands import register as register_finance_editors
+    register_finance_editors(router, db, get_current_user, "billing")
+
+    register_finance_editors(router, db, get_current_user, "trainer_grants")
+    from routes.trainer_invoice_operations import build_router as trainer_invoice_router
+    router.include_router(trainer_invoice_router(db=db, get_current_user=get_current_user, payment_guard=_enforce_payment_guard))
+    from routes.trainer_legacy_binding import build_router as trainer_legacy_router
+    router.include_router(trainer_legacy_router(db=db, get_current_user=get_current_user))
     return router

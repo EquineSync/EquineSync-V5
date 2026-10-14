@@ -46,7 +46,7 @@ test("adult acceptance is disabled until the exact responsibility is reviewed an
   expect(api.get.mock.calls.map(([path]) => path)).not.toContain("/billing/my-invoices");
   fireEvent.click(screen.getByRole("checkbox"));
   fireEvent.click(button);
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/billing/responsibilities/r1/accept", { version: 3, accept_responsibility: true }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/billing/responsibilities/r1/accept", { version: 3, accept_responsibility: true },expect.objectContaining({_expectedUser:"mixed",_expectedBarn:"barn"})));
   await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1));
 });
 
@@ -67,4 +67,12 @@ test("late previous-account capability response never opens the new account's bi
   await act(async () => finish({ data: { my_bills: true } }));
   expect(screen.queryByTestId("owner-billing-card")).not.toBeInTheDocument();
   expect(api.get.mock.calls.map(([path]) => path)).not.toContain("/billing/my-invoices");
+});
+
+test("late old-account responsibility acceptance cannot refresh the new identity",async()=>{
+ let resolve;api.post.mockImplementation(()=>new Promise(r=>{resolve=r;}));
+ api.get.mockImplementation(url=>Promise.resolve({data:url==="/billing/capabilities"?{my_bills:false,review_responsibility:true}:url==="/billing/my-responsibilities"?[{id:"r1",version:3,status:"pending",reviewed_terms:"Reviewed terms",source_reference:"agreement"}]:[]}));
+ const {rerender}=render(view());await screen.findByRole("button",{name:"Accept responsibility"});fireEvent.click(screen.getByRole("checkbox"));fireEvent.click(screen.getByRole("button",{name:"Accept responsibility"}));
+ mockUser={id:"new",role:"rider",minor_status:"adult",barn_id:"other"};rerender(view());
+ await act(async()=>resolve({data:{status:"active"}}));expect(mockRefresh).not.toHaveBeenCalled();
 });

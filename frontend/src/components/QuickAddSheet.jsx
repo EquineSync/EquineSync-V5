@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { enqueue as enqueueWrite } from "../lib/writeQueue";
 import { api } from "../lib/api";
 import { Select } from "./onboarding/FormPrimitives";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { quickAddRecoveryAdapter } from "../lib/recoveryAdapters";
@@ -41,7 +42,11 @@ const shallowEqual = (a, b) => {
  *   submitLabel?    default "Add"
  *   testidPrefix?   default derived from endpoint
  */
-export default function QuickAddSheet({
+export default function QuickAddSheet(props) {
+  return <QuickAddEditor key={props.endpoint} {...props} />;
+}
+
+function QuickAddEditor({
   open,
   onClose,
   title,
@@ -63,6 +68,9 @@ export default function QuickAddSheet({
   const [error, setError] = useState(null);
   const [submission, setSubmission] = useState(null);
   const [edited, setEdited] = useState(false);
+  const attemptGate=useRef(false);
+  const scope=useOperationalContext(()=>{setForm({});setSubmission(null);setEdited(false);setSaving(false);onClose?.();});
+  const adapter=quickAddRecoveryAdapter(endpoint);
   // We don't attach a ref directly to one field — Radix Select wraps inside
   // a div that isn't focusable. Instead we ref the whole form and query
   // for the first focusable element on open. This works for input,
@@ -77,7 +85,7 @@ export default function QuickAddSheet({
   // smart-default we just set.
   const openedAtRef = useRef(0);
   const recovery = useProtectedDraft({
-    adapter: quickAddRecoveryAdapter(endpoint), enabled: open, value: { form, submission }, dirty: edited, label: title || "New record",
+    adapter, enabled: open && !scope.locked, value: { form, submission }, dirty: edited, label: title || "New record",
     onRestore: (saved) => { setForm(saved.form || {}); setSubmission(saved.submission || null); setEdited(true); },
     onLock: () => { setForm({}); setSubmission(null); setEdited(false); onClose?.(); },
     onSubmit: () => submit(), onDiscard: () => { setForm({ ...(initialValues || {}) }); setSubmission(null); },
@@ -135,15 +143,40 @@ export default function QuickAddSheet({
     if (error) setError(null);
   }, [error, persistDraft, submission]);
 
+  const finish = async (result,current) => {
+    await recovery.complete();
+    if(!current())return false;
+    setSubmission(null);setForm({ ...(initialValues || {}) });setEdited(false);
+    toast.success("Added");onCreated?.(result);onClose?.();return true;
+  };
+  const check = async () => {
+    if(attemptGate.current || scope.locked || !submission?.request_id)return false;
+    attemptGate.current=true;setSaving(true);setError(null);const current=scope.capture();
+    try {
+      const r=await api.get(`/quick-add-receipts/${adapter}/${submission.request_id}`,scope.requestConfig);
+      if(!current())return false;
+      if(r.data?.state!=="completed" || r.data?.request_id!==submission.request_id || r.data?.adapter!==adapter || !r.data?.result?.id)throw new Error("This action still needs confirmation. Your input remains held.");
+      return await finish(r.data.result,current);
+    }catch(e){if(current())setError(e?.response?.data?.detail?.message || e?.message || "The action is not yet confirmed.");return false;}
+    finally{if(current()){attemptGate.current=false;setSaving(false);}}
+  };
   const submit = async (e) => {
     e?.preventDefault();
-    if (saving || submission?.state === "unknown") { setError("This submission needs reconciliation before another attempt. Your input is retained."); return false; }
+    if (attemptGate.current || scope.locked || !recovery.ready || saving || submission?.state === "unknown") { setError("This submission needs reconciliation before another attempt. Your input is retained."); return false; }
     for (const f of fields) {
       if (f.required && (form[f.key] === undefined || form[f.key] === "")) {
         toast.error(`${f.label} is required`);
         return false;
       }
     }
+    for (const f of fields) {
+      const raw = form[f.key];
+      if (f.type === "number" && raw !== undefined && raw !== "" && (String(raw).trim() === "" || !Number.isFinite(Number(raw)))) {
+        setError(`${f.label} must be a complete number. Your input is retained.`);
+        return false;
+      }
+    }
+    attemptGate.current=true;const current=scope.capture();
     setSaving(true);
     setError(null);
     let acknowledged = false;
@@ -159,38 +192,40 @@ export default function QuickAddSheet({
       if (queueKind) {
         const id = await enqueueWrite(queueKind, { path: endpoint, body: payload, meta: { ...(queueMeta || {}), horse_id: payload.horse_id || null } });
         acknowledged = true;
+        if(!current())return false;
         await recovery.complete();
+        if(!current())return false;
         setForm({ ...(initialValues || {}) }); setEdited(false);
         toast.success("Saved. It will send when you have signal.");
         onCreated?.(null, id);
         onClose?.();
         return true;
       }
-      const attempt = { state: "unknown", started_at: new Date().toISOString() };
+      if(!adapter)throw new Error("This editor has no registered action. Keep your input while support reviews it.");
+      const attempt = { state: "unknown", request_id: globalThis.crypto?.randomUUID?.() || `quick-${Date.now()}-${Math.random().toString(36).slice(2)}`, started_at: new Date().toISOString() };
       setSubmission(attempt);
       await recovery.preserve({ form, submission: attempt });
+      if(!current())return false;
       submitted = true;
-      const r = await api.post(endpoint, payload);
+      const r = await api.post(endpoint, payload, {...scope.requestConfig,headers:{"X-Editor-Request-ID":attempt.request_id}});
+      if(!current())return false;
+      if(!r.data?.id)throw new Error("The server did not return a complete record acknowledgement.");
       acknowledged = true;
-      // Successful submit → clear draft + dismiss.
-      setSubmission(null);
-      await recovery.complete();
-      setForm({ ...(initialValues || {}) }); setEdited(false);
-      toast.success("Added");
-      onCreated?.(r.data);
-      onClose?.();
-      return true;
+      return await finish(r.data,current);
     } catch (err) {
+      if(!current())return false;
       if (acknowledged) { setError("The record was accepted. Refresh this list; do not submit the same record again."); return true; }
-      if (!submitted || (err?.response?.status && err.response.status < 500)) setSubmission(null);
+      // Post-claim HTTP errors can follow effects. Keep the exact attempt held.
+      if (!submitted) setSubmission(null);
+      else if(err?.response?.data?.detail?.code === "quick_add_rejected"){await recovery.preserve({form,submission:null});if(current())setSubmission(null);}
       // No durability claim is inferred from a failed domain request.
       setError(
-        err?.response?.data?.detail || (!submitted ? err?.message : null)
+        err?.response?.data?.detail?.message || (typeof err?.response?.data?.detail === "string" ? err.response.data.detail : null) || (!submitted ? err?.message : null)
         || "The submission outcome is uncertain. Your input remains here; reconcile the record before trying again.",
       );
       return false;
     } finally {
-      setSaving(false);
+      if(current()){attemptGate.current=false;setSaving(false);}
     }
   };
 
@@ -224,6 +259,7 @@ export default function QuickAddSheet({
 
         <RecoveryStatus recovery={recovery} className="px-5 py-2" />
         <form onSubmit={submit} ref={formRef} className="px-6 py-6 space-y-4">
+          <fieldset disabled={saving || scope.locked || !recovery.ready || Boolean(submission)}>
           {/* Optional content rendered above the form fields (e.g. soft
               usage indicators surfaced inside the create flow). */}
           {typeof renderTop === "function" && renderTop(form, { prefix })}
@@ -268,7 +304,8 @@ export default function QuickAddSheet({
                   <label className="block">
                     <div className="label-eyebrow mb-1.5">{f.label}</div>
                     <input
-                      type={f.type || "text"}
+                      type={f.type === "number" ? "text" : f.type || "text"}
+                      inputMode={f.type === "number" ? "decimal" : undefined}
                       value={form[f.key] ?? ""}
                       onChange={(e) => update(f.key, e.target.value)}
                       placeholder={f.placeholder}
@@ -281,6 +318,7 @@ export default function QuickAddSheet({
             })}
           </div>
 
+          </fieldset>
           {error && (
             <div
               data-testid={`${prefix}-error`}
@@ -298,6 +336,7 @@ export default function QuickAddSheet({
             prefix,
           })}
 
+          {submission?.state === "unknown" && <button type="button" className="btn-secondary" disabled={saving || scope.locked || !submission.request_id} onClick={check}>Check saved action</button>}
           <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">
             <button
               type="button"
@@ -309,7 +348,7 @@ export default function QuickAddSheet({
             </button>
             <button
               type="submit"
-              disabled={saving || submission?.state === "unknown"}
+              disabled={scope.locked || !recovery.ready || saving || submission?.state === "unknown"}
               data-testid={`${prefix}-submit`}
               className="btn-primary tap-44"
             >

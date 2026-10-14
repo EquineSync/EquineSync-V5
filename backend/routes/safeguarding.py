@@ -1,6 +1,8 @@
 """G1 WS-E safeguarding routes (HLF-115, HLF-116)."""
 from __future__ import annotations
 
+from core import care_editor_commands
+
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -62,9 +64,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Only the horse's owner sets the emergency veterinary authorization")
         clean = sg.validate_authorization(body or {})
         clean.update({"updated_at": sg._now_iso(), "updated_by_user_id": user.get("id"), "updated_by_name": user.get("full_name")})
-        await db.horses.update_one({"id": horse["id"]}, {"$set": {"emergency_vet_authorization": clean, "updated_at": clean["updated_at"]}})
+        await care_editor_commands.update_one(db, "horses", {"id": horse["id"]}, {"$set": {"emergency_vet_authorization": clean, "updated_at": clean["updated_at"]}})
         await audit.record(action="horse.emergency_authorization_set", user=user, request=request, resource_type="horse", resource_id=horse_id,
                            outcome="success", status_code=200, metadata={"authorized": clean["authorized"], "max_amount": clean["max_amount"], "call_owner_first": clean["call_owner_first"]}, _db=db)
         return {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": True, **sg.authorization_view({"emergency_vet_authorization": clean})}
+
+    from core import care_editor_commands as editors
+    editors.register_source(router, db, get_current_user, "emergency")
+    async def validate_emergency(body, user, context): sg.validate_authorization(body)
+    editors.bind(router, db, get_current_user, "emergency", "save", write_emergency_authorization, arguments={"horse_id": "subject_id"}, validator=validate_emergency,
+                 project_result=lambda row: {"ok": True, "horse_id": row["horse_id"]})
+
+    from core.access_editor_commands import register as register_access_editors
+    register_access_editors(router, db, get_current_user, "safeguarding", locals())
 
     return router

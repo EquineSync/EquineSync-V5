@@ -1,3 +1,4 @@
+from core.trainer_billing_authority import pricing_disclosure
 """BIL-R035/039/062/068: same scoped financial truth before any collection."""
 from copy import deepcopy
 from datetime import date
@@ -89,10 +90,10 @@ def test_duplicate_invoice_identity_never_doubles_the_balance():
 
 
 def test_distinct_issuers_and_currencies_are_never_merged():
-    rows = [invoice(), invoice(id="training", created_by_role="trainer", created_by_user_id="trainer-1")]
+    rows = [invoice(), invoice(id="training", created_by_role="trainer", created_by_user_id="trainer-1", issuer_kind="trainer_program", accepted_pricing_disclosure=pricing_disclosure(10000,"USD"), trainer_program_id="trainer-1", financial_ledger={"version":"invoice-allocation-ledger-v1","currency":"USD","issued_cents":10000,"entries":[]})]
     summary = summarize_invoices(rows, barn_id="barn-1", as_of=date(2026, 10, 14))
-    assert [g["issuer_kind"] for g in summary["groups"]] == ["facility", "trainer"]
-    assert [g["amount_due_cents"] for g in summary["groups"]] == [10500, 10500]
+    assert [g["issuer_kind"] for g in summary["groups"]] == ["facility", "trainer_program"]
+    assert [g["amount_due_cents"] for g in summary["groups"]] == [10500, 10700]
     summary = summarize_invoices([*rows, invoice(id="euro", currency="EUR")], barn_id="barn-1", as_of=date(2026, 10, 14))
     assert summary["groups"] == [] and summary["status"] == "review_required"
 
@@ -197,7 +198,7 @@ def test_individually_safe_quotes_cannot_produce_an_unsafe_summary_total():
     assert summary["groups"] == []  # no rounded, zero or partial total
     assert "combined invoice balance" in summary["reconciliation"][0]["reason"]
     # Separate issuers remain separate safe balances, never a grand total.
-    rows[1].update(created_by_role="trainer", created_by_user_id="trainer-1")
+    rows[1].update(created_by_role="trainer", created_by_user_id="trainer-1", issuer_kind="trainer_program", accepted_pricing_disclosure=pricing_disclosure(5000000000000000,"USD"), trainer_program_id="trainer-1", financial_ledger={"version":"invoice-allocation-ledger-v1","currency":"USD","issued_cents":5000000000000000,"entries":[]})
     separate = summarize_invoices(rows, barn_id="barn-1", as_of=date(2026, 10, 14))
     assert separate["status"] == "ready" and len(separate["groups"]) == 2
-    assert all(group["amount_due_cents"] == 5250000000000000 for group in separate["groups"])
+    assert [group["amount_due_cents"] for group in separate["groups"]] == [5250000000000000, 5350000000000000]

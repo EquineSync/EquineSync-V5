@@ -25,7 +25,7 @@ function Row({ inv, rails }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null);
   const awaiting = inv.payment_rail === "bank_transfer" && inv.settlement_status === "processing";
-  const payable = inv.status === "open" && !awaiting;
+  const payable = inv.financial_projection ? inv.financial_projection.collectable : inv.status === "open" && !awaiting;
 
   const startPay = async () => {
     setNotice(null);
@@ -43,9 +43,9 @@ function Row({ inv, rails }) {
     try {
       const { data } = await api.post(`/provider-invoices/${inv.id}/checkout`, { payment_rail: rail });
       if (data?.url) { window.location.assign(data.url); return; }
-      setNotice("Checkout could not be started. Nothing was charged.");
+      setNotice("The payment result is unconfirmed. Refresh this invoice before another attempt.");
     } catch (err) {
-      setNotice(err?.response?.data?.detail || "The payment could not be started. Nothing was charged.");
+      setNotice(err?.response?.data?.detail || "The payment result is unconfirmed. Refresh the invoice before trying another payment.");
     } finally {
       setBusy(false);
     }
@@ -71,6 +71,7 @@ function Row({ inv, rails }) {
       {paying && pricing && (
         <PaymentRailChooser id={inv.id} pricing={pricing} rails={rails} sellerLabel={`${inv.provider_name || "Provider"} invoice`} busy={busy} onConfirm={confirm} onCancel={() => setPaying(false)} />
       )}
+      {inv.financial_projection?.collection_hold && <p role="note">{inv.financial_projection.collection_hold}</p>}
       {notice && <div className="text-[12.5px] text-equine-clay mt-1" role="status" data-testid={`owner-provider-invoice-notice-${inv.id}`}>{notice}</div>}
     </div>
   );

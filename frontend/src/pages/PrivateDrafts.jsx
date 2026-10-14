@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, activeBarn } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { Card, PageHeader } from '../components/Primitives';
+import PrivateCustodyControls from '../components/PrivateCustodyControls';
 import { registerRecoveryLifecycle } from '../lib/recoveryLifecycle';
 
 const label = (adapter, subject) => adapter === 'onboarding_barn' ? 'Facility profile'
@@ -10,7 +11,53 @@ const label = (adapter, subject) => adapter === 'onboarding_barn' ? 'Facility pr
     : adapter === 'onboarding_csv' ? `${(subject || 'Records').replace(/_/g, ' ')} CSV import`
       : adapter.startsWith('onboarding_') ? `${(subject || 'Facility').replace(/[_-]/g, ' ')} setup`
         : adapter.replace(/^role_profile_/, '').replace(/_/g, ' ');
-export const privateDraftHome = (adapter, subject) => {
+export const privateDraftHome = (adapter, subject, record, role) => {
+  const encoded = encodeURIComponent(subject || ''), target = record ? `&record=${encodeURIComponent(record)}` : '';
+  const horseHome = ["horse_owner", "parent", "rider"].includes(role) ? `/owner/horses/${encoded}` : `/horses/${encoded}`;
+  if (adapter.startsWith('care_editor_')) {
+    const name = adapter.slice('care_editor_'.length);
+    if (['barn_create','barn_join'].includes(name)) return '/barn-access';
+    if (name === 'barn_join_review') return '/settings';
+    if (['horse_move','horse_move_action'].includes(name)) return '/horse-moves';
+    if (name === 'access_guardian') return `/settings?student=${encoded}`;
+    if (name === 'access_contact') return `/dashboard/guardian?student=${encoded}`;
+    if (name === 'access_contact_selection') return '/dashboard/guardian';
+    if (name === 'access_report_close') return `/incidents?report=${encoded}`;
+    if (name === 'access_report') return '/incidents';
+    if (name === 'access_ledger') return `${horseHome}?tab=ledger`;
+    if (name === 'access_lease') return `${horseHome}?tab=leasee`;
+    if (name.startsWith('access_')) return '/settings';
+    if (name === 'visibility_template') return '/horses?careDraft=visibility_template';
+    if (name === 'incident') return `/incidents?incidentId=${encoded}`;
+    if (name === 'miss') return `/today?missId=${encoded}`;
+    if (name === 'task_evidence') return `/today?taskId=${encoded}`;
+    if (name.startsWith('community_')) return `/community-help?careDraft=${name}${target}`;
+    if (['transfer','emergency'].includes(name)) return `/owner/horses/${encoded}?careDraft=${name}${target}`;
+    const tab = ['passport','correction','reconcile'].includes(name) ? 'identity' : name.startsWith('stall_') ? 'overview' : 'care';
+    return `${horseHome}?tab=${tab}&careDraft=${name}${target}`;
+  }
+  if (adapter.startsWith("admin_")) return adapter === "admin_assist_editor" ? "/admin/portal/assist" : adapter === "admin_support_editor" ? `/admin/portal/support?ticket=${encoded}` : adapter.startsWith("admin_facility_") ? `/admin/portal/facilities?facility=${encoded}` : `/admin/portal/users?user=${encoded}&action=${encodeURIComponent(record || "")}`;
+  if (adapter.startsWith("provider_") && adapter.endsWith("_editor")) return "/dashboard/service-provider";
+  if (adapter.startsWith('document_editor_')) return adapter === 'document_editor_scan' ? '/mobile-readiness' : `${horseHome}?tab=care`;
+  const quickHomes = {
+    owner:"/owners", rider:"/riders", horse:"/horses", incident:"/incidents", inventory:"/inventory", lesson:"/lessons", training:"/training",
+    document_template:"/forms-signatures", document_request:"/forms-signatures", staff_scheduling:"/staff", farrier_history:"/health-care-logs", medication_logs:"/health-care-logs", injury_tracking:"/health-care-logs",
+    offline_sync:"/mobile-readiness", document_scans:"/mobile-readiness", qr_horse_id:"/mobile-readiness",
+  };
+  const quickPages = new Set(["arena_schedule", "competitions", "emergency_contacts", "emergency_workflows", "equipment", "expenses", "forms_signatures", "handoff_reports", "health_documents", "health_reminders", "integrations", "pasture_schedule", "payments", "recurring_billing", "ride_gps", "stall_map", "time_clock", "training_plans", "waitlist", "weight_trends"]);
+  if (adapter.startsWith("quick_add_")) { const name=adapter.slice(10); return quickHomes[name] || (quickPages.has(name) ? `/${name.replace(/_/g,"-")}` : null); }
+  if (adapter === 'workspace_module') return `/${encoded}`;
+  if (adapter.startsWith('workspace_invite')) return '/add-people';
+  if (['trainer_package','trainer_package_refund'].includes(adapter)) return '/billing';
+  if (adapter === 'provider_finance') return '/service-provider/invoices';
+  if (adapter === 'lesson_action') return '/lessons';
+  if (adapter === 'training_action') return '/training';
+  if (adapter === 'rider_financial_identity') return '/riders';
+  if (adapter === 'trainer_financial_operations') return '/billing/trainer-agreements';
+  if (adapter === 'trainer_legacy_binding') return `/billing/trainer-agreements?legacyProgram=${encoded}`;
+  if (['financial_reconciliation','financial_disclosure','finance_catalog','finance_recurring'].includes(adapter)) return '/billing';
+  if (adapter === 'onboarding_operations' && subject === 'location-share') return '/barn-locations';
+  if (adapter === 'onboarding_operations' && subject === 'arena-share') return '/arena-schedule';
   if (adapter === 'onboarding_csv') return `/settings/import?kind=${encodeURIComponent(subject || '')}`;
   const setupStep = adapter === 'onboarding_barn' ? 'barn' : adapter === 'onboarding_staff' ? 'staff'
     : adapter === 'onboarding_operations' ? 'operations_setup'
@@ -83,11 +130,12 @@ function DraftList({ user, barn }) {
           <h2 className="capitalize font-semibold">{label(row.adapter, row.subject_id)}</h2>
           <p className="text-sm">Last saved: {row.updated_at ? new Date(row.updated_at).toLocaleString() : 'No account snapshot yet'}</p>
           {row.state === 'discarded' && row.restore_until && <p className="text-sm">Recovery window ends: {new Date(row.restore_until).toLocaleDateString()}</p>}
-          <div className="flex flex-wrap gap-3 mt-3"><button className="btn-secondary" disabled={busy || row.can_export === false} onClick={() => act(row, 'export')}>Export private draft</button>{privateDraftHome(row.adapter, row.subject_id) && <Link className="underline py-2" to={privateDraftHome(row.adapter, row.subject_id)}>Open editor</Link>}</div>
+          <div className="flex flex-wrap gap-3 mt-3"><button className="btn-secondary" disabled={busy || row.can_export === false} onClick={() => act(row, 'export')}>Export private draft</button>{privateDraftHome(row.adapter, row.subject_id, row.record_id, user?.role) && <Link className="underline py-2" to={privateDraftHome(row.adapter, row.subject_id, row.record_id, user?.role)}>Open editor</Link>}</div>
           {row.can_restore && <div className="mt-3"><label className="flex gap-2"><input type="checkbox" checked={confirmed === row.draft_id} disabled={busy} onChange={(e) => setConfirmed(e.target.checked ? row.draft_id : null)} />Restore this discarded draft for review.</label><button className="btn-primary mt-2" disabled={busy || confirmed !== row.draft_id} onClick={() => act(row, 'restore')}>Restore draft</button></div>}
         </li>)}</ul>
         {cursor && <button className="btn-secondary mt-4" disabled={busy} onClick={() => load(cursor)}>Load more drafts</button>}
       </>}
     </Card>
+    {!locked && <PrivateCustodyControls />}
   </div>;
 }

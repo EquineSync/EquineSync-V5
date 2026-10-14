@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Plus } from "lucide-react";
 import { api } from "../lib/api";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
+import useFinanceEditor from "../hooks/useFinanceEditor";
+import FinanceRecovery from "../components/FinanceRecovery";
 import QuickAddSheet from "../components/QuickAddSheet";
 
 const ADD_FIELDS = [
@@ -19,23 +21,30 @@ export default function Riders() {
   // Safeguarding, 2 Oct 2026: an adult rider can be linked to the owner or
   // parent account that pays for them; a minor is linked through a guardian.
   const [payers, setPayers] = useState([]);
-  useEffect(() => { api.get("/invoices/payers").then((r) => setPayers(Array.isArray(r.data) ? r.data : [])).catch(() => setPayers([])); }, []);
+
   const isAdult = (r) => String(r.minor_status || "") === "adult" || Number(r.age) >= 18;
   const [ageDraft, setAgeDraft] = useState({});
+  const [accountDraft, setAccountDraft] = useState({});
+  const privateForm = useMemo(() => ({ ageDraft, accountDraft }), [ageDraft, accountDraft]);
+  const editor = useFinanceEditor({ adapter: "rider_financial_identity", subjectId: "rider-identities", form: privateForm,
+    emptyForm: { ageDraft: {}, accountDraft: {} }, setForm: value => { setAgeDraft(value.ageDraft); setAccountDraft(value.accountDraft); }, label: "Rider age and paying account", retainOnSuccess: () => true, onLock: () => { setRiders([]); setPayers([]); setAddOpen(false); }, onSuccess: () => load() });
+  const { capture, requestConfig, setError: setRecoveryError } = editor;
+  useEffect(() => { const current = capture(); api.get("/invoices/payers", requestConfig).then((r) => { if (current()) setPayers(Array.isArray(r.data) ? r.data : []); }).catch(() => { if (current()) setRecoveryError("Paying accounts are unavailable."); }); }, [capture, requestConfig, setRecoveryError]);
   const saveAge = async (rider) => {
     const age = Number(ageDraft[rider.id]);
-    if (!(age >= 0 && age <= 120) || ageDraft[rider.id] === undefined || ageDraft[rider.id] === "") return;
-    try { await api.put(`/riders/${rider.id}/age`, { age }); load(); }
+    if (!(age >= 0 && age <= 120) || !Number.isSafeInteger(age) || ageDraft[rider.id] === undefined || ageDraft[rider.id] === "") return;
+    try { await editor.execute("age", { target_id: rider.id, payload: { age } }); }
     catch (err) { window.alert(err?.response?.data?.detail || "Could not save the age."); }
   };
   const setAccount = async (rider, accountId) => {
-    try { await api.put(`/riders/${rider.id}/account`, { account_user_id: accountId || null }); load(); }
+    try { await editor.execute("account", { target_id: rider.id, payload: { account_user_id: accountId || null } }); }
     catch (err) { window.alert(err?.response?.data?.detail || "Could not link the account."); }
   };
 
-  const load = useCallback(() => api.get("/riders").then((r) => setRiders(r.data)), []);
+  const load = useCallback(() => { const current = capture(); return api.get("/riders", requestConfig).then((r) => { if (current()) setRiders(r.data); }).catch(() => { if (current()) setRecoveryError("Riders are unavailable."); }); }, [capture, requestConfig, setRecoveryError]);
   useEffect(() => { load(); }, [load]);
 
+  if (editor.locked) return <p>Protected rider inputs are locked. Reopen after signing in.</p>;
   return (
     <div data-testid="riders-page">
       <PageHeader
@@ -53,6 +62,7 @@ export default function Riders() {
         }
       />
 
+      <FinanceRecovery editor={editor} />
       {riders.length === 0 ? (
         <Empty>
           <div className="font-display text-2xl text-equine-ivory mb-1">No riders yet</div>
@@ -75,18 +85,19 @@ export default function Riders() {
                 <div className="mt-3 rounded-lg border border-equine-amber/40 bg-equine-amber/10 px-3 py-2.5" data-testid={`rider-needs-age-${r.id}`}>
                   <div className="text-[12px] text-equine-platinum/85 mb-2">Age needed. Until it is recorded, no payment can be taken for this rider.</div>
                   <div className="flex items-center gap-2">
-                    <input type="number" min="0" max="120" value={ageDraft[r.id] ?? ""} onChange={(e) => setAgeDraft({ ...ageDraft, [r.id]: e.target.value })} placeholder="Age" aria-label={`Age for ${r.full_name}`} className="w-24 bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory text-[13px] min-h-[40px]" data-testid={`rider-age-input-${r.id}`} />
-                    <button type="button" onClick={() => saveAge(r)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`rider-age-save-${r.id}`}>Save age</button>
+                    <input type="text" inputMode="numeric" min="0" max="120" value={ageDraft[r.id] ?? ""} onChange={(e) => setAgeDraft({ ...ageDraft, [r.id]: e.target.value })} placeholder="Age" aria-label={`Age for ${r.full_name}`} className="w-24 bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory text-[13px] min-h-[40px]" data-testid={`rider-age-input-${r.id}`} />
+                    <button type="button" disabled={editor.disabled} onClick={() => saveAge(r)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`rider-age-save-${r.id}`}>Save age</button>
                   </div>
                 </div>
               )}
               {isAdult(r) && payers.length > 0 && (
                 <label className="block text-[11.5px] text-equine-platinum/60 mt-3">
                   Paying account
-                  <select value={r.account_user_id || ""} onChange={(e) => setAccount(r, e.target.value)} className="block mt-1 w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory text-[13px] min-h-[40px]" data-testid={`rider-account-${r.id}`}>
+                  <select disabled={editor.disabled} value={accountDraft[r.id] ?? r.account_user_id ?? ""} onChange={(e) => setAccountDraft(v => ({ ...v, [r.id]: e.target.value }))} className="block mt-1 w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory text-[13px] min-h-[40px]" data-testid={`rider-account-${r.id}`}>
                     <option value="">Not linked</option>
                     {payers.map((p) => <option key={p.id} value={p.id}>{p.full_name}</option>)}
                   </select>
+                  {accountDraft[r.id] !== undefined && <button type="button" className="btn-secondary mt-2" disabled={editor.disabled} onClick={() => setAccount(r, accountDraft[r.id])}>Save paying account</button>}
                 </label>
               )}
             </Card>

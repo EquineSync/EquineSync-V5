@@ -1,3 +1,4 @@
+jest.mock("../../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => ({ files: [], ready: true, preserve: jest.fn().mockResolvedValue(true), restore: jest.fn(), error: "", busy: false }) }));
 import React from "react";
 import { MemoryRouter } from "react-router-dom";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -48,7 +49,7 @@ test("late preview for older CSV cannot authorize rows after input changes", asy
 test("partial CSV receipt retains raw input for held and failed rows", async () => {
   render(<CsvImportPanel kind="riders" defaultOpen onAnyChange={jest.fn()} />); change("riders-csv-text", "full_name,age\nPat,18\nMinor,13");
   api.post.mockResolvedValueOnce({ data: { rows: [{ full_name: "Pat", age: 18 }], count: 1, source_version: "v", review_summary: { ready: 1 }, commit_allowed: true } }).mockResolvedValueOnce({ data: { state: "completed", result: { created: 1, skipped: 0, held: 1, errors: 1 } } });
-  fireEvent.click(screen.getByTestId("riders-csv-preview")); await screen.findByTestId("riders-csv-commit"); fireEvent.click(screen.getByTestId("riders-csv-commit")); await screen.findByText(/1 errors.*original text is retained/);
+  fireEvent.click(screen.getByTestId("riders-csv-preview")); await screen.findByTestId("riders-csv-commit"); fireEvent.click(screen.getByTestId("riders-csv-commit")); await screen.findByText(/1 errors.*original text and row results are retained/);
   expect(screen.getByTestId("riders-csv-text")).toHaveValue("full_name,age\nPat,18\nMinor,13"); expect(recovery.complete).not.toHaveBeenCalled(); expect(recovery.preserve).toHaveBeenLastCalledWith(expect.objectContaining({ csvText: "full_name,age\nPat,18\nMinor,13", pendingCreate: null }));
 });
 test("oversize CSV remains visible with honest recovery limit and disabled import", () => {
@@ -67,7 +68,7 @@ test("staff restoration excludes private links and send approval; privacy lock c
   act(() => draft("onboarding_staff").onRestore({ form: { email: "restored@example.test", role: "trainer" }, pendingCreate: { request_id: "prior" } })); expect(api.post).not.toHaveBeenCalled(); await act(async () => sealRecovery()); expect(screen.getByTestId("staff-email")).toHaveValue("");
 });
 test("async CSV file bytes cannot repaint after lock", async () => {
-  let resolve; const file = { text: () => new Promise(r => { resolve = r; }) }; render(<CsvImportPanel kind="owners" defaultOpen onAnyChange={jest.fn()} />); fireEvent.change(screen.getByTestId("owners-csv-file"), { target: { files: [file] } }); await act(async () => sealRecovery()); await act(async () => resolve("full_name\nPrivate person")); expect(screen.getByTestId("owners-csv-text")).toHaveValue("");
+  let resolve; const file = { text: () => new Promise(r => { resolve = r; }) }; render(<CsvImportPanel kind="owners" defaultOpen onAnyChange={jest.fn()} />); fireEvent.change(screen.getByTestId("owners-csv-file"), { target: { files: [file] } }); await waitFor(() => expect(resolve).toEqual(expect.any(Function))); await act(async () => sealRecovery()); await act(async () => resolve("full_name\nPrivate person")); expect(screen.getByTestId("owners-csv-text")).toHaveValue("");
 });
 test("a CSV receipt missing its error count cannot clear the original text", async () => {
   render(<CsvImportPanel kind="owners" defaultOpen />); change("owners-csv-text", "full_name\nPat");

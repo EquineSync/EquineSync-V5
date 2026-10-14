@@ -232,7 +232,7 @@ test("quick add and failed submission retain an incomplete row until explicitly 
   expect(screen.getByTestId("new-invoice-line-desc-0")).toHaveValue("Unfinished service");
   expect(screen.getByTestId("new-invoice-line-desc-1")).toHaveValue("Blanketing");
   await userEvent.click(screen.getByTestId("new-invoice-submit"));
-  expect(await screen.findByRole("alert")).toHaveTextContent("No lines have been discarded");
+  expect(await screen.findByTestId("new-invoice-error")).toHaveTextContent("No lines have been discarded");
   expect(api.post).not.toHaveBeenCalled();
   expect(screen.getByTestId("new-invoice-line-amount-0")).toHaveAttribute("aria-invalid", "true");
   await userEvent.click(screen.getByRole("button", { name: "Remove line 1" }));

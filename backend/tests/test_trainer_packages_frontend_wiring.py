@@ -15,8 +15,8 @@ def _read(rel: str) -> str:
 
 def test_trainer_side_publishes_and_lists_packages_and_sales():
     src = _read("components/TrainerPackagesPanel.jsx")
-    assert 'api.get("/trainer/packages")' in src and 'api.get("/trainer/package-purchases")' in src
-    assert 'api.post("/trainer/packages", {' in src
+    assert 'api.get("/trainer/packages", requestConfig)' in src and 'api.get("/trainer/package-purchases", requestConfig)' in src
+    assert 'adapter: "trainer_package"' in src and 'editor.execute("create",' in src
     for field in ("name", "description", "price", "lesson_credits"):
         assert f"{field}" in src
     lessons = _read("pages/Lessons.jsx")

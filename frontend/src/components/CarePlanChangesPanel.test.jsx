@@ -1,5 +1,12 @@
 // G1 WS-E: staff record a reasoned change and see the prior value; the owner sees fields, not values.
 import React from "react";
+const mockCareExecute = jest.fn();
+jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => ({
+  read: require("../lib/api").api.get, disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {}, capture: () => () => true,
+  guardLeave: action => action(), execute: async (action, data) => { const result = await mockCareExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
+}) }));
+beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); });
+
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -20,7 +27,7 @@ test("staff see the prior value and record a change with a reason, telling the o
   expect(screen.getByTestId("care-plan-submit")).toBeDisabled();
   await userEvent.type(screen.getByTestId("care-plan-reason"), "Bullied in the big group");
   await userEvent.click(screen.getByTestId("care-plan-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horse-ledger/h1/care-plan-changes", { sections: { turnout: { turnout_group: "Quiet paddock" } }, reason: "Bullied in the big group", effective_date: null, notify_owner: true }));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("save", { sections: { turnout: { turnout_group: "Quiet paddock" } }, reason: "Bullied in the big group", effective_date: null, notify_owner: true }));
 });
 
 test("the owner sees which fields changed, when and why, and no form", async () => {

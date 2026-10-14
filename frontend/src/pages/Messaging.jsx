@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, fmtDate, activeBarn } from "../lib/api";
-import { sha256Hex, putToIntent } from "../lib/uploads";
+import usePrivateAttachments from "../hooks/usePrivateAttachments";
 import { useAuth } from "../context/AuthContext";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import useCommunicationDraft from "../hooks/useCommunicationDraft";
@@ -18,7 +18,8 @@ function MessagingWorkspace({ user }) {
   // FD-2026-09-20-27: a minor-safety refusal explains itself to the sender.
   const [blocked, setBlocked] = useState(null);
   // G1 WS-E communications: attachments (-010) and read acknowledgment (-009)
-  const [files, setFiles] = useState([]);
+  const attachments = usePrivateAttachments({ adapter: "message_composer" });
+  const files = attachments.files;
   const [uploading, setUploading] = useState(false);
   const uploaded = useRef([]);
   const generation = useRef(0);
@@ -28,9 +29,9 @@ function MessagingWorkspace({ user }) {
     onLeaveSubmit: () => send(),
     command: (request_id, requestContext) => api.post("/messages", { ...form, request_id, ...(uploaded.current.length ? { attachment_ids: uploaded.current } : {}) }, requestContext),
     receiptPath: id => `/messages/send-receipts/${id}`,
-    onLock: () => { generation.current += 1; setFiles([]); uploaded.current = []; setUploading(false); setBlocked(null); setMessages([]); },
+    onLock: () => { generation.current += 1; attachments.clearDisplay(); uploaded.current = []; setUploading(false); setBlocked(null); setMessages([]); },
     onError: err => { const detail = err?.response?.data?.detail; if (detail?.notice) setBlocked(detail.notice); else toast.error(typeof detail === "string" ? detail : detail?.message || "The message could not be sent."); },
-    onSuccess: () => { setFiles([]); uploaded.current = []; load(); },
+    onSuccess: () => { attachments.clearDisplay(); uploaded.current = []; load(); },
   });
   const sending = uploading || draft.busy;
 
@@ -50,26 +51,18 @@ function MessagingWorkspace({ user }) {
     const version = generation.current;
     const current = () => version === generation.current;
     try {
-      // Preserve text before upload preparation. File bytes retain their
-      // existing online-only lifecycle and are not advertised as recovered.
       await draft.recovery.preserve({ form, pendingCreate: null });
       if (!current()) return;
       const attachment_ids = [];
       for (const file of files) {
-        const intent = await api.post("/messages/attachments/upload-intent", { filename: file.name, mime_type: file.type || "application/pdf", byte_size: file.size }, draft.requestContext);
+        const prepared = await attachments.messageAttachment(file.attachment_id);
         if (!current()) return;
-        await putToIntent(intent.data.upload, file);
-        if (!current()) return;
-        const sha256 = await sha256Hex(file);
-        if (!current()) return;
-        await api.post(`/messages/attachments/${intent.data.attachment.id}/confirm`, { byte_size: file.size, sha256: sha256 || undefined }, draft.requestContext);
-        if (!current()) return;
-        attachment_ids.push(intent.data.attachment.id);
+        attachment_ids.push(prepared.attachment_id);
       }
       uploaded.current = attachment_ids;
       return await draft.submit();
     } catch (err) {
-      if (current()) toast.error("Attachment preparation did not finish. Your message text remains private; review and reselect files before sending.");
+      if (current()) toast.error("Attachment preparation did not finish. Your private text and preserved files remain held; review the status before sending.");
     } finally { if (current()) setUploading(false); }
   };
 
@@ -80,7 +73,11 @@ function MessagingWorkspace({ user }) {
   };
   const openAttachment = async (m, a) => {
     const version = generation.current;
-    try { const r = await api.get(`/messages/${m.id}/attachments/${a.id}/download`, draft.requestContext); if (version === generation.current) window.open(r.data.url, "_blank", "noopener"); }
+    try { const r = await api.get(`/messages/${m.id}/attachments/${a.id}/download`, { ...draft.requestContext, responseType: "blob" });
+      if (version !== generation.current) return;
+      if (r.data?.url) window.open(r.data.url, "_blank", "noopener");
+      else if (r.data.type?.includes("application/json")) window.open(JSON.parse(await r.data.text()).url, "_blank", "noopener");
+      else { const url = URL.createObjectURL(r.data); const link = document.createElement("a"); link.href = url; link.download = a.filename; link.click(); URL.revokeObjectURL(url); } }
     catch (err) { if (version === generation.current) toast.error(err?.response?.data?.detail || "Could not open the attachment."); }
   };
   const mine = (m) => m.from_user_id === user?.id;
@@ -94,6 +91,7 @@ function MessagingWorkspace({ user }) {
         <Card className="lg:col-span-1">
           <h2 className="font-display text-2xl mb-4">New message</h2>
           <CommunicationDraftStatus draft={draft} />
+          {attachments.error && <p role="alert">{attachments.error}</p>}
           <form onSubmit={send} className="space-y-3" data-testid="message-form">
             <fieldset disabled={sending || draft.pending} className="space-y-3">
             <input required value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} placeholder="Subject" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none" />
@@ -105,12 +103,12 @@ function MessagingWorkspace({ user }) {
               <option value="admin_only">Admin Only</option>
             </select>
             <label className="block text-[11px] text-equine-platinum/60">Attachments (PDF, JPEG, PNG)
-              <input type="file" multiple accept="application/pdf,image/jpeg,image/png" onChange={(e) => setFiles(Array.from(e.target.files || []))} className="block text-[12px] mt-1" data-testid="message-attachments" />
+              <input type="file" multiple accept="application/pdf,image/jpeg,image/png" disabled={!attachments.ready || attachments.busy} onChange={async (e) => { const selected = Array.from(e.target.files || []); e.target.value = ""; for (const file of selected) { try { await attachments.preserve(file); } catch (error) { toast.error(error.message); break; } } }} className="block text-[12px] mt-1" data-testid="message-attachments" />
             </label>
-            {files.length > 0 && <div className="text-[12px] text-equine-platinum/60" data-testid="message-attachment-names">{files.map((f) => f.name).join(", ")}</div>}
+            {files.length > 0 && <div className="text-[12px] text-equine-platinum/60" data-testid="message-attachment-names">{files.map((f) => <div key={f.attachment_id}>{f.name} · {f.state === "ready" ? "Privately preserved" : "Preserved on this device; account sync pending"}<button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => attachments.remove(f.attachment_id).catch(error => toast.error(error.message))}>Remove file</button></div>)}</div>}
             </fieldset>
-            <p className="text-[12px]">Message text is privately recoverable. Selected attachment files must be reselected after reopening; interrupted uploads are not automatically sent.</p>
-            <button className="btn-primary w-full disabled:opacity-50" disabled={sending} data-testid="message-send">{sending ? "Sending…" : draft.pending ? "Check message" : "Send"}</button>
+            <p className="text-[12px]">Message text and selected file bytes are privately recoverable. Restoring them does not send the message.</p>
+            <button className="btn-primary w-full disabled:opacity-50" disabled={sending || attachments.busy} data-testid="message-send">{sending ? "Sending…" : draft.pending ? "Check message" : "Send"}</button>
           </form>
           {blocked && (
             <div role="alert" data-testid="message-blocked-notice" className="mt-4 rounded-lg border border-amber-400/50 bg-amber-400/10 p-3 text-[13px] space-y-1.5">

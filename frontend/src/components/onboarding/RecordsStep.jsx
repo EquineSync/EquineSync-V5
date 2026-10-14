@@ -6,6 +6,7 @@ import { Card } from "../Primitives";
 import { Plus, Upload, Download, AlertTriangle } from "lucide-react";
 import { Field, Select } from "./FormPrimitives";
 import useOperationalRecovery, { useOperationalContext } from "../../hooks/useOperationalRecovery";
+import usePrivateAttachments from "../../hooks/usePrivateAttachments";
 import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
 import { requestRecoveryLeave } from "../../lib/recoveryLifecycle";
 
@@ -24,25 +25,30 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
   const [preview, setPreview] = useState(null);
   const [previewing, setPreviewing] = useState(false);
   const fileRef = useRef();
+  const [rowResults, setRowResults] = useState(null);
+  const resultGeneration = useRef(0);
+  const attachments = usePrivateAttachments({ adapter: "onboarding_csv", subjectId: kind, sourceVersion: "operational-onboarding:v1" });
   const previewGate = useRef(false);
   const inputVersion = useRef(0);
   const noun = label || kind.replace(/_/g, " ");
   const editor = useOperationalRecovery({ adapter: "onboarding_csv", subjectId: kind, action: `csv-${kind}`,
     form: csvText, setForm: setCsvText, emptyForm: "", csv: true, label: `${noun} CSV import`,
-    retainOnSuccess: result => result.held > 0 || result.errors > 0,
+    retainOnSuccess: () => true,
     onRestore: () => { inputVersion.current += 1; setCsvOpen(true); setPreview(null); },
-    onLock: () => { inputVersion.current += 1; setPreview(null); setPreviewing(false); if (fileRef.current) fileRef.current.value = ""; },
+    onLock: () => { inputVersion.current += 1; setPreview(null); resultGeneration.current += 1; setRowResults(null); setPreviewing(false); if (fileRef.current) fileRef.current.value = ""; },
     onDiscard: () => { inputVersion.current += 1; setPreview(null); if (fileRef.current) fileRef.current.value = ""; },
     onSuccess: async (result) => {
       const parts = [`Imported ${result.created} ${noun}`];
       if (result.skipped) parts.push(`${result.skipped} skipped (duplicates)`);
       if (result.held) parts.push(`${result.held} held for guardian review`);
       if (result.errors) parts.push(`${result.errors} errors`);
-      const unfinished = result.held > 0 || result.errors > 0;
-      if (unfinished) editor.setError(`${parts.join(" · ")}. The original text is retained. Review the destination records and remove successfully imported rows from this text before a new preview. Some rows have no reliable duplicate identifier.`);
+      const unfinished = result.held > 0 || result.errors > 0 || result.pending > 0 || result.not_started > 0;
+      if (result.pending) parts.push(`${result.pending} awaiting confirmation`);
+      if (result.not_started) parts.push(`${result.not_started} not started`);
+      if (unfinished) editor.setError(`${parts.join(" · ")}. Your original text and row results are retained. Only invalid or untouched rows may be retried; uncertain rows need receipt reconciliation.`);
       else toast.success(parts.join(" · "));
       track("onboarding.csv_imported", { kind, created: result.created, skipped: result.skipped, held: result.held });
-      setCsvOpen(unfinished); setPreview(null); if (fileRef.current) fileRef.current.value = "";
+      setCsvOpen(true); setPreview(null); if (fileRef.current) fileRef.current.value = "";
       await onImported?.(result);
     },
   });
@@ -53,7 +59,7 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
   const handleFile = async (file) => {
     if (!file || editor.disabled) return;
     const current = editor.capture(); const version = ++inputVersion.current;
-    try { const text = await file.text(); if (current() && version === inputVersion.current) { setCsvText(text); setPreview(null); onAnyChange(); } }
+    try { await attachments.preserve(file); if (!current() || version !== inputVersion.current) return; const text = await file.text(); if (current() && version === inputVersion.current) { setCsvText(text); setPreview(null); onAnyChange(); } }
     catch { if (current()) editor.setError("The CSV file could not be read. Select it again or paste its text."); }
   };
   const doPreview = async () => {
@@ -61,14 +67,14 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
     if (!csvText.trim()) { editor.setError("Paste or upload a CSV first"); return; }
     previewGate.current = true; setPreviewing(true); const current = editor.capture(); const version = inputVersion.current;
     try {
-      const r = await api.post("/onboarding/csv-preview", { kind, csv_text: csvText }, editor.requestConfig);
+      const r = await api.post("/onboarding/csv-preview", { kind, csv_text: csvText, ...(editor.lastResult?.batch_id ? { retry_batch_id: editor.lastResult.batch_id } : {}) }, editor.requestConfig);
       if (current() && version === inputVersion.current) { setPreview(r.data); onAnyChange(); }
-    } catch (e) { if (current()) editor.setError(e?.response?.data?.detail?.message || "CSV preview could not be loaded."); }
+    } catch (e) { if (current()) editor.setError((typeof e?.response?.data?.detail === "string" ? e.response.data.detail : e?.response?.data?.detail?.message) || "CSV preview could not be loaded."); }
     finally { if (current()) { previewGate.current = false; setPreviewing(false); } }
   };
   const doCommit = async () => {
     if (editor.disabled || oversized || !preview?.rows?.length || preview.commit_allowed === false || !preview.source_version) return;
-    await editor.submit({ kind, rows: preview.rows, reviewed: true }, preview.source_version);
+    await editor.submit({ kind, rows: preview.rows, reviewed: true, ...(preview.retry_batch_id ? { retry_batch_id: preview.retry_batch_id, retry_indexes: preview.retry_indexes } : {}) }, preview.source_version);
   };
   const downloadTemplate = async () => {
     if (editor.locked) return;
@@ -80,6 +86,29 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
       const url = URL.createObjectURL(blob); const a = document.createElement("a");
       a.href = url; a.download = r.data.filename; a.click(); URL.revokeObjectURL(url);
     } catch { if (current()) editor.setError("The CSV template could not be downloaded."); }
+  };
+
+  const resultsRef = useRef(null); resultsRef.current = editor;
+  const loadRowResults = async () => {
+    const active = resultsRef.current; const current = active.capture(); const generation = ++resultGeneration.current;
+    const path = active.pendingAttempt?.request_id
+      ? `/onboarding/csv-command-results/${kind}/${encodeURIComponent(active.pendingAttempt.request_id)}`
+      : active.lastResult?.batch_id ? `/onboarding/csv-results/${kind}/${active.lastResult.batch_id}` : null;
+    if (!path || active.locked) return;
+    try { const response = await api.get(path, active.requestConfig); if (current() && generation === resultGeneration.current) setRowResults(response.data); }
+    catch { if (current() && generation === resultGeneration.current) active.setError("Import row results are temporarily unavailable. Keep this draft; do not repeat the full import."); }
+  };
+  useEffect(() => {
+    resultGeneration.current += 1; setRowResults(null);
+    if (editor.lastResult?.batch_id || editor.pendingAttempt?.request_id) loadRowResults();
+    return () => { resultGeneration.current += 1; };
+    // References are content-free; current scope is rechecked by the loader.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor.lastResult?.batch_id, editor.pendingAttempt?.request_id]);
+  const restoreFile = async id => {
+    const current = editor.capture(); const version = ++inputVersion.current;
+    try { const file = await attachments.restore(id); const text = await file.text(); if (current() && version === inputVersion.current) changeText(text); }
+    catch { if (current()) editor.setError("The retained file could not be opened. Your current input is unchanged."); }
   };
 
   const summary = preview?.review_summary;
@@ -98,6 +127,15 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
         </button>
       </div>
 
+      {(editor.lastResult || rowResults) && <div className="mb-3 rounded-lg border p-3" data-testid={`${kind}-csv-results`}>
+        <p>Import results: {(rowResults || editor.lastResult).created || 0} created · {(rowResults || editor.lastResult).skipped || 0} skipped · {(rowResults || editor.lastResult).held || 0} held · {(rowResults || editor.lastResult).errors || 0} invalid · {(rowResults || editor.lastResult).pending || 0} uncertain · {(rowResults || editor.lastResult).not_started || 0} not started</p>
+        <button type="button" className="btn-secondary" onClick={loadRowResults} disabled={editor.locked}>Check row results</button>
+        {editor.lastResult && !["held", "errors", "pending", "not_started"].some(key => (rowResults || editor.lastResult)[key] > 0) && <button type="button" className="btn-secondary ml-2" disabled={editor.disabled} onClick={async () => { if (await editor.startNewImport()) { resultGeneration.current += 1; setRowResults(null); setPreview(null); setCsvOpen(true); } }}>Start another import</button>}
+        <div className="max-h-40 overflow-auto">{rowResults?.rows?.map(row => <p key={row.index}>Row {(rowResults.source_indexes?.[row.index] ?? row.index) + 1}: {row.state.replace("_", " ")}{row.record_id ? " · record saved" : ""}</p>)}</div>
+        <p className="text-sm">Keep the original row order when correcting invalid rows. A new preview includes only invalid or untouched rows; successful, held and uncertain rows are excluded.</p>
+      </div>}
+      {attachments.error && <p role="alert">{attachments.error}</p>}
+      {attachments.files.map(file => <button key={file.attachment_id} type="button" className="btn-secondary mb-2" disabled={editor.disabled || attachments.busy} onClick={() => restoreFile(file.attachment_id)}>Open retained file: {file.name}</button>)}
       {csvOpen && (
         <Card hover={false} className="!bg-equine-soft mb-5 border-equine-steel/40">
           <div className="flex items-center gap-3 mb-3">
@@ -105,13 +143,13 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
             <div className="font-display text-xl">Bulk import {noun} via CSV</div>
           </div>
           <div className="text-[12.5px] text-equine-platinum/70 mb-3">
-            Drag &amp; drop a .csv file or paste content. Headers should match the downloadable template. Loaded text is retained as a private draft; original file attachments and preview approval are not retained. Records are created only after a fresh preview and your import confirmation.
+            Drag &amp; drop a .csv file or paste content. Headers should match the downloadable template. Loaded text and original file bytes are retained privately. Preview approval must be given again. Records are created only after a fresh preview and your import confirmation.
           </div>
           {oversized && <p role="alert" className="text-equine-clay mb-3">This CSV is too large for protected recovery. Keep this page open and split it into smaller files; this text cannot be safely retained or imported here.</p>}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <input
-                type="file" accept=".csv,text/csv" disabled={editor.disabled}
+                type="file" accept=".csv,text/csv" disabled={editor.disabled || !attachments.ready || attachments.busy}
                 ref={fileRef}
                 data-testid={`${kind}-csv-file`}
                 onChange={(e) => handleFile(e.target.files?.[0])}

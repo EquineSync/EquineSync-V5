@@ -99,6 +99,23 @@ def build_router(*, db) -> APIRouter:
             "paid_via": "stripe_connect",
             "stripe_payment_intent_id": obj.get("payment_intent"),
         }
+        if existing.get('financial_ledger'):
+            from core.financial_journal import position
+            from copy import deepcopy
+            try:
+                balance = position(existing)
+                claim = await db[financial_commands.COLLECTION].find_one({'_id': (existing.get('financial_command') or {}).get('id')})
+                amount = (claim or {}).get('details', {}).get('proceeds_cents')
+                if amount != balance['remaining_service_cents'] or not obj.get('payment_intent'):
+                    raise ValueError('Payment allocation differs from the saved quote')
+                entries = deepcopy(existing['financial_ledger'])
+                entries['entries'].append({'id': 'processor:' + obj['id'], 'kind': 'processor_payment',
+                    'currency': 'USD', 'amount_cents': amount, 'charged_cents': existing.get('amount_charged_cents'), 'destination_account': existing.get('stripe_destination_account_id'), 'evidence_reference': obj['payment_intent'],
+                    'recorded_at': paid_at, 'payment_basis': 'verified_processor_terminal_event'})
+                position({**existing, 'financial_ledger': entries})
+                update['financial_ledger'] = entries
+            except ValueError:
+                return ledger.STATUS_FAILED, f"invoice_allocation_requires_reconciliation {invoice_id}", invoice_id
         # The platform fee is collected only when payment actually collects.
         # Checkout recorded it as pending; this is the moment it becomes collected.
         if existing.get("platform_fee_status") == FEE_STATUS_PENDING:
@@ -129,13 +146,22 @@ def build_router(*, db) -> APIRouter:
         if existing.get("status") == "paid":
             return ledger.STATUS_FAILED, f"failure_after_paid {invoice_id}", invoice_id
         ts = _iso(_now())
-        changed = await db.invoices.update_one(
-            financial_commands.webhook_scope(existing),
-            {"$set": {"settlement_status": "returned", "payment_returned_at": ts,
-                      "returned_payment_fee_due_cents": psf.RETURNED_PAYMENT_FEE_CENTS,
-                      "returned_payment_fee_status": "uncollected",
-                      "stripe_payment_intent_id": obj.get("payment_intent") or existing.get("stripe_payment_intent_id")}},
-        )
+        update = {"settlement_status": "returned", "payment_returned_at": ts,
+                  "returned_payment_fee_due_cents": psf.RETURNED_PAYMENT_FEE_CENTS,
+                  "returned_payment_fee_status": "uncollected",
+                  "stripe_payment_intent_id": obj.get("payment_intent") or existing.get("stripe_payment_intent_id")}
+        if existing.get('financial_ledger'):
+            from copy import deepcopy
+            from core.financial_journal import position
+            evidence = deepcopy(existing['financial_ledger'])
+            fee_id = 'returned-fee:' + str(obj.get('id'))
+            if not any(entry['id'] == fee_id for entry in evidence['entries']):
+                evidence['entries'].append({'id': fee_id, 'kind': 'returned_fee', 'currency': 'USD', 'amount_cents': psf.RETURNED_PAYMENT_FEE_CENTS,
+                    'evidence_reference': obj.get('id'), 'recorded_at': ts, 'payment_basis': 'verified_processor_terminal_event'})
+            evidence['terminal_attempts'] = [*(evidence.get('terminal_attempts') or []), {'session_id': obj.get('id'), 'state': 'returned', 'verified_at': ts}]
+            balance = position({**existing, 'financial_ledger': evidence})
+            update.update(financial_ledger=evidence, returned_payment_fee_due_cents=balance['returned_fee_due_cents'])
+        changed = await db.invoices.update_one(financial_commands.webhook_scope(existing), {"$set": update})
         if changed.matched_count != 1:
             return ledger.STATUS_FAILED, f"invoice_changed_during_return {invoice_id}", invoice_id
         await financial_commands.finish_webhook(db, existing, obj, state="returned")

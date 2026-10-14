@@ -1,0 +1,174 @@
+"""Explicit fixed access routes; typed domain handlers retain their authority."""
+from typing import get_type_hints, get_origin
+from contextvars import ContextVar
+from core.editor_commands import identity, validate_projection
+
+CURRENT = ContextVar("access_command_identity", default=None)
+PROOF_FIELD = "access_command_proofs"
+from fastapi import HTTPException
+
+# name, action, endpoint name, path arguments (context field or data key)
+GROUPS = {
+ 'barn_grants': [
+  ('access_barn','invoice','grant_invoice_authority',{}), ('access_barn','cover','offer_lesson_cover',{}),
+  *[('access_barn',a,h,{'grant_id':('data','grant_id')}) for a,h in [('accept','accept_grant'),('decline','decline_grant'),('revoke','revoke_grant')]]],
+ 'delegations': [('access_delegation','grant','create_delegation',{}),('access_delegation','revoke','revoke_delegation',{'delegation_id':('data','delegation_id')})],
+ 'horses': [('access_sharing','save','put_member_sharing',{'horse_id':('context','subject_id')})],
+ 'student_guardians': [('access_guardian','restrict','restrict_guardian_link',{'student_id':('context','subject_id'),'link_id':('data','link_id')}),('access_guardian','lift','lift_guardian_link_restriction',{'student_id':('context','subject_id'),'link_id':('data','link_id')})],
+ 'minor_contact_restrictions': [('access_contact','create','create_restriction',{}),('access_contact','withdraw','withdraw_restriction',{'restriction_id':('data','restriction_id')})],
+ 'safeguarding': [('access_report','create','open_protected_report',{}),('access_report_close','close','close_protected_report',{'report_id':('context','subject_id')})],
+ 'leasee_grants': [('access_lease','create','create_leasee_grant',{'horse_id':('context','subject_id')}),('access_lease','revoke','revoke_leasee_grant',{'horse_id':('context','subject_id'),'grant_id':('data','grant_id')})],
+ 'horse_ledger_grants': [
+  ('access_ledger','create','create_ledger_grant',{'horse_id':('context','subject_id')}),
+  ('access_ledger','revoke','revoke_ledger_grant',{'horse_id':('context','subject_id'),'grant_id':('data','grant_id')}),
+  ('access_ledger','listing','put_listing',{'horse_id':('context','subject_id')}),
+  ('access_ledger','request_removal','request_custodian_removal',{'horse_id':('context','subject_id')}),
+  ('access_ledger','approve_removal','approve_custodian_removal',{'horse_id':('context','subject_id'),'removal_id':('data','removal_id')}),
+  ('access_ledger','cancel_removal','cancel_custodian_removal',{'horse_id':('context','subject_id'),'removal_id':('data','removal_id')})],
+}
+
+
+def safe_result(row):
+    out = {'ok': True}
+    for key in ('id','status','horse_id','student_profile_id','lesson_ready_decision'):
+        if isinstance(row.get(key), (str,int,bool)): out[key]=row[key]
+    for key in ('grant','removal','link'):
+        if isinstance(row.get(key),dict):
+            out.update({k:row[key][k] for k in ('id','status') if k in row[key]})
+    return out
+
+
+def register(router, db, get_current_user, group, namespace):
+    from core import care_editor_commands as ce
+    seen=set()
+    for name, action, handler, paths in GROUPS[group]:
+        if name not in seen: ce.register_source(router, db, get_current_user, name); seen.add(name)
+        callback=namespace[handler]
+        model=get_type_hints(callback).get('body',dict)
+        if get_origin(model) is dict: model=dict
+        pathdata={key: source for key, (origin,source) in paths.items() if origin=='data'}
+        async def validate(body,user,context, name=name, action=action, pathdata=pathdata):
+            for key in pathdata.values():
+                if not isinstance(body.get(key),str) or not body[key].strip(): raise HTTPException(422, 'Select the current access record.')
+            if name=='access_contact' and action=='create' and body.get('student_profile_id') != context['subject_id']: raise HTTPException(422, 'This input belongs to a different student.')
+            if name=='access_contact' and action=='withdraw':
+                row=await db.minor_contact_restrictions.find_one({'id':body['restriction_id'], 'student_profile_id':context['subject_id'], 'guardian_user_id':user['id']})
+                if not row: raise HTTPException(404, 'Contact restriction unavailable in this student context.')
+            if name=='access_sharing':
+                from core.horse_sharing import clean_settings
+                try: clean_settings(body)
+                except ValueError as exc: raise HTTPException(422,str(exc)) from exc
+
+        args={key:(source if origin=='context' else (lambda body,ctx,k=source:body[k])) for key,(origin,source) in paths.items()}
+        async def execute(body,request,user,context,base_version,request_id, callback=callback, model=model, args=args, pathdata=pathdata, name=name, action=action):
+            import inspect
+            params=inspect.signature(callback).parameters
+            kwargs={'user':user}
+            if 'request' in params: kwargs['request']=request
+            if 'body' in params:
+                payload={k:v for k,v in body.items() if k not in pathdata.values()}
+                kwargs['body']=model(**payload) if model is not dict else payload
+            for key,source in args.items(): kwargs[key]=context[source] if isinstance(source,str) else source(body,context)
+            token = CURRENT.set(identity(user, "care_editor_"+name, action, request_id))
+            try: return await callback(**kwargs)
+            finally: CURRENT.reset(token)
+        async def prevalidate(body,user,context, validate=validate,model=model,pathdata=pathdata,callback=callback):
+            import inspect
+            await validate(body,user,context)
+            if 'body' in inspect.signature(callback).parameters and model is not dict:
+                try: model(**{k:v for k,v in body.items() if k not in pathdata.values()})
+                except Exception as exc: raise HTTPException(422, 'Review the required fields for this access action.') from exc
+        ce.register(router,db,get_current_user,name,action,execute,validator=prevalidate,project_result=safe_result, reconcile=lambda user,context,claim: reconcile(db,user,context,claim))
+        from core.access_notification_repair import register as register_notice_repair
+        register_notice_repair(router,db,get_current_user,name,action)
+
+async def update_one(db, collection, query, updates, *, final_result=None, **kwargs):
+    if final_result is not None: updates = proven_update(updates, final_result)
+    from core import care_editor_commands as ce
+    # Only registered access commands carry the reviewed raw-input baseline.
+    if ce._guard.get() is None:
+        return await db[collection].update_one(query, updates, **kwargs)
+    return await ce.update_one(db, collection, query, updates, **kwargs)
+
+
+async def insert_grant_pending(db, collection, row):
+    """An access row cannot become active ahead of its reviewed horse write."""
+    from core import care_editor_commands as ce
+    if ce._guard.get() is None:
+        await db[collection].insert_one(dict(row)); return False
+    pending = {**row, 'status': 'editor_pending', 'editor_intended_status': row.get('status')}
+    await db[collection].insert_one(pending)
+    return True
+
+
+async def finalize_grant(db, collection, row):
+    await update_one(db, collection, {'id': row['id'], 'status': 'editor_pending'}, {'$set': {'status': row['status']}, '$unset': {'editor_intended_status': ''}}, final_result=safe_result(row) if not row.get('grantee_user_id') else None)
+
+
+def proof(result):
+    claim = CURRENT.get()
+    return {claim['_id']: {'result': validate_projection(safe_result(result))}} if claim else {}
+
+
+def proven_row(row, result=None):
+    marker = proof(result or row)
+    return {**row, **({PROOF_FIELD: marker} if marker else {})}
+
+
+def proven_update(update, result):
+    marker = proof(result)
+    return {**update, '$set': {**update.get('$set', {}), **{PROOF_FIELD+'.'+key: value for key,value in marker.items()}}}
+
+
+async def final_insert(db, collection, row):
+    await db[collection].insert_one(proven_row(dict(row)))
+
+
+async def acknowledge_noop(db, collection, row):
+    # A freshly authorized no-op has a real atomic acknowledgement; a pending
+    # earlier mutation is never inferred successful from the current status.
+    if CURRENT.get():
+        await update_one(db, collection, {'id':row['id']}, {'$set':{}}, final_result=row)
+    return row
+
+
+async def notify_final(db, user_ids, *, result, event_type, title, summary, resource_id, now, category='ledger_access'):
+    """Final local inbox insert carries proof of all preceding domain phases.
+
+    For multiple notices use notify_final_batch, so the first notice can never
+    be mistaken for completion. This helper never performs email/SMS delivery.
+    """
+    notices=[{'user_id':uid,'event_type':event_type,'category':category,'title':title,'summary':summary,
+              'event_id':resource_id,'task_id':None,'subject_horse_ids':[],'occurred_at':now.isoformat(),
+              'created_at':now.isoformat(),'read_at':None} for uid in dict.fromkeys(uid for uid in user_ids if uid)]
+    await notify_final_batch(db, notices, result=result)
+
+
+async def notify_final_batch(db, notices, *, result):
+    from uuid import uuid4
+    claim=CURRENT.get()
+    if not claim:
+        for notice in notices:await db.notifications.insert_one({'id':uuid4().hex,**notice})
+        return
+    from core.access_notification_repair import save_plan,deliver
+    plan=await save_plan(db,claim,safe_result(result),notices)
+    await deliver(db,plan)
+
+
+async def reconcile(db,user,context,claim):
+    # authorize() already revalidated the exact current actor/context. A proof
+    # exists only on an explicitly final canonical effect, never on an initial
+    # grant status or the first of several notifications.
+    collections={
+        'access_barn':('barn_privilege_grants',), 'access_delegation':('delegations',),
+        'access_contact':('minor_contact_restrictions',), 'access_sharing':('horses',),
+        'access_guardian':('student_profiles',), 'access_report':('safeguarding_reports','notifications'),
+        'access_report_close':('safeguarding_reports',),
+        'access_lease':('horse_access_grants','notifications'),
+        'access_ledger':('horse_access_grants','custodian_removal_requests','horses','notifications'),
+    }
+    marker=PROOF_FIELD+'.'+claim['_id']
+    for collection in collections.get(claim['adapter'].removeprefix('care_editor_'),()):
+        row=await db[collection].find_one({marker:{'$exists':True}}, {'_id':0,marker:1})
+        if row:return {'state':'completed','result':row[PROOF_FIELD][claim['_id']]['result']}
+    return None

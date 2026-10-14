@@ -21,6 +21,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List
 
+from core.access_editor_commands import update_one as access_update, final_insert, acknowledge_noop
+
 from fastapi import HTTPException
 
 from core import barn_scope
@@ -117,7 +119,7 @@ async def _create(db, user, *, kind: str, grantor: Dict[str, Any], grantee: Dict
     }
     if status == "active":
         row["accepted_at"] = now
-    await db[COLLECTION].insert_one(dict(row))
+    await final_insert(db, COLLECTION, row)
     return row
 
 
@@ -144,7 +146,7 @@ async def _load(db, user: Dict[str, Any], grant_id: str) -> Dict[str, Any]:
 
 
 async def _set(db, grant_id: str, fields: Dict[str, Any]) -> Dict[str, Any]:
-    await db[COLLECTION].update_one({"id": grant_id}, {"$set": fields})
+    await access_update(db, COLLECTION, {"id": grant_id}, {"$set": fields}, final_result={"id":grant_id, **fields})
     return await db[COLLECTION].find_one({"id": grant_id}, {"_id": 0})
 
 

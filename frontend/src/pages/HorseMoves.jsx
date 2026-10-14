@@ -1,10 +1,12 @@
+import useCareEditor from "../hooks/useCareEditor";
+import CareEditorStatus from "../components/CareEditorStatus";
 // FD-2026-10-05-49: move a horse to a new facility or a new trainer. The owner
 // stays the owner. The passport and a cleaned copy of the care history go with
 // the horse; the barn it leaves keeps its own records until it deletes them.
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowRightLeft, Search } from "lucide-react";
 import { toast } from "sonner";
-import { api, fmtDate } from "../lib/api";
+import { fmtDate } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
@@ -22,12 +24,21 @@ export const OWNER_OUTCOME = {
   no_account: "The owner has no account yet; the new barn can invite them.",
 };
 
-function MoveRow({ move, onAct }) {
+function MoveRow({ move, onSaved }) {
+  const [form,setForm]=useState({verb:"",reason:""});
+  const editor=useCareEditor({name:"horse_move_action",subjectId:move.id,form,setForm,label:"Horse move decision",onSuccess:onSaved});
+  const onAct=async(row,verb)=>{
+    if(verb==="decline"){setForm({...form,verb});return;}
+    if(["approve","delete-my-training","delete-retained"].includes(verb)&&!window.confirm(verb.startsWith("delete") ? `Permanently remove only the eligible records for ${row.horse_name}? This cannot be undone.` : `Confirm this current move decision for ${row.horse_name}?`))return;
+    await editor.execute(verb,{...(["approve","delete-my-training","delete-retained"].includes(verb)?{confirmed:true}:{})});
+  };
   const where = move.kind === "facility"
     ? `to ${move.destination_barn_name || "another barn"}`
     : `to trainer ${move.to_trainer_name || ""}${move.from_trainer_name ? ` from ${move.from_trainer_name}` : ""}`;
   return (
     <div className="py-3 hairline" data-testid={`horse-move-${move.id}`}>
+      <CareEditorStatus editor={editor} />
+      {form.verb==="decline" && <div><label>Reason (optional)<input disabled={editor.busy || editor.pending || editor.locked} value={form.reason} onChange={e=>setForm({...form,reason:e.target.value})} className={input} /></label><button type="button" disabled={editor.disabled} onClick={()=>editor.execute("decline",{reason:form.reason.trim()||null})}>Confirm decline</button><button type="button" onClick={()=>editor.guardLeave(()=>setForm({...form,verb:""}))}>Keep open</button></div>}
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
           <div className="text-[14px] text-equine-ivory">{move.horse_name || "Horse"} <span className="text-equine-platinum/70">{where}</span></div>
@@ -37,13 +48,13 @@ function MoveRow({ move, onAct }) {
           <StatusPill tone={TONE[move.status] || "warning"}>{STATUS[move.status] || move.status}</StatusPill>
           {move.can_answer && (
             <>
-              <button type="button" onClick={() => onAct(move, "approve")} className="btn-primary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-approve-${move.id}`}>{move.status === "awaiting_destination" ? "Accept the horse" : "Agree"}</button>
-              <button type="button" onClick={() => onAct(move, "decline")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-decline-${move.id}`}>Decline</button>
+              <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "approve")} className="btn-primary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-approve-${move.id}`}>{move.status === "awaiting_destination" ? "Accept the horse" : "Agree"}</button>
+              <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "decline")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-decline-${move.id}`}>Decline</button>
             </>
           )}
-          {move.can_cancel && <button type="button" onClick={() => onAct(move, "cancel")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-cancel-${move.id}`}>Cancel</button>}
-          {move.can_delete_own_training && <button type="button" onClick={() => onAct(move, "delete-my-training")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-delete-training-${move.id}`}>Delete my training records</button>}
-          {move.can_delete_retained && <button type="button" onClick={() => onAct(move, "delete-retained")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-delete-${move.id}`}>Delete the records we kept</button>}
+          {move.can_cancel && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "cancel")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-cancel-${move.id}`}>Cancel</button>}
+          {move.can_delete_own_training && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "delete-my-training")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-delete-training-${move.id}`}>Delete my training records</button>}
+          {move.can_delete_retained && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "delete-retained")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-delete-${move.id}`}>Delete the records we kept</button>}
         </div>
       </div>
       {move.status === "completed" && move.kind === "facility" && move.owner_account_outcome && (
@@ -62,45 +73,42 @@ export default function HorseMoves() {
   const [kind, setKind] = useState("facility");
   const [horseId, setHorseId] = useState("");
   const [query, setQuery] = useState("");
+  const searchGeneration = useRef(0);
+  useEffect(() => () => { searchGeneration.current += 1; }, []);
   const [barns, setBarns] = useState(null);
   const [barn, setBarn] = useState(null);
   const [trainers, setTrainers] = useState([]);
   const [trainerId, setTrainerId] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const editor=useCareEditor({name:"horse_move",subjectId:null,form:{kind,horseId,query,barn,trainerId,note},setForm:saved=>{setKind(saved.kind||"facility");setHorseId(saved.horseId||"");setQuery(saved.query||"");setBarn(saved.barn||null);setTrainerId(saved.trainerId||"");setNote(saved.note||"");},label:"Start a horse move",onSuccess:()=>load(),onLock:()=>{setMoves([]);setHorses([]);setTrainers([]);setBarns(null);}});
+  const read=editor.read;
 
-  const load = useCallback(() => api.get("/horse-moves").then((r) => setMoves(Array.isArray(r.data) ? r.data : [])).catch(() => setMoves([])), []);
-  useEffect(() => { load(); api.get("/horses").then((r) => setHorses(Array.isArray(r.data) ? r.data : [])).catch(() => setHorses([])); }, [load]);
+  const load = useCallback(() => read("/horse-moves").then((r) => setMoves(Array.isArray(r.data) ? r.data : [])).catch(() => setMoves([])), [read]);
+  useEffect(() => { load(); read("/horses").then((r) => setHorses(Array.isArray(r.data) ? r.data : [])).catch(() => setHorses([])); }, [load,read]);
   useEffect(() => {
-    setTrainerId(""); setTrainers([]);
+    let current=true; setTrainers([]);
     if (kind === "trainer" && horseId) {
-      api.get("/horse-moves/trainers", { params: { horse_id: horseId } }).then((r) => setTrainers(Array.isArray(r.data) ? r.data : [])).catch(() => setTrainers([]));
+      read("/horse-moves/trainers", { params: { horse_id: horseId } }).then((r) => {if(current)setTrainers(Array.isArray(r.data) ? r.data : []);}).catch(() => {if(current)setTrainers([]);});
     }
-  }, [kind, horseId]);
+    return ()=>{current=false;};
+  }, [kind, horseId,read]);
 
   const fail = (err, fallback) => toast.error(err?.response?.data?.detail || fallback);
   const search = async (e) => {
     e.preventDefault(); setBarn(null);
-    try { const r = await api.get("/horse-moves/barns", { params: { q: query.trim() } }); setBarns(Array.isArray(r.data) ? r.data : []); }
-    catch (err) { fail(err, "Could not search"); }
+    const generation = ++searchGeneration.current;
+    try { const r = await read("/horse-moves/barns", { params: { q: query.trim() } }); if (generation === searchGeneration.current) setBarns(Array.isArray(r.data) ? r.data : []); }
+    catch (err) { if (generation === searchGeneration.current) fail(err, "Could not search"); }
   };
   const start = async () => {
     setBusy(true);
     try {
-      if (kind === "facility") await api.post("/horse-moves/facility", { horse_id: horseId, destination_barn_id: barn.id, note: note.trim() || null });
-      else await api.post("/horse-moves/trainer", { horse_id: horseId, new_trainer_user_id: trainerId, note: note.trim() || null });
+      if (kind === "facility") { if(!await editor.execute("facility", { horse_id: horseId, destination_barn_id: barn.id, note: note.trim() || null }))return; }
+      else { if(!await editor.execute("trainer", { horse_id: horseId, new_trainer_user_id: trainerId, note: note.trim() || null }))return; }
       toast.success("Move started"); setHorseId(""); setBarn(null); setBarns(null); setQuery(""); setNote(""); setTrainerId(""); load();
     } catch (err) { fail(err, "Could not start the move"); }
     finally { setBusy(false); }
-  };
-  const act = async (move, verb) => {
-    let body = {};
-    if (verb === "decline") { const reason = window.prompt("Reason (optional, shown to the others involved)"); if (reason === null) return; body = { reason: reason.trim() || null }; }
-    if (verb === "delete-my-training" && !window.confirm(`Permanently delete your own training records for ${move.horse_name}? The barn's records and other trainers' records are not affected. This cannot be undone.`)) return;
-    if (verb === "delete-retained" && !window.confirm(`Permanently delete the records this barn kept about ${move.horse_name}? Trainers' own training records and the new barn's copies are not affected. This cannot be undone.`)) return;
-    if (verb === "approve" && move.status === "awaiting_destination" && !window.confirm(`Accept ${move.horse_name} into this barn? Its passport and care history come with it.`)) return;
-    try { await api.post(`/horse-moves/${move.id}/${verb}`, body); load(); }
-    catch (err) { fail(err, "Could not save"); }
   };
 
   const ready = horseId && (kind === "facility" ? !!barn : !!trainerId);
@@ -115,20 +123,20 @@ export default function HorseMoves() {
       {waiting.length > 0 && (
         <Card className="mb-6 !border-equine-amber/40" data-testid="horse-moves-waiting">
           <h3 className="font-display text-2xl text-equine-ivory">Waiting on you</h3>
-          {waiting.map((m) => <MoveRow key={m.id} move={m} onAct={act} />)}
+          {waiting.map((m) => <MoveRow key={m.id} move={m} onSaved={load} />)}
         </Card>
       )}
 
-      <Card data-testid="horse-moves-start">
-        <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><ArrowRightLeft className="w-5 h-5 text-equine-lilac" /> Start a move</h3>
+      <CareEditorStatus editor={editor} /><Card data-testid="horse-moves-start">
+        <fieldset disabled={busy || editor.busy || editor.pending || editor.locked}><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><ArrowRightLeft className="w-5 h-5 text-equine-lilac" /> Start a move</h3>
         <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
           <label className="block"><div className="label-eyebrow mb-1.5">Horse</div>
-            <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className={input} data-testid="horse-moves-horse">
+            <select disabled={editor.busy || editor.pending || editor.locked} value={horseId} onChange={(e) => {setTrainerId("");setHorseId(e.target.value);}} className={input} data-testid="horse-moves-horse">
               <option value="">Choose a horse…</option>
               {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </select></label>
           <label className="block"><div className="label-eyebrow mb-1.5">Moving to</div>
-            <select value={kind} onChange={(e) => setKind(e.target.value)} className={input} data-testid="horse-moves-kind">
+            <select disabled={editor.busy || editor.pending || editor.locked} value={kind} onChange={(e) => {setTrainerId("");setKind(e.target.value);}} className={input} data-testid="horse-moves-kind">
               <option value="facility">A new barn</option>
               <option value="trainer">A new trainer at the same barn</option>
             </select></label>
@@ -138,13 +146,13 @@ export default function HorseMoves() {
           <div className="mt-3">
             <form onSubmit={search} className="flex gap-2 flex-wrap items-end">
               <label className="block flex-1 min-w-[220px]"><div className="label-eyebrow mb-1.5">New barn's name (3 letters or more)</div>
-                <input value={query} onChange={(e) => setQuery(e.target.value)} className={input} data-testid="horse-moves-query" /></label>
+                <input disabled={editor.busy || editor.pending || editor.locked} value={query} onChange={(e) => { searchGeneration.current += 1; setBarns(null); setBarn(null); setQuery(e.target.value); }} className={input} data-testid="horse-moves-query" /></label>
               <button type="submit" disabled={query.trim().length < 3} className="btn-secondary inline-flex items-center gap-2 disabled:opacity-40" data-testid="horse-moves-search"><Search className="w-4 h-4" /> Search</button>
             </form>
             {barns && barns.length === 0 && <div className="text-[13px] text-equine-platinum/60 mt-2" data-testid="horse-moves-none">No barn found by that name. A barn has to be on EquineSync to receive a horse.</div>}
             {barns && barns.map((b) => (
               <label key={b.id} className="flex items-center gap-2.5 py-2 text-[14px] text-equine-ivory" data-testid={`horse-moves-barn-${b.id}`}>
-                <input type="radio" name="destination" checked={barn?.id === b.id} onChange={() => setBarn(b)} /> {b.name}
+                <input disabled={editor.busy || editor.pending || editor.locked} type="radio" name="destination" checked={barn?.id === b.id} onChange={() => setBarn(b)} /> {b.name}
               </label>
             ))}
             <p className="text-[12.5px] text-equine-platinum/60 mt-2 max-w-2xl">The new barn's management accepts the horse. If you are not the owner, the owner agrees first. Stall, turnout group and trainer are cleared on arrival; staff names and costs do not travel.</p>
@@ -153,7 +161,7 @@ export default function HorseMoves() {
 
         {kind === "trainer" && (
           <label className="block mt-3"><div className="label-eyebrow mb-1.5">New trainer</div>
-            <select value={trainerId} onChange={(e) => setTrainerId(e.target.value)} disabled={!horseId} className={input} data-testid="horse-moves-trainer">
+            <select value={trainerId} onChange={(e) => setTrainerId(e.target.value)} disabled={(!horseId) || editor.busy || editor.pending || editor.locked} className={input} data-testid="horse-moves-trainer">
               <option value="">{horseId ? "Choose a trainer…" : "Choose a horse first"}</option>
               {trainers.filter((t) => !t.current).map((t) => <option key={t.id} value={t.id}>{t.full_name}</option>)}
             </select>
@@ -162,14 +170,14 @@ export default function HorseMoves() {
         )}
 
         <label className="block mt-3"><div className="label-eyebrow mb-1.5">A note for the others involved (optional)</div>
-          <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} className={input} data-testid="horse-moves-note" /></label>
-        <div className="mt-3 flex justify-end"><button type="button" disabled={!ready || busy} onClick={start} className="btn-primary disabled:opacity-40" data-testid="horse-moves-submit">Start the move</button></div>
+          <input disabled={editor.busy || editor.pending || editor.locked} value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} className={input} data-testid="horse-moves-note" /></label>
+        <div className="mt-3 flex justify-end"><button type="button" disabled={!ready || busy || editor.disabled} onClick={start} className="btn-primary disabled:opacity-40" data-testid="horse-moves-submit">Start the move</button></div></fieldset>
       </Card>
 
       <Card className="mt-6" data-testid="horse-moves-list">
         <h3 className="font-display text-2xl text-equine-ivory">Moves</h3>
         {rest.length === 0 && <div className="text-[12.5px] text-equine-platinum/55 mt-3" data-testid="horse-moves-empty">No moves yet.</div>}
-        {rest.map((m) => <MoveRow key={m.id} move={m} onAct={act} />)}
+        {rest.map((m) => <MoveRow key={m.id} move={m} onSaved={load} />)}
       </Card>
     </div>
   );

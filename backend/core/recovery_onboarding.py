@@ -11,7 +11,7 @@ MODULES = {"stall-map", "pasture-schedule", "supply-inventory", "equipment"}
 RECORDS = {"owners", "horses", "riders"}
 FIELDS = {"onboarding_" + name: {"form", "baseVersion", "pendingCreate"}
           for name in ("barn", "crud", "operations", "records", "staff")}
-FIELDS["onboarding_csv"] = {"csvText", "baseVersion", "pendingCreate"}
+FIELDS["onboarding_csv"] = {"csvText", "baseVersion", "pendingCreate", "lastResult", "retryBatchId", "retryIndexes"}
 FORM_FIELDS = {
     "onboarding_barn": {"name", "facility_type", "disciplines", "address", "timezone", "contact_email", "contact_phone", "logo_url"},
     "onboarding_crud": {"type", "name", "capacity", "notes", "meal", "hay_type", "hay_lbs", "grain_type", "grain_lbs", "supplements", "med_timing", "instructions", "category", "quantity", "unit", "reorder_at", "vendor", "cost_per_unit"},
@@ -39,7 +39,7 @@ async def authorize(db, user, context):
         if subject not in CRUD: deny("This setup kind is unavailable.", 422)
         barn_scope.require_barn_management(user)
     elif adapter == "onboarding_operations":
-        if subject == "location-share":
+        if subject in {"location-share", "arena-share"}:
             if user.get("role") not in ADMIN_ROLES: deny("Only authorized management can publish this board.")
         elif subject in MODULES:
             from routes.backlog import MODULES as modules
@@ -72,6 +72,12 @@ def validate_payload(adapter, payload, context=None):
         deny("The setup source reference is invalid.", 422)
     if "csvText" in payload and not isinstance(payload["csvText"], str):
         deny("CSV recovery must contain text.", 422)
+    if adapter == "onboarding_csv" and payload.get("lastResult") is not None:
+        result = payload["lastResult"]
+        if not isinstance(result, dict) or set(result) - {"created", "skipped", "held", "errors", "kind", "batch_id", "pending", "not_started"}:
+            deny("The import result reference is invalid.", 422)
+        if any(not isinstance(result.get(key, 0), int) or isinstance(result.get(key, 0), bool) or result.get(key, 0) < 0 for key in ("created", "skipped", "held", "errors", "pending", "not_started")):
+            deny("The import result counts are invalid.", 422)
     pending = payload.get("pendingCreate")
     if pending is not None:
         if not isinstance(pending, dict) or set(pending) - {"request_id", "state"} or not isinstance(pending.get("request_id"), str) or not 6 <= len(pending["request_id"]) <= 128:
@@ -87,6 +93,7 @@ def validate_payload(adapter, payload, context=None):
         "supply-inventory": {"name", "category", "quantity", "unit", "reorder_at"},
         "equipment": {"name", "category", "assigned_to", "condition", "location"},
         "location-share": {"title", "note"},
+        "arena-share": {"title", "note"},
         "owners": {"full_name", "email", "phone", "emergency_contact", "billing_preferences"},
         "horses": {"name", "owner_id", "barn_name", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "feed_plan"},
         "riders": {"full_name", "age", "skill_level", "goals", "emergency_contact"},
@@ -100,7 +107,7 @@ def command_context(action, user):
     if action == "barn": adapter, subject = "onboarding_barn", resolve_barn_id(user)
     elif action == "staff-invite": adapter, subject = "onboarding_staff", resolve_barn_id(user)
     elif action in CRUD: adapter, subject = "onboarding_crud", action
-    elif action in MODULES | {"location-share"}: adapter, subject = "onboarding_operations", action
+    elif action in MODULES | {"location-share", "arena-share"}: adapter, subject = "onboarding_operations", action
     elif action in RECORDS: adapter, subject = "onboarding_records", action
     elif action.startswith("csv-"): adapter, subject = "onboarding_csv", action[4:]
     else: deny("This setup action is unavailable.", 422)

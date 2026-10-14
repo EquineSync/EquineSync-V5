@@ -1,16 +1,18 @@
 import React from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import BillingResponsibilities from "./BillingResponsibilities";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { api } from "../lib/api";
 jest.mock("../components/BillingPayerChange", () => () => null);
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "manager", barn_id: "barn", role: "barn_manager" } }) }));
+let mockUser;
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
-jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
+jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
 let recovery;
 beforeEach(() => {
+  mockUser={id:"manager",barn_id:"barn",role:"barn_manager"};
   recovery = { status: "ready", ready: true, preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true) };
   useProtectedDraft.mockReturnValue(recovery); api.post.mockReset(); api.get.mockReset();
   api.get.mockImplementation((url) => Promise.resolve({ data: url === "/billing/responsibility-candidates" ? [{ id: "payer", full_name: "Adult Rider", role: "rider" }] : [] }));
@@ -47,7 +49,23 @@ test("an unknown response keeps a frozen request and checks its receipt without 
   api.get.mockImplementation((url) => Promise.resolve({ data: url.includes("create-receipts") ? { state: "complete", responsibility: { id: "recorded" } } : [] }));
   await userEvent.click(screen.getByRole("button", { name: "Check the saved request" }));
   await waitFor(() => expect(recovery.complete).toHaveBeenCalledTimes(1));
-  expect(api.get).toHaveBeenCalledWith(`/billing/responsibilities/create-receipts/${command.request_id}`);
+  expect(api.get).toHaveBeenCalledWith(`/billing/responsibilities/create-receipts/${command.request_id}`,expect.objectContaining({_expectedUser:"manager",_expectedBarn:"barn"}));
   expect(api.post).toHaveBeenCalledTimes(1);
-  expect(recovery.preserve).toHaveBeenCalledWith(expect.objectContaining({ pendingCreate: command, form: expect.not.objectContaining({ issuer_review_confirmed: expect.anything() }) }));
+  expect(recovery.preserve).toHaveBeenCalledWith(expect.objectContaining({ pendingCreate: {request_id:command.request_id,state:"unknown"}, form: expect.not.objectContaining({ issuer_review_confirmed: expect.anything() }) }));
+});
+
+test("a late save from the old account cannot clear the new account's private editor",async()=>{
+ let resolve;api.post.mockImplementation(()=>new Promise(r=>{resolve=r;}));
+ const {rerender}=render(<MemoryRouter><BillingResponsibilities/></MemoryRouter>);await screen.findByText("New responsibility");await fill();
+ await userEvent.click(screen.getByRole("button",{name:"Record for payer review"}));await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));
+ mockUser={id:"different",barn_id:"other",role:"barn_manager"};rerender(<MemoryRouter><BillingResponsibilities/></MemoryRouter>);
+ await screen.findByText("New responsibility");fireEvent.change(screen.getByLabelText("Source version"),{target:{value:"new-account-input"}});
+ await act(async()=>resolve({data:{id:"saved-old"}}));
+ expect(recovery.complete).not.toHaveBeenCalled();expect(screen.getByLabelText("Source version")).toHaveValue("new-account-input");
+ expect(api.post.mock.calls[0][2]).toEqual(expect.objectContaining({_expectedUser:"manager",_expectedBarn:"barn"}));
+});
+test("changing reviewed details clears fresh confirmation",async()=>{
+ await load();await fill();expect(screen.getByRole("checkbox")).toBeChecked();
+ fireEvent.change(screen.getByLabelText("Source version"),{target:{value:"changed-version"}});
+ expect(screen.getByRole("checkbox")).not.toBeChecked();
 });

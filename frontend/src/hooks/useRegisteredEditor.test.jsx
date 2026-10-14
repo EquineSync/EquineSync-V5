@@ -70,3 +70,14 @@ test.each(["request_id", "adapter", "action"])("mismatched %s receipt cannot cle
   api.post.mockImplementation((url, body) => Promise.resolve({ data: { ...receipt(body.request_id), [field]: "wrong" } })); render(<Harness />);
   fireEvent.click(screen.getByText("Submit")); await screen.findByText(/still awaiting a verified receipt/); expect(recovery.complete).not.toHaveBeenCalled(); expect(done).not.toHaveBeenCalled();
 });
+
+test('a failed display refresh after acceptance cannot lead to a repeated exact command',async()=>{
+  done.mockRejectedValue(new Error('display refresh failed'));
+  api.post.mockImplementation((url,body)=>Promise.resolve({data:receipt(body.request_id)}));
+  render(<Harness/>);fireEvent.click(screen.getByText('Submit'));
+  await screen.findByText(/This action was recorded/);
+  // Restore the identical raw input, mimicking an interrupted parent refresh.
+  act(()=>options.onRestore({form:{name:'unfinished'},baseVersion:'new'}));
+  fireEvent.click(screen.getByText('Submit'));await screen.findByText(/exact action was already recorded/);
+  expect(api.post).toHaveBeenCalledTimes(1);
+});

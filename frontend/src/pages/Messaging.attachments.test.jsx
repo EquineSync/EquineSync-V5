@@ -6,6 +6,7 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDa
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "me", role: "barn_manager" } }) }));
 jest.mock("../lib/uploads", () => ({ sha256Hex: jest.fn().mockResolvedValue("abc"), putToIntent: jest.fn().mockResolvedValue(undefined) }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({ ready: true, status: "ready", preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true) }) }));
+jest.mock("../hooks/usePrivateAttachments",()=>({__esModule:true,default:()=>{const React=require("react");const [files,setFiles]=React.useState([]);return {files,ready:true,busy:false,clearDisplay:()=>setFiles([]),messageAttachment:async()=>({attachment_id:"att1"}),preserve:async file=>{const value={attachment_id:"private-file",name:file.name,state:"ready"};setFiles([value]);return value;}};}}));
 import { api } from "../lib/api";
 import Messaging from "./Messaging";
 
@@ -26,7 +27,7 @@ test("a reader acknowledges another's message; the sender sees who read theirs",
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages/m1/read", undefined, expect.objectContaining({ _expectedUser: "me" })));
 });
 
-test("sending with a file mints an intent, confirms it and sends the attachment id", async () => {
+test("sending explicitly attaches the already preserved bytes by stable identity", async () => {
   api.get.mockResolvedValue({ data: [] });
   api.post.mockImplementation((url) => {
     if (url === "/messages/attachments/upload-intent") return Promise.resolve({ data: { attachment: { id: "att1" }, upload: { upload_url: "stub", upload_method: "STUB" } } });
@@ -38,9 +39,8 @@ test("sending with a file mints an intent, confirms it and sends the attachment 
   fireEvent.change(screen.getByPlaceholderText("Message…"), { target: { value: "Attached" } });
   const file = new File(["%PDF"], "report.pdf", { type: "application/pdf" });
   fireEvent.change(screen.getByTestId("message-attachments"), { target: { files: [file] } });
-  expect(screen.getByTestId("message-attachment-names")).toHaveTextContent("report.pdf");
+  expect(await screen.findByTestId("message-attachment-names")).toHaveTextContent("report.pdf");
+  expect(api.post).not.toHaveBeenCalled();
   fireEvent.click(screen.getByTestId("message-send"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages/attachments/upload-intent", { filename: "report.pdf", mime_type: "application/pdf", byte_size: 4 }, expect.objectContaining({ _expectedUser: "me" })));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages/attachments/att1/confirm", expect.objectContaining({ byte_size: 4 }), expect.objectContaining({ _expectedUser: "me" })));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages", expect.objectContaining({ subject: "Vet report", body: "Attached", visibility: "staff_only", attachment_ids: ["att1"], request_id: expect.any(String) }), expect.objectContaining({ _expectedUser: "me" })));
 });

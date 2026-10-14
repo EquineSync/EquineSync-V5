@@ -45,6 +45,7 @@ import uuid
 from datetime import datetime, timezone, timedelta, date
 from typing import Any, Dict, List, Literal, Optional
 
+from core.finance_editor_commands import stamp_creation, proven_update, assert_source_record
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -193,7 +194,8 @@ def _normalize_line(li: LineItemIn) -> dict:
 
 
 def _safe_invoice(row: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: v for k, v in row.items() if k != "_id"}
+    from core.billing_projection import project_provider_invoice
+    return {**{k: v for k, v in row.items() if k != "_id"}, "financial_projection": project_provider_invoice(row)}
 
 
 async def log_provider_billing_action(
@@ -251,12 +253,14 @@ class BrandingIn(BaseModel):
 
 
 class LogoIntentIn(BaseModel):
+    request_id: Optional[str] = Field(None, min_length=8, max_length=128)
     filename: str = Field(..., min_length=1, max_length=120)
     mime_type: str
     byte_size: int = Field(..., gt=0)
 
 
 class LogoConfirmIn(BaseModel):
+    storage_key: Optional[str] = Field(None, max_length=2000)
     byte_size: Optional[int] = None
 
 
@@ -393,7 +397,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if capability_granted(await resolve_provider_entitlements(db, user), branding.CAPABILITY):
             doc["branding"] = branding.snapshot(await branding.get_branding(db, user["id"]))
         stamp_barn(user, doc)
-        await db.provider_invoices.insert_one(doc)
+        await db.provider_invoices.insert_one(stamp_creation(doc))
         await audit.record(
             action="provider_invoice.created", user=user, request=request,
             resource_type="provider_invoice", resource_id=invoice_id,
@@ -419,7 +423,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.provider_invoices.find(
             {"provider_user_id": user["id"]}, {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=500)
-        return rows
+        return [_safe_invoice(row) for row in rows]
 
     # =========================================================================
     # Provider-tier refund/void authority (FD-OPS-024's shape, applied to this
@@ -442,15 +446,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if existing.get("status") in ("paid", "refunded"):
             raise HTTPException(409, "A paid invoice cannot be voided; issue a refund instead.")
 
-        await db.provider_invoices.update_one(
-            {"id": invoice_id},
-            {"$set": {
-                "status": "void",
-                "voided_at": _iso(_now()),
-                "voided_by": user.get("id"),
-                "void_reason": body.reason,
-            }},
-        )
+        if existing.get("stripe_checkout_session_id") or existing.get("settlement_status") in {"processing", "awaiting_authorization"}:
+            raise HTTPException(409, "A payment attempt needs confirmation before this invoice can be voided.")
+        from core import financial_effect_claims as effects
+        effect = await effects.claim(db.provider_invoices, existing, user=user, kind="void", request_id=getattr(request.state, "editor_request_id", None))
+        await effects.complete(db.provider_invoices, existing, effect, {
+            "status": "void", "voided_at": _iso(_now()), "voided_by": user.get("id"), "void_reason": body.reason,
+        })
         await log_provider_billing_action(
             db, tier="provider", action="void", user=user, request=request,
             invoice_id=invoice_id, metadata={"reason": body.reason},
@@ -482,6 +484,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         is_live = _require_live_provider_payments_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        from core import financial_effect_claims as effects
+        effect = await effects.claim(db.provider_invoices, existing, user=user, kind="refund", request_id=getattr(request.state, "editor_request_id", None))
         # reverse_transfer pulls the corresponding amount back out of the
         # provider's Connected Account balance (it was moved there by the
         # original destination charge); refund_application_fee returns
@@ -503,21 +507,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # stored payee, whether practitioner or practice.
                 **payee_rules.refund_payee_metadata(existing),
             },
-        })
+        }, options={"idempotency_key": "provider-refund:" + effect["id"]})
         refund_obj = refund if isinstance(refund, dict) else refund.to_dict()
         stripe_refund_id = refund_obj.get("id")
+        if not stripe_refund_id or refund_obj.get("status") != "succeeded":
+            raise HTTPException(409, "The processor refund remains pending or unresolved. Check the saved action; do not repeat it.")
 
         new_refunded = already_refunded + amount_cents
         new_status = "refunded" if new_refunded >= paid_cents else "paid"
-        await db.provider_invoices.update_one(
-            {"id": invoice_id},
-            {"$set": {
+        await effects.complete(db.provider_invoices, existing, effect, {
                 "status": new_status,
                 "refunded_amount_cents": new_refunded,
                 "last_refunded_at": _iso(_now()),
                 "last_refund_reason": body.reason,
-            }},
-        )
+            }, provider_id=stripe_refund_id)
         entry = await log_provider_billing_action(
             db, tier="provider", action="refund", user=user, request=request,
             invoice_id=invoice_id,
@@ -609,7 +612,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = prec.new_template(provider=user, horse=horse, body={**body.model_dump(), "items": items}, payee=payee,
                                 money={"total": total}, now=_now())
         stamp_barn(user, row)
-        await db[prec.COLLECTION].insert_one(dict(row))
+        await db[prec.COLLECTION].insert_one(stamp_creation(dict(row)))
         await audit.record(action="provider_recurring_invoice.created", user=user, request=request,
                            resource_type="provider_recurring_invoice", resource_id=row["id"],
                            metadata={"horse_id": body.horse_id, "cadence": row["cadence"], "total_preview": total, "start_date": row["start_date"]})
@@ -625,25 +628,32 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/service-provider/recurring-invoices/{template_id}/pause")
     async def pause_recurring(template_id: str, request: Request, user=Depends(get_current_user)):
         await _recurring_gate(user, request, template_id)
-        await _own_recurring(user, template_id)
-        await db[prec.COLLECTION].update_one({"id": template_id}, {"$set": {"active": False, "updated_at": _iso(_now())}})
+        row = await _own_recurring(user, template_id)
+        assert_source_record(prec.COLLECTION, row)
+        changed = await db[prec.COLLECTION].update_one({"id": template_id, "active": row.get("active"), "updated_at": row.get("updated_at")}, proven_update({"$set": {"active": False, "updated_at": _iso(_now())}}))
+        if changed.matched_count != 1: raise HTTPException(409, "Recurring template changed; review its current state")
         await audit.record(action="provider_recurring_invoice.paused", user=user, request=request, resource_type="provider_recurring_invoice", resource_id=template_id)
         return {"ok": True, "active": False}
 
     @router.post("/service-provider/recurring-invoices/{template_id}/resume")
     async def resume_recurring(template_id: str, request: Request, user=Depends(get_current_user)):
         await _recurring_gate(user, request, template_id)
-        await _own_recurring(user, template_id)
-        await db[prec.COLLECTION].update_one({"id": template_id}, {"$set": {"active": True, "updated_at": _iso(_now())}})
+        row = await _own_recurring(user, template_id)
+        assert_source_record(prec.COLLECTION, row)
+        if row.get("ended_at"): raise HTTPException(409, "An ended template cannot be resumed; create reviewed new terms")
+        changed = await db[prec.COLLECTION].update_one({"id": template_id, "active": row.get("active"), "updated_at": row.get("updated_at")}, proven_update({"$set": {"active": True, "updated_at": _iso(_now())}}))
+        if changed.matched_count != 1: raise HTTPException(409, "Recurring template changed; review its current state")
         await audit.record(action="provider_recurring_invoice.resumed", user=user, request=request, resource_type="provider_recurring_invoice", resource_id=template_id)
         return {"ok": True, "active": True}
 
     @router.delete("/service-provider/recurring-invoices/{template_id}")
     async def end_recurring(template_id: str, request: Request, user=Depends(get_current_user)):
         await _recurring_gate(user, request, template_id)
-        await _own_recurring(user, template_id)
+        row = await _own_recurring(user, template_id)
+        assert_source_record(prec.COLLECTION, row)
         ts = _iso(_now())
-        await db[prec.COLLECTION].update_one({"id": template_id}, {"$set": {"active": False, "ended_at": ts, "end_date": _now().date().isoformat(), "updated_at": ts}})
+        changed = await db[prec.COLLECTION].update_one({"id": template_id, "active": row.get("active"), "updated_at": row.get("updated_at")}, proven_update({"$set": {"active": False, "ended_at": ts, "end_date": _now().date().isoformat(), "updated_at": ts}}))
+        if changed.matched_count != 1: raise HTTPException(409, "Recurring template changed; review its current state")
         await audit.record(action="provider_recurring_invoice.ended", user=user, request=request, resource_type="provider_recurring_invoice", resource_id=template_id)
         return {"ok": True}
 
@@ -749,7 +759,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/service-provider/branding/logo/upload-intent", status_code=201)
     async def logo_intent(body: LogoIntentIn, request: Request, user=Depends(get_current_user)):
         await _branding_gate(user, request)
-        out = await branding.logo_upload_intent(db, user, filename=body.filename, mime_type=body.mime_type, byte_size=body.byte_size)
+        out = await branding.logo_upload_intent(db, user, filename=body.filename, mime_type=body.mime_type, byte_size=body.byte_size, request_id=body.request_id)
         await audit.record(action="provider_branding.logo_intent", user=user, request=request, resource_type="provider_branding", resource_id=user["id"],
                            metadata={"mime_type": body.mime_type, "byte_size": body.byte_size})
         return out
@@ -757,7 +767,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/service-provider/branding/logo/confirm")
     async def logo_confirm(body: LogoConfirmIn, request: Request, user=Depends(get_current_user)):
         await _branding_gate(user, request)
-        out = await branding.confirm_logo(db, user, byte_size=body.byte_size)
+        out = await branding.confirm_logo(db, user, byte_size=body.byte_size, storage_key=body.storage_key, request_id=getattr(request.state, "editor_request_id", None))
         await audit.record(action="provider_branding.logo_confirmed", user=user, request=request, resource_type="provider_branding", resource_id=user["id"])
         row = await branding.get_branding(db, user["id"])
         return {**out, "logo_url": branding.logo_read_url(row)}
@@ -792,7 +802,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.provider_invoices.find(
             barn_filter(user, {"owner_id": user["id"]}), {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=500)
-        return rows
+        return [_safe_invoice(row) for row in rows]
 
     def _bank_transfer_available() -> bool:
         return stripe_live_session_enabled("provider_invoice_ach")
@@ -806,10 +816,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """What the owner will pay: the provider's total plus the platform
         service fee (6%, minimum $2.00), and the bank-transfer price."""
         scope = barn_filter(user, {"id": invoice_id})
-        invoice = await db.provider_invoices.find_one(scope, {"_id": 0, "total": 1, "status": 1, "owner_id": 1, "provider_user_id": 1})
+        invoice = await db.provider_invoices.find_one(scope, {"_id": 0})
         if not invoice or user.get("id") not in (invoice.get("owner_id"), invoice.get("provider_user_id")):
             raise HTTPException(404, "Invoice not found")
-        return psf.pricing(psf.SURFACE_PROVIDER_INVOICES, total_cents(invoice.get("total") or 0))
+        from core.billing_projection import project_provider_invoice
+        projected = project_provider_invoice(invoice)
+        if not projected["collectable"]: raise HTTPException(409, projected["collection_hold"] or "This invoice has no collectable balance")
+        return projected["quote"]
 
     @router.post("/provider-invoices/{invoice_id}/checkout")
     async def checkout_provider_invoice(invoice_id: str, request: Request,
@@ -823,6 +836,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if invoice.get("status") != "open":
             raise HTTPException(409, f"Invoice is {invoice.get('status')}, not open for payment.")
 
+        from core.billing_projection import project_provider_invoice
+        financial = project_provider_invoice(invoice)
+        if not financial["collectable"]: raise HTTPException(409, financial["collection_hold"] or "No balance remains")
+        from core.billing_access import require_not_minor
+        require_not_minor(user)
         # KYC-3 (§3.5): the payee stored on the invoice — the practitioner's
         # own account, or the practice's — receives the money, decides the
         # block rule, and carries the fee tier.
@@ -874,11 +892,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if rail == psf.RAIL_BANK_TRANSFER:
             session_params["custom_text"] = {"submit": {"message": psf.ach_authorisation_text("This payment")}}
             session_params["payment_method_options"] = dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS)
-        session = client.v1.checkout.sessions.create(params=session_params)
+        from core import financial_effect_claims as effects
+        effect = await effects.claim(db.provider_invoices, invoice, user=user, kind="checkout")
+        session = client.v1.checkout.sessions.create(params=session_params, options={"idempotency_key": "provider-checkout:" + effect["id"]})
         session_obj = session if isinstance(session, dict) else session.to_dict()
 
-        await db.provider_invoices.update_one(
-            scope, {"$set": {
+        if not session_obj.get("id") or not session_obj.get("url"):
+            raise HTTPException(409, "The payment attempt is unconfirmed; do not repeat it")
+        await effects.complete(db.provider_invoices, invoice, effect, {
                 "stripe_checkout_session_id": session_obj.get("id"),
                 "platform_fee_cents": fee_cents,
                 "platform_service_fee_cents": fee_cents,
@@ -892,8 +913,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # The account the money actually went to, for the refund path.
                 "payee_kind": payee_kind,
                 "payee_connect_account_id": connect_account_id,
-            }},
-        )
+            }, provider_id=session_obj["id"])
         await audit.record(
             action="provider_invoice.checkout_created", user=user, request=request,
             resource_type="provider_invoice", resource_id=invoice_id,
@@ -912,16 +932,34 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # not subscription lifecycle events.
     # =========================================================================
 
+    def _provider_session_matches(row, obj):
+        return bool(row and not row.get('financial_effect') and row.get('stripe_checkout_session_id')
+            and row['stripe_checkout_session_id'] == obj.get('id')
+            and isinstance(obj.get('amount_total'), int) and not isinstance(obj.get('amount_total'), bool)
+            and row.get('amount_charged_cents') == obj['amount_total']
+            and str(obj.get('currency') or '').upper() == str(row.get('currency') or 'USD').upper())
+
+    def _provider_event_scope(row):
+        return {'id': row['id'], **{key: row[key] if key in row else {'$exists': False} for key in
+            ('status', 'financial_effect', 'stripe_checkout_session_id', 'stripe_payment_intent_id', 'amount_charged_cents', 'settlement_status')}}
+
     async def _mark_provider_invoice_paid(invoice_id: str, obj: Dict[str, Any], *, settled: bool = False):
-        existing = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0, "payment_rail": 1, "status": 1})
+        existing = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
         if existing is None:
             return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
+        if not _provider_session_matches(existing, obj) or obj.get('payment_status') != 'paid' or not obj.get('payment_intent'):
+            return ledger.STATUS_FAILED, f"invoice_session_requires_reconciliation {invoice_id}", invoice_id
+        if existing.get('status') == 'paid' and existing.get('stripe_payment_intent_id') == obj['payment_intent']:
+            return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
+        if existing.get('status') not in {'open', 'overdue'}:
+            return ledger.STATUS_FAILED, f"invoice_state_requires_reconciliation {invoice_id}", invoice_id
         ts = _iso(_now())
-        update = {"status": "paid", "paid_at": ts, "stripe_payment_intent_id": obj.get("payment_intent")}
+        update = {"status": "paid", "paid_at": ts, "stripe_payment_intent_id": obj["payment_intent"]}
         if settled or existing.get("payment_rail") == psf.RAIL_BANK_TRANSFER:
             update["settlement_status"] = "settled"
             update["settled_at"] = ts
-        await db.provider_invoices.update_one({"id": invoice_id}, {"$set": update})
+        changed = await db.provider_invoices.update_one(_provider_event_scope(existing), {"$set": update})
+        if changed.matched_count != 1: return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
         return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
 
     async def _mark_provider_invoice_returned(invoice_id: str, obj: Dict[str, Any]):
@@ -930,16 +968,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         existing = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
         if existing is None:
             return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
-        if existing.get("status") == "paid":
-            return ledger.STATUS_FAILED, f"failure_after_paid {invoice_id}", invoice_id
+        if not _provider_session_matches(existing, obj) or existing.get('status') not in {'open', 'overdue'}:
+            return ledger.STATUS_FAILED, f"invoice_return_requires_reconciliation {invoice_id}", invoice_id
+        if existing.get('settlement_status') == 'returned': return ledger.STATUS_OK, f"invoice_payment_returned {invoice_id}", invoice_id
         ts = _iso(_now())
-        await db.provider_invoices.update_one(
-            {"id": invoice_id},
+        changed = await db.provider_invoices.update_one(
+            _provider_event_scope(existing),
             {"$set": {"status": "open", "settlement_status": "returned", "payment_returned_at": ts,
                       "returned_payment_fee_due_cents": psf.RETURNED_PAYMENT_FEE_CENTS,
                       "returned_payment_fee_status": "uncollected",
                       "stripe_payment_intent_id": obj.get("payment_intent") or existing.get("stripe_payment_intent_id")}},
         )
+        if changed.matched_count != 1: return ledger.STATUS_FAILED, f"invoice_changed_during_return {invoice_id}", invoice_id
         if existing.get("owner_id"):
             await db.notifications.insert_one({
                 "id": str(uuid.uuid4()), "user_id": existing["owner_id"], "event_id": invoice_id,
@@ -1002,12 +1042,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     summary = "checkout_without_invoice_metadata"
                 elif obj.get("payment_status") == "unpaid":
                     # Bank transfer: authorised, not yet settled (terms 3.5).
-                    await db.provider_invoices.update_one(
-                        {"id": invoice_id},
-                        {"$set": {"settlement_status": "processing", "authorized_at": _iso(_now()),
-                                  "stripe_payment_intent_id": obj.get("payment_intent")}},
-                    )
-                    outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_awaiting_settlement {invoice_id}", invoice_id
+                    existing = await db.provider_invoices.find_one({'id': invoice_id}, {'_id': 0})
+                    if not _provider_session_matches(existing, obj) or existing.get('status') not in {'open', 'overdue'} or existing.get('settlement_status') == 'returned':
+                        outcome, summary, resource_id = ledger.STATUS_FAILED, f"invoice_session_requires_reconciliation {invoice_id}", invoice_id
+                    else:
+                        changed = await db.provider_invoices.update_one(_provider_event_scope(existing),
+                            {"$set": {"settlement_status": "processing", "authorized_at": _iso(_now()), "stripe_payment_intent_id": obj.get("payment_intent")}})
+                        outcome, summary, resource_id = (ledger.STATUS_OK if changed.matched_count == 1 else ledger.STATUS_FAILED), f"invoice_awaiting_settlement {invoice_id}", invoice_id
                 else:
                     outcome, summary, resource_id = await _mark_provider_invoice_paid(invoice_id, obj)
 
@@ -1047,6 +1088,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         await ledger.finalize(db, "provider_billing_events", event, outcome, summary=summary, resource_id=resource_id)
         return {"ok": True}
+
+    from core.finance_editor_commands import register as register_finance_editors
+    register_finance_editors(router, db, get_current_user, "provider")
 
     return router
 

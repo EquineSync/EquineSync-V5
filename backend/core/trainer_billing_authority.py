@@ -136,10 +136,27 @@ async def resolve_binding(db, user, record, *, action, service_from, service_thr
         raise HTTPException(409, 'Payer or beneficiary differs from the accepted agreement')
     if first.get('accepted_by') != first['payer_user_id'] or first.get('accepted_source_hash') != first.get('source_hash'):
         raise HTTPException(409, 'The exact agreement terms lack verified adult acceptance')
+    if action == 'issue_invoice': require_pricing_acceptance(first)
     beneficiary = first['beneficiary']
     await subject(db, user, first['payer_user_id'], beneficiary['kind'], beneficiary['id'])
     return {'program': prog, 'agreement_id': agreement['id'], 'version': first,
-        'effect_ready': False, 'held_reason': 'trainer_invoice_payee_writer_not_integrated'}
+        'effect_ready': action == 'issue_invoice', 'effect_scope': 'exact_accepted_period_issuance_with_current_authority', 'payment_requires_separate_readiness': True}
+
+
+
+def pricing_disclosure(price_cents, currency):
+    from core import platform_service_fee as psf
+    value = {'decision': '2026-10-14', 'price_basis': 'trainer_service_proceeds', 'currency': currency,
+             'service_amount_cents': price_cents, 'quote': psf.pricing(psf.SURFACE_TRAINER_AGREEMENT_INVOICES, price_cents) if currency == 'USD' else None}
+    value['hash'] = hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    return value
+
+
+def require_pricing_acceptance(version):
+    expected = pricing_disclosure(version['price_cents'], version['currency'])
+    if version.get('pricing_disclosure') != expected or version.get('accepted_pricing_disclosure_hash') != expected['hash']:
+        raise HTTPException(409, 'The accepted agreement needs explicit service amount and fee-inclusive price review before invoicing or payment')
+    return expected
 
 
 def request_key(user, request_id):
@@ -164,10 +181,20 @@ async def receipt(db, user, request_id):
 
 
 async def create_binding(db, user, payload):
+    if payload.get('program_id'):
+        from core.trainer_program_commands import authority_lock
+        await require_program_owner(db, user, payload['program_id'])
+        async with authority_lock(db, user, payload['program_id'], action='propose_agreement'):
+            return await _create_binding(db, user, payload)
+    return await _create_binding(db, user, payload)
+
+
+async def _create_binding(db, user, payload):
     await require_trainer(db, user)
     raw = dict(payload)
     request_id = raw.pop('request_id')
     raw.pop('issuer_review_confirmed')
+    raw['pricing_disclosure'] = pricing_disclosure(raw['price_cents'], raw['currency'])
     fingerprint = hashlib.sha256(json.dumps(raw, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     key = request_key(user, request_id)
     previous = await db[RECEIPTS].find_one({'_id': key})
@@ -193,7 +220,7 @@ async def create_binding(db, user, payload):
     agreement_id = agreement['id'] if agreement else f'tba_{key}'
     number = len(agreement['versions']) + 1 if agreement else 1
     version = {k: raw[k] for k in ('payer_user_id', 'beneficiary', 'source_reference', 'source_version', 'reviewed_terms',
-        'price_cents', 'currency', 'cadence', 'allowance_count', 'allowance_unit', 'allowance_period', 'effective_from', 'effective_through')}
+        'price_cents', 'currency', 'cadence', 'allowance_count', 'allowance_unit', 'allowance_period', 'effective_from', 'effective_through', 'pricing_disclosure')}
     version.update(version=number, status='pending', reviewed_by=user['id'], reviewed_at=now(), source_hash=fingerprint,
         beneficiary_name=beneficiary_row.get('name') or beneficiary_row.get('full_name') or beneficiary['id'],
         legal_signature_claim=False, evidence_kind='reviewed_source_and_separate_payer_acceptance', create_request_key=key)
@@ -256,21 +283,34 @@ async def respond(db, user, agreement_id, number, accept):
         raise HTTPException(409, 'This agreement version has already been answered')
     fields = {'versions.$[v].status': desired, 'versions.$[v].responded_at': now(), 'versions.$[v].responded_by': user['id']}
     if accept:
+        expected = pricing_disclosure(version['price_cents'], version['currency'])
+        if version.get('pricing_disclosure') != expected:
+            raise HTTPException(409, 'Ask the trainer for a version that explicitly discloses its service amount and fee-inclusive price before accepting')
+        fields['versions.$[v].accepted_pricing_disclosure_hash'] = expected['hash']
         fields.update({'versions.$[v].accepted_by': user['id'], 'versions.$[v].accepted_source_hash': version['source_hash']})
-    result = await db[AGREEMENTS].update_one({'_id': agreement_id, 'revision': agreement['revision'], 'status': 'active'},
-        {'$set': fields, '$inc': {'revision': 1}}, array_filters=[{'v.version': number, 'v.status': 'pending'}])
-    if not result.matched_count:
-        raise HTTPException(409, 'Agreement changed; reload before responding')
-    return {'status': desired, 'version': number, 'effect_ready': False}
+    from core.trainer_program_commands import authority_lock
+    async with authority_lock(db, user, agreement['program_id'], action='respond_agreement'):
+        result = await db[AGREEMENTS].update_one({'_id': agreement_id, 'revision': agreement['revision'], 'status': 'active'},
+            {'$set': fields, '$inc': {'revision': 1}}, array_filters=[{'v.version': number, 'v.status': 'pending'}])
+        if not result.matched_count:
+            raise HTTPException(409, 'Agreement changed; reload before responding')
+        return {'status': desired, 'version': number, 'effect_ready': False}
 
 
 async def workspace(db, user):
     await current_actor(db, user)
     owned = await db[PROGRAMS].find(barn_filter(user, {'trainer_user_id': user['id'], 'status': 'active'}), {'_id': 0}).to_list(length=None) if user.get('role') == 'trainer' else []
-    rows = await db[AGREEMENTS].find(barn_filter(user, {'$or': [{'program_id': {'$in': [p['id'] for p in owned]}},
+    accessible = list(owned)
+    delegated = await db[GRANTS].find(barn_filter(user, {'grantee_user_id': user['id'], 'status': 'active', 'actions': 'read_issuer'}), {'_id': 0, 'program_id': 1}).to_list(length=500)
+    for delegation in delegated:
+        try:
+            resolved = await require_action(db, user, delegation['program_id'], 'read_issuer')
+            if not any(p['id'] == resolved['id'] for p in accessible): accessible.append(resolved)
+        except HTTPException: continue
+    rows = await db[AGREEMENTS].find(barn_filter(user, {'$or': [{'program_id': {'$in': [p['id'] for p in accessible]}},
         {'versions.payer_user_id': user['id']}]}), {'_id': 0}).to_list(length=None)
     visible = []
-    owned_ids = {p['id'] for p in owned}
+    owned_ids = {p['id'] for p in accessible}
     for row in rows:
         try:
             prog = await program(db, user, row['program_id'])
@@ -299,9 +339,9 @@ async def workspace(db, user):
         for kind, collection in [('horse', 'horses'), ('rider', 'riders')]:
             found = await db[collection].find(barn_filter(user, {}), {'_id': 0, 'id': 1, 'name': 1, 'full_name': 1}).to_list(length=None)
             beneficiaries += [{'kind': kind, 'id': r['id'], 'name': r.get('name') or r.get('full_name') or r['id']} for r in found]
-    return {'programs': owned, 'agreements': rows, 'payers': [{k: p.get(k) for k in ('id', 'full_name', 'role')} for p in candidates],
-        'beneficiaries': beneficiaries, 'can_review': user.get('role') == 'trainer', 'effect_ready': False,
-        'held_reason': 'Trainer program invoice and payee integration is still required. Recording or accepting terms does not issue invoices or collect payment.'}
+    return {'programs': accessible, 'agreements': rows, 'payers': [{k: p.get(k) for k in ('id', 'full_name', 'role')} for p in candidates],
+        'beneficiaries': beneficiaries, 'can_operate': bool(accessible), 'can_review': user.get('role') == 'trainer', 'effect_ready': False,
+        'held_reason': 'Recording or accepting terms does not issue invoices or collect payment. Use a separately confirmed program action; payment requires current payer authority and trainer payout readiness.'}
 
 
 async def can_discover_workspace(db, user):
@@ -318,6 +358,12 @@ async def can_discover_workspace(db, user):
         return False
     if user.get('role') == 'trainer':
         return True
+    grants = await db[GRANTS].find(barn_filter(user, {'grantee_user_id': user['id'], 'status': 'active', 'actions': 'read_issuer'}), {'_id': 0, 'program_id': 1}).to_list(length=500)
+    for grant in grants:
+        try:
+            await require_action(db, user, grant['program_id'], 'read_issuer')
+            return True
+        except HTTPException: continue
     rows = await db[AGREEMENTS].find(barn_filter(user, {'status': 'active',
         'versions': {'$elemMatch': {'payer_user_id': user['id'], 'status': {'$in': ['pending', 'accepted']}}}}),
         {'_id': 0, 'program_id': 1, 'versions': 1}).to_list(length=None)

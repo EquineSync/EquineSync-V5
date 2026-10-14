@@ -40,6 +40,7 @@ import Settings from "./pages/Settings";
 import MyProfile from "./pages/MyProfile";
 import Account from "./pages/Account";
 import PrivateDrafts from "./pages/PrivateDrafts";
+import { PrivateClosureExportDownload } from "./components/PrivateCustodyControls";
 import BulkImport from "./pages/BulkImport";
 import Onboarding from "./pages/Onboarding";
 import AcceptInvite from "./pages/AcceptInvite";
@@ -274,6 +275,7 @@ function App() {
             <Route path="/terms" element={<LegalPage doc="terms" />} />
             <Route path="/privacy" element={<LegalPage doc="privacy" />} />
             <Route path="/accept-invite" element={<AcceptInvite />} />
+            <Route path="/recover-private-export" element={<PrivateClosureExportDownload />} />
             <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/verify-email" element={<VerifyEmail />} />
             <Route path="/docusign/callback" element={<DocusignCallback />} />

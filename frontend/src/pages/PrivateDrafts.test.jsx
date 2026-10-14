@@ -2,6 +2,7 @@ import React from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
+jest.mock('../components/PrivateCustodyControls',()=>()=>null);
 import PrivateDrafts, { privateDraftHome } from './PrivateDrafts';
 import { api } from '../lib/api';
 import { registerRecoveryLifecycle } from '../lib/recoveryLifecycle';
@@ -44,6 +45,7 @@ test('expired drafts offer neither restoration nor export', async () => {
 
 test('draft links return trainers and role profiles to their actual editor', () => {
   expect(privateDraftHome('trainer_billing_binding')).toBe('/billing/trainer-agreements');
+  expect(privateDraftHome('trainer_legacy_binding', 'trainer program')).toBe('/billing/trainer-agreements?legacyProgram=trainer%20program');
   expect(privateDraftHome('role_profile_barn_owner')).toBe('/role-intake/barn-owner');
   expect(privateDraftHome('role_profile_staff')).toBe('/role-intake/staff');
 });
@@ -62,4 +64,23 @@ test('setup draft links keep the exact editor kind and imports use the import ro
   expect(privateDraftHome('onboarding_operations', 'equipment')).toBe('/setup/facility?step=operations_setup');
   expect(privateDraftHome('onboarding_staff', 'barn')).toBe('/setup/facility?step=staff');
   expect(privateDraftHome('onboarding_csv', 'training_logs')).toBe('/settings/import?kind=training_logs');
+});
+
+test('care and finance recovery links retain their exact horse, section and source record',()=>{
+  expect(privateDraftHome('care_editor_profile','horse-a','feeding')).toBe('/horses/horse-a?tab=care&careDraft=profile&record=feeding');
+  expect(privateDraftHome('care_editor_visibility_template','barn')).toBe('/horses?careDraft=visibility_template');
+  expect(privateDraftHome('care_editor_passport','horse-a')).toBe('/horses/horse-a?tab=identity&careDraft=passport');
+  expect(privateDraftHome('care_editor_incident','incident-a')).toBe('/incidents?incidentId=incident-a');
+  expect(privateDraftHome('provider_finance')).toBe('/service-provider/invoices');
+});
+
+test('owner and administration drafts open permitted mounted editors',()=>{
+  expect(privateDraftHome('care_editor_access_ledger','horse',null,'horse_owner')).toBe('/owner/horses/horse?tab=ledger');
+  expect(privateDraftHome('care_editor_access_lease','horse',null,'barn_manager')).toBe('/horses/horse?tab=leasee');
+  expect(privateDraftHome('admin_support_editor','ticket')).toBe('/admin/portal/support?ticket=ticket');
+  expect(privateDraftHome('admin_facility_editor','barn')).toBe('/admin/portal/facilities?facility=barn');
+  expect(privateDraftHome('document_editor_upload','horse',null,'barn_manager')).toBe('/horses/horse?tab=care');
+  expect(privateDraftHome('quick_add_staff_scheduling')).toBe('/staff');
+  expect(privateDraftHome('quick_add_document_scans')).toBe('/mobile-readiness');
+  expect(privateDraftHome('quick_add_unknown')).toBeNull();
 });

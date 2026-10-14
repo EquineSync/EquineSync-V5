@@ -181,7 +181,7 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
         ("frontend/src", "frontend/ios", "frontend/android"),
         ("BGTaskScheduler", "BackgroundFetch", "serviceWorker.register", "indexedDB", "createObjectStore"),
         "RF16 does not add native background sync, service-worker offline shell, or universal IndexedDB storage. The bounded authorized encrypted private-draft journal does not establish native offline readiness.",
-        bounded_paths=("frontend/src/lib/protectedDraftJournal.js",),
+        bounded_paths=("frontend/src/lib/protectedDraftJournal.js", "frontend/src/lib/privateAttachments.js"),
     ),
 )
 

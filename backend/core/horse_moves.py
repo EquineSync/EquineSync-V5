@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
+from core import transition_editor_commands as te
 
 from core import barn_joining, barn_scope
 from core.account_memberships import backfill_account_memberships_from_users, upsert_invite_membership
@@ -137,7 +138,10 @@ async def start_facility_move(db, user, *, horse_id: str, destination_barn_id: s
     row = {**_base(user, horse, KIND_FACILITY, status, note),
            "destination_barn_id": destination_barn_id, "destination_barn_name": barn.get("name"),
            "owner_approved": bool(owner) or not owner_account}
-    await db[COLLECTION].insert_one(dict(row))
+    await te.reserve_creation(db, 'horse_open_move_claims', horse_id, row['id'], COLLECTION, {'completed','declined','cancelled'})
+    if te.CURRENT.get():await te.update_one(db, 'horses', {'id':horse_id}, {'$set': {'last_move_request_id':row['id']}})
+    await db[COLLECTION].insert_one(te.proven_row(dict(row), {"id":row["id"],"status":row["status"]}))
+    await te.record_proof(db,user,{"id":row["id"],"status":row["status"]})
     return row
 
 
@@ -167,7 +171,10 @@ async def start_trainer_move(db, user, *, horse_id: str, new_trainer_user_id: st
     row = {**_base(user, horse, KIND_TRAINER, status, note),
            "from_trainer_user_id": current, "from_trainer_name": _name(old),
            "to_trainer_user_id": new_trainer_user_id, "to_trainer_name": _name(new_trainer)}
-    await db[COLLECTION].insert_one(dict(row))
+    await te.reserve_creation(db, 'horse_open_move_claims', horse_id, row['id'], COLLECTION, {'completed','declined','cancelled'})
+    if te.CURRENT.get():await te.update_one(db, 'horses', {'id':horse_id}, {'$set': {'last_move_request_id':row['id']}})
+    await db[COLLECTION].insert_one(te.proven_row(dict(row), {"id":row["id"],"status":row["status"]}))
+    await te.record_proof(db,user,{"id":row["id"],"status":row["status"]})
     return row
 
 
@@ -211,6 +218,8 @@ async def _load(db, user, move_id: str) -> Dict[str, Any]:
     row = await db[COLLECTION].find_one({"id": move_id}, {"_id": 0})
     if not row or not _is_party(user, row):
         raise HTTPException(404, "Move not found")
+    if row.get('editor_effect_request_id') and row['editor_effect_request_id'] != te.CURRENT.get():
+        raise HTTPException(409, 'A previous move action needs a verified outcome.')
     return row
 
 
@@ -218,8 +227,10 @@ async def _save(db, row: Dict[str, Any], user, action: str, fields: Dict[str, An
     now = _now()
     history = list(row.get("history") or []) + [{"at": now, "by_user_id": user.get("id"), "action": action,
                                                   "status": fields.get("status", row.get("status"))}]
-    await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {**fields, "updated_at": now, "history": history}})
-    return await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+    await te.update_one(db, COLLECTION, {"id": row["id"]}, te.proven_update({"$set": {**fields, "updated_at": now, "history": history}, "$unset": {"editor_effect_request_id": ""}}, {"id":row["id"],"status":fields.get("status",row.get("status"))}))
+    saved=await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+    await te.record_proof(db,user,{"id":row["id"],"status":saved["status"]})
+    return saved
 
 
 def _may_delete_own_training(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
@@ -278,6 +289,9 @@ async def approve(db, user, move_id: str) -> Dict[str, Any]:
     row = await _load(db, user, move_id)
     if not _may_answer(user, row):
         raise HTTPException(403, "This move is not waiting on you")
+    if row['status']=='awaiting_owner' and not is_owner_of(user, await _horse(db,row['horse_id'])):
+        raise HTTPException(403, 'Only a current owner can approve this horse move.')
+    await te.claim_move(db, row)
     status = row["status"]
     if status == "awaiting_owner":
         return view(user, await _save(db, row, user, "owner_approved", {"status": "awaiting_destination", "owner_approved": True}))
@@ -293,7 +307,7 @@ async def _complete_trainer(db, user, row: Dict[str, Any], action: str) -> Dict[
     horse = await _horse(db, row["horse_id"])
     if horse.get("barn_id") != row.get("source_barn_id"):
         raise HTTPException(409, "The horse has left that barn; start again")
-    await db.horses.update_one({"id": horse["id"]}, {"$set": {
+    await te.update_one(db, "horses", {"id": horse["id"]}, {"$set": {
         "trainer_id": row["to_trainer_user_id"], "trainer_name": row.get("to_trainer_name"),
         "trainer_changed_at": _now(), "trainer_change_move_id": row["id"]}})
     return view(user, await _save(db, row, user, action, {"status": "completed", "completed_at": _now()}))
@@ -313,15 +327,15 @@ async def _release_schedule(db, horse_id: str, barn_id: str, now: str) -> Dict[s
         linked = [h for h in (tpl.get("linked_horse_ids") or []) if h != horse_id]
         future = {"barn_id": barn_id, "template_id": tpl["id"], "status": "scheduled", "scheduled_at": {"$gt": now}}
         if linked:
-            await db.task_templates.update_one({"id": tpl["id"]}, {"$set": {"linked_horse_ids": linked, "updated_at": now}})
+            await te.update_one(db, "task_templates", {"id": tpl["id"]}, {"$set": {"linked_horse_ids": linked, "updated_at": now}})
             rows = await db.tasks.find(future, {"_id": 0, "id": 1, "linked_horse_ids": 1}).to_list(1000)
             for t in rows:
-                await db.tasks.update_one({"id": t["id"]}, {"$set": {
+                await te.update_one(db, "tasks", {"id": t["id"]}, {"$set": {
                     "linked_horse_ids": [h for h in (t.get("linked_horse_ids") or []) if h != horse_id], "updated_at": now}})
             unlinked += 1
         else:
-            await db.task_templates.update_one({"id": tpl["id"]}, {"$set": {"active": False, "updated_at": now}})
-            res = await db.tasks.delete_many(future)
+            await te.update_one(db, "task_templates", {"id": tpl["id"]}, {"$set": {"active": False, "updated_at": now}})
+            res = await te.delete_many(db, "tasks", future)
             removed += int(getattr(res, "deleted_count", 0) or 0)
             retired += 1
     return {"templates_retired": retired, "templates_unlinked": unlinked, "future_tasks_removed": removed}
@@ -333,6 +347,8 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     if horse.get("barn_id") != source:
         raise HTTPException(409, "The horse has left that barn; start again")
     now = _now()
+
+    if te.CURRENT.get():await te.update_one(db, 'horses', {'id':horse['id']}, {'$set': {'move_in_progress_id':row['id']}})
 
     # 1. Health history: a cleaned copy for the new barn; the originals stay.
     carried: Dict[str, int] = {}
@@ -361,7 +377,7 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     horse_update.update({field: None for field in _CLEARED_ON_ARRIVAL if field in horse})
     if barn_scope.role_of(user) == "trainer":
         horse_update.update({"trainer_id": user.get("id"), "trainer_name": _name(user)})
-    await db.horses.update_one({"id": horse["id"]}, {"$set": horse_update})
+    await te.update_one(db, "horses", {"id": horse["id"], **({"barn_id": source, "move_in_progress_id": row["id"]} if te.CURRENT.get() else {})}, {"$set": horse_update, "$unset": {"move_in_progress_id": ""}})
     schedule_release = await _release_schedule(db, horse["id"], source, now)
     await db.horse_passports.update_many({"horse_id": horse["id"], "barn_id": source}, {"$set": {"barn_id": destination}})
     await db.horse_equipment.update_many({"horse_id": horse["id"], "barn_id": source, "status": {"$ne": "retired"}},
@@ -389,7 +405,7 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
             else:
                 update = {"barn_id": destination, "workspace": barn_joining.WORKSPACE_BARN, "previous_workspace_id": source,
                           "joined_barn_at": now, "joined_via_move_id": row["id"]}
-                await db.users.update_one({"id": owner["id"]}, {"$set": update})
+                await te.update_one(db, "users", {"id": owner["id"]}, {"$set": update})
                 await backfill_account_memberships_from_users(db, users=[{**owner, **update}])
                 owner_outcome = "moved_with_horse"
     return view(user, await _save(db, row, user, "accepted", {
@@ -405,15 +421,16 @@ async def delete_retained(db, user, move_id: str) -> Dict[str, Any]:
     row = await _load(db, user, move_id)
     if not view(user, row)["can_delete_retained"]:
         raise HTTPException(403, "Only the management of the barn the horse left can delete what it kept")
+    await te.claim_move(db, row)
     source, horse_id = row["source_barn_id"], row["horse_id"]
     deleted: Dict[str, int] = {}
     meds = await db.medications.find({"horse_id": horse_id, "barn_id": source}, {"_id": 0, "id": 1}).to_list(5000)
     med_ids = [m["id"] for m in meds if m.get("id")]
     if med_ids:
-        result = await db.medication_logs.delete_many({"barn_id": source, "medication_id": {"$in": med_ids}})
+        result = await te.delete_many(db, "medication_logs", {"barn_id": source, "medication_id": {"$in": med_ids}})
         deleted["medication_logs"] = getattr(result, "deleted_count", 0)
     for name in RETAINED_COLLECTIONS:
-        result = await db[name].delete_many({"horse_id": horse_id, "barn_id": source})
+        result = await te.delete_many(db, name, {"horse_id": horse_id, "barn_id": source})
         deleted[name] = getattr(result, "deleted_count", 0)
     saved = await _save(db, row, user, "retained_deleted", {"retained_deleted_at": _now(), "retained_deleted_by_user_id": user.get("id"),
                                                              "retained_deleted_counts": deleted})
@@ -426,8 +443,9 @@ async def delete_own_training(db, user, move_id: str) -> Dict[str, Any]:
     row = await _load(db, user, move_id)
     if not _may_delete_own_training(user, row):
         raise HTTPException(403, "Only a trainer who no longer has this horse can remove their own session records for it")
+    await te.claim_move(db, row)
     uid = user["id"]
-    result = await db.training.delete_many({
+    result = await te.delete_many(db, "training", {
         "horse_id": row["horse_id"], "barn_id": row["source_barn_id"],
         "$or": [{"trainer_id": uid}, {"trainer_user_id": uid}]})
     done = dict(row.get("training_deleted_by") or {})

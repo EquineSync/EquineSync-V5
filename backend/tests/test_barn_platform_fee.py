@@ -316,6 +316,8 @@ def test_two_partial_refunds_that_add_up_reverse_exactly_the_whole_fee(monkeypat
     inv = _invoice_row(db)
     assert inv["platform_fee_refunded_cents"] == 500
     assert inv["platform_fee_status"] == "refunded"
+    assert [r["id"] for r in inv["refunds"]] == ["re_barn_1", "re_barn_2"]
+    assert sum(r["amount"] for r in inv["refunds"]) == 105
 def test_refund_of_a_non_connect_invoice_records_no_fee_reversal(monkeypatch):
     _patch_stripe(monkeypatch)
     db = _DB()

@@ -1,0 +1,95 @@
+"""Immutable per-row import outcomes with exact-effect reconciliation.
+
+Only a fresh, reviewed command may reserve an untouched or proven invalid row.
+A read may confirm an existing domain record; it never inserts an import row.
+No CSV text, contact fields or invitation token enters these receipts.
+"""
+from datetime import datetime, timezone
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
+from core.onboarding_commands import version
+from core.tenancy import resolve_barn_id
+from core.onboarding_import_kinds import normalize_row, STATUS_ERROR, STATUS_HOLD
+
+BATCHES = "csv_import_batches"
+ROWS = "csv_import_row_receipts"
+TERMINAL = {"created", "skipped", "held", "error"}
+
+def scope(user, kind):
+    return {"actor_id": user["id"], "barn_id": resolve_barn_id(user), "kind": kind}
+
+def batch_identity(user, kind, rows, retry_batch_id=None, retry_indexes=None):
+    values = {**scope(user, kind), "rows": [normalize_row(row) for row in rows]}
+    if retry_batch_id: values.update(retry_batch_id=retry_batch_id, retry_indexes=retry_indexes)
+    return version(values)
+
+async def view(db, user, kind, batch_id, collection):
+    batch = await db[BATCHES].find_one({"_id": batch_id, **scope(user, kind)})
+    if not batch: raise HTTPException(404, "Import result not found in this author context.")
+    for index, row_hash in enumerate(batch.get("row_hashes", [])):
+        try:
+            await db[ROWS].insert_one({"_id": version([batch_id, index]), "batch_id": batch_id, "index": index, "row_hash": row_hash, "state": "not_started"})
+        except DuplicateKeyError:
+            pass
+    records = await db[ROWS].find({"batch_id": batch_id}).sort("index", 1).to_list(5000)
+    for row in records:
+        if row["state"] == "pending":
+            actual = await db[collection].find_one({"_import_receipt_id": row["_id"], "barn_id": resolve_barn_id(user)}, {"id": 1})
+            if actual:
+                await db[ROWS].update_one({"_id": row["_id"], "state": "pending"}, {"$set": {"state": "created", "record_id": actual.get("id"), "reconciled": True}})
+                row.update(state="created", record_id=actual.get("id"))
+    result = {"kind": kind, "batch_id": batch_id, "created": 0, "skipped": 0, "held": 0, "errors": 0, "pending": 0, "not_started": 0, "rows": [], "source_count": batch.get("source_count", batch["count"]), "source_indexes": batch.get("source_indexes", list(range(batch["count"])))}
+    for row in records:
+        key = "errors" if row["state"] == "error" else row["state"]
+        if key in result: result[key] += 1
+        result["rows"].append({"index": row["index"], "state": row["state"], **({"record_id": row["record_id"]} if row.get("record_id") else {})})
+    result["complete"] = len(records) == batch["count"] and all(row["state"] in TERMINAL for row in records)
+    return result
+
+async def run(db, user, kind, rows, spec, context, *, retry_batch_id=None, retry_indexes=None):
+    rows = [normalize_row(row) for row in rows]
+    if not rows or len(rows) > 5000: raise HTTPException(422, "Import between 1 and 5000 rows at a time.")
+    parent = None
+    if retry_batch_id:
+        parent = await view(db, user, kind, retry_batch_id, spec.collection)
+        indexes = retry_indexes or []
+        if len(indexes) != len(rows) or len(set(indexes)) != len(indexes): raise HTTPException(422, "Retry rows must identify each original row once.")
+        eligible = {r["index"] for r in parent["rows"] if r["state"] in {"error", "not_started"}}
+        if not set(indexes) <= eligible: raise HTTPException(409, "Only proven invalid or untouched rows can be retried. Uncertain and successful rows stay held.")
+    batch_id = batch_identity(user, kind, rows, retry_batch_id, retry_indexes)
+    existing = await db[BATCHES].find_one({"_id": batch_id})
+    if existing: return await view(db, user, kind, batch_id, spec.collection)
+    try:
+        await db[BATCHES].insert_one({"_id": batch_id, **scope(user, kind), "count": len(rows), "row_hashes": [version(row) for row in rows], "created_at": datetime.now(timezone.utc).isoformat(), "retry_batch_id": retry_batch_id, "source_count": parent["source_count"] if parent else len(rows), "source_indexes": [parent["source_indexes"][index] for index in retry_indexes] if parent else list(range(len(rows)))})
+    except DuplicateKeyError:
+        return await view(db, user, kind, batch_id, spec.collection)
+    for index, raw in enumerate(rows):
+        try:
+            await db[ROWS].insert_one({"_id": version([batch_id, index]), "batch_id": batch_id, "index": index, "row_hash": version(raw), "state": "not_started"})
+        except DuplicateKeyError:
+            pass
+    try:
+        for index, raw in enumerate(rows):
+            row_id = version([batch_id, index])
+            if parent:
+                original_id = version([retry_batch_id, retry_indexes[index]])
+                # Atomic ownership of the retry prevents two corrected copies from
+                # consuming the same original failed/untouched row.
+                reserved = await db[ROWS].update_one({"_id": original_id, "state": {"$in": ["error", "not_started"]}, "retry_claim": {"$exists": False}}, {"$set": {"retry_claim": row_id}})
+                if reserved.matched_count != 1:
+                    await db[ROWS].update_one({"_id": row_id}, {"$set": {"state": "held", "reason": "retry_already_claimed"}})
+                    continue
+            result = spec.build_row(raw, context)
+            state = "error" if result.status == STATUS_ERROR else "held" if result.status == STATUS_HOLD else "skipped" if result.is_duplicate or result.doc is None else "pending"
+            claimed = await db[ROWS].update_one({"_id": row_id, "state": "not_started", "retry_claim": {"$exists": False}}, {"$set": {"state": state}})
+            if claimed.matched_count != 1: continue
+            if state != "pending": continue
+            doc = {**result.doc, "_import_receipt_id": row_id}
+            await db[spec.collection].insert_one(doc)
+            await db[ROWS].update_one({"_id": row_id, "state": "pending"}, {"$set": {"state": "created", "record_id": doc.get("id")}})
+            context.remember(result.key)
+    except Exception:
+        # Preserve the exact uncertain row. A database timeout may have committed
+        # its insert; only finding that marker can prove it completed.
+        await db[BATCHES].update_one({"_id": batch_id}, {"$set": {"interrupted": True}})
+    return await view(db, user, kind, batch_id, spec.collection)

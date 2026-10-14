@@ -12,7 +12,7 @@ import secrets
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr
 
 from core import horse_ledger_grants, leasee_grants
@@ -146,6 +146,8 @@ def build_router(
                 "created_at": _iso(_now_utc()),
                 "sends": [],
             }
+            from core.invitation_operations import reserve
+            await reserve(db, invite_barn_id, email_l, invite["id"])
             await db.invites.insert_one(invite)
 
             accept_url = f"{base_url_from_request(request)}/accept-invite?token={raw_token}"
@@ -194,12 +196,11 @@ def build_router(
             raw_token, token_hash = new_token_pair()
             ttl_days = int(os.environ.get("INVITE_TTL_DAYS", "7"))
             expires_at = _now_utc() + timedelta(days=ttl_days)
-            await db.invites.update_one(
-                scope,
-                {"$set": {"token_hash": token_hash,
-                          "expires_at": _iso(expires_at),
-                          "updated_at": _iso(_now_utc())}},
-            )
+            expected = getattr(request.state, "editor_invite_version", None)
+            if expected and commands.version({k: v for k, v in inv.items() if k not in {"_id", "token_hash"}}) != expected:
+                raise HTTPException(409, "The invitation changed before the reminder could be sent.")
+            await commands.cas_fields(db.invites, scope, inv, {"token_hash": token_hash,
+                "expires_at": _iso(expires_at), "updated_at": _iso(_now_utc())})
 
             barn = await find_barn_doc(db, inv.get("barn_id", "primary"), {"_id": 0, "name": 1}) or {}
             accept_url = f"{base_url_from_request(request)}/accept-invite?token={raw_token}"
@@ -235,8 +236,13 @@ def build_router(
 
         @router.post("/{invite_id}/revoke")
         async def revoke_invite(invite_id: str, request: Request, user=Depends(get_current_user)):
+            current_invite = await db.invites.find_one({**_invite_scope(user, invite_id), "status": "pending"})
+            if not current_invite: raise HTTPException(404, "No pending invite found")
+            expected = getattr(request.state, "editor_invite_version", None)
+            if expected and commands.version({k: v for k, v in current_invite.items() if k not in {"_id", "token_hash"}}) != expected:
+                raise HTTPException(409, "The invitation changed before withdrawal.")
             res = await db.invites.update_one(
-                {**_invite_scope(user, invite_id), "status": "pending"},
+                current_invite,
                 {"$set": {"status": "revoked",
                           "revoked_at": _iso(_now_utc()),
                           "revoked_by": user["full_name"]}},
@@ -411,6 +417,60 @@ def build_router(
         commands.register_command(command_router, db=db, get_current_user=get_current_user, action="staff-invite", model=InviteCreate,
                                   execute=commands.legacy_execute(create_invite_with_link, with_request=True), preflight=invite_setup_preflight,
                                   data_fields={"email", "full_name", "role", "message"})
+        from core import recovery_workspace as workspace
+        from core.editor_commands import register_editor_command
+
+        class InviteTarget(BaseModel):
+            target_id: str
+
+        async def workspace_source(user, context):
+            await workspace.authorize(db, user, context)
+            return commands.version(await workspace.invitation_source(db, user))
+
+        def register_invite_source(adapter):
+            @command_router.get("/editor-sources/" + adapter)
+            async def invite_source(subject_id: str, response: Response, review: bool=False, user=Depends(get_current_user)):
+                response.headers["Cache-Control"] = "no-store"
+                context = {"adapter": adapter, "subject_id": subject_id, "record_id": None, "source_version": workspace.SOURCE_VERSION}
+                await workspace.authorize(db,user,context)
+                rows=await workspace.invitation_source(db,user)
+                result={"source_version":commands.version(rows)}
+                if review:result['review']=[{'label':'invitation','values':{k:row[k] for k in ('id','email','full_name','role','status','created_at','updated_at') if k in row}} for row in rows]
+                return result
+
+        def register_invite_action(adapter, action, model):
+            async def preflight(parsed, user, context, base):
+                if base != await workspace_source(user, context): raise HTTPException(409, "Invitations changed. Review the current list before acting.")
+                if action == "create":
+                    if parsed.role not in roles: raise HTTPException(422, "Invalid role")
+                    if _is_trainer(user) and parsed.role not in TRAINER_INVITABLE_ROLES: raise HTTPException(403, "Trainers invite clients; management invites staff.")
+                    if await db.invites.find_one(barn_filter(user, {"email": parsed.email.lower(), "status": "pending"})): raise HTTPException(409, "An invitation is already pending. Review that invitation.")
+                elif not await db.invites.find_one({**_invite_scope(user, parsed.target_id), "status": "pending"}): raise HTTPException(404, "No current pending invitation found.")
+            async def execute(parsed, request, user, context, base, request_id):
+                await preflight(parsed, user, context, base)
+                if action == "create": return await create_invite_with_link(parsed, request, user)
+                # Bind the exact reviewed snapshot, not a newer target read.
+                snapshot = await workspace.invitation_source(db, user)
+                if base != commands.version(snapshot): raise HTTPException(409, "Invitations changed. Review the current list before acting.")
+                target = next((row for row in snapshot if row.get("id") == parsed.target_id and row.get("status") == "pending"), None)
+                if not target: raise HTTPException(404, "No current pending invitation found.")
+                request.state.editor_invite_version = commands.version(target)
+                result = await (resend_invite(parsed.target_id, request, user) if action == "resend" else revoke_invite(parsed.target_id, request, user))
+                return {"id": parsed.target_id, **result}
+            def projection(result):
+                ack = {"id": result["id"]}
+                if "sends" in result: ack["mail_status"] = (result.get("sends") or [{}])[-1].get("status")
+                return ack
+            register_editor_command(command_router, db=db, get_current_user=get_current_user, adapter=adapter, action=action, model=model,
+                authorize=workspace.authorize, execute=execute, preflight=preflight, project_result=projection,
+                data_fields={"email", "full_name", "role", "message"} if action == "create" else {"target_id"})
+
+        register_invite_source("workspace_invite")
+        register_invite_source("workspace_invite_action")
+        register_invite_action("workspace_invite", "create", InviteCreate)
+        register_invite_action("workspace_invite_action", "resend", InviteTarget)
+        register_invite_action("workspace_invite_action", "revoke", InviteTarget)
+
         # Keep existing /invites paths intact and expose the common command
         # API beside them, without prefix traversal or duplicate endpoints.
         combined = APIRouter()

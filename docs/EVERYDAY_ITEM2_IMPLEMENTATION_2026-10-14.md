@@ -1,0 +1,42 @@
+# Item 2 implementation and verification — 14 October 2026
+
+Status: local implementation integrated; final backend and original-case verification in progress. This document supplements `EVERYDAY_RECOVERY_AND_PAYERS.md`; it does not promote authored acceptance cases or authorize production activation. The 81 remaining stable authoring-site IDs are tracked in the central checkpoint register, including the two superseded fee-control sites retired under existing canon. Newly added trainer-operation editors are tracked separately, without changing that denominator.
+
+## Preserved authority
+
+- Existing role, tenant, guardian, financial, and source-record authority remains enforced by each actual domain handler. Platform administration is distinct from facility management.
+- An interrupted private draft is not an official submission, consent, signature, payment, notification, or shared record. Restored approvals must be provided afresh where required.
+- Founder-approved private-recovery disposition classification preserves active/unresolved inputs, applies the existing 30-day period only after explicit discard, honors holds and source dependencies, and reconciles browser copies on verified reconnect. It does not authorize physical disposal or key retirement.
+- FD-2026-10-14-01 adds a separate trainer-agreement invoice fee surface with the existing trainer calculation and trainer payee. It does not create prepaid package credits. See the exact approved decision and `TRAINER_BILLING_BINDINGS.md`.
+
+## Implemented source work
+
+| Register | Source work | Verification and remaining boundary |
+|---|---|---|
+| R01 | Author-scoped draft catalogue/export/restore; encrypted attachment bytes; source dependencies; closure export; content-free custody inventory and disposal proposals | Local tests cover current authority, paging, ciphertext, holds and exact disposition receipts. Actual deployed backup inventory and restore evidence, all-device accounting, and any physical disposal remain separately required. |
+| R02 | Mounted care, access, transition, communication, document, provider, notification, financial, workspace and platform-administration editors use scoped private recovery; catalogue destinations include subject/record context | All 81 remaining stable IDs reconcile exactly: 79 implemented sites and two canon-retired fee controls. Five added finance surfaces are tracked separately. Source wiring alone is not intuitive reachability or full acceptance proof. |
+| R03 | Registered explicit commands preserve raw input and unknown attempts before effects; exact request receipts; source comparison and explicit review; selected canonical atomic proofs and documented local projection repair | Receipt reconciliation never means permission to repeat an unknown original effect. A partially applied multi-document operation without complete proof remains held. Audit delivery and external provider delivery are separate from domain acknowledgement. |
+| R04 | Prospective payer reassignment retains explicit selected-record review and immutable issued attribution; outer pages fence old-context replies | Matched issuer-to-recipient acceptance still required on the reviewed deployed build. |
+| R05 | Accepted trainer agreement versions, named adult payer and beneficiaries, scoped action grants, grant lifecycle, separate historical disclosure, program invoice generation and optional separately enabled schedules | Legacy binding uses exact original records, explicit agreement/allocation review and current program authority; targeted real-Mongo cases passed. Integrated local trainer-to-payer invoice creation and read-only payment review passed. No role/name inference grants financial access. |
+| R06 | Authoritative allocation/credit/refund projections and explicit legacy review; staff/payer views and financial review surfaces | Unsupported or ambiguous money states stay held. Real processor settlement/refund and hosted projections need their own permitted fixtures. |
+| R07 | Serialized financial commands and current authority checks; exact processor IDs and terminal event validation; original-command reconciliation | No unknown charge/refund is blindly repeated. Fake-provider tests do not establish actual connected-provider configuration or delivery. |
+| R08 | Policy/key configuration gates, private custody inventory and evidence endpoints | Production recovery is not activated by this work. Operator-supplied backup evidence is not a successful live restore drill. |
+| R09 | Source-bound test/build and synthetic browser verification | Final matched deployment, original 75 cases, family/provider/device cases are Not run unless their exact fixture and evidence are recorded individually. |
+
+## Executed evidence at checkpoint 05
+
+Final frontend regression: **107 suites / 710 cases passed**. The CI-mode browser build compiled successfully. Shared clean-navigation regression covers both synchronous actions and thrown failures; independent review confirms dirty-dialog and browser-history behavior is retained.
+
+The preceding broad backend run recorded 3,003 passes, five failures and 58 skips. Four source/test integration failures have been corrected and passed targeted reruns. The fifth was the existing committed-source App.js guard while legitimate route edits were uncommitted; it will be rerun after this checkpoint commit. A further broad run with explicitly isolated loopback aliases is in progress. Do not report that broad run as passed until its saved result is available.
+
+Ten assembled-browser checkpoints passed against actual routes, local Mongo and synthetic accounts with external network blocked: five unfinished-note, independent-status, stale-source/lost-response, QuickAdd receipt and draft-catalogue checks; five trainer draft/price, agreement, adult acceptance, invoice issuance and horse-owner Billing navigation/payment-review checks. Direct record inspection confirms exactly one trainer invoice, USD300 service amount and USD321 full price, matching accepted source/pricing hashes, local inbox creation, disabled email, and no package purchase, schedule or processor entry. The intentional stale-source conflict is expected. The owner dashboard also received a 403 from its separate arena-share read; this is retained in evidence rather than hidden by the billing-flow result.
+
+Desktop and mobile-width renders were inspected. A long trainer invoice reference required wrapping; this presentation correction preserves the full reference. These browser checks use synthetic authentication, not real sign-in, physical devices or provider execution.
+
+The central editor register reconciles all 81 stable IDs without gaps or duplicate ownership. Local route assembly identifies 1,127 routes, including 292 editor-command endpoints, with no duplicate method/normalized paths or sampled ordering shadows. All 75 original acceptance source rows were recovered and hash-verified. Twenty selected cases support controlled local execution; four additional cases require retained AI proposals; two require real-device variants. Original full/hosted acceptance remains Not run unless every required step is executed and recorded individually.
+
+## Staging and resume boundary
+
+The isolated Render staging process was reverified at the previous 45e02ee build, with its explicit synthetic database, mail/SMS/jobs disabled and no unexpected users/device tokens. This current source has not been deployed. Recovery is disabled there and its durable keyring/policy are absent. Safe staging-only key preparation has been independently reviewed and tested with normal and optimized Python; it requires the user's pending Mac unlock/1Password approval. No key was fabricated into source or temporary artifacts. The four-job AI audit budget remains exhausted; no new extraction job or budget reset is authorized by this checkpoint.
+
+Durable checkpoint: `/Users/rianray/LocalDev/EquineSync-item2-completion-20261014/Checkpoints/05_integrated_local_verification`. The source snapshot, hashes, central register, original-case recipes and logs permit resuming without repeating completed work. Next: exact committed-source guard, final backend result, original controlled cases, then isolated matched staging deployment and recovery restore evidence once key custody is available. Production activation, physical disposal/key retirement, physical-device lifecycle proof and real provider settlement/delivery are not established by this work.

@@ -132,6 +132,7 @@ from routes.staff_intake import build_router as build_staff_intake_router
 from routes.support import build_router as build_support_router
 from routes.ai_assistant import build_router as build_ai_assistant_router
 from routes.input_recovery import build_router as build_input_recovery_router
+from routes.recovery_custody_operations import build_router as build_recovery_custody_operations_router
 from seed_data import run_seed
 
 # Phase Admin-4b: tenancy enforcement for soft-disabled facilities.
@@ -671,6 +672,7 @@ api_router.include_router(build_ai_assistant_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Protected unfinished inputs remain private and have no domain side effects.
+api_router.include_router(build_recovery_custody_operations_router(db=db, get_current_user=get_current_user))
 api_router.include_router(build_input_recovery_router(
     db=db,
     get_current_user=get_current_user,
@@ -765,6 +767,8 @@ api_router.include_router(
 )
 
 app.include_router(api_router)
+from core.quick_add_commands import install as install_quick_add_commands
+install_quick_add_commands(app, db=db, get_current_user=get_current_user, prefix="/api")
 
 # ---------------- Middleware ----------------
 app.add_middleware(

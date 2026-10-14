@@ -164,7 +164,7 @@ CAPABILITY_PROBES: tuple[CapabilityProbe, ...] = (
         terms=("indexedDB", "openDB", "createObjectStore"),
         expected="absent",
         note="An authorized encrypted private-draft journal is present; it is not a universal domain outbox, cached reads, offline authentication or native sync.",
-        bounded_paths=("frontend/src/lib/protectedDraftJournal.js",),
+        bounded_paths=("frontend/src/lib/protectedDraftJournal.js", "frontend/src/lib/privateAttachments.js"),
     ),
     CapabilityProbe(
         key="conflict_review_ui",

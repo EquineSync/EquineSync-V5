@@ -12,7 +12,7 @@ from html import escape
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from core import minor_communication as minor_comms
@@ -1583,15 +1583,18 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return clean
 
     @router.patch("/feature-modules/{module_key}/records/{record_id}")
-    async def update_record(module_key: str, record_id: str, body: FeatureRecordIn, user=Depends(get_current_user)):
+    async def update_record(module_key: str, record_id: str, body: FeatureRecordIn, request: Request, user=Depends(get_current_user)):
         mod = _module_for(module_key)
         require_permission(user, mod["write_permission"])
         existing = await db[mod["collection"]].find_one(
             {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID},
             {"_id": 0},
         )
-        if not existing:
-            raise HTTPException(404, "Record not found")
+        if not existing or existing.get("archived_at"):
+            raise HTTPException(404, "Current record not found")
+        expected = getattr(request.state, "editor_record_version", None)
+        if expected and commands.version(existing) != expected:
+            raise HTTPException(409, "The record changed while this action was being submitted.")
         data = await _normalize_staff_identity_data(db, user, module_key, {**(existing.get("data") or {}), **body.data})
         data = await _normalize_training_plan_identity_data(db, user, module_key, data)
         data = _normalize_group_message_data(module_key, data)
@@ -1614,10 +1617,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             if conflict["requires_review"]:
                 raise HTTPException(409, {"code": "calendar_conflict_review_required", **conflict})
             data = {**data, "conflict_state": conflict["state"], "conflict_details": conflict}
-        await db[mod["collection"]].update_one(
-            {"id": record_id},
-            {"$set": {"data": data, "updated_at": _now_iso(), "updated_by": user["id"]}},
-        )
+        await commands.cas_fields(db[mod["collection"]], {"id": record_id, "barn_id": existing["barn_id"]}, existing,
+            {"data": data, "updated_at": _now_iso(), "updated_by": user["id"]})
         updated = await db[mod["collection"]].find_one({"id": record_id}, {"_id": 0})
         if module_key == "handoff-reports":
             await _sync_handoff_links(db, new_id=new_id, user=user, record=updated)
@@ -1637,21 +1638,20 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return updated
 
     @router.delete("/feature-modules/{module_key}/records/{record_id}")
-    async def archive_record(module_key: str, record_id: str, user=Depends(get_current_user)):
+    async def archive_record(module_key: str, record_id: str, request: Request, user=Depends(get_current_user)):
         mod = _module_for(module_key)
         require_permission(user, mod["write_permission"])
         existing = await db[mod["collection"]].find_one(
             {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID},
             {"_id": 0},
         )
-        if not existing:
-            raise HTTPException(404, "Record not found")
-        res = await db[mod["collection"]].update_one(
-            {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID},
-            {"$set": {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]}},
-        )
-        if res.matched_count == 0:
-            raise HTTPException(404, "Record not found")
+        if not existing or existing.get("archived_at"):
+            raise HTTPException(404, "Current record not found")
+        expected = getattr(request.state, "editor_record_version", None)
+        if expected and commands.version(existing) != expected:
+            raise HTTPException(409, "The record changed while this action was being submitted.")
+        await commands.cas_fields(db[mod["collection"]], {"id": record_id, "barn_id": existing["barn_id"]}, existing,
+            {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]})
         archived = await db[mod["collection"]].find_one({"id": record_id}, {"_id": 0})
         await write_audit(
             action="record_archived",
@@ -2972,4 +2972,89 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
     commands.register_command(router, db=db, get_current_user=get_current_user, action="location-share", model=BarnLocationShareIn,
                               execute=save_share, preflight=check_share, data_fields={"enabled", "title", "note"})
+    async def arena_share_source(user):
+        return await db[BACKLOG_ARENA_SHARE_COLLECTION].find_one({"barn_id": user.get("barn_id") or DEFAULT_BARN_ID}, {"_id": 0})
+
+    @router.get("/onboarding/sources/arena-share")
+    async def get_arena_share_source(response: Response, user=Depends(get_current_user)):
+        await commands.require_action(db, user, "arena-share")
+        response.headers["Cache-Control"] = "no-store"
+        current = await arena_share_source(user)
+        return {"data": current or {"enabled": False, "title": "Arena Schedule", "note": "", "share_path": "/arena-schedule"},
+                "source_version": commands.version(current)}
+
+    async def check_arena_share(body, user, source_version):
+        if user.get("role") not in ADMIN_ROLES: raise HTTPException(403, "Permission denied")
+        if commands.version(await arena_share_source(user)) != source_version:
+            raise HTTPException(409, "Sharing settings changed. Review the current settings before publishing.")
+
+    async def save_arena_share(body, request, user, source_version):
+        await check_arena_share(body, user, source_version)
+        barn_id = user.get("barn_id") or DEFAULT_BARN_ID
+        current = await db[BACKLOG_ARENA_SHARE_COLLECTION].find_one({"barn_id": barn_id})
+        if commands.version({k: v for k, v in current.items() if k != "_id"} if current else None) != source_version:
+            raise HTTPException(409, "Sharing settings changed while saving.")
+        stamp = _now_iso()
+        fields = {"id": current["id"] if current else new_id(), "barn_id": barn_id, "enabled": body.enabled,
+                  "title": body.title.strip() or "Arena Schedule", "note": body.note or "", "share_path": "/arena-schedule",
+                  "created_at": current.get("created_at") if current else stamp, "created_by": current.get("created_by") if current else user["id"],
+                  "updated_at": stamp, "updated_by": user["id"]}
+        await commands.cas_fields(db[BACKLOG_ARENA_SHARE_COLLECTION], {"barn_id": barn_id}, current, fields, identity_field="barn_id")
+        await write_audit(action="arena_schedule_share_updated", user=user, collection=BACKLOG_ARENA_SHARE_COLLECTION,
+                          record_id=fields["id"], before=current, after=fields, metadata={"enabled": fields["enabled"]})
+        return {"id": fields["id"], "source_version": commands.version(await arena_share_source(user))}
+
+    commands.register_command(router, db=db, get_current_user=get_current_user, action="arena-share", model=ArenaScheduleShareIn,
+                              execute=save_arena_share, preflight=check_arena_share, data_fields={"enabled", "title", "note"})
+    from core import recovery_workspace as workspace
+    from core.editor_commands import register_editor_command
+
+    class ModuleActionBody(BaseModel):
+        target_id: str
+        data: Dict[str, Any] = {}
+
+    async def workspace_module_source(user, context):
+        await workspace.authorize(db, user, context)
+        mod = _module_for(context["subject_id"])
+        rows=await db[mod["collection"]].find({"barn_id": user.get("barn_id") or DEFAULT_BARN_ID, "archived_at": {"$exists": False}}, {"_id": 0}).sort("id", 1).to_list(10001)
+        if len(rows)>10000:raise HTTPException(409,'The current record review exceeds its safe bound.')
+        return rows
+
+    @router.get("/editor-sources/workspace_module")
+    async def workspace_module_version(subject_id: str, response: Response, review: bool=False, user=Depends(get_current_user)):
+        context = {"adapter": "workspace_module", "subject_id": subject_id, "source_version": workspace.SOURCE_VERSION}
+        response.headers["Cache-Control"] = "no-store"
+        rows=await workspace_module_source(user, context)
+        result={"source_version":commands.version(rows)}
+        if review:
+            allowed={f['key'] for f in _module_for(subject_id)['fields']}
+            result['review']=[{'label':'record','values':{'id':row['id'],**{k:v for k,v in row.get('data',{}).items() if k in allowed}}} for row in rows]
+        return result
+
+    def register_module_action(action):
+        async def preflight(parsed, user, context, base):
+            rows = await workspace_module_source(user, context)
+            if base != commands.version(rows): raise HTTPException(409, "The module changed. Review current records before acting.")
+            target = next((row for row in rows if row["id"] == parsed.target_id), None)
+            if not target: raise HTTPException(404, "Current record not found.")
+            if action == "update":
+                mod = _module_for(context["subject_id"])
+                allowed = {field["key"] for field in mod["fields"]}
+                if set(parsed.data) - allowed: raise HTTPException(422, "This editor cannot change those fields.")
+                _validate_record(mod, {**target.get("data", {}), **parsed.data})
+            elif parsed.data: raise HTTPException(422, "Archiving does not edit record fields.")
+        async def execute(parsed, request, user, context, base, request_id):
+            await preflight(parsed, user, context, base)
+            rows = await workspace_module_source(user, context)
+            if commands.version(rows) != base: raise HTTPException(409, "The current record changed.")
+            target = next(row for row in rows if row["id"] == parsed.target_id)
+            request.state.editor_record_version = commands.version(target)
+            if action == "update": await update_record(context["subject_id"], parsed.target_id, FeatureRecordIn(data=parsed.data), request, user)
+            else: await archive_record(context["subject_id"], parsed.target_id, request, user)
+            return {"id": parsed.target_id, "ok": True}
+        register_editor_command(router, db=db, get_current_user=get_current_user, adapter="workspace_module", action=action,
+            model=ModuleActionBody, authorize=workspace.authorize, execute=execute, preflight=preflight)
+
+    register_module_action("update")
+    register_module_action("archive")
     return router

@@ -1,6 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Plus, RefreshCw, Search, Wrench } from "lucide-react";
 import { toast } from "sonner";
+import { useAuth } from "../context/AuthContext";
+import { ADMIN_ROLES } from "../lib/permissions";
+import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
+import CareEditorStatus from "../components/CareEditorStatus";
 import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
@@ -25,26 +29,32 @@ const ADD_FIELDS = [
 ];
 
 export default function Equipment() {
+  const { user } = useAuth();
+  const canManage = [...ADMIN_ROLES, "trainer", "groom"].includes(user?.role);
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
-  const [savingId, setSavingId] = useState(null);
+  const [actionForm,setActionForm] = useState({target_id:"",data:{}});
+  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"equipment",form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
+  const {capture, requestConfig} = actionEditor;
+  const savingId = actionEditor.busy ? "pending" : null;
 
   const load = useCallback(async () => {
+    const current = capture();
     setLoading(true);
     setError(null);
     try {
-      const r = await api.get("/feature-modules/equipment");
-      setRecords(r.data.records || []);
+      const r = await api.get("/feature-modules/equipment", requestConfig);
+      if(current()) setRecords(r.data.records || []);
     } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load equipment.");
+      if(current()) setError(err?.response?.data?.detail || "Could not load equipment.");
     } finally {
-      setLoading(false);
+      if(current()) setLoading(false);
     }
-  }, []);
+  }, [capture, requestConfig]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -65,21 +75,20 @@ export default function Equipment() {
   ])), [records]);
 
   const setCondition = async (record, condition) => {
-    setSavingId(record.id);
     try {
-      await api.patch(`/feature-modules/equipment/records/${record.id}`, { data: { condition } });
+      const response = await actionEditor.execute("update",{target_id:record.id,data:{condition}});
+      if(!response)return;
       toast.success("Condition updated");
       load();
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Could not update condition");
-    } finally {
-      setSavingId(null);
     }
   };
 
   const archiveRecord = async (record) => {
     try {
-      await api.delete(`/feature-modules/equipment/records/${record.id}`);
+      const response = await actionEditor.execute("archive",{target_id:record.id,data:{}});
+      if(!response)return;
       toast.success("Archived");
       load();
     } catch (err) {
@@ -89,6 +98,7 @@ export default function Equipment() {
 
   return (
     <div data-testid="equipment-page">
+      {canManage && <CareEditorStatus editor={actionEditor} />}
       <PageHeader
         eyebrow="Operations"
         title="Equipment & Tack"
@@ -98,7 +108,7 @@ export default function Equipment() {
             <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="equipment-refresh">
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
-            <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="equipment-add">
+            <button disabled={!canManage || actionEditor.locked} onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="equipment-add">
               <Plus className="w-4 h-4" /> Add item
             </button>
           </div>
@@ -164,7 +174,7 @@ export default function Equipment() {
           <Wrench strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No tack or equipment tracked</div>
           <div className="text-[13px] text-equine-platinum/60 mb-4">Add saddles, blankets, vehicles, tools, or repair items.</div>
-          <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="equipment-empty-add">
+          <button disabled={!canManage || actionEditor.locked} onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="equipment-empty-add">
             <Plus className="w-4 h-4" /> Add first item
           </button>
         </Empty>
@@ -196,14 +206,14 @@ export default function Equipment() {
                     <button
                       key={next}
                       type="button"
-                      disabled={next === condition}
+                      disabled={!canManage || actionEditor.disabled || next === condition}
                       onClick={() => setCondition(record, next)}
                       className="text-[11.5px] px-2.5 py-1.5 rounded-full border border-equine-hairline bg-equine-soft text-equine-inkMuted hover:text-equine-ink disabled:opacity-35 disabled:pointer-events-none"
                     >
                       {next}
                     </button>
                   ))}
-                  <button type="button" onClick={() => archiveRecord(record)} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">
+                  <button type="button" disabled={!canManage || actionEditor.disabled} onClick={() => archiveRecord(record)} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">
                     Archive
                   </button>
                 </div>

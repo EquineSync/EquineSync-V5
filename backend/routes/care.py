@@ -343,7 +343,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc = body.model_dump()
         doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         stamp_barn(user, doc)
-        await db.owners.insert_one(doc)
+        from core.quick_add_commands import insert_record as insert_quick_record
+        await insert_quick_record(db,"owners",doc)
         return clean(doc)
 
     # ---------------- Riders ----------------
@@ -372,13 +373,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
         if not rider:
             raise HTTPException(404, "Rider not found")
+        from core.finance_editor_commands import assert_source_record, proven_update
+        assert_source_record("riders", rider)
         status = rider_access.minor_status_for_rider_fields(body.age, body.birthdate)
         if status == "unknown":
             raise HTTPException(422, "Enter a valid age or date of birth")
         update = {"age": body.age, "birthdate": body.birthdate, "minor_status": status}
         if status != "adult" and rider.get("account_user_id"):
             update["account_user_id"] = None
-        await db.riders.update_one(barn_filter(user, {"id": rider_id}), {"$set": update})
+        changed = await db.riders.update_one({**barn_filter(user, {"id": rider_id}), **{key: rider[key] if key in rider else {"$exists": False} for key in ("age", "birthdate", "minor_status", "account_user_id")}}, proven_update({"$set": update}))
+        if changed.matched_count != 1: raise HTTPException(409, "Rider identity changed; review the current record.")
         await audit.record(action="rider.age_recorded", user=user, resource_type="rider", resource_id=rider_id,
                            metadata={"minor_status": status, "account_unlinked": "account_user_id" in update})
         return {"id": rider_id, **update, "needs_age": False}
@@ -392,6 +396,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
         if not rider:
             raise HTTPException(404, "Rider not found")
+        from core.finance_editor_commands import assert_source_record, proven_update
+        assert_source_record("riders", rider)
         account_id = (body.account_user_id or "").strip() or None
         if account_id:
             if not rider_access.rider_is_adult(rider):
@@ -400,7 +406,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 barn_filter(user, {"id": account_id}), {"_id": 0, "id": 1, "role": 1, "minor_status": 1})
             if not account or account.get("role") not in billing_access.PAYER_ROLES or billing_access.is_minor_account(account):
                 raise HTTPException(404, "Choose an owner or parent account in this barn")
-        await db.riders.update_one(barn_filter(user, {"id": rider_id}), {"$set": {"account_user_id": account_id}})
+        changed = await db.riders.update_one({**barn_filter(user, {"id": rider_id}), **{key: rider[key] if key in rider else {"$exists": False} for key in ("age", "birthdate", "minor_status", "account_user_id")}}, proven_update({"$set": {"account_user_id": account_id}}))
+        if changed.matched_count != 1: raise HTTPException(409, "Rider identity changed; review the current record.")
         await audit.record(action="rider.account_linked" if account_id else "rider.account_unlinked", user=user,
                            resource_type="rider", resource_id=rider_id, metadata={"account_user_id": account_id})
         return {"id": rider_id, "account_user_id": account_id}
@@ -425,7 +432,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc["minor_status"] = status
         doc.update({"id": new_id(), "created_at": _iso(_now_utc()), "created_by": user.get("id")})
         stamp_barn(user, doc)
-        await db.riders.insert_one(doc)
+        from core.quick_add_commands import insert_record as insert_quick_record
+        await insert_quick_record(db,"riders",doc)
         return clean(doc)
 
     # ---------------- Medications ----------------
@@ -740,4 +748,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     commands.register_command(router, db=db, get_current_user=get_current_user, action="riders", model=RiderIn,
                               execute=commands.legacy_execute(create_rider), preflight=rider_setup_preflight,
                               data_fields={"full_name", "age", "skill_level", "goals", "emergency_contact"})
+    from core.finance_editor_commands import register as register_finance_editors
+    register_finance_editors(router, db, get_current_user, "care")
+
     return router

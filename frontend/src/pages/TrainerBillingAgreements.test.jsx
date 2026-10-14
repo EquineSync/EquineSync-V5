@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import TrainerBillingAgreements from './TrainerBillingAgreements';
+import TrainerBillingAgreements, {restoreAgreementPrice} from './TrainerBillingAgreements';
 import { api } from '../lib/api';
 import { sealRecovery } from '../lib/recoveryLifecycle';
 jest.mock('../lib/api', () => ({ api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => null } }));
@@ -26,10 +26,10 @@ test.each([['trainer', '/dashboard/trainer'], ['rider', '/dashboard/rider']])('%
 
 test('restored review keeps exact raw input but never approval or submission', async () => {
   render(page()); await screen.findByText('Record reviewed agreement'); restore();
-  expect(screen.getByLabelText('Price in cents')).toHaveValue('30000');
+  expect(screen.getByLabelText('Trainer service amount')).toHaveValue('300.00');
   expect(screen.getByLabelText(/I reviewed the source/)).not.toBeChecked();
   expect(api.post).not.toHaveBeenCalled();
-  expect(mockOptions.value.form).toEqual(saved);
+  expect(mockOptions.value.form).toEqual(restoreAgreementPrice(saved));
   act(() => mockOptions.onLock());
   expect(screen.queryByLabelText('Reviewed terms')).not.toBeInTheDocument();
 });
@@ -52,7 +52,7 @@ test('lost proposal response keeps command and checks receipt without a second P
   fireEvent.click(screen.getByText('Record for adult review'));
   await screen.findByText(/The result is unknown/);
   expect(screen.getByLabelText('Reviewed terms')).toBeDisabled();
-  expect(mockPreserve).toHaveBeenCalledWith({ form: saved, pendingCreate: { request_id: saved.request_id } });
+  expect(mockPreserve).toHaveBeenCalledWith({ form: restoreAgreementPrice(saved), pendingCreate: { request_id: saved.request_id } });
   api.get.mockImplementation(async (url) => ({ data: url.includes('/receipts/') ? { state: 'complete' } : workspace }));
   fireEvent.click(screen.getByText('Check saved agreement request'));
   await waitFor(() => expect(mockComplete).toHaveBeenCalledTimes(1));
@@ -61,7 +61,7 @@ test('lost proposal response keeps command and checks receipt without a second P
 });
 
 test('a restored unknown command remains held on missing receipt', async () => {
-  render(page()); await screen.findByText('Record reviewed agreement'); restore({ form: saved, pendingCreate: { request_id: saved.request_id } });
+  render(page()); await screen.findByText('Record reviewed agreement'); restore({ form: restoreAgreementPrice(saved), pendingCreate: { request_id: saved.request_id } });
   api.get.mockRejectedValue({ response: { status: 404 } });
   fireEvent.click(screen.getByText('Check saved agreement request'));
   await screen.findByText(/The result is unknown/);
@@ -84,10 +84,11 @@ test.each(['lock', 'account'])('a deferred proposal cannot repopulate or complet
 
 test('payer reviews exact price/allowance/source and explicitly accepts without payment', async () => {
   mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
-  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [{ id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [{ version: 1, status: 'pending', payer_user_id: 'payer', source_reference: 'source-123', source_version: 'v1', price_cents: 30000, currency: 'USD', cadence: 'monthly', allowance_count: 2, allowance_unit: 'lessons', allowance_period: 'weekly', effective_from: '2026-10-14', reviewed_terms: saved.reviewed_terms }] }] } });
+  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [{ id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [{ version: 1, status: 'pending', payer_user_id: 'payer', source_reference: 'source-123', source_version: 'v1', price_cents: 30000, pricing_disclosure:{hash:'quote-hash',quote:{buyer_price_cents:32100}}, currency: 'USD', cadence: 'monthly', allowance_count: 2, allowance_unit: 'lessons', allowance_period: 'weekly', effective_from: '2026-10-14', reviewed_terms: saved.reviewed_terms }] }] } });
   api.post.mockResolvedValue({ data: { status: 'accepted' } });
   render(page()); await screen.findByText('Agreement source-123 (v1)');
   expect(screen.getByText(/300 USD per monthly/)).toBeInTheDocument();
+  expect(screen.getByText(/including the platform service fee: \$321.00 per monthly/)).toBeInTheDocument();
   expect(screen.getByText('Accept responsibility')).toBeDisabled();
   fireEvent.click(screen.getByLabelText(/I reviewed this exact version/)); fireEvent.click(screen.getByText('Accept responsibility'));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith('/billing/trainer-bindings/agreements/agreement/respond', { version: 1, accept: true, confirmed: true }, expect.objectContaining({ _expectedUser: 'payer', _expectedBarn: 'barn' })));
@@ -131,4 +132,14 @@ test('StrictMode effect remount preserves a usable current editor', async () => 
   fireEvent.click(screen.getByText('Record for adult review'));
   await waitFor(() => expect(mockComplete).toHaveBeenCalledTimes(1));
   expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+
+test('currency authoring preserves incomplete raw text and converts only a valid submitted amount',async()=>{
+ render(page());await screen.findByText('Record reviewed agreement');restore();
+ fireEvent.change(screen.getByLabelText('Trainer service amount'),{target:{value:'300..'}});fireEvent.click(screen.getByLabelText(/I reviewed the source/));fireEvent.click(screen.getByText('Record for adult review'));
+ expect(api.post).not.toHaveBeenCalled();expect(screen.getByLabelText('Trainer service amount')).toHaveValue('300..');
+ fireEvent.change(screen.getByLabelText('Trainer service amount'),{target:{value:'300.25'}});fireEvent.click(screen.getByLabelText(/I reviewed the source/));api.post.mockResolvedValue({data:{state:'complete'}});fireEvent.click(screen.getByText('Record for adult review'));
+ await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/billing/trainer-bindings',expect.objectContaining({price_cents:30025}),expect.any(Object)));
+ expect(api.post.mock.calls[0][1]).not.toHaveProperty('price_amount');expect(api.post.mock.calls[0][1]).not.toHaveProperty('price_input_version');
 });

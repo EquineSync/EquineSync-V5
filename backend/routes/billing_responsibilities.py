@@ -124,15 +124,16 @@ def build_router(*, db, get_current_user):
     async def my_provider_invoices(user=Depends(get_current_user)):
         await require_related_access(user)
         rows = await db.provider_invoices.find(barn_filter(user, {'owner_id': user['id']}), {'_id': 0}).sort('created_at', -1).to_list(length=None)
-        return [r for r in rows if r.get('status') != 'draft']
+        from core.billing_projection import project_provider_invoice
+        return [{**r, 'financial_projection': project_provider_invoice(r)} for r in rows if r.get('status') != 'draft']
 
     @router.get('/billing/my-package-purchases')
     async def my_package_purchases(user=Depends(get_current_user)):
         await require_related_access(user)
-        return await db.trainer_package_purchases.find(barn_filter(user, {'purchased_by_user_id': user['id']}), {
-            '_id': 0, 'id': 1, 'package_name': 1, 'trainer_name': 1, 'status': 1, 'created_at': 1,
-            'amount_cents': 1, 'settlement_status': 1, 'lesson_credits_remaining': 1, 'refunded_amount_cents': 1,
-        }).sort('created_at', -1).to_list(length=None)
+        from core.billing_projection import project_package_purchase
+        rows = await db.trainer_package_purchases.find(barn_filter(user, {'purchased_by_user_id': user['id']}), {'_id': 0}).sort('created_at', -1).to_list(length=None)
+        return [{**{key: row.get(key) for key in ('id', 'package_name', 'trainer_name', 'status', 'created_at', 'amount_cents', 'settlement_status', 'lesson_credits_remaining', 'refunded_amount_cents')},
+                 'financial_projection': project_package_purchase(row)} for row in rows]
 
     @router.get('/billing/responsibility-candidates')
     async def candidates(user=Depends(get_current_user)):
@@ -216,5 +217,8 @@ def build_router(*, db, get_current_user):
         if not result.matched_count:
             raise HTTPException(409, 'Responsibility changed or was already revoked')
         return {'status': 'revoked'}
+
+    from core.finance_editor_commands import register as register_finance_editors
+    register_finance_editors(router, db, get_current_user, "responsibility")
 
     return router

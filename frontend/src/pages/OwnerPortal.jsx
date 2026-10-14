@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { useLocation } from "react-router-dom";
-import { api, fmtDate } from "../lib/api";
+import { api, fmtDate, activeBarn } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Logo } from "../components/Logo";
 import CuratedTimeline from "../components/CuratedTimeline";
@@ -18,6 +18,9 @@ import { MyLedgerAccessCard } from "../components/HorseLedgerAccessPanel";
 import { useAuth } from "../context/AuthContext";
 import { CalendarDays, Heart, X, Check } from "lucide-react";
 import { toast } from "sonner";
+import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
+import {useOperationalContext} from "../hooks/useOperationalRecovery";
+import OperationalRecoveryStatus from "../components/onboarding/OperationalRecoveryStatus";
 
 const DURATION_OPTIONS = [
   { value: "30_min", label: "30 minutes" },
@@ -30,9 +33,6 @@ const DURATION_LABEL = Object.fromEntries(DURATION_OPTIONS.map((item) => [item.v
 const OWNER_PORTAL_HORSE_ROLES = new Set(["horse_owner", "parent"]);
 // G1 A14 (V5F-068): arena use is not a care-ledger note. It goes to
 // /service-requests as a structured request so approval books the arena.
-const OWNER_LEDGER_SERVICE_TYPES = new Set(["lesson", "hauling", "show_prep"]);
-const ARENA_REQUEST_FIELDS = ["horse_id", "type", "details", "arena_name", "requested_date", "requested_time", "rental_duration"];
-const arenaRequestPayload = (form) => Object.fromEntries(ARENA_REQUEST_FIELDS.map((key) => [key, form[key] || null]));
 const mergeRequests = (ledgerRows, arenaRows) => {
   const seen = new Set();
   return [...arenaRows, ...ledgerRows]
@@ -42,27 +42,8 @@ const mergeRequests = (ledgerRows, arenaRows) => {
 
 const normalizeItems = (data) => (Array.isArray(data) ? data : data?.items || []);
 
-const ownerLedgerRequestType = (serviceType) => (
-  OWNER_LEDGER_SERVICE_TYPES.has(serviceType) ? "appointment_request" : "care_follow_up"
-);
-
-const ownerLedgerMessage = (payload) => {
-  const lines = [
-    `Service type: ${String(payload.type || "").replace(/_/g, " ")}`,
-    payload.details?.trim() ? `Details: ${payload.details.trim()}` : null,
-  ];
-  if (payload.type === "arena_use") {
-    lines.push(
-      payload.arena_name?.trim() ? `Arena: ${payload.arena_name.trim()}` : null,
-      payload.requested_date ? `Date: ${payload.requested_date}` : null,
-      payload.requested_time ? `Start time: ${payload.requested_time}` : null,
-      payload.rental_duration ? `Duration: ${DURATION_LABEL[payload.rental_duration] || payload.rental_duration}` : null,
-    );
-  }
-  return lines.filter(Boolean).join("\n");
-};
-
-export default function OwnerPortal() {
+export default function OwnerPortal() {const {user}=useAuth();return <OwnerPortalWorkspace key={JSON.stringify([user?.id,activeBarn.get(),user?.barn_id,user?.role])}/>;}
+function OwnerPortalWorkspace() {
   const { user } = useAuth();
   const { hash } = useLocation();
   useEffect(() => {
@@ -93,105 +74,43 @@ export default function OwnerPortal() {
   const [activeHorseId, setActiveHorseId] = useState("");
   const [declineFor, setDeclineFor] = useState(null);
   const [declineReason, setDeclineReason] = useState("");
-  const [submittingDecline, setSubmittingDecline] = useState(false);
+  const [declineVisible,setDeclineVisible]=useState(true);
+  const scope=useOperationalContext(()=>{setHorses([]);setRequests([]);setArenaBoard(null);setDeclineFor(null);setDeclineReason("");});
+  const {capture,requestConfig}=scope;
+  const loadGeneration=useRef(0);
 
   const load = useCallback(() => {
+    const currentScope=capture(),generation=++loadGeneration.current,current=()=>currentScope()&&generation===loadGeneration.current;
     const horseEndpoint = usesOwnerSafeHorseList ? "/owner-portal/horses" : "/horses";
-    api.get(horseEndpoint).then((r) => {
+    api.get(horseEndpoint,requestConfig).then((r) => {
+      if(!current())return;
       const rows = normalizeItems(r.data);
       setHorses(rows);
       if (rows.length && !activeHorseId) setActiveHorseId(rows[0].id);
     });
     if (usesOwnerCareRequests) {
       const ledger = activeHorseId
-        ? api.get(`/horse-ledger/${activeHorseId}/owner-service-requests`).then((r) => normalizeItems(r.data)).catch(() => [])
+        ? api.get(`/horse-ledger/${activeHorseId}/owner-service-requests`,requestConfig).then((r) => normalizeItems(r.data)).catch(() => [])
         : Promise.resolve([]);
       // the owner's own structured requests (arena use), listed by the same route the barn approves from
-      const arena = api.get("/service-requests").then((r) => normalizeItems(r.data)).catch(() => []);
-      Promise.all([ledger, arena]).then(([ledgerRows, arenaRows]) => setRequests(mergeRequests(ledgerRows, arenaRows)));
+      const arena = api.get("/service-requests",requestConfig).then((r) => normalizeItems(r.data)).catch(() => []);
+      Promise.all([ledger, arena]).then(([ledgerRows, arenaRows]) => {if(current())setRequests(mergeRequests(ledgerRows, arenaRows));});
     } else {
-      api.get("/service-requests").then((r) => setRequests(r.data));
+      api.get("/service-requests",requestConfig).then((r) => {if(current())setRequests(r.data);});
     }
-    api.get("/arena-schedule-share")
-      .then((r) => setArenaBoard(r.data))
-      .catch(() => setArenaBoard(null));
-  }, [activeHorseId, usesOwnerCareRequests, usesOwnerSafeHorseList]);
+    api.get("/arena-schedule-share",requestConfig)
+      .then((r) => {if(current())setArenaBoard(r.data);})
+      .catch(() => {if(current())setArenaBoard(null);});
+  }, [activeHorseId, usesOwnerCareRequests, usesOwnerSafeHorseList,capture,requestConfig]);
   useEffect(() => { load(); }, [load]);
 
-  const submit = async (e) => {
-    e.preventDefault();
-    if (!form.horse_id) return;
-    if (form.type === "arena_use") {
-      if (!form.requested_date || !form.rental_duration) {
-        toast.error("Choose a date and rental duration for arena use.");
-        return;
-      }
-      if (["30_min", "1_hour"].includes(form.rental_duration) && !form.requested_time) {
-        toast.error("Choose a start time for 30 minute and 1 hour arena requests.");
-        return;
-      }
-    }
-    if (usesOwnerCareRequests && form.type === "arena_use") {
-      try {
-        await api.post("/service-requests", arenaRequestPayload(form));
-        toast.success("Arena request sent to the barn for approval.");
-      } catch (err) {
-        toast.error(err?.response?.data?.detail || "Could not send the arena request.");
-        return;
-      }
-    } else if (usesOwnerCareRequests) {
-      const message = ownerLedgerMessage(form);
-      if (!message.trim()) {
-        toast.error("Add request details before submitting.");
-        return;
-      }
-      await api.post(`/horse-ledger/${form.horse_id}/owner-service-requests`, {
-        request_type: ownerLedgerRequestType(form.type),
-        message,
-        preferred_contact: "app",
-      });
-      setActiveHorseId(form.horse_id);
-    } else {
-      await api.post("/service-requests", form);
-    }
-    setForm({
-      horse_id: "",
-      type: "extra_ride",
-      details: "",
-      arena_name: "",
-      requested_date: "",
-      requested_time: "",
-      rental_duration: "1_hour",
-    });
-    load();
-  };
-
-  const approve = async (id) => {
-    await api.post(`/service-requests/${id}/approve`);
-    load();
-  };
-
-  const openDecline = (sr) => {
-    setDeclineFor(sr);
-    setDeclineReason("");
-  };
-
-  const submitDecline = async () => {
-    if (!declineFor) return;
-    setSubmittingDecline(true);
-    try {
-      await api.post(`/service-requests/${declineFor.id}/decline`, {
-        reason: declineReason.trim() || null,
-      });
-      toast.success("Request declined with a thoughtful note.");
-      setDeclineFor(null);
-      load();
-    } catch {
-      toast.error("Could not decline this request.");
-    } finally {
-      setSubmittingDecline(false);
-    }
-  };
+  const editor=useWorkspaceEditor({adapter:"service_request_editor",form,setForm,emptyForm:{horse_id:"",type:"extra_ride",details:"",arena_name:"",requested_date:"",requested_time:"",rental_duration:"1_hour"},label:"Service request",onSuccess:()=>{if(form.horse_id)setActiveHorseId(form.horse_id);load();}});
+  const decisionEditor=useWorkspaceEditor({adapter:"service_decision_portal",enabled:canDecide,form:{target_id:declineFor?.id||"",reason:declineReason},setForm:value=>{setDeclineFor(value.target_id?{id:value.target_id}:null);setDeclineReason(value.reason||"");},emptyForm:{target_id:"",reason:""},label:"Service request decision",onRestore:()=>setDeclineVisible(true),onSuccess:()=>load()});
+  const submit=async e=>{e.preventDefault();const action=usesOwnerCareRequests&&form.type!=="arena_use"?"create_owner_request":"create";if(await editor.execute(action,form))toast.success("Service request saved for review.");};
+  const approve=async id=>{const result=await decisionEditor.execute("approve",{target_id:id,reason:""});if(result)toast.success(result.data.status==="reservation_review_required"?"Arena availability changed. Review the pending request again.":"Request approved.");};
+  const openDecline=sr=>{if(decisionEditor.disabled)return;setDeclineFor(sr);setDeclineReason("");setDeclineVisible(true);};
+  const submitDecline=async()=>{if(declineFor&&await decisionEditor.execute("decline",{target_id:declineFor.id,reason:declineReason.trim()}))toast.success("Request declined with a note.");};
+  const submittingDecline=decisionEditor.busy;
 
   const activeHorse = useMemo(
     () => horses.find((h) => h.id === activeHorseId),
@@ -332,7 +251,7 @@ export default function OwnerPortal() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-1">
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Request a service</h2>
-          <form onSubmit={submit} className="space-y-3" data-testid="sr-form">
+          <OperationalRecoveryStatus editor={editor}/>{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}<fieldset disabled={editor.disabled}><form onSubmit={submit} className="space-y-3" data-testid="sr-form">
             <select
               required
               value={form.horse_id}
@@ -406,11 +325,11 @@ export default function OwnerPortal() {
               className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2"
             />
             <button className="btn-primary w-full" data-testid="sr-submit">Submit Request</button>
-          </form>
+          </form></fieldset>
         </Card>
 
         <Card className="lg:col-span-2">
-          <h2 className="font-display text-2xl mb-4 text-equine-ink">Recent updates & requests</h2>
+          <h2 className="font-display text-2xl mb-4 text-equine-ink">Recent updates & requests</h2>{canDecide&&<><OperationalRecoveryStatus editor={decisionEditor}/>{decisionEditor.sourceError&&<p role="alert">{decisionEditor.sourceError}</p>}</>}
           {requests.length === 0 && (
             <div className="text-[13px] text-equine-inkSoft py-6 text-center">
               No requests yet.
@@ -446,14 +365,14 @@ export default function OwnerPortal() {
               {s.status === "pending" && canDecide && (
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => approve(s.id)}
+                    disabled={decisionEditor.disabled} onClick={() => approve(s.id)}
                     data-testid={`approve-${s.id}`}
                     className="btn-secondary !py-1.5 !px-3 text-[12.5px] inline-flex items-center gap-1"
                   >
                     <Check className="w-3.5 h-3.5" /> Approve
                   </button>
                   <button
-                    onClick={() => openDecline(s)}
+                    disabled={decisionEditor.disabled} onClick={() => openDecline(s)}
                     data-testid={`decline-${s.id}`}
                     className="!py-1.5 !px-3 text-[12.5px] inline-flex items-center gap-1 rounded-lg border border-equine-hairline text-equine-inkMuted hover:text-equine-ink hover:border-equine-graphite transition-colors"
                   >
@@ -468,11 +387,11 @@ export default function OwnerPortal() {
       </div>
 
       {/* ───── Decline modal ──────────────────────────────────────────── */}
-      {declineFor && (
+      {declineFor && declineVisible && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-equine-navyDeep/40 backdrop-blur-sm px-4"
           data-testid="decline-modal"
-          onClick={(e) => { if (e.target === e.currentTarget) setDeclineFor(null); }}
+          onClick={(e) => { if (e.target === e.currentTarget) decisionEditor.guardLeave(()=>setDeclineVisible(false)); }}
         >
           <div className="bg-equine-card border border-equine-hairline rounded-2xl shadow-xl max-w-md w-full p-6">
             <div className="uppercase tracking-[0.22em] text-[10.5px] text-equine-inkSoft mb-1">Decline request</div>
@@ -485,6 +404,7 @@ export default function OwnerPortal() {
             <textarea
               data-testid="decline-reason-input"
               value={declineReason}
+              disabled={decisionEditor.disabled}
               onChange={(e) => setDeclineReason(e.target.value)}
               rows={3}
               maxLength={500}
@@ -493,7 +413,7 @@ export default function OwnerPortal() {
             />
             <div className="flex justify-end gap-2 mt-4">
               <button
-                onClick={() => setDeclineFor(null)}
+                onClick={() => decisionEditor.guardLeave(()=>setDeclineVisible(false))}
                 className="px-4 py-2 text-[13px] text-equine-inkMuted hover:text-equine-ink"
               >
                 Cancel
@@ -501,7 +421,7 @@ export default function OwnerPortal() {
               <button
                 data-testid="decline-confirm-btn"
                 onClick={submitDecline}
-                disabled={submittingDecline}
+                disabled={decisionEditor.disabled}
                 className="btn-primary !py-2 !px-4 text-[13px] disabled:opacity-60"
               >
                 {submittingDecline ? "Declining…" : "Decline request"}

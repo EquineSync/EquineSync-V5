@@ -317,7 +317,7 @@ export const getRoleNavigation = (user) => {
         ? nav.map((section) => section.label === sectionLabel ? { ...section, items: [...section.items, agreementEntry] } : section)
         : [...nav, { label: sectionLabel, items: [agreementEntry] }];
     }
-    const personal = isBillingPayer(user) || user?.billing_capabilities?.review_responsibility;
+    const personal = isBillingPayer(user) || user?.billing_capabilities?.review_responsibility || user?.billing_capabilities?.historical_bills;
     if (personal) {
       nav = nav.map((section) => ({ ...section, items: section.items.map((entry) =>
         ["horse_owner", "parent"].includes(user?.role) && entry.label === "Billing" ? { ...entry, to: "/my-bills" }

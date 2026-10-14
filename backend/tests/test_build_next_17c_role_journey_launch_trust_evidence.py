@@ -93,7 +93,7 @@ def test_owner_guardian_rider_and_provider_dashboards_remain_safe_shells():
         assert forbidden not in personal
 
     assert "api." not in personal
-    assert 'api.get("/service-provider/operating-center")' in provider
+    assert 'api.get("/service-provider/operating-center",requestConfig)' in provider
 
     for src in [personal, provider]:
         assert "fetch(" not in src

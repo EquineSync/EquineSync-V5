@@ -93,4 +93,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("horse_move.own_training_records_deleted", user, request, row)
         return row
 
+    from core.transition_editor_commands import register_moves
+    register_moves(router, db, get_current_user, {**globals(), **locals()})
     return router

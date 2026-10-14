@@ -47,23 +47,31 @@ def project_receipt(row):
 def public_result(result):
     # Never persist input bodies, invite links/tokens, contact details or raw
     # provider responses in this acknowledgement collection.
-    out = {key: result[key] for key in ("id", "created", "skipped", "held", "errors", "kind", "source_version") if key in result}
+    out = {key: result[key] for key in ("id", "created", "skipped", "held", "errors", "kind", "source_version", "batch_id", "pending", "not_started") if key in result}
     if "sends" in result:
         out["mail_status"] = (result.get("sends") or [{}])[-1].get("status")
     return out
 
 
-def register_command(router, *, db, get_current_user, action, model, execute, preflight=None, data_fields=None, dependencies=None):
+def register_command(router, *, db, get_current_user, action, model, execute, preflight=None, data_fields=None, dependencies=None, reconcile=None, claim_metadata=None):
     """Execute receives validated model, request, current actor and source hash."""
     async def authorize(user):
         await require_action(db, user, action)
+
+    async def recover(row, user):
+        if row["state"] == "pending" and reconcile:
+            result = await reconcile(row, user)
+            if result:
+                await db[COLLECTION].update_one({"_id": row["_id"], "state": "pending"}, {"$set": {"state": "completed", "result": public_result(result), "reconciled_from_domain_proof": True}})
+                row = await db[COLLECTION].find_one({"_id": row["_id"]})
+        return project_receipt(row)
 
     async def receipt(request_id: str, response: Response, user=Depends(get_current_user)):
         await authorize(user)
         response.headers["Cache-Control"] = "no-store"
         row = await db[COLLECTION].find_one(scope(user, action, request_id))
         if not row: raise HTTPException(404, {"code": "onboarding_receipt_unknown", "message": "The receipt is not available. Keep the original request held."})
-        return project_receipt(row)
+        return await recover(row, user)
 
     async def command(body: Command, request: Request, response: Response, user=Depends(get_current_user)):
         await authorize(user)
@@ -73,7 +81,7 @@ def register_command(router, *, db, get_current_user, action, model, execute, pr
         prior = await db[COLLECTION].find_one(key)
         if prior:
             if prior["fingerprint"] != fingerprint: raise HTTPException(409, {"code": "onboarding_command_mismatch", "message": "This request reference belongs to different input."})
-            return project_receipt(prior)
+            return await recover(prior, user)
         try:
             allowed = set(model.model_fields) if data_fields is None else set(data_fields)
             if set(body.data) - allowed: raise HTTPException(422, "This editor cannot change those fields.")
@@ -89,12 +97,14 @@ def register_command(router, *, db, get_current_user, action, model, execute, pr
                 detail = detail.get("message") if isinstance(detail, dict) and isinstance(detail.get("message"), str) else "Review the current setup requirements before trying again."
             raise HTTPException(status, {"code": "onboarding_command_rejected", "message": detail}) from error
         claim = {**key, "fingerprint": fingerprint, "source_version": body.base_version, "state": "pending", "started_at": datetime.now(timezone.utc).isoformat()}
+        if claim_metadata:
+            claim.update(claim_metadata(parsed, user))
         try:
             await db[COLLECTION].insert_one(dict(claim))
         except DuplicateKeyError:
             prior = await db[COLLECTION].find_one(key)
             if not prior or prior["fingerprint"] != fingerprint: raise HTTPException(409, {"code": "onboarding_command_mismatch", "message": "This request reference belongs to different input."})
-            return project_receipt(prior)
+            return await recover(prior, user)
         # All post-claim failures stay unknown. Even an HTTP error can occur
         # after a write or an external send, so it cannot license resubmission.
         result = await execute(parsed, request, user, body.base_version)

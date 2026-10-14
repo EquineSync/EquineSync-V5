@@ -31,6 +31,18 @@ class RestoreRecovery(BaseModel):
     expected_revision: int = Field(ge=0, le=2**53-2, strict=True)
 
 
+class AttachmentCipher(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    nonce_b64: str = Field(min_length=16, max_length=16)
+    ciphertext_b64: str = Field(min_length=24, max_length=350000)
+
+
+class AttachmentReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    purpose: Literal["task_evidence", "message", "provider_logo"]
+    target_id: str = Field(min_length=1, max_length=200, pattern=r"^[a-zA-Z0-9_.:-]+$")
+
+
 class DispositionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     draft_ids: list[UUID] = Field(max_length=100)
@@ -65,6 +77,54 @@ def build_router(*, db, get_current_user):
     async def recovery_dispositions(body: DispositionRequest, response: Response, user=Depends(get_current_user)):
         from core.recovery_custody import disposition_receipts
         return await respond(response, disposition_receipts(db, user, [str(v) for v in body.draft_ids]))
+
+    @router.get("/{draft_id}/attachments")
+    async def attachment_list(draft_id: UUID, response: Response, after: UUID | None = None, user=Depends(get_current_user)):
+        from core.recovery_attachments import list_files
+        return await respond(response, list_files(db, user, str(draft_id), str(after) if after else None))
+
+    @router.put("/{draft_id}/attachments/{attachment_id}")
+    async def attachment_manifest(draft_id: UUID, attachment_id: UUID, body: AttachmentCipher, response: Response, user=Depends(get_current_user)):
+        from core.recovery_attachments import put_manifest
+        return await respond(response, put_manifest(db, user, str(draft_id), str(attachment_id), body.model_dump()))
+
+    @router.put("/{draft_id}/attachments/{attachment_id}/chunks/{index}")
+    async def attachment_chunk(draft_id: UUID, attachment_id: UUID, index: int, body: AttachmentCipher, response: Response, user=Depends(get_current_user)):
+        from core.recovery_attachments import put_chunk
+        return await respond(response, put_chunk(db, user, str(draft_id), str(attachment_id), index, body.model_dump()))
+
+    @router.get("/{draft_id}/attachments/{attachment_id}/chunks/{index}")
+    async def attachment_read_chunk(draft_id: UUID, attachment_id: UUID, index: int, response: Response, user=Depends(get_current_user)):
+        from core.recovery_attachments import get_chunk
+        return await respond(response, get_chunk(db, user, str(draft_id), str(attachment_id), index))
+
+    @router.post("/{draft_id}/attachments/{attachment_id}/complete")
+    async def attachment_complete(draft_id: UUID, attachment_id: UUID, response: Response, user=Depends(get_current_user)):
+        from core.recovery_attachments import finish
+        return await respond(response, finish(db, user, str(draft_id), str(attachment_id)))
+
+    @router.delete("/{draft_id}/attachments/{attachment_id}")
+    async def attachment_discard(draft_id: UUID, attachment_id: UUID, response: Response, user=Depends(get_current_user)):
+        from core.recovery_attachments import discard
+        return await respond(response, discard(db, user, str(draft_id), str(attachment_id)))
+
+    @router.post("/{draft_id}/attachments/{attachment_id}/message-attachment")
+    async def message_attachment(draft_id: UUID, attachment_id: UUID, response: Response, user=Depends(get_current_user)):
+        from core.recovery_attachments import prepare_message_attachment
+        return await respond(response, prepare_message_attachment(db,user,str(draft_id),str(attachment_id)))
+
+    @router.post("/{draft_id}/attachments/{attachment_id}/reference")
+    async def attachment_reference(draft_id: UUID, attachment_id: UUID, body: AttachmentReference, response: Response, user=Depends(get_current_user)):
+        from core.recovery_attachments import prepare_reference
+        return await respond(response, prepare_reference(db,user,str(draft_id),str(attachment_id),body.purpose,body.target_id))
+
+    @router.get("/{draft_id}/attachments/{attachment_id}/export")
+    async def attachment_export(draft_id: UUID, attachment_id: UUID, user=Depends(get_current_user)):
+        from core.recovery_attachments import owned, raw_file
+        from urllib.parse import quote
+        await owned(db,user,str(draft_id))
+        metadata,content=await raw_file(db,str(draft_id),str(attachment_id))
+        return Response(content,media_type=metadata['type'] or 'application/octet-stream',headers={"Cache-Control":"no-store, private","Content-Disposition":"attachment; filename*=UTF-8''"+quote(metadata['name'])})
 
     @router.get("/{draft_id}/export")
     async def export_recovery(draft_id: UUID, response: Response, user=Depends(get_current_user)):

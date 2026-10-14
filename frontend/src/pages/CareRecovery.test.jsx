@@ -1,7 +1,8 @@
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "staff", barn_id: "barn", role: "barn_manager" } }) }));
+let mockActor = { id: "staff", barn_id: "barn", role: "barn_manager" };
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
 jest.mock("../lib/api", () => ({ api: { post: jest.fn(), get: jest.fn() } }));
 jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), subscribe: () => () => {} }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
@@ -13,6 +14,7 @@ import { OwnerRequestDrawer } from "./OwnerCareLedger";
 
 let recovery;
 beforeEach(() => {
+  mockActor = { id: "staff", barn_id: "barn", role: "barn_manager" };
   recovery = { status: "account", ready: true, update: jest.fn().mockResolvedValue(true), preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true), guardLeave: jest.fn() };
   useProtectedDraft.mockReturnValue(recovery); enqueue.mockReset(); api.post.mockReset(); api.get.mockReset();
 });
@@ -86,6 +88,19 @@ test("a recorded owner request is recovered by receipt without a second send", a
   await userEvent.click(screen.getByTestId("owner-request-submit"));
   await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
   expect(api.post).toHaveBeenCalledTimes(1);
-  expect(api.get).toHaveBeenCalledWith(`/horse-ledger/horse/owner-service-requests/create-receipts/${command.request_id}`);
+  expect(api.get).toHaveBeenCalledWith(`/horse-ledger/horse/owner-service-requests/create-receipts/${command.request_id}`, {_expectedUser:"staff",_expectedBarn:"barn"});
   expect(recovery.complete).toHaveBeenCalledTimes(1);
+});
+
+
+test.each(["actor","horse"])("late owner request completion cannot clear another %s context",async(kind)=>{
+ let finish;api.post.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));const saved=jest.fn();
+ const view=render(<OwnerRequestDrawer horseId="horse" onClose={jest.fn()} onSaved={saved}/>);
+ await userEvent.type(screen.getByTestId("owner-request-drawer-message"),"Original private request");await userEvent.click(screen.getByTestId("owner-request-submit"));
+ await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));
+ expect(api.post.mock.calls[0][2]).toEqual({_expectedUser:"staff",_expectedBarn:"barn"});
+ if(kind==="actor")mockActor={id:"another",barn_id:"other",role:"horse_owner"};
+ view.rerender(<OwnerRequestDrawer horseId={kind==="horse"?"other-horse":"horse"} onClose={jest.fn()} onSaved={saved}/>);
+ await act(async()=>finish({data:{ok:true,id:"recorded",request_created:true}}));
+ expect(recovery.complete).not.toHaveBeenCalled();expect(saved).not.toHaveBeenCalled();expect(screen.getByTestId("owner-request-submit")).toBeDisabled();
 });

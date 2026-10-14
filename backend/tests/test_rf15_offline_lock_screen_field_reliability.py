@@ -150,6 +150,7 @@ def test_rf15_private_recovery_is_separate_from_broad_offline_capability(tmp_pat
     journal = tmp_path / "frontend/src/lib/protectedDraftJournal.js"
     journal.parent.mkdir(parents=True)
     journal.write_text("indexedDB.open('private-journal')")
+    (journal.parent / "privateAttachments.js").write_text("indexedDB.open('private-ciphertext-files')")
     assert _evaluate_absence_check(tmp_path, check)["status"] == "absent"
     (journal.parent / "unreviewedCache.js").write_text("indexedDB.open('all-horses')")
     assert _evaluate_absence_check(tmp_path, check)["status"] == "present"

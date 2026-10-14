@@ -10,6 +10,7 @@ jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
 jest.mock("../components/TrainerPackagesPanel", () => () => null);
 jest.mock("../components/QuickAddSheet", () => () => null);
 
+jest.mock("../hooks/useProtectedDraft",()=>({__esModule:true,default:()=>({ready:true,status:"ready",preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true),guardLeave:f=>f()})}));
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import Lessons from "./Lessons";
@@ -19,6 +20,7 @@ const stop = { id: "s1", subject_type: "horse", subject_id: "h1", subject_name: 
 
 function mockLoads({ stops = [] } = {}) {
   api.get.mockImplementation((url) => {
+    if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"reviewed"}});
     if (url === "/lessons") return Promise.resolve({ data: [lesson] });
     if (url === "/safety-stops") return Promise.resolve({ data: stops });
     if (url === "/riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Riley", minor_status: "adult" }] });
@@ -39,7 +41,7 @@ test("a trainer raises a stop on the lesson's horse with a reason", async () => 
   await userEvent.selectOptions(screen.getByTestId("lesson-safety-stop-subject"), "horse");
   await userEvent.type(screen.getByTestId("lesson-safety-stop-reason"), "Bolted twice");
   await userEvent.click(screen.getByTestId("lesson-safety-stop-submit"));
-  expect(api.post).toHaveBeenCalledWith("/lessons/l1/safety-stop", { subject: "horse", reason: "Bolted twice" });
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith("/editor-commands/lesson_action/safety-stop",expect.objectContaining({data:{target_id:"l1",payload:{subject:"horse",reason:"Bolted twice"}}}),expect.any(Object)));
 });
 
 test("a trainer sees the active stop and its badge but cannot lift it; a manager can", async () => {
@@ -58,7 +60,7 @@ test("a trainer sees the active stop and its badge but cannot lift it; a manager
   expect(screen.getByTestId("safety-stop-lift-confirm-s1")).toBeDisabled();
   await userEvent.type(screen.getByTestId("safety-stop-lift-reason-s1"), "Vet cleared");
   await userEvent.click(screen.getByTestId("safety-stop-lift-confirm-s1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/safety-stops/s1/lift", { reason: "Vet cleared" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/editor-commands/safety_stop_lift/lift",expect.objectContaining({data:{target_id:"s1",payload:{reason:"Vet cleared"}}}),expect.any(Object)));
 });
 
 test("a groom gets no safety-stop action", async () => {

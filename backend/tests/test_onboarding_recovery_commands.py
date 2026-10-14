@@ -211,10 +211,12 @@ def test_partial_csv_lost_response_is_held_and_never_replays_inserted_rows(_requ
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test") as client:
             preview = (await client.post("/onboarding/csv-preview", json={"kind": "owners", "csv_text": "full_name,email\nFirst,first@example.com\nSecond,second@example.com"})).json()
             data = body({"kind": "owners", "rows": preview["rows"], "reviewed": True}, base_version=preview["source_version"])
-            assert (await client.post("/onboarding/commands/csv-owners", json=data)).status_code == 500
+            response = await client.post("/onboarding/commands/csv-owners", json=data)
+            assert response.status_code == 200
+            assert response.json()["result"]["pending"] == 1
             assert await db.owners.count_documents({}) == 1
-            assert (await client.get("/onboarding/receipts/csv-owners/request-0001")).json()["state"] == "pending"
-            assert (await client.post("/onboarding/commands/csv-owners", json=data)).json()["state"] == "pending"
+            assert (await client.get("/onboarding/receipts/csv-owners/request-0001")).json()["state"] == "completed"
+            assert (await client.post("/onboarding/commands/csv-owners", json=data)).json()["result"]["pending"] == 1
             assert len(calls) == 2 and await db.owners.count_documents({}) == 1
     run_db(check)
 
@@ -287,7 +289,7 @@ def test_csv_requires_fresh_exact_review_and_holds_minor_rows_without_mail(_requ
             wrong = await client.post("/onboarding/commands/csv-riders", json=body(data, base_version="wrong"))
             assert wrong.status_code == 409 and wrong.json()["detail"]["code"] == "onboarding_command_rejected"
             saved = await client.post("/onboarding/commands/csv-riders", json=body(data, base_version=preview["source_version"]))
-            assert saved.json()["result"] == {"created": 1, "skipped": 0, "held": 2, "errors": 0, "kind": "riders"}
+            assert {k: saved.json()["result"][k] for k in ("created", "skipped", "held", "errors", "kind")} == {"created": 1, "skipped": 0, "held": 2, "errors": 0, "kind": "riders"}
             assert await db.riders.count_documents({}) == 1 and await db.invites.count_documents({}) == 0
             assert (await client.post("/onboarding/commands/csv-riders", json=body(data, base_version=preview["source_version"]))).json() == saved.json()
             user["role"] = "horse_owner"

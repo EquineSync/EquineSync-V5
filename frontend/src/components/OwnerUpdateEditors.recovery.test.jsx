@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { OwnerUpdateEditor, ReviewNoteEditor } from "./OwnerUpdateEditors";
 import Messaging from "../pages/Messaging";
 import { api } from "../lib/api";
+jest.mock("../hooks/usePrivateAttachments",()=>({__esModule:true,default:()=>({files:[],ready:true,busy:false,clearDisplay:jest.fn(),sync:jest.fn(),messageAttachment:jest.fn()})}));
 let mockBarn="barn";
 jest.mock("../lib/api", () => ({ activeBarn:{get:()=>mockBarn}, api:{get:jest.fn(),post:jest.fn(),patch:jest.fn()},fmtDate:()=>"today" }));
 let mockUser={id:"author",barn_id:"barn",role:"barn_manager"};

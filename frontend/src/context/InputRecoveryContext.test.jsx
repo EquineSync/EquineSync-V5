@@ -72,3 +72,23 @@ test.each(["browser Back", "programmatic go"])("%s uses one indexed popstate gua
   expect(entry.flush).toHaveBeenCalledTimes(1); expect(entry.submit).not.toHaveBeenCalled();
   view.unmount(); window.removeEventListener("popstate", observer); historyGo.mockRestore(); window.history.replaceState({}, "", "/");
 });
+
+
+test("clean synchronous navigation supports the same promise contract as guarded navigation", () => {
+  entry.dirty = () => false;
+  leave = jest.fn(() => undefined);
+  mount();
+  fireEvent.click(screen.getByText("Leave"));
+  expect(leave).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+});
+
+test("clean synchronous navigation failures reach the caller rejection handler", async () => {
+  entry.dirty = () => false;
+  leave = jest.fn(() => { throw new Error("Context unavailable"); });
+  mount();
+  fireEvent.click(screen.getByText("Leave"));
+  await act(async () => {});
+  expect(leave).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+});

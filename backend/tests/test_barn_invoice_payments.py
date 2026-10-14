@@ -208,7 +208,7 @@ class _FakeStripeClient:
 
     def _refund_create(self, params, options=None):
         self.calls.append({"kind": "refund", "params": params, "options": options})
-        return _FakeStripeObj({"id": "re_barn_1", "status": "succeeded", "currency": "usd"})
+        return _FakeStripeObj({"id": "re_barn_" + str(sum(call["kind"] == "refund" for call in self.calls)), "status": "succeeded", "currency": "usd", "amount": params["amount"], "payment_intent": params.get("payment_intent"), "charge": params.get("charge")})
 
 
 async def _list_collection(coll, query=None, sort_field=None, limit=500):  # unused by these routes
@@ -1274,6 +1274,7 @@ def test_a_parent_can_be_the_payer_of_a_monthly_charge_and_a_minor_cannot():
 
 def test_automatic_generation_is_off_by_default_and_only_managers_turn_it_on():
     db = _FakeDB()
+    db.barns.rows.append({'id': _admin().get('barn_id') or 'primary'})
     recurring = _recurring_client(_admin(), db)
     assert recurring.get("/api/billing/settings").json()["auto_generate_monthly"] is False
     owner = _recurring_client(_owner(id="owner-1"), db)
@@ -1320,3 +1321,20 @@ def test_the_daily_pass_generates_only_for_opted_in_barns_and_only_charges_due_b
     later = asyncio.run(rc_module.run_daily_recurring_automation(db, today=date(today.year, today.month, 20)))
     assert (later["generated"], len(db.invoices.rows)) == (1, 2)  # the day-20 charge on its day
 
+
+
+def test_pending_processor_refund_never_records_returned_funds(monkeypatch):
+    from types import SimpleNamespace
+    calls=[]
+    def create(params,options):
+        calls.append(params)
+        return {'id':'re_pending','status':'pending','currency':'usd','amount':params['amount'],'payment_intent':params.get('payment_intent')}
+    monkeypatch.setattr('routes.billing.stripe_client',lambda:SimpleNamespace(v1=SimpleNamespace(refunds=SimpleNamespace(create=create))))
+    db=_FakeDB();db.invoices.rows.append(_invoice(status='paid',stripe_payment_intent_id='pi_exact'))
+    client,_=_billing_client(_admin(),db)
+    response=client.post('/api/invoices/inv-1/stripe-refund',json={'amount':40})
+    assert response.status_code==409
+    assert db.invoices.rows[0]['status']=='paid' and not db.invoices.rows[0].get('refunded_amount')
+    assert db.invoices.rows[0]['financial_command']
+    assert client.post('/api/invoices/inv-1/stripe-refund',json={'amount':40}).status_code==409
+    assert len(calls)==1

@@ -57,6 +57,11 @@ FORM_FIELDS = {
 }
 # Per-feature allowlists and current-authority checks remain with their owners.
 from core import recovery_profiles, recovery_communications, recovery_onboarding
+from core import recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors
+REGISTERED_EDITOR_MODULES = (recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors)
+for module in REGISTERED_EDITOR_MODULES:
+    FIELDS.update(module.FIELDS)
+    FORM_FIELDS.update(module.FORM_FIELDS)
 FIELDS.update(recovery_onboarding.FIELDS)
 FIELDS.update(recovery_profiles.FIELDS)
 FIELDS.update(recovery_communications.FIELDS)
@@ -64,7 +69,7 @@ FORM_FIELDS.update(recovery_onboarding.FORM_FIELDS)
 FORM_FIELDS.update(recovery_profiles.FORM_FIELDS)
 FORM_FIELDS.update(recovery_communications.FORM_FIELDS)
 FIELDS["trainer_billing_binding"] = {"form", "pendingCreate"}
-FORM_FIELDS["trainer_billing_binding"] = {"request_id", "program_id", "program_name", "agreement_id", "payer_user_id", "subject", "source_reference", "source_version", "reviewed_terms", "price_cents", "currency", "cadence", "allowance_count", "allowance_unit", "allowance_period", "effective_from", "effective_through"}
+FORM_FIELDS["trainer_billing_binding"] = {"request_id", "program_id", "program_name", "agreement_id", "payer_user_id", "subject", "source_reference", "source_version", "reviewed_terms", "price_cents", "currency", "cadence", "allowance_count", "allowance_unit", "allowance_period", "effective_from", "effective_through", "price_amount", "price_input_version"}
 
 # Explicit mounted QuickAdd schemas; generic/unmounted workspaces are not
 # registered. Permissions remain those of each existing command endpoint.
@@ -302,11 +307,19 @@ def validate_payload(adapter, payload, context=None):
     walk(payload)
     if adapter in FORM_FIELDS and "form" in payload:
         _object(payload["form"], FORM_FIELDS[adapter])
+    for module in REGISTERED_EDITOR_MODULES:
+        if adapter in module.FIELDS:
+            pending = payload.get("pendingCreate")
+            if pending is not None:
+                _object(pending, {"request_id", "action", "state"})
+                if not isinstance(pending.get("action"), str) or not 1 <= len(pending["action"]) <= 128:
+                    fail(422, "recovery_schema_invalid", "Invalid action reference.")
+            module.validate_payload(adapter, payload, context)
     if adapter in recovery_onboarding.FIELDS:
         recovery_onboarding.validate_payload(adapter, payload, context)
     if adapter in recovery_profiles.FIELDS:
         recovery_profiles.validate_payload(adapter, payload)
-    if adapter in recovery_communications.FIELDS or adapter == "trainer_billing_binding":
+    if adapter in recovery_communications.FIELDS or adapter in {"trainer_billing_binding", "billing_responsibility"}:
         if payload.get("pendingCreate") is not None:
             _object(payload["pendingCreate"], {"request_id", "state"})
     if payload.get("submission") is not None:
@@ -383,6 +396,10 @@ async def authorize(db, user, context):
     role = barn_scope.role_of(user)
     barn = resolve_barn_id(user)
     subject, record = context.get("subject_id"), context.get("record_id")
+    for module in REGISTERED_EDITOR_MODULES:
+        if adapter in module.FIELDS:
+            await module.authorize(db, user, context)
+            return
     if adapter in recovery_onboarding.FIELDS:
         await recovery_onboarding.authorize(db, user, context)
         return
@@ -472,11 +489,21 @@ async def validate_subject_fields(db, user, row, payload):
     barn = row["barn_id"]
     form = payload.get("form") or {}
     horse_id = form.get("horse_id") if isinstance(form, dict) else None
+    if row["adapter"] in recovery_provider_editors.FIELDS:
+        await recovery_provider_editors.validate_references(db, user, payload, row["adapter"])
+        return
     if horse_id and horse_id != "__none__":
         horse = await db.horses.find_one({"id": horse_id, "barn_id": barn})
         if not horse or user["id"] in (horse.get("removed_custodian_user_ids") or []):
             fail(404, "recovery_denied", "This recovery context is unavailable.")
     adapter = row["adapter"]
+    if adapter == "service_request_editor" and horse_id:
+        from core.service_editor_commands import authorize_horse
+        await authorize_horse(db, user, horse_id)
+    if adapter in {"service_decision_notice", "service_decision_portal"} and form.get("target_id"):
+        from core.tenancy import barn_filter
+        if not await db.service_requests.find_one(barn_filter(user, {"id": form["target_id"]}), {"id": 1}):
+            fail(404, "recovery_denied", "This service request is unavailable.")
     if adapter == "trainer_billing_binding":
         from core.trainer_billing_authority import validate_recovery_fields
         await validate_recovery_fields(db, user, payload)
@@ -574,6 +601,8 @@ class RecoveryStore:
         # before releasing an older snapshot/key, not only on its first write.
         payload = self._decrypt_snapshot(row, key)
         await validate_subject_fields(self.db, user, row, payload)
+        from core.recovery_source_dependencies import record_snapshot_sources
+        await record_snapshot_sources(self.db, row, payload)
         return {**{k: row.get(k) for k in ("draft_id", "adapter", "subject_id", "record_id", "source_version", "schema_version", "revision", "snapshot", "updated_at")},
                 "binding": binding_for(row), "key_b64": b64(key), "retention_policy_id": row["retention_policy_id"]}
 
@@ -656,6 +685,8 @@ class RecoveryStore:
         payload = self._decrypt_snapshot({**row, "snapshot": snapshot}, _unwrap(row, keys))
         validate_payload(row["adapter"], payload, context=row)
         await validate_subject_fields(self.db, user, row, payload)
+        from core.recovery_source_dependencies import record_snapshot_sources
+        await record_snapshot_sources(self.db, row, payload)
         stamp = now()
         receipt = {"draft_id": draft_id, "revision": revision, "updated_at": stamp, "replayed": False}
         result = await self.rows.update_one({"_id": row["_id"], "state": "active", "revision": row["revision"]}, {"$set": {

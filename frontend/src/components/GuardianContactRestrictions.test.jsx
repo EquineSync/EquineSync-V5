@@ -1,6 +1,16 @@
 // FD-2026-09-20-02: the guardian's stop-contact panel records, lists and
 // withdraws requests, and stays hidden for anyone who is not a guardian.
 import React from "react";
+const mockAccessExecute = jest.fn();
+const mockAccessForms = {};
+jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => {
+  mockAccessForms[options.name] = options;
+  return { disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, read: require("../lib/api").api.get,
+    guardLeave: action => action(), execute: async (action, data) => { const result = await mockAccessExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
+  };
+} }));
+beforeEach(() => { mockAccessExecute.mockReset(); mockAccessExecute.mockResolvedValue({ data: { ok: true } }); });
+
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -26,8 +36,9 @@ test("a guardian sees their requests with the reason and can withdraw one", asyn
   const row = await screen.findByTestId("restriction-mcr-1");
   expect(row).toHaveTextContent("Tia · no contact from Tess");
   expect(row).toHaveTextContent("Please stop.");
-  await userEvent.click(screen.getByTestId("restriction-withdraw-mcr-1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/minor-contact-restrictions/mcr-1/withdraw"));
+  await userEvent.selectOptions(screen.getByTestId("restriction-student"), "sp-teen");
+  await userEvent.click(await screen.findByTestId("restriction-withdraw-mcr-1"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("withdraw", { restriction_id: "mcr-1" }));
 });
 
 test("recording a barn-wide request posts organization scope without an adult", async () => {
@@ -37,7 +48,7 @@ test("recording a barn-wide request posts organization scope without an adult", 
   await userEvent.selectOptions(await screen.findByTestId("restriction-student"), "sp-teen");
   await userEvent.selectOptions(screen.getByTestId("restriction-scope"), "organization");
   await userEvent.click(screen.getByTestId("restriction-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/minor-contact-restrictions", {
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("create", {
     student_profile_id: "sp-teen", scope: "organization", adult_user_id: null, reason: null,
   }));
 });

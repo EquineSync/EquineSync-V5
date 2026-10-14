@@ -1,7 +1,10 @@
-import React, { useEffect, useState } from "react";
+import TrainerPayerInvoices from "../components/TrainerPayerInvoices";
+import HistoricalInvoices from "../components/HistoricalInvoices";
+import React, { useEffect, useState, useRef } from "react";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { Link } from "react-router-dom";
-import { api } from "../lib/api";
+import {useOperationalContext} from "../hooks/useOperationalRecovery";
+import { api, activeBarn } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import OwnerProviderInvoicesCard from "../components/OwnerProviderInvoicesCard";
 import OwnerBillingCard from "../components/OwnerBillingCard";
@@ -11,13 +14,17 @@ function ResponsibilityReview({ row, onAccepted }) {
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const gate=useRef(false);
+  const scope=useOperationalContext(()=>{setChecked(false);setBusy(false);setError("");});
   const accept = async () => {
+    if(gate.current||scope.locked||!checked)return;gate.current=true;const current=scope.capture();
     setBusy(true); setError("");
     try {
-      await api.post(`/billing/responsibilities/${row.id}/accept`, { version: row.version, accept_responsibility: checked });
+      await api.post(`/billing/responsibilities/${row.id}/accept`, { version: row.version, accept_responsibility: checked },scope.requestConfig);
+      if(!current())return;
       await onAccepted();
-    } catch (err) { setError(typeof err?.response?.data?.detail === "string" ? err.response.data.detail : "Responsibility could not be confirmed. Refresh and review it again."); }
-    finally { setBusy(false); }
+    } catch (err) { if(current())setError(typeof err?.response?.data?.detail === "string" ? err.response.data.detail : "Responsibility could not be confirmed. Refresh and review it again."); }
+    finally { if(current()){setBusy(false);gate.current=false;} }
   };
   return <article className="rounded-xl border border-equine-cloud p-5 mt-4">
     <h2 className="font-display text-xl">Review financial responsibility</h2>
@@ -28,7 +35,7 @@ function ResponsibilityReview({ row, onAccepted }) {
     <p className="whitespace-pre-wrap my-3">{row.reviewed_terms}</p>
     <p className="text-sm">Accepting records your responsibility for these services. It does not make a payment or give access to another person&apos;s bills.</p>
     <label className="block my-3"><input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} disabled={busy} /> I have reviewed and accept this financial responsibility.</label>
-    <button className="btn-primary" disabled={!checked || busy} onClick={accept}>{busy ? "Confirming…" : "Accept responsibility"}</button>
+    <button className="btn-primary" disabled={!checked || busy || scope.locked} onClick={accept}>{busy ? "Confirming…" : "Accept responsibility"}</button>
     {error && <p role="alert" className="mt-3">{error}</p>}
   </article>;
 }
@@ -36,48 +43,55 @@ function ResponsibilityReview({ row, onAccepted }) {
 function PackagePurchaseHistory() {
   const [state, setState] = useState(null);
   const [attempt, setAttempt] = useState(0);
+  const {capture,requestConfig,locked}=useOperationalContext(()=>setState(null));
   useEffect(() => {
-    let current = true;
-    api.get("/billing/my-package-purchases").then(({ data }) => {
+    let mounted=true;const scopeCurrent=capture(),current=()=>mounted&&scopeCurrent();
+    if(locked)return undefined;
+    api.get("/billing/my-package-purchases",requestConfig).then(({ data }) => {
       if (!Array.isArray(data)) throw new Error("Invalid response");
-      if (current) setState({ rows: data });
-    }).catch(() => { if (current) setState({ error: true }); });
-    return () => { current = false; };
-  }, [attempt]);
+      if (current()) setState({ rows: data });
+    }).catch(() => { if (current()) setState({ error: true }); });
+    return () => { mounted = false; };
+  }, [attempt,capture,requestConfig,locked]);
+  if(locked)return null;
   if (!state) return <p role="status">Loading package purchases…</p>;
   if (state.error) return <div role="alert"><p>Package purchases are unavailable.</p><button className="btn-secondary" onClick={() => setAttempt((v) => v + 1)}>Try again</button></div>;
   if (!state.rows.length) return null;
-  return <section className="my-6"><h2 className="font-display text-2xl">Lesson package purchases</h2><p>These purchases and lesson credits are separate from the facility invoice balance. A pending purchase is not a confirmed payment.</p>{state.rows.map((row) => <article key={row.id} className="border rounded-lg p-4 mt-3"><h3>{row.package_name || "Lesson package"}</h3><p>Status: {row.status || "Needs review"}{row.settlement_status ? ` · ${row.settlement_status}` : ""}</p>{Number.isSafeInteger(row.amount_cents) && <p>Purchase amount: ${(row.amount_cents / 100).toFixed(2)}</p>}<p>Available lesson credits: {Number.isFinite(row.lesson_credits_remaining) ? row.lesson_credits_remaining : "Needs review"}</p></article>)}</section>;
+  return <section className="my-6"><h2 className="font-display text-2xl">Lesson package purchases</h2><p>These purchases and lesson credits are separate from the facility invoice balance. A pending purchase is not a confirmed payment.</p>{state.rows.map((row) => <article key={row.id} className="border rounded-lg p-4 mt-3"><h3>{row.package_name || "Lesson package"}</h3><p>Status: {row.status || "Needs review"}{row.settlement_status ? ` · ${row.settlement_status}` : ""}</p>{Number.isSafeInteger(row.amount_cents) && <p>Purchase amount: ${(row.amount_cents / 100).toFixed(2)}</p>}<p>Available lesson credits: {row.financial_projection?.available_credits ?? "Needs review"}</p>{row.financial_projection?.hold && <p role="note">{row.financial_projection.hold}</p>}</article>)}</section>;
 }
 
-export default function MyBills() {
+export default function MyBills(){const {user}=useAuth();return <MyBillsWorkspace key={JSON.stringify([user?.id,activeBarn.get(),user?.barn_id,user?.role,user?.minor_status])}/>;}
+function MyBillsWorkspace() {
   const { user, refreshMe } = useAuth();
   const minor = isMinorAccount(user);
   const [result, setResult] = useState(null);
   const [attempt, setAttempt] = useState(0);
-  const context = `${user?.id}:${user?.barn_id || "primary"}:${user?.role}:${user?.minor_status || ""}`;
+  const {capture,requestConfig,locked}=useOperationalContext(()=>setResult(null));
+  const context = JSON.stringify([user?.id,activeBarn.get()||user?.barn_id||"primary",user?.role,user?.minor_status]);
   useEffect(() => {
-    let current = true;
+    let mounted=true;const scopeCurrent=capture(),current=()=>mounted&&scopeCurrent();
     setResult(null);
-    if (minor) return () => { current = false; };
+    if (minor||locked)return undefined;
     const load = async () => {
       try {
-        const { data: caps } = await api.get("/billing/capabilities");
+        const { data: caps } = await api.get("/billing/capabilities",requestConfig);
+        if(!current())return;
         let reviews = [];
         if (caps.review_responsibility) {
-          const { data } = await api.get("/billing/my-responsibilities");
+          const { data } = await api.get("/billing/my-responsibilities",requestConfig);
           if (!Array.isArray(data)) throw new Error("Invalid responsibility response");
           reviews = data.filter((r) => r.status === "pending");
         }
-        if (current) setResult({ context, caps, reviews });
-      } catch { if (current) setResult({ context, error: true }); }
+        if (current()) setResult({ context, caps, reviews });
+      } catch { if (current()) setResult({ context, error: true }); }
     };
     load();
-    return () => { current = false; };
-  }, [context, attempt, minor]); // user/context changes discard all previous account data
+    return () => { mounted = false; };
+  }, [context, attempt, minor,capture,requestConfig,locked]); // user/context changes discard all previous account data
+  if(locked)return <p>Billing is locked. Reopen after signing in.</p>;
   if (minor) return <p>Billing is not available on this account.</p>;
   const current = result?.context === context ? result : null;
-  const accepted = async () => { await refreshMe?.(); setAttempt((v) => v + 1); };
+  const accepted = async () => {const current=capture();if(!current())return;await refreshMe?.();if(current())setAttempt((v) => v + 1);};
   return <main className="max-w-5xl mx-auto p-6" data-testid="my-bills">
     <h1 className="font-display text-3xl mb-3"><FeatureHomeTitle>My bills</FeatureHomeTitle></h1>
     <p className="mb-5">Bills assigned to you in your current facility.</p>
@@ -91,6 +105,7 @@ export default function MyBills() {
       <OwnerProviderInvoicesCard endpoint="/billing/my-provider-invoices" />
       <PackagePurchaseHistory />
     </React.Fragment>}
+    {current && !current.error && <><TrainerPayerInvoices key={`trainer:${context}`} /><HistoricalInvoices key={context} /></>}
     {current && !current.error && !current.caps?.my_bills && !current.reviews?.length && <p>No current billing responsibility is available for this account.</p>}
   </main>;
 }

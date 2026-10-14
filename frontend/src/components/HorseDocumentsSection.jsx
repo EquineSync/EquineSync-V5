@@ -6,12 +6,20 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { FileText, Download, Link as LinkIcon, Trash2 } from "lucide-react";
-import { api, fmtDate } from "../lib/api";
-import { sha256Hex, putToIntent } from "../lib/uploads";
+import { api, fmtDate, activeBarn } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import useRegisteredEditor from "../hooks/useRegisteredEditor";
+import usePrivateAttachments from "../hooks/usePrivateAttachments";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
 
 const ACCEPT = "application/pdf,image/jpeg,image/png";
 
-export default function HorseDocumentsSection({ horseId, testid = "horse-documents", title = "Horse documents" }) {
+export default function HorseDocumentsSection(props) {
+  const {user}=useAuth();const barn=activeBarn?.get?.()||user?.barn_id||user?.primary_barn_id;
+  return <HorseDocumentsWorkspace key={JSON.stringify([user?.id,barn,props.horseId,user?.role])} {...props} />;
+}
+function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = "Horse documents" }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -26,87 +34,66 @@ export default function HorseDocumentsSection({ horseId, testid = "horse-documen
   const [askNote, setAskNote] = useState("");
   const [askDue, setAskDue] = useState("");
 
+  const scope=useOperationalContext(()=>{setData(null);setFile(null);setBusy(false);setReasonFor(null);setReason("");setCorrecting(null);setCorrectionReason("");setAskNote("");setAskDue("");});
+  const files=usePrivateAttachments({adapter:"document_editor_upload",subjectId:horseId,sourceVersion:"everyday-editor:v1",enabled:Boolean(data?.can_upload)});
+  const uploadValue={...form,supersedes_document_id:correcting?.id||"",correction_reason:correctionReason};
+  const setUploadValue=value=>{setForm({kind:value.kind||"coggins_eia",title:value.title||"",issued_at:value.issued_at||"",expires_at:value.expires_at||"",issuer:value.issuer||""});setCorrecting(value.supersedes_document_id?{id:value.supersedes_document_id,kind:value.kind}:null);setCorrectionReason(value.correction_reason||"");};
+  const uploadEditor=useRegisteredEditor({adapter:"document_editor_upload",subjectId:horseId,form:uploadValue,setForm:setUploadValue,emptyForm:{kind:"coggins_eia",title:"",issued_at:"",expires_at:"",issuer:"",supersedes_document_id:"",correction_reason:""},enabled:Boolean(data?.can_upload),label:"Horse document",onSuccess:()=>{setFile(null);files.clearDisplay();load();}});
+  const requestEditor=useRegisteredEditor({adapter:"document_editor_request",subjectId:horseId,form:{kind:askKind,note:askNote,due_date:askDue},setForm:value=>{setAskKind(value.kind||"coggins_eia");setAskNote(value.note||"");setAskDue(value.due_date||"");},emptyForm:{kind:"coggins_eia",note:"",due_date:""},enabled:Boolean(data?.can_request),label:"Document request",onSuccess:()=>load()});
+  const reasonEditor=useRegisteredEditor({adapter:"document_editor_reason",subjectId:horseId,form:{reason,action:reasonFor?.action||"",document_id:reasonFor?.id||""},setForm:value=>{setReason(value.reason||"");setReasonFor(value.document_id?{id:value.document_id,action:value.action}:null);},emptyForm:{reason:"",action:"",document_id:""},enabled:Boolean(data?.can_decline||data?.can_revoke||data?.can_request),label:"Document reason",onSuccess:()=>load()});
+
+  const {capture: captureScope, requestConfig: scopedRequestConfig}=scope;
   const load = useCallback(() => {
     if (!horseId) return;
-    api.get(`/horses/${horseId}/documents`)
-      .then((r) => { setData(r.data); setError(null); })
+    const current=captureScope();
+    api.get(`/horses/${horseId}/documents`,scopedRequestConfig)
+      .then((r) => { if(current()){setData(r.data);setError(null);} })
       .catch((e) => {
+        if(!current())return;
         if (e?.response?.status === 404) setData(null);
         else setError(e?.response?.data?.detail || "Could not load documents.");
       });
-  }, [horseId]);
+  }, [horseId,scopedRequestConfig,captureScope]);
 
   useEffect(() => { load(); }, [load]);
 
   const upload = async (event) => {
     event.preventDefault();
-    if (!file) { toast.error("Choose a file."); return; }
-    setBusy(true);
+    const selected=file||files.files[0];
+    if (!selected) { toast.error("Choose a file."); return; }
+    if(correcting&&!correctionReason.trim()){toast.error("Say why this document is being corrected.");return;}
+    const current=scope.capture();setBusy(true);
     try {
-      if (correcting && !correctionReason.trim()) { toast.error("Say why this document is being corrected."); setBusy(false); return; }
-      const intent = await api.post(`/horses/${horseId}/documents/upload-intent`, {
-        kind: correcting ? correcting.kind : form.kind, filename: file.name, mime_type: file.type || "application/pdf", byte_size: file.size,
-        title: form.title || undefined, issued_at: form.issued_at || undefined, expires_at: form.expires_at || undefined,
-        issuer: form.issuer || undefined,
-        supersedes_document_id: correcting ? correcting.id : undefined,
-        correction_reason: correcting ? correctionReason.trim() : undefined,
-      });
-      const { upload: target, document: doc } = intent.data;
-      await putToIntent(target, file);
-      const sha256 = await sha256Hex(file);
-      await api.post(`/horses/${horseId}/documents/${doc.id}/confirm`, { sha256: sha256 || undefined, byte_size: file.size });
-      toast.success(correcting ? "Corrected document added; the previous one is kept as history" : `${file.name} added to ${doc.horse_name || "the horse"}'s documents`);
-      setFile(null); setForm((f) => ({ ...f, title: "", issued_at: "", expires_at: "", issuer: "" })); setCorrecting(null); setCorrectionReason("");
-      load();
-    } catch (err) {
-      const detail = err?.response?.data?.detail;
-      toast.error((detail && (detail.message || detail)) || err?.message || "Could not add the document.");
-    } finally { setBusy(false); }
+      await files.sync();
+      if(!current())return;
+      const result=await uploadEditor.execute("attach",{...uploadValue,private_draft_id:files.draftId,private_attachment_id:selected.attachment_id});
+      if(result&&current())toast.success("Document added; stored copies are not validated by EquineSync.");
+    } catch(err){if(current())toast.error(err.message||"The document remains private; its attachment was not confirmed.");}
+    finally{if(current())setBusy(false);}
   };
 
-  const signedUrl = async (doc) => (await api.get(`/horses/${horseId}/documents/${doc.id}/download`)).data.url;
-
-  const open = async (doc) => {
-    try { window.open(await signedUrl(doc), "_blank", "noopener"); }
-    catch (err) { toast.error(err?.response?.data?.detail || "Could not open the document."); }
+  const download = async doc => {
+    const current=scope.capture();const response=await api.get(`/horses/${horseId}/documents/${doc.id}/download`,{...scope.requestConfig,responseType:"blob"});
+    if(!current())return null;
+    if(response.data?.url)return {url:response.data.url,temporary:false};
+    if(response.data.type?.includes("application/json"))return {url:JSON.parse(await response.data.text()).url,temporary:false};
+    return {url:URL.createObjectURL(response.data),temporary:true};
   };
-
-  // Sharing for transport, enrolment or competition entry: a short-lived signed
-  // link the owner forwards. It expires; there is no durable public link.
-  const share = async (doc) => {
-    try {
-      const url = await signedUrl(doc);
-      await navigator.clipboard.writeText(url);
-      toast.success("Link copied. It works for 15 minutes.");
-    } catch (err) { toast.error(err?.response?.data?.detail || "Could not create a link."); }
-  };
+  const open=async doc=>{try{const result=await download(doc);if(!result)return;const link=document.createElement("a");link.href=result.url;link.download=doc.filename||"horse-document";link.click();if(result.temporary)URL.revokeObjectURL(result.url);}catch(err){toast.error("Could not open the document.");}};
+  const share=async doc=>{const current=scope.capture();try{const response=await api.post(`/horses/${horseId}/documents/${doc.id}/share`,{},scope.requestConfig);if(!current())return;await navigator.clipboard.writeText(response.data.url);if(current())toast.success("Link copied. It works for 15 minutes.");}catch{if(current())toast.error("Could not create a link.");}};
 
   const archive = async (doc) => {
-    try { await api.delete(`/horses/${horseId}/documents/${doc.id}`); toast.success("Document removed"); load(); }
+    try { await api.delete(`/horses/${horseId}/documents/${doc.id}`,scope.requestConfig); toast.success("Document removed"); load(); }
     catch (err) { toast.error(err?.response?.data?.detail || "Could not remove the document."); }
   };
 
   const withReason = async () => {
-    if (!reasonFor || !reason.trim()) return;
-    try {
-      await api.post(`/horses/${horseId}/documents/${reasonFor.id}/${reasonFor.action}`, { reason: reason.trim() });
-      toast.success(reasonFor.action === "decline" ? "Document declined; the owner has been told" : "Document revoked");
-      setReasonFor(null); setReason(""); load();
-    } catch (err) { toast.error(err?.response?.data?.detail || "That did not go through."); }
+    if(!reasonFor||!reason.trim())return;
+    const result=await reasonEditor.execute(reasonFor.action,{document_id:reasonFor.id,reason:reason.trim()});
+    if(result)toast.success("Document action recorded.");
   };
-  const ask = async (e) => {
-    e.preventDefault();
-    try {
-      await api.post(`/horses/${horseId}/document-requests`, { kind: askKind, note: askNote.trim() || undefined, due_date: askDue || undefined });
-      toast.success("Request sent to the owner"); setAskNote(""); setAskDue(""); load();
-    } catch (err) { toast.error(err?.response?.data?.detail || "Could not send the request."); }
-  };
-  const cancelAsk = async (r) => {
-    const why = window.prompt("Why is this request cancelled?");
-    if (!why || !why.trim()) return;
-    try { await api.post(`/horses/${horseId}/document-requests/${r.id}/cancel`, { reason: why.trim() }); load(); }
-    catch (err) { toast.error(err?.response?.data?.detail || "Could not cancel the request."); }
-  };
+  const ask=async e=>{e.preventDefault();const result=await requestEditor.execute("request",{kind:askKind,note:askNote,due_date:askDue});if(result)toast.success("Document request recorded.");};
+  const cancelAsk=r=>{setReasonFor({id:r.id,action:"cancel"});setReason("");};
 
   if (!data && !error) return null;
   const items = data?.items || [];
@@ -127,6 +114,10 @@ export default function HorseDocumentsSection({ horseId, testid = "horse-documen
       <p className="text-[12px] text-equine-platinum/60 mb-3">
         Coggins or EIA results, certificates of veterinary inspection and vaccination certificates, as issued. Stored copies are not validated by EquineSync. Lab reports and imaging belong to the veterinary record, not here.
       </p>
+      {data?.can_upload && <OperationalRecoveryStatus editor={uploadEditor} />}
+      {data?.can_request && <OperationalRecoveryStatus editor={requestEditor} />}
+      {reasonFor && <OperationalRecoveryStatus editor={reasonEditor} />}
+      {files.error && <p role="alert">{files.error}</p>}
       {error && <div role="alert" className="text-[12px] text-equine-clay mb-2">{error}</div>}
 
       {openRequests.length > 0 && (
@@ -143,26 +134,26 @@ export default function HorseDocumentsSection({ horseId, testid = "horse-documen
       )}
 
       {data?.can_request && (
-        <form onSubmit={ask} className="grid grid-cols-1 md:grid-cols-4 gap-2 mb-4" data-testid={`${testid}-ask-form`}>
+        <fieldset disabled={requestEditor.disabled}><form onSubmit={ask} className="grid grid-cols-1 md:grid-cols-4 gap-2 mb-4" data-testid={`${testid}-ask-form`}>
           <select value={askKind} onChange={(e) => setAskKind(e.target.value)} className="input-luxe" data-testid={`${testid}-ask-kind`}>
             {(data.kinds || []).map((k) => <option key={k} value={k}>{labels[k] || k}</option>)}
           </select>
           <input value={askNote} onChange={(e) => setAskNote(e.target.value)} placeholder="Note to the owner (optional)" className="input-luxe" data-testid={`${testid}-ask-note`} />
           <label className="text-[11px] text-equine-platinum/60">Needed by<input type="date" value={askDue} onChange={(e) => setAskDue(e.target.value)} className="input-luxe mt-1" data-testid={`${testid}-ask-due`} /></label>
-          <div className="flex items-end"><button type="submit" className="btn-secondary text-[12px]" data-testid={`${testid}-ask`}>Ask the owner</button></div>
-        </form>
+          <div className="flex items-end"><button type="submit" className="btn-secondary text-[12px]" disabled={requestEditor.disabled} data-testid={`${testid}-ask`}>Ask the owner</button></div>
+        </form></fieldset>
       )}
 
       {correcting && (
         <div className="mb-2 text-[12px] text-equine-lilac" data-testid={`${testid}-correcting`}>
           Correcting {correcting.title || labels[correcting.kind] || correcting.kind}: the new file replaces it; the previous one stays as history.
-          <input value={correctionReason} onChange={(e) => setCorrectionReason(e.target.value)} placeholder="Why (required)" className="input-luxe mt-1" data-testid={`${testid}-correction-reason`} />
+          <input disabled={uploadEditor.disabled} value={correctionReason} onChange={(e) => setCorrectionReason(e.target.value)} placeholder="Why (required)" className="input-luxe mt-1" data-testid={`${testid}-correction-reason`} />
           <button type="button" onClick={() => { setCorrecting(null); setCorrectionReason(""); }} className="ml-2 text-[11px] underline">cancel</button>
         </div>
       )}
 
       {data?.can_upload && (
-        <form onSubmit={upload} className="grid grid-cols-1 md:grid-cols-3 gap-2 mb-4" data-testid={`${testid}-form`}>
+        <fieldset disabled={busy || uploadEditor.disabled}><form onSubmit={upload} className="grid grid-cols-1 md:grid-cols-3 gap-2 mb-4" data-testid={`${testid}-form`}>
           <select value={correcting ? correcting.kind : form.kind} disabled={!!correcting} onChange={(e) => setForm({ ...form, kind: e.target.value })} className="input-luxe" data-testid={`${testid}-kind`}>
             {(data.kinds || []).map((k) => <option key={k} value={k}>{labels[k] || k}</option>)}
           </select>
@@ -171,12 +162,13 @@ export default function HorseDocumentsSection({ horseId, testid = "horse-documen
           <label className="text-[11px] text-equine-platinum/60">Issued<input type="date" value={form.issued_at} onChange={(e) => setForm({ ...form, issued_at: e.target.value })} className="input-luxe mt-1" data-testid={`${testid}-issued`} /></label>
           <label className="text-[11px] text-equine-platinum/60">Expires<input type="date" value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} className="input-luxe mt-1" data-testid={`${testid}-expires`} /></label>
           <div className="flex items-end gap-2">
-            <input type="file" accept={ACCEPT} onChange={(e) => setFile(e.target.files?.[0] || null)} className="text-[12px]" data-testid={`${testid}-file`} />
-            <button type="submit" disabled={busy} className="btn-primary text-[12px] disabled:opacity-50" data-testid={`${testid}-upload`}>{busy ? "Adding" : "Add"}</button>
+            <input type="file" accept={ACCEPT} disabled={!files.ready || files.busy} onChange={async e=>{const chosen=e.target.files?.[0];e.target.value="";if(chosen){try{setFile(await files.preserve(chosen));}catch(err){toast.error(err.message);}}}} className="text-[12px]" data-testid={`${testid}-file`} />
+            <button type="submit" disabled={busy || uploadEditor.disabled || files.busy} className="btn-primary text-[12px] disabled:opacity-50" data-testid={`${testid}-upload`}>{busy ? "Adding" : "Add"}</button>
           </div>
-        </form>
+        </form></fieldset>
       )}
 
+      {files.files.length>0&&<div className="text-sm">{files.files.map(item=><div key={item.attachment_id}>{item.name} · {item.state==="ready"?"Privately preserved":"Device copy; synchronization pending"}<button type="button" className="ml-2 underline" onClick={()=>setFile(item)}>Use this file</button></div>)}</div>}
       {items.length === 0 ? (
         <div className="text-[12.5px] text-equine-platinum/55 italic" data-testid={`${testid}-empty`}>No documents on file.</div>
       ) : (
@@ -226,8 +218,8 @@ export default function HorseDocumentsSection({ horseId, testid = "horse-documen
 
       {reasonFor && (
         <div className="mt-3 flex gap-2 items-center" data-testid={`${testid}-reason-box`}>
-          <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder={reasonFor.action === "decline" ? "Why it is declined (the owner will read this)" : "Why it is revoked"} className="input-luxe flex-1" data-testid={`${testid}-reason`} />
-          <button type="button" disabled={!reason.trim()} onClick={withReason} data-testid={`${testid}-reason-confirm`} className="btn-primary text-[12px] disabled:opacity-40">{reasonFor.action === "decline" ? "Decline" : "Revoke"}</button>
+          <input disabled={reasonEditor.disabled} value={reason} onChange={(e) => setReason(e.target.value)} placeholder={reasonFor.action === "decline" ? "Why it is declined (the owner will read this)" : "Why it is revoked"} className="input-luxe flex-1" data-testid={`${testid}-reason`} />
+          <button type="button" disabled={!reason.trim() || reasonEditor.disabled} onClick={withReason} data-testid={`${testid}-reason-confirm`} className="btn-primary text-[12px] disabled:opacity-40">{reasonFor.action === "decline" ? "Decline" : "Revoke"}</button>
           <button type="button" onClick={() => setReasonFor(null)} className="text-[11px] underline">cancel</button>
         </div>
       )}

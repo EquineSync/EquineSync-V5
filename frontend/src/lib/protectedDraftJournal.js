@@ -135,9 +135,20 @@ export const recoveryError = (error) => {
 export class ProtectedDraftSession {
   constructor({ api, journal = createDraftJournal(), onState = () => {} }) {
     this.api = api; this.journal = journal; this.onState = onState;
-    this.writer = recoveryId(); this.localChain = Promise.resolve();
+    this.writer = recoveryId();
+    try { this.deviceId = localStorage.getItem("equinesync_recovery_device_v1") || recoveryId(); localStorage.setItem("equinesync_recovery_device_v1", this.deviceId); }
+    catch { this.deviceId = this.writer; }
+    this.localChain = Promise.resolve();
     this.key = null; this.locked = false; this.conflicted = false;
     this.latest = null; this.record = null; this.sequence = 0; this.mirroring = false;
+  }
+  async reportBranch(record, state, draftId = this.id) {
+    if (this.locked || !record?.write_id || !Number.isSafeInteger(record.revision)) return;
+    // Metadata only. Failure cannot erase input or claim every device is known.
+    try { await this.api.post(`/recovery-drafts/${draftId}/branches`, {
+      device_id: this.deviceId, branch_id: record.id || this.writer,
+      revision: record.revision, write_id: record.write_id, state,
+    }, this.requestConfig({ timeout: 5000 })); } catch { /* next reconnect retries current inventory */ }
   }
   state(status, error = null) { this.onState({ status, error }); }
   validateContext(data, descriptor, expectedUser, expectedBarn) {
@@ -160,6 +171,7 @@ export class ProtectedDraftSession {
     // unknown work. It also must not prevent opening an otherwise valid draft.
     await this.reconcileDisposed().catch(() => {});
     const records = await this.journal.list(this.id);
+    for (const record of records) this.reportBranch(record, record.acknowledged && sameCiphertext(record, data.snapshot) ? "acknowledged" : "retained");
     this.retainedCopies = records.some((record) => record.conflict_archive);
     if (this.locked) { this.key = null; return null; }
     // A response can be lost after the mirror committed. Its exact ciphertext
@@ -231,6 +243,7 @@ export class ProtectedDraftSession {
       const encrypted = await encryptDraft(this.key, this.binding, expected + 1, snapshot);
       const record = { id: `${this.id}:${this.writer}`, draft_id: this.id, expected_revision: expected, revision: expected + 1, write_id: recoveryId(), sequence, ...encrypted, acknowledged: false };
       const others = await this.journal.put(record);
+      this.reportBranch(record, "retained");
       this.record = record;
       if (others.length) { this.conflicted = true; this.state("conflict", "Another tab has unfinished changes. Both private copies are retained."); return; }
       if (sequence === this.sequence) this.state("device");
@@ -277,6 +290,7 @@ export class ProtectedDraftSession {
       if (this.record?.write_id === sent.write_id) {
         const acknowledged = { ...sent, acknowledged: true };
         await this.journal.acknowledge(acknowledged);
+        this.reportBranch(acknowledged, "acknowledged");
         // A newer local write may have completed during this transaction.
         if (this.record?.write_id === sent.write_id) { this.record = acknowledged; if (!this.conflicted && sent.sequence === this.sequence) this.state("account"); }
       } else {
@@ -397,6 +411,7 @@ export class ProtectedDraftSession {
     this.validateContext(data, this.descriptor, this.expectedUser, this.expectedBarn);
     if (data.draft_id !== this.id || data.discarded !== true || data.discarded_revision !== this.revision) throw new Error("Draft disposition was not confirmed. Retain the device copies.");
     if (this.journal.removeDiscarded) await this.journal.removeDiscarded(data);
+    await this.reportBranch({ id: this.record?.id || this.writer, revision: data.snapshot_revision, write_id: data.write_id }, "discarded");
     await this.seal(); this.state("completed"); return true;
   }
   async complete() {

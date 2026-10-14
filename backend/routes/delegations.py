@@ -43,4 +43,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            outcome="success", status_code=200, metadata={"to_user_id": row.get("to_user_id")}, _db=db)
         return row
 
+    from core.access_editor_commands import register as register_access_editors
+    register_access_editors(router, db, get_current_user, "delegations", locals())
+
     return router

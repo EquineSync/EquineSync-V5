@@ -50,11 +50,13 @@ def test_rf7_owner_and_guardian_service_submission_uses_owner_care_ledger_contra
 
     assert rows["owner_guardian_requests_use_owner_care_ledger_contract"].status == "ready"
     assert 'const usesOwnerCareRequests = OWNER_PORTAL_HORSE_ROLES.has(user?.role)' in owner_portal
-    assert "if (usesOwnerCareRequests)" in owner_portal
-    assert "await api.post(`/horse-ledger/${form.horse_id}/owner-service-requests`" in owner_portal
-    assert "request_type: ownerLedgerRequestType(form.type)" in owner_portal
-    assert "preferred_contact: \"app\"" in owner_portal
-    assert "api.get(`/horse-ledger/${activeHorseId}/owner-service-requests`)" in owner_portal
+    assert '"create_owner_request":"create"' in owner_portal
+    assert "editor.execute(action,form)" in owner_portal
+    assert "api.get(`/horse-ledger/${activeHorseId}/owner-service-requests`,requestConfig)" in owner_portal
+    commands = _read("backend/core/service_editor_commands.py")
+    assert "result=await create_callback(body.horse_id,data(body,request_id),user)" in commands
+    assert "'preferred_contact':'app'" in commands
+    assert "await authorize_horse(db,user,body.horse_id)" in commands
     assert 'requestType = s.type || s.request_type || "request"' in owner_portal
 
 

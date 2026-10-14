@@ -128,6 +128,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = pcr.new_schedule(provider=user, horse=horse, kind=body.kind, label=body.label, interval_days=body.interval_days,
                                last_service_date=last_service,
                                remind_days_before=body.remind_days_before, now=pcr.now_utc())
+        from core.provider_editor_commands import stamp
+        stamp(row)
         await db[pcr.COLLECTION].insert_one(dict(row))
         await audit.record(action="provider_care_schedule.created", user=user, request=request,
                            resource_type="provider_care_schedule", resource_id=row["id"],
@@ -225,6 +227,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return result
 
     router.deliver = _deliver  # for the lifespan loop
+    from core.provider_editor_commands import register_create
+    register_create(router,db,get_current_user,"provider_reminder_editor",ScheduleIn,create_schedule)
     return router
 
 

@@ -9,6 +9,7 @@ jest.mock("../lib/api", () => {
   const actual = jest.requireActual("../lib/api");
   return { ...actual, api: { get: jest.fn(), post: jest.fn() } };
 });
+jest.mock("../hooks/useProtectedDraft",()=>()=>({ready:true,preserve:jest.fn(async()=>true),complete:jest.fn(async()=>true),guardLeave:action=>action()}));
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import NotificationsBell from "./NotificationsBell";
@@ -33,6 +34,6 @@ test("clicking a notification marks it read and opens its page", async () => {
 
   await userEvent.click(await screen.findByLabelText("Notifications"));
   await userEvent.click(await screen.findByTestId("notification-n1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/notifications/n1/read"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/notifications/n1/read",{},expect.objectContaining({_expectedUser:"o"})));
   expect(await screen.findByTestId("where")).toHaveTextContent("community help page");
 });

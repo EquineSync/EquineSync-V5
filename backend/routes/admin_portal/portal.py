@@ -95,8 +95,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ).to_list(length=len(barn_ids))
         return {r["id"]: r.get("name") for r in rows}
 
+    from core.admin_editor_commands import GuardedDB, install as install_editor_commands
     ctx = SimpleNamespace(
-        db=db,
+        db=GuardedDB(db),
         get_current_user=get_current_user,
         logger=logger,
         facility_label_map=_facility_label_map,
@@ -121,4 +122,5 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # FD-2026-09-09-31 — the EquineSync admin assist surface.
     _assist_surface.register(router, ctx)
 
+    install_editor_commands(router, db, get_current_user)
     return router

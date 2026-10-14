@@ -406,7 +406,7 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
         ("frontend/src",),
         ("indexedDB", "openDB", "createObjectStore"),
         "Private encrypted draft recovery is bounded to its approved journal; no IndexedDB-backed universal domain outbox is claimed.",
-        bounded_paths=("frontend/src/lib/protectedDraftJournal.js",),
+        bounded_paths=("frontend/src/lib/protectedDraftJournal.js", "frontend/src/lib/privateAttachments.js"),
     ),
     AbsenceCheck(
         "broad_conflict_review_ui",

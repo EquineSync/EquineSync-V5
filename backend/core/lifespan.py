@@ -664,6 +664,8 @@ def register_lifecycle(app, *, send_nudges):
                 try:
                     from routes.recurring_charges import run_daily_recurring_automation
                     result = await run_daily_recurring_automation(db)
+                    from core.trainer_invoice_operations import run_scheduled as run_trainer_invoice_schedules
+                    await run_trainer_invoice_schedules(db)
                     logger.info("Barn monthly invoice automation pass: %s", result)
                 except Exception:
                     logger.exception("Barn monthly invoice automation loop failed")

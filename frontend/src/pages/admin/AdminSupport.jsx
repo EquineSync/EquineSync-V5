@@ -1,3 +1,4 @@
+import { useSearchParams } from "react-router-dom";
 /**
  * AdminSupport — support ticket inbox (Admin-6).
  *
@@ -13,7 +14,9 @@
  *     assert the audit row carries only `note_present: true`).
  */
 import React, { useEffect, useState } from "react";
-import { api, parseDate } from "../../lib/api";
+import { api, activeBarn, parseDate } from "../../lib/api";
+import { useAuth } from "../../context/AuthContext";
+import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import UserStatusBadge from "./UserStatusBadge";
 import AdminSupportDrawer from "./AdminSupportDrawer";
 import OperationalProofPanel from "../../components/OperationalProofPanel";
@@ -27,6 +30,15 @@ const formatTs = (iso) => {
 };
 
 export default function AdminSupport() {
+  const {user}=useAuth();
+  const [params]=useSearchParams();
+  const key=JSON.stringify([user?.id,activeBarn?.get?.()||user?.barn_id||user?.primary_barn_id,user?.role,user?.platform_role,params.get("ticket")]);
+  return user?.id ? <AdminSupportBody key={key}/> : <p>Sign in to review support tickets.</p>;
+}
+
+function AdminSupportBody() {
+  const {capture,requestConfig,locked}=useOperationalContext();
+  const [params]=useSearchParams();
   const [items, setItems] = useState(null);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -36,19 +48,21 @@ export default function AdminSupport() {
   const [q, setQ] = useState("");
   const [cursor, setCursor] = useState(0);
   const [nextCursor, setNextCursor] = useState(null);
-  const [openRef, setOpenRef] = useState(null);
+  const [openRef, setOpenRef] = useState(params.get("ticket"));
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
+    if(locked)return;
+    const current=capture();
     let cancelled = false;
     const params = new URLSearchParams();
     if (status) params.set("status", status);
     if (q) params.set("q", q);
     params.set("limit", "25");
     params.set("cursor", String(cursor));
-    api.get(`/admin/portal/support?${params.toString()}`)
+    api.get(`/admin/portal/support?${params.toString()}`,requestConfig)
       .then((r) => {
-        if (cancelled) return;
+        if (cancelled||!current()) return;
         setItems(r.data.items);
         setTotal(r.data.total);
         setNextCursor(r.data.next_cursor);
@@ -56,13 +70,14 @@ export default function AdminSupport() {
         setLoading(false);
       })
       .catch((e) => {
-        if (cancelled) return;
+        if (cancelled||!current()) return;
         setErr(e?.response?.data?.detail || "Failed to load tickets.");
         setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [status, q, cursor, reloadKey]);
+  }, [status, q, cursor, reloadKey,capture,requestConfig,locked]);
 
+  if(locked)return <p>Support details are locked. Reopen in your current context.</p>;
   return (
     <div className="max-w-6xl mx-auto" data-testid="admin-support-page">
       <div className="mb-6">

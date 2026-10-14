@@ -1,0 +1,50 @@
+import React from 'react';
+import {act,render,screen,fireEvent,waitFor} from '@testing-library/react';
+import ConfirmActionModal from './ConfirmActionModal';
+import useProtectedDraft from '../../hooks/useProtectedDraft';
+import {api} from '../../lib/api';
+let mockUser,options;
+jest.mock('../../context/AuthContext',()=>({useAuth:()=>({user:mockUser})}));
+jest.mock('../../lib/api',()=>({activeBarn:{get:()=>null},api:{get:jest.fn(),post:jest.fn()}}));
+jest.mock('../../hooks/useProtectedDraft',()=>({__esModule:true,default:jest.fn()}));
+const props={open:true,subjectId:'target-a',action:'reject',title:'Reject application',confirmLabel:'Reject',noteLabel:'Reason',noteRequired:true,onConfirm:jest.fn(),onCancel:jest.fn()};
+beforeEach(()=>{jest.clearAllMocks();mockUser={id:'admin',barn_id:'own',platform_role:'super_admin'};api.get.mockResolvedValue({data:{source_version:'source'}});useProtectedDraft.mockImplementation(o=>{options=o;return {ready:true,status:'ready',preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true),guardLeave:f=>f()};});});
+test('restoring a reason requires a new explicit confirmation and exact target command',async()=>{
+  api.post.mockImplementation((url,b)=>Promise.resolve({data:{state:'completed',adapter:'admin_user_action_editor',action:'reject',request_id:b.request_id,result:{id:'target-a',ok:true}}}));
+  render(<ConfirmActionModal {...props}/>);await waitFor(()=>expect(api.get).toHaveBeenCalled());
+  act(()=>options.onRestore({form:{note:'Retained explanation'},baseVersion:'source'}));
+  expect(screen.getByTestId('admin-confirm-note')).toHaveValue('Retained explanation');expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId('admin-confirm-submit'));await waitFor(()=>expect(props.onConfirm).toHaveBeenCalledTimes(1));
+  expect(api.post).toHaveBeenCalledWith('/editor-commands/admin_user_action_editor/reject',expect.objectContaining({context:{subject_id:'target-a',record_id:'reject',source_version:'everyday-editor:v1'},data:{review_note:'Retained explanation'}}),{_expectedUser:'admin',_expectedBarn:'own'});
+});
+test('switching target while a command is in flight cannot clear or acknowledge the new target',async()=>{
+  let resolve;api.post.mockImplementation(()=>new Promise(r=>{resolve=r;}));
+  const view=render(<ConfirmActionModal {...props}/>);await waitFor(()=>expect(api.get).toHaveBeenCalled());
+  fireEvent.change(screen.getByTestId('admin-confirm-note'),{target:{value:'Old target reason'}});fireEvent.click(screen.getByTestId('admin-confirm-submit'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));const b=api.post.mock.calls[0][1];
+  view.rerender(<ConfirmActionModal {...props} subjectId='target-b'/>);
+  await act(async()=>resolve({data:{state:'completed',adapter:'admin_user_action_editor',action:'reject',request_id:b.request_id,result:{id:'target-a',ok:true}}}));
+  expect(props.onConfirm).not.toHaveBeenCalled();expect(screen.getByTestId('admin-confirm-note')).toHaveValue('');expect(screen.getByTestId('admin-confirm-submit')).toBeDisabled();
+});
+test('revoking the platform role locks the currently open form immediately',async()=>{
+  const view=render(<ConfirmActionModal {...props}/>);await waitFor(()=>expect(api.get).toHaveBeenCalled());
+  fireEvent.change(screen.getByTestId('admin-confirm-note'),{target:{value:'Private'}});
+  mockUser={...mockUser,platform_role:'read_only_auditor'};view.rerender(<ConfirmActionModal {...props}/>);
+  expect(screen.getByTestId('admin-confirm-submit')).toBeDisabled();expect(screen.getByTestId('admin-confirm-note')).toHaveValue('');expect(api.post).not.toHaveBeenCalled();
+});
+
+test('changing ticket status preserves a separate unsent note and freezes it during submission',async()=>{
+  const AdminSupportDrawer=require('./AdminSupportDrawer').default;
+  api.get.mockImplementation(url=>Promise.resolve({data:url.includes('/editor-sources/')?{source_version:'source'}:{ticket:{id:'ticket',status:'new',subject:'Help',internal_notes:[]},recent_activity:[]}}));
+  let resolve;api.post.mockImplementation(()=>new Promise(r=>{resolve=r;}));
+  render(<AdminSupportDrawer open ticketRef='st_ticket' onClose={()=>{}}/>);
+  await waitFor(()=>expect(screen.getByTestId('admin-support-status-resolved')).not.toBeDisabled());
+  fireEvent.change(screen.getByTestId('admin-support-note-input'),{target:{value:'Still composing this note'}});
+  fireEvent.click(screen.getByTestId('admin-support-status-resolved'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));
+  expect(screen.getByTestId('admin-support-note-input')).toBeDisabled();
+  const [url,body]=api.post.mock.calls[0];expect(url).toBe('/editor-commands/admin_support_editor/status');expect(body.context.record_id).toBe('status');
+  await act(async()=>resolve({data:{state:'completed',adapter:'admin_support_editor',action:'status',request_id:body.request_id,result:{id:'st_ticket',ok:true}}}));
+  expect(screen.getByTestId('admin-support-note-input')).toHaveValue('Still composing this note');
+  expect(api.post).toHaveBeenCalledTimes(1);
+});

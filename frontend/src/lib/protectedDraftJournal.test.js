@@ -106,8 +106,8 @@ test("reopen requires authenticated API access and restores ciphertext without a
   expect(stored).not.toContain("secret hay notes"); expect(stored).not.toContain(rawKey); expect(stored).not.toContain("key_b64");
   const next = new ProtectedDraftSession({ api: f.api, journal: f.journal });
   expect((await open(next)).value).toEqual({ sourceText: "secret hay notes", prompt: "untouched" });
-  expect(f.api.post).toHaveBeenCalledTimes(2);
-  expect(f.api.post.mock.calls.every(([path]) => path === "/recovery-drafts/open")).toBe(true);
+  expect(f.api.post.mock.calls.filter(([path])=>path==="/recovery-drafts/open")).toHaveLength(2);
+  expect(f.api.post.mock.calls.every(([path]) => path === "/recovery-drafts/open" || path.endsWith("/branches"))).toBe(true);
   await next.seal();
 });
 
@@ -150,7 +150,7 @@ test("known domain completion writes an encrypted receipt marker without deletin
   expect(await f.session.complete()).toBe(true);
   expect(await decryptDraft(key, binding, f.server.snapshot)).toEqual({ _recovery_completed: true });
   expect(f.server.deleted).toBe(false); expect([...f.records.values()].some((record) => record.completed)).toBe(true);
-  expect(f.api.post.mock.calls).toHaveLength(1);
+  expect(f.api.post.mock.calls.filter(([path])=>!path.endsWith("/branches"))).toHaveLength(1);
 });
 
 test("failed completion mirror leaves a receipt and authorized reopen resumes fresh without re-submitting", async () => {
@@ -164,7 +164,7 @@ test("failed completion mirror leaves a receipt and authorized reopen resumes fr
   const next = new ProtectedDraftSession({ api: f.api, journal: f.journal });
   expect((await open(next)).restored).toBe(false);
   expect(f.api.delete).not.toHaveBeenCalled();
-  expect(f.api.post.mock.calls.every(([path]) => path === "/recovery-drafts/open")).toBe(true);
+  expect(f.api.post.mock.calls.every(([path]) => path === "/recovery-drafts/open" || path.endsWith("/branches"))).toBe(true);
 });
 
 test("sealing drops keys/plaintext and refuses later writes", async () => {
@@ -271,7 +271,7 @@ test("reconnect after an offline failure mirrors ciphertext without a domain com
   f.api.put.mockImplementation(realPut); await f.session.retryMirror();
   expect(f.states.at(-1).status).toBe("account");
   expect(await decryptDraft(f.session.key, binding, f.server.snapshot)).toEqual({ sourceText: "offline final character" });
-  expect(f.api.post.mock.calls.map(([url]) => url)).toEqual(["/recovery-drafts/open"]);
+  expect(f.api.post.mock.calls.map(([url]) => url).filter(url=>!url.endsWith("/branches"))).toEqual(["/recovery-drafts/open"]);
   await f.session.seal();
 });
 test("online retry is not lost when the preceding offline mirror is still in flight", async () => {

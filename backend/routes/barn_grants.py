@@ -56,4 +56,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("barn_grant.revoked", user, request, row)
         return row
 
+    from core.access_editor_commands import register as register_access_editors
+    register_access_editors(router, db, get_current_user, "barn_grants", locals())
+
+    from core.care_editor_commands import register_source
+    for name in ("access_guardian_selection", "access_contact_selection"):
+        register_source(router, db, get_current_user, name)
     return router

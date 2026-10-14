@@ -1,0 +1,26 @@
+"""One in-flight invitation per facility and normalized address.
+
+A unique Mongo _id reserves the destination before an invitation or email is
+created. Uncertain writes retain their slot; only a proven terminal invitation
+allows a new operation. Historical invitation documents are not rewritten.
+"""
+import hashlib
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
+
+COLLECTION = 'invitation_destination_claims'
+
+async def reserve(db, barn_id, email, invitation_id):
+    key = hashlib.sha256((barn_id + '\0' + email.strip().lower()).encode()).hexdigest()
+    row = {'_id': key, 'barn_id': barn_id, 'invitation_id': invitation_id}
+    try:
+        await db[COLLECTION].insert_one(row)
+        return
+    except DuplicateKeyError:
+        previous = await db[COLLECTION].find_one({'_id': key})
+    prior = await db.invites.find_one({'id': previous['invitation_id'], 'barn_id': barn_id}, {'status': 1})
+    if not prior or prior.get('status') not in {'revoked', 'accepted', 'expired'}:
+        raise HTTPException(409, 'An invitation to this address is pending or awaiting a verified outcome. Review it before sending another.')
+    result = await db[COLLECTION].update_one({'_id': key, 'invitation_id': previous['invitation_id']}, {'$set': {'invitation_id': invitation_id}})
+    if not result.matched_count:
+        raise HTTPException(409, 'Another invitation is already being prepared for this address.')

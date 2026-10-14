@@ -15,6 +15,8 @@ when it ends. Owners read their own horse's order.
 from __future__ import annotations
 
 import uuid
+from core import care_editor_commands
+
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -109,7 +111,7 @@ async def list_misses(db, barn_id: str, *, include_acknowledged: bool = False, l
 
 async def acknowledge_miss(db, miss: Dict[str, Any], user: Dict[str, Any], *, reason: str, action_taken: str) -> Dict[str, Any]:
     now = _iso(_now())
-    await db.care_misses.update_one({"id": miss["id"]}, {"$set": {
+    await care_editor_commands.update_one(db, "care_misses", {"id": miss["id"]}, {"$set": {
         "acknowledged_at": now, "acknowledged_by_user_id": user.get("id"), "acknowledged_by_name": user.get("full_name"),
         "reason": reason[:1000], "action_taken": action_taken[:1000],
     }})
@@ -140,7 +142,7 @@ async def start_stall_rest(db, horse: Dict[str, Any], user: Dict[str, Any], *, r
         "created_at": now,
     }
     await db.stall_rest_orders.insert_one(order)
-    await db.horses.update_one({"id": horse["id"]}, {"$set": {
+    await care_editor_commands.update_one(db, "horses", {"id": horse["id"]}, {"$set": {
         "status": "stall_rest",
         "stall_rest": {"order_id": order["id"], "reason": order["reason"], "review_date": review_date, "restrictions": order["restrictions"], "started_at": order["started_at"]},
         "updated_at": now,
@@ -151,10 +153,10 @@ async def start_stall_rest(db, horse: Dict[str, Any], user: Dict[str, Any], *, r
 
 async def end_stall_rest(db, horse: Dict[str, Any], order: Dict[str, Any], user: Dict[str, Any], *, reason: str, outcome: str) -> Dict[str, Any]:
     now = _iso(_now())
-    await db.stall_rest_orders.update_one({"id": order["id"]}, {"$set": {
+    await care_editor_commands.update_one(db, "stall_rest_orders", {"id": order["id"]}, {"$set": {
         "ended_at": now, "ended_by_user_id": user.get("id"), "ended_by_name": user.get("full_name"),
         "end_reason": reason[:1000], "outcome": outcome,
     }})
     restored = order.get("previous_status") if order.get("previous_status") not in (None, "stall_rest") else "active"
-    await db.horses.update_one({"id": horse["id"]}, {"$set": {"status": "rehab" if outcome == "to_rehab" else restored, "updated_at": now}, "$unset": {"stall_rest": ""}})
+    await care_editor_commands.update_one(db, "horses", {"id": horse["id"]}, {"$set": {"status": "rehab" if outcome == "to_rehab" else restored, "updated_at": now}, "$unset": {"stall_rest": ""}})
     return await db.stall_rest_orders.find_one({"id": order["id"]}, {"_id": 0})

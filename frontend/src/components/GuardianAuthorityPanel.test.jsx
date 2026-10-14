@@ -1,5 +1,15 @@
 // G1 WS-E (HLF-114): a manager restricts a guardian's lesson authority with a reason and an order reference.
 import React from "react";
+const mockAccessExecute = jest.fn();
+const mockAccessForms = {};
+jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => {
+  mockAccessForms[options.name] = options;
+  return { disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, read: require("../lib/api").api.get,
+    guardLeave: action => action(), execute: async (action, data) => { const result = await mockAccessExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
+  };
+} }));
+beforeEach(() => { mockAccessExecute.mockReset(); mockAccessExecute.mockResolvedValue({ data: { ok: true } }); });
+
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
@@ -22,5 +32,5 @@ test("restricts the LESSON_PARTICIPATION scope with a reason and reference", asy
   fireEvent.change(screen.getByTestId("guardian-link-reason-l1"), { target: { value: "Court order limits lesson decisions" } });
   fireEvent.change(screen.getByTestId("guardian-link-evidence-l1"), { target: { value: "FC-2026-0912" } });
   fireEvent.click(screen.getByTestId("guardian-link-restrict-confirm-l1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/student-profiles/s1/guardian-links/l1/restrict", { restricted_scopes: ["LESSON_PARTICIPATION"], disputed: false, reason: "Court order limits lesson decisions", evidence_reference: "FC-2026-0912" }));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("restrict", { link_id: "l1", restricted_scopes: ["LESSON_PARTICIPATION"], disputed: false, reason: "Court order limits lesson decisions", evidence_reference: "FC-2026-0912" }));
 });

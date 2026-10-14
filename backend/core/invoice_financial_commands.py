@@ -16,7 +16,9 @@ FIELDS = ("status", "total", "currency", "owner_id", "payer_assignment_id", "pay
           "billing_agreement_id", "payer_change_revision", "financial_revision", "financial_command",
           "amount_remaining", "amount_paid", "paid_amount", "credit_applied", "allocations", "payment_allocations",
           "settlement_status", "payment_pending", "stripe_checkout_session_id", "stripe_payment_intent_id",
-          "returned_payment_fee_due_cents", "refunded_amount", "refunds", "due_date")
+          "returned_payment_fee_due_cents", "refunded_amount", "refunds", "due_date", "financial_ledger",
+          "issuer_kind", "issuer_id", "issuer_payee_user_id", "issuer_connect_account_id", "trainer_program_id",
+          "trainer_agreement_id", "trainer_agreement_version", "agreement_source_hash", "beneficiary", "service_from", "service_through")
 
 
 def available_filter():

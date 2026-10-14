@@ -15,7 +15,7 @@ export const operationError = (error, fallback = "The action could not be confir
 export function useOperationalContext(onLock) {
   const { user } = useAuth() || {};
   const barnId = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || null;
-  const identity = JSON.stringify([user?.id, barnId]);
+  const identity = JSON.stringify([user?.id, barnId, user?.role, user?.platform_role]);
   const initialIdentity = useRef(identity);
   const generation = useRef(0);
   const live = useRef(true);
@@ -49,20 +49,21 @@ export default function useOperationalRecovery({ adapter, subjectId, action, for
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [epoch, setEpoch] = useState(0);
+  const [lastResult, setLastResult] = useState(null);
   const gate = useRef(false);
   const scope = useOperationalContext(() => {
-    gate.current = false; setBusy(false); setPending(null); setError("");
+    gate.current = false; setBusy(false); setPending(null); setError(""); setLastResult(null);
     setForm(emptyForm); onLock?.();
   });
-  const value = (pending = pendingCreate) => ({ ...(csv ? { csvText: form } : { form }), baseVersion, pendingCreate: pending });
+  const value = (pending = pendingCreate, result = lastResult) => ({ ...(csv ? { csvText: form, lastResult: result } : { form }), baseVersion, pendingCreate: pending });
   const recovery = useProtectedDraft({ adapter, subjectId: subjectId || scope.barnId, sourceVersion: "operational-onboarding:v1", enabled: enabled && !scope.locked,
     value: value(), resetToken: epoch, label,
     onRestore: saved => {
       setForm(csv ? saved.csvText || "" : { ...emptyForm, ...saved.form });
-      setBaseVersion?.(saved.baseVersion || "new"); setPending(saved.pendingCreate || null); setError(""); onRestore?.();
+      setBaseVersion?.(saved.baseVersion || "new"); setPending(saved.pendingCreate || null); setLastResult(saved.lastResult || null); setError(""); onRestore?.(saved);
     },
     onLock: scope.lock,
-    onDiscard: () => { setForm(emptyForm); setPending(null); setError(""); onDiscard?.(); },
+    onDiscard: () => { setForm(emptyForm); setPending(null); setLastResult(null); setError(""); onDiscard?.(); },
     // Leaving can retain or discard a draft. It cannot infer confirmation for
     // invite delivery, sharing, CSV review or any other business write.
     onSubmit: async () => { setError("Review this form and use its save or action button before leaving."); return false; },
@@ -75,9 +76,9 @@ export default function useOperationalRecovery({ adapter, subjectId, action, for
     if (!valid) throw new Error("This action is still awaiting a verified receipt. Check again without submitting another action.");
     const retained = Boolean(retainOnSuccess?.(result));
     if (retained) {
-      await recovery.preserve(value(null));
+      await recovery.preserve(value(null, csv ? result : null));
       if (!current()) return false;
-      setPending(null);
+      setPending(null); if (csv) setLastResult(result);
     } else {
       await recovery.complete();
       if (!current()) return false;
@@ -125,5 +126,13 @@ export default function useOperationalRecovery({ adapter, subjectId, action, for
     }
     finally { if (current()) { gate.current = false; setBusy(false); } }
   };
-  return { ...scope, recovery, pending: Boolean(pendingCreate), busy, error, submit, check, setError, disabled: scope.locked || busy || Boolean(pendingCreate) };
+  const startNewImport = async () => {
+    if (!csv || gate.current || scope.locked || pendingCreate || !lastResult || ["held", "errors", "pending", "not_started"].some(key => lastResult[key] > 0)) return false;
+    gate.current = true; setBusy(true); const current = scope.capture();
+    try {
+      if (!await recovery.complete() || !current()) return false;
+      setForm(emptyForm); setLastResult(null); setError(""); setEpoch(n => n + 1); return true;
+    } finally { if (current()) { gate.current = false; setBusy(false); } }
+  };
+  return { ...scope, startNewImport, recovery, lastResult, pendingAttempt: pendingCreate, pending: Boolean(pendingCreate), busy, error, submit, check, setError, disabled: scope.locked || busy || Boolean(pendingCreate) };
 }

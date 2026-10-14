@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { api, money } from "../lib/api";
+import useFinanceEditor from "../hooks/useFinanceEditor";
+import FinanceRecovery from "./FinanceRecovery";
 import { Card, StatusPill } from "./Primitives";
 
 // Monthly charges from the barn's catalogue (approved 27 Sep 2026). A charge
@@ -22,16 +24,27 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   const [move, setMove] = useState({ horse_id: "", to_catalog_item_id: "", effective_date: todayIso() });
   const [movePreview, setMovePreview] = useState(null);
 
-  const load = () => api.get("/recurring-charges").then((r) => setCharges(Array.isArray(r.data) ? r.data : [])).catch(() => setCharges([]));
-  useEffect(() => {
-    load();
-    api.get("/invoices/payers").then((r) => setPayers(Array.isArray(r.data) ? r.data : [])).catch(() => setPayers([]));
-    api.get("/horses").then((r) => setHorses(Array.isArray(r.data) ? r.data : [])).catch(() => setHorses([]));
-    api.get("/billing/settings").then((r) => setSettings(r.data && typeof r.data === "object" && !Array.isArray(r.data) ? r.data : null)).catch(() => setSettings(null));
-  }, []);
-  useEffect(() => {
-    api.get("/billing/catalog").then((r) => setCatalog(Array.isArray(r.data) ? r.data : [])).catch(() => setCatalog([]));
-  }, [catalogVersion]);
+  const privateForm = useMemo(() => ({ form, picked, move, open, moveOpen }), [form, picked, move, open, moveOpen]);
+  const editor = useFinanceEditor({ adapter: "finance_recurring", form: privateForm,
+    emptyForm: { form: { owner_id: "", horse_id: "", day_of_month: "1", start_date: todayIso(), due_days: "7" }, picked: [], move: { horse_id: "", to_catalog_item_id: "", effective_date: todayIso() }, open: false, moveOpen: false },
+    setForm: (value) => { setForm(value.form); setPicked(value.picked); setMove(value.move); setOpen(value.open); setMoveOpen(value.moveOpen); },
+    label: "Monthly charges and board moves", retainOnSuccess: () => true, onRestore: () => setMovePreview(null),
+    onLock: () => { setCharges(null); setPayers([]); setHorses([]); setCatalog([]); setSettings(null); setMovePreview(null); },
+    onSuccess: () => { setMovePreview(null); return load(); } });
+  const { capture, requestConfig, setError: setRecoveryError } = editor;
+  const load = useCallback(async () => {
+    const current = capture();
+    try {
+      const results = await Promise.all(["/recurring-charges", "/invoices/payers", "/horses", "/billing/settings", "/billing/catalog"].map(path => api.get(path, requestConfig)));
+      if (!current()) return;
+      setCharges(Array.isArray(results[0].data) ? results[0].data : []);
+      setPayers(Array.isArray(results[1].data) ? results[1].data : []);
+      setHorses(Array.isArray(results[2].data) ? results[2].data : []);
+      setSettings(results[3].data);
+      setCatalog(Array.isArray(results[4].data) ? results[4].data : []);
+    } catch { if (current()) setRecoveryError("Monthly billing sources are unavailable. Existing inputs are retained."); }
+  }, [capture, requestConfig, setRecoveryError]);
+  useEffect(() => { load(); }, [load, catalogVersion]);
 
   const fail = (err, fallback) => toast.error(err?.response?.data?.detail || fallback);
   const owners = payers;
@@ -54,17 +67,18 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
     e.preventDefault();
     const items = monthly.filter((c) => picked.includes(c.id)).map((c) => ({ description: c.description, quantity: 1, unit_amount: Number(c.unit_amount), catalog_item_id: c.id }));
     if (!form.owner_id || items.length === 0) { toast.error("Choose a payer and at least one monthly item."); return; }
+    if (!/^\d+$/.test(form.day_of_month) || Number(form.day_of_month)<1 || Number(form.day_of_month)>28 || !/^\d+$/.test(form.due_days) || !Number.isSafeInteger(Number(form.due_days))) { toast.error("Enter a bill day from 1 to 28 and whole due days. Your inputs are retained."); return; }
     setBusy(true);
     try {
-      await api.post("/recurring-charges", {
+      if (!await editor.execute("create", { payload: {
         owner_id: form.owner_id, horse_id: form.horse_id || null,
         ...(selectedPayer?.payer_assignment_id ? { payer_assignment_id: selectedPayer.payer_assignment_id,
           payer_assignment_version: selectedPayer.payer_assignment_version, horse_id: selectedPayer.horse_id || null,
           rider_id: selectedPayer.rider_id || null, student_profile_id: selectedPayer.student_profile_id || null,
           billing_agreement_id: selectedPayer.billing_agreement_id } : {}),
         description: items.map((i) => i.description).join(", "), items,
-        day_of_month: Number(form.day_of_month) || 1, start_date: form.start_date || todayIso(), due_days: Number(form.due_days) || 0,
-      });
+        day_of_month: Number(form.day_of_month), start_date: form.start_date || todayIso(), due_days: Number(form.due_days),
+      } })) return;
       toast.success(`Monthly charge set up for ${names.owner[form.owner_id] || "the owner"}`);
       setForm({ owner_id: "", horse_id: "", day_of_month: "1", start_date: todayIso(), due_days: "7" });
       setPicked([]); setOpen(false);
@@ -73,7 +87,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   };
 
   const stop = async (rc) => {
-    try { await api.post(`/recurring-charges/${rc.id}/deactivate`, {}); toast.success("Monthly charge stopped. Invoices already issued are unchanged."); await load(); }
+    try { if (!await editor.execute("stop", { target_id: rc.id, payload: {} })) return; toast.success("Monthly charge stopped. Invoices already issued are unchanged."); await load(); }
     catch (err) { fail(err, "Could not stop the charge."); }
   };
 
@@ -84,14 +98,14 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   const moveBody = () => ({ horse_id: move.horse_id, to_catalog_item_id: move.to_catalog_item_id, effective_date: move.effective_date || todayIso() });
   const previewMove = async () => {
     if (!move.horse_id || !move.to_catalog_item_id) { toast.error("Choose a horse and the board level it moved to."); return; }
-    try { const { data } = await api.post("/billing/board-moves/preview", moveBody()); setMovePreview(data); }
+    try { const current = editor.capture(); const { data } = await api.post("/billing/board-moves/preview", moveBody(), editor.requestConfig); if (current()) setMovePreview(data); }
     catch (err) { setMovePreview(null); fail(err, "Could not preview the move."); }
   };
   const recordMove = async () => {
     setBusy(true);
     try {
-      const { data } = await api.post("/billing/board-moves", moveBody());
-      toast.success(`${data.message} The owner has been told.`);
+      if (!await editor.execute("board_move", { payload: moveBody() })) return;
+      toast.success("Board move recorded. Review the invoice and notification records for their current status.");
       setMove({ horse_id: "", to_catalog_item_id: "", effective_date: todayIso() }); setMovePreview(null); setMoveOpen(false);
       await load();
     } catch (err) { fail(err, "Could not record the move."); } finally { setBusy(false); }
@@ -101,8 +115,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   // keeps working either way.
   const setAuto = async (on) => {
     try {
-      const { data } = await api.put("/billing/settings", { auto_generate_monthly: on });
-      setSettings(data);
+      if (!await editor.execute("settings", { payload: { auto_generate_monthly: on } })) return;
       toast.success(on ? "Monthly invoices will now generate and send on each charge's bill day." : "Automatic generation is off. Use the button to generate this month's invoices.");
     } catch (err) { fail(err, "Could not change the setting."); }
   };
@@ -110,22 +123,27 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   const generate = async () => {
     setBusy(true);
     try {
-      const { data } = await api.post("/admin/recurring-charges/run", {});
+      const result = await editor.execute("generate", { payload: {} });
+      if (!result) return;
+      const { data } = result;
       const n = data.generated_count || 0;
-      toast.success(data.held_count ? `${n} invoices generated; ${data.held_count} charges held for billing responsibility review.` : n === 0 ? "No new invoices generated. Check charge dates and eligibility." : `${n} invoice${n === 1 ? "" : "s"} generated for ${data.period}. Review delivery status on each invoice.`);
+      toast.success(data.held_count ? `${n} invoices generated; ${data.held_count} charges held for billing responsibility review.` : n === 0 ? "No new invoices generated. Check charge dates and eligibility." : `${n} invoice${n === 1 ? "" : "s"} generated. Review delivery status on each invoice.`);
       onGenerated?.();
     } catch (err) { fail(err, "Could not generate this month's invoices."); } finally { setBusy(false); }
   };
 
   const input = "w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none text-[14px] min-h-[44px]";
   const label = "text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft mb-1 block";
+  if (editor.locked) return <p>Protected monthly billing inputs are locked. Reopen after signing in.</p>;
   return (
     <Card className="mb-8" data-testid="barn-recurring">
+      <FinanceRecovery editor={editor} />
+      <fieldset disabled={editor.disabled}>
       <div className="flex items-center justify-between gap-3 flex-wrap mb-1">
         <h2 className="font-display text-2xl">Monthly charges</h2>
         <div className="flex items-center gap-2">
-          <button type="button" className="btn-secondary text-[12.5px]" onClick={() => setOpen((v) => !v)} data-testid="recurring-toggle">{open ? "Close" : "New monthly charge"}</button>
-          <button type="button" className="btn-secondary text-[12.5px]" onClick={() => { setMoveOpen((v) => !v); setMovePreview(null); }} data-testid="board-move-toggle">{moveOpen ? "Close" : "Move board level"}</button>
+          <button type="button" className="btn-secondary text-[12.5px]" onClick={() => open ? editor.guardLeave(() => setOpen(false)) : setOpen(true)} data-testid="recurring-toggle">{open ? "Close" : "New monthly charge"}</button>
+          <button type="button" className="btn-secondary text-[12.5px]" onClick={() => moveOpen ? editor.guardLeave(() => { setMoveOpen(false); setMovePreview(null); }) : setMoveOpen(true)} data-testid="board-move-toggle">{moveOpen ? "Close" : "Move board level"}</button>
           <button type="button" disabled={busy} className="btn-primary text-[12.5px] disabled:opacity-50" onClick={generate} data-testid="recurring-generate">Generate this month&apos;s invoices</button>
         </div>
       </div>
@@ -188,9 +206,9 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
                 </label>
               ))}
             </div></div>
-          <div><span className={label}>Bill on day</span><input type="number" min="1" max="28" value={form.day_of_month} onChange={(e) => setForm({ ...form, day_of_month: e.target.value })} className={input} aria-label="Day of month" data-testid="recurring-day" /></div>
+          <div><span className={label}>Bill on day</span><input type="text" inputMode="decimal" min="1" max="28" value={form.day_of_month} onChange={(e) => setForm({ ...form, day_of_month: e.target.value })} className={input} aria-label="Day of month" data-testid="recurring-day" /></div>
           <div><span className={label}>Starts</span><input type="date" value={form.start_date} onChange={(e) => setForm({ ...form, start_date: e.target.value })} className={input} aria-label="Start date" data-testid="recurring-start" /></div>
-          <div><span className={label}>Due after (days)</span><input type="number" min="0" value={form.due_days} onChange={(e) => setForm({ ...form, due_days: e.target.value })} className={input} aria-label="Due days" data-testid="recurring-due" /></div>
+          <div><span className={label}>Due after (days)</span><input type="text" inputMode="decimal" min="0" value={form.due_days} onChange={(e) => setForm({ ...form, due_days: e.target.value })} className={input} aria-label="Due days" data-testid="recurring-due" /></div>
           <div className="flex items-end"><button type="submit" disabled={busy} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="recurring-submit">Set up monthly charge</button></div>
         </form>
       )}
@@ -212,6 +230,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
           </div>
         );
       })}
+      </fieldset>
     </Card>
   );
 }

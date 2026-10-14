@@ -1,12 +1,14 @@
+jest.mock("../../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => ({ files: [], ready: true, preserve: jest.fn().mockResolvedValue(true), restore: jest.fn(), error: "", busy: false }) }));
 // G1 WS-D5: the shared import panel shows the API's row review, blocks the
 // commit on errors, and sends the reviewed rows back with reviewed: true.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "manager", barn_id: "barn" } }) }));
-jest.mock("../../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({ status: "account", ready: true, preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true) }) }));
+let mockRecoveryOptions;
+jest.mock("../../hooks/useProtectedDraft", () => ({ __esModule: true, default: options => {mockRecoveryOptions=options;return { status: "account", ready: true, preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true) };} }));
 jest.mock("../../lib/api", () => ({ activeBarn: { get: () => null }, api: { get: jest.fn(), post: jest.fn() }, track: jest.fn() }));
 
 import { toast } from "sonner";
@@ -36,7 +38,7 @@ async function pasteAndPreview(text = "full_name,age\nGrown Rider,34\nTeen Rider
   await userEvent.click(screen.getByTestId("riders-csv-preview"));
 }
 
-beforeEach(() => { api.post.mockReset(); toast.error.mockReset(); });
+beforeEach(() => { api.get.mockReset(); api.post.mockReset(); toast.error.mockReset(); });
 
 test("preview lists every row with its status and the held row's reason", async () => {
   api.post.mockResolvedValueOnce({ data: previewResponse() });
@@ -86,4 +88,18 @@ test("previewing with nothing pasted never calls the API", async () => {
   await userEvent.click(screen.getByTestId("riders-csv-preview"));
   expect(api.post).not.toHaveBeenCalled();
   expect(screen.getByRole("alert")).toHaveTextContent("Paste or upload a CSV first");
+});
+
+test("late results from an older import cannot replace current counts or original row numbers",async()=>{
+  let finishOld;
+  api.get.mockImplementation(url=>url.includes('/old-batch')?new Promise(resolve=>{finishOld=resolve;}):Promise.resolve({data:{created:1,rows:[{index:0,state:'created'}],source_indexes:[7]}}));
+  render(<CsvImportPanel kind="riders" label="riders"/>);
+  await act(async()=>mockRecoveryOptions.onRestore({csvText:'old',lastResult:{batch_id:'old-batch',created:2,skipped:0,held:0,errors:0},pendingCreate:null}));
+  await waitFor(()=>expect(finishOld).toBeDefined());
+  await act(async()=>mockRecoveryOptions.onRestore({csvText:'current',lastResult:{batch_id:'new-batch',created:1,skipped:0,held:0,errors:0},pendingCreate:null}));
+  await screen.findByText('Row 8: created');
+  await act(async()=>finishOld({data:{created:99,rows:[{index:0,state:'created'}]}}));
+  expect(screen.getByTestId('riders-csv-results')).toHaveTextContent('1 created');
+  expect(screen.getByTestId('riders-csv-results')).not.toHaveTextContent('99 created');
+  expect(screen.getByTestId('riders-csv-text')).toHaveValue('current');
 });
