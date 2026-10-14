@@ -23,11 +23,12 @@ Builder: Claude Code. Reviewer: Codex. The Founder ran both helpers. This record
 | Role removed | `backend/scripts/bootstrap_platform_admin.py` set the platform role to none; audit row `admin.platform_role.bootstrap` written |
 | Sessions ended | `apg_staging_operator_sessions.py end`: 0 refresh tokens to revoke, `session_version` bumped; audit row `admin.staging_operator.sessions_ended` |
 | After | `platform_role: null`, active refresh tokens 0 |
-| Verification in that run | **not performed**: the helper's check sign-in failed on a newline appended to the password (helper bug, since replaced). No 403 result was produced that day |
+| Verification in that run | **not performed**: the helper's check sign-in failed on a newline appended to the password. No 403 result was produced that day. The successful verification is the separate 14 Oct run below |
+| Archived helper | `session_helpers/apg_staging_operator_demote.sh` is the retained helper snapshot **with the newline correction already present**; it is not byte-for-byte the version that produced the 13 Oct failure. Its verification step was superseded by `backend/scripts/apg_staging_operator_verify.py` |
 
 ## Verification (14 Oct 2026, 13:59:21Z to 13:59:24Z; Founder ran the launcher for `backend/scripts/apg_staging_operator_verify.py` at `main` `a0abf68`)
 
-The script is the one Codex approved at `c654f05` (#408; `git diff c654f05 a0abf68` empty). It makes bounded authentication writes: one sign-in and the sign-out of exactly that session, each with its audit row. Full summary: `STAGING_OPERATOR_DEMOTION_VERIFY_329a0c37_2026-10-14.json` (run id `329a0c37707c4235aac8fdf1fa168154`; the summary carries no token, password, connection string or IP address).
+The script is the one Codex approved at `c654f05` (#408; `git diff c654f05 a0abf68` empty). It makes bounded authentication writes: one sign-in and the sign-out of exactly that session. Both authentication routes attempt audit writes; this verifier run did not check whether those audit rows persisted. Full summary: `STAGING_OPERATOR_DEMOTION_VERIFY_329a0c37_2026-10-14.json` (run id `329a0c37707c4235aac8fdf1fa168154`; the summary carries no token, password, connection string or IP address).
 
 | Check | Result |
 |---|---|
@@ -41,7 +42,7 @@ The script is the one Codex approved at `c654f05` (#408; `git diff c654f05 a0abf
 | Interrupts | none |
 | Exit status | **0 (PASS)**; all 18 checks PASS; no diagnostics |
 
-**Conclusion within this scope:** on the Gate D app-development service, the dedicated staging operator holds no platform role and is denied the admin portal (`/api/admin/portal/me` and Assist search both 403) when signed in as an ordinary account. The run left no session of its own behind.
+**Conclusion within this scope:** on the Gate D app-development service, the dedicated staging operator holds no platform role and is denied the admin portal (`/api/admin/portal/me` and Assist search both 403) when signed in as an ordinary account. The run left no new active refresh session of its own.
 
 **Limits:** two routes were probed, not every admin route; the denial is the server's 403 at the API, not a browser-flow observation (Directive 38 Part 0 found no web build that uses this API, see below); nothing is claimed about any other account, service or database.
 
