@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, fmtDate, activeBarn } from "../lib/api";
 import { sha256Hex, putToIntent } from "../lib/uploads";
@@ -34,11 +34,12 @@ function MessagingWorkspace({ user }) {
   });
   const sending = uploading || draft.busy;
 
-  const load = () => {
+  const requestContext = draft.requestContext;
+  const load = useCallback(() => {
     const version = generation.current;
-    return api.get("/messages", draft.requestContext).then(r => { if (version === generation.current) setMessages(Array.isArray(r.data) ? r.data : []); });
-  };
-  useEffect(() => { load(); }, []);
+    return api.get("/messages", requestContext).then(r => { if (version === generation.current) setMessages(Array.isArray(r.data) ? r.data : []); });
+  }, [requestContext]);
+  useEffect(() => { load(); }, [load]);
 
   const send = async (e) => {
     e?.preventDefault();

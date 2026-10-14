@@ -40,7 +40,7 @@ export default function useCommunicationDraft({ adapter, subjectId, recordId, so
         if (!current()) return false;
         setPending(null); setError(data.message || "The server declined this action. Review the input before submitting again."); return false;
       }
-      if (data?.state !== "completed") throw new Error("The receipt is not available yet. Your input remains held; check again before sending another action.");
+      if (data?.state !== "completed" || !data?.result?.id) throw new Error("The receipt is not available yet. Your input remains held; check again before sending another action.");
       return await finish(data.result, current);
     } catch (e) { if (current()) setError(e.message || "The receipt is not available yet. Your input remains held."); return false; }
     finally { if (current()) { locked.current = false; setBusy(false); } }

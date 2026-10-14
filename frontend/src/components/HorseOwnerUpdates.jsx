@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 import { api, fmtDate, activeBarn } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
@@ -40,14 +40,14 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
   const [busyId, setBusyId] = useState(null);
   const [editing, setEditing] = useState({});
 
-  const load = () => {
+  const load = useCallback(() => {
     const version = generation.current;
     api
       .get(`/owner-updates?horse_id=${horseId}`, requestContext)
       .then((r) => { if (version === generation.current) setItems(Array.isArray(r.data) ? r.data : []); })
       .catch(() => { if (version === generation.current) setItems([]); });
-  };
-  useEffect(load, [horseId]);
+  }, [horseId, requestContext]);
+  useEffect(load, [load]);
 
   const act = async (id, verb, label) => {
     const version = generation.current;

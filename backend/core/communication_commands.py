@@ -72,4 +72,4 @@ async def message_receipt(db, user, request_id):
     claim = await db.message_send_commands.find_one({'_id': key, 'actor_id': user['id'], 'barn_id': resolve_barn_id(user)})
     if not claim:
         raise HTTPException(404, 'Receipt not found')
-    return {'state': claim['state'], 'message': 'The send was declined. Review the current recipient and guardian requirements before sending again.' if claim['state'] == 'rejected' else 'The send outcome is not yet confirmed.'}
+    return {'state': 'rejected' if claim['state'] == 'rejected' else 'pending', 'message': 'The send was declined. Review the current recipient and guardian requirements before sending again.' if claim['state'] == 'rejected' else 'The send outcome is not yet confirmed.'}

@@ -182,3 +182,22 @@ def test_moved_horse_prevents_owner_update_replay_and_new_edit():
             assert (await api.get('/owner-updates/command-receipts/edit/move-check-123')).status_code==404
             assert (await api.get(path)).status_code==404
     asyncio.run(scenario())
+
+
+def test_completed_claim_without_message_record_stays_unconfirmed():
+    async def scenario():
+        async with database() as db:
+            body={'body':'Unavailable message'}
+            request_id='missing-message-123'
+            key=commands.request_key(ACTOR,request_id,'message')
+            await db.message_send_commands.insert_one({'_id':key,'actor_id':ACTOR['id'],'barn_id':ACTOR['barn_id'],'state':'completed','resource_id':'missing','fingerprint':commands.fingerprint(body)})
+            receipt=await commands.message_receipt(db,ACTOR,request_id)
+            assert receipt['state']=='pending' and 'result' not in receipt
+            async def no_replay(*args,**kwargs):
+                raise AssertionError('An unconfirmed prior send must never replay')
+            with pytest.raises(HTTPException) as held:
+                await commands.send_message_once(db,ACTOR,{**body,'request_id':request_id},None,new_id=lambda:'no-new-message',compose=no_replay)
+            assert held.value.status_code==409
+            assert held.value.detail['code']=='command_pending'
+            assert await db.messages.count_documents({})==0
+    asyncio.run(scenario())
