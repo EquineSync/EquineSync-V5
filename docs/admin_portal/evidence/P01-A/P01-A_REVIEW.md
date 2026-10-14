@@ -131,3 +131,14 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 | Effect | ADM-002 complete for its original Assist secret-exposure fix. The original evidence, the three manifests and the bounded mail conclusion are unchanged |
 | Still open | P01-I / F-P01A-1 (`PACKET_P01-I_F-P01A-1.md`, owner and acceptance criteria unchanged): required before APG-01 closes and before ADM-011 or the broader sensitive-read workflow is considered complete |
 | Not implied | APG-01 closure, production promotion, MFA policy (D-03), or the staging-operator decision |
+
+## Staging operator demoted and verified; verifier #408 (14 Oct 2026). Current
+
+| Item | Value |
+|---|---|
+| Founder decision | D-16 (13 Oct 2026): demote `UAT_PLATFORM_LOGIN_GATE_D` on Gate D app-development only, keep the account and vault item, verify and record |
+| Demotion | 13 Oct, Founder ran the helper: `support_admin` → none through the audited bootstrap (`admin.platform_role.bootstrap`); sessions ended (`admin.staging_operator.sessions_ended`); the helper's own 403 check did not run (newline bug) |
+| Verifier | `backend/scripts/apg_staging_operator_verify.py`, PR #408. Codex: REWORK at `f473cd3` (R-V01 to R-V04), REWORK at `d37759b` (R-V02/R-V03 remaining cases), **APPROVED at `c654f05`**. Squash auto-merge pinned to `c654f05`; merged as `a0abf68`, `git diff c654f05 a0abf68` empty. Packs: `reviews/codex_pr408_rework_f473cd3_2026-10-14/`, `reviews/codex_pr408_delta_rework_d37759b_2026-10-14/`, `reviews/codex_pr408_approval_c654f05_2026-10-14/` (13/13, 14/14 and 13/13 checksums OK) |
+| Verification | 14 Oct 13:59:21Z to 13:59:24Z, Founder ran the launcher at `a0abf68`: all 18 checks PASS, exit 0; no platform role before or after; `/api/admin/portal/me` 403, `/api/admin/portal/assist/search` 403; sign-out 200, session confirmed revoked; 0 new active sessions. Record `STAGING_OPERATOR_DEMOTION_2026-10-14.md`, summary `STAGING_OPERATOR_DEMOTION_VERIFY_329a0c37_2026-10-14.json` |
+| Pending | Cowork Directive 38B: application log lines for that window (two portal 403s, one login 200, one logout 200, no logout-all) |
+| Not implied | MFA policy (D-03), any role restoration, APG-01 closure, production promotion |
