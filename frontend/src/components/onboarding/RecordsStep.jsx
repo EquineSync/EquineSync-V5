@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api, track } from "../../lib/api";
 import { toast } from "sonner";
 import { Card } from "../Primitives";
-import { Plus, Trash2, Upload, Download, AlertTriangle } from "lucide-react";
+import { Plus, Upload, Download, AlertTriangle } from "lucide-react";
 import { Field, Select } from "./FormPrimitives";
+import useOperationalRecovery, { useOperationalContext } from "../../hooks/useOperationalRecovery";
+import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
+import { requestRecoveryLeave } from "../../lib/recoveryLifecycle";
 
 /**
  * CsvImportPanel — paste-or-upload, preview, then commit. Shared by every
@@ -19,59 +23,63 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
   const [csvText, setCsvText] = useState("");
   const [preview, setPreview] = useState(null);
   const [previewing, setPreviewing] = useState(false);
-  const [committing, setCommitting] = useState(false);
   const fileRef = useRef();
+  const previewGate = useRef(false);
+  const inputVersion = useRef(0);
   const noun = label || kind.replace(/_/g, " ");
-
+  const editor = useOperationalRecovery({ adapter: "onboarding_csv", subjectId: kind, action: `csv-${kind}`,
+    form: csvText, setForm: setCsvText, emptyForm: "", csv: true, label: `${noun} CSV import`,
+    retainOnSuccess: result => result.held > 0 || result.errors > 0,
+    onRestore: () => { inputVersion.current += 1; setCsvOpen(true); setPreview(null); },
+    onLock: () => { inputVersion.current += 1; setPreview(null); setPreviewing(false); if (fileRef.current) fileRef.current.value = ""; },
+    onDiscard: () => { inputVersion.current += 1; setPreview(null); if (fileRef.current) fileRef.current.value = ""; },
+    onSuccess: async (result) => {
+      const parts = [`Imported ${result.created} ${noun}`];
+      if (result.skipped) parts.push(`${result.skipped} skipped (duplicates)`);
+      if (result.held) parts.push(`${result.held} held for guardian review`);
+      if (result.errors) parts.push(`${result.errors} errors`);
+      const unfinished = result.held > 0 || result.errors > 0;
+      if (unfinished) editor.setError(`${parts.join(" · ")}. The original text is retained. Review the destination records and remove successfully imported rows from this text before a new preview. Some rows have no reliable duplicate identifier.`);
+      else toast.success(parts.join(" · "));
+      track("onboarding.csv_imported", { kind, created: result.created, skipped: result.skipped, held: result.held });
+      setCsvOpen(unfinished); setPreview(null); if (fileRef.current) fileRef.current.value = "";
+      await onImported?.(result);
+    },
+  });
+  // Leave room for JSON, encryption and envelope overhead. Oversize input is
+  // visible but cannot be submitted under a false recovery guarantee.
+  const oversized = new Blob([JSON.stringify(csvText)]).size > 180 * 1024;
+  const changeText = (text) => { inputVersion.current += 1; setCsvText(text); setPreview(null); onAnyChange(); };
   const handleFile = async (file) => {
-    if (!file) return;
-    const text = await file.text();
-    setCsvText(text);
-    setPreview(null);
+    if (!file || editor.disabled) return;
+    const current = editor.capture(); const version = ++inputVersion.current;
+    try { const text = await file.text(); if (current() && version === inputVersion.current) { setCsvText(text); setPreview(null); onAnyChange(); } }
+    catch { if (current()) editor.setError("The CSV file could not be read. Select it again or paste its text."); }
   };
-
   const doPreview = async () => {
-    if (!csvText.trim()) { toast.error("Paste or upload a CSV first"); return; }
-    setPreviewing(true);
+    if (previewGate.current || editor.disabled || oversized) return;
+    if (!csvText.trim()) { editor.setError("Paste or upload a CSV first"); return; }
+    previewGate.current = true; setPreviewing(true); const current = editor.capture(); const version = inputVersion.current;
     try {
-      const r = await api.post("/onboarding/csv-preview", { kind, csv_text: csvText });
-      setPreview(r.data);
-      onAnyChange();
-    } catch (e) {
-      const detail = e?.response?.data?.detail;
-      toast.error(typeof detail === "string" ? detail : detail?.message || "CSV parse failed");
-    } finally {
-      setPreviewing(false);
-    }
+      const r = await api.post("/onboarding/csv-preview", { kind, csv_text: csvText }, editor.requestConfig);
+      if (current() && version === inputVersion.current) { setPreview(r.data); onAnyChange(); }
+    } catch (e) { if (current()) editor.setError(e?.response?.data?.detail?.message || "CSV preview could not be loaded."); }
+    finally { if (current()) { previewGate.current = false; setPreviewing(false); } }
   };
-
   const doCommit = async () => {
-    if (!preview?.rows?.length || preview.commit_allowed === false) return;
-    setCommitting(true);
-    try {
-      const r = await api.post("/onboarding/csv-commit", { kind, rows: preview.rows, reviewed: true });
-      const parts = [`Imported ${r.data.created} ${noun}`];
-      if (r.data.skipped) parts.push(`${r.data.skipped} skipped (duplicates)`);
-      if (r.data.held) parts.push(`${r.data.held} held for guardian review`);
-      toast.success(parts.join(" · "));
-      track("onboarding.csv_imported", { kind, created: r.data.created, skipped: r.data.skipped, held: r.data.held || 0 });
-      setCsvOpen(false); setCsvText(""); setPreview(null);
-      onImported?.(r.data);
-    } catch (e) {
-      const detail = e?.response?.data?.detail;
-      toast.error(typeof detail === "string" ? detail : detail?.message || "Import failed");
-    } finally {
-      setCommitting(false);
-    }
+    if (editor.disabled || oversized || !preview?.rows?.length || preview.commit_allowed === false || !preview.source_version) return;
+    await editor.submit({ kind, rows: preview.rows, reviewed: true }, preview.source_version);
   };
-
   const downloadTemplate = async () => {
-    const r = await api.get(`/onboarding/csv-template?kind=${kind}`);
-    const blob = new Blob([r.data.text], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = r.data.filename; a.click();
-    URL.revokeObjectURL(url);
+    if (editor.locked) return;
+    const current = editor.capture();
+    try {
+      const r = await api.get(`/onboarding/csv-template?kind=${encodeURIComponent(kind)}`, editor.requestConfig);
+      if (!current()) return;
+      const blob = new Blob([r.data.text], { type: "text/csv" });
+      const url = URL.createObjectURL(blob); const a = document.createElement("a");
+      a.href = url; a.download = r.data.filename; a.click(); URL.revokeObjectURL(url);
+    } catch { if (current()) editor.setError("The CSV template could not be downloaded."); }
   };
 
   const summary = preview?.review_summary;
@@ -80,11 +88,12 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
 
   return (
     <div data-testid={`${kind}-csv-panel`}>
+      <OperationalRecoveryStatus editor={editor} />
       <div className="flex gap-2 justify-end mb-3">
         <button onClick={downloadTemplate} data-testid={`${kind}-csv-template`} className="btn-secondary !py-1.5 !px-3 text-[12px] inline-flex items-center gap-1.5">
           <Download className="w-3.5 h-3.5" /> Template
         </button>
-        <button onClick={() => setCsvOpen(!csvOpen)} data-testid={`${kind}-csv-toggle`} className="btn-primary !py-1.5 !px-3 text-[12px] inline-flex items-center gap-1.5">
+        <button disabled={editor.locked} onClick={() => setCsvOpen(!csvOpen)} data-testid={`${kind}-csv-toggle`} className="btn-primary !py-1.5 !px-3 text-[12px] inline-flex items-center gap-1.5">
           <Upload className="w-3.5 h-3.5" /> {csvOpen ? "Close" : "CSV import"}
         </button>
       </div>
@@ -96,19 +105,20 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
             <div className="font-display text-xl">Bulk import {noun} via CSV</div>
           </div>
           <div className="text-[12.5px] text-equine-platinum/70 mb-3">
-            Drag &amp; drop a .csv file or paste content. Headers should match the downloadable template. Nothing is saved until you review the preview and click import.
+            Drag &amp; drop a .csv file or paste content. Headers should match the downloadable template. Loaded text is retained as a private draft; original file attachments and preview approval are not retained. Records are created only after a fresh preview and your import confirmation.
           </div>
+          {oversized && <p role="alert" className="text-equine-clay mb-3">This CSV is too large for protected recovery. Keep this page open and split it into smaller files; this text cannot be safely retained or imported here.</p>}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <input
-                type="file" accept=".csv,text/csv"
+                type="file" accept=".csv,text/csv" disabled={editor.disabled}
                 ref={fileRef}
                 data-testid={`${kind}-csv-file`}
                 onChange={(e) => handleFile(e.target.files?.[0])}
                 className="block w-full text-[12.5px] text-equine-silver/80 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-equine-graphite file:bg-equine-card file:text-equine-ivory hover:file:bg-equine-tertiary file:cursor-pointer cursor-pointer"
               />
               <textarea
-                value={csvText} onChange={(e) => { setCsvText(e.target.value); setPreview(null); }}
+                value={csvText} disabled={editor.disabled} onChange={(e) => changeText(e.target.value)}
                 placeholder="…or paste CSV text here"
                 rows={6}
                 data-testid={`${kind}-csv-text`}
@@ -157,15 +167,15 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
                   )}
                   <button
                     onClick={doCommit}
-                    disabled={committing || preview.commit_allowed === false}
+                    disabled={editor.disabled || oversized || preview.commit_allowed === false || !preview.source_version}
                     data-testid={`${kind}-csv-commit`}
                     className="btn-primary w-full mt-3 inline-flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {committing ? "Importing…" : `Import ${(summary?.ready || 0) + (summary?.warnings || 0)} ${noun}`}
+                    {editor.busy ? "Importing…" : `Import ${(summary?.ready || 0) + (summary?.warnings || 0)} ${noun}`}
                   </button>
                 </div>
               ) : (
-                <button onClick={doPreview} disabled={previewing} data-testid={`${kind}-csv-preview`} className="btn-secondary w-full">
+                <button onClick={doPreview} disabled={previewing || editor.disabled || oversized} data-testid={`${kind}-csv-preview`} className="btn-secondary w-full">
                   {previewing ? "Parsing…" : "Preview import"}
                 </button>
               )}
@@ -183,31 +193,34 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
  */
 const RecordsWithCsvStep = ({ kind, endpoint, displayKey, fields, intro, noCsv, onAnyChange }) => {
   const [items, setItems] = useState([]);
+  const [loaded, setLoaded] = useState(false);
   const [form, setForm] = useState({});
-  const [saving, setSaving] = useState(false);
-
-  const load = useCallback(() => api.get(endpoint).then((r) => setItems(r.data)), [endpoint]);
+  const loadRef = useRef(null);
+  const editor = useOperationalRecovery({ adapter: "onboarding_records", subjectId: kind, action: kind,
+    form, setForm, emptyForm: {}, label: `${kind} record`,
+    onLock: () => { setItems([]); setLoaded(false); }, onSuccess: async () => { await loadRef.current?.(); toast.success("Added"); },
+  });
+  const { capture, requestConfig } = editor;
+  const load = useCallback(async () => {
+    const current = capture();
+    try { const r = await api.get(endpoint, requestConfig); if (current()) { setItems(r.data); setLoaded(true); } }
+    catch { if (current()) { setLoaded(false); editor.setError("The current roster could not be loaded."); } }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [endpoint, capture, requestConfig]);
+  loadRef.current = load;
   useEffect(() => { load(); }, [load]);
-
   const submit = async (e) => {
-    e.preventDefault();
+    e.preventDefault(); const payload = {};
     for (const f of fields) {
-      if (f.required && !form[f.key]) { toast.error(`${f.label} required`); return; }
+      const value = form[f.key];
+      if (f.required && !value?.trim?.()) { editor.setError(`${f.label} is required`); return; }
+      if (value === undefined || value === "") continue;
+      if (f.type === "number") {
+        if (!Number.isFinite(Number(value))) { editor.setError(`${f.label} must be a number`); return; }
+        payload[f.key] = Number(value);
+      } else payload[f.key] = value;
     }
-    setSaving(true);
-    try {
-      const payload = { ...form };
-      fields.forEach((f) => {
-        if (f.type === "number" && payload[f.key] !== "") payload[f.key] = Number(payload[f.key]);
-      });
-      await api.post(endpoint, payload);
-      setForm({}); load();
-      toast.success("Added");
-    } catch {
-      toast.error("Failed");
-    } finally {
-      setSaving(false);
-    }
+    await editor.submit(payload);
   };
 
   return (
@@ -215,7 +228,9 @@ const RecordsWithCsvStep = ({ kind, endpoint, displayKey, fields, intro, noCsv, 
       <p className="text-equine-silver/70 text-[14px] mb-4">{intro}</p>
       {!noCsv && <CsvImportPanel kind={kind} onImported={load} onAnyChange={onAnyChange} />}
 
-      <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+      <OperationalRecoveryStatus editor={editor} />
+      <form onSubmit={submit} className="mb-6">
+        <fieldset disabled={editor.disabled} className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {fields.map((f) => f.kind === "select" ? (
           <Select
             key={f.key}
@@ -229,7 +244,8 @@ const RecordsWithCsvStep = ({ kind, endpoint, displayKey, fields, intro, noCsv, 
           <Field
             key={f.key}
             label={f.label}
-            type={f.type}
+            type={f.type === "number" ? "text" : f.type}
+            inputMode={f.type === "number" ? "decimal" : undefined}
             placeholder={f.placeholder}
             value={form[f.key] || ""}
             onChange={(v) => { setForm({ ...form, [f.key]: v }); onAnyChange(); }}
@@ -237,15 +253,16 @@ const RecordsWithCsvStep = ({ kind, endpoint, displayKey, fields, intro, noCsv, 
           />
         ))}
         <div className="md:col-span-2">
-          <button disabled={saving} className="btn-primary inline-flex items-center gap-2" data-testid={`${kind}-add`}>
-            <Plus className="w-4 h-4" /> {saving ? "Adding…" : `Add ${kind.slice(0, -1)}`}
+          <button disabled={editor.disabled} className="btn-primary inline-flex items-center gap-2" data-testid={`${kind}-add`}>
+            <Plus className="w-4 h-4" /> {editor.busy ? "Adding…" : `Add ${kind.slice(0, -1)}`}
           </button>
         </div>
+        </fieldset>
       </form>
 
-      <div className="label-eyebrow mb-2">Roster · {items.length}</div>
+      <div className="label-eyebrow mb-2">Roster · {loaded ? items.length : "unavailable"}</div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-        {items.length === 0 && (
+        {loaded && items.length === 0 && (
           <div className="text-equine-platinum/60 text-sm py-4 md:col-span-2">No records yet.</div>
         )}
         {items.map((it) => (
@@ -271,26 +288,36 @@ export const OwnersStep = ({ onAnyChange }) => (
       { key: "emergency_contact", label: "Emergency contact" },
       { key: "billing_preferences", label: "Billing preference", kind: "select",
         opts: ["monthly_card", "monthly_ach", "invoice_check", "wire"] },
-      { key: "waiver_signed", label: "Liability waiver signed", kind: "select", opts: ["yes", "no"] },
     ]}
   />
 );
 
 export const HorsesStep = ({ onAnyChange }) => {
+  const navigate = useNavigate();
   // FD-2026-10-02-43: management names the owner as a horse is added.
   const [ownerOptions, setOwnerOptions] = useState([]);
-  useEffect(() => {
-    api.get("/horses/owner-options")
-      .then((r) => setOwnerOptions(Array.isArray(r.data) ? r.data : []))
-      .catch(() => setOwnerOptions([]));
-  }, []);
-  return (
+  const [ownerState, setOwnerState] = useState("loading");
+  const { user, capture, requestConfig, locked } = useOperationalContext(() => { setOwnerOptions([]); setOwnerState("locked"); });
+  const loadOwners = useCallback(async () => {
+    const current = capture(); setOwnerState("loading");
+    try { const r = await api.get("/horses/owner-options", requestConfig);
+      if (current()) { const options = Array.isArray(r.data) ? r.data : []; setOwnerOptions(options); setOwnerState(options.length ? "loaded" : "empty"); }
+    } catch { if (current()) { setOwnerOptions([]); setOwnerState("error"); } }
+  }, [capture, requestConfig]);
+  useEffect(() => { loadOwners(); }, [loadOwners]);
+  if (locked) return <p>Sign in again and reopen this form to continue.</p>;
+  return (<>
+  {user?.role !== "horse_owner" && ownerState !== "loaded" && <div role="status" className="mb-4 space-y-2 text-sm">
+    <p>{ownerState === "loading" ? "Loading authorized horse owners…" : ownerState === "error" ? "Horse owners could not be loaded. Your unfinished input is retained; retry before adding the horse." : "Add a horse owner before adding a horse to this facility."}</p>
+    <button type="button" className="btn-secondary" onClick={loadOwners} disabled={ownerState === "loading"}>Retry owner list</button>
+    <a className="underline ml-3" href="/setup/facility?step=owners" onClick={event => { event.preventDefault(); requestRecoveryLeave(() => navigate("/setup/facility?step=owners")); }}>Open owner setup</a>
+  </div>}
   <RecordsWithCsvStep
     kind="horses" endpoint="/horses" displayKey="name" onAnyChange={onAnyChange}
     intro="Each horse needs a profile and an owner. Add manually for elite-care detail, or upload a CSV for fast bulk import."
     fields={[
       { key: "name", label: "Show name", required: true, placeholder: "Horse name" },
-      ...(ownerOptions.length ? [{ key: "owner_id", label: "Owner", kind: "select", required: true, opts: ownerOptions.map((o) => ({ v: o.id, l: o.label })) }] : []),
+      ...(user?.role !== "horse_owner" || ownerOptions.length ? [{ key: "owner_id", label: "Owner", kind: "select", required: true, opts: ownerOptions.map((o) => ({ v: o.id, l: o.label })) }] : []),
       { key: "barn_name", label: "Barn name", placeholder: "Barn name" },
       { key: "breed", label: "Breed", placeholder: "Breed" },
       { key: "age", label: "Age", type: "number" },
@@ -302,7 +329,7 @@ export const HorsesStep = ({ onAnyChange }) => {
       { key: "feed_plan", label: "Feed notes" },
     ]}
   />
-  );
+  </>);
 };
 
 export const RidersStep = ({ onAnyChange }) => (

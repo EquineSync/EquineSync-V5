@@ -1,0 +1,137 @@
+"""Explicit setup commands with durable, content-free acknowledgement.
+
+A claim is made before any effect. A lost acknowledgement stays held: reading
+or resubmitting the same request only reads its receipt and never repeats a
+create, partial CSV batch, publication, or invitation email. No transaction or
+replica set is needed. Unknown legacy callbacks are deliberately not replayed.
+"""
+import hashlib
+import json
+from datetime import datetime, timezone
+from fastapi import Depends, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pymongo.errors import DuplicateKeyError
+from core.tenancy import resolve_barn_id
+from core import recovery_onboarding as recovery
+
+COLLECTION = "onboarding_command_receipts"
+
+
+def version(value):
+    if value is None: return "new"
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+class Command(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: str = Field(min_length=6, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    base_version: str = Field(min_length=1, max_length=64)
+    data: dict
+
+
+def scope(user, action, request_id):
+    values = {"actor_id": user["id"], "barn_id": resolve_barn_id(user), "action": action, "request_id": request_id}
+    return {"_id": version(values), **values}
+
+
+async def require_action(db, user, action):
+    await recovery.authorize(db, user, recovery.command_context(action, user))
+
+
+def project_receipt(row):
+    return {"state": row["state"], "request_id": row["request_id"],
+            **({"result": row["result"]} if row.get("state") == "completed" else {}),
+            **({"message": "The outcome is not confirmed. Keep this input held and check the receipt; the action will not be repeated."} if row["state"] == "pending" else {})}
+
+
+def public_result(result):
+    # Never persist input bodies, invite links/tokens, contact details or raw
+    # provider responses in this acknowledgement collection.
+    out = {key: result[key] for key in ("id", "created", "skipped", "held", "errors", "kind", "source_version") if key in result}
+    if "sends" in result:
+        out["mail_status"] = (result.get("sends") or [{}])[-1].get("status")
+    return out
+
+
+def register_command(router, *, db, get_current_user, action, model, execute, preflight=None, data_fields=None, dependencies=None):
+    """Execute receives validated model, request, current actor and source hash."""
+    async def authorize(user):
+        await require_action(db, user, action)
+
+    async def receipt(request_id: str, response: Response, user=Depends(get_current_user)):
+        await authorize(user)
+        response.headers["Cache-Control"] = "no-store"
+        row = await db[COLLECTION].find_one(scope(user, action, request_id))
+        if not row: raise HTTPException(404, {"code": "onboarding_receipt_unknown", "message": "The receipt is not available. Keep the original request held."})
+        return project_receipt(row)
+
+    async def command(body: Command, request: Request, response: Response, user=Depends(get_current_user)):
+        await authorize(user)
+        response.headers["Cache-Control"] = "no-store"
+        key = scope(user, action, body.request_id)
+        fingerprint = version({"data": body.data, "base_version": body.base_version})
+        prior = await db[COLLECTION].find_one(key)
+        if prior:
+            if prior["fingerprint"] != fingerprint: raise HTTPException(409, {"code": "onboarding_command_mismatch", "message": "This request reference belongs to different input."})
+            return project_receipt(prior)
+        try:
+            allowed = set(model.model_fields) if data_fields is None else set(data_fields)
+            if set(body.data) - allowed: raise HTTPException(422, "This editor cannot change those fields.")
+            parsed = model.model_validate(body.data)
+            if preflight:
+                await preflight(parsed, user, body.base_version)
+            elif body.base_version != "new":
+                raise HTTPException(409, "This create requires the current empty editor.")
+        except (HTTPException, ValidationError) as error:
+            status = error.status_code if isinstance(error, HTTPException) else 422
+            detail = error.detail if isinstance(error, HTTPException) else "Review the required setup fields."
+            if not isinstance(detail, str):
+                detail = detail.get("message") if isinstance(detail, dict) and isinstance(detail.get("message"), str) else "Review the current setup requirements before trying again."
+            raise HTTPException(status, {"code": "onboarding_command_rejected", "message": detail}) from error
+        claim = {**key, "fingerprint": fingerprint, "source_version": body.base_version, "state": "pending", "started_at": datetime.now(timezone.utc).isoformat()}
+        try:
+            await db[COLLECTION].insert_one(dict(claim))
+        except DuplicateKeyError:
+            prior = await db[COLLECTION].find_one(key)
+            if not prior or prior["fingerprint"] != fingerprint: raise HTTPException(409, {"code": "onboarding_command_mismatch", "message": "This request reference belongs to different input."})
+            return project_receipt(prior)
+        # All post-claim failures stay unknown. Even an HTTP error can occur
+        # after a write or an external send, so it cannot license resubmission.
+        result = await execute(parsed, request, user, body.base_version)
+        acknowledgement = public_result(result)
+        if not acknowledgement.get("id") and not all(isinstance(acknowledgement.get(k), int) for k in ("created", "skipped", "held", "errors")):
+            raise HTTPException(409, {"code": "onboarding_receipt_pending", "message": "The action has no complete acknowledgement. Keep the request held."})
+        written = await db[COLLECTION].update_one({"_id": key["_id"], "state": "pending"}, {"$set": {"state": "completed", "result": acknowledgement, "completed_at": datetime.now(timezone.utc).isoformat()}})
+        persisted = await db[COLLECTION].find_one(key)
+        if written.matched_count != 1 or not persisted or persisted.get("state") != "completed":
+            raise HTTPException(409, {"code": "onboarding_receipt_pending", "message": "The action acknowledgement was not confirmed. Keep this request held."})
+        return project_receipt(persisted)
+
+    router.add_api_route("/onboarding/commands/" + action, command, methods=["POST"], name="onboarding_command_" + action, dependencies=dependencies)
+    router.add_api_route("/onboarding/receipts/" + action + "/{request_id}", receipt, methods=["GET"], name="onboarding_receipt_" + action)
+
+
+async def cas_fields(collection, key, current, fields, *, identity_field="id"):
+    """Atomic field update preserves unrelated fields and holds stale writers."""
+    indexes = await collection.index_information()
+    if not any(index.get("unique") and list(index.get("key", [])) == [(identity_field, 1)] for index in indexes.values()):
+        await collection.create_index([(identity_field, 1)], unique=True)
+    if current is None:
+        try: await collection.insert_one({**key, **fields})
+        except DuplicateKeyError as error: raise HTTPException(409, "The setup source changed while saving.") from error
+    else:
+        expected = {**key, **current}
+        # Absent source fields must also remain absent when a concurrent
+        # legacy writer adds one. Existing fields use exact-value predicates.
+        for field in fields:
+            if field not in current: expected[field] = {"$exists": False}
+        result = await collection.update_one(expected, {"$set": fields})
+        if result.matched_count != 1: raise HTTPException(409, "The setup source changed while saving.")
+
+
+def legacy_execute(callback, *, with_request=False, extra=None):
+    async def execute(parsed, request, user, source_version):
+        kwargs = {"body": parsed, "user": user, **(extra or {})}
+        if with_request: kwargs["request"] = request
+        return await callback(**kwargs)
+    return execute

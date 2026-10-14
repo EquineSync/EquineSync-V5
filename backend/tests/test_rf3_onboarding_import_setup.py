@@ -250,7 +250,7 @@ def test_rf3_source_contracts_pin_review_first_import_and_setup_truth():
     assert "CSV import must be previewed and reviewed before commit" in commit
     assert "reviewed: true" in records_step
     assert "preview.commit_allowed === false" in records_step
-    assert 'api.get("/onboarding/readiness")' in onboarding_page
+    assert 'api.get("/onboarding/readiness", config)' in onboarding_page
     assert "BN16B_REQUIRED_STEP_IDS" in onboarding
     assert "credentials_required" in backlog
     assert "Credentials and webhook configuration are required before live sync is enabled." in backlog

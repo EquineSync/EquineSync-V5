@@ -387,4 +387,4 @@ def test_frontend_mounts_the_import_panel_on_every_expanded_step():
     assert "noCsv" not in records.split("export const RidersStep")[1]
     assert "<CsvImportPanel" in crud and 'csvKind: "recurring_schedules"' in crud
     assert '<CsvImportPanel kind="staff"' in staff
-    assert 'api.get("/onboarding/csv-kinds")' in bulk
+    assert 'api.get("/onboarding/csv-kinds", config)' in bulk

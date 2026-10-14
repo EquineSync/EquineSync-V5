@@ -5,8 +5,19 @@ import { useAuth } from '../context/AuthContext';
 import { Card, PageHeader } from '../components/Primitives';
 import { registerRecoveryLifecycle } from '../lib/recoveryLifecycle';
 
-const label = (adapter) => adapter.replace(/^role_profile_/, '').replace(/_/g, ' ');
-export const privateDraftHome = (adapter) => adapter.startsWith('role_profile_') ? `/role-intake/${adapter.replace('role_profile_', '').replace(/_/g, '-')}` : adapter === 'support_ticket' ? '/support' : adapter.startsWith('ai_') ? '/ai-automation' : adapter.startsWith('invoice_') ? '/billing' : adapter === 'trainer_billing_binding' ? '/billing/trainer-agreements' : adapter.startsWith('billing_') ? '/billing/responsibilities' : null;
+const label = (adapter, subject) => adapter === 'onboarding_barn' ? 'Facility profile'
+  : adapter === 'onboarding_staff' ? 'Team invitations'
+    : adapter === 'onboarding_csv' ? `${(subject || 'Records').replace(/_/g, ' ')} CSV import`
+      : adapter.startsWith('onboarding_') ? `${(subject || 'Facility').replace(/[_-]/g, ' ')} setup`
+        : adapter.replace(/^role_profile_/, '').replace(/_/g, ' ');
+export const privateDraftHome = (adapter, subject) => {
+  if (adapter === 'onboarding_csv') return `/settings/import?kind=${encodeURIComponent(subject || '')}`;
+  const setupStep = adapter === 'onboarding_barn' ? 'barn' : adapter === 'onboarding_staff' ? 'staff'
+    : adapter === 'onboarding_operations' ? 'operations_setup'
+      : ['onboarding_crud', 'onboarding_records'].includes(adapter) ? subject : null;
+  if (setupStep) return `/setup/facility?step=${encodeURIComponent(setupStep)}`;
+  return adapter.startsWith('role_profile_') ? `/role-intake/${adapter.replace('role_profile_', '').replace(/_/g, '-')}` : adapter === 'support_ticket' ? '/support' : adapter.startsWith('ai_') ? '/ai-automation' : adapter.startsWith('invoice_') ? '/billing' : adapter === 'trainer_billing_binding' ? '/billing/trainer-agreements' : adapter.startsWith('billing_') ? '/billing/responsibilities' : null;
+};
 
 export default function PrivateDrafts() {
   const { user } = useAuth();
@@ -69,10 +80,10 @@ function DraftList({ user, barn }) {
         {notice && <p role="status" className="mt-3">{notice}</p>}
         {!busy && !error && !rows.length && <p className="mt-4">No accessible {kind} drafts on this page.</p>}
         <ul className="mt-4 space-y-4">{rows.map((row) => <li key={row.draft_id} className="border rounded-xl p-4">
-          <h2 className="capitalize font-semibold">{label(row.adapter)}</h2>
+          <h2 className="capitalize font-semibold">{label(row.adapter, row.subject_id)}</h2>
           <p className="text-sm">Last saved: {row.updated_at ? new Date(row.updated_at).toLocaleString() : 'No account snapshot yet'}</p>
           {row.state === 'discarded' && row.restore_until && <p className="text-sm">Recovery window ends: {new Date(row.restore_until).toLocaleDateString()}</p>}
-          <div className="flex flex-wrap gap-3 mt-3"><button className="btn-secondary" disabled={busy || row.can_export === false} onClick={() => act(row, 'export')}>Export private draft</button>{privateDraftHome(row.adapter) && <Link className="underline py-2" to={privateDraftHome(row.adapter)}>Open editor</Link>}</div>
+          <div className="flex flex-wrap gap-3 mt-3"><button className="btn-secondary" disabled={busy || row.can_export === false} onClick={() => act(row, 'export')}>Export private draft</button>{privateDraftHome(row.adapter, row.subject_id) && <Link className="underline py-2" to={privateDraftHome(row.adapter, row.subject_id)}>Open editor</Link>}</div>
           {row.can_restore && <div className="mt-3"><label className="flex gap-2"><input type="checkbox" checked={confirmed === row.draft_id} disabled={busy} onChange={(e) => setConfirmed(e.target.checked ? row.draft_id : null)} />Restore this discarded draft for review.</label><button className="btn-primary mt-2" disabled={busy || confirmed !== row.draft_id} onClick={() => act(row, 'restore')}>Restore draft</button></div>}
         </li>)}</ul>
         {cursor && <button className="btn-secondary mt-4" disabled={busy} onClick={() => load(cursor)}>Load more drafts</button>}

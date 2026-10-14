@@ -56,9 +56,11 @@ FORM_FIELDS = {
     "quick_add_incident": {"type", "severity", "horse_id", "medication_name", "dose_given", "dose_expected", "route", "last_seen_location", "containment", "title", "occurred_at", "description", "follow_up"},
 }
 # Per-feature allowlists and current-authority checks remain with their owners.
-from core import recovery_profiles, recovery_communications
+from core import recovery_profiles, recovery_communications, recovery_onboarding
+FIELDS.update(recovery_onboarding.FIELDS)
 FIELDS.update(recovery_profiles.FIELDS)
 FIELDS.update(recovery_communications.FIELDS)
+FORM_FIELDS.update(recovery_onboarding.FORM_FIELDS)
 FORM_FIELDS.update(recovery_profiles.FORM_FIELDS)
 FORM_FIELDS.update(recovery_communications.FORM_FIELDS)
 FIELDS["trainer_billing_binding"] = {"form", "pendingCreate"}
@@ -271,7 +273,7 @@ def _object(value, allowed):
         fail(422, "recovery_schema_invalid", "These fields are not registered for private recovery.")
 
 
-def validate_payload(adapter, payload):
+def validate_payload(adapter, payload, context=None):
     if isinstance(payload, dict) and "_recovery_completed" in payload:
         # Private lifecycle marker only: no business fields, command receipt,
         # consent or release authority. Keeping the active key lets a late
@@ -300,6 +302,8 @@ def validate_payload(adapter, payload):
     walk(payload)
     if adapter in FORM_FIELDS and "form" in payload:
         _object(payload["form"], FORM_FIELDS[adapter])
+    if adapter in recovery_onboarding.FIELDS:
+        recovery_onboarding.validate_payload(adapter, payload, context)
     if adapter in recovery_profiles.FIELDS:
         recovery_profiles.validate_payload(adapter, payload)
     if adapter in recovery_communications.FIELDS or adapter == "trainer_billing_binding":
@@ -379,6 +383,9 @@ async def authorize(db, user, context):
     role = barn_scope.role_of(user)
     barn = resolve_barn_id(user)
     subject, record = context.get("subject_id"), context.get("record_id")
+    if adapter in recovery_onboarding.FIELDS:
+        await recovery_onboarding.authorize(db, user, context)
+        return
     if adapter in recovery_profiles.FIELDS:
         recovery_profiles.authorize(user, context)
         return
@@ -647,7 +654,7 @@ class RecoveryStore:
         # Schema verification does not persist plaintext or call an adapter's
         # domain endpoint. Incomplete values are deliberately permitted.
         payload = self._decrypt_snapshot({**row, "snapshot": snapshot}, _unwrap(row, keys))
-        validate_payload(row["adapter"], payload)
+        validate_payload(row["adapter"], payload, context=row)
         await validate_subject_fields(self.db, user, row, payload)
         stamp = now()
         receipt = {"draft_id": draft_id, "revision": revision, "updated_at": stamp, "replayed": False}

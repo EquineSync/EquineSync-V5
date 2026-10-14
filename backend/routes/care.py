@@ -49,6 +49,13 @@ class OwnerIn(BaseModel):
     photo_url: Optional[str] = None
 
 
+class OnboardingOwnerIn(OwnerIn):
+    # Descriptive contact/billing preferences are not payment mandates or
+    # signed-waiver evidence. The old wizard silently dropped these fields.
+    emergency_contact: Optional[str] = None
+    billing_preferences: Optional[str] = None
+
+
 class RiderIn(BaseModel):
     full_name: str
     age: Optional[int] = None
@@ -720,4 +727,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await db.horses.update_one(horse_scope, {"$set": {"wellness_score": min(100, avg)}})
         return clean(doc)
 
+    from core import onboarding_commands as commands
+
+    async def rider_setup_preflight(body, user, source_version):
+        if source_version != "new": raise HTTPException(409, "This create requires a new rider editor.")
+        if rider_access.minor_status_for_rider_fields(body.age, body.birthdate) == "unknown":
+            raise HTTPException(422, "Enter the rider's age or date of birth.")
+
+    commands.register_command(router, db=db, get_current_user=get_current_user, action="owners", model=OnboardingOwnerIn,
+                              execute=commands.legacy_execute(create_owner),
+                              data_fields={"full_name", "email", "phone", "emergency_contact", "billing_preferences"})
+    commands.register_command(router, db=db, get_current_user=get_current_user, action="riders", model=RiderIn,
+                              execute=commands.legacy_execute(create_rider), preflight=rider_setup_preflight,
+                              data_fields={"full_name", "age", "skill_level", "goals", "emergency_contact"})
     return router

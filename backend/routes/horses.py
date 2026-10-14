@@ -455,4 +455,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         })
         return clean(transfer)
 
+    from core import onboarding_commands as commands
+
+    async def horse_setup_preflight(body, user, source_version):
+        if source_version != "new": raise HTTPException(409, "This create requires a new horse editor.")
+        await limited_trial.require_horse_capacity(db, user)
+        if barn_scope.is_barn_lead(user):
+            owner_id = (body.owner_id or "").strip()
+            known = await db.users.find_one(barn_filter(user, {"id": owner_id}), {"id": 1}) or await db.owners.find_one(barn_filter(user, {"id": owner_id}), {"id": 1})
+            if not owner_id or not known: raise HTTPException(422, "Choose an owner in this facility.")
+
+    commands.register_command(router, db=db, get_current_user=get_current_user, action="horses", model=HorseIn,
+                              execute=commands.legacy_execute(create_horse), preflight=horse_setup_preflight,
+                              data_fields={"name", "owner_id", "barn_name", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "feed_plan"},
+                              dependencies=[Depends(enforce_active_facility)])
     return router

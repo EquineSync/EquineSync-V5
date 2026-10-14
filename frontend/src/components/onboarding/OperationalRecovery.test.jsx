@@ -1,0 +1,90 @@
+import React from "react";
+import { MemoryRouter } from "react-router-dom";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { api } from "../../lib/api";
+import useProtectedDraft from "../../hooks/useProtectedDraft";
+import { sealRecovery } from "../../lib/recoveryLifecycle";
+import BarnStep from "./BarnStep";
+import CrudStep from "./CrudStep";
+import { CsvImportPanel, OwnersStep, HorsesStep, RidersStep } from "./RecordsStep";
+import OperationsSetupStep from "./OperationsSetupStep";
+import StaffStep from "./StaffStep";
+jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "manager", barn_id: "barn" } }) }));
+jest.mock("../../lib/api", () => ({ activeBarn: { get: () => null }, api: { get: jest.fn(), post: jest.fn(), delete: jest.fn() }, track: jest.fn() }));
+jest.mock("../../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
+jest.mock("../../lib/useSubscriptionUsage", () => ({ useSubscriptionUsage: () => ({ usage: null, refresh: jest.fn() }) }));
+jest.mock("./FormPrimitives", () => ({ Field: ({ label, value, onChange, testid, type }) => <label>{label}<input data-testid={testid} type={type} value={value || ""} onChange={e => onChange(e.target.value)} /></label>, Select: ({ label, value, onChange, options, testid }) => <label>{label}<select data-testid={testid} value={value} onChange={e => onChange(e.target.value)}><option value="" />{options.map(o => <option key={o.v} value={o.v}>{o.l}</option>)}</select></label> }));
+let recovery, latest;
+const change = (id, value) => fireEvent.change(screen.getByTestId(id), { target: { value } });
+const draft = (adapter, subject) => [...latest].reverse().find(o => o.adapter === adapter && (!subject || o.subjectId === subject));
+beforeEach(() => {
+  latest = []; recovery = { status: "account", ready: true, preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true) };
+  useProtectedDraft.mockImplementation(o => { latest.push(o); return recovery; }); api.get.mockReset(); api.post.mockReset(); api.delete.mockReset();
+  api.get.mockImplementation(path => Promise.resolve({ data: path.startsWith("/onboarding/sources/") ? { data: { name: "Barn", title: "Location board", disciplines: ["Dressage"] }, source_version: "version-1" } : path.startsWith("/feature-modules/") ? { records: [] } : [] }));
+});
+test("facility disciplines remain raw and restore without saving", async () => {
+  render(<BarnStep onAnyChange={jest.fn()} />); await screen.findByTestId("barn-disc"); change("barn-disc", "Dressage, , unfinished,"); expect(draft("onboarding_barn").value.form.disciplines).toBe("Dressage, , unfinished,");
+  act(() => draft("onboarding_barn").onRestore({ form: { name: "Retained", disciplines: "A,, B," }, baseVersion: "old" })); expect(screen.getByTestId("barn-disc")).toHaveValue("A,, B,"); expect(api.post).not.toHaveBeenCalled();
+  expect(api.get).toHaveBeenCalledWith("/onboarding/sources/barn", { _expectedUser: "manager", _expectedBarn: "barn" });
+});
+test("invalid CRUD number remains raw and cannot become zero or NaN", async () => {
+  render(<CrudStep kind="inventory" onAnyChange={jest.fn()} />); change("inventory-name", "Hay"); change("inventory-category", "hay"); change("inventory-quantity", "1e-"); expect(draft("onboarding_crud").value.form.quantity).toBe("1e-");
+  fireEvent.click(screen.getByTestId("inventory-add")); await screen.findByText("On hand must be a number"); expect(api.post).not.toHaveBeenCalled(); expect(screen.getByTestId("inventory-quantity")).toHaveValue("1e-");
+});
+test("roster read failure is not presented as an empty roster or working waiver consent", async () => {
+  api.get.mockRejectedValue(new Error("Denied")); render(<OwnersStep onAnyChange={jest.fn()} />); await screen.findByText("The current roster could not be loaded."); expect(screen.queryByText("No records yet.")).not.toBeInTheDocument(); expect(screen.queryByText("Liability waiver signed")).not.toBeInTheDocument();
+});
+test("horse and rider forms retain raw invalid numeric input", async () => {
+  const view = render(<MemoryRouter><HorsesStep onAnyChange={jest.fn()} /></MemoryRouter>); change("horses-age", "pending"); expect(draft("onboarding_records", "horses").value.form.age).toBe("pending"); await act(async () => {}); view.unmount();
+  render(<RidersStep onAnyChange={jest.fn()} />); change("riders-age", "13-"); expect(draft("onboarding_records", "riders").value.form.age).toBe("13-"); await act(async () => {});
+});
+test("CSV restoration and editing each require fresh preview, never automatic import", async () => {
+  render(<CsvImportPanel kind="owners" onAnyChange={jest.fn()} />); act(() => draft("onboarding_csv").onRestore({ csvText: "full_name\nPat", baseVersion: "new" })); expect(screen.getByTestId("owners-csv-text")).toHaveValue("full_name\nPat"); expect(screen.queryByTestId("owners-csv-commit")).not.toBeInTheDocument(); expect(api.post).not.toHaveBeenCalled();
+  api.post.mockResolvedValue({ data: { rows: [{ full_name: "Pat" }], count: 1, source_version: "reviewed-source", review_summary: { ready: 1 }, commit_allowed: true } }); fireEvent.click(screen.getByTestId("owners-csv-preview")); await screen.findByTestId("owners-csv-commit"); change("owners-csv-text", "full_name\nNew Pat"); expect(screen.queryByTestId("owners-csv-commit")).not.toBeInTheDocument();
+});
+test("late preview for older CSV cannot authorize rows after input changes", async () => {
+  let resolve; api.post.mockReturnValue(new Promise(r => { resolve = r; })); render(<CsvImportPanel kind="owners" defaultOpen onAnyChange={jest.fn()} />); change("owners-csv-text", "full_name\nPat"); fireEvent.click(screen.getByTestId("owners-csv-preview")); change("owners-csv-text", "full_name\nNew"); await act(async () => resolve({ data: { rows: [{ full_name: "Pat" }], source_version: "stale" } })); expect(screen.queryByTestId("owners-csv-commit")).not.toBeInTheDocument();
+});
+test("partial CSV receipt retains raw input for held and failed rows", async () => {
+  render(<CsvImportPanel kind="riders" defaultOpen onAnyChange={jest.fn()} />); change("riders-csv-text", "full_name,age\nPat,18\nMinor,13");
+  api.post.mockResolvedValueOnce({ data: { rows: [{ full_name: "Pat", age: 18 }], count: 1, source_version: "v", review_summary: { ready: 1 }, commit_allowed: true } }).mockResolvedValueOnce({ data: { state: "completed", result: { created: 1, skipped: 0, held: 1, errors: 1 } } });
+  fireEvent.click(screen.getByTestId("riders-csv-preview")); await screen.findByTestId("riders-csv-commit"); fireEvent.click(screen.getByTestId("riders-csv-commit")); await screen.findByText(/1 errors.*original text is retained/);
+  expect(screen.getByTestId("riders-csv-text")).toHaveValue("full_name,age\nPat,18\nMinor,13"); expect(recovery.complete).not.toHaveBeenCalled(); expect(recovery.preserve).toHaveBeenLastCalledWith(expect.objectContaining({ csvText: "full_name,age\nPat,18\nMinor,13", pendingCreate: null }));
+});
+test("oversize CSV remains visible with honest recovery limit and disabled import", () => {
+  render(<CsvImportPanel kind="owners" defaultOpen onAnyChange={jest.fn()} />); change("owners-csv-text", "x".repeat(190 * 1024)); expect(screen.getByText(/too large for protected recovery/)).toBeInTheDocument(); expect(screen.getByTestId("owners-csv-preview")).toBeDisabled();
+});
+test("sharing restoration contains no visibility consent or automatic write", async () => {
+  render(<OperationsSetupStep onAnyChange={jest.fn()} />); await waitFor(() => expect(screen.getByTestId("location-share-title")).toHaveValue("Location board"));
+  act(() => draft("onboarding_operations", "location-share").onRestore({ form: { title: "Private draft", note: "Team note" }, baseVersion: "old" })); expect(screen.getByTestId("location-share-title")).toHaveValue("Private draft"); expect(draft("onboarding_operations", "location-share").value.form).not.toHaveProperty("enabled"); expect(api.post).not.toHaveBeenCalled();
+});
+test("operational quick-add uses the backend's nested feature-record payload", async () => {
+  api.post.mockResolvedValue({ data: { state: "completed", result: { id: "stall-1" } } }); render(<OperationsSetupStep onAnyChange={jest.fn()} />); change("stall-map-stall_id", "Stall 1"); change("stall-map-horse_name", "Valencia"); fireEvent.click(screen.getByTestId("stall-map-quick-add"));
+  await waitFor(() => expect(api.post).toHaveBeenCalled()); expect(api.post.mock.calls[0]).toEqual(["/onboarding/commands/stall-map", expect.objectContaining({ data: { data: expect.objectContaining({ stall_id: "Stall 1", horse_name: "Valencia" }) } }), { _expectedUser: "manager", _expectedBarn: "barn" }]);
+});
+test("staff restoration excludes private links and send approval; privacy lock clears input", async () => {
+  render(<MemoryRouter><StaffStep onAnyChange={jest.fn()} /></MemoryRouter>); change("staff-email", "person@example.test"); expect(draft("onboarding_staff").value.form).toEqual({ email: "person@example.test", full_name: "", role: "trainer" });
+  act(() => draft("onboarding_staff").onRestore({ form: { email: "restored@example.test", role: "trainer" }, pendingCreate: { request_id: "prior" } })); expect(api.post).not.toHaveBeenCalled(); await act(async () => sealRecovery()); expect(screen.getByTestId("staff-email")).toHaveValue("");
+});
+test("async CSV file bytes cannot repaint after lock", async () => {
+  let resolve; const file = { text: () => new Promise(r => { resolve = r; }) }; render(<CsvImportPanel kind="owners" defaultOpen onAnyChange={jest.fn()} />); fireEvent.change(screen.getByTestId("owners-csv-file"), { target: { files: [file] } }); await act(async () => sealRecovery()); await act(async () => resolve("full_name\nPrivate person")); expect(screen.getByTestId("owners-csv-text")).toHaveValue("");
+});
+test("a CSV receipt missing its error count cannot clear the original text", async () => {
+  render(<CsvImportPanel kind="owners" defaultOpen />); change("owners-csv-text", "full_name\nPat");
+  api.post.mockResolvedValueOnce({ data: { rows: [{ full_name: "Pat" }], count: 1, source_version: "v", review_summary: { ready: 1 }, commit_allowed: true } }).mockResolvedValueOnce({ data: { state: "completed", result: { created: 1, skipped: 0, held: 0 } } });
+  fireEvent.click(screen.getByTestId("owners-csv-preview")); await screen.findByTestId("owners-csv-commit"); fireEvent.click(screen.getByTestId("owners-csv-commit")); await screen.findByText(/still awaiting a verified receipt/);
+  expect(screen.getByTestId("owners-csv-text")).toHaveValue("full_name\nPat"); expect(recovery.complete).not.toHaveBeenCalled();
+});
+test("management owner-list failure leaves an accessible retry and blocks incomplete horse creation", async () => {
+  api.get.mockImplementation(path => path === "/horses/owner-options" ? Promise.reject(new Error("Offline")) : Promise.resolve({ data: [] }));
+  render(<MemoryRouter><HorsesStep onAnyChange={jest.fn()} /></MemoryRouter>); await screen.findByText(/Horse owners could not be loaded/); change("horses-name", "Valencia"); fireEvent.click(screen.getByTestId("horses-add")); await screen.findByText("Owner is required");
+  expect(screen.getByRole("button", { name: "Retry owner list" })).toBeEnabled(); expect(screen.getByRole("link", { name: "Open owner setup" })).toHaveAttribute("href", "/setup/facility?step=owners"); expect(api.post).not.toHaveBeenCalled();
+});
+test("existing recurring-schedule bulk CSV path still renders, without exposing a wizard step", () => {
+  render(<CsvImportPanel kind="recurring_schedules" defaultOpen />); expect(screen.getByTestId("recurring_schedules-csv-text")).toBeInTheDocument();
+});
+test("known failed invitation email is reported without claiming the invitation was delivered", async () => {
+  api.post.mockResolvedValue({ data: { state: "completed", result: { id: "invite-1", mail_status: "error" } } });
+  render(<MemoryRouter><StaffStep onAnyChange={jest.fn()} /></MemoryRouter>); change("staff-email", "person@example.test"); fireEvent.click(screen.getByTestId("staff-invite"));
+  await screen.findByText(/Invitation recorded\. Email sending failed/); expect(api.post).toHaveBeenCalledTimes(1);
+});

@@ -1,11 +1,14 @@
-import React, { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { api, track } from "../lib/api";
+import React, { useEffect, useRef, useState } from "react";
+import { useNavigate, useLocation } from "react-router-dom";
+import { api, track, activeBarn } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Logo } from "../components/Logo";
 import { BrandLoader } from "../components/BrandLoader";
 import { Check, ChevronRight, ChevronLeft, Rocket, Building2 } from "lucide-react";
 import { toast } from "sonner";
+import { useAuth } from "../context/AuthContext";
+import { requestRecoveryLeave } from "../lib/recoveryLifecycle";
+import useSetupPageScope from "../hooks/useSetupPageScope";
 
 import { STEP_META } from "../lib/onboardingMeta";
 import BarnStep from "../components/onboarding/BarnStep";
@@ -18,11 +21,10 @@ import OperationsSetupStep from "../components/onboarding/OperationsSetupStep";
 
 /**
  * Setup concierge — guided onboarding shell.
- * State + composition only. Step content lives under components/onboarding/*.
- * Behaviour preserved: autosave on any change, stepper navigation,
- * skip / back / save+continue, final Launch button.
+ * Scoped composition and guarded step navigation. Editors live under components/onboarding/*.
+ * Private input preservation is separate from saved operational records.
  */
-const renderStep = (stepId, onAnyChange, onFinish) => {
+const renderStep = (stepId, onAnyChange, onFinish, requestConfig) => {
   switch (stepId) {
     case "barn":           return <BarnStep onAnyChange={onAnyChange} />;
     case "locations":      return <CrudStep kind="locations" onAnyChange={onAnyChange} />;
@@ -34,13 +36,22 @@ const renderStep = (stepId, onAnyChange, onFinish) => {
     case "operations_setup": return <OperationsSetupStep onAnyChange={onAnyChange} />;
     case "staff":          return <StaffStep onAnyChange={onAnyChange} />;
     case "schedules":      return <CrudStep kind="schedules" onAnyChange={onAnyChange} />;
-    case "review":         return <ReviewStep onFinish={onFinish} />;
+    case "review":         return <ReviewStep onFinish={onFinish} requestConfig={requestConfig} />;
     default:               return null;
   }
 };
 
 export default function Onboarding({ setupReadiness = null }) {
+  const { user } = useAuth();
+  const location = useLocation();
+  const barn = activeBarn.get() || user?.barn_id || user?.primary_barn_id;
+  return <OnboardingWorkspace key={JSON.stringify([user?.id, barn, user?.role, location.search])} user={user} barn={barn} setupReadiness={setupReadiness} />;
+}
+
+function OnboardingWorkspace({ user, barn, setupReadiness }) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const requestedStep = useRef(new URLSearchParams(location.search).get("step"));
   const [steps, setSteps] = useState([]);
   const [progress, setProgress] = useState(null);
   const [readiness, setReadiness] = useState(setupReadiness);
@@ -48,52 +59,80 @@ export default function Onboarding({ setupReadiness = null }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
 
-  useEffect(() => {
-    if (setupReadiness) setReadiness(setupReadiness);
-  }, [setupReadiness]);
+  const [pageError, setPageError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [navigating, setNavigating] = useState(false);
+  const navigationBusy = useRef(false), progressQueue = useRef(Promise.resolve()), editingMarkers = useRef(new Set());
+  const scope = useSetupPageScope(user, barn, () => {
+    setSteps([]); setProgress(null); setReadiness(null); setPageError(""); setLoadError(false);
+  });
+  const { config, capture, current: isCurrent } = scope;
 
   useEffect(() => {
-    const readinessRequest = api.get("/onboarding/readiness")
-      .then((r) => r.data)
-      .catch(() => setupReadiness);
-
-    Promise.all([api.get("/onboarding/steps"), api.get("/onboarding/progress"), readinessRequest])
+    const attempt = capture(); let live = true;
+    setLoading(true); setLoadError(false);
+    Promise.all([api.get("/onboarding/steps", config), api.get("/onboarding/progress", config), api.get("/onboarding/readiness", config)])
       .then(([s, p, ready]) => {
-        // Founder-beta: recurring schedules collection is intentionally hidden
-        // until the scheduler is wired to materialize tasks (see audit §J.6).
-        // Backend model + endpoints remain intact so data persists across
-        // releases — only the founder-facing step is removed.
+        if (!live || !isCurrent(attempt)) return;
+        // Recurring schedules remain hidden until their scheduler is enabled.
         const visibleSteps = s.data.steps.filter((step) => step.id !== "schedules");
-        setSteps(visibleSteps);
-        setProgress(p.data);
-        if (ready) setReadiness(ready);
-        const startId = p.data.current_step === "schedules"
-          ? (visibleSteps.find((st) => p.data.steps?.[st.id] !== "complete")?.id || visibleSteps[0].id)
-          : (p.data.current_step || visibleSteps[0].id);
-        setCurrentId(startId);
+        const eligible = (id) => visibleSteps.some((step) => step.id === id);
+        const startId = eligible(requestedStep.current) ? requestedStep.current
+          : eligible(p.data.current_step) ? p.data.current_step
+            : (visibleSteps.find((step) => p.data.steps?.[step.id] !== "complete")?.id || visibleSteps[0]?.id);
+        setSteps(visibleSteps); setProgress(p.data); setReadiness(ready.data); setCurrentId(startId);
       })
-      .catch(() => setLoadError(true))
-      .finally(() => setLoading(false));
-  }, [setupReadiness]);
+      .catch(() => { if (live && isCurrent(attempt)) setLoadError(true); })
+      .finally(() => { if (live && isCurrent(attempt)) setLoading(false); });
+    return () => { live = false; };
+  }, [config, capture, isCurrent, retry]);
 
-  const setStepStatus = async (step_id, status) => {
-    const r = await api.patch("/onboarding/progress", { step_id, status });
-    setProgress(r.data);
+  // Serialize progress writes so an earlier typing marker cannot arrive after
+  // a later step review. Queued work never carries across an account or lock.
+  const patchProgress = (body) => {
+    const attempt = capture();
+    const job = progressQueue.current.catch(() => undefined).then(async () => {
+      if (!isCurrent(attempt)) return null;
+      const response = await api.patch("/onboarding/progress", body, config);
+      if (!isCurrent(attempt)) return null;
+      setProgress(response.data); return response.data;
+    });
+    progressQueue.current = job;
+    return job;
   };
+  const setStepStatus = (step_id, status) => patchProgress({ step_id, status });
   const setCurrent = async (step_id) => {
-    setCurrentId(step_id);
-    const r = await api.patch("/onboarding/progress", { current_step: step_id });
-    setProgress(r.data);
+    if (!steps.some((step) => step.id === step_id)) return false;
+    const saved = await patchProgress({ current_step: step_id });
+    if (saved) setCurrentId(step_id);
+    return !!saved;
   };
   const refreshReadiness = async () => {
-    const response = await api.get("/onboarding/readiness");
-    setReadiness(response.data);
-    return response.data;
+    const attempt = capture();
+    const response = await api.get("/onboarding/readiness", config);
+    if (!isCurrent(attempt)) return null;
+    setReadiness(response.data); return response.data;
+  };
+  const leave = async (action) => {
+    if (navigationBusy.current || scope.locked) return false;
+    navigationBusy.current = true; setNavigating(true); setPageError("");
+    const attempt = capture();
+    try { return await requestRecoveryLeave(() => isCurrent(attempt) ? action() : false); }
+    catch { if (isCurrent(attempt)) setPageError("The setup step could not be confirmed. Your private input is retained; check this page before continuing."); return false; }
+    finally { if (isCurrent(attempt)) { navigationBusy.current = false; setNavigating(false); } }
+  };
+  const markEditing = () => {
+    if (progress?.steps?.[currentId] === "in_progress" || editingMarkers.current.has(currentId)) return;
+    editingMarkers.current.add(currentId);
+    const attempt = capture();
+    setStepStatus(currentId, "in_progress").catch(() => {
+      if (isCurrent(attempt)) setPageError("Setup progress could not be saved. Check the editor's private recovery status for your input.");
+    }).finally(() => editingMarkers.current.delete(currentId));
   };
 
-  if (loading || !progress) {
-    return <BrandLoader label="Loading concierge…" />;
-  }
+  if (scope.locked) return <p role="status">Setup is locked. Reopen this page after signing in again.</p>;
+  if (loadError) return <div role="alert">Setup could not be loaded. Your private drafts have not been removed.<button className="btn-secondary ml-3" onClick={() => setRetry((n) => n + 1)}>Retry setup</button></div>;
+  if (loading || !progress) return <BrandLoader label="Loading concierge…" />;
 
   const stepIndex = steps.findIndex((s) => s.id === currentId);
   const current = steps[stepIndex];
@@ -107,50 +146,43 @@ export default function Onboarding({ setupReadiness = null }) {
   const currentStatusLabel = currentStatus.replace(/_/g, " ");
   const readinessBlockers = readiness?.blockers || [];
   const readinessWarnings = readiness?.warnings || [];
-  const canFinalizeSetup = readiness?.can_finalize !== false;
+  const canFinalizeSetup = readiness?.can_finalize === true;
 
-  const next = async () => {
-    await setStepStatus(currentId, "complete");
-    track("onboarding.step_completed", { step: currentId });
-    refreshReadiness().catch(() => null);
-    if (stepIndex < steps.length - 1) setCurrent(steps[stepIndex + 1].id);
-  };
-  const skip = async () => {
+  const next = () => leave(async () => {
+    // Only current saved records establish readiness. A retained private draft
+    // cannot mark an otherwise empty required step as operationally complete.
+    const ready = await refreshReadiness();
+    if (!ready) return false;
+    const savedStep = [...(ready.required_steps || []), ...(ready.optional_steps || [])].find((step) => step.id === currentId);
+    await setStepStatus(currentId, savedStep?.status === "complete" ? "complete" : "in_progress");
+    if (stepIndex < steps.length - 1) return setCurrent(steps[stepIndex + 1].id);
+    return true;
+  });
+  const skip = () => leave(async () => {
     await setStepStatus(currentId, "skipped");
     track("onboarding.step_skipped", { step: currentId });
-    refreshReadiness().catch(() => null);
-    if (stepIndex < steps.length - 1) setCurrent(steps[stepIndex + 1].id);
-  };
-  const back = () => {
-    if (stepIndex > 0) setCurrent(steps[stepIndex - 1].id);
-  };
-  const launch = async () => {
-    if (!canFinalizeSetup) {
-      toast.error("Only a facility admin or barn owner can launch setup.");
-      return;
-    }
+    if (stepIndex < steps.length - 1) return setCurrent(steps[stepIndex + 1].id);
+    return true;
+  });
+  const back = () => leave(() => stepIndex > 0 ? setCurrent(steps[stepIndex - 1].id) : false);
+  const launch = () => leave(async () => {
+    if (!canFinalizeSetup) { toast.error("Only a facility admin or barn owner can launch setup."); return false; }
+    const attempt = capture();
     try {
-      await setStepStatus("review", "complete");
-      const response = await api.post("/onboarding/complete");
+      if (!await setStepStatus("review", "complete")) return false;
+      const response = await api.post("/onboarding/complete", undefined, config);
+      if (!isCurrent(attempt)) return false;
       if (response.data?.readiness) setReadiness(response.data.readiness);
-      track("onboarding.completed", { percent: 100 });
-      toast.success("Barn setup complete!");
-      navigate("/");
+      track("onboarding.completed", { percent: 100 }); toast.success("Barn setup complete!"); navigate("/"); return true;
     } catch (error) {
-      const status = error?.response?.status;
-      const detail = error?.response?.data?.detail;
-      if (status === 409 && detail) {
-        setReadiness(detail);
-        toast.error(detail.message || "Setup still has required blockers.");
-        return;
-      }
-      if (status === 403) {
-        toast.error("Only a facility admin or barn owner can launch setup.");
-        return;
-      }
-      toast.error("Setup could not be completed. Please try again.");
+      if (!isCurrent(attempt)) return false;
+      const status = error?.response?.status, detail = error?.response?.data?.detail;
+      if (status === 409 && detail) { setReadiness(detail); toast.error(detail.message || "Setup still has required blockers."); }
+      else if (status === 403) toast.error("Only a facility admin or barn owner can launch setup.");
+      else setPageError("Setup completion could not be confirmed. Review the saved setup status before trying again.");
+      return false;
     }
-  };
+  });
 
   return (
     <div data-testid="onboarding-page" className="max-w-7xl">
@@ -158,7 +190,7 @@ export default function Onboarding({ setupReadiness = null }) {
       <PageHeader
         eyebrow="Setup Concierge"
         title="Welcome to your barn"
-        subtitle="A guided walkthrough to bring your facility online. Skip anything — autosave keeps your progress so you can return whenever you like."
+        subtitle="A guided walkthrough to bring your facility online. Private recovery preserves unfinished input; use each editor’s action to save official records."
         action={
           <div className="text-right">
             <div className="label-eyebrow">Setup progress</div>
@@ -167,6 +199,7 @@ export default function Onboarding({ setupReadiness = null }) {
         }
       />
 
+      {pageError && <p role="alert" className="mb-4">{pageError}</p>}
       <SetupCompletePanel progress={progress} loadError={loadError || loading} blockers={readinessBlockers} />
 
       {readiness && (
@@ -227,7 +260,8 @@ export default function Onboarding({ setupReadiness = null }) {
               return (
                 <li key={s.id}>
                   <button
-                    onClick={() => setCurrent(s.id)}
+                    onClick={() => leave(() => setCurrent(s.id))}
+                    disabled={navigating}
                     data-testid={`step-nav-${s.id}`}
                     className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all ${
                       isCurrent
@@ -253,7 +287,7 @@ export default function Onboarding({ setupReadiness = null }) {
             })}
           </ul>
           <div className="hairline mt-2 pt-3 px-3 pb-1 text-[11px] text-equine-platinum/60">
-            Autosave on · You can leave &amp; resume any time.
+            Check each editor’s private recovery status before leaving.
           </div>
           <div
             data-testid="onboarding-reassurance"
@@ -283,14 +317,14 @@ export default function Onboarding({ setupReadiness = null }) {
               </StatusPill>
             </div>
 
-            {renderStep(currentId,
-                        () => setStepStatus(currentId, "in_progress"),
-                        () => navigate("/"))}
+            <div key={currentId}>{renderStep(currentId,
+                        markEditing,
+                        () => navigate("/"), config)}</div>
 
             <div className="mt-8 pt-6 hairline flex items-center justify-between">
               <button
                 onClick={back}
-                disabled={stepIndex === 0}
+                disabled={navigating || stepIndex === 0}
                 data-testid="step-back"
                 className="btn-secondary disabled:opacity-40 inline-flex items-center gap-2"
               >
@@ -298,22 +332,22 @@ export default function Onboarding({ setupReadiness = null }) {
               </button>
               <div className="flex items-center gap-2">
                 {!current?.required && (
-                  <button onClick={skip} data-testid="step-skip" className="btn-secondary">
+                  <button onClick={skip} disabled={navigating} data-testid="step-skip" className="btn-secondary">
                     Skip for now
                   </button>
                 )}
                 {currentId === "review" ? (
                   <button
                     onClick={launch}
-                    disabled={!canFinalizeSetup}
+                    disabled={navigating || !canFinalizeSetup}
                     data-testid="step-finish"
                     className="btn-primary disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-2"
                   >
                     Launch barn <Rocket className="w-4 h-4" />
                   </button>
                 ) : (
-                  <button onClick={next} data-testid="step-next" className="btn-primary inline-flex items-center gap-2">
-                    Save &amp; continue <ChevronRight className="w-4 h-4" />
+                  <button onClick={next} disabled={navigating} data-testid="step-next" className="btn-primary inline-flex items-center gap-2">
+                    Continue <ChevronRight className="w-4 h-4" />
                   </button>
                 )}
               </div>

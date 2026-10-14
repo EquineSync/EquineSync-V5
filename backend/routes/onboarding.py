@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr
 
 from core.onboarding_import_kinds import (
@@ -28,6 +28,7 @@ from core.onboarding_import_kinds import (
 from core.tenancy import barn_filter, resolve_barn_id
 from core.tenancy import BARN_PROFILE_FIELDS, find_barn_doc, write_barn_profile
 from core import audit
+from core import onboarding_commands as commands
 
 
 ONBOARDING_STEPS: List[Dict[str, Any]] = [
@@ -656,6 +657,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             "note": spec.note,
             "import_kind_status": "active",
             "review_required": True,
+            "source_version": commands.version({"kind": kind, "rows": rows}),
             **review,
         }
 
@@ -727,5 +729,73 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             raise HTTPException(400, "Unknown template")
         return {"text": ",".join(spec.template) + "\n", "filename": f"equinesync_{kind}_template.csv",
                 "columns": list(spec.template), "note": spec.note}
+
+    # Protected setup saves are separate explicit commands. Legacy endpoints
+    # keep their behavior; these commands never retry a partial effect.
+    async def barn_snapshot(user):
+        barn_id = resolve_barn_id(user)
+        current = await db.barns.find_one({"id": barn_id})
+        legacy = await db.barn.find_one({"id": barn_id}) if not (current or {}).get("profile_in_barns") else None
+        combined = {**(legacy or {}), **(current or {})}
+        if legacy:
+            for field in BARN_PROFILE_FIELDS:
+                if legacy.get(field) not in (None, "", [], {}): combined[field] = legacy[field]
+        data = {"id": barn_id, **_BARN_PROFILE_DEFAULTS}
+        data.update({field: combined[field] for field in BARN_PROFILE_FIELDS if field in combined})
+        return current, data
+
+    async def barn_source(user):
+        return (await barn_snapshot(user))[1]
+
+    @router.get("/onboarding/sources/barn")
+    async def get_barn_source(response: Response, user=Depends(get_current_user)):
+        await commands.require_action(db, user, "barn")
+        response.headers["Cache-Control"] = "no-store"
+        data = await barn_source(user)
+        return {"data": data, "source_version": commands.version(data)}
+
+    async def check_barn(body, user, source_version):
+        require_setup_role(user)
+        if commands.version(await barn_source(user)) != source_version:
+            raise HTTPException(409, "The facility profile changed. Review its current version before saving.")
+        from core.barn_clock import valid_timezone
+        if body.timezone and not valid_timezone(body.timezone):
+            raise HTTPException(422, "timezone must be an IANA zone such as America/Chicago")
+
+    async def save_barn(body, request, user, source_version):
+        barn_id = resolve_barn_id(user)
+        current, source = await barn_snapshot(user)
+        if commands.version(source) != source_version:
+            raise HTTPException(409, "The facility profile changed while saving.")
+        # Preserve quiet hours, banner and subscription/provider settings. Only
+        # fields actually submitted by this editor change.
+        fields = {field: source[field] for field in BARN_PROFILE_FIELDS if field in source}
+        fields.update(body.model_dump(exclude_unset=True))
+        fields.update({"id": barn_id, "profile_in_barns": True, "updated_at": _iso(_now_utc())})
+        await commands.cas_fields(db.barns, {"id": barn_id}, current, fields)
+        await audit.record(action="barn.settings.updated", user=user, request=request, resource_type="barn", resource_id=barn_id,
+                           metadata={"updated_fields": sorted(body.model_fields_set)})
+        return {"id": barn_id, "source_version": commands.version(await barn_source(user))}
+
+    commands.register_command(router, db=db, get_current_user=get_current_user, action="barn", model=BarnSettings,
+                              execute=save_barn, preflight=check_barn,
+                              data_fields={"name", "facility_type", "disciplines", "address", "timezone", "contact_email", "contact_phone", "logo_url"})
+    for action, model, callback in (("locations", LocationIn, create_location), ("feed_templates", FeedTemplateIn, create_feed_template), ("inventory", InventoryIn, create_inventory)):
+        commands.register_command(router, db=db, get_current_user=get_current_user, action=action, model=model,
+                                  execute=commands.legacy_execute(callback))
+
+    def csv_preflight(expected_kind):
+        async def check(body, user, source_version):
+            if normalize_import_kind(body.kind) != expected_kind or not body.reviewed:
+                raise HTTPException(409, "Preview and review this import before committing.")
+            if source_version != commands.version({"kind": expected_kind, "rows": body.rows}):
+                raise HTTPException(409, "The reviewed import changed. Preview it again before committing.")
+            spec = _import_spec(expected_kind)
+            if spec.setup_role_required: require_setup_role(user)
+        return check
+
+    for kind in RF3_ACTIVE_IMPORT_KINDS:
+        commands.register_command(router, db=db, get_current_user=get_current_user, action="csv-" + kind, model=CsvCommitBody,
+                                  execute=commands.legacy_execute(csv_commit, with_request=True), preflight=csv_preflight(kind))
 
     return router

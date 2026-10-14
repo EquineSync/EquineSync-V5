@@ -46,7 +46,7 @@ async def catalogue(db, user, *, state='active', after=None):
         except (HTTPException, ValueError):
             continue
         until = restore_until(row)
-        items.append({k: row.get(k) for k in ('draft_id', 'adapter', 'state', 'revision', 'updated_at', 'discarded_at')} |
+        items.append({k: row.get(k) for k in ('draft_id', 'adapter', 'subject_id', 'state', 'revision', 'updated_at', 'discarded_at')} |
                      {'restore_until': until.isoformat() if until else None, 'can_restore': restore_allowed(row), 'can_export': row.get('state') == 'active' or restore_allowed(row)})
     return {'items': items, 'next_after': rows[49]['draft_id'] if len(rows) > 50 else None,
             'scope': 'Current author and facility; unavailable contexts are withheld.'}

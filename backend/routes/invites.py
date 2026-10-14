@@ -397,4 +397,24 @@ def build_router(
                 "auto_launch_onboarding": has_setup_role,
             }
 
+    if include_protected:
+        from core import onboarding_commands as commands
+
+        async def invite_setup_preflight(body, user, source_version):
+            require_setup_role(user)
+            if source_version != "new": raise HTTPException(409, "This invite requires a new editor.")
+            if body.role not in roles: raise HTTPException(400, "Invalid role")
+            if await db.invites.find_one(barn_filter(user, {"email": body.email.lower(), "status": "pending"})):
+                raise HTTPException(409, "An invite for this email is already pending. Review that invitation.")
+
+        command_router = APIRouter()
+        commands.register_command(command_router, db=db, get_current_user=get_current_user, action="staff-invite", model=InviteCreate,
+                                  execute=commands.legacy_execute(create_invite_with_link, with_request=True), preflight=invite_setup_preflight,
+                                  data_fields={"email", "full_name", "role", "message"})
+        # Keep existing /invites paths intact and expose the common command
+        # API beside them, without prefix traversal or duplicate endpoints.
+        combined = APIRouter()
+        combined.include_router(router)
+        combined.include_router(command_router)
+        return combined
     return router

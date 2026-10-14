@@ -116,7 +116,7 @@ def build_rf3_proof(root: Path = ROOT) -> Dict[str, object]:
             and "BN16B_DEFERRED_STEP_IDS" in onboarding
             and "can_complete" in readiness
             and "blockers" in readiness
-            and 'api.get("/onboarding/readiness")' in onboarding_page
+            and 'api.get("/onboarding/readiness", config)' in onboarding_page
             else "blocked",
             evidence="Setup readiness distinguishes required, optional, deferred, blocker, and completion-role states.",
             next_action="RF5 can add setup health analytics without weakening completion gates.",

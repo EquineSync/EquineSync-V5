@@ -53,3 +53,13 @@ test('restored active draft never implies a discard expiry deadline', async () =
   mount(); await screen.findByRole('heading', { name: 'support ticket' });
   expect(screen.queryByText(/Recovery window ends/)).toBeNull();
 });
+
+
+test('setup draft links keep the exact editor kind and imports use the import route', () => {
+  expect(privateDraftHome('onboarding_barn', 'barn')).toBe('/setup/facility?step=barn');
+  expect(privateDraftHome('onboarding_crud', 'inventory')).toBe('/setup/facility?step=inventory');
+  expect(privateDraftHome('onboarding_records', 'owners')).toBe('/setup/facility?step=owners');
+  expect(privateDraftHome('onboarding_operations', 'equipment')).toBe('/setup/facility?step=operations_setup');
+  expect(privateDraftHome('onboarding_staff', 'barn')).toBe('/setup/facility?step=staff');
+  expect(privateDraftHome('onboarding_csv', 'training_logs')).toBe('/settings/import?kind=training_logs');
+});

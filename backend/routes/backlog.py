@@ -12,7 +12,7 @@ from html import escape
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from core import minor_communication as minor_comms
@@ -2922,4 +2922,54 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         )
         return manifest
 
+    from core import onboarding_commands as commands
+
+    def setup_module_preflight(module_key):
+        async def check(body, user, source_version):
+            if source_version != "new": raise HTTPException(409, "This create requires a new setup editor.")
+            mod = _module_for(module_key)
+            require_permission(user, mod["write_permission"])
+            _validate_record(mod, body.data)
+            allowed = {field["key"] for field in mod["fields"]}
+            if set(body.data) - allowed: raise HTTPException(422, "This setup editor cannot change those fields.")
+        return check
+
+    for module_key in ("stall-map", "pasture-schedule", "supply-inventory", "equipment"):
+        commands.register_command(router, db=db, get_current_user=get_current_user, action=module_key, model=FeatureRecordIn,
+                                  execute=commands.legacy_execute(create_record, extra={"module_key": module_key}), preflight=setup_module_preflight(module_key))
+
+    async def location_share_source(user):
+        return await db[BACKLOG_LOCATION_SHARE_COLLECTION].find_one({"barn_id": user.get("barn_id") or DEFAULT_BARN_ID}, {"_id": 0})
+
+    @router.get("/onboarding/sources/location-share")
+    async def get_location_share_source(response: Response, user=Depends(get_current_user)):
+        await commands.require_action(db, user, "location-share")
+        response.headers["Cache-Control"] = "no-store"
+        current = await location_share_source(user)
+        return {"data": current or {"enabled": False, "title": "Barn Location Board", "note": "", "share_path": "/barn-locations"},
+                "source_version": commands.version(current)}
+
+    async def check_share(body, user, source_version):
+        if user.get("role") not in ADMIN_ROLES: raise HTTPException(403, "Permission denied")
+        if commands.version(await location_share_source(user)) != source_version:
+            raise HTTPException(409, "Sharing settings changed. Review the current settings before publishing.")
+
+    async def save_share(body, request, user, source_version):
+        await check_share(body, user, source_version)
+        barn_id = user.get("barn_id") or DEFAULT_BARN_ID
+        current = await db[BACKLOG_LOCATION_SHARE_COLLECTION].find_one({"barn_id": barn_id})
+        if commands.version({k: v for k, v in current.items() if k != "_id"} if current else None) != source_version:
+            raise HTTPException(409, "Sharing settings changed while saving.")
+        stamp = _now_iso()
+        fields = {"id": current["id"] if current else new_id(), "barn_id": barn_id, "enabled": body.enabled,
+                  "title": body.title.strip() or "Barn Location Board", "note": body.note or "", "share_path": "/barn-locations",
+                  "created_at": current.get("created_at") if current else stamp, "created_by": current.get("created_by") if current else user["id"],
+                  "updated_at": stamp, "updated_by": user["id"]}
+        await commands.cas_fields(db[BACKLOG_LOCATION_SHARE_COLLECTION], {"barn_id": barn_id}, current, fields, identity_field="barn_id")
+        await write_audit(action="barn_location_share_updated", user=user, collection=BACKLOG_LOCATION_SHARE_COLLECTION,
+                          record_id=fields["id"], before=current, after=fields, metadata={"enabled": fields["enabled"]})
+        return {"id": fields["id"], "source_version": commands.version(await location_share_source(user))}
+
+    commands.register_command(router, db=db, get_current_user=get_current_user, action="location-share", model=BarnLocationShareIn,
+                              execute=save_share, preflight=check_share, data_fields={"enabled", "title", "note"})
     return router

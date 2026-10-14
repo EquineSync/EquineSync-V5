@@ -5,7 +5,9 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
-jest.mock("../../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, track: jest.fn() }));
+jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "manager", barn_id: "barn" } }) }));
+jest.mock("../../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({ status: "account", ready: true, preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true) }) }));
+jest.mock("../../lib/api", () => ({ activeBarn: { get: () => null }, api: { get: jest.fn(), post: jest.fn() }, track: jest.fn() }));
 
 import { toast } from "sonner";
 import { api } from "../../lib/api";
@@ -18,7 +20,7 @@ const rows = [
 
 function previewResponse(overrides = {}) {
   return {
-    rows, count: 2, kind: "riders", import_kind_status: "active", review_required: true,
+    rows, count: 2, kind: "riders", source_version: "fresh-preview", import_kind_status: "active", review_required: true,
     row_reviews: [
       { row: 1, status: "ready", messages: [], display: "Grown Rider" },
       { row: 2, status: "hold", messages: ["Guardian review required (classified minor_13_to_17)."], display: "Teen Rider" },
@@ -40,7 +42,7 @@ test("preview lists every row with its status and the held row's reason", async 
   api.post.mockResolvedValueOnce({ data: previewResponse() });
   render(<CsvImportPanel kind="riders" label="riders" />);
   await pasteAndPreview();
-  expect(api.post).toHaveBeenCalledWith("/onboarding/csv-preview", expect.objectContaining({ kind: "riders" }));
+  expect(api.post).toHaveBeenCalledWith("/onboarding/csv-preview", expect.objectContaining({ kind: "riders" }), { _expectedUser: "manager", _expectedBarn: "barn" });
   expect(await screen.findByTestId("riders-csv-row-1")).toHaveAttribute("data-status", "ready");
   expect(screen.getByTestId("riders-csv-row-2")).toHaveAttribute("data-status", "hold");
   expect(screen.getByTestId("riders-csv-row-2")).toHaveTextContent(/Guardian review required/);
@@ -53,11 +55,11 @@ test("commit sends the previewed rows with the review marker and reports holds",
   const onImported = jest.fn();
   api.post
     .mockResolvedValueOnce({ data: previewResponse() })
-    .mockResolvedValueOnce({ data: { created: 1, skipped: 0, held: 1, errors: 0, reviewed: true, kind: "riders" } });
+    .mockResolvedValueOnce({ data: { state: "completed", result: { created: 1, skipped: 0, held: 1, errors: 0, kind: "riders" } } });
   render(<CsvImportPanel kind="riders" label="riders" onImported={onImported} />);
   await pasteAndPreview();
   await userEvent.click(await screen.findByTestId("riders-csv-commit"));
-  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/onboarding/csv-commit", { kind: "riders", rows, reviewed: true }));
+  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/onboarding/commands/csv-riders", { request_id: expect.any(String), base_version: "fresh-preview", data: { kind: "riders", rows, reviewed: true } }, { _expectedUser: "manager", _expectedBarn: "barn" }));
   await waitFor(() => expect(onImported).toHaveBeenCalledWith(expect.objectContaining({ created: 1, held: 1 })));
 });
 
@@ -83,5 +85,5 @@ test("previewing with nothing pasted never calls the API", async () => {
   await userEvent.click(screen.getByTestId("riders-csv-toggle"));
   await userEvent.click(screen.getByTestId("riders-csv-preview"));
   expect(api.post).not.toHaveBeenCalled();
-  expect(toast.error).toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toHaveTextContent("Paste or upload a CSV first");
 });
