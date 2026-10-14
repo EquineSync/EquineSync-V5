@@ -516,6 +516,8 @@ def test_lost_login_response_is_reconciled_by_marker_and_reports_recovery(capsys
     assert _run_row(db, http)["revoked"] is True and s["session"]["reconciled_rows"] == 1
     assert db.refresh_tokens.rows[0]["revoked"] is False
     assert s["diagnostics"] == [{"phase": "login", "type": "ConnectionError"}]
+    assert s["login_uncertain"]["reason"] == "transport_error"
+    assert f"--recover-run {RUN}" in s["recovery"], "an abandoned response always carries its recovery line"
     assert PASSWORD not in r["out"]
 
 
