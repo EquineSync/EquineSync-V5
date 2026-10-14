@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtDate, money } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { Wallet, ChevronDown, CreditCard } from "lucide-react";
 import { InvoiceLineItems } from "./InvoiceLineItems";
 import { InvoiceBreakdown } from "./InvoiceBreakdown";
 import { normalizeInvoiceForDisplay, isPastDue, statusTone } from "../lib/invoices";
+import { useAuth } from "../context/AuthContext";
+import { invoiceFinancialProjection, invoiceMoney } from "../lib/invoiceFinancialProjection";
 import PaymentRailChooser from "./PaymentRailChooser";
 
 /**
@@ -15,7 +17,9 @@ import PaymentRailChooser from "./PaymentRailChooser";
  * never touches this app. Refusals from the API (barn not onboarded, live
  * flag, guardian guard) are shown as returned; nothing is charged.
  */
-function OwnerInvoiceRow({ inv, rails }) {
+function OwnerInvoiceRow({ inv, rails, requestContext }) {
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [open, setOpen] = useState(false);
   const [paying, setPaying] = useState(false);
   const [pricing, setPricing] = useState(null);
@@ -23,14 +27,17 @@ function OwnerInvoiceRow({ inv, rails }) {
   const [notice, setNotice] = useState(null);
   const d = normalizeInvoiceForDisplay(inv);
   const pastDue = isPastDue(inv);
-  const payable = ["open", "overdue"].includes(inv.status) && Number(inv.total) > 0;
+  const financial = invoiceFinancialProjection(inv);
+  const payable = financial?.collectable === true && financial?.state === "payable" && ["open", "overdue"].includes(inv.status);
+  const hold = financial?.collection_hold || (!financial ? "The current balance needs verification before payment." : null);
   const awaitingSettlement = inv.status !== "paid" && inv.payment_rail === "bank_transfer" && inv.settlement_status === "processing";
 
   const startPay = async () => {
     setNotice(null);
     setPaying(true);
     try {
-      const { data } = await api.get(`/invoices/${inv.id}/fee-preview`);
+      const { data } = await api.get(`/invoices/${inv.id}/fee-preview`, requestContext);
+      if (!mounted.current) return;
       setPricing({ proceeds_cents: data.amount_cents, platform_service_fee_cents: data.fee_cents, buyer_price_cents: data.buyer_price_cents,
         ach_discount_cents: data.ach_discount_cents, ach_price_cents: data.ach_price_cents, collectable: data.collectable });
       if (data.collectable === false) setNotice(data.collection_hold || "This barn has not finished setting up payments yet. Nothing was charged.");
@@ -43,11 +50,12 @@ function OwnerInvoiceRow({ inv, rails }) {
     setBusy(true);
     setNotice(null);
     try {
-      const { data } = await api.post(`/invoices/${inv.id}/checkout`, { payment_rail: rail, ...(inv.payer_assignment_id ? { payer_assignment_version: inv.payer_assignment_version } : {}) });
+      const { data } = await api.post(`/invoices/${inv.id}/checkout`, { payment_rail: rail, ...(inv.payer_assignment_id ? { payer_assignment_version: inv.payer_assignment_version } : {}) }, requestContext);
+      if (!mounted.current) return;
       if (data?.url) { window.location.assign(data.url); return; }
-      setNotice("Checkout could not be started. Nothing was charged.");
+      setNotice("Checkout status is unavailable. Refresh your bills before trying again.");
     } catch (err) {
-      setNotice(err?.response?.data?.detail || "The payment could not be started. Nothing was charged.");
+      setNotice(err?.response?.data?.detail || "Payment status is unavailable. Refresh your bills before trying again.");
     } finally {
       setBusy(false);
     }
@@ -65,13 +73,15 @@ function OwnerInvoiceRow({ inv, rails }) {
           className={`w-4 h-4 shrink-0 text-equine-inkSoft transition-transform duration-200 ${open ? "rotate-180" : ""}`}
         />
         <div className="flex-1 min-w-[140px]">
-          <div className="text-[13.5px] text-equine-ink">{money(d.total)}</div>
+          <div className="text-[13.5px] text-equine-ink">{financial?.state === "payable" ? `${invoiceMoney(financial.quote.buyer_price_cents)} due` : `${money(d.total)} issued`}</div>
+          {financial?.state === "payable" && <div className="text-xs text-equine-inkMuted">Includes {invoiceMoney(financial.quote.platform_service_fee_cents)} service fee</div>}
           <div className={`text-[12px] ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkMuted"}`}>
             Due {inv.due_date ? fmtDate(inv.due_date) : "—"}{pastDue ? " · Past due" : ""}
           </div>
         </div>
-        <StatusPill tone={statusTone(inv.status)}>{awaitingSettlement ? "awaiting bank transfer" : inv.status}</StatusPill>
+        <StatusPill tone={statusTone(inv.status)}>{awaitingSettlement ? "awaiting bank transfer" : hold ? "Needs review" : inv.status}</StatusPill>
       </button>
+      {hold && <p className="pb-2 pl-7 text-[12.5px] text-equine-clay" data-testid={`owner-invoice-hold-${inv.id}`}>{hold}</p>}
       {payable && !awaitingSettlement && !paying && (
         <div className="pb-2 pl-7">
           <button type="button" onClick={startPay} className="btn-primary text-[12px] !py-1.5 !px-3 inline-flex items-center gap-1.5" data-testid={`owner-invoice-pay-${inv.id}`}>
@@ -98,7 +108,13 @@ function OwnerInvoiceRow({ inv, rails }) {
 }
 
 export default function OwnerBillingCard({ endpoint = "/billing/my-invoices" }) {
-  const [invoices, setInvoices] = useState(null);
+  const user = useAuth()?.user;
+  const barnId = user?.barn_id || user?.primary_barn_id || "primary";
+  const context = `${user?.id || "signed-out"}:${barnId}:${user?.role || ""}:${user?.minor_status || ""}`;
+  const [loadedContext, setLoadedContext] = useState(null);
+  const [invoiceRows, setInvoices] = useState(null);
+  const invoices = loadedContext === context ? invoiceRows : null;
+  const requestContext = { _expectedUser: user?.id, _expectedBarn: user?.id ? barnId : undefined };
   const [billingError, setBillingError] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [rails, setRails] = useState([{ rail: "card", label: "Card", discount_bps: 0 }]);
@@ -108,12 +124,13 @@ export default function OwnerBillingCard({ endpoint = "/billing/my-invoices" }) 
     setInvoices(null);
     setBillingError(false);
     api
-      .get(endpoint)
+      .get(endpoint, { _expectedUser: user?.id, _expectedBarn: user?.id ? barnId : undefined })
       .then((r) => {
         if (!active) return;
         // An unavailable or malformed response is not evidence of a zero balance.
         if (!Array.isArray(r.data)) throw new Error("Invalid invoice response");
         const rows = r.data;
+        setLoadedContext(context);
         setInvoices(rows);
         // Founder notes, 30 Sep 2026: the barn sees "Sent, not viewed" until the
         // owner has had the invoice in front of them. First view wins; never blocks.
@@ -122,18 +139,28 @@ export default function OwnerBillingCard({ endpoint = "/billing/my-invoices" }) 
       .catch(() => { if (active) setBillingError(true); });
     api.get("/invoices/payment-options").then((r) => { if (active && r.data?.rails?.length) setRails(r.data.rails); }).catch(() => {});
     return () => { active = false; };
-  }, [loadAttempt, endpoint]);
+  }, [loadAttempt, endpoint, context, user?.id, barnId]);
 
-  const { balance, nextDue } = useMemo(() => {
-    // Explicit allow-list of "owing" statuses (the invoice model uses open/paid/overdue).
-    const OWING = ["open", "overdue"];
-    const open = (invoices || []).filter((i) => OWING.includes(i.status));
-    const bal = open.reduce((s, i) => s + (Number(i.total) || 0), 0);
-    const due = open
-      .map((i) => i.due_date)
-      .filter(Boolean)
-      .sort()[0] || null;
-    return { balance: bal, nextDue: due };
+  const { balance, nextDue, needsReview } = useMemo(() => {
+    let total = 0;
+    let due = null;
+    const seen = new Set();
+    for (const inv of invoices || []) {
+      const p = invoiceFinancialProjection(inv);
+      if (!inv.id || seen.has(inv.id) || !p || p.currency !== "USD" || p.collection_hold ||
+          !["payable", "zero_balance", "history"].includes(p.state)) {
+        return { balance: null, nextDue: null, needsReview: true };
+      }
+      seen.add(inv.id);
+      if (p.state !== "payable") continue;
+      const amount = p.quote?.buyer_price_cents;
+      if (!Number.isSafeInteger(amount) || amount < 0 || !Number.isSafeInteger(total + amount)) {
+        return { balance: null, nextDue: null, needsReview: true };
+      }
+      total += amount;
+      if (inv.due_date && (!due || inv.due_date < due)) due = inv.due_date;
+    }
+    return { balance: total / 100, nextDue: due, needsReview: false };
   }, [invoices]);
 
   return (
@@ -169,9 +196,9 @@ export default function OwnerBillingCard({ endpoint = "/billing/my-invoices" }) 
         <>
           <div className="grid grid-cols-2 gap-4 mb-5">
             <div className="bg-equine-soft/60 border border-equine-hairline rounded-xl px-4 py-3" data-testid="owner-balance">
-              <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft mb-1">Listed service charges</div>
-              <div className="font-display text-2xl text-equine-ink">{money(balance)}</div>
-              <p className="text-xs text-equine-inkMuted mt-1">Open invoices in this list, excluding platform service fees. Review the full payment price before confirming.</p>
+              <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft mb-1">Amount due</div>
+              <div className="font-display text-2xl text-equine-ink">{needsReview ? "Needs review" : invoiceMoney(Math.round(balance * 100))}</div>
+              <p className="text-xs text-equine-inkMuted mt-1">{needsReview ? "A payment or adjustment needs reconciliation. Your full balance is unavailable; review the notes on each bill." : "Includes platform service fees on eligible invoices. Package purchases and provider invoices are separate."}</p>
             </div>
             <div className="bg-equine-soft/60 border border-equine-hairline rounded-xl px-4 py-3" data-testid="owner-next-due">
               <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft mb-1">Next due</div>
@@ -181,7 +208,7 @@ export default function OwnerBillingCard({ endpoint = "/billing/my-invoices" }) 
 
           <div className="space-y-1">
             {invoices.map((inv) => (
-              <OwnerInvoiceRow key={inv.id} inv={inv} rails={rails} />
+              <OwnerInvoiceRow key={`${context}:${inv.id}`} inv={inv} rails={rails} requestContext={requestContext} />
             ))}
           </div>
         </>

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
+import BillingPayerChange from "../components/BillingPayerChange";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
@@ -100,6 +101,7 @@ export default function BillingResponsibilities() {
         </fieldset>
         <button className="btn-primary" disabled={busy}>{busy ? "Saving…" : pendingCommand ? "Check the saved request" : "Record for payer review"}</button>
       </form>
+      <BillingPayerChange rows={current.rows} context={context} />
       <h2 className="font-display text-2xl">Recorded responsibilities</h2>
       {current.rows.length === 0 && <p className="my-3">No recorded responsibilities.</p>}
       {current.rows.map((row) => <article key={row.id} className="border rounded-xl p-4 mt-3"><h3>{current.candidates.find((p) => p.id === row.payer_user_id)?.full_name || row.payer_user_id} · {row.status}</h3><p className="whitespace-pre-wrap my-2">{row.reviewed_terms}</p><p>{row.effective_from}{row.effective_through ? ` to ${row.effective_through}` : " onward"} · Agreement {row.source_reference} ({row.source_version})</p>{["pending", "active"].includes(row.status) && <div className="mt-3"><label>Reason for ending responsibility<input className={input} value={revokeReasons[row.id] || ""} onChange={(e) => setRevokeReasons((v) => ({ ...v, [row.id]: e.target.value }))} /></label><button className="btn-secondary mt-3" disabled={busy || (revokeReasons[row.id] || "").trim().length < 3} onClick={() => revoke(row)}>End responsibility</button></div>}</article>)}

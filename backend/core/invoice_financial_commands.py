@@ -1,0 +1,85 @@
+"""Durable per-invoice serialization; an unknown effect never expires open.
+
+All invoice money/adjustment writers claim the same invoice field before their
+effect. The receipt is private server evidence. A checkout stays claimed until
+its exact provider session reaches a verified terminal webhook. This is not a
+job queue and never retries provider effects automatically.
+"""
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from fastapi import HTTPException
+
+COLLECTION = "invoice_financial_commands"
+BUSY = "Another payment or adjustment needs confirmation. Refresh this bill; do not submit another payment."
+FIELDS = ("status", "total", "currency", "owner_id", "payer_assignment_id", "payer_assignment_version",
+          "billing_agreement_id", "payer_change_revision", "financial_revision", "financial_command",
+          "amount_remaining", "amount_paid", "paid_amount", "credit_applied", "allocations", "payment_allocations",
+          "settlement_status", "payment_pending", "stripe_checkout_session_id", "stripe_payment_intent_id",
+          "returned_payment_fee_due_cents", "refunded_amount", "refunds", "due_date")
+
+
+def available_filter():
+    return {"financial_command": None}
+
+
+async def claim(db, invoice, *, actor_id, kind, details=None):
+    if invoice.get("financial_command"):
+        raise HTTPException(409, BUSY)
+    key = str(uuid4())
+    command = {"id": key, "kind": kind, "state": "processing",
+               "started_at": datetime.now(timezone.utc).isoformat()}
+    scope = {"id": invoice["id"], "barn_id": invoice.get("barn_id", "primary")}
+    # Explicit absence is part of the comparison, so a newly added partial
+    # balance/session/assignment cannot pass a stale quote's claim.
+    scope.update({field: invoice[field] if field in invoice else {"$exists": False} for field in FIELDS})
+    result = await db.invoices.update_one(scope, {"$set": {"financial_command": command}, "$inc": {"financial_revision": 1}})
+    if result.matched_count != 1:
+        raise HTTPException(409, BUSY)
+    # If receipt storage fails after the claim, the invoice remains held.
+    await db[COLLECTION].insert_one({"_id": key, **command, "invoice_id": invoice["id"],
+                                    "barn_id": invoice.get("barn_id", "primary"), "actor_id": actor_id,
+                                    "details": details or {}})
+    return command
+
+
+async def finish(db, invoice, command, *, state="complete", session_id=None, release=True):
+    values = {"state": state, "updated_at": datetime.now(timezone.utc).isoformat()}
+    if session_id:
+        values["session_id"] = session_id
+    await db[COLLECTION].update_one({"_id": command["id"]}, {"$set": values})
+    scope = {"id": invoice["id"], "barn_id": invoice.get("barn_id", "primary"), "financial_command.id": command["id"]}
+    await db.invoices.update_one(scope, {"$set": {"financial_command": None if release else {**command, **values}}})
+
+
+def webhook_matches(invoice, obj, *, expired=False):
+    command = invoice.get("financial_command")
+    if not command:
+        # Historical records without a saved session remain legacy evidence;
+        # a saved session still binds the callback even before command claims.
+        session = invoice.get("stripe_checkout_session_id")
+        if not session and (invoice.get("financial_revision") or invoice.get("last_expired_checkout_session_id")):
+            return False  # A modern cleared attempt is not a legacy unbound row.
+        return not session or bool(obj.get("id") and obj["id"] == session)
+    session_matches = invoice.get("stripe_checkout_session_id") == obj.get("id")
+    if expired and not invoice.get("stripe_checkout_session_id") and invoice.get("payment_attempt_status") == "expired":
+        # Expiry may have cleared the active session before receipt/claim
+        # cleanup failed. Only the exact unpaid-expiry callback can recover it.
+        session_matches = (invoice.get("last_expired_checkout_session_id") == obj.get("id")
+                           and obj.get("status") == "expired" and obj.get("payment_status") == "unpaid")
+    return (command.get("kind") == "checkout" and bool(obj.get("id"))
+            and session_matches
+            and command.get("session_id") == obj["id"])
+
+
+def webhook_scope(invoice):
+    return {"id": invoice["id"], "barn_id": invoice.get("barn_id", "primary"),
+            "status": invoice.get("status"), "financial_command": invoice.get("financial_command"),
+            "financial_revision": invoice.get("financial_revision"),
+            "stripe_checkout_session_id": invoice.get("stripe_checkout_session_id")}
+
+
+async def finish_webhook(db, invoice, obj, *, state):
+    command = invoice.get("financial_command")
+    if command and webhook_matches(invoice, obj, expired=state == "expired"):
+        await finish(db, invoice, command, state=state, session_id=obj["id"])

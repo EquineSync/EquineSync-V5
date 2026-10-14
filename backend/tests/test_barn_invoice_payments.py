@@ -202,8 +202,8 @@ class _FakeStripeClient:
         self.calls.append({"kind": "account_link", "params": params})
         return _FakeStripeObj({"url": "https://connect.stripe.com/setup/barn"})
 
-    def _checkout_create(self, params):
-        self.calls.append({"kind": "checkout_session", "params": params})
+    def _checkout_create(self, params, options=None):
+        self.calls.append({"kind": "checkout_session", "params": params, "options": options})
         return _FakeStripeObj({"id": "cs_test_barn_1", "url": "https://checkout.stripe.com/c/test_barn"})
 
     def _refund_create(self, params, options=None):
@@ -270,7 +270,7 @@ def _onboarded_barn(**overrides):
 
 
 def _invoice(**overrides):
-    row = {"id": "inv-1", "barn_id": "barn-1", "owner_id": "owner-1", "total": 100.0, "status": "open"}
+    row = {"id": "inv-1", "barn_id": "barn-1", "owner_id": "owner-1", "total": 100.0, "status": "open", "due_date": "2026-10-14"}
     row.update(overrides)
     return row
 
@@ -588,7 +588,7 @@ def test_webhook_checkout_completed_marks_paid_and_records_payment_intent(monkey
 
     r = client.post("/api/webhook/stripe-barn-invoices", json={
         "id": "evt_1", "type": "checkout.session.completed",
-        "data": {"object": {"metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
+        "data": {"object": {"id": "cs_test_barn_1", "metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
     })
 
     assert r.status_code == 200, r.text
@@ -766,7 +766,7 @@ def test_connect_collected_invoice_can_be_stripe_refunded_with_transfer_reversal
     assert owner_client.post("/api/invoices/inv-1/checkout").status_code == 200
     _webhook_client(db).post("/api/webhook/stripe-barn-invoices", json={
         "id": "evt_1", "type": "checkout.session.completed",
-        "data": {"object": {"metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
+        "data": {"object": {"id": db.invoices.rows[0]["stripe_checkout_session_id"], "currency": "usd", "payment_status": "paid", "amount_total": db.invoices.rows[0]["amount_charged_cents"], "metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
     })
     assert db.invoices.rows[0]["status"] == "paid"
 

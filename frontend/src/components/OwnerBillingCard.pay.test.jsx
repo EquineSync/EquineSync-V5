@@ -12,7 +12,7 @@ jest.mock("../lib/api", () => {
 import { api } from "../lib/api";
 import OwnerBillingCard from "./OwnerBillingCard";
 
-const invoice = { id: "inv-1", total: 800, status: "open", due_date: "2026-10-05", items: [], subtotal: 800, discount: 0, tax_rate: 0, tax_amount: 0 };
+const invoice = { financial_projection: { version: "invoice-financial-projection-v1", invoice_id: "inv-1", issuer_kind: "facility", issuer_id: "primary", remaining_service_amount_cents: 80000, state: "payable", collectable: true, currency: "USD", quote: { proceeds_cents: 80000, buyer_price_cents: 84000, platform_service_fee_cents: 4000 } }, id: "inv-1", total: 800, status: "open", due_date: "2026-10-05", items: [], subtotal: 800, discount: 0, tax_rate: 0, tax_amount: 0 };
 
 beforeEach(() => {
   api.get.mockImplementation((url) => {
@@ -44,7 +44,7 @@ test("Pay shows the breakdown and both prices, then sends the chosen rail to che
 
   await userEvent.click(screen.getByTestId("rail-bank-inv-1").querySelector("input"));
   await userEvent.click(screen.getByTestId("rail-continue-inv-1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/inv-1/checkout", { payment_rail: "bank_transfer" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/inv-1/checkout", { payment_rail: "bank_transfer" }, { _expectedUser: undefined, _expectedBarn: undefined }));
   await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("https://checkout.stripe.test/s/inv"));
 });
 

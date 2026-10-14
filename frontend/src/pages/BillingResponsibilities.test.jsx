@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import BillingResponsibilities from "./BillingResponsibilities";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { api } from "../lib/api";
+jest.mock("../components/BillingPayerChange", () => () => null);
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "manager", barn_id: "barn", role: "barn_manager" } }) }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));

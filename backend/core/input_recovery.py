@@ -33,6 +33,8 @@ CARE_ROLES = {"admin", "barn_manager", "groom", "trainer", "vet", "staff"}
 FIELDS = {
     "invoice_composer": {"form", "lines", "open", "pendingCreate"},
     "billing_responsibility": {"form", "pendingCreate"},
+    "billing_payer_change": {"form", "pendingApply"},
+    "support_ticket": {"form", "pendingCreate"},
     "invoice_quick_item": {"description", "unit_amount", "picked", "pendingCreate"},
     "invoice_send_date": {"due_date", "sendAttempt"},
     "invoice_send_attempts": {"attempts"},
@@ -44,6 +46,8 @@ FIELDS = {
     "owner_request": {"request_type", "preferred_contact", "message", "submission"},
 }
 FORM_FIELDS = {
+    "support_ticket": {"category", "severity", "subject", "message", "preferred_contact"},
+    "billing_payer_change": {"source_assignment_id", "target_assignment_id", "effective_date", "items", "periods"},
     "billing_responsibility": {"request_id", "payer_user_id", "subject", "source_reference", "source_version", "reviewed_terms", "effective_from", "effective_through"},
     "invoice_composer": {"owner_id", "horse_id", "issue_date", "due_date", "notes", "payer_assignment_id", "payer_assignment_version", "rider_id", "student_profile_id", "billing_agreement_id"},
     "quick_add_owner": {"full_name", "email", "phone"},
@@ -218,7 +222,9 @@ def configuration():
         active = os.environ.get("INPUT_RECOVERY_ACTIVE_KEY_ID", "").strip()
         encoded = json.loads(os.environ.get("INPUT_RECOVERY_KEYRING_JSON", "{}"))
         keys = {key: base64.b64decode(value, validate=True) for key, value in encoded.items()}
-        if not policy or not active or active not in keys or any(len(value) != 32 for value in keys.values()):
+        from core.recovery_disposition import resolve_policy
+        resolve_policy(policy)
+        if not active or active not in keys or any(len(value) != 32 for value in keys.values()):
             raise ValueError
         return active, keys, policy
     except (ValueError, TypeError, AttributeError):
@@ -308,6 +314,14 @@ def validate_payload(adapter, payload):
             fail(422, "recovery_schema_invalid", "Invoice recovery lines must be a list.")
         for line in payload["lines"]:
             _object(line, {"id", "description", "quantity", "unit_amount", "placeholder", "catalog_item_id"})
+    if adapter == "billing_payer_change":
+        if payload.get("pendingApply") is not None:
+            _object(payload["pendingApply"], {"preview_id"})
+        items = (payload.get("form") or {}).get("items", [])
+        if not isinstance(items, list):
+            fail(422, "recovery_schema_invalid", "Selected payer-change items must be a list.")
+        for item in items:
+            _object(item, {"kind", "id", "period"})
     if adapter == "ai_intake" and payload.get("attachment") is not None:
         _object(payload["attachment"], {"name", "size", "type", "source_id", "sha256", "status"})
     if adapter == "ai_review":
@@ -351,7 +365,11 @@ async def authorize(db, user, context):
     role = barn_scope.role_of(user)
     barn = resolve_barn_id(user)
     subject, record = context.get("subject_id"), context.get("record_id")
-    if adapter == "billing_responsibility":
+    if adapter == "support_ticket":
+        # Support is the authenticated author's own request; the active-account
+        # checks above and current user/barn binding apply on every operation.
+        pass
+    elif adapter in {"billing_responsibility", "billing_payer_change"}:
         from core.billing_responsibility import require_issuer
         require_issuer(user)
     elif adapter.startswith("invoice_"):
@@ -515,6 +533,8 @@ class RecoveryStore:
             fail(422, "recovery_invalid", "The encrypted recovery snapshot could not be verified.")
 
     async def _response(self, row, user, keys):
+        from core.recovery_disposition import require_current_policy
+        require_current_policy(row)
         key = _unwrap(row, keys)
         # Current referenced-subject and experience permissions also apply
         # before releasing an older snapshot/key, not only on its first write.
@@ -580,6 +600,8 @@ class RecoveryStore:
     async def save(self, draft_id, user, body):
         _, keys, _ = configuration()
         row = await self._owned(draft_id, user)
+        from core.recovery_disposition import require_current_policy, lifecycle_metadata
+        require_current_policy(row)
         # Exact retries remain scoped even when a referenced record's access
         # changed after the prior acknowledgement was lost.
         await validate_subject_fields(self.db, user, row, self._decrypt_snapshot(row, _unwrap(row, keys)))
@@ -605,6 +627,7 @@ class RecoveryStore:
         result = await self.rows.update_one({"_id": row["_id"], "state": "active", "revision": row["revision"]}, {"$set": {
             "snapshot": snapshot, "revision": revision, "updated_at": stamp,
             "last_write": {"write_id": body["write_id"], "hash": request_hash, "receipt": receipt},
+            "lifecycle": lifecycle_metadata(payload),
         }})
         if result.matched_count != 1:
             current = await self._owned(draft_id, user)
@@ -616,10 +639,12 @@ class RecoveryStore:
     async def discard(self, draft_id, user, expected_revision):
         _, keys, _ = configuration()
         row = await self._owned(draft_id, user, active=False)
+        from core.recovery_disposition import require_current_policy
+        require_current_policy(row)
         if row["state"] == "discarded" and row.get("discarded_revision") == expected_revision:
             return {"draft_id": draft_id, "discarded": True, "revision": row["revision"]}
         payload = self._decrypt_snapshot(row, _unwrap(row, keys))
-        if any(payload.get(key) for key in ("pendingCreate", "pendingSave", "sendAttempt", "submission", "attempts")):
+        if any(payload.get(key) for key in ("pendingCreate", "pendingApply", "pendingSave", "sendAttempt", "submission", "attempts")):
             fail(409, "recovery_submission_unresolved", "Check the submitted action's outcome before discarding its recovery copy.")
         updated = await self.rows.find_one_and_update(
             {"_id": row["_id"], "state": "active", "revision": expected_revision},

@@ -111,6 +111,16 @@ test("a returned transfer says the invoice is still due", async () => {
   show("barn", { id: "inv-1", total: 800, status: "open", settlement_status: "returned", returned_payment_fee_due_cents: 2500 }, "");
   expect(await screen.findByTestId("invoice-payment-returned")).toHaveTextContent("still due");
   expect(screen.getByTestId("invoice-payment-returned")).toHaveTextContent("$25.00");
+  expect(screen.getByTestId("invoice-payment-returned")).toHaveTextContent("before paying again");
+  expect(screen.queryByText(/pay it again by card/i)).not.toBeInTheDocument();
+});
+
+test("a locally marked refund with unresolved provider evidence does not claim a completed refund or charge", async () => {
+  show("barn", { id: "inv-1", status: "partially_refunded", total: 100, platform_service_fee_cents: 500,
+    financial_projection: { collection_hold: "Refund confirmation is pending or unsuccessful; the issuer must reconcile it." } });
+  expect(await screen.findByText(/Refund confirmation is pending/)).toBeInTheDocument();
+  expect(screen.queryByText("Part of this payment was refunded.")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("invoice-payment-receipt")).not.toBeInTheDocument();
 });
 
 test("a return without a paid flag does not claim nothing was charged", async () => {

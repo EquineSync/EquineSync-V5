@@ -67,11 +67,13 @@ def _active(row, on=None):
                 and (not row.get('effective_through') or day <= row['effective_through']))
 
 
-async def resolve_assignment(db, user, doc, *, action='read_assigned', service_date=None):
+async def resolve_assignment(db, user, doc, *, action='read_assigned', service_date=None, authority_date=None):
     """Validate current record/version, actor-independent payer and exact subject.
 
     A caller must separately authorize acting as issuer or as the named payer.
     Returning a record here never grants staff access to someone else's bills.
+    authority_date is used only by prospective preview/apply; read/pay/issue
+    callers omit it and must have authority active today.
     """
     key = doc.get('payer_assignment_id')
     if not key:
@@ -79,7 +81,7 @@ async def resolve_assignment(db, user, doc, *, action='read_assigned', service_d
             raise HTTPException(409, 'Billing responsibility is incomplete')
         return None
     row = await db[COLLECTION].find_one(barn_filter(user, {'id': key}), {'_id': 0})
-    if (not _active(row) or row.get('version') != doc.get('payer_assignment_version')
+    if (not _active(row, authority_date) or row.get('version') != doc.get('payer_assignment_version')
             or row.get('payer_user_id') != doc.get('owner_id')
             or row.get('issuer_kind') != 'facility' or row.get('issuer_id') != resolve_barn_id(user)
             or action not in row.get('actions', [])):

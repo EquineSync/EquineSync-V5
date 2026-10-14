@@ -66,6 +66,7 @@ class Db(dict):
 
 @pytest.fixture(autouse=True)
 def config(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.setenv("INPUT_RECOVERY_ENABLED", "true")
     monkeypatch.setenv("INPUT_RECOVERY_ACTIVE_KEY_ID", "test-v1")
     monkeypatch.setenv("INPUT_RECOVERY_KEYRING_JSON", json.dumps({"test-v1": recovery.b64(bytes(range(32)))}))

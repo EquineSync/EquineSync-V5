@@ -100,7 +100,7 @@ def _checkout_and_collect(db, monkeypatch, total: float, invoice_id: str = "inv-
     assert r.status_code == 200, r.text
     _webhook_client(db).post("/api/webhook/stripe-barn-invoices", json={
         "id": f"evt_{invoice_id}", "type": "checkout.session.completed",
-        "data": {"object": {"metadata": {"equinesync_invoice_id": invoice_id}, "payment_intent": f"pi_{invoice_id}"}},
+        "data": {"object": {"id": "cs_test_barn_1", "currency": "usd", "payment_status": "paid", "amount_total": _invoice_row(db, invoice_id)["amount_charged_cents"], "metadata": {"equinesync_invoice_id": invoice_id}, "payment_intent": f"pi_{invoice_id}"}},
     })
     return calls
 
@@ -656,5 +656,7 @@ def test_provider_fee_schedule_does_not_affect_barn_collected_invoice_fees(monke
     checkout = billing_src[billing_src.index('@router.post("/invoices/{invoice_id}/checkout")'):
                            billing_src.index("# ---------------- Refund / void / credit")]
     assert "platform_fee_cents(" not in checkout          # the provider function
-    assert "psf.pricing(psf.SURFACE_BARN_INVOICES" in checkout  # the shared schedule, barn surface
+    assert 'pricing = financial["quote"]' in checkout  # same exact-cents quote as list/detail
+    projection_src = (BACKEND / "core" / "billing_projection.py").read_text(encoding="utf-8")
+    assert "psf.pricing(psf.SURFACE_BARN_INVOICES" in projection_src  # shared schedule, barn surface
     assert not re.search(r"BARN_INVOICE_PLATFORM_FEE_BPS", billing_src)  # old knob is gone

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ClipboardCheck, Edit3, FileSearch, FileUp, PackageCheck, RefreshCw, ShieldCheck, Sparkles, XCircle } from "lucide-react";
 import { toast } from "sonner";
-import { api, fmtDate } from "../lib/api";
+import { activeBarn, api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import OfficialRecordsSection from "../components/OfficialRecordsSection";
 import useProtectedDraft from "../hooks/useProtectedDraft";
@@ -428,6 +428,13 @@ function AiJobRecovery({ job, reviewNote, edits, dispositions, pendingSave, onRe
 
 export default function AiAutomation() {
   const recoveryUser = useAuth()?.user;
+  const identity = JSON.stringify([recoveryUser?.id, activeBarn?.get?.() || recoveryUser?.barn_id || recoveryUser?.primary_barn_id, recoveryUser?.role]);
+  return <AiWorkspace key={identity} recoveryUser={recoveryUser} />;
+}
+
+function AiWorkspace({ recoveryUser }) {
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current += 1; }, []);
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -437,6 +444,8 @@ export default function AiAutomation() {
   const [file, setFile] = useState(null);
   const [attachment, setAttachment] = useState(null);
   const [pendingCreate, setPendingCreate] = useState(null);
+  const creatingRequest = useRef(false);
+  const [createCheckMessage, setCreateCheckMessage] = useState("");
   const [intakeReset, setIntakeReset] = useState(0);
   const reviewRecovery = useRef({});
   const [creating, setCreating] = useState(false);
@@ -458,14 +467,21 @@ export default function AiAutomation() {
     onRestore: (saved) => {
       setSourceType(saved.sourceType || "invoice"); setSourceText(saved.sourceText || "");
       setPrompt(saved.prompt || ""); setAttachment(saved.attachment || null); setFile(null);
-      setPendingCreate(saved.pendingCreate || null); setOfficialSaveChecked(false); setOfficialSaveConfirm(null);
+      setPendingCreate(saved.pendingCreate || null); setCreateCheckMessage(""); setOfficialSaveChecked(false); setOfficialSaveConfirm(null);
     },
-    onLock: () => { setSourceText(""); setPrompt(""); setAttachment(null); setFile(null); setPendingCreate(null); setOfficialSaveChecked(false); setOfficialSaveConfirm(null); },
+    onLock: () => {
+      generation.current += 1; creatingRequest.current = false; setCreating(false);
+      setSourceText(""); setPrompt(""); setAttachment(null); setFile(null); setPendingCreate(null); setCreateCheckMessage("");
+      setOfficialSaveChecked(false); setOfficialSaveConfirm(null); setJobs([]); setReviewNotes({}); setCandidateEdits({}); setCandidateDisposition({});
+      pendingSaves.current = {}; savingRequests.current.clear(); setSaveErrors({}); setSavingOfficialId(null); setReviewingId(null);
+    },
     onSubmit: () => createDraft(),
     onDiscard: () => { setSourceText(""); setFile(null); setAttachment(null); setPendingCreate(null); },
   });
 
   const loadJobs = useCallback(async () => {
+    const attempt = generation.current;
+    const current = () => attempt === generation.current;
     setLoading(true);
     setError(null);
     try {
@@ -473,12 +489,14 @@ export default function AiAutomation() {
         api.get("/ai/draft-jobs?limit=25"),
         api.get("/ai/draft-jobs/usage-policy").catch(() => null),
       ]);
+      if (!current()) return;
       const nextJobs = [...(jobsResponse.data.jobs || [])];
       if (recoveryUser?.id) {
         try {
           let after = null;
           do {
             const discovered = await api.get("/recovery-drafts", { params: { adapter: "ai_review", ...(after ? { after } : {}) } });
+            if (!current()) return;
             for (const draft of discovered.data.drafts || []) {
               if (!draft.record_id || nextJobs.some((item) => item.id === draft.record_id)) continue;
               try { const recoveredJob = await api.get(`/ai/draft-jobs/${draft.record_id}`); const item = recoveredJob.data.job || recoveredJob.data; if (item?.id) nextJobs.push(item); } catch { /* revoked or stale source stays withheld */ }
@@ -487,6 +505,7 @@ export default function AiAutomation() {
           } while (after);
         } catch { /* recovery being unavailable does not hide existing server jobs */ }
       }
+      if (!current()) return;
       nextJobs.forEach((job) => {
         const pending = pendingSaves.current[job.id];
         if (!pending) return;
@@ -500,9 +519,9 @@ export default function AiAutomation() {
       setJobs(nextJobs);
       setUsagePolicy(usageResponse?.data?.usage || null);
     } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load AI draft queue.");
+      if (current()) setError(err?.response?.data?.detail || "Could not load AI draft queue.");
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   }, [recoveryUser?.id]);
 
@@ -521,17 +540,22 @@ export default function AiAutomation() {
   };
 
   const createDraft = async () => {
-    if (pendingCreate) { toast.error("The extraction outcome needs reconciliation before another paid request. Your source is retained."); return false; }
+    if (creatingRequest.current) return false;
+    if (pendingCreate) return checkExtraction();
     if (attachment && !file && attachment.status !== "confirmed") { toast.error("Reattach the file before creating this extraction; its bytes were not saved with the private draft."); return false; }
     if (!file && !sourceText.trim() && !attachment?.source_id) {
       toast.error("Add a file or source text first.");
       return false;
     }
-    setCreating(true);
+    creatingRequest.current = true;
+    const attempt = generation.current;
+    const current = () => attempt === generation.current;
+    setCreating(true); setCreateCheckMessage("");
     let jobAttempted = false;
     let acknowledged = false;
     try {
       await intakeRecovery.preserve(sourceSnapshot);
+      if (!current()) return false;
       let sourceId = attachment?.status === "confirmed" ? attachment.source_id : null;
       let currentAttachment = attachment;
       if (file) {
@@ -543,9 +567,11 @@ export default function AiAutomation() {
           byte_size: file.size,
           prompt_hint: prompt,
         });
+        if (!current()) return false;
         currentAttachment = { name: file.name, size: file.size, type: mimeType, source_id: intent.data.source.id, status: "uploading" };
         setAttachment(currentAttachment);
         await intakeRecovery.update({ ...sourceSnapshot, attachment: currentAttachment }).catch(() => {});
+        if (!current()) return false;
         await fetch(intent.data.upload.url, {
           method: "PUT",
           headers: intent.data.upload.headers || { "Content-Type": mimeType },
@@ -553,44 +579,105 @@ export default function AiAutomation() {
         }).then((response) => {
           if (!response.ok) throw new Error(`Private upload failed with ${response.status}`);
         });
+        if (!current()) return false;
         sourceId = intent.data.source.id;
         const digest = await sha256File(file);
+        if (!current()) return false;
         await api.post(`/ai/draft-jobs/upload-intents/${sourceId}/confirm`, {
           source_id: sourceId,
           sha256: digest,
           byte_size: file.size,
         });
+        if (!current()) return false;
         currentAttachment = { ...currentAttachment, sha256: digest, status: "confirmed" };
         setAttachment(currentAttachment);
       }
 
-      const pending = { state: "unknown", source_id: sourceId, started_at: new Date().toISOString() };
+      const pending = { state: "unknown", source_id: sourceId, started_at: new Date().toISOString(),
+        request_id: globalThis.crypto?.randomUUID?.() || `extract-${Date.now()}-${Math.random().toString(36).slice(2)}` };
       setPendingCreate(pending);
       await intakeRecovery.preserve({ ...sourceSnapshot, attachment: currentAttachment, pendingCreate: pending });
+      if (!current()) return false;
       jobAttempted = true;
-      await api.post("/ai/draft-jobs", {
+      const created = await api.post("/ai/draft-jobs", {
+        idempotency_key: pending.request_id,
         source_type: sourceType,
         requested_output: "draft_extraction",
         prompt,
         ...(sourceId ? { source_id: sourceId } : { source_text: sourceText }),
       });
+      if (!current()) return false;
+      if (!["draft_ready", "draft_needs_manual_review"].includes(created.data?.job?.status)) {
+        setCreateCheckMessage("This request is recorded. Check its receipt to reconcile the result; no additional extraction will be requested.");
+        return false;
+      }
       acknowledged = true;
       await intakeRecovery.complete();
+      if (!current()) return false;
       toast.success("Draft extraction created for review");
       setFile(null); setAttachment(null); setPendingCreate(null);
       setSourceText(""); setIntakeReset((value) => value + 1);
       await loadJobs();
       return true;
     } catch (err) {
-      if (!jobAttempted || (err?.response?.status >= 400 && err.response.status < 500)) setPendingCreate(null);
-      toast.error(acknowledged ? "The extraction was created. Refresh the review list; do not create it again." : err?.response?.data?.detail || err?.message || "Could not create draft extraction.");
+      if (!current()) return false;
+      // A conflict can name a durable command, so never clear it as a generic
+      // 4xx denial. Other validation/authorization denials happen before claim.
+      if (!jobAttempted || [400, 401, 403, 404, 422, 429].includes(err?.response?.status)) setPendingCreate(null);
+      const detail = err?.response?.data?.detail;
+      toast.error(acknowledged ? "The extraction was created. Refresh the review list; do not create it again." : (typeof detail === "string" ? detail : detail?.message) || err?.message || "Could not create draft extraction.");
       return acknowledged;
     } finally {
-      setCreating(false);
+      if (current()) { setCreating(false); creatingRequest.current = false; }
     }
   };
 
+  const checkExtraction = async () => {
+    if (creatingRequest.current) return false;
+    if (!pendingCreate?.request_id) {
+      setCreateCheckMessage("This older request has no receipt identifier. Keep its source and reconcile the review list before requesting another extraction.");
+      return false;
+    }
+    creatingRequest.current = true; setCreating(true); setCreateCheckMessage("");
+    const attempt = generation.current;
+    const current = () => attempt === generation.current;
+    try {
+      // Read only. A missing/running receipt never sends the source again or
+      // authorizes paid extraction, official save, or a notification.
+      const { data } = await api.get(`/ai/draft-jobs/create-receipts/${encodeURIComponent(pendingCreate.request_id)}`);
+      if (!current()) return false;
+      const found = data?.job;
+      if (!found?.id || !["draft_ready", "draft_needs_manual_review", "extraction_failed"].includes(found.status)) {
+        setCreateCheckMessage("The request is recorded, but its final result is not available. Keep this source and check again; no new extraction was requested.");
+        return false;
+      }
+      if (found.status === "extraction_failed") {
+        // Retain source on failure; a new paid request still requires the user
+        // to choose Create explicitly after seeing this recorded outcome.
+        await intakeRecovery.preserve({ ...sourceSnapshot, pendingCreate: null });
+        if (!current()) return false;
+        setPendingCreate(null);
+        setCreateCheckMessage("The recorded extraction failed. Your source is retained. Creating another extraction is a new request and may use additional AI allowance.");
+      } else {
+        await intakeRecovery.complete();
+        if (!current()) return false;
+        setFile(null); setAttachment(null); setPendingCreate(null); setSourceText(""); setIntakeReset((value) => value + 1);
+        toast.success("The existing extraction is available for review. No new extraction was requested.");
+      }
+      await loadJobs();
+      return found.status !== "extraction_failed";
+    } catch (err) {
+      if (!current()) return false;
+      setCreateCheckMessage(err?.response?.status === 404
+        ? "No receipt is available yet. The original request may still arrive; your source remains held. No new extraction was requested."
+        : "The extraction receipt could not be checked. Your source remains held. Try checking again when access is available.");
+      return false;
+    } finally { if (current()) { creatingRequest.current = false; setCreating(false); } }
+  };
+
   const reviewDraft = async (job, action) => {
+    const attempt = generation.current;
+    const current = () => attempt === generation.current;
     if (!job.output_version || pendingSaves.current[job.id]) {
       toast.error("Refresh and review the current draft before changing its review status.");
       return;
@@ -602,15 +689,18 @@ export default function AiAutomation() {
         note: reviewNotes[job.id] || null,
         expected_output_version: job.output_version,
       });
+      if (!current()) return;
       await reviewRecovery.current[job.id]?.complete();
+      if (!current()) return;
       toast.success(action === "rejected" ? "Draft rejected" : "Draft marked reviewed without saving");
       await loadJobs();
     } catch (err) {
+      if (!current()) return;
       const detail = err?.response?.data?.detail;
       toast.error((typeof detail === "string" ? detail : detail?.message) || "Could not update draft review.");
       if (err?.response?.status === 409) await loadJobs();
     } finally {
-      setReviewingId(null);
+      if (current()) setReviewingId(null);
     }
   };
 
@@ -683,6 +773,8 @@ export default function AiAutomation() {
   };
 
   const officialSaveDraft = async (job, lane) => {
+    const attempt = generation.current;
+    const current = () => attempt === generation.current;
     const payload = officialSaveConfirm?.payload;
     if (!officialSaveChecked || officialSaveConfirm?.jobId !== job.id || !payload || savingRequests.current.has(job.id)) return;
     if (payload.expected_output_version !== job.output_version) {
@@ -702,14 +794,18 @@ export default function AiAutomation() {
       const prefix = `${job.id}:${job.output_version}:`;
       if (!existing) throw new Error("Private recovery is not ready. The official save has not been submitted.");
       await existing.preserve({ reviewNote: reviewNotes[job.id] || "", candidateEdits: Object.fromEntries(Object.entries(candidateEdits).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value])), candidateDisposition: Object.fromEntries(Object.entries(candidateDisposition).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value])), pendingSave: payload });
+      if (!current()) return;
       saveStarted = true;
       await api.post(`/ai/draft-jobs/${job.id}/official-save`, payload);
+      if (!current()) return;
       await existing?.complete();
+      if (!current()) return;
       delete pendingSaves.current[job.id];
       toast.success(`${OFFICIAL_SAVE_LANES[lane].collectionLabel} saved after human confirmation`);
       cancelOfficialSaveConfirm();
       await loadJobs();
     } catch (err) {
+      if (!current()) return;
       if (!saveStarted && !hadPendingSave) {
         delete pendingSaves.current[job.id]; cancelOfficialSaveConfirm();
         setSaveErrors((current) => ({ ...current, [job.id]: `The official save was not submitted. ${err?.message || "Private recovery needs attention."}` }));
@@ -727,8 +823,7 @@ export default function AiAutomation() {
         setSaveErrors((current) => ({ ...current, [job.id]: "The save could not be confirmed. Retry this same request to recover its result safely; do not create another draft." }));
       }
     } finally {
-      savingRequests.current.delete(job.id);
-      setSavingOfficialId(null);
+      if (current()) { savingRequests.current.delete(job.id); setSavingOfficialId(null); }
     }
   };
 
@@ -878,7 +973,8 @@ export default function AiAutomation() {
 
       <Card hover={false} className="mb-7" data-testid="ai-draft-create-card">
         <RecoveryStatus recovery={intakeRecovery} className="mb-3" />
-        {pendingCreate && <div role="alert" className="mb-3 text-sm text-equine-clay">The previous extraction request has an unknown outcome. Check the review list before requesting another extraction.</div>}
+        {pendingCreate && <div role="alert" className="mb-3 text-sm text-equine-clay">The previous extraction request has an unknown outcome. Check its receipt before requesting another extraction.</div>}
+        {createCheckMessage && <p role="status" className="mb-3 text-sm">{createCheckMessage}</p>}
         {attachment && !file && attachment.status !== "confirmed" && <div role="status" className="mb-3 text-sm">Reattach {attachment.name || "the file"}; its bytes are not preserved in this private draft.</div>}
         <div className="grid grid-cols-1 xl:grid-cols-[0.95fr_1.35fr] gap-5">
           <div>
@@ -890,6 +986,7 @@ export default function AiAutomation() {
             <select
               className="w-full rounded-lg border border-equine-cloud bg-white px-3 py-2.5 text-[14px] text-equine-ink"
               data-testid="ai-draft-source-type"
+              disabled={creating || Boolean(pendingCreate)}
               onChange={(event) => onSourceTypeChange(event.target.value)}
               value={sourceType}
             >
@@ -903,6 +1000,7 @@ export default function AiAutomation() {
               <textarea
                 className="w-full min-h-[84px] rounded-lg border border-equine-cloud bg-white px-3 py-2.5 text-[14px] text-equine-ink"
                 data-testid="ai-draft-prompt"
+                disabled={creating || Boolean(pendingCreate)}
                 onChange={(event) => setPrompt(event.target.value)}
                 value={prompt}
               />
@@ -913,6 +1011,7 @@ export default function AiAutomation() {
                 <input
                   className="block w-full text-[13px] text-equine-ink"
                   data-testid="ai-draft-file"
+                  disabled={creating || Boolean(pendingCreate)}
                   onChange={(event) => { const selected = event.target.files?.[0] || null; setFile(selected); setAttachment(selected ? { name: selected.name, size: selected.size, type: inferMimeType(selected), status: "selected" } : null); }}
                   type="file"
                 />
@@ -923,6 +1022,7 @@ export default function AiAutomation() {
                 <textarea
                   className="w-full min-h-[110px] rounded-lg border border-equine-cloud bg-white px-3 py-2.5 text-[14px] text-equine-ink"
                   data-testid="ai-draft-source-text"
+                  disabled={creating || Boolean(pendingCreate)}
                   onChange={(event) => setSourceText(event.target.value)}
                   placeholder="Paste a voice-note transcript, ride summary, lesson schedule, or short invoice text."
                   value={sourceText}
@@ -932,11 +1032,11 @@ export default function AiAutomation() {
             <button
               className="btn-primary inline-flex items-center gap-2 disabled:opacity-50"
               data-testid="ai-draft-create"
-              disabled={creating || Boolean(pendingCreate)}
+              disabled={creating}
               onClick={createDraft}
               type="button"
             >
-              <FileUp className="w-4 h-4" /> {creating ? "Creating draft..." : "Create draft extraction"}
+              <FileUp className="w-4 h-4" /> {creating ? (pendingCreate ? "Checking extraction..." : "Creating draft...") : pendingCreate ? "Check extraction" : "Create draft extraction"}
             </button>
           </div>
         </div>
@@ -978,6 +1078,9 @@ export default function AiAutomation() {
                   }
                 }}
                 onLock={() => {
+                  generation.current += 1;
+                  creatingRequest.current = false; setCreating(false);
+                  savingRequests.current.clear(); setSavingOfficialId(null); setReviewingId(null);
                   const prefix = `${job.id}:`;
                   setCandidateEdits((old) => Object.fromEntries(Object.entries(old).filter(([key]) => !key.startsWith(prefix))));
                   setCandidateDisposition((old) => Object.fromEntries(Object.entries(old).filter(([key]) => !key.startsWith(prefix))));

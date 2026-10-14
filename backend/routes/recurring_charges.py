@@ -750,6 +750,9 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             if due_by_day is not None and int(rc.get("day_of_month") or 1) > due_by_day:
                 skipped += 1  # not this charge's bill day yet
                 continue
+            from core.billing_payer_changes import period_binding, revision_filter
+            source_rc = rc
+            rc = period_binding(rc, period_key)
             if rc.get("payer_assignment_id"):
                 try:
                     issue_day = date(year, month, min(int(rc.get("day_of_month") or 1), calendar.monthrange(year, month)[1])).isoformat()
@@ -844,6 +847,17 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             except HTTPException:
                 skipped += 1
                 held.append({"recurring_charge_id": rc["id"], "reason": "responsibility_changed"})
+                continue
+            # Claim this exact period before issuance. A payer preview/apply
+            # uses the same record and revision fence. Unknown post-claim
+            # outcomes remain held for reconciliation, never auto-reissued.
+            claim = await db.recurring_charges.update_one(
+                barn_filter(user, {"id": rc["id"], **revision_filter(source_rc),
+                                   f"payer_period_locks.{period_key}": {"$exists": False}}),
+                {"$set": {f"payer_period_locks.{period_key}": {"invoice_id": doc["id"], "claimed_at": _iso(_now_utc())}}})
+            if claim.matched_count != 1:
+                skipped += 1
+                held.append({"recurring_charge_id": rc["id"], "reason": "period_changed_or_billing_outcome_requires_review"})
                 continue
             try:
                 await db.invoices.insert_one(doc)

@@ -22,6 +22,7 @@ const TONE = { paid: "success", open: "warning", overdue: "warning", refunded: "
 export function headline(row, paid) {
   if (row === undefined) return "Loading…";
   if (row === null) return "We could not find this invoice.";
+  if (row.financial_projection?.collection_hold) return row.financial_projection.collection_hold;
   if (row.status === "paid") return "Paid — thank you.";
   if (row.status === "refunded") return "This payment was refunded.";
   if (row.status === "partially_refunded") return "Part of this payment was refunded.";
@@ -100,14 +101,14 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
               </div>
             )}
             <div className="flex items-center gap-3 mb-3">
-              {row.status === "paid" ? <CheckCircle2 className="w-6 h-6 text-equine-sage" /> : <RefreshCw className="w-6 h-6 text-equine-inkMuted" />}
+              {row.status === "paid" && !row.financial_projection?.collection_hold ? <CheckCircle2 className="w-6 h-6 text-equine-sage" /> : <RefreshCw className="w-6 h-6 text-equine-inkMuted" />}
               <div>
                 <div className="text-equine-ink text-[16px]">{kind === "provider" ? (row.branding?.business_name || row.provider_name || "Provider") : "Barn"} invoice</div>
                 <div className="text-[12.5px] text-equine-inkMuted">{row.horse_name ? `${row.horse_name} · ` : ""}{row.due_date ? `Due ${row.due_date}` : ""}</div>
               </div>
-              <StatusPill tone={TONE[row.status] || "neutral"}>{processing ? "awaiting bank transfer" : returned ? "payment returned" : row.status}</StatusPill>
+              <StatusPill tone={TONE[row.status] || "neutral"}>{row.financial_projection?.collection_hold ? "Needs review" : processing ? "awaiting bank transfer" : returned ? "payment returned" : row.status}</StatusPill>
             </div>
-            {row.platform_service_fee_cents != null && (
+            {row.platform_service_fee_cents != null && !row.financial_projection?.collection_hold && (
               <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 text-[12.5px] mb-3 rounded-lg border border-equine-hairline px-3 py-2" data-testid="invoice-payment-receipt">
                 <dt className="text-equine-inkMuted">Invoice total</dt>
                 <dd className="text-equine-ink text-right">{cents(totalCents)}</dd>
@@ -130,7 +131,7 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
             )}
             {returned && (
               <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-returned">
-                Your bank transfer was returned unpaid. The invoice is still due, and a ${((row.returned_payment_fee_due_cents ?? 2500) / 100).toFixed(2)} returned-payment fee applies. You can pay it again by card.
+                Your bank transfer was returned unpaid. The invoice is still due.{Number.isSafeInteger(row.returned_payment_fee_due_cents) ? ` A $${(row.returned_payment_fee_due_cents / 100).toFixed(2)} returned-payment fee is recorded.` : " Any returned-payment fee needs verification."} Ask the issuer to reconcile the payment and fee before paying again.
               </div>
             )}
             {unconfirmed && paid && (

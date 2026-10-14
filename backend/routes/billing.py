@@ -58,6 +58,8 @@ from core import audit
 from core import barn_grants
 from core import provider_kyc as kyc
 from core import billing_access
+from core.billing_projection import enrich_invoices
+from core import invoice_financial_commands as financial_commands
 from core import billing_responsibility as br
 from core.invoice_create_receipts import create_or_replay, lookup_receipt
 from core import provider_payouts as payouts
@@ -280,7 +282,7 @@ _BARN_PROJECTION_FOR_FEE = {
 _FEE_PREVIEW_STAFF_ROLES = _BARN_CONNECT_ROLES | {"trainer"}
 
 
-def _barn_fee_preview(existing: Dict[str, Any], barn: Dict[str, Any]) -> Dict[str, Any]:
+def _barn_fee_preview(existing: Dict[str, Any], barn: Dict[str, Any], *, proceeds_cents=None) -> Dict[str, Any]:
     """FD-2026-09-28-39: the platform service fee on a barn invoice is 5% of the
     invoice total, rounded up, minimum $2.00, no cap, paid by the owner on top
     of the total, so the barn receives its total exactly. This replaced the
@@ -288,7 +290,7 @@ def _barn_fee_preview(existing: Dict[str, Any], barn: Dict[str, Any]) -> Dict[st
     waivers, core/barn_platform_fee.py), which is kept only for the history
     and refunds of invoices collected under it. The keys the preview route and
     its readers use are kept; the new ones carry the buyer's figures."""
-    amount = _cents(_money(existing.get("total") or 0))
+    amount = proceeds_cents if proceeds_cents is not None else _cents(_money(existing.get("total") or 0))
     pricing = psf.pricing(psf.SURFACE_BARN_INVOICES, amount)
     return {
         "amount_cents": amount,
@@ -835,7 +837,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             r["horse_name"] = horses.get(r.get("horse_id")) or r.get("horse_name")
             r["delivery_state"] = invoice_delivery_state(r)
             out.append(r)
-        return out
+        return await enrich_invoices(db, out)
 
     async def _notify_owner_barn_invoice(invoice: Dict[str, Any], *, actor: Dict[str, Any]) -> Dict[str, Any]:
         return await notify_owner_barn_invoice(db, invoice, actor=actor, new_id=new_id)
@@ -902,7 +904,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             update["issue_date"] = body.issue_date
         if body.due_date:
             update["due_date"] = body.due_date
-        issued = await db.invoices.update_one(barn_filter(user, {"id": invoice_id, "status": existing.get("status")}), {"$set": update})
+        # A draft may have a prospective payer change while Send is open.
+        # Fence the payer/version so a stale sender never notifies the old adult.
+        from core.billing_payer_changes import BINDING, revision_filter
+        issue_scope = {"id": invoice_id, "status": existing.get("status"), "financial_command": None,
+                       **{key: existing.get(key) for key in BINDING}, **revision_filter(existing)}
+        issued = await db.invoices.update_one(barn_filter(user, issue_scope), {"$set": update})
         if issued.matched_count != 1:
             detail = "The invoice changed before sending. Refresh its status before starting a new send."
             await attempts.update_one({"_id": attempt_key}, {"$set": {"status": "rejected", "detail": detail}})
@@ -1173,8 +1180,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Invoice not found")
         await barn_grants.require_invoice_authority(db, user, existing)  # FD-2026-10-02-43 item 6
         await _enforce_payment_guard(user=user, request=request, invoice_doc=existing, action="invoice.pay")
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="record_payment")
         await db.invoices.update_one(
-            scope,
+            {**scope, "financial_command.id": command["id"]},
             {"$set": {
                 "status": "paid",
                 "paid_at": _iso(_now_utc()),
@@ -1182,6 +1190,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "guardian_guard_state_token": existing.get("guardian_guard_state_token"),
             }},
         )
+        await financial_commands.finish(db, existing, command)
         await audit.record(
             action="invoice.paid", user=user, request=request,
             resource_type="invoice", resource_id=invoice_id,
@@ -1285,13 +1294,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         billing_access.require_not_minor(user)  # FD-2026-10-02-41
         return psf.payment_options(_barn_bank_transfer_available())
 
-    async def _collection_hold(invoice, user):
-        from routes.billing_summary import reconciliation_reason
-        reason = reconciliation_reason(invoice)
-        if reason:
-            return reason
-        credit = await db.invoices.find_one(barn_filter(user, {"credit_for_invoice_id": invoice["id"], "status": "credit"}), {"_id": 0, "id": 1})
-        return "A credit note needs issuer allocation before another payment." if credit else None
+    async def _financial_projection(invoice):
+        return (await enrich_invoices(db, [invoice]))[0]["financial_projection"]
 
     @router.get("/invoices/{invoice_id}/fee-preview")
     async def invoice_fee_preview(invoice_id: str, user=Depends(get_current_user)):
@@ -1313,14 +1317,22 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             {"id": existing.get("barn_id") or user.get("barn_id") or "primary"},
             _BARN_PROJECTION_FOR_FEE,
         ) or {}
-        preview = _barn_fee_preview(existing, barn)
-        collection_hold = await _collection_hold(existing, user)
+        financial = await _financial_projection(existing)
+        collection_hold = financial["collection_hold"]
+        # Never display a full-amount quote as current payable truth when the
+        # allocation or settlement is unresolved. Original total stays on the bill.
+        preview = _barn_fee_preview(existing, barn, proceeds_cents=financial["remaining_service_amount_cents"]) if financial["state"] == "payable" else {
+            "amount_cents": None, "fee_cents": None, "buyer_price_cents": None,
+            "ach_discount_cents": None, "ach_price_cents": None, "net_to_barn_cents": None,
+            "pricing_version": psf.PRICING_VERSION,
+        }
         preview.update({
             "invoice_id": invoice_id,
             "invoice_status": existing.get("status"),
             "collection_hold": collection_hold,
+            "financial_projection": financial,
             "collectable": (
-                not collection_hold and
+                financial["collectable"] and
                 existing.get("status") in {"open", "overdue"}
                 and bool(barn.get("stripe_connect_account_id"))
                 and barn.get("stripe_connect_status") == "active"
@@ -1346,10 +1358,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await br.require_personal(db, user, existing, action="pay_assigned", expected_version=body.payer_assignment_version if body else None)
         if existing.get("status") not in {"open", "overdue"}:
             raise HTTPException(409, f"Invoice is {existing.get('status')}, not open for payment.")
-        collection_hold = await _collection_hold(existing, user)
-        if collection_hold:
-            raise HTTPException(409, collection_hold)
-        total = _money(existing.get("total") or 0)
+        financial = await _financial_projection(existing)
+        if financial["collection_hold"]:
+            raise HTTPException(409, financial["collection_hold"])
+        total = (financial["remaining_service_amount_cents"] or 0) / 100
         if total <= 0:
             raise HTTPException(409, "Invoice total must be greater than zero to collect payment.")
 
@@ -1374,8 +1386,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # service fee (5%, rounded up, minimum $2.00) as one amount; the fee is
         # the application fee on the destination charge, so the barn receives
         # its total exactly. Recorded as pending until the webhook confirms.
-        fee_view = _barn_fee_preview(existing, barn)
-        pricing = psf.pricing(psf.SURFACE_BARN_INVOICES, fee_view["amount_cents"])
+        fee_view = _barn_fee_preview(existing, barn, proceeds_cents=financial["remaining_service_amount_cents"])
+        pricing = financial["quote"]
         charge = psf.charge_for_rail(pricing, rail)
         amount_cents = charge["amount_cents"]
         fee_cents = charge["application_fee_cents"]
@@ -1407,11 +1419,35 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             session_params["payment_method_options"] = dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS)
         # Re-read responsibility immediately before the provider effect.
         await br.require_personal(db, user, existing, action="pay_assigned", expected_version=body.payer_assignment_version if body else None)
-        session = client.v1.checkout.sessions.create(params=session_params)
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="checkout", details={
+            "payer_id": user["id"], "payer_assignment_id": existing.get("payer_assignment_id"),
+            "payer_assignment_version": existing.get("payer_assignment_version"),
+            "destination_account_id": connect_account_id, "amount_cents": amount_cents,
+            "proceeds_cents": fee_view["amount_cents"], "platform_fee_cents": fee_cents,
+            "currency": "USD", "payment_rail": rail, "pricing_version": psf.PRICING_VERSION,
+        })
+        # All adjustment writers share this claim. Re-read linked evidence
+        # after acquiring it, so a credit that won first cannot be missed.
+        locked = await db.invoices.find_one(scope, {"_id": 0})
+        check = await _financial_projection({**locked, "financial_command": None})
+        if check["collection_hold"] or check["quote"] != financial["quote"]:
+            await financial_commands.finish(db, existing, command, state="rejected")
+            raise HTTPException(409, check["collection_hold"] or "The invoice changed; review its current payment quote.")
+        try:
+            await _enforce_payment_guard(user=user, request=request, invoice_doc=locked, action="invoice.checkout")
+            await br.require_personal(db, user, locked, action="pay_assigned", expected_version=body.payer_assignment_version if body else None)
+        except HTTPException:
+            # No provider effect has begun, so this known authority rejection
+            # can release the claim. Unknown failures remain held.
+            await financial_commands.finish(db, existing, command, state="rejected")
+            raise
+        session = client.v1.checkout.sessions.create(params=session_params, options={"idempotency_key": f"invoice-checkout:{command['id']}"})
         session_obj = session if isinstance(session, dict) else session.to_dict()
+        if not session_obj.get("id"):
+            raise HTTPException(502, "Payment session outcome is unknown; the invoice is held for reconciliation.")
 
         await db.invoices.update_one(
-            scope,
+            {**scope, "financial_command.id": command["id"]},
             {"$set": {
                 "stripe_checkout_session_id": session_obj.get("id"),
                 "stripe_destination_account_id": connect_account_id,
@@ -1433,6 +1469,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "guardian_guard_state_token": existing.get("guardian_guard_state_token"),
             }},
         )
+        await financial_commands.finish(db, existing, command, state="provider_pending", session_id=session_obj["id"], release=False)
         await audit.record(
             action="invoice.checkout_created", user=user, request=request,
             resource_type="invoice", resource_id=invoice_id,
@@ -1475,12 +1512,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return existing  # idempotent no-op
         if existing.get("status") == "paid":
             raise HTTPException(409, "A paid invoice cannot be voided; issue a refund instead.")
-        await db.invoices.update_one(scope, {"$set": {
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="void")
+        await db.invoices.update_one({**scope, "financial_command.id": command["id"]}, {"$set": {
             "status": "void",
             "voided_at": _iso(_now_utc()),
             "voided_by": user.get("id"),
             "void_reason": body.reason,
         }})
+        await financial_commands.finish(db, existing, command)
         await audit.record(
             action="invoice.void", user=user, request=request,
             resource_type="invoice", resource_id=invoice_id,
@@ -1498,12 +1537,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             db, user,
             None if barn_grants.barn_scope.is_barn_management(user)
             else await db.invoices.find_one(scope, {"_id": 0, "created_by_user_id": 1}))
-        # G1 close-out A3 (FD-2026-09-18 plan): the refunded balance is advanced
-        # by compare-and-set on the value that was read, so two concurrent
-        # refunds cannot both pass the remaining-balance check and overwrite
-        # each other's total. A lost race re-reads and re-validates, up to
-        # three times, then answers 409 rather than guessing.
-        for _attempt in range(3):
+        # Financial serialization protects the recorded refund and its
+        # balance CAS. An unexpected post-claim change stays held; do not
+        # restart an ambiguous adjustment as another refund.
+        for _attempt in range(1):
             existing = await db.invoices.find_one(scope, {"_id": 0})
             if not existing:
                 raise HTTPException(404, "Invoice not found")
@@ -1518,7 +1555,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 raise HTTPException(422, f"Refund amount must be between 0 and the remaining refundable balance ({remaining})")
             new_refunded = _money(already_refunded + amount)
             new_status = "refunded" if new_refunded >= total else "paid"
-            guard = dict(scope)
+            command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="record_refund")
+            guard = {**scope, "financial_command.id": command["id"]}
             guard["refunded_amount"] = stored_refunded if stored_refunded else {"$in": [None, 0]}
             result = await db.invoices.update_one(guard, {"$set": {
                 "status": new_status,
@@ -1530,6 +1568,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 break
         else:
             raise HTTPException(409, "Invoice changed while refunding; retry")
+        await financial_commands.finish(db, existing, command)
         await audit.record(
             action="invoice.refund", user=user, request=request,
             resource_type="invoice", resource_id=invoice_id,
@@ -1552,6 +1591,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         amount = _money(body.amount) if body.amount is not None else _money(existing.get("total") or 0)
         if amount <= 0:
             raise HTTPException(422, "Credit amount must be positive")
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="credit")
         credit_id = new_id()
         credit_doc = {
             "id": credit_id,
@@ -1578,6 +1618,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         }
         stamp_barn(user, credit_doc)
         await db.invoices.insert_one(credit_doc)
+        await financial_commands.finish(db, existing, command)
         await audit.record(
             action="invoice.credit", user=user, request=request,
             resource_type="invoice", resource_id=credit_id,
@@ -1661,17 +1702,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if existing.get("stripe_destination_account_id"):
             params["reverse_transfer"] = True
             params["refund_application_fee"] = True
-        # The idempotency key is derived from the invoice's pre-refund balance
-        # plus the requested amount rather than a random value: a client retry
-        # after a timeout, or after the DB write below fails post-Stripe-success,
-        # replays the same already_refunded/refund_amount pair and gets back the
-        # original refund instead of Stripe issuing a second, real refund. A
-        # retry that lands after the DB write did succeed sees an updated
-        # already_refunded and naturally mints a new key for what is genuinely
-        # a new refund.
+        # Keep the processor's deterministic key for this pre-refund balance.
+        # The shared durable claim additionally holds an unknown outcome; a
+        # browser retry cannot create another refund while it is unresolved.
         idempotency_key = (
             f"invoice-refund:{invoice_id}:{_cents(already_refunded)}:{_cents(refund_amount)}"
         )
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="processor_refund")
         try:
             refund = stripe_client().v1.refunds.create(
                 params=params, options={"idempotency_key": idempotency_key}
@@ -1744,6 +1781,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             status_update["$inc"] = {"platform_fee_refunded_cents": fee_reversed}
             refund_doc["platform_fee_refunded_cents"] = fee_reversed
         await db.invoices.update_one(scope, status_update)
+        await financial_commands.finish(db, existing, command,
+                                        state="complete" if refund_status == "succeeded" else "refund_pending",
+                                        release=refund_status == "succeeded")
         await audit.record(
             action="invoice.refunded", user=user, request=request,
             resource_type="invoice", resource_id=invoice_id,

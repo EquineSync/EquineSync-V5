@@ -1,6 +1,6 @@
 """Facility-reviewed responsibility plus explicit adult acceptance; no provider effects."""
 from datetime import date
-from typing import Optional
+from typing import Optional, Literal
 from uuid import uuid4
 import hashlib
 import json
@@ -47,8 +47,62 @@ class RevokeIn(BaseModel):
     reason: str = Field(min_length=3, max_length=500)
 
 
+class PayerChangeItem(BaseModel):
+    kind: Literal['draft_invoice', 'recurring_period']
+    id: str = Field(min_length=1, max_length=100)
+    period: Optional[str] = Field(None, pattern=r'^\d{4}-(0[1-9]|1[0-2])$')
+
+    @model_validator(mode='after')
+    def period_required(self):
+        if (self.kind == 'recurring_period') != bool(self.period):
+            raise ValueError('A recurring period requires a month; a draft does not')
+        if self.period:
+            date.fromisoformat(self.period + '-01')
+        return self
+
+
+class PayerChangeIn(BaseModel):
+    source_assignment_id: str = Field(min_length=1, max_length=100)
+    source_assignment_version: int = Field(gt=0)
+    target_assignment_id: str = Field(min_length=1, max_length=100)
+    target_assignment_version: int = Field(gt=0)
+    effective_date: date
+    items: list[PayerChangeItem] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode='after')
+    def no_duplicates(self):
+        keys = {(i.kind, i.id, i.period) for i in self.items}
+        if len(keys) != len(self.items):
+            raise ValueError('Select each item only once')
+        return self
+
+
+class PayerChangeApplyIn(BaseModel):
+    confirm_reviewed_preview: bool
+
+
 def build_router(*, db, get_current_user):
     router = APIRouter()
+
+    from core import billing_payer_changes as changes
+
+    @router.get('/billing/payer-change-candidates/{assignment_id}')
+    async def payer_change_candidates(assignment_id: str, user=Depends(get_current_user)):
+        return await changes.candidates(db, user, assignment_id)
+
+    @router.post('/billing/payer-changes/preview')
+    async def payer_change_preview(body: PayerChangeIn, user=Depends(get_current_user)):
+        return await changes.preview(db, user, body.model_dump(mode='json', exclude_none=True))
+
+    @router.get('/billing/payer-changes/{preview_id}/receipt')
+    async def payer_change_receipt(preview_id: str, user=Depends(get_current_user)):
+        return await changes.receipt(db, user, preview_id)
+
+    @router.post('/billing/payer-changes/{preview_id}/apply')
+    async def payer_change_apply(preview_id: str, body: PayerChangeApplyIn, user=Depends(get_current_user)):
+        if not body.confirm_reviewed_preview:
+            raise HTTPException(422, 'Review and confirm the exact affected-item preview')
+        return await changes.apply(db, user, preview_id)
 
     @router.get('/billing/capabilities')
     async def capabilities(user=Depends(get_current_user)):
