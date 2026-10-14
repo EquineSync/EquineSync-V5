@@ -89,7 +89,7 @@ def test_role_home_branches_exist_for_every_bn13_profile():
     ]
     for profile, component, testid in expected:
         assert f"function {component}" in src
-        assert f'if (profile === "{profile}") return <{component} user={{user}} />;' in src
+        assert f'if (profile === "{profile}") return <{component} key={{identity}} user={{user}} />;' in src
         assert testid in src
 
 

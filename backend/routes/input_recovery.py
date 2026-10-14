@@ -1,5 +1,5 @@
 """Authenticated private recovery API; no provider or business effects."""
-from typing import Optional
+from typing import Optional, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -26,6 +26,16 @@ class SaveRecovery(BaseModel):
     ciphertext_b64: str = Field(..., min_length=24, max_length=((MAX_BYTES + 18) // 3) * 4)
 
 
+class RestoreRecovery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(ge=0, le=2**53-2, strict=True)
+
+
+class DispositionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    draft_ids: list[UUID] = Field(max_length=100)
+
+
 def build_router(*, db, get_current_user):
     router = APIRouter(prefix="/recovery-drafts", tags=["private-input-recovery"])
     store = RecoveryStore(db)
@@ -45,6 +55,27 @@ def build_router(*, db, get_current_user):
     @router.get("")
     async def discover_recovery(response: Response, adapter: str = Query(...), after: Optional[UUID] = Query(None), user=Depends(get_current_user)):
         return await respond(response, store.discover(user, adapter, str(after) if after else None))
+
+    @router.get("/catalogue")
+    async def catalogue_recovery(response: Response, state: Literal["active", "discarded"] = "active", after: Optional[UUID] = None, user=Depends(get_current_user)):
+        from core.recovery_custody import catalogue
+        return await respond(response, catalogue(db, user, state=state, after=str(after) if after else None))
+
+    @router.post("/dispositions")
+    async def recovery_dispositions(body: DispositionRequest, response: Response, user=Depends(get_current_user)):
+        from core.recovery_custody import disposition_receipts
+        return await respond(response, disposition_receipts(db, user, [str(v) for v in body.draft_ids]))
+
+    @router.get("/{draft_id}/export")
+    async def export_recovery(draft_id: UUID, response: Response, user=Depends(get_current_user)):
+        from core.recovery_custody import export_draft
+        response.headers["Content-Disposition"] = f'attachment; filename="private-draft-{draft_id}.json"'
+        return await respond(response, export_draft(db, user, str(draft_id)))
+
+    @router.post("/{draft_id}/restore")
+    async def restore_recovery(draft_id: UUID, body: RestoreRecovery, response: Response, user=Depends(get_current_user)):
+        from core.recovery_custody import restore_draft
+        return await respond(response, restore_draft(db, user, str(draft_id), body.expected_revision))
 
     @router.get("/{draft_id}")
     async def get_recovery(draft_id: UUID, response: Response, user=Depends(get_current_user)):

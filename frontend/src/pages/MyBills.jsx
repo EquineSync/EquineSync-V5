@@ -81,6 +81,7 @@ export default function MyBills() {
   return <main className="max-w-5xl mx-auto p-6" data-testid="my-bills">
     <h1 className="font-display text-3xl mb-3"><FeatureHomeTitle>My bills</FeatureHomeTitle></h1>
     <p className="mb-5">Bills assigned to you in your current facility.</p>
+    <Link className="btn-secondary inline-block mb-5" to="/billing/trainer-agreements">Trainer agreements</Link>
     {!current && <p role="status">Loading your billing access…</p>}
     {current?.error && <div role="alert"><p>Your billing access is unavailable.</p><button className="btn-secondary mt-2" onClick={() => setAttempt((v) => v + 1)}>Try again</button></div>}
     {current?.caps?.manage_invoices && <Link className="btn-secondary inline-block mb-5" to="/billing">Manage invoices</Link>}

@@ -27,6 +27,16 @@ export const decryptDraft = async (key, binding, snapshot) => {
   finally { plaintext.fill(0); }
 };
 
+// A discard authorizes removal of its exact acknowledged snapshot only.
+// An offline branch, conflict archive or completion receipt is not that copy.
+export const matchesDiscardReceipt = (record, receipt) => Boolean(
+  receipt?.discarded === true && receipt?.binding?.draft_id === receipt.draft_id &&
+  record?.draft_id === receipt.draft_id && !record.conflict_archive && !record.completed &&
+  receipt.write_id && record.write_id === receipt.write_id &&
+  Number.isSafeInteger(receipt.snapshot_revision) && record.revision === receipt.snapshot_revision &&
+  Number.isSafeInteger(receipt.discarded_revision) && receipt.discarded_revision >= receipt.snapshot_revision
+);
+
 // No payload, key, token or signed URL is stored outside the authenticated
 // ciphertext. Resolve writes on transaction completion, never request success.
 export const createDraftJournal = (indexedDB = globalThis.indexedDB) => {
@@ -50,6 +60,18 @@ export const createDraftJournal = (indexedDB = globalThis.indexedDB) => {
     });
   };
   return {
+    draftIds: () => transaction("readonly", (store, done) => {
+      const req = store.getAll();
+      req.onsuccess = () => done([...new Set(req.result.map((r) => r.draft_id))]);
+    }),
+    removeDiscarded: (receipt) => transaction("readwrite", (store, done) => {
+      let removed = 0;
+      const req = store.openCursor();
+      req.onsuccess = () => { const cursor = req.result; if (cursor) {
+        if (matchesDiscardReceipt(cursor.value, receipt)) { cursor.delete(); removed += 1; }
+        cursor.continue();
+      } else done(removed); };
+    }),
     list: (draftId) => transaction("readonly", (store, done) => {
       const req = store.getAll();
       req.onsuccess = () => done(req.result.filter((r) => r.draft_id === draftId));
@@ -134,6 +156,9 @@ export class ProtectedDraftSession {
     this.key = await importDraftKey(data.key_b64);
     // The response key is not retained in the session, journal or hook state.
     delete data.key_b64;
+    // Cleanup failure cannot masquerade as account acknowledgment or erase
+    // unknown work. It also must not prevent opening an otherwise valid draft.
+    await this.reconcileDisposed().catch(() => {});
     const records = await this.journal.list(this.id);
     this.retainedCopies = records.some((record) => record.conflict_archive);
     if (this.locked) { this.key = null; return null; }
@@ -270,12 +295,26 @@ export class ProtectedDraftSession {
       // can retry the same write identity; no domain action is ever retried.
     }
   }
+  async reconcileDisposed() {
+    if (!this.journal.draftIds || !this.journal.removeDiscarded || this.locked) return;
+    const ids = await this.journal.draftIds();
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      if (this.locked || this.sealing) return;
+      const { data } = await this.api.post("/recovery-drafts/dispositions", { draft_ids: ids.slice(offset, offset + 100) }, this.requestConfig());
+      if (this.locked || this.sealing) return;
+      for (const receipt of data?.receipts || []) {
+        if (!ids.includes(receipt.draft_id) || receipt.binding?.user_id !== this.expectedUser || receipt.binding?.barn_id !== this.expectedBarn) continue;
+        await this.journal.removeDiscarded(receipt);
+      }
+    }
+  }
   async retryMirror() {
     // The online event may arrive before an offline request rejects. Wait
     // for that attempt, then retry the same encrypted private write only.
     await this.localChain;
     if (this.mirrorTask) await this.mirrorTask;
     if (!this.key || this.locked || this.sealing || this.conflicted || this.completed) return false;
+    await this.reconcileDisposed().catch(() => {});
     await this.mirror();
     return true;
   }
@@ -353,8 +392,11 @@ export class ProtectedDraftSession {
     await this.localChain;
     if (this.conflicted) throw new Error("Review the retained private copies before deleting a draft.");
     if (this.mirroring) throw new Error("Wait for private synchronization before deleting this draft.");
-    await this.api.delete(`/recovery-drafts/${this.id}`, this.requestConfig({ params: { expected_revision: this.revision } }));
-    await this.journal.removeDraft(this.id);
+    const { data } = await this.api.delete(`/recovery-drafts/${this.id}`, this.requestConfig({ params: { expected_revision: this.revision } }));
+    if (this.locked || this.sealing) return false;
+    this.validateContext(data, this.descriptor, this.expectedUser, this.expectedBarn);
+    if (data.draft_id !== this.id || data.discarded !== true || data.discarded_revision !== this.revision) throw new Error("Draft disposition was not confirmed. Retain the device copies.");
+    if (this.journal.removeDiscarded) await this.journal.removeDiscarded(data);
     await this.seal(); this.state("completed"); return true;
   }
   async complete() {

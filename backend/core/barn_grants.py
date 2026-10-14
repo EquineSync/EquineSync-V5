@@ -79,6 +79,9 @@ async def has_invoice_authority(db, user: Dict[str, Any]) -> bool:
 
 
 async def require_invoice_authority(db, user: Dict[str, Any], invoice: Dict[str, Any] = None) -> None:
+    from core.trainer_billing_authority import hold_program_invoice
+    if invoice:
+        hold_program_invoice(invoice)
     if is_own_program_invoice(user, invoice):
         return
     if not await has_invoice_authority(db, user):

@@ -1,5 +1,6 @@
 import MyBills from "./pages/MyBills";
 import BillingResponsibilities from "./pages/BillingResponsibilities";
+import TrainerBillingAgreements from "./pages/TrainerBillingAgreements";
 import { InputRecoveryProvider } from "./context/InputRecoveryContext";
 import { isNativeShell } from "./lib/nativeShell";
 import React, { useEffect, useRef, useState } from "react";
@@ -38,6 +39,7 @@ import Inventory from "./pages/Inventory";
 import Settings from "./pages/Settings";
 import MyProfile from "./pages/MyProfile";
 import Account from "./pages/Account";
+import PrivateDrafts from "./pages/PrivateDrafts";
 import BulkImport from "./pages/BulkImport";
 import Onboarding from "./pages/Onboarding";
 import AcceptInvite from "./pages/AcceptInvite";
@@ -379,6 +381,7 @@ function App() {
               <Route path="/health-care-logs" element={permit(<HealthCareLogs />, ROLE_GROUPS.care)} />
               <Route path="/weight-trends" element={permit(<WeightTrends />, ROLE_GROUPS.care)} />
               <Route path="/my-bills" element={<MyBills />} />
+              <Route path="/billing/trainer-agreements" element={<TrainerBillingAgreements />} />
               <Route path="/billing/responsibilities" element={permit(<BillingResponsibilities />, ["admin", "barn_owner", "barn_manager"])} />
               <Route path="/billing" element={permit(<Billing />, ROLE_GROUPS.financial)} />
               {/* F-27-3: Stripe returns Express onboarding to these addresses; each
@@ -431,6 +434,7 @@ function App() {
               <Route path="/owner-documents" element={permit(<OwnerDocuments />, ["horse_owner", "parent", "rider"])} />
               <Route path="/profile" element={permit(<MyProfile />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/account" element={permit(<Account />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
+              <Route path="/account/private-drafts" element={permit(<PrivateDrafts />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/import" element={permit(<BulkImport />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/support" element={<Support />} />

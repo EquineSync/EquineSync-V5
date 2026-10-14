@@ -111,7 +111,10 @@ async def resolve_assignment(db, user, doc, *, action='read_assigned', service_d
 
 
 async def can_read_personal(db, user, invoice):
+    from core.trainer_billing_authority import program_bound
     billing_access.require_not_minor(user)
+    if program_bound(invoice):
+        return False
     if invoice.get('owner_id') != user.get('id') or invoice.get('status') == 'draft':
         return False
     if invoice.get('payer_assignment_id'):

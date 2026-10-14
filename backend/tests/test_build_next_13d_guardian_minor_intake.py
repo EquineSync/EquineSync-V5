@@ -249,7 +249,10 @@ def test_role_home_guardian_shell_uses_api_and_does_not_link_to_product_workflow
     assert "function GuardianHome" in src
     assert '"/guardian/minor-rider-profile"' in src
     assert ".get(" in src
-    assert ".patch(" in src
+    assert "useRoleProfileRecovery" in src
+    assert "return editor.save(payload)" in src
+    recovery_src = _read(FRONTEND / "hooks" / "useRoleProfileRecovery.js")
+    assert "api.post(`${endpoint}/save-commands`" in recovery_src
     assert 'data-testid="guardian-intake-shell"' in src
     assert 'data-testid="guardian-intake-save"' in src
     assert 'data-testid="guardian-consent-status"' in src

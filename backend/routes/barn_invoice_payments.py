@@ -68,6 +68,9 @@ def _is_production() -> bool:
     }
 
 
+from core.trainer_billing_authority import program_bound
+
+
 def build_router(*, db) -> APIRouter:
     router = APIRouter(tags=["barn-invoice-payments"])
 
@@ -77,6 +80,8 @@ def build_router(*, db) -> APIRouter:
         )
         if existing is None:
             return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
+        if program_bound(existing):
+            return ledger.STATUS_FAILED, f"trainer_payee_adapter_required {invoice_id}", invoice_id
         if not financial_commands.webhook_matches(existing, obj):
             return ledger.STATUS_FAILED, f"invoice_command_requires_reconciliation {invoice_id}", invoice_id
         if existing.get("financial_command") and (obj.get("amount_total") != existing.get("amount_charged_cents")
@@ -117,6 +122,8 @@ def build_router(*, db) -> APIRouter:
         existing = await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
         if existing is None:
             return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
+        if program_bound(existing):
+            return ledger.STATUS_FAILED, f"trainer_payee_adapter_required {invoice_id}", invoice_id
         if not financial_commands.webhook_matches(existing, obj):
             return ledger.STATUS_FAILED, f"invoice_command_requires_reconciliation {invoice_id}", invoice_id
         if existing.get("status") == "paid":
@@ -195,7 +202,7 @@ def build_router(*, db) -> APIRouter:
                 elif obj.get("payment_status") == "unpaid":
                     # Bank transfer: authorised, not yet settled (terms 3.5).
                     existing = await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
-                    if not existing or not financial_commands.webhook_matches(existing, obj) or existing.get("status") not in {"open", "overdue"}:
+                    if not existing or program_bound(existing) or not financial_commands.webhook_matches(existing, obj) or existing.get("status") not in {"open", "overdue"}:
                         outcome, summary, resource_id = ledger.STATUS_FAILED, f"invoice_command_requires_reconciliation {invoice_id}", invoice_id
                     else:
                         changed = await db.invoices.update_one(
@@ -224,7 +231,7 @@ def build_router(*, db) -> APIRouter:
             elif event_type == "checkout.session.expired":
                 invoice_id = (obj.get("metadata") or {}).get("equinesync_invoice_id")
                 existing = await db.invoices.find_one({"id": invoice_id}, {"_id": 0}) if invoice_id else None
-                if (existing and existing.get("status") in {"open", "overdue"}
+                if (existing and not program_bound(existing) and existing.get("status") in {"open", "overdue"}
                         and financial_commands.webhook_matches(existing, obj, expired=True)
                         and obj.get("status") == "expired" and obj.get("payment_status") == "unpaid"):
                     changed = await db.invoices.update_one(financial_commands.webhook_scope(existing), {"$set": {

@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -488,6 +489,7 @@ export default function Billing() {
     <div data-testid="billing-page">
       <div className="mb-4"><Logo size={68} /></div>
       <PageHeader eyebrow="Finance" title="Billing & Revenue" subtitle="Invoice status, overdue alerts and revenue per owner and horse." />
+      <Link className="btn-secondary inline-block my-3" to="/billing/trainer-agreements">Trainer agreements</Link>
 
       {/* Barn Connect status (routes/billing.py): hidden for roles the backend refuses. */}
       <ConnectStatusPanel surface="barn" testid="barn-connect-status" className="!mb-8" />

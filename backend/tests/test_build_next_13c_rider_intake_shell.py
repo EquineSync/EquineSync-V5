@@ -215,7 +215,10 @@ def test_role_home_rider_shell_uses_api_and_does_not_link_to_lessons():
     assert "function RiderHome" in src
     assert '"/rider/profile"' in src
     assert ".get(" in src
-    assert ".patch(" in src
+    assert "useRoleProfileRecovery" in src
+    assert "return editor.save(payload)" in src
+    recovery_src = _read(FRONTEND / "hooks" / "useRoleProfileRecovery.js")
+    assert "api.post(`${endpoint}/save-commands`" in recovery_src
     assert 'data-testid="rider-intake-shell"' in src
     assert 'data-testid="rider-profile-save"' in src
     rider_section = src.split("function RiderHome", 1)[1].split("export default function RoleHome", 1)[0]

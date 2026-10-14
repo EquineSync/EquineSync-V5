@@ -17,6 +17,11 @@ export default function Account() {
         <p className="mt-2 break-words">{user?.email || "Email not provided"}</p>
         <p className="mt-2 text-sm text-equine-inkMuted">View your identity and role details in <Link to="/profile" className="underline">My Profile</Link>.</p>
       </Card>
+      <Card className="mt-6">
+        <h2 className="font-display text-2xl">Private drafts</h2>
+        <p className="mt-2 text-sm text-equine-inkMuted">Export saved input or recover a recently discarded draft.</p>
+        <Link to="/account/private-drafts" className="btn-secondary inline-flex mt-4">Review private drafts</Link>
+      </Card>
       <SessionsCard />
       <MfaCard className="mt-6" />
       {!isMinorAccount(user) && <Card className="mt-6" data-testid="account-subscription">

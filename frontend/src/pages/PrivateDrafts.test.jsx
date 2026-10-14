@@ -1,0 +1,49 @@
+import React from 'react';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import PrivateDrafts, { privateDraftHome } from './PrivateDrafts';
+import { api } from '../lib/api';
+import { registerRecoveryLifecycle } from '../lib/recoveryLifecycle';
+jest.mock('../lib/api', () => ({ api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => 'barn' } }));
+jest.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'self', role: 'barn_manager', barn_id: 'barn' } }) }));
+jest.mock('../lib/recoveryLifecycle', () => ({ registerRecoveryLifecycle: jest.fn(() => jest.fn()) }));
+const row = { draft_id: 'draft-a', adapter: 'support_ticket', revision: 2, state: 'discarded', can_restore: true, can_export: true };
+const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+beforeEach(() => { jest.clearAllMocks(); registerRecoveryLifecycle.mockReturnValue(jest.fn()); api.get.mockResolvedValue({ data: { items: [row], next_after: null } }); api.post.mockResolvedValue({ data: { restored: true } }); });
+const mount = () => render(<MemoryRouter><PrivateDrafts /></MemoryRouter>);
+test('restoration requires fresh explicit selection and never submits a domain action', async () => {
+  mount(); const restore = await screen.findByRole('button', { name: 'Restore draft' });
+  expect(restore).toBeDisabled(); expect(api.post).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole('checkbox')); await userEvent.click(restore);
+  await screen.findByText(/Draft restored/);
+  expect(api.post.mock.calls).toEqual([['/recovery-drafts/draft-a/restore', { expected_revision: 2 }, { _expectedUser: 'self', _expectedBarn: 'barn' }]]);
+});
+test('a conflict leaves the draft visible and exposes the server hold', async () => {
+  api.post.mockRejectedValue({ response: { data: { detail: { message: 'Another active draft exists.' } } } });
+  mount(); await screen.findByRole('checkbox'); await userEvent.click(screen.getByRole('checkbox')); await userEvent.click(screen.getByRole('button', { name: 'Restore draft' }));
+  await screen.findByRole('alert'); expect(screen.getByRole('alert')).toHaveTextContent('Another active draft exists.');
+  expect(screen.getByRole('heading', { name: 'support ticket' })).toBeInTheDocument();
+});
+test('catalogue pagination and state changes are scoped and reset confirmation', async () => {
+  api.get.mockResolvedValueOnce({ data: { items: [row], next_after: 'draft-a' } }).mockResolvedValueOnce({ data: { items: [{ ...row, draft_id: 'draft-b', adapter: 'ai_intake' }], next_after: null } }).mockResolvedValue({ data: { items: [row] } });
+  mount(); await userEvent.click(await screen.findByRole('button', { name: 'Load more drafts' })); await screen.findByRole('heading', { name: 'ai intake' });
+  expect(api.get.mock.calls[1][1]).toMatchObject({ _expectedUser: 'self', _expectedBarn: 'barn', params: { after: 'draft-a', state: 'active' } });
+  await userEvent.click(screen.getAllByRole('checkbox')[0]); await userEvent.selectOptions(screen.getByLabelText('Draft state'), 'discarded');
+  await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(1)); expect(screen.getByRole('checkbox')).not.toBeChecked();
+});
+test('authentication lock clears metadata and fences delayed catalogue responses', async () => {
+  const pending = deferred(); api.get.mockImplementation(() => pending.promise); mount();
+  await act(async () => { await registerRecoveryLifecycle.mock.calls[0][0].seal(); pending.resolve({ data: { items: [row] } }); });
+  expect(screen.getByText(/Sign in again/)).toBeInTheDocument(); expect(screen.queryByRole('heading', { name: 'support ticket' })).toBeNull();
+});
+test('expired drafts offer neither restoration nor export', async () => {
+  api.get.mockResolvedValue({ data: { items: [{ ...row, can_restore: false, can_export: false }] } }); mount();
+  expect(await screen.findByRole('button', { name: 'Export private draft' })).toBeDisabled(); expect(screen.queryByRole('checkbox')).toBeNull();
+});
+
+test('draft links return trainers and role profiles to their actual editor', () => {
+  expect(privateDraftHome('trainer_billing_binding')).toBe('/billing/trainer-agreements');
+  expect(privateDraftHome('role_profile_barn_owner')).toBe('/role-intake/barn-owner');
+  expect(privateDraftHome('role_profile_staff')).toBe('/role-intake/staff');
+});

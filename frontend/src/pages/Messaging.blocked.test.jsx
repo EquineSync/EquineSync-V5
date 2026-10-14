@@ -10,6 +10,7 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "me",
 jest.mock("../lib/uploads", () => ({ sha256Hex: jest.fn(), putToIntent: jest.fn() }));
 
 import { toast } from "sonner";
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({ ready: true, status: "ready", preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true) }) }));
 import { api } from "../lib/api";
 import Messaging from "./Messaging";
 

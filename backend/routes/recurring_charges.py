@@ -267,9 +267,21 @@ def _template_total(items, discount, tax_rate):
 
 
 def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
+    from core import trainer_billing_authority as tba
+    async def require_facility_adapter(request: Request):
+        if request.method in {'POST', 'PATCH', 'PUT'}:
+            try:
+                raw = await request.json()
+            except ValueError:
+                return
+            if isinstance(raw, dict):
+                tba.hold_program_invoice(raw)
+                if str(raw.get('billing_agreement_id') or '').startswith('tba_'):
+                    raise HTTPException(409, 'Trainer agreements require a separate recurring and payee adapter')
     router = APIRouter(
         tags=["billing"],
         dependencies=[
+            Depends(require_facility_adapter),
             Depends(require_capability("recurring_charge:manage", get_current_user))
         ],
     )
@@ -744,6 +756,10 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         held = []
         cur = db.recurring_charges.find(barn_filter(user, {}), {"_id": 0})
         async for rc in cur:
+            if tba.program_bound(rc) or str(rc.get('billing_agreement_id') or '').startswith('tba_'):
+                skipped += 1
+                held.append({'recurring_charge_id': rc['id'], 'reason': 'trainer_payee_adapter_required'})
+                continue
             if not _eligible_for_period(rc, year, month):
                 skipped += 1
                 continue

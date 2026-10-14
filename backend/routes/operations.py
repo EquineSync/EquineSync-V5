@@ -199,6 +199,7 @@ class TrainingSubstitutionIn(BaseModel):
 
 
 class MessageIn(BaseModel):
+    request_id: Optional[str] = None
     to_role: Optional[str] = None
     to_user_id: Optional[str] = None
     subject: str
@@ -1125,7 +1126,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # The gates, the recipient rules, the delivery record and the insert
         # live in core/provider_messaging.compose_message since G1 A8, so the
         # provider send path and this one cannot drift apart.
-        return await compose_message(db, user, body.model_dump(), request, new_id=new_id)
+        from core.communication_commands import send_message_once
+        return await send_message_once(db, user, body.model_dump(), request, new_id=new_id, compose=compose_message)
+
+    @router.get("/messages/send-receipts/{request_id}")
+    async def message_send_receipt(request_id: str, user=Depends(get_current_user)):
+        from core.communication_commands import message_receipt
+        from fastapi.responses import JSONResponse
+        return JSONResponse(await message_receipt(db, user, request_id), headers={"Cache-Control": "no-store, private"})
 
     # ---- G1 WS-E communications (ES-FEAT-COMMUNICATIONS-009 read acknowledgment, -010 attachments) ----
 

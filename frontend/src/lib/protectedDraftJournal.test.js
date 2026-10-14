@@ -1,6 +1,6 @@
 import { webcrypto } from "crypto";
 import { TextEncoder, TextDecoder } from "util";
-import { ProtectedDraftSession, importDraftKey, encryptDraft, decryptDraft, recoveryAAD } from "./protectedDraftJournal";
+import { ProtectedDraftSession, importDraftKey, encryptDraft, decryptDraft, recoveryAAD, matchesDiscardReceipt } from "./protectedDraftJournal";
 
 Object.defineProperty(globalThis, "crypto", { value: webcrypto, configurable: true });
 globalThis.TextEncoder = TextEncoder; globalThis.TextDecoder = TextDecoder;
@@ -26,17 +26,17 @@ function fixture() {
     finish: jest.fn(async (id, record) => records.set(`${id}:completed:${record.write_id}`, { ...clone(record), id: `${id}:completed:${record.write_id}`, draft_id: id, completed: true, record_id: record.id })),
     removeDraft: jest.fn(async (id) => { for (const [key, r] of records) if (r.draft_id === id) records.delete(key); }),
   };
-  const server = { revision: 0, snapshot: null, deleted: false };
+  const server = { revision: 0, snapshot: null, deleted: false, write_id: null };
   const response = () => ({ data: { draft_id: binding.draft_id, binding: clone(binding), key_b64: rawKey, revision: server.revision, snapshot: clone(server.snapshot) } });
   const api = {
     post: jest.fn(async () => response()), get: jest.fn(async () => response()),
     put: jest.fn(async (_url, body) => {
       if (body.expected_revision !== server.revision) throw { response: { status: 409, data: { detail: { code: "recovery_conflict" } } } };
-      server.revision += 1;
+      server.revision += 1; server.write_id = body.write_id;
       server.snapshot = { revision: server.revision, nonce_b64: body.nonce_b64, ciphertext_b64: body.ciphertext_b64 };
       return { data: { revision: server.revision } };
     }),
-    delete: jest.fn(async () => { server.deleted = true; return { data: { discarded: true } }; }),
+    delete: jest.fn(async () => { server.deleted = true; return { data: { draft_id: binding.draft_id, binding: clone(binding), discarded: true, discarded_revision: server.revision, snapshot_revision: server.snapshot?.revision, write_id: server.write_id } }; }),
   };
   const states = [];
   const session = new ProtectedDraftSession({ api, journal, onState: (value) => states.push(value) });
@@ -294,4 +294,64 @@ test("reconnect never resolves a genuine conflict or reuses a sealed session key
   expect(await f.session.retryMirror()).toBe(false); expect(f.api.put).toHaveBeenCalledTimes(calls);
   await f.session.seal(); expect(await f.session.retryMirror()).toBe(false);
   expect(f.api.put).toHaveBeenCalledTimes(calls);
+});
+
+function dispositionFixture(f) {
+  f.journal.draftIds = jest.fn(async () => [...new Set([...f.records.values()].map(r => r.draft_id))]);
+  f.journal.removeDiscarded = jest.fn(async receipt => {
+    let count = 0;
+    for (const [id, record] of f.records) if (matchesDiscardReceipt(record, receipt)) { f.records.delete(id); count += 1; }
+    return count;
+  });
+}
+const receiptFor = (record, extra = {}) => ({ draft_id: record.draft_id, binding: { ...binding, draft_id: record.draft_id }, discarded: true,
+  discarded_revision: record.revision, snapshot_revision: record.revision, write_id: record.write_id, ...extra });
+
+test('discard removes only its acknowledged snapshot while offline and archived branches survive', async () => {
+  const f = fixture(); await open(f.session); dispositionFixture(f);
+  await f.session.write({ sourceText: 'reviewed discard' }); await f.session.synchronize();
+  const record = [...f.records.values()][0];
+  f.records.set('offline', { ...record, id: 'offline', write_id: 'newer', revision: record.revision + 1 });
+  f.records.set('archive', { ...record, id: 'archive', conflict_archive: true });
+  f.records.set('receipt', { ...record, id: 'receipt', completed: true });
+  await f.session.discard();
+  expect([...f.records.keys()].sort()).toEqual(['archive', 'offline', 'receipt']);
+  expect(f.journal.removeDraft).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['wrong draft', { draft_id: 'foreign' }], ['wrong write', { write_id: 'foreign' }],
+  ['wrong revision', { snapshot_revision: 99 }], ['no disposition', { discarded: false }],
+  ['missing binding', { binding: null }], ['earlier disposition', { discarded_revision: -1 }]
+])('a %s cannot authorize journal cleanup', (_name, extra) => {
+  const record = { draft_id: 'draft-a', write_id: 'write-a', revision: 1 };
+  expect(matchesDiscardReceipt(record, receiptFor(record, extra))).toBe(false);
+});
+
+test('reconnect removes only a known same-author receipt and never sends a domain command', async () => {
+  const f = fixture(); await open(f.session); dispositionFixture(f);
+  const record = { id: 'old', draft_id: 'old-draft', write_id: 'ack', revision: 4 }; f.records.set('old', record);
+  f.records.set('unknown', { ...record, id: 'unknown', draft_id: 'unknown-draft', write_id: 'unsent' });
+  f.api.post.mockResolvedValue({ data: { receipts: [receiptFor(record), receiptFor(f.records.get('unknown'), { binding: { ...binding, draft_id: 'unknown-draft', user_id: 'different' } })] } });
+  await f.session.reconcileDisposed();
+  expect([...f.records.keys()]).toEqual(['unknown']);
+  expect(f.api.post.mock.calls.at(-1)).toEqual(['/recovery-drafts/dispositions', { draft_ids: ['old-draft', 'unknown-draft'] }, { _expectedUser: 'user-a', _expectedBarn: 'barn-a' }]);
+  expect(f.api.delete).not.toHaveBeenCalled();
+});
+
+test('a delayed disposition response after lock cannot remove private device copies', async () => {
+  const f = fixture(); await open(f.session); dispositionFixture(f);
+  const record = { id: 'old', draft_id: 'old-draft', write_id: 'ack', revision: 4 }; f.records.set('old', record);
+  const pending = deferred(); f.api.post.mockImplementation(() => pending.promise);
+  const check = f.session.reconcileDisposed(); await new Promise(r => setTimeout(r, 0)); await f.session.seal();
+  pending.resolve({ data: { receipts: [receiptFor(record)] } }); await check;
+  expect(f.records.has('old')).toBe(true); expect(f.journal.removeDiscarded).not.toHaveBeenCalled();
+});
+
+test('missing discard acknowledgment retains all copies', async () => {
+  const f = fixture(); await open(f.session); dispositionFixture(f);
+  await f.session.write({ sourceText: 'keep' }); await f.session.synchronize();
+  f.api.delete.mockResolvedValue({ data: { discarded: true } });
+  await expect(f.session.discard()).rejects.toThrow('context');
+  expect(f.records.size).toBe(1); expect(f.journal.removeDiscarded).not.toHaveBeenCalled();
 });

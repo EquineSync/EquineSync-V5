@@ -1,0 +1,126 @@
+import React from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import TrainerBillingAgreements from './TrainerBillingAgreements';
+import { api } from '../lib/api';
+import { sealRecovery } from '../lib/recoveryLifecycle';
+jest.mock('../lib/api', () => ({ api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => null } }));
+let mockUser = { id: 'trainer', barn_id: 'barn', role: 'trainer', minor_status: 'adult' };
+jest.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: mockUser }) }));
+const mockPreserve = jest.fn(async () => true), mockComplete = jest.fn(async () => true);
+let mockOptions;
+jest.mock('../hooks/useProtectedDraft', () => ({ __esModule: true, default: (options) => { mockOptions = options; return { status: 'ready', ready: true, preserve: mockPreserve, complete: mockComplete }; } }));
+const workspace = { programs: [], agreements: [], payers: [{ id: 'payer', full_name: 'Adult rider' }], beneficiaries: [{ kind: 'rider', id: 'rider', name: 'No horse rider' }], can_review: true };
+const saved = { request_id: 'binding-request-001', program_id: '', program_name: 'Trainer program', agreement_id: '', payer_user_id: 'payer', subject: 'rider:rider', source_reference: 'source-123', source_version: '1', reviewed_terms: 'Two private lessons each week for the named rider.', price_cents: '30000', currency: 'USD', cadence: 'monthly', allowance_count: '2', allowance_unit: 'private lessons', allowance_period: 'weekly', effective_from: '2026-10-14', effective_through: '' };
+const page = () => <MemoryRouter><TrainerBillingAgreements /></MemoryRouter>;
+const restore = (value = { form: saved, pendingCreate: null }) => act(() => mockOptions.onRestore(value));
+beforeEach(() => { jest.clearAllMocks(); mockUser = { id: 'trainer', barn_id: 'barn', role: 'trainer', minor_status: 'adult' }; mockPreserve.mockResolvedValue(true); mockComplete.mockResolvedValue(true); api.get.mockImplementation(async () => ({ data: workspace })); });
+
+test('restored review keeps exact raw input but never approval or submission', async () => {
+  render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  expect(screen.getByLabelText('Price in cents')).toHaveValue('30000');
+  expect(screen.getByLabelText(/I reviewed the source/)).not.toBeChecked();
+  expect(api.post).not.toHaveBeenCalled();
+  expect(mockOptions.value.form).toEqual(saved);
+  act(() => mockOptions.onLock());
+  expect(screen.queryByLabelText('Reviewed terms')).not.toBeInTheDocument();
+});
+
+test('storage failure prevents official proposal and keeps editable text', async () => {
+  mockPreserve.mockRejectedValue(new Error('Storage failed'));
+  render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  fireEvent.click(screen.getByLabelText(/I reviewed the source/));
+  fireEvent.click(screen.getByText('Record for adult review'));
+  await screen.findByText('Private preservation failed. Nothing was recorded.');
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByLabelText('Reviewed terms')).toHaveValue(saved.reviewed_terms);
+  expect(screen.getByLabelText('Reviewed terms')).toBeEnabled();
+});
+
+test('lost proposal response keeps command and checks receipt without a second POST', async () => {
+  api.post.mockRejectedValue(new Error('Lost reply'));
+  render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  fireEvent.click(screen.getByLabelText(/I reviewed the source/));
+  fireEvent.click(screen.getByText('Record for adult review'));
+  await screen.findByText(/The result is unknown/);
+  expect(screen.getByLabelText('Reviewed terms')).toBeDisabled();
+  expect(mockPreserve).toHaveBeenCalledWith({ form: saved, pendingCreate: { request_id: saved.request_id } });
+  api.get.mockImplementation(async (url) => ({ data: url.includes('/receipts/') ? { state: 'complete' } : workspace }));
+  fireEvent.click(screen.getByText('Check saved agreement request'));
+  await waitFor(() => expect(mockComplete).toHaveBeenCalledTimes(1));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.get).toHaveBeenCalledWith('/billing/trainer-bindings/receipts/binding-request-001', expect.objectContaining({ _expectedUser: 'trainer', _expectedBarn: 'barn' }));
+});
+
+test('a restored unknown command remains held on missing receipt', async () => {
+  render(page()); await screen.findByText('Record reviewed agreement'); restore({ form: saved, pendingCreate: { request_id: saved.request_id } });
+  api.get.mockRejectedValue({ response: { status: 404 } });
+  fireEvent.click(screen.getByText('Check saved agreement request'));
+  await screen.findByText(/The result is unknown/);
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByLabelText('Reviewed terms')).toBeDisabled();
+});
+
+test.each(['lock', 'account'])('a deferred proposal cannot repopulate or complete after %s change', async (kind) => {
+  let done;
+  api.post.mockReturnValue(new Promise((resolve) => { done = resolve; }));
+  const view = render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  fireEvent.click(screen.getByLabelText(/I reviewed the source/)); fireEvent.click(screen.getByText('Record for adult review'));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  if (kind === 'lock') act(() => mockOptions.onLock());
+  else { mockUser = { ...mockUser, id: 'othertrainer' }; view.rerender(page()); }
+  await act(async () => done({ data: { state: 'complete' } }));
+  expect(mockComplete).not.toHaveBeenCalled();
+  expect(screen.queryByDisplayValue(saved.reviewed_terms)).not.toBeInTheDocument();
+});
+
+test('payer reviews exact price/allowance/source and explicitly accepts without payment', async () => {
+  mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
+  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [{ id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [{ version: 1, status: 'pending', payer_user_id: 'payer', source_reference: 'source-123', source_version: 'v1', price_cents: 30000, currency: 'USD', cadence: 'monthly', allowance_count: 2, allowance_unit: 'lessons', allowance_period: 'weekly', effective_from: '2026-10-14', reviewed_terms: saved.reviewed_terms }] }] } });
+  api.post.mockResolvedValue({ data: { status: 'accepted' } });
+  render(page()); await screen.findByText('Agreement source-123 (v1)');
+  expect(screen.getByText(/300 USD per monthly/)).toBeInTheDocument();
+  expect(screen.getByText('Accept responsibility')).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/I reviewed this exact version/)); fireEvent.click(screen.getByText('Accept responsibility'));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith('/billing/trainer-bindings/agreements/agreement/respond', { version: 1, accept: true, confirmed: true }, expect.objectContaining({ _expectedUser: 'payer', _expectedBarn: 'barn' })));
+  expect(api.post.mock.calls).toHaveLength(1);
+  expect(mockPreserve).not.toHaveBeenCalled();
+});
+
+test('minor account has no agreement fetch or authoring surface', () => {
+  mockUser = { ...mockUser, minor_status: 'minor_13_to_17' };
+  render(page()); expect(screen.getByText('Billing is not available on this account.')).toBeInTheDocument();
+  expect(api.get).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled();
+});
+
+
+test('HTTP 200 processing stays held and never clears the journal', async () => {
+  api.post.mockResolvedValue({ data: { state: 'processing' } });
+  render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  fireEvent.click(screen.getByLabelText(/I reviewed the source/)); fireEvent.click(screen.getByText('Record for adult review'));
+  await screen.findByText(/The request is still unresolved/);
+  expect(mockComplete).not.toHaveBeenCalled();
+  expect(screen.getByLabelText('Reviewed terms')).toBeDisabled();
+});
+
+test('payer lock clears displayed terms and blocks delayed reload data', async () => {
+  mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
+  let done;
+  api.get.mockReturnValue(new Promise((resolve) => { done = resolve; }));
+  render(page());
+  await act(async () => { await sealRecovery(); });
+  await act(async () => done({ data: workspace }));
+  expect(screen.getByText(/Protected agreement details are locked/)).toBeInTheDocument();
+  expect(screen.queryByText('Recorded agreements')).not.toBeInTheDocument();
+});
+
+
+test('StrictMode effect remount preserves a usable current editor', async () => {
+  api.post.mockResolvedValue({ data: { state: 'complete' } });
+  render(<React.StrictMode>{page()}</React.StrictMode>);
+  await screen.findByText('Record reviewed agreement'); restore();
+  fireEvent.click(screen.getByLabelText(/I reviewed the source/));
+  fireEvent.click(screen.getByText('Record for adult review'));
+  await waitFor(() => expect(mockComplete).toHaveBeenCalledTimes(1));
+  expect(api.post).toHaveBeenCalledTimes(1);
+});

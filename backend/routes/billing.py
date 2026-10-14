@@ -58,6 +58,7 @@ from core import audit
 from core import barn_grants
 from core import provider_kyc as kyc
 from core import billing_access
+from core import trainer_billing_authority as tba
 from core.billing_projection import enrich_invoices
 from core import invoice_financial_commands as financial_commands
 from core import billing_responsibility as br
@@ -646,7 +647,23 @@ async def ensure_billing_indexes(db) -> None:
 
 
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
-    router = APIRouter(tags=["billing"])
+    async def require_facility_invoice_adapter(request: Request, user=Depends(get_current_user)):
+        if request.method in {"POST", "PATCH", "PUT"} and request.url.path.rstrip("/").endswith("/invoices"):
+            try:
+                raw = await request.json()
+            except ValueError:
+                return
+            if isinstance(raw, dict):
+                tba.hold_program_invoice(raw)
+                if str(raw.get("billing_agreement_id") or "").startswith("tba_"):
+                    raise HTTPException(409, "Trainer agreements cannot be issued through facility invoices")
+    router = APIRouter(tags=["billing"], dependencies=[Depends(require_facility_invoice_adapter)])
+    async def _load_facility_invoice(scope):
+        row = await db.invoices.find_one(scope, {"_id": 0})
+        if row:
+            tba.hold_program_invoice(row)
+        return row
+
     from routes.billing_summary import build_router as build_summary_router
     router.include_router(build_summary_router(db=db, get_current_user=get_current_user))
     from routes.billing_responsibilities import build_router as build_responsibility_router
@@ -832,6 +849,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             {"id": {"$in": horse_ids}}, {"_id": 0, "id": 1, "name": 1}).to_list(length=1000)} if horse_ids else {}
         out = []
         for r in rows:
+            if tba.program_bound(r):
+                continue
             r = dict(r)
             r["owner_name"] = owners.get(r.get("owner_id")) or r.get("owner_name")
             r["horse_name"] = horses.get(r.get("horse_id")) or r.get("horse_name")
@@ -850,7 +869,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         billing_access.require_not_minor(user)
         if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
             raise HTTPException(403, "Barn staff only")
-        existing = await db.invoices.find_one(barn_filter(user, {"id": invoice_id}), {"_id": 0})
+        existing = await _load_facility_invoice(barn_filter(user, {"id": invoice_id}))
         if not existing:
             raise HTTPException(404, "Invoice not found")
         request_id = body.request_id or new_id()
@@ -942,7 +961,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         billing_access.require_not_minor(user)  # FD-2026-10-02-41
         """The owner opened it: 'Sent, not viewed' becomes 'Sent and viewed'.
         Owner only, idempotent, first view wins."""
-        existing = await db.invoices.find_one(barn_filter(user, {"id": invoice_id}), {"_id": 0})
+        existing = await _load_facility_invoice(barn_filter(user, {"id": invoice_id}))
         if not existing or existing.get("owner_id") != user.get("id"):
             raise HTTPException(404, "Invoice not found")
         await br.require_personal(db, user, existing)
@@ -1175,7 +1194,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # Phase 4B-4: scope by id + barn so a cross-barn invoice 404s (no
         # existence leak / no mutation). Idempotent "set status=paid" preserved.
         scope = barn_filter(user, {"id": invoice_id})
-        existing = await db.invoices.find_one(scope, {"_id": 0})
+        existing = await _load_facility_invoice(scope)
         if not existing:
             raise HTTPException(404, "Invoice not found")
         await barn_grants.require_invoice_authority(db, user, existing)  # FD-2026-10-02-43 item 6
@@ -1305,7 +1324,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         the invoice. Scoped exactly like checkout: the invoice's owner, or a
         role that manages the barn's invoices; anyone else 404s."""
         scope = barn_filter(user, {"id": invoice_id})
-        existing = await db.invoices.find_one(scope, {"_id": 0})
+        existing = await _load_facility_invoice(scope)
         if not existing:
             raise HTTPException(404, "Invoice not found")
         is_owner = existing.get("owner_id") == user.get("id")
@@ -1352,7 +1371,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # by id + barn + owner so another owner's (or another barn's) invoice
         # 404s with no existence leak, same as every other invoice action.
         scope = barn_filter(user, {"id": invoice_id, "owner_id": user["id"]})
-        existing = await db.invoices.find_one(scope, {"_id": 0})
+        existing = await _load_facility_invoice(scope)
         if not existing:
             raise HTTPException(404, "Invoice not found")
         await br.require_personal(db, user, existing, action="pay_assigned", expected_version=body.payer_assignment_version if body else None)
@@ -1504,7 +1523,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def void_invoice(invoice_id: str, body: InvoiceActionBody, request: Request,
                            user=Depends(get_current_user)):
         scope = barn_filter(user, {"id": invoice_id})
-        existing = await db.invoices.find_one(scope, {"_id": 0})
+        existing = await _load_facility_invoice(scope)
         if not existing:
             raise HTTPException(404, "Invoice not found")
         await barn_grants.require_invoice_authority(db, user, existing)  # FD-2026-10-02-43 item 6
@@ -1541,7 +1560,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # balance CAS. An unexpected post-claim change stays held; do not
         # restart an ambiguous adjustment as another refund.
         for _attempt in range(1):
-            existing = await db.invoices.find_one(scope, {"_id": 0})
+            existing = await _load_facility_invoice(scope)
             if not existing:
                 raise HTTPException(404, "Invoice not found")
             if existing.get("status") not in ("paid", "refunded"):
@@ -1584,7 +1603,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         original — this reduces what the owner is shown as owing across
         their invoices without altering the original invoice's own record."""
         scope = barn_filter(user, {"id": invoice_id})
-        existing = await db.invoices.find_one(scope, {"_id": 0})
+        existing = await _load_facility_invoice(scope)
         if not existing:
             raise HTTPException(404, "Invoice not found")
         await barn_grants.require_invoice_authority(db, user, existing)  # FD-2026-10-02-43 item 6
@@ -1643,7 +1662,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         user=Depends(get_current_user),
     ):
         scope = barn_filter(user, {"id": invoice_id})
-        existing = await db.invoices.find_one(scope, {"_id": 0})
+        existing = await _load_facility_invoice(scope)
         if not existing:
             raise HTTPException(404, "Invoice not found")
         await barn_grants.require_invoice_authority(db, user, existing)  # FD-2026-10-02-43 item 6

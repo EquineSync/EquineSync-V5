@@ -55,6 +55,15 @@ FORM_FIELDS = {
     "quick_add_horse": {"name", "barn_name", "owner_id", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "status", "feed_plan"},
     "quick_add_incident": {"type", "severity", "horse_id", "medication_name", "dose_given", "dose_expected", "route", "last_seen_location", "containment", "title", "occurred_at", "description", "follow_up"},
 }
+# Per-feature allowlists and current-authority checks remain with their owners.
+from core import recovery_profiles, recovery_communications
+FIELDS.update(recovery_profiles.FIELDS)
+FIELDS.update(recovery_communications.FIELDS)
+FORM_FIELDS.update(recovery_profiles.FORM_FIELDS)
+FORM_FIELDS.update(recovery_communications.FORM_FIELDS)
+FIELDS["trainer_billing_binding"] = {"form", "pendingCreate"}
+FORM_FIELDS["trainer_billing_binding"] = {"request_id", "program_id", "program_name", "agreement_id", "payer_user_id", "subject", "source_reference", "source_version", "reviewed_terms", "price_cents", "currency", "cadence", "allowance_count", "allowance_unit", "allowance_period", "effective_from", "effective_through"}
+
 # Explicit mounted QuickAdd schemas; generic/unmounted workspaces are not
 # registered. Permissions remain those of each existing command endpoint.
 QUICK_MODULES = {
@@ -291,6 +300,11 @@ def validate_payload(adapter, payload):
     walk(payload)
     if adapter in FORM_FIELDS and "form" in payload:
         _object(payload["form"], FORM_FIELDS[adapter])
+    if adapter in recovery_profiles.FIELDS:
+        recovery_profiles.validate_payload(adapter, payload)
+    if adapter in recovery_communications.FIELDS or adapter == "trainer_billing_binding":
+        if payload.get("pendingCreate") is not None:
+            _object(payload["pendingCreate"], {"request_id", "state"})
     if payload.get("submission") is not None:
         if adapter == "care_daily_check":
             _object(payload["submission"], {"id", "kind", "path", "body"})
@@ -365,6 +379,16 @@ async def authorize(db, user, context):
     role = barn_scope.role_of(user)
     barn = resolve_barn_id(user)
     subject, record = context.get("subject_id"), context.get("record_id")
+    if adapter in recovery_profiles.FIELDS:
+        recovery_profiles.authorize(user, context)
+        return
+    if adapter in recovery_communications.FIELDS:
+        await recovery_communications.authorize(db, user, context)
+        return
+    if adapter == "trainer_billing_binding":
+        from core.trainer_billing_authority import require_recovery_authority
+        await require_recovery_authority(db, user, context)
+        return
     if adapter == "support_ticket":
         # Support is the authenticated author's own request; the active-account
         # checks above and current user/barn binding apply on every operation.
@@ -446,6 +470,9 @@ async def validate_subject_fields(db, user, row, payload):
         if not horse or user["id"] in (horse.get("removed_custodian_user_ids") or []):
             fail(404, "recovery_denied", "This recovery context is unavailable.")
     adapter = row["adapter"]
+    if adapter == "trainer_billing_binding":
+        from core.trainer_billing_authority import validate_recovery_fields
+        await validate_recovery_fields(db, user, payload)
     if adapter == "billing_responsibility":
         from core.billing_responsibility import require_adult
         if form.get("payer_user_id"):
@@ -576,7 +603,7 @@ class RecoveryStore:
         # Metadata only. Every candidate receives current authorization;
         # plaintext input, wrapped keys and key material are never listed.
         configuration()
-        if adapter != "ai_review":
+        if adapter not in {"ai_review", "owner_update_edit", "owner_update_review"}:
             fail(422, "recovery_adapter_unknown", "Discovery is not registered for this form.")
         query = {"user_id": user["id"], "barn_id": resolve_barn_id(user), "adapter": adapter, "state": "active"}
         if after:
@@ -590,7 +617,7 @@ class RecoveryStore:
                 if exc.status_code in {403, 404, 409}:
                     continue
                 raise
-            drafts.append({key: row.get(key) for key in ("draft_id", "record_id", "source_version")})
+            drafts.append({key: row.get(key) for key in ("draft_id", "subject_id", "record_id", "source_version")})
         return {"drafts": drafts, "has_more": len(rows) == 100, "next_after": rows[-1]["draft_id"] if len(rows) == 100 else None}
 
     async def get(self, draft_id, user):
@@ -642,7 +669,7 @@ class RecoveryStore:
         from core.recovery_disposition import require_current_policy
         require_current_policy(row)
         if row["state"] == "discarded" and row.get("discarded_revision") == expected_revision:
-            return {"draft_id": draft_id, "discarded": True, "revision": row["revision"]}
+            return self.discard_receipt(row)
         payload = self._decrypt_snapshot(row, _unwrap(row, keys))
         if any(payload.get(key) for key in ("pendingCreate", "pendingApply", "pendingSave", "sendAttempt", "submission", "attempts")):
             fail(409, "recovery_submission_unresolved", "Check the submitted action's outcome before discarding its recovery copy.")
@@ -655,4 +682,14 @@ class RecoveryStore:
             fail(409, "recovery_conflict", "This draft changed before it could be discarded.", current_revision=row["revision"])
         # Tombstone only: no key destruction, object deletion or invented TTL.
         # Legal holds and physical disposition belong to the pinned policy.
-        return {"draft_id": draft_id, "discarded": True, "revision": updated["revision"]}
+        return self.discard_receipt(updated)
+
+    @staticmethod
+    def discard_receipt(row):
+        # Identifies only the acknowledged server snapshot, never every local
+        # branch sharing its draft key. No ciphertext or key leaves this receipt.
+        return {"draft_id": row["draft_id"], "discarded": True, "revision": row["revision"],
+                "discarded_revision": row.get("discarded_revision"),
+                "snapshot_revision": (row.get("snapshot") or {}).get("revision"),
+                "write_id": (row.get("last_write") or {}).get("write_id"),
+                "binding": binding_for(row), "retention_policy_id": row.get("retention_policy_id")}

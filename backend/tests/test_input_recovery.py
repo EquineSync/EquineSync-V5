@@ -484,7 +484,7 @@ def test_real_mongo_concurrency_and_authorized_discovery(monkeypatch):
                 await store.open(MANAGER, {"adapter": "ai_review", "record_id": job["id"], "source_version": _output_version(job)})
             discovered = await store.discover(MANAGER, "ai_review")
             assert len(discovered["drafts"]) == 30
-            assert all(set(row) == {"draft_id", "record_id", "source_version"} for row in discovered["drafts"])
+            assert all(set(row) == {"draft_id", "record_id", "subject_id", "source_version"} for row in discovered["drafts"])
             assert not (await store.discover({**MANAGER, "id": "other"}, "ai_review"))["drafts"]
             assert not (await store.discover({**MANAGER, "barn_id": "other"}, "ai_review"))["drafts"]
             await db.ai_draft_jobs.update_one({"id": "job-0"}, {"$set": {"draft_result": {"draft_tasks": []}}})

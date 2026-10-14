@@ -83,6 +83,8 @@ class PayerChangeApplyIn(BaseModel):
 
 def build_router(*, db, get_current_user):
     router = APIRouter()
+    from routes.trainer_billing_authority import build_router as trainer_binding_router
+    router.include_router(trainer_binding_router(db=db, get_current_user=get_current_user))
 
     from core import billing_payer_changes as changes
 
