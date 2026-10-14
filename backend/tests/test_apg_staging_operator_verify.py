@@ -18,6 +18,9 @@ objects; nothing touches the network.
   --recover-run revokes only a named run's rows.
 * R-V04: exception text never reaches the output; synthetic secrets injected
   in every phase (and a real h11 malformed-header error) are absent.
+* Delta review of d37759b: session reads are exhausted and refused when they
+  would exceed MAX_SESSION_ROWS, never truncated; a lost or abandoned sign-in
+  keeps its uncertainty and recovery command even when no row is visible yet.
 """
 from __future__ import annotations
 
@@ -74,11 +77,19 @@ def _match(row, q):
 
 
 class _Cursor:
+    """Faithful to Motor: to_list honours its length, and async iteration yields every row."""
+
     def __init__(self, rows):
         self.rows = rows
 
     async def to_list(self, length=None):
-        return self.rows
+        return self.rows if length is None else self.rows[:length]
+
+    def __aiter__(self):
+        async def gen():
+            for r in self.rows:
+                yield r
+        return gen()
 
 
 class _Coll:
@@ -395,6 +406,46 @@ def test_after_identity_and_role_are_rechecked(capsys):
     assert r["code"] == 1 and _check(r["summary"], "after_no_platform_role")["result"] == "FAIL"
 
 
+def test_exactly_max_rows_is_a_complete_read_and_passes(capsys):
+    db = FakeDB(other_tokens=v.MAX_SESSION_ROWS)
+    r = run(db, capsys=capsys)
+    assert r["code"] == 0 and r["summary"]["after"]["active_sessions"] == v.MAX_SESSION_ROWS
+    assert all(x["revoked"] is False for x in db.refresh_tokens.rows[:v.MAX_SESSION_ROWS])
+
+
+def test_concurrent_row_beyond_max_rows_is_refused_never_passed(capsys):
+    """Codex R-V02 delta: 1,000 baseline sessions plus one new concurrent session must not PASS."""
+    db = FakeDB(other_tokens=v.MAX_SESSION_ROWS)
+
+    async def concurrent(path, headers):
+        if path.endswith("/me"):
+            db.refresh_tokens.rows.append(_row("concurrent-new", ua="Mozilla/5.0", created=_iso()))
+    http = FakeHTTP(db, on_probe=concurrent)
+    r = run(db, http, capsys=capsys)
+    s = r["summary"]
+    assert r["code"] == 1 and s["passed"] is False
+    assert {"phase": "after", "type": "InventoryOverflow"} in s["diagnostics"]
+    assert _check(s, "after_state_read")["result"] == "FAIL"
+    assert next(x for x in db.refresh_tokens.rows if x["token_hash"] == "concurrent-new")["revoked"] is False
+    assert _run_row(db, http)["revoked"] is True, "the run's own row is still cleaned up"
+
+
+def test_baseline_beyond_max_rows_is_refused_before_sign_in(capsys):
+    db = FakeDB(other_tokens=v.MAX_SESSION_ROWS + 1)
+    r = run(db, capsys=capsys)
+    assert r["code"] == 1 and r["http"].calls == []
+    assert {"phase": "primary", "type": "InventoryOverflow"} in r["summary"]["diagnostics"]
+
+
+def test_find_all_exhausts_the_cursor_rather_than_a_first_page():
+    coll = _Coll([_row(f"h{i}") for i in range(v.MAX_SESSION_ROWS)])
+    rows = asyncio.run(v._find_all(coll, {"user_id": UID}, {}))
+    assert len(rows) == v.MAX_SESSION_ROWS
+    coll.rows.append(_row("one-more"))
+    with pytest.raises(v.InventoryOverflow):
+        asyncio.run(v._find_all(coll, {"user_id": UID}, {}))
+
+
 # ---------------------------------------------------------------------------
 # Probe and logout failures still clean up narrowly
 # ---------------------------------------------------------------------------
@@ -476,9 +527,80 @@ def test_lost_response_with_no_attributable_row_is_unknown_with_recovery(capsys)
     http = FakeHTTP(db, lose_response=True, issue=False, on_login=stray)
     r = run(db, http, capsys=capsys)
     s = r["summary"]
-    assert r["code"] == 1 and s["session"]["state"] == "no attributable session found"
+    assert r["code"] == 1 and s["session"]["state"].startswith("unknown"), "uncertainty kept, not overwritten"
+    assert s["login_uncertain"]["reason"] == "transport_error"
     assert db.refresh_tokens.rows[0]["revoked"] is False, "never guess which session is ours"
     assert _check(s, "after_no_new_active_sessions")["result"] == "FAIL" and "recovery" in s
+
+
+def test_lost_response_with_zero_rows_visible_keeps_uncertainty_and_recovery(capsys):
+    """Codex R-V03 delta: a zero-row snapshot does not settle an uncertain sign-in."""
+    db = FakeDB(other_tokens=1)
+    http = FakeHTTP(db, lose_response=True, issue=False)
+    r = run(db, http, capsys=capsys)
+    s = r["summary"]
+    assert r["code"] == 1 and _probes(http) == []
+    assert s["login_uncertain"]["reason"] == "transport_error"
+    assert s["session"]["state"].startswith("unknown")
+    assert f"--recover-run {RUN}" in s["recovery"]
+    assert db.refresh_tokens.rows[0]["revoked"] is False
+
+
+def test_deferral_expiry_with_zero_rows_visible_keeps_uncertainty_and_recovery():
+    db = FakeDB(other_tokens=1)
+    http = FakeHTTP(db)
+    orig = http.post
+
+    async def hung_without_insert(path, json=None, headers=None):
+        if path == "/api/auth/login":
+            await asyncio.sleep(30)                 # the server has not inserted anything yet
+        return await orig(path, json=json, headers=headers)
+    http.post = hung_without_insert
+    ctl = v.Interrupts(defer_seconds=0.05)
+
+    async def scenario():
+        task = asyncio.create_task(v.verify(db, http, email=EMAIL, password=PASSWORD, run_id=RUN, ctl=ctl))
+        ctl.task = task
+        await asyncio.sleep(0.01)
+        ctl.signal("SIGINT")
+        return await asyncio.wait_for(task, 5)
+
+    m = asyncio.run(scenario())
+    assert m["outcome"] == "interrupted" and m["login_uncertain"]["reason"] == "deferral_expired"
+    assert m["session"]["state"].startswith("unknown") and f"--recover-run {RUN}" in m["recovery"]
+    assert db.refresh_tokens.rows[0]["revoked"] is False
+
+
+def test_delayed_server_insert_is_revoked_by_named_run_recovery(capsys):
+    db = FakeDB(other_tokens=1)
+    http = FakeHTTP(db, lose_response=True, issue=False)
+    first = run(db, http, capsys=capsys)
+    assert first["code"] == 1 and f"--recover-run {RUN}" in first["summary"]["recovery"]
+    # The server finishes its insert after the client's cleanup snapshot.
+    db.refresh_tokens.rows.append(_row("late-insert", ua=MARKER, created=_iso()))
+    db.refresh_tokens.rows.append(_row("someone-elses", ua="Mozilla/5.0", created=_iso()))
+    second = run(db, FakeHTTP(db), argv=["--recover-run", RUN], capsys=capsys)
+    rows = {x["token_hash"]: x["revoked"] for x in db.refresh_tokens.rows}
+    assert second["code"] == 0 and second["summary"]["revoked_confirmed"] == 1
+    assert rows == {"other-0": False, "late-insert": True, "someone-elses": False}
+
+
+def test_signal_during_recovery_is_noted_and_exit_reflects_the_result(capsys):
+    db = FakeDB(other_tokens=1)
+    db.refresh_tokens.rows.append(_row("run-a", ua=MARKER))
+    holder = {}
+    orig = db.refresh_tokens.update_one
+
+    async def signal_then_update(q, upd):
+        if "ctl" in holder and not holder["ctl"].received:
+            holder["ctl"].signal("SIGINT")
+        return await orig(q, upd)
+    db.refresh_tokens.update_one = signal_then_update
+    r = run(db, FakeHTTP(db), argv=["--recover-run", RUN], capsys=capsys,
+            ctl_hook=lambda c: holder.setdefault("ctl", c))
+    assert r["code"] == 0 and r["summary"]["outcome"] == "recovered"
+    assert r["summary"]["interrupt_noted"] == ["SIGINT"]
+    assert db.refresh_tokens.rows[0]["revoked"] is False
 
 
 def test_real_task_cancellation_during_probe_runs_cleanup():
@@ -664,6 +786,18 @@ def test_real_h11_malformed_header_error_is_not_printed(capsys):
     r = run(db, http, capsys=capsys)
     assert r["code"] == 1 and r["summary"]["diagnostics"][0]["type"] == "LocalProtocolError"
     _assert_clean(r, bad, json.dumps(bad)[1:-1])
+
+
+def test_pre_escaped_secret_inside_a_summary_field_is_scrubbed_before_serialisation(capsys):
+    db = FakeDB()
+    http = FakeHTTP(db)
+    http.user = {"id": UID, "email": EMAIL, "platform_role": None, "note": json.dumps(PASSWORD) + repr(RENDER_KEY)}
+
+    async def leak(path, headers):
+        raise ValueError(json.dumps(headers["Authorization"]))
+    http.on_probe = leak
+    r = run(db, http, capsys=capsys)
+    _assert_clean(r)
 
 
 def test_scrub_removes_raw_and_escaped_forms():

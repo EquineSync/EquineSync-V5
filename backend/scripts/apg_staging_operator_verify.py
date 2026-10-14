@@ -51,18 +51,29 @@ Interrupts. SIGINT, SIGTERM and SIGHUP:
   sign-in is abandoned and cleanup reconciles by the run marker;
 * during cleanup, are ignored until cleanup finishes.
 
-Any signal received makes the exit status 130. A TERM or HUP before the
-handlers are installed ends the process before any sign-in, with no summary.
+Any signal received during a verification run makes the exit status 130. In
+``--recover-run`` mode a signal is noted in the summary and the exit status
+reflects the recovery result. A TERM or HUP before the handlers are installed
+ends the process before any sign-in, with no summary.
 A hard kill (SIGKILL) or power loss can still skip cleanup. A later run does
 **not** detect that: it adopts any leftover as baseline. Use
 ``--recover-run <run_id>`` to revoke the attributed rows of a named earlier
 run. It revokes only rows carrying that run's marker for the expected
-operator.
+operator. A sign-in whose response was lost or abandoned keeps an explicit
+``login_uncertain`` record and that recovery instruction even when no row is
+visible yet: a zero-row read does not prove the server will not finish later.
+
+Session reads are exhausted, never truncated. If the account has more than
+``MAX_SESSION_ROWS`` active or marked rows the read is refused as incomplete
+and the run fails rather than compare a partial inventory.
 
 Output. The printed summary holds statuses, counts, the run id and phase/type
 diagnostics only, never exception text. As a second barrier, every known
-secret value (the Render key, password, connection string and both tokens),
-including its escaped forms, is scrubbed from the final output.
+secret value (the Render key, password, connection string and both tokens) is
+scrubbed from each string field before serialisation and from the serialised
+text, in its raw, JSON-escaped, repr-escaped and unicode-escaped forms. Values
+that arrive already escaped more than once are not claimed to be caught by
+that barrier; the first barrier is that no exception text is ever stored.
 
 Run from ``backend/``::
 
@@ -105,6 +116,7 @@ VAULT = "EquineSync Development"
 MARKER_PREFIX = "apg-operator-verify/"
 RUN_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 TIME_BOUND = timedelta(minutes=10)
+MAX_SESSION_ROWS = 1000      # a read that would exceed this is refused as incomplete, never truncated
 LOGIN_DEFER_SECONDS = 20.0   # a signal during sign-in waits at most this long for the response (bounded deferral)
 PORTAL_PROBES = (("portal_me", "/api/admin/portal/me", None),
                  ("assist_search", "/api/admin/portal/assist/search", {"q": "x"}))
@@ -127,18 +139,33 @@ def marker_for(run_id: str) -> str:
     return MARKER_PREFIX + run_id
 
 
+class InventoryOverflow(Exception):
+    """A session read matched more rows than MAX_SESSION_ROWS: the inventory is incomplete."""
+
+
 def _diag(phase: str, exc: BaseException) -> Dict[str, str]:
     """Controlled diagnostic: the phase and the exception type, never its text (R-V04)."""
     return {"phase": phase, "type": type(exc).__name__}
 
 
 def scrub(text: str, secrets: Iterable[Optional[str]]) -> str:
-    """Remove every known secret value, and its JSON- or repr-escaped forms, from output text."""
+    """Remove every known secret value, and its JSON-, repr- or unicode-escaped form, from a string."""
     for s in sorted({x for x in secrets if x and len(x) >= 4}, key=len, reverse=True):
         for form in {s, json.dumps(s)[1:-1], repr(s)[1:-1], s.encode("unicode_escape").decode()}:
             if form:
                 text = text.replace(form, "[redacted]")
     return text
+
+
+def scrub_obj(obj: Any, secrets: Iterable[Optional[str]]) -> Any:
+    """scrub() applied to every string inside a structure, before it is serialised."""
+    if isinstance(obj, str):
+        return scrub(obj, secrets)
+    if isinstance(obj, dict):
+        return {k: scrub_obj(x, secrets) for k, x in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [scrub_obj(x, secrets) for x in obj]
+    return obj
 
 
 # ---------------------------------------------------------------------------
@@ -206,10 +233,13 @@ async def _active_hashes(db) -> Set[str]:
 
 
 async def _find_all(coll, query, projection) -> List[Dict[str, Any]]:
-    cur = coll.find(query, projection)
-    if hasattr(cur, "to_list"):
-        return await cur.to_list(length=1000)
-    return [r async for r in cur]
+    """Exhaust the cursor; refuse (InventoryOverflow) rather than return a partial result (R-V02)."""
+    out: List[Dict[str, Any]] = []
+    async for row in coll.find(query, projection):
+        out.append(row)
+        if len(out) > MAX_SESSION_ROWS:
+            raise InventoryOverflow(f"more than {MAX_SESSION_ROWS} rows")
+    return out
 
 
 def _parse_ts(value: Any) -> Optional[datetime]:
@@ -286,9 +316,13 @@ async def verify(db, http, *, email: str, password: str, run_id: str, ctl: Inter
         except asyncio.CancelledError:          # the bounded deferral expired: treat as a lost response
             m["diagnostics"].append({"phase": "login", "type": "DeferralExpired"})
             m["session"] = {"state": "login_response_lost"}
+            m["login_uncertain"] = {"reason": "deferral_expired",
+                                    "meaning": "the server may still have issued a session; see recovery"}
         except Exception as exc:  # noqa: BLE001 - lost response: reconciled in cleanup
             m["diagnostics"].append(_diag("login", exc))
             m["session"] = {"state": "login_response_lost"}
+            m["login_uncertain"] = {"reason": "transport_error",
+                                    "meaning": "the server may still have issued a session; see recovery"}
         ctl.leave_defer("cancel")
         b: Dict[str, Any] = {}
         if r is not None:
@@ -391,7 +425,10 @@ async def _cleanup(db, http, m, *, baseline, marker, started, token, refresh, he
             results.append(None)
     if "logout_http" in s:
         _check(m, "logout_http_200", s["logout_http"] == 200, s["logout_http"])
-    if not attributed:
+    if not attributed and m.get("login_uncertain"):
+        # Uncertainty is kept apart from this observation: zero rows now do not settle it (R-V03).
+        s["state"] = "unknown: login outcome uncertain and no attributable row visible yet"
+    elif not attributed:
         s["state"] = "no attributable session found"
     elif all(x is True for x in results):
         s["state"] = "confirmed"
@@ -408,6 +445,8 @@ async def _after(db, email: str, m: Dict[str, Any], baseline: Optional[Set[str]]
     except Exception as exc:  # noqa: BLE001
         m["diagnostics"].append(_diag("after", exc))
         _check(m, "after_state_read", False, "unknown")
+        if m.get("login_uncertain"):
+            m["recovery"] = f"python scripts/apg_staging_operator_verify.py --recover-run {m['run_id']}"
         return
     m["after"] = {"user_id": after.get("user_id"), "platform_role": after.get("platform_role"),
                   "active_sessions": len(active)}
@@ -422,9 +461,11 @@ async def _after(db, email: str, m: Dict[str, Any], baseline: Optional[Set[str]]
     m["after"]["new_active_sessions"] = len(new_active)
     # Identity comparison: any active session not in the baseline fails, whoever created it (R-V02).
     _check(m, "after_no_new_active_sessions", not new_active, len(new_active))
-    if new_active or m["session"].get("state") in ("unknown", "login_response_lost"):
+    if new_active or m.get("login_uncertain") or str(m["session"].get("state", "")).startswith("unknown") \
+            or m["session"].get("state") == "login_response_lost":
         m["recovery"] = (f"python scripts/apg_staging_operator_verify.py --recover-run {m['run_id']} "
-                         "(revokes only this run's attributed rows)")
+                         "(revokes only this run's attributed rows; a row the marker never reached "
+                         "cannot be found this way)")
 
 
 def passed(m: Dict[str, Any]) -> bool:
@@ -471,7 +512,7 @@ def main(argv: Optional[List[str]] = None, deps: Optional[Dict[str, Callable]] =
 
     def emit(code: int) -> int:
         summary["passed"] = code == EXIT_PASS
-        print(scrub(json.dumps(summary, indent=1, default=str), secrets))
+        print(scrub(json.dumps(scrub_obj(summary, secrets), indent=1, default=str), secrets))
         return code
 
     if args.recover_run is not None and not RUN_ID_RE.match(args.recover_run):
@@ -513,7 +554,10 @@ def main(argv: Optional[List[str]] = None, deps: Optional[Dict[str, Callable]] =
             client, db = deps["make_db"](uri, DB_NAME)
             if args.recover_run:
                 ctl.mode = "ignore"
-                return await recover(db, run_id)
+                out = await recover(db, run_id)
+                if ctl.received:
+                    out["interrupt_noted"] = list(ctl.received)
+                return out
             http = deps["make_http"](API_ORIGIN)
             return await verify(db, http, email=email, password=password, run_id=run_id, ctl=ctl)
         finally:
