@@ -99,9 +99,9 @@ def test_onboarding_consumes_readiness_and_preserves_barn_manager_view_only_boun
     src = _read(FRONTEND / "pages" / "Onboarding.jsx")
 
     assert "export default function Onboarding({ setupReadiness = null })" in src
-    assert 'api.get("/onboarding/readiness")' in src
+    assert 'api.get("/onboarding/readiness", config)' in src
     assert 'data-testid="setup-readiness-panel"' in src
-    assert "readiness?.can_finalize !== false" in src
+    assert "readiness?.can_finalize === true" in src
     assert "Only a facility admin or barn owner can launch setup." in src
     assert "status === 409" in src
     assert "setReadiness(detail)" in src

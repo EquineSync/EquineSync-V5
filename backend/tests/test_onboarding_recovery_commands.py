@@ -235,6 +235,49 @@ def test_invite_complete_receipt_is_content_free_and_does_not_claim_delivery(_re
 
 
 @pytest.mark.requires_mongo
+@pytest.mark.parametrize("module_key,data", [
+    ("stall-map", {"stall_id": "A1", "horse_name": "Synthetic Horse", "status": "occupied"}),
+    ("pasture-schedule", {"pasture": "Synthetic Pasture", "status": "planned"}),
+    ("supply-inventory", {"name": "Synthetic Supply", "category": "hay", "quantity": 1}),
+    ("equipment", {"name": "Synthetic Saddle", "category": "tack", "condition": "good"}),
+])
+def test_barn_owner_four_operational_editors_allow_current_facility_only_without_payer_or_platform_escalation(_require_mongo, module_key, data):
+    from core.permissions import STAFF_ROLES, can
+    from routes.input_recovery import build_router as recovery_router
+    async def check(db):
+        user = {**actor(), "role": "barn_owner"}
+        app = setup_app(db, user)
+        app.include_router(recovery_router(db=db, get_current_user=lambda: user))
+        collection = db[backlog.MODULES[module_key]["collection"]]
+        await collection.insert_one({"id": "foreign", "barn_id": "other-barn", "data": data})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            opened = await client.post("/recovery-drafts/open", json={"adapter": "onboarding_operations", "subject_id": module_key, "source_version": recovery.SOURCE_VERSION})
+            assert opened.status_code == 200, opened.text
+            saved = await client.post("/onboarding/commands/" + module_key, json=body({"data": data}))
+            assert saved.status_code == 200 and saved.json()["state"] == "completed", saved.text
+            resource_id = saved.json()["result"]["id"]
+            listed = await client.get("/feature-modules/" + module_key)
+            assert listed.status_code == 200, listed.text
+            assert [row["id"] for row in listed.json()["records"]] == [resource_id]
+            assert (await collection.find_one({"id": resource_id}))["barn_id"] == user["barn_id"]
+            user["barn_id"] = "other-barn"
+            assert (await client.get("/onboarding/receipts/" + module_key + "/request-0001")).status_code == 404
+            other = await client.get("/feature-modules/" + module_key)
+            assert [row["id"] for row in other.json()["records"]] == ["foreign"]
+            user.update(barn_id="setup-barn", role="horse_owner", platform_role="super_admin")
+            assert (await client.post("/onboarding/commands/" + module_key, json=body({"data": data}, request_id="new-owner-attempt"))).status_code == 403
+            assert (await client.post("/feature-modules/" + module_key + "/records", json={"data": data})).status_code == 403
+            assert (await client.get("/feature-modules/" + module_key)).status_code == 403
+            assert (await client.get("/recovery-drafts/" + opened.json()["draft_id"])).status_code == 403
+            assert await collection.count_documents({}) == 2
+        # The fix does not redefine the shared staff cohort or authorize an
+        # unrelated domain merely because the actor owns a facility.
+        assert "barn_owner" not in STAFF_ROLES
+        assert not can({"role": "barn_owner"}, "training:write")
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
 def test_csv_requires_fresh_exact_review_and_holds_minor_rows_without_mail(_require_mongo):
     async def check(db):
         user = actor(); app = setup_app(db, user)
