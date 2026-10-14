@@ -306,9 +306,23 @@ export const PLATFORM_RETURN_SECTION = {
   items: [item("/admin/portal/dashboard", "Admin Portal", "shield")],
 };
 
+const withoutFinancialNavigation = (nav) => nav.map((section) => ({ ...section, items: section.items.filter((entry) =>
+  entry.icon !== "billing" && entry.to !== "/lesson-packages" && !entry.to.startsWith("/billing"))
+})).filter((section) => section.items.length);
+
 export const getRoleNavigation = (user) => {
-  if (platformDashboardFirst(user)) return PLATFORM_NAVIGATION;
+  if (platformDashboardFirst(user)) return isMinorAccount(user) ? withoutFinancialNavigation(PLATFORM_NAVIGATION) : PLATFORM_NAVIGATION;
   let nav = barnNavigation(user);
+  // Minor status wins over a role's static menu, including manager/owner
+  // roles. Skipping adult additions alone still leaves their Billing links.
+  if (isMinorAccount(user)) {
+    return withoutFinancialNavigation(nav);
+  }
+  // A Barn Owner's ordinary facility menu must expose the invoice authority
+  // returned for this context; the role itself does not grant that authority.
+  if (user?.role === "barn_owner" && user?.billing_capabilities?.manage_invoices === true) {
+    nav = [...nav, { label: "Business", items: [item("/billing", "Billing", "billing")] }];
+  }
   if (!isMinorAccount(user)) {
     if (user?.billing_capabilities?.trainer_agreements) {
       const sectionLabel = user?.role === "trainer" ? "Program" : "Personal";

@@ -94,6 +94,37 @@ test("accepted adult payer and mixed staff have separate personal and management
   expect(staff.find((entry) => entry.label === "My bills")?.to).toBe("/my-bills");
 });
 
+test("Barn Owner discovers invoice creation only with current context capability", () => {
+  const { getRoleNavigation } = require("./roleNavigation");
+  const actor = { role: "barn_owner", minor_status: "adult", barn_id: "barn-a" };
+  const items = caps => getRoleNavigation({ ...actor, billing_capabilities: caps }).flatMap(section => section.items);
+  expect(items({ manage_invoices: true }).filter(entry => entry.to === "/billing"))
+    .toEqual([expect.objectContaining({ label: "Billing" })]);
+  expect(items({ manage_invoices: false }).some(entry => entry.to === "/billing")).toBe(false);
+  expect(items(undefined).some(entry => entry.to === "/billing")).toBe(false);
+  const mixed = items({ manage_invoices: true, my_bills: true });
+  expect(mixed.find(entry => entry.to === "/billing")?.label).toBe("Manage invoices");
+  expect(mixed.filter(entry => entry.to === "/my-bills")).toHaveLength(1);
+});
+
+test.each(["barn_manager", "barn_owner", "admin", "horse_owner", "parent"])("minor %s loses inherited financial menu entries despite stale adult capabilities", role => {
+  const { getRoleNavigation } = require("./roleNavigation");
+  const entries = getRoleNavigation({ role, barn_id: "barn-a", minor_status: "minor_13_to_17",
+    billing_capabilities: { manage_invoices: true, manage_responsibilities: true, my_bills: true, trainer_agreements: true }
+  }).flatMap(section => section.items);
+  expect(entries.some(entry => entry.icon === "billing" || entry.to === "/lesson-packages" || entry.to.startsWith("/billing"))).toBe(false);
+  expect(entries.some(entry => entry.to === "/settings")).toBe(true);
+});
+
+test("a stale platform-admin label does not give a minor financial navigation", () => {
+  const { getRoleNavigation } = require("./roleNavigation");
+  const { activeBarn } = require("./api");
+  activeBarn.clear();
+  const entries = getRoleNavigation({ role: "barn_manager", platform_role: "super_admin", minor_status: "minor_13_to_17" })
+    .flatMap(section => section.items);
+  expect(entries.some(entry => entry.to === "/admin/portal/billing")).toBe(false);
+});
+
 test("trainer agreement discovery is separate from facility invoice and payment access", () => {
   const { getRoleNavigation } = require("./roleNavigation");
   const navFor = (role, caps = {}, minor_status = "adult") => getRoleNavigation({ id: "actor", role, barn_id: "barn", minor_status, billing_capabilities: caps });
