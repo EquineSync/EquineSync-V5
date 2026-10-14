@@ -67,3 +67,52 @@ test("same-endpoint context change hides prior amounts immediately and ignores a
   expect(screen.queryByTestId("owner-invoice-good")).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
+
+const partiallyPaid = () => ({ ...payable, total: 695,
+  financial_projection: { ...payable.financial_projection, payment_basis: "issuer_reviewed_allocation_ledger",
+    issued_amount_cents: 69500, recorded_payment_cents: 10000, recorded_credit_cents: 0,
+    recorded_return_cents: 0, recorded_refund_cents: 0, returned_payment_fee_due_cents: 0,
+    remaining_service_amount_cents: 59500,
+    quote: { proceeds_cents: 59500, platform_service_fee_cents: 2975, buyer_price_cents: 62475 } } });
+
+test("a partial allocation explains the original 695, recorded 100, remaining 595 and fee-inclusive 624.75", async () => {
+  show([partiallyPaid()]);
+  expect(await screen.findByTestId("owner-balance")).toHaveTextContent("$624.75");
+  await userEvent.click(screen.getByTestId("invoice-expand-good"));
+  expect(screen.getByTestId("invoice-breakdown-good")).toHaveTextContent("Original invoice total$695");
+  const detail = screen.getByTestId("owner-invoice-balance-good");
+  expect(detail).toHaveTextContent("Recorded payments$100.00");
+  expect(detail).toHaveTextContent("Remaining service amount$595.00");
+  expect(detail).toHaveTextContent("Service fee$29.75");
+  expect(detail).toHaveTextContent("Amount due including service fee$624.75");
+  expect(detail).not.toHaveTextContent("Applied credits");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("credits, payment returns and refunds stay distinct while a collection hold hides the payment quote", async () => {
+  const row = partiallyPaid();
+  Object.assign(row.financial_projection, { recorded_payment_cents: 10000, recorded_credit_cents: 2000,
+    recorded_return_cents: 4000, recorded_refund_cents: 1000, remaining_service_amount_cents: 61500,
+    returned_payment_fee_due_cents: 2500, state: "returned_payment", collectable: false, quote: null,
+    collection_hold: "Returned-payment fees require separate reviewed collection." });
+  show([row]);
+  await userEvent.click(await screen.findByTestId("invoice-expand-good"));
+  const detail = screen.getByTestId("owner-invoice-balance-good");
+  expect(detail).toHaveTextContent("Recorded payments$100.00");
+  expect(detail).toHaveTextContent("Applied credits$20.00");
+  expect(detail).toHaveTextContent("Returned payments$40.00");
+  expect(detail).toHaveTextContent("Recorded refunds$10.00");
+  expect(detail).toHaveTextContent("Returned-payment fee still due$25.00");
+  expect(detail).toHaveTextContent("Remaining service amount$615.00");
+  expect(detail).not.toHaveTextContent("Amount due including service fee");
+  expect(screen.queryByTestId("owner-invoice-pay-good")).not.toBeInTheDocument();
+});
+
+test("an inconsistent allocation projection is held without inventing a payment from the balance difference", async () => {
+  const row = partiallyPaid(); row.financial_projection.recorded_payment_cents = undefined;
+  show([row]);
+  expect(await screen.findByTestId("owner-balance")).toHaveTextContent("Needs review");
+  await userEvent.click(screen.getByTestId("invoice-expand-good"));
+  expect(screen.queryByTestId("owner-invoice-balance-good")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("owner-invoice-pay-good")).not.toBeInTheDocument();
+});

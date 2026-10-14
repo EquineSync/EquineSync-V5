@@ -48,7 +48,11 @@ function NotificationsWorkspace() {
   // A notification is a door: the whole row opens its related page.
   const openNotification = (n) => {
     markOne(n.id);
-    if (n.link) { setOpen(false); navigate(n.link); }
+    // Older stored billing notices already identify their invoice. Resolve
+    // that opaque id only against the recipient's current authorized list.
+    const link = n.link === "/my-bills" && n.event_type === "barn_invoice.sent" && n.event_id
+      ? `/my-bills?invoice_id=${encodeURIComponent(n.event_id)}` : n.link;
+    if (link) { setOpen(false); navigate(link); }
   };
 
   const [open, setOpen] = useState(false);

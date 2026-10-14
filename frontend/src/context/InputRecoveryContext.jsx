@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { UNSAFE_NavigationContext } from "react-router-dom";
 import { setRecoveryLeaveHandler } from "../lib/recoveryLifecycle";
 
@@ -64,7 +64,9 @@ export function InputRecoveryProvider({ children }) {
   // BrowserRouter exposes its navigator, but not a data-router blocker. Wrap
   // deliberate navigation and reverse a known browser history delta before
   // asking. Unknown external history entries retain standard unload behavior.
-  useEffect(() => {
+  // Window-target listeners execute in registration order. Install before
+  // BrowserRouter subscribes in its parent layout effect, while drafts exist.
+  useLayoutEffect(() => {
     const navigator = navigation?.navigator;
     if (!navigator) return undefined;
     const originals = {};

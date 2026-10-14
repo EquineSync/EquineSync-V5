@@ -41,31 +41,72 @@ async def catalogue(db, user, *, state='active', after=None):
     items = []
     for row in rows[:50]:
         try:
-            await authorize(db, user, row)
+            access = await authorize(db, user, row, allow_historical_ai=True)
             require_current_policy(row)
         except (HTTPException, ValueError):
             continue
         until = restore_until(row)
+        historical = bool((access or {}).get('historical'))
         items.append({k: row.get(k) for k in ('draft_id', 'adapter', 'subject_id', 'record_id', 'state', 'revision', 'updated_at', 'discarded_at')} |
-                     {'restore_until': until.isoformat() if until else None, 'can_restore': restore_allowed(row), 'can_export': row.get('state') == 'active' or restore_allowed(row)})
+                     {'restore_until': until.isoformat() if until else None,
+                      'can_restore': restore_allowed(row) and not historical,
+                      'can_export': row.get('state') == 'active' or restore_allowed(row),
+                      **({'historical': historical, 'read_only': True, 'unconfirmed': True,
+                          'source_version': row.get('source_version'),
+                          'current_source_version': (access or {}).get('current_source_version')} if row['adapter'] == 'ai_review' else {})})
     return {'items': items, 'next_after': rows[49]['draft_id'] if len(rows) > 50 else None,
             'scope': 'Current author and facility; unavailable contexts are withheld.'}
 
 
-async def export_draft(db, user, draft_id):
+async def exportable_row(db, user, draft_id):
+    """Read-only custody access. Never used to reopen an editable draft/key."""
     _, keys, _ = configuration()
     store = RecoveryStore(db)
-    row = await store._owned(draft_id, user, active=False)
+    row = await db.private_input_recovery.find_one({'draft_id': draft_id, 'user_id': user['id'],
+                                                  'barn_id': resolve_barn_id(user)})
+    if not row:
+        fail(404, 'recovery_not_found', 'This private recovery draft is unavailable.')
+    access = await authorize(db, user, row, allow_historical_ai=True)
     require_current_policy(row)
     if row.get('state') != 'active' and not restore_allowed(row):
         fail(409, 'recovery_export_window_closed', 'This private draft is outside its available recovery window.')
-    payload = store._decrypt_snapshot(row, _unwrap(row, keys))
+    key = _unwrap(row, keys)
+    payload = store._decrypt_snapshot(row, key)
     await validate_subject_fields(db, user, row, payload)
+    return row, key, payload, access or {}
+
+
+def export_content(row, key, payload, access=None):
+    """Project raw input and retained AI originals without executable choices."""
+    value = {'input': payload}
+    if row['adapter'] != 'ai_review':
+        return value
+    import json
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.exceptions import InvalidTag
+    from core.ai_historical_recovery import source_aad
+    from core.input_recovery import unb64
+    envelope = row.get('ai_original_output')
+    original = None
+    if envelope:
+        try:
+            original = json.loads(AESGCM(key).decrypt(unb64(envelope['nonce_b64'], 12),
+                unb64(envelope['ciphertext_b64']), source_aad(row)))
+        except (KeyError, InvalidTag, ValueError, TypeError, UnicodeDecodeError):
+            fail(422, 'recovery_invalid', 'The historical source could not be verified.')
+    return {'input': {name: payload.get(name) for name in ('reviewNote', 'candidateEdits')},
+            'historical': bool((access or {}).get('historical')), 'read_only': True, 'unconfirmed': True,
+            'current_source_version': (access or {}).get('current_source_version'),
+            'original_output': original, 'original_output_available': original is not None}
+
+
+async def export_draft(db, user, draft_id):
+    row, key, payload, access = await exportable_row(db, user, draft_id)
     # Explicit author export contains their raw draft only, not recoverable
     # keys, provider secrets, signatures, audit records or other authors' data.
     return {'format': 'equinesync-private-draft-v1', 'draft_id': row['draft_id'], 'adapter': row['adapter'],
             'source_version': row.get('source_version'), 'exported_at': datetime.now(timezone.utc).isoformat(),
-            'official_action': False, 'input': payload}
+            'official_action': False, **export_content(row, key, payload, access)}
 
 
 async def restore_draft(db, user, draft_id, expected_revision):

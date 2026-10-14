@@ -7,6 +7,7 @@ import OfficialRecordsSection from "../components/OfficialRecordsSection";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { useAuth } from "../context/AuthContext";
+import AiHistoricalDraftReview from "../components/AiHistoricalDraftReview";
 
 // G1 A15 (V5F-137): where a draft came from, without the filename or the text.
 const provenanceLine = (source) => {
@@ -436,6 +437,7 @@ function AiWorkspace({ recoveryUser }) {
   const generation = useRef(0);
   useEffect(() => () => { generation.current += 1; }, []);
   const [jobs, setJobs] = useState([]);
+  const [historicalDrafts, setHistoricalDrafts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [sourceType, setSourceType] = useState("invoice");
@@ -472,7 +474,7 @@ function AiWorkspace({ recoveryUser }) {
     onLock: () => {
       generation.current += 1; creatingRequest.current = false; setCreating(false);
       setSourceText(""); setPrompt(""); setAttachment(null); setFile(null); setPendingCreate(null); setCreateCheckMessage("");
-      setOfficialSaveChecked(false); setOfficialSaveConfirm(null); setJobs([]); setReviewNotes({}); setCandidateEdits({}); setCandidateDisposition({});
+      setOfficialSaveChecked(false); setOfficialSaveConfirm(null); setJobs([]); setHistoricalDrafts([]); setReviewNotes({}); setCandidateEdits({}); setCandidateDisposition({});
       pendingSaves.current = {}; savingRequests.current.clear(); setSaveErrors({}); setSavingOfficialId(null); setReviewingId(null);
     },
     onSubmit: () => createDraft(),
@@ -491,6 +493,7 @@ function AiWorkspace({ recoveryUser }) {
       ]);
       if (!current()) return;
       const nextJobs = [...(jobsResponse.data.jobs || [])];
+      const history = [];
       if (recoveryUser?.id) {
         try {
           let after = null;
@@ -498,6 +501,7 @@ function AiWorkspace({ recoveryUser }) {
             const discovered = await api.get("/recovery-drafts", { params: { adapter: "ai_review", ...(after ? { after } : {}) } });
             if (!current()) return;
             for (const draft of discovered.data.drafts || []) {
+              if (draft.historical === true && draft.read_only === true && draft.unconfirmed === true) history.push(draft);
               if (!draft.record_id || nextJobs.some((item) => item.id === draft.record_id)) continue;
               try { const recoveredJob = await api.get(`/ai/draft-jobs/${draft.record_id}`); const item = recoveredJob.data.job || recoveredJob.data; if (item?.id) nextJobs.push(item); } catch { /* revoked or stale source stays withheld */ }
             }
@@ -517,6 +521,7 @@ function AiWorkspace({ recoveryUser }) {
         }
       });
       setJobs(nextJobs);
+      setHistoricalDrafts(history);
       setUsagePolicy(usageResponse?.data?.usage || null);
     } catch (err) {
       if (current()) setError(err?.response?.data?.detail || "Could not load AI draft queue.");
@@ -1062,6 +1067,8 @@ function AiWorkspace({ recoveryUser }) {
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
           {jobs.map((job) => (
             <Card key={job.id} hover={false} data-testid={`ai-draft-job-${job.id}`}>
+              {historicalDrafts.filter((draft) => draft.record_id === job.id).map((draft) =>
+                <AiHistoricalDraftReview key={`${draft.draft_id}:${draft.current_source_version}`} draft={draft} />)}
               <AiJobRecovery job={job} controls={reviewRecovery} reviewNote={reviewNotes[job.id]}
                 edits={Object.fromEntries(Object.entries(candidateEdits).filter(([key]) => key.startsWith(`${job.id}:${job.output_version}:`)).map(([key, value]) => [key.slice(`${job.id}:${job.output_version}:`.length), value]))}
                 dispositions={Object.fromEntries(Object.entries(candidateDisposition).filter(([key]) => key.startsWith(`${job.id}:${job.output_version}:`)).map(([key, value]) => [key.slice(`${job.id}:${job.output_version}:`.length), value]))}

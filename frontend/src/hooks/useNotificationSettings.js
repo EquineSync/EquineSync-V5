@@ -12,7 +12,7 @@ export default function useNotificationSettings({adapter,url,defaults,label}){
    setLoaded(true);setLoadError('');
   }catch{if(current()&&attempt===sequence.current)setLoadError('Current settings could not be loaded. Your private input remains available.');}
  },[url]);
- const editor=useWorkspaceEditor({adapter,form,setForm:setRaw,emptyForm:defaults,label,
+ const editor=useWorkspaceEditor({adapter,form,setForm:setRaw,emptyForm:defaults,label,dirty:edited.current,
   onRestore:()=>{edited.current=true;setLoaded(true);},onLock:()=>{edited.current=false;setLoaded(false);sequence.current+=1;},
   onSuccess:async()=>{edited.current=false;await load();},onDiscard:()=>{edited.current=false;load();}});
  live.current=editor;useEffect(()=>{load();},[load]);

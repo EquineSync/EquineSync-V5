@@ -52,6 +52,8 @@ def project_invoice(row, *, linked_credit=False, duplicate=False):
         "state": "review_required", "collectable": False, "collection_hold": None,
         "payment_basis": "invoice_record", "settlement_status": row.get("settlement_status"),
         "recorded_refund_cents": None, "confirmed_refund_cents": None,
+        "recorded_payment_cents": None, "recorded_credit_cents": None,
+        "recorded_return_cents": None,
         "returned_payment_fee_due_cents": None,
     }
 
@@ -90,6 +92,9 @@ def project_invoice(row, *, linked_credit=False, duplicate=False):
         try:
             balance = position(row)
             result.update(remaining_service_amount_cents=balance['remaining_service_cents'],
+                          recorded_payment_cents=balance['paid_cents'],
+                          recorded_credit_cents=balance['credited_cents'],
+                          recorded_return_cents=balance['returned_cents'],
                           recorded_refund_cents=balance['refunded_cents'],
                           returned_payment_fee_due_cents=balance['returned_fee_due_cents'],
                           payment_basis="issuer_reviewed_allocation_ledger")

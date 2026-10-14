@@ -8,7 +8,7 @@ import { operationError, useOperationalContext } from "./useOperationalRecovery"
 export default function useRegisteredEditor({ adapter, subjectId, recordId = null,
   sourceVersion = "everyday-editor:v1", routePrefix = "", form, setForm, emptyForm = {},
   baseVersion = "new", setBaseVersion, enabled = true, label,
-  onSuccess, onRestore, onLock, onDiscard, retainOnSuccess, recoveryMetadata = {}, retainedSnapshot }) {
+  onSuccess, onRestore, onLock, onDiscard, retainOnSuccess, recoveryMetadata = {}, retainedSnapshot, dirty: dirtyOverride }) {
   const [pendingCreate, setPending] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -41,7 +41,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
   const assignPending = pending => { pendingRef.current = pending; setPending(pending); };
   const recovery = useProtectedDraft({ adapter, subjectId: subjectId || scope.barnId, recordId, sourceVersion,
     enabled: enabled && !locked, value: value(), resetToken: epoch, label,
-    dirty: Boolean(pendingCreate) || restored || JSON.stringify(form) !== formBaseline.current,
+    dirty: Boolean(pendingCreate) || restored || (dirtyOverride === undefined ? JSON.stringify(form) !== formBaseline.current : Boolean(dirtyOverride)),
     onRestore: saved => {
       if (locked) return;
       setRestored(true); setForm({ ...emptyForm, ...saved.form }); setBaseVersion?.(saved.baseVersion || "new");

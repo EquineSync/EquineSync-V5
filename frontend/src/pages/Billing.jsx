@@ -138,7 +138,7 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
 
 // Quick-add: a multi-select of the barn's reusable lines. Several picks land
 // as lines in one go; typed lines stay as they are.
-function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh }) {
+function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh, parentReady = true }) {
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState([]);
   const [draft, setDraft] = useState({ description: "", unit_amount: "" });
@@ -150,15 +150,16 @@ function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh }) {
     value: { ...draft, picked, pendingCreate }, onRestore: (value) => { setDraft({ description: value.description || "", unit_amount: value.unit_amount || "" }); setPicked(value.picked || []); setPendingCreate(value.pendingCreate || null); },
     onLock: () => { setDraft({ description: "", unit_amount: "" }); setPicked([]); setPendingCreate(null); setOpen(false); },
     label: "Reusable invoice item", onSubmit: () => create(), onDiscard: () => { setDraft({ description: "", unit_amount: "" }); setPicked([]); } });
-  const toggle = (id) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
-  const add = () => { onAdd(items.filter((i) => picked.includes(i.id))); setPicked([]); if (!pendingCreate && !draft.description && !draft.unit_amount) { recovery.complete(); setOpen(false); } };
+  const editable = parentReady && recovery.ready && !busy && !pendingCreate;
+  const toggle = (id) => { if (editable) setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id])); };
+  const add = () => { if (!editable) return; onAdd(items.filter((i) => picked.includes(i.id))); setPicked([]); if (!pendingCreate && !draft.description && !draft.unit_amount) { recovery.complete(); setOpen(false); } };
   const finish = async () => {
     await recovery.complete(); await onRefresh?.();
     setPendingCreate(null); setDraft({ description: "", unit_amount: "" }); setRecoveryEpoch((n) => n + 1);
     return true;
   };
   const create = async () => {
-    if (busy) return false;
+    if (busy || (!pendingCreate && (!parentReady || !recovery.ready))) return false;
     if (!pendingCreate && (!draft.description.trim() || !(Number(draft.unit_amount) > 0))) return false;
     setBusy(true); setError(""); let submitted = false;
     try {
@@ -193,21 +194,21 @@ function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh }) {
             {items.map((i) => (
               <li key={i.id} className="flex items-center gap-2 px-1 py-1.5">
                 <label className="flex-1 flex items-center gap-2 text-[13px] text-equine-ink cursor-pointer">
-                  <input type="checkbox" checked={picked.includes(i.id)} onChange={() => toggle(i.id)} data-testid={`quick-item-${i.id}`} />
+                  <input type="checkbox" disabled={!editable} checked={picked.includes(i.id)} onChange={() => toggle(i.id)} data-testid={`quick-item-${i.id}`} />
                   <span className="flex-1">{i.description}</span>
                   <span className="text-equine-inkMuted">{money(i.unit_amount)}</span>
                 </label>
-                <button type="button" onClick={() => onDelete(i.id)} className="text-[11.5px] text-equine-inkSoft underline" aria-label={`Remove ${i.description}`}>remove</button>
+                <button type="button" disabled={!editable} onClick={() => onDelete(i.id)} className="text-[11.5px] text-equine-inkSoft underline" aria-label={`Remove ${i.description}`}>remove</button>
               </li>
             ))}
           </ul>
           <div className="flex items-center gap-2 pt-2 border-t border-equine-hairline mt-2">
-            <input disabled={busy || Boolean(pendingCreate)} value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} placeholder="New quick item" className={`${input} flex-1 min-w-0`} data-testid="quick-item-new-desc" />
-            <input disabled={busy || Boolean(pendingCreate)} type="number" min="0.01" step="0.01" value={draft.unit_amount} onChange={(e) => setDraft({ ...draft, unit_amount: e.target.value })} placeholder="USD" className={`${input} w-24`} data-testid="quick-item-new-amount" />
-            <button type="button" disabled={busy} onClick={create} className="text-[12.5px] text-equine-inkMuted underline" data-testid="quick-item-create">{pendingCreate ? "Check saved item" : "Save"}</button>
+            <input disabled={!editable} value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} placeholder="New quick item" className={`${input} flex-1 min-w-0`} data-testid="quick-item-new-desc" />
+            <input disabled={!editable} type="number" min="0.01" step="0.01" value={draft.unit_amount} onChange={(e) => setDraft({ ...draft, unit_amount: e.target.value })} placeholder="USD" className={`${input} w-24`} data-testid="quick-item-new-amount" />
+            <button type="button" disabled={busy || (!pendingCreate && (!parentReady || !recovery.ready))} onClick={create} className="text-[12.5px] text-equine-inkMuted underline" data-testid="quick-item-create">{pendingCreate ? "Check saved item" : "Save"}</button>
           </div>
           <div className="pt-3 flex justify-end">
-            <button type="button" onClick={add} disabled={picked.length === 0} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="quick-add-selected">Add {picked.length || ""} selected</button>
+            <button type="button" onClick={add} disabled={!editable || picked.length === 0} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="quick-add-selected">Add {picked.length || ""} selected</button>
           </div>
         </div>
       )}
@@ -293,6 +294,7 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
   };
   const submit = async (mode) => {
     if (pendingCreateRef.current) return reconcileCreation();
+    if (!recovery.ready || saving) return false;
     setShowLineErrors(true);
     if (lineResults.some((r) => !r.item) || !lines.length || subtotal === null) {
       setError("Correct the invoice lines below or remove an unwanted line before saving. No lines have been discarded.");
@@ -343,7 +345,7 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
           {pendingCreate && <div role="alert" className="md:col-span-4 rounded-lg border border-equine-hairline p-3 text-sm">This invoice submission needs confirmation. Checking it will not create or send another invoice.
             <button type="button" disabled={saving} className="btn-secondary ml-2" onClick={reconcileCreation}>Check invoice creation</button>
           </div>}
-          <fieldset disabled={saving || Boolean(pendingCreate)} className="contents">
+          <fieldset disabled={!recovery.ready || saving || Boolean(pendingCreate)} className="contents">
           <div className="md:col-span-2">
             <span className={label}>Bill to</span>
             <select value={form.payer_assignment_id || form.owner_id} onChange={(e) => choosePayer(e.target.value)} className={input} data-testid="new-invoice-owner">
@@ -366,9 +368,11 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
             <span className={label}>Due date</span>
             <input type="date" value={form.due_date} onChange={(e) => setForm({ ...form, due_date: e.target.value })} className={input} aria-label="Due date" data-testid="new-invoice-due" />
           </div>
+          </fieldset>
           <div className="md:col-span-2 flex items-end">
-            <QuickAdd items={quickItems} onAdd={addQuick} onCreate={createQuick} onDelete={deleteQuick} onRefresh={loadQuick} />
+            <QuickAdd items={quickItems} onAdd={addQuick} onCreate={createQuick} onDelete={deleteQuick} onRefresh={loadQuick} parentReady={recovery.ready && !saving && !pendingCreate} />
           </div>
+          <fieldset disabled={!recovery.ready || saving || Boolean(pendingCreate)} className="contents">
           {lines.map((l, i) => {
             const result = lineResults[i];
             const errors = showLineErrors ? result.errors : {};
@@ -403,8 +407,8 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
           </fieldset>
           {error && <div className="md:col-span-4 text-[12.5px] text-equine-clay" role="alert" data-testid="new-invoice-error">{error}</div>}
           <div className="md:col-span-4 flex flex-wrap items-center gap-3">
-            <button type="submit" disabled={saving || Boolean(pendingCreate)} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-send">{saving ? "Working…" : "Send invoice"}</button>
-            <button type="button" disabled={saving || Boolean(pendingCreate)} onClick={() => submit("draft")} className="btn-secondary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-submit">Save draft</button>
+            <button type="submit" disabled={!recovery.ready || saving || Boolean(pendingCreate)} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-send">{saving ? "Working…" : "Send invoice"}</button>
+            <button type="button" disabled={!recovery.ready || saving || Boolean(pendingCreate)} onClick={() => submit("draft")} className="btn-secondary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-submit">Save draft</button>
             <span className="text-[12px] text-equine-inkSoft basis-full sm:basis-auto">A draft is not visible to the owner until you send it.</span>
           </div>
         </form>

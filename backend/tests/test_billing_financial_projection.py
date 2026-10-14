@@ -202,3 +202,35 @@ def test_individually_safe_quotes_cannot_produce_an_unsafe_summary_total():
     separate = summarize_invoices(rows, barn_id="barn-1", as_of=date(2026, 10, 14))
     assert separate["status"] == "ready" and len(separate["groups"]) == 2
     assert [group["amount_due_cents"] for group in separate["groups"]] == [5250000000000000, 5350000000000000]
+
+
+def test_reviewed_partial_allocation_exposes_distinct_safe_payer_totals():
+    row = invoice(total=695, financial_ledger={"version": "invoice-allocation-ledger-v1", "currency": "USD",
+        "issued_cents": 69500, "entries": [{"id": "payment-1", "kind": "external_payment", "currency": "USD",
+            "amount_cents": 10000, "evidence_reference": "private-source-reference", "reason": "private review note"}]})
+    original = deepcopy(row)
+    projected = project_invoice(row)
+    assert projected["issued_amount_cents"] == 69500
+    assert projected["recorded_payment_cents"] == 10000
+    assert projected["recorded_credit_cents"] == projected["recorded_return_cents"] == 0
+    assert projected["remaining_service_amount_cents"] == 59500
+    assert projected["quote"]["buyer_price_cents"] == 62475
+    assert projected["quote"]["platform_service_fee_cents"] == 2975
+    assert "private-source-reference" not in str(projected) and "private review note" not in str(projected)
+    assert row == original
+
+
+def test_credit_return_and_refund_projection_does_not_infer_paid_from_remaining():
+    row = invoice(total=695, financial_ledger={"version": "invoice-allocation-ledger-v1", "currency": "USD",
+        "issued_cents": 69500, "entries": [
+            {"id": "pay", "kind": "external_payment", "currency": "USD", "amount_cents": 10000, "evidence_reference": "ref"},
+            {"id": "credit", "kind": "credit", "currency": "USD", "amount_cents": 2000},
+            {"id": "return", "kind": "payment_returned", "currency": "USD", "amount_cents": 4000, "related_entry_id": "pay"},
+            {"id": "refund", "kind": "external_refund", "currency": "USD", "amount_cents": 1000, "related_entry_id": "pay"},
+            {"id": "fee", "kind": "returned_fee", "currency": "USD", "amount_cents": 2500}]})
+    result = project_invoice(row)
+    assert result["recorded_payment_cents"] == 10000 and result["recorded_credit_cents"] == 2000
+    assert result["recorded_return_cents"] == 4000 and result["recorded_refund_cents"] == 1000
+    assert result["remaining_service_amount_cents"] == 61500
+    assert result["state"] == "returned_payment" and result["collectable"] is False and result["quote"] is None
+    assert project_invoice(invoice(amount_paid=100))["recorded_payment_cents"] is None

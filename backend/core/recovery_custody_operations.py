@@ -155,8 +155,8 @@ async def export_page(db,user,after=None):
 
 async def export_attachments_page(db,user,draft_id,after=None):
     from core.recovery_attachments import decrypt,COLLECTION
-    store=RecoveryStore(db);row=await store._owned(draft_id,user,active=False)
-    _,keys,_=configuration();await store._response(row,user,keys);key=_unwrap(row,keys)
+    from core.recovery_custody import exportable_row
+    row,key,_,_=await exportable_row(db,user,draft_id)
     query={'draft_id':draft_id,'state':{'$in':['ready','staging']}}
     if after:query['attachment_id']={'$gt':after}
     rows=await db[COLLECTION].find(query).sort('attachment_id',1).to_list(101)
@@ -175,6 +175,7 @@ async def prepare_closure_export(db,user,after=None):
     a capability. No private bytes, signatures or credentials enter metadata.
     """
     import secrets
+    from core.recovery_custody import exportable_row, export_content
     configuration();page=await export_page(db,user,after)
     token=secrets.token_urlsafe(48);archive_id=str(uuid4());frozen=[]
     value={'_id':archive_id,'user_id':user['id'],'barn_id':resolve_barn_id(user),'token_hash':hashlib.sha256(token.encode()).hexdigest(),
@@ -184,15 +185,16 @@ async def prepare_closure_export(db,user,after=None):
     await db.private_recovery_closure_exports.insert_one(value)
     try:
         for item in page['drafts']:
-            row=await db.private_input_recovery.find_one({'draft_id':item['draft_id'],'user_id':user['id'],'barn_id':resolve_barn_id(user)})
-            _,keys,_=configuration();await RecoveryStore(db)._response(row,user,keys)
+            row,key,payload,access=await exportable_row(db,user,item['draft_id'])
+            export_content(row,key,payload,access)  # Verify retained ciphertext before publishing a code.
             await db.private_recovery_closure_exports.update_one({'_id':archive_id},{'$addToSet':{'key_dependencies':row['wrapped_key']['key_id']}})
             count=0
             async for attachment in db.private_recovery_attachments.find({'draft_id':row['draft_id'],'state':{'$in':['ready','staging']}}):
                 await db.private_recovery_closure_files.insert_one({'_id':archive_id+':'+row['draft_id']+':'+attachment['attachment_id'],'archive_id':archive_id,'draft_id':row['draft_id'],'attachment_id':attachment['attachment_id'],'source':attachment})
                 count+=1
-            await RecoveryStore(db)._response(row,user,keys)
-            frozen.append({'row':row,'attachments_paginated':True,'attachment_count':count})
+            # Recheck current author/facility authority after collecting files.
+            await exportable_row(db,user,row['draft_id'])
+            frozen.append({'row':row,'access_at_freeze':access,'attachments_paginated':True,'attachment_count':count})
         await db.private_recovery_closure_exports.update_one({'_id':archive_id,'state':'preparing'},{'$set':{'frozen':frozen,'state':'retained'}})
     except Exception:
         await db.private_recovery_closure_exports.update_one({'_id':archive_id},{'$set':{'state':'failed'}})
@@ -232,12 +234,16 @@ async def closure_attachment_page(db,token,draft_id,after=None):
 
 
 async def read_closure_export(db,token):
+    from core.recovery_custody import export_content
     row,expiry=await closure_archive(db,token);_,keys,_=configuration();drafts=[]
     for frozen in row['frozen']:
         source=frozen['row'];key=_unwrap(source,keys)
         value=RecoveryStore(db)._decrypt_snapshot(source,key)
         files=await closure_attachment_page(db,token,source['draft_id'])
-        drafts.append({'draft_id':source['draft_id'],'adapter':source['adapter'],'input':value,'attachments':files['items'],'attachments_next_after':files['next_after']})
+        drafts.append({'draft_id':source['draft_id'],'adapter':source['adapter'],
+            'source_version':source.get('source_version'),'official_action':False,
+            **export_content(source,key,value,frozen.get('access_at_freeze')),
+            'attachments':files['items'],'attachments_next_after':files['next_after']})
     return {'format':'equinesync-private-closure-export-v1','archive_id':row['_id'],'frozen_at':row['created_at'],
             'expires_at':expiry.isoformat(),'drafts':drafts,'next_after':row.get('next_after'),'official_action':False}
 

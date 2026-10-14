@@ -2,7 +2,7 @@ import TrainerPayerInvoices from "../components/TrainerPayerInvoices";
 import HistoricalInvoices from "../components/HistoricalInvoices";
 import React, { useEffect, useState, useRef } from "react";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import {useOperationalContext} from "../hooks/useOperationalRecovery";
 import { api, activeBarn } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -63,6 +63,11 @@ function PackagePurchaseHistory() {
 export default function MyBills(){const {user}=useAuth();return <MyBillsWorkspace key={JSON.stringify([user?.id,activeBarn.get(),user?.barn_id,user?.role,user?.minor_status])}/>;}
 function MyBillsWorkspace() {
   const { user, refreshMe } = useAuth();
+  const location = useLocation();
+  const query = new URLSearchParams(location.search);
+  const requestedInvoice = query.get("invoice_id");
+  const requestedFacility = query.get("facility_id");
+  const otherFacility = requestedFacility && requestedFacility !== (activeBarn.get() || user?.barn_id || "primary");
   const minor = isMinorAccount(user);
   const [result, setResult] = useState(null);
   const [attempt, setAttempt] = useState(0);
@@ -95,13 +100,14 @@ function MyBillsWorkspace() {
   return <main className="max-w-5xl mx-auto p-6" data-testid="my-bills">
     <h1 className="font-display text-3xl mb-3"><FeatureHomeTitle>My bills</FeatureHomeTitle></h1>
     <p className="mb-5">Bills assigned to you in your current facility.</p>
+    {otherFacility && <p role="status" className="mb-5">This invoice link is for another facility. Use the facility switcher to select that facility if you have access, then reopen this link. Your current facility has not changed.</p>}
     <Link className="btn-secondary inline-block mb-5" to="/billing/trainer-agreements">Trainer agreements</Link>
     {!current && <p role="status">Loading your billing access…</p>}
     {current?.error && <div role="alert"><p>Your billing access is unavailable.</p><button className="btn-secondary mt-2" onClick={() => setAttempt((v) => v + 1)}>Try again</button></div>}
     {current?.caps?.manage_invoices && <Link className="btn-secondary inline-block mb-5" to="/billing">Manage invoices</Link>}
     {current?.reviews?.map((row) => <ResponsibilityReview key={`${context}:${row.id}:${row.version}`} row={row} onAccepted={accepted} />)}
     {current?.caps?.my_bills && <React.Fragment key={`${context}:${attempt}`}>
-      <OwnerBillingCard endpoint="/billing/my-invoices" />
+      <OwnerBillingCard endpoint="/billing/my-invoices" requestedInvoiceId={otherFacility ? null : requestedInvoice} />
       <OwnerProviderInvoicesCard endpoint="/billing/my-provider-invoices" />
       <PackagePurchaseHistory />
     </React.Fragment>}

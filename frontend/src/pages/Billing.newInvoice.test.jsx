@@ -1,7 +1,7 @@
 // Barn staff create, save and send invoices from the Billing page (B4 prep,
 // rewritten to the founder's 30 Sep 2026 notes).
 import React from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -335,4 +335,103 @@ test("a reusable item with a lost response is reconciled without creating a seco
   await waitFor(() => expect(screen.getByTestId("quick-item-new-desc")).toHaveValue(""));
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.get).toHaveBeenCalledWith(`/invoices/quick-items/create-receipts/${command.request_id}`);
+});
+
+
+test("quick selections wait for private restoration and then retain both restored and new choices", async () => {
+  quickItems = [{ id: "q1", description: "Board", unit_amount: 600 }, { id: "q2", description: "Feed", unit_amount: 25 }];
+  let options, ready = false;
+  useProtectedDraft.mockImplementation((value) => {
+    if (value.adapter !== "invoice_quick_item") return readyRecovery();
+    options = value;
+    return { ...readyRecovery(), ready, status: ready ? "ready" : "preparing" };
+  });
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await userEvent.click(screen.getByTestId("new-invoice-toggle"));
+  await userEvent.click(screen.getByTestId("quick-add-toggle"));
+  const first = await screen.findByTestId("quick-item-q1");
+  expect(first).toBeDisabled();
+  expect(screen.getByTestId("quick-item-new-desc")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Remove Board" })).toBeDisabled();
+  await userEvent.click(first);
+  expect(first).not.toBeChecked();
+  ready = true;
+  act(() => options.onRestore({ description: "", unit_amount: "", picked: ["q1"], pendingCreate: null }));
+  expect(first).toBeEnabled(); expect(first).toBeChecked();
+  await userEvent.click(screen.getByTestId("quick-item-q2"));
+  expect(screen.getByTestId("quick-item-q2")).toBeChecked();
+  await userEvent.click(screen.getByTestId("quick-add-selected"));
+  expect(screen.getByTestId("new-invoice-line-desc-0")).toHaveValue("Board");
+  expect(screen.getByTestId("new-invoice-line-desc-1")).toHaveValue("Feed");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("unready reusable-item recovery keeps its existing receipt check available without another create", async () => {
+  quickItems = [{ id: "q1", description: "Board", unit_amount: 600 }];
+  let options;
+  useProtectedDraft.mockImplementation(value => {
+    if (value.adapter !== "invoice_quick_item") return readyRecovery();
+    options = value; return { ...readyRecovery(), ready: false, status: "error", error: "Mirror interrupted" };
+  });
+  const original = api.get.getMockImplementation();
+  api.get.mockImplementation(url => url.includes("quick-items/create-receipts") ? Promise.resolve({ data: { state: "pending" } }) : original(url));
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await userEvent.click(screen.getByTestId("new-invoice-toggle")); await userEvent.click(screen.getByTestId("quick-add-toggle"));
+  act(() => options.onRestore({ description: "Hauling", unit_amount: "50", picked: ["q1"], pendingCreate: { request_id: "exact-existing-request", body: { description: "Hauling", unit_amount: 50 } } }));
+  expect(screen.getByTestId("quick-add-selected")).toBeDisabled();
+  expect(screen.getByTestId("quick-item-new-desc")).toBeDisabled();
+  expect(screen.getByTestId("quick-item-create")).toBeEnabled();
+  await userEvent.click(screen.getByTestId("quick-item-create"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/invoices/quick-items/create-receipts/exact-existing-request"));
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByTestId("quick-item-new-desc")).toHaveValue("Hauling");
+  expect(screen.getByTestId("quick-item-create")).toHaveTextContent("Check saved item");
+});
+
+test("invoice inputs wait for restoration before accepting new edits", async () => {
+  let options, ready = false;
+  useProtectedDraft.mockImplementation(value => {
+    if (value.adapter !== "invoice_composer") return readyRecovery();
+    options = value; return { ...readyRecovery(), ready, status: ready ? "ready" : "preparing" };
+  });
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await userEvent.click(screen.getByTestId("new-invoice-toggle"));
+  for (const id of ["owner", "horse", "issue", "due", "line-desc-0", "line-amount-0", "notes", "add-line", "submit", "send"]) {
+    expect(screen.getByTestId(`new-invoice-${id}`)).toBeDisabled();
+  }
+  await userEvent.type(screen.getByTestId("new-invoice-line-desc-0"), "EarlyInput");
+  expect(screen.getByTestId("new-invoice-line-desc-0")).toHaveValue("");
+  await act(async () => { expect(await options.onSubmit()).toBe(false); });
+  expect(api.post).not.toHaveBeenCalled();
+  ready = true;
+  act(() => options.onRestore({ form: { owner_id: "owner-1", horse_id: "h1", issue_date: today, due_date: "2026-10-15", notes: "Keep this" },
+    lines: [{ id: "restored-line", description: "October board", quantity: "1", unit_amount: "600", placeholder: false }] }));
+  expect(screen.getByTestId("new-invoice-line-desc-0")).toBeEnabled();
+  expect(screen.getByTestId("new-invoice-line-desc-0")).toHaveValue("October board");
+  await userEvent.type(screen.getByTestId("new-invoice-line-desc-0"), " and hay");
+  expect(screen.getByTestId("new-invoice-line-desc-0")).toHaveValue("October board and hay");
+  expect(screen.getByTestId("new-invoice-notes")).toHaveValue("Keep this");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("unready invoice recovery permits exact pending invoice and quick-item receipt checks only", async () => {
+  const options = {};
+  useProtectedDraft.mockImplementation(value => {
+    options[value.adapter] = value;
+    return { ...readyRecovery(), ready: false, status: "error", error: "Recovery interrupted" };
+  });
+  const original = api.get.getMockImplementation();
+  api.get.mockImplementation(url => url.includes("create-receipts") ? Promise.resolve({ data: { state: "pending" } }) : original(url));
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  act(() => options.invoice_composer.onRestore({ pendingCreate: { request_id: "existing-invoice" } }));
+  expect(screen.getByTestId("new-invoice-line-desc-0")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Check invoice creation" })).toBeEnabled();
+  await userEvent.click(screen.getByRole("button", { name: "Check invoice creation" }));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/invoices/create-receipts/existing-invoice"));
+  await userEvent.click(screen.getByTestId("quick-add-toggle"));
+  act(() => options.invoice_quick_item.onRestore({ description: "Hauling", unit_amount: "50", pendingCreate: { request_id: "existing-item" } }));
+  expect(screen.getByTestId("quick-item-create")).toBeEnabled();
+  await userEvent.click(screen.getByTestId("quick-item-create"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/invoices/quick-items/create-receipts/existing-item"));
+  expect(api.post).not.toHaveBeenCalled();
 });

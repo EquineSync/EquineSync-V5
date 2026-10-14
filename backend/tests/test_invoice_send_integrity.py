@@ -268,3 +268,23 @@ def test_failure_of_auxiliary_audit_cannot_lose_a_completed_receipt(setup, monke
     assert replay.status_code == 200
     assert replay.json()["delivery"]["email"]["provider_accepted"] == 1
     assert len(calls) == len(db.notifications.rows) == 1
+
+
+def test_invoice_notice_and_email_target_exact_invoice_without_expanding_recipient_authority(setup, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    db, client, _ = setup
+    urls = []
+    async def mail(*args, **kwargs):
+        urls.append(kwargs['variables']['invoice_url'])
+        return {"status": "sent", "id": "synthetic-provider-receipt", "dev": False}
+    monkeypatch.setattr(billing, 'mailer_send', mail)
+    draft = create_draft(client)
+    sent = client.post(f"/api/invoices/{draft['id']}/send", json={"request_id": "exact-deep-link"})
+    assert sent.status_code == 200, sent.text
+    notice = db.notifications.rows[0]
+    assert notice['user_id'] == 'owner-1'
+    assert urlsplit(notice['link']).path == '/my-bills'
+    assert parse_qs(urlsplit(notice['link']).query) == {'invoice_id': [draft['id']], 'facility_id': ['barn-1']}
+    assert parse_qs(urlsplit(urls[0]).query) == parse_qs(urlsplit(notice['link']).query)
+    assert _billing_client(_owner(id='other-owner'), db)[0].get('/api/invoices').json() == []
+    assert _billing_client(_owner(barn_id='barn-2'), db)[0].get('/api/invoices').json() == []

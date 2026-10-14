@@ -120,9 +120,10 @@ def build_router(*, db, get_current_user):
 
     @router.get("/{draft_id}/attachments/{attachment_id}/export")
     async def attachment_export(draft_id: UUID, attachment_id: UUID, user=Depends(get_current_user)):
-        from core.recovery_attachments import owned, raw_file
+        from core.recovery_attachments import raw_file
+        from core.recovery_custody import exportable_row
         from urllib.parse import quote
-        await owned(db,user,str(draft_id))
+        await exportable_row(db,user,str(draft_id))
         metadata,content=await raw_file(db,str(draft_id),str(attachment_id))
         return Response(content,media_type=metadata['type'] or 'application/octet-stream',headers={"Cache-Control":"no-store, private","Content-Disposition":"attachment; filename*=UTF-8''"+quote(metadata['name'])})
 
@@ -131,6 +132,11 @@ def build_router(*, db, get_current_user):
         from core.recovery_custody import export_draft
         response.headers["Content-Disposition"] = f'attachment; filename="private-draft-{draft_id}.json"'
         return await respond(response, export_draft(db, user, str(draft_id)))
+
+    @router.get("/{draft_id}/ai-history")
+    async def historical_ai_review(draft_id: UUID, response: Response, user=Depends(get_current_user)):
+        from core.ai_historical_recovery import historical_review
+        return await respond(response, historical_review(db, user, str(draft_id)))
 
     @router.post("/{draft_id}/restore")
     async def restore_recovery(draft_id: UUID, body: RestoreRecovery, response: Response, user=Depends(get_current_user)):

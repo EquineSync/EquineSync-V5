@@ -384,7 +384,7 @@ async def _check_experience(db, user, horse_id, kind):
             fail(403, "recovery_denied", "This recovery context is unavailable.")
 
 
-async def authorize(db, user, context):
+async def authorize(db, user, context, *, allow_historical_ai=False):
     """Rechecked before every key release, snapshot read/write and discard."""
     adapter = context["adapter"]
     if adapter not in FIELDS:
@@ -435,8 +435,11 @@ async def authorize(db, user, context):
             job = await db.ai_draft_jobs.find_one({"id": record, "user_id": user["id"], "barn_id": barn})
             if not job:
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
-            if _output_version(job) != context.get("source_version"):
+            current_version = _output_version(job)
+            historical = current_version != context.get("source_version")
+            if historical and not allow_historical_ai:
                 fail(409, "recovery_source_changed", "The source changed. Open its current review before restoring edits.")
+            return {"historical": historical, "current_source_version": current_version}
     elif adapter in QUICK_MODULE_ADAPTERS:
         mod = _MODULES[QUICK_MODULE_ADAPTERS[adapter]]
         require_permission(user, mod["write_permission"])
@@ -627,6 +630,9 @@ class RecoveryStore:
                    "revision": 0, "snapshot": None, "created_at": stamp, "updated_at": stamp, "retention_policy_id": policy}
             row["draft_id"] = row["_id"]
             row["wrapped_key"] = _wrap(secrets.token_bytes(32), row, active, keys[active])
+            if row["adapter"] == "ai_review":
+                from core.ai_historical_recovery import capture_original_output
+                row["ai_original_output"] = await capture_original_output(self.db, user, row, _unwrap(row, keys))
             try:
                 await self.rows.insert_one(row)
             except DuplicateKeyError:
@@ -648,12 +654,17 @@ class RecoveryStore:
         drafts = []
         for row in rows:
             try:
-                await authorize(self.db, user, row)
+                access = await authorize(self.db, user, row, allow_historical_ai=True)
             except HTTPException as exc:
                 if exc.status_code in {403, 404, 409}:
                     continue
                 raise
-            drafts.append({key: row.get(key) for key in ("draft_id", "subject_id", "record_id", "source_version")})
+            item = {key: row.get(key) for key in ("draft_id", "subject_id", "record_id", "source_version")}
+            if row["adapter"] == "ai_review":
+                item.update(historical=bool((access or {}).get("historical")),
+                            read_only=bool((access or {}).get("historical")),
+                            unconfirmed=True, current_source_version=(access or {}).get("current_source_version"))
+            drafts.append(item)
         return {"drafts": drafts, "has_more": len(rows) == 100, "next_after": rows[-1]["draft_id"] if len(rows) == 100 else None}
 
     async def get(self, draft_id, user):

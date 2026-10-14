@@ -44,6 +44,7 @@ import os
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any, Dict, List, Literal, Optional
+from urllib.parse import urlencode
 
 import stripe
 from pymongo import ReturnDocument
@@ -399,13 +400,16 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
         barn = await find_barn_doc(db, actor.get("barn_id") or "primary", {"_id": 0, "name": 1}) or {}
         barn_name = barn.get("name") or "Your barn"
     notification_id = new_id()
+    link = "/my-bills"
+    if source_kind == "barn_invoice":
+        link += "?" + urlencode({"invoice_id": event_id, "facility_id": actor.get("barn_id") or "primary"})
     in_app = {"status": "created", "notification_id": notification_id}
     try:
         await db.notifications.insert_one({
             "id": notification_id, "user_id": owner_id, "event_id": event_id,
             "event_type": event_type, "category": "billing",
             "title": title, "summary": summary,
-            "link": "/my-bills", "link_label": "View billing",
+            "link": link, "link_label": "View invoice" if source_kind == "barn_invoice" else "View billing",
             "task_id": None, "subject_horse_ids": [horse_id] if horse_id else [],
             "occurred_at": _iso(now), "read_at": None, "created_at": _iso(now),
         })
@@ -443,7 +447,7 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
                 d["address"], title, template="barn_invoice_notice",
                 variables={"barn_name": barn_name, "title": title, "summary": summary,
                            "owner_name": owner.get("full_name") or "there",
-                           "invoice_url": f"{base_url}/my-bills"},
+                           "invoice_url": f"{base_url}{link}"},
             )
             result = result if isinstance(result, dict) else {}
             status = result.get("status")

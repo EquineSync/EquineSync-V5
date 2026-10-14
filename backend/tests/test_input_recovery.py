@@ -332,6 +332,34 @@ def test_ai_unconfirmed_output_context_requires_current_job_version():
     job["draft_result"] = {"draft_tasks": [{"title": "Changed"}]}
     assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}').status_code == 409
 
+    history = c.get(f'/api/recovery-drafts/{opened["draft_id"]}/ai-history')
+    assert history.status_code == 200, history.text
+    data = history.json()
+    assert data["historical"] and data["read_only"] and data["unconfirmed"]
+    assert data["official_action"] is False
+    assert data["original_output"]["draft_result"]["draft_tasks"][0]["title"] == "Check fence"
+    assert data["private_input"] == {"reviewNote": "unconfirmed correction", "candidateEdits": {"0": {"quantity": 0}}}
+    assert "candidateDisposition" not in data["private_input"] and "key_b64" not in data
+    assert history.headers["cache-control"] == "no-store, private"
+    assert put(c, opened, encrypted(opened, {"reviewNote": "stale write"}, revision=1)).status_code == 409
+    stored = json.dumps(db[recovery.COLLECTION].rows)
+    assert "Check fence" not in stored and "unconfirmed correction" not in stored
+    assert not db.get("ai_draft_reviews") and not db.get("inventory")
+
+    # Older retained rows may lack original suggestions; report that limit.
+    saved = db[recovery.COLLECTION].rows[0]
+    envelope = saved.pop("ai_original_output")
+    legacy = c.get(f'/api/recovery-drafts/{opened["draft_id"]}/ai-history').json()
+    assert legacy["original_output_available"] is False and legacy["private_input"] == data["private_input"]
+    saved["ai_original_output"] = {**envelope, "ciphertext_b64": recovery.b64(b"invalid")}
+    assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}/ai-history').status_code == 422
+    saved["ai_original_output"] = envelope
+    _, _, actor = client(db=db, user={**MANAGER, "id": "other"})
+    denied, _, _ = client(db=db, user=actor)
+    assert denied.get(f'/api/recovery-drafts/{opened["draft_id"]}/ai-history').status_code == 404
+    revoked, _, _ = client(db=db, user={**MANAGER, "role": "groom"})
+    assert revoked.get(f'/api/recovery-drafts/{opened["draft_id"]}/ai-history').status_code == 403
+
 
 @pytest.mark.parametrize("adapter,field,value", [
     ("quick_add_owner", "full_name", "Incomplete"),
@@ -484,11 +512,14 @@ def test_real_mongo_concurrency_and_authorized_discovery(monkeypatch):
                 await store.open(MANAGER, {"adapter": "ai_review", "record_id": job["id"], "source_version": _output_version(job)})
             discovered = await store.discover(MANAGER, "ai_review")
             assert len(discovered["drafts"]) == 30
-            assert all(set(row) == {"draft_id", "record_id", "subject_id", "source_version"} for row in discovered["drafts"])
+            assert all(set(row) == {"draft_id", "record_id", "subject_id", "source_version", "historical", "read_only", "unconfirmed", "current_source_version"} for row in discovered["drafts"])
+            assert all(row["historical"] is False and row["read_only"] is False and row["unconfirmed"] is True for row in discovered["drafts"])
             assert not (await store.discover({**MANAGER, "id": "other"}, "ai_review"))["drafts"]
             assert not (await store.discover({**MANAGER, "barn_id": "other"}, "ai_review"))["drafts"]
             await db.ai_draft_jobs.update_one({"id": "job-0"}, {"$set": {"draft_result": {"draft_tasks": []}}})
-            assert len((await store.discover(MANAGER, "ai_review"))["drafts"]) == 29
+            historical = (await store.discover(MANAGER, "ai_review"))["drafts"]
+            assert len(historical) == 30
+            assert [row["record_id"] for row in historical if row["historical"] and row["read_only"]] == ["job-0"]
             assert set(await db.list_collection_names()) == {recovery.COLLECTION, "ai_draft_jobs"}
         finally:
             await connection.drop_database(database_name)

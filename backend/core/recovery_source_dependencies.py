@@ -4,8 +4,9 @@ import hashlib
 import json
 
 async def record_snapshot_sources(db,row,payload):
-    if row.get('adapter')!='ai_intake':return
-    source_id=(payload.get('attachment') or {}).get('source_id')
+    if row.get('adapter')=='ai_intake':source_id=(payload.get('attachment') or {}).get('source_id')
+    elif row.get('adapter')=='ai_review':source_id=(row.get('ai_original_output') or {}).get('source_id')
+    else:return
     if not source_id:return
     source=await db.ai_draft_sources.find_one({'id':source_id,'user_id':row['user_id'],'barn_id':row['barn_id']})
     if not source:return

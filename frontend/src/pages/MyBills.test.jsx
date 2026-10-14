@@ -76,3 +76,26 @@ test("late old-account responsibility acceptance cannot refresh the new identity
  mockUser={id:"new",role:"rider",minor_status:"adult",barn_id:"other"};rerender(view());
  await act(async()=>resolve({data:{status:"active"}}));expect(mockRefresh).not.toHaveBeenCalled();
 });
+
+test("an invoice link expands only its matching authorized current-facility invoice", async () => {
+  render(<MemoryRouter initialEntries={["/my-bills?invoice_id=personal&facility_id=barn"]}><MyBills /></MemoryRouter>);
+  expect(await screen.findByTestId("invoice-expand-personal")).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByTestId("owner-invoice-detail-personal")).toBeInTheDocument();
+  expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/invoices/personal");
+});
+
+test("an unavailable invoice id cannot load or expand another person's invoice", async () => {
+  render(<MemoryRouter initialEntries={["/my-bills?invoice_id=unavailable&facility_id=barn"]}><MyBills /></MemoryRouter>);
+  expect(await screen.findByTestId("invoice-expand-personal")).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getByText(/This invoice is not available to your account/)).toBeInTheDocument();
+  expect(screen.queryByTestId("owner-invoice-unavailable")).not.toBeInTheDocument();
+  expect(api.get.mock.calls.map(([url]) => url).some(url => url.includes("unavailable"))).toBe(false);
+});
+
+test("a different-facility invoice link leaves context unchanged and explains the authorized switch", async () => {
+  render(<MemoryRouter initialEntries={["/my-bills?invoice_id=personal&facility_id=another-barn"]}><MyBills /></MemoryRouter>);
+  expect(await screen.findByTestId("invoice-expand-personal")).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getByText(/Your current facility has not changed/)).toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledWith("/billing/my-invoices", expect.objectContaining({ _expectedBarn: "barn" }));
+  expect(api.get.mock.calls.some(([, config]) => config?._expectedBarn === "another-barn")).toBe(false);
+});

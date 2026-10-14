@@ -17,10 +17,11 @@ import PaymentRailChooser from "./PaymentRailChooser";
  * never touches this app. Refusals from the API (barn not onboarded, live
  * flag, guardian guard) are shown as returned; nothing is charged.
  */
-function OwnerInvoiceRow({ inv, rails, requestContext }) {
+function OwnerInvoiceRow({ inv, rails, requestContext, requested = false }) {
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(requested);
+  useEffect(() => { if (requested) setOpen(true); }, [requested]);
   const [paying, setPaying] = useState(false);
   const [pricing, setPricing] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -100,14 +101,30 @@ function OwnerInvoiceRow({ inv, rails, requestContext }) {
       {open && (
         <div className="pb-3 pl-7 pr-1" data-testid={`owner-invoice-detail-${inv.id}`}>
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines} />
-          <InvoiceBreakdown invoiceId={inv.id} {...d} />
+          <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel="Original invoice total" />
+          {financial && <dl className="mt-3 space-y-1.5 border-t border-equine-hairline pt-3 text-[13px]" data-testid={`owner-invoice-balance-${inv.id}`}>
+            {[
+              ["Recorded payments", financial.recorded_payment_cents],
+              ["Applied credits", financial.recorded_credit_cents],
+              ["Returned payments", financial.recorded_return_cents],
+              ["Recorded refunds", financial.recorded_refund_cents],
+              ["Returned-payment fee still due", financial.returned_payment_fee_due_cents],
+            ].filter(([, amount]) => Number.isSafeInteger(amount) && amount > 0).map(([label, amount]) => (
+              <div key={label} className="flex items-center justify-between gap-3"><dt>{label}</dt><dd>{invoiceMoney(amount)}</dd></div>
+            ))}
+            {Number.isSafeInteger(financial.remaining_service_amount_cents) && <div className="flex items-center justify-between gap-3"><dt>Remaining service amount</dt><dd>{invoiceMoney(financial.remaining_service_amount_cents)}</dd></div>}
+            {financial.state === "payable" && <>
+              <div className="flex items-center justify-between gap-3"><dt>Service fee</dt><dd>{invoiceMoney(financial.quote.platform_service_fee_cents)}</dd></div>
+              <div className="flex items-center justify-between gap-3 font-semibold"><dt>Amount due including service fee</dt><dd>{invoiceMoney(financial.quote.buyer_price_cents)}</dd></div>
+            </>}
+          </dl>}
         </div>
       )}
     </div>
   );
 }
 
-export default function OwnerBillingCard({ endpoint = "/billing/my-invoices" }) {
+export default function OwnerBillingCard({ endpoint = "/billing/my-invoices", requestedInvoiceId = null }) {
   const user = useAuth()?.user;
   const barnId = user?.barn_id || user?.primary_barn_id || "primary";
   const context = `${user?.id || "signed-out"}:${barnId}:${user?.role || ""}:${user?.minor_status || ""}`;
@@ -185,6 +202,7 @@ export default function OwnerBillingCard({ endpoint = "/billing/my-invoices" }) 
       {!billingError && invoices === null && (
         <div className="py-8 text-center text-equine-inkSoft text-[13px]">Loading your billing…</div>
       )}
+      {invoices !== null && requestedInvoiceId && !invoices.some((row) => row.id === requestedInvoiceId) && <p role="status" className="mb-4">This invoice is not available to your account in the current facility. Check the selected facility or contact the issuer.</p>}
 
       {invoices !== null && invoices.length === 0 && (
         <div className="py-8 text-center text-equine-inkSoft text-[13px]" data-testid="owner-billing-empty">
@@ -208,7 +226,7 @@ export default function OwnerBillingCard({ endpoint = "/billing/my-invoices" }) 
 
           <div className="space-y-1">
             {invoices.map((inv) => (
-              <OwnerInvoiceRow key={`${context}:${inv.id}`} inv={inv} rails={rails} requestContext={requestContext} />
+              <OwnerInvoiceRow key={`${context}:${inv.id}`} inv={inv} rails={rails} requestContext={requestContext} requested={inv.id === requestedInvoiceId} />
             ))}
           </div>
         </>
