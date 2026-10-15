@@ -1,0 +1,124 @@
+{
+  "verdict": "APPROVED",
+  "reviewed_head": "f6bffefd706be82036d5f23a9f47252d783a32c9",
+  "previous_reviewed_head": "cba8d8c64e0e1b368dc5e9a9563b8d44cc699944",
+  "pr_base": "a0abf682216e2c956e20347930dabd22c6a20e75",
+  "github_snapshot_at_utc": "2026-10-14T14:25:25.766137+00:00",
+  "github_snapshot": {
+    "autoMergeRequest": null,
+    "baseRefOid": "a0abf682216e2c956e20347930dabd22c6a20e75",
+    "headRefOid": "f6bffefd706be82036d5f23a9f47252d783a32c9",
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T14:21:06Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38579553361/job/115905505448",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-14T14:19:58Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "0001-01-01T00:00:00Z",
+        "conclusion": "",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38579553361/job/115905505125",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-14T14:19:59Z",
+        "status": "IN_PROGRESS",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T14:22:01Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38579553361/job/115905505130",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-14T14:19:58Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T14:21:37Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38579553361/job/115905505353",
+        "name": "Frontend build",
+        "startedAt": "2026-10-14T14:19:58Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-14T14:21:38Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/Gxr31ad6wNcrKYbifVxudAbws6hp"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T14:21:41Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-14T14:21:41Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ],
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/409"
+  },
+  "resolved": [
+    "R-409-01",
+    "refresh_session_wording",
+    "archived_helper_provenance"
+  ],
+  "remaining_findings": [],
+  "changed_paths": [
+    "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/CLAUDE_FOLLOWUP.md",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/README.md",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/SHA256SUMS",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/artifact_integrity.json",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/bounded_sensitive_data_scan.json",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/guards.xml",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/guards_metadata.json",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/review_evidence.json",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/stored_evidence_review.json"
+  ],
+  "changed_file_sha256": {
+    "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md": "f4b58acc457acb980298e3bd9c95b93fca9765e247344f44c3970607f37f85d4",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/CLAUDE_FOLLOWUP.md": "0bae6598d18701997ceb7c84a4bd77ec550fe186f3779b9376992a2cef5eebbb",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/README.md": "00ad965410c5d5f2b3370ba4fad42d83b6e6cb77b198161c5af0441a27d561d0",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/REVIEW.md": "e0260d7bd21724e095bdb4210a6e3536c4ab14ef80dbef0e6e4ebb303266e224",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/SHA256SUMS": "2a0f932a3e1245899056838bd7e535a28799c18bd6e83457fad9c7c8949c73fa",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/artifact_integrity.json": "fff6d2c953ce4211daa45abbf244160945944fabf898663586b70dfed745d723",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/bounded_sensitive_data_scan.json": "bec5f055becbbceb75f61c1904e11b93f81a935f411be85413858d7418b10182",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/guards.xml": "5e067e16e4668f218bfd392740983a8cd95738008ea5e9a0d25fb32ca4164d79",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/guards_metadata.json": "919fc3361af27229d3dc73024c0f0befbcf4474ed52449f149f568057e2b5a39",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/review_evidence.json": "5a6dc577ffdf3066bf143bcf88d8f3e53a5030afc7340726765dbb4bb4e1c505",
+    "docs/admin_portal/reviews/codex_pr409_rework_cba8d8c_2026-10-14/stored_evidence_review.json": "c3961be68939daf02e5fba1739d92aa6be6e60f928dba6bee41f3c2f4d6d6ca3"
+  },
+  "test_result": {
+    "passed": 14,
+    "warnings": 4,
+    "seconds": 14.18,
+    "exit_code": 0,
+    "temporary_database_cleanup_completed": true
+  },
+  "diff_check": "PASS",
+  "repo_clean": true,
+  "live_staging_rerun": false,
+  "limits": [
+    "Original stored 18-check result carried forward unchanged",
+    "Cowork Directive 38B pending",
+    "No browser or universal admin-route claim",
+    "No audit-row persistence verification",
+    "D-03, P01-I and APG-01 remain open",
+    "Technical approval is separate from GitHub approval"
+  ]
+}
