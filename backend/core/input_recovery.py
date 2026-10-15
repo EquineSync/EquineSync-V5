@@ -49,7 +49,7 @@ FORM_FIELDS = {
     "support_ticket": {"category", "severity", "subject", "message", "preferred_contact"},
     "billing_payer_change": {"source_assignment_id", "target_assignment_id", "effective_date", "items", "periods"},
     "billing_responsibility": {"request_id", "payer_user_id", "subject", "source_reference", "source_version", "reviewed_terms", "effective_from", "effective_through"},
-    "invoice_composer": {"owner_id", "horse_id", "issue_date", "due_date", "notes", "payer_assignment_id", "payer_assignment_version", "rider_id", "student_profile_id", "billing_agreement_id"},
+    "invoice_composer": {"owner_id", "horse_id", "issue_date", "due_date", "notes", "payer_assignment_id", "payer_assignment_version", "rider_id", "student_profile_id", "billing_agreement_id", "attachment_refs"},
     "quick_add_owner": {"full_name", "email", "phone"},
     "quick_add_rider": {"full_name", "age", "skill_level", "goals", "emergency_contact"},
     "quick_add_horse": {"name", "barn_name", "owner_id", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "status", "feed_plan"},
@@ -339,7 +339,13 @@ def validate_payload(adapter, payload, context=None):
         if not isinstance(payload["attempts"], dict):
             fail(422, "recovery_schema_invalid", "Invoice send attempts must be an object.")
         for attempt in payload["attempts"].values():
-            _object(attempt, {"request_id", "issue_date", "due_date"})
+            _object(attempt, {"request_id", "issue_date", "due_date", "attachment_review_hash"})
+    if adapter == "invoice_composer":
+        refs = (payload.get("form") or {}).get("attachment_refs", [])
+        if not isinstance(refs, list) or len(refs) > 20:
+            fail(422, "recovery_schema_invalid", "Choose at most 20 invoice attachments.")
+        for ref in refs:
+            _object(ref, {"private_draft_id", "private_attachment_id"})
     if adapter == "invoice_composer" and "lines" in payload:
         if not isinstance(payload["lines"], list):
             fail(422, "recovery_schema_invalid", "Invoice recovery lines must be a list.")

@@ -44,12 +44,12 @@ import os
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any, Dict, List, Literal, Optional
-from urllib.parse import urlencode
+from urllib.parse import urlencode, quote
 
 import stripe
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from core.tenancy import barn_filter, find_barn_doc, stamp_barn
@@ -59,6 +59,7 @@ from core import audit
 from core import barn_grants
 from core import provider_kyc as kyc
 from core import billing_access
+from core import invoice_attachments
 from core import trainer_billing_authority as tba
 from core.billing_projection import enrich_invoices
 from core import invoice_financial_commands as financial_commands
@@ -129,6 +130,12 @@ def _invoice_date(value: str) -> str:
     return value
 
 
+class InvoiceAttachmentRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    private_draft_id: str = Field(..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    private_attachment_id: str = Field(..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+
+
 class InvoiceIn(BaseModel):
     request_id: Optional[str] = Field(None, min_length=12, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
     payer_assignment_id: Optional[str] = None
@@ -142,6 +149,7 @@ class InvoiceIn(BaseModel):
     guardian_state_token: Optional[str] = None
     billing_policy_version: Optional[str] = None
     items: List[LineItem]
+    attachment_refs: List[InvoiceAttachmentRef] = Field(default_factory=list, max_length=20)
     # Accepted for backward-compatibility but IGNORED — the server computes the
     # authoritative total from the line items (Phase 9A).
     total: Optional[float] = None
@@ -161,6 +169,11 @@ class InvoiceIn(BaseModel):
 
     @model_validator(mode="after")
     def require_due_date_before_issue(self):
+        if self.attachment_refs and (self.status != "draft" or not self.request_id):
+            raise ValueError("Save attachments with a stable draft request before reviewing and sending")
+        pairs = [(r.private_draft_id, r.private_attachment_id) for r in self.attachment_refs]
+        if len(set(pairs)) != len(pairs):
+            raise ValueError("Choose each attachment once")
         if self.status != "draft" and self.due_date is None:
             raise ValueError("A due date is required before issuing an invoice")
         return self
@@ -180,6 +193,8 @@ class SendInvoiceIn(BaseModel):
     # A retry of this command replays its receipt. A deliberate resend uses a
     # new id. Legacy callers without an id retain explicit resend semantics.
     request_id: Optional[str] = Field(None, min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
+
+    attachment_review_hash: Optional[str] = Field(None, pattern=r"^[a-f0-9]{64}$")
 
     @field_validator("issue_date", "due_date")
     @classmethod
@@ -958,6 +973,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             f"{user.get('barn_id') or 'primary'}:{invoice_id}:{request_id}".encode()
         ).hexdigest()
         command = {"issue_date": body.issue_date, "due_date": body.due_date, "actor_id": user.get("id")}
+        if body.attachment_review_hash is not None:
+            command["attachment_review_hash"] = body.attachment_review_hash
 
         def replay_attempt(attempt):
             if attempt.get("command") != command:
@@ -965,7 +982,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if attempt.get("status") == "complete":
                 return attempt["response"]
             if attempt.get("status") == "rejected":
-                raise HTTPException(409, attempt["detail"])
+                detail = attempt["detail"]
+                if isinstance(detail, str):
+                    detail = {"code": "invoice_send_rejected", "message": detail}
+                raise HTTPException(409, detail)
             raise HTTPException(409, "This send is still processing or its outcome needs review. No new notification was sent; retry this same request to check its receipt.")
 
         attempts = db.invoice_send_attempts
@@ -989,6 +1009,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             _invoice_date(body.due_date or existing.get("due_date"))
         except ValueError:
             raise HTTPException(422, "A valid due date is required before sending this invoice") from None
+        await invoice_attachments.validate_send(db, existing, body.attachment_review_hash)
         now = _now_utc()
         try:
             await attempts.insert_one({"_id": attempt_key, "request_id": request_id,
@@ -1006,9 +1027,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core.billing_payer_changes import BINDING, revision_filter
         issue_scope = {"id": invoice_id, "status": existing.get("status"), "financial_command": None,
                        **{key: existing.get(key) for key in BINDING}, **revision_filter(existing)}
+        if existing.get("attachments"):
+            issue_scope["attachment_version"] = existing.get("attachment_version")
+            issue_scope["attachments"] = existing["attachments"]
+            # The approval names this service subject as well as its payer.
+            # Guard the actual fields even if a concurrent writer omits a
+            # financial revision increment.
+            issue_scope.update({key: existing.get(key) for key in
+                                ("horse_id", "rider_id", "student_profile_id")})
         issued = await db.invoices.update_one(barn_filter(user, issue_scope), {"$set": update})
         if issued.matched_count != 1:
-            detail = "The invoice changed before sending. Refresh its status before starting a new send."
+            detail = {"code": "invoice_send_rejected",
+                      "message": "The invoice changed before sending. Refresh its status before starting a new send."}
             await attempts.update_one({"_id": attempt_key}, {"$set": {"status": "rejected", "detail": detail}})
             raise HTTPException(409, detail)
         invoice = {**existing, **update}
@@ -1033,6 +1063,45 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         except Exception:
             logger.exception("invoice send audit unavailable invoice_id=%s", invoice_id)
         return response
+
+    async def _attachment_invoice(invoice_id, user, *, issuer_only=False):
+        billing_access.require_not_minor(user)
+        if not str(user.get("barn_id") or "").strip() or user.get("disabled") or user.get("account_status") in {"disabled", "suspended", "deleted"}:
+            raise HTTPException(403, billing_access.REFUSAL)
+        invoice = await _load_facility_invoice(barn_filter(user, {"id": invoice_id}))
+        if not invoice:
+            raise HTTPException(404, "Invoice not found")
+        if user.get("role") not in billing_access.STAFF_ROLES:
+            if issuer_only:
+                raise HTTPException(403, "Invoice issuer access required")
+            await br.require_personal(db, user, invoice)
+            if not invoice.get("sent_at"):
+                raise HTTPException(404, "Invoice attachment not found")
+        return invoice
+
+    @router.get("/invoices/{invoice_id}/attachment-review")
+    async def attachment_review(invoice_id: str, user=Depends(get_current_user)):
+        invoice = await _attachment_invoice(invoice_id, user, issuer_only=True)
+        if invoice.get("payer_assignment_id"):
+            await br.resolve_assignment(db, user, invoice)
+        payer = await br.require_adult(db, user, invoice.get("owner_id"))
+        return {"invoice_id": invoice_id, "attachments": invoice.get("attachments", []),
+                "attachment_version": invoice.get("attachment_version"),
+                "attachment_review_hash": invoice_attachments.review_hash(invoice),
+                "payer": {"id": payer["id"], "display_name": payer.get("full_name") or "Assigned adult payer"}}
+
+    @router.get("/invoices/{invoice_id}/attachments/{attachment_id}")
+    async def download_invoice_attachment(invoice_id: str, attachment_id: str, user=Depends(get_current_user)):
+        invoice = await _attachment_invoice(invoice_id, user)
+        metadata, raw = await invoice_attachments.bound_file(db, invoice, attachment_id)
+        # A delayed byte read cannot outlive a payer revocation or invoice change.
+        current = await _attachment_invoice(invoice_id, user)
+        if invoice_attachments.review_hash(current) != invoice_attachments.review_hash(invoice) or current.get("attachments") != invoice.get("attachments"):
+            raise HTTPException(409, "Invoice access changed. Review the current bill before downloading.")
+        name = metadata["name"].replace("\r", "").replace("\n", "")
+        return Response(raw, media_type=metadata["type"], headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name, safe=""),
+            "Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff"})
 
     @router.post("/invoices/{invoice_id}/viewed")
     async def mark_invoice_viewed(invoice_id: str, user=Depends(get_current_user)):
@@ -1257,6 +1326,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 current_recipient = await br.require_adult(db, user, doc["owner_id"])
                 if current_recipient.get("role") not in billing_access.PAYER_ROLES:
                     raise HTTPException(409, "Billing responsibility changed before invoice creation")
+            await invoice_attachments.prepare(db, user, doc, [r.model_dump() for r in body.attachment_refs])
             await db.invoices.insert_one(doc)
             await audit.record(
                 action="invoice.created", user=user, request=request,
@@ -1270,7 +1340,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             )
             return clean(doc)
 
+        if body.attachment_refs and not await db.invoice_create_receipts.find_one({
+            "author_id": user["id"], "barn_id": user.get("barn_id") or "primary", "request_id": body.request_id}):
+            await invoice_attachments.validate_selection(db, user, [r.model_dump() for r in body.attachment_refs])
         canonical = body.model_dump(mode="json", exclude={"request_id"})
+        if not body.attachment_refs:
+            canonical.pop("attachment_refs", None)  # Preserve existing request receipt hashes.
         return await create_or_replay(db, user, body.request_id, canonical, create_document)
 
     @router.post("/invoices/{invoice_id}/pay")

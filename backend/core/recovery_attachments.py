@@ -129,6 +129,9 @@ async def consumed_by_official_record(db,row):
         if kind=='provider_document' and await db.provider_documents.find_one({'id':target,'status':'uploaded',**binding}):return True
         if kind=='document_scan' and await db.document_scan_jobs.find_one({'id':target,**binding}):return True
         if kind=='task_evidence' and await db.task_completions.find_one({'task_id':target,'evidence_attachments':{'$elemMatch':binding}}):return True
+        if kind=='invoice_attachment':
+            bound=await db.invoice_attachments.find_one({'_id':target,**binding})
+            if bound and await db.invoices.find_one({'id':bound['invoice_id'],'barn_id':row['barn_id'],'attachments.id':target}):return True
         if kind=='provider_logo':
             branding=await db.provider_branding.find_one({'provider_user_id':target})
             logo=(branding or {}).get('logo') or {}
