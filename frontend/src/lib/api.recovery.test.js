@@ -48,12 +48,89 @@ test("another tab changing the token cannot use stale in-memory authority", asyn
   expect(adapter).not.toHaveBeenCalled(); expect(sessionIdentity.get()).toBeNull();
 });
 
+test("a detected external token change blocks every later domain request until current identity is validated", async () => {
+  localStorage.setItem("equine_token", "other-person-token");
+  const adapter = jest.fn(async (config) => response(config));
+  await expect(api.get("/private-fixture", { adapter })).rejects.toThrow(/another tab|confirm/);
+  await expect(api.post("/invoices", { lines: [] }, { adapter })).rejects.toThrow(/confirm/i);
+  expect(adapter).not.toHaveBeenCalled();
+  expect(tokens.getAccess()).toBe("other-person-token");
+});
+
+test("a delayed domain response cannot reach old UI after storage credentials changed", async () => {
+  let finish;
+  const adapter = jest.fn((config) => new Promise(resolve => { finish = () => resolve(response(config)); }));
+  const outcome = api.get("/private-fixture", { adapter }).catch(error => error);
+  for (let i = 0; i < 10 && !finish; i += 1) await Promise.resolve();
+  localStorage.setItem("equine_token", "other-person-token");
+  finish();
+  expect((await outcome).message).toMatch(/earlier session|confirm/);
+});
+
+test("clearing memory identity cannot reattach an existing token to a later unscoped command", async () => {
+  sessionIdentity.set(null);
+  const adapter = jest.fn(async config => response(config));
+  await expect(api.post("/invoices", {}, { adapter })).rejects.toThrow(/confirm/i);
+  expect(adapter).not.toHaveBeenCalled();
+  const ticket = sessionIdentity.beginValidation();
+  expect(sessionIdentity.validationCurrent(ticket)).toBe(true);
+  sessionIdentity.set({ id: "person-b", barn_id: "barn-a" });
+  await api.get("/current-private-fixture", { adapter });
+  expect(adapter).toHaveBeenCalledTimes(1);
+  expect(adapter.mock.calls[0][0]._expectedUser).toBe("person-b");
+});
+
 test("a response from a prior person is not delivered to the new session", async () => {
   let finish; const adapter = jest.fn((config) => new Promise((resolve) => { finish = () => resolve(response(config)); }));
   const outcome = api.get("/private-fixture", { adapter }).catch((error) => error);
   for (let i = 0; i < 10 && !finish; i += 1) await Promise.resolve();
   sessionIdentity.set({ id: "person-b", barn_id: "barn-a" }); tokens.set({ token: "token-b" }); finish();
   expect((await outcome).message).toContain("earlier session");
+});
+
+test("a delayed domain reply from the same actor's prior validation is not delivered after revalidation", async () => {
+  let finish; const adapter = jest.fn(config => new Promise(resolve => { finish = () => resolve(response(config)); }));
+  const outcome = api.get("/private-fixture", { adapter }).catch(error => error);
+  for (let i = 0; i < 10 && !finish; i += 1) await Promise.resolve();
+  const earlierVersion = adapter.mock.calls[0][0]._expectedSessionVersion;
+  sessionIdentity.set({ id: "person-a", barn_id: "barn-a" });
+  expect(sessionIdentity.version()).not.toBe(earlierVersion);
+  finish();
+  expect((await outcome).message).toContain("earlier session");
+});
+
+test("ordinary token rotation keeps a current domain request's confirmation version", async () => {
+  let finish; const adapter = jest.fn(config => new Promise(resolve => { finish = () => resolve(response(config)); }));
+  const outcome = api.get("/private-fixture", { adapter });
+  for (let i = 0; i < 10 && !finish; i += 1) await Promise.resolve();
+  tokens.set({ token: "rotated-a", refresh_token: "rotated-refresh-a" });
+  finish();
+  expect((await outcome).status).toBe(200);
+});
+
+test("a new session starts its own refresh instead of waiting on an earlier account's pending refresh", async () => {
+  const flights = [];
+  const refreshing = jest.spyOn(axios, "post").mockImplementation(() => new Promise(resolve => { flights.push(resolve); }));
+  const oldAdapter = jest.fn(async config => { throw { config, response: { status: 401 } }; });
+  const oldOutcome = api.get("/old-private-fixture", { adapter: oldAdapter }).catch(error => error);
+  for (let i = 0; i < 15 && flights.length < 1; i += 1) await Promise.resolve();
+  sessionIdentity.set({ id: "person-b", barn_id: "barn-a" }); tokens.set({ token: "token-b", refresh_token: "refresh-b" });
+  const newAdapter = jest.fn(async config => {
+    if (!config._retried) throw { config, response: { status: 401 } };
+    return { ...response(config), data: { id: "person-b" } };
+  });
+  const newOutcome = api.get("/auth/me", { adapter: newAdapter }).catch(error => error);
+  for (let i = 0; i < 20 && flights.length < 2; i += 1) await Promise.resolve();
+  const count = refreshing.mock.calls.length;
+  // Drain both branches even on the pre-fix failure so the suite leaves no
+  // unresolved global refresh promise behind.
+  if (flights[1]) flights[1]({ data: { token: "b-rotated", refresh_token: "b-refresh-rotated" } });
+  flights[0]({ data: { token: "a-stale", refresh_token: "a-refresh-stale" } });
+  const newer = await newOutcome; await oldOutcome;
+  expect(count).toBe(2);
+  expect(newer.data).toEqual({ id: "person-b" });
+  expect(tokens.getAccess()).toBe("b-rotated");
+  expect(oldAdapter).toHaveBeenCalledTimes(1);
 });
 
 

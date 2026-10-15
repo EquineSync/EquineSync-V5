@@ -39,3 +39,25 @@ test.each([
 test("completed guardian can return to an application route without acquiring payer authority", () => {
   expect(resolveLoginReturnPath({ id: "parent", role: "parent", role_intake_completed: true }, target)).toBe(target);
 });
+
+test.each(["/billing", "/billing/?group=horse", "/BILLING", "/%62illing", "/billing/connect/complete", "/billing/connect/refresh"])(
+  "a newly signed-in payer does not inherit the previous issuer's %s destination", path => {
+    expect(resolveLoginReturnPath(owner, path)).toBe("/dashboard/owner");
+  },
+);
+
+test("issuer return uses existing management roles and minor exclusion without changing personal receipt targets", () => {
+  const manager = { id: "manager", role: "barn_manager", facility_setup_complete: true };
+  expect(resolveLoginReturnPath(manager, "/billing?group=horse")).toBe("/billing?group=horse");
+  expect(resolveLoginReturnPath({ ...manager, minor_status: "minor_13_to_17" }, "/billing")).toBe("/dashboard/manager");
+  expect(resolveLoginReturnPath(owner, "/billing/invoices/opaque?state=return#receipt")).toBe("/billing/invoices/opaque?state=return#receipt");
+});
+
+test.each([
+  [owner, "/dashboard/facility", "/dashboard/owner"],
+  [{ id: "manager", role: "barn_manager", facility_setup_complete: true }, "/dashboard/facility", "/dashboard/manager"],
+  [{ id: "guardian", role: "parent", role_intake_completed: true }, "/dashboard/owner", "/dashboard/guardian"],
+])("known dashboard return follows current role instead of the prior account's dashboard", (user, requested, expected) => {
+  expect(resolveLoginReturnPath(user, requested)).toBe(expected);
+  expect(resolveLoginReturnPath(user, `${expected}?panel=overview#top`)).toBe(`${expected}?panel=overview#top`);
+});

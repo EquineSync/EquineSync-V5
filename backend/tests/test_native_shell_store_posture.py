@@ -105,7 +105,9 @@ def test_the_shell_sells_through_revenuecat_and_identifies_the_user():
     assert 'export const STORE_PROVIDERS = new Set(["apple", "google"]);' in src
     auth = _read("frontend/src/context/AuthContext.jsx")
     assert 'import { configureStoreBilling, logOutStoreBilling } from "../native/storeBilling";' in auth
-    assert "configureStoreBilling(r.data?.id);" in auth and "configureStoreBilling(data.user?.id);" in auth
+    assert "configureStoreBilling(data?.id);" in auth and "configureStoreBilling(data.user?.id);" in auth
+    restored = auth[auth.index('const { data } = await api.get("/auth/me");'):]
+    assert restored.index("if (!current()) return;") < restored.index("configureStoreBilling(data?.id);")
     assert "await logOutStoreBilling();" in auth
 
 

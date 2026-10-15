@@ -1,4 +1,5 @@
-import { isPlatformAdmin } from "./permissions";
+import { canManageBilling, isPlatformAdmin } from "./permissions";
+import { isMinorAccount } from "./billingAccess";
 import { activeBarn } from "./api";
 import { safeLoginReturnPath } from "./loginReturn";
 export { safeLoginReturnPath } from "./loginReturn";
@@ -176,6 +177,13 @@ export const resolveLoginReturnPath = (user, requestedPath) => {
   if (!user || !target || isPlatformAdmin(user) ||
       (roleStatus && roleStatus !== "active") || pendingMarketplace ||
       landing !== resolveDashboardPath(user)) return landing;
+  const pathname = decodeURIComponent(new URL(target, "https://equinesync.invalid").pathname).replace(/\/+$/, "").toLowerCase();
+  // An old login entry can belong to another role. Reuse existing dashboard
+  // and issuer-management rules without treating all /billing/* as staff-only:
+  // personal invoice receipts retain their own current-record API checks.
+  if (Object.values(DASHBOARD_PATHS).includes(pathname) && pathname !== resolveDashboardPath(user)) return landing;
+  if (["/billing", "/billing/connect/complete", "/billing/connect/refresh"].includes(pathname) &&
+      (!canManageBilling(user) || isMinorAccount(user))) return landing;
   return target;
 };
 

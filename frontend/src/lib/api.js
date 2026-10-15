@@ -8,18 +8,22 @@ export const API = `${BACKEND_URL}/api`;
 const ACCESS_KEY  = "equine_token";
 const REFRESH_KEY = "equine_refresh_token";
 let confirmedAccessToken = null;
+let confirmedRefreshToken = null;
+let identityValidationRequired = false;
 
 export const tokens = {
   getAccess: () => localStorage.getItem(ACCESS_KEY),
   getRefresh: () => localStorage.getItem(REFRESH_KEY),
   set: ({ token, refresh_token }) => {
     if (token) { localStorage.setItem(ACCESS_KEY, token); confirmedAccessToken = token; }
-    if (refresh_token) localStorage.setItem(REFRESH_KEY, refresh_token);
+    if (refresh_token) { localStorage.setItem(REFRESH_KEY, refresh_token); confirmedRefreshToken = refresh_token; }
   },
   clear: () => {
     confirmedAccessToken = null;
+    confirmedRefreshToken = null;
     localStorage.removeItem(ACCESS_KEY);
     localStorage.removeItem(REFRESH_KEY);
+    identityValidationRequired = false;
   },
 };
 
@@ -27,9 +31,32 @@ export const api = axios.create({ baseURL: API });
 // Memory only. A queued/private write captured for one authenticated person
 // must not replay through a later person's token, even in the same barn.
 let currentSessionIdentity = null;
+let identityVersion = 0;
+export const SESSION_INVALIDATED_EVENT = "equine:session-invalidated";
+const credentialsCurrent = () => tokens.getAccess() === confirmedAccessToken && tokens.getRefresh() === confirmedRefreshToken;
 export const sessionIdentity = {
   get: () => currentSessionIdentity,
-  set: (user) => { currentSessionIdentity = user?.id ? { userId: user.id, barnId: user.barn_id || user.primary_barn_id || null } : null; confirmedAccessToken = user?.id ? tokens.getAccess() : null; },
+  version: () => identityVersion,
+  credentialsCurrent,
+  set: (user) => {
+    identityVersion += 1;
+    currentSessionIdentity = user?.id ? { userId: user.id, barnId: user.barn_id || user.primary_barn_id || null } : null;
+    confirmedAccessToken = user?.id ? tokens.getAccess() : null;
+    confirmedRefreshToken = user?.id ? tokens.getRefresh() : null;
+    identityValidationRequired = !user?.id && Boolean(tokens.getAccess());
+  },
+  // Binding credentials here does not authorize domain requests. Only a
+  // current /auth/me result (or successful sign-in) may release this barrier.
+  beginValidation: () => {
+    identityVersion += 1; currentSessionIdentity = null; identityValidationRequired = true;
+    confirmedAccessToken = tokens.getAccess(); confirmedRefreshToken = tokens.getRefresh();
+    return { version: identityVersion, barnId: activeBarn.get() };
+  },
+  validationCurrent: (ticket) => ticket?.version === identityVersion && credentialsCurrent() && ticket.barnId === activeBarn.get(),
+  invalidate: (notify = true) => {
+    identityVersion += 1; currentSessionIdentity = null; identityValidationRequired = true;
+    if (notify && typeof window !== "undefined") window.dispatchEvent(new Event(SESSION_INVALIDATED_EVENT));
+  },
 };
 
 // FD-2026-10-05-50: one sign-in, several barns. The barn the person chose to
@@ -50,10 +77,13 @@ api.interceptors.request.use((config) => {
     config._expectedUser = currentSessionIdentity.userId;
     config._expectedBarn = activeBarn.get() || currentSessionIdentity.barnId;
   }
-  if (!authEndpoint && currentSessionIdentity && tokens.getAccess() !== confirmedAccessToken) {
-    sealRecovery(); sessionIdentity.set(null);
+  if (!authEndpoint && currentSessionIdentity && config._expectedSessionVersion === undefined) config._expectedSessionVersion = identityVersion;
+  if (!authEndpoint && currentSessionIdentity && !credentialsCurrent()) {
+    sealRecovery(); sessionIdentity.invalidate();
     return Promise.reject(new Error("The signed-in session changed in another tab. Reload to confirm your access."));
   }
+  if (!authEndpoint && identityValidationRequired) return Promise.reject(new Error("Confirm the current signed-in session before continuing."));
+  if (config._expectedSessionVersion !== undefined && config._expectedSessionVersion !== identityVersion) return Promise.reject(new Error("This request belongs to an earlier confirmed session."));
   if (config._expectedUser && currentSessionIdentity?.userId !== config._expectedUser) return Promise.reject(new Error("This saved work belongs to another session."));
   const token = tokens.getAccess();
   if (token) config.headers.Authorization = `Bearer ${token}`;
@@ -65,14 +95,18 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-// Single in-flight refresh promise (deduplicates 401 storms).
+// One refresh per exact confirmed session (deduplicates its 401 storm without
+// making a new account await an older account's unresolved request).
 let refreshInFlight = null;
 
 const doRefresh = async () => {
   const refresh_token = tokens.getRefresh();
+  const access_token = tokens.getAccess();
   const identity = currentSessionIdentity;
+  const version = identityVersion;
   if (!refresh_token) throw new Error("no_refresh_token");
-  const changedSession = () => tokens.getRefresh() !== refresh_token || currentSessionIdentity !== identity;
+  const changedSession = () => tokens.getRefresh() !== refresh_token || tokens.getAccess() !== access_token ||
+    currentSessionIdentity !== identity || identityVersion !== version;
   const sessionChangedError = () => {
     const error = new Error("The signed-in session changed during refresh."); error.sessionChanged = true; return error;
   };
@@ -89,11 +123,21 @@ const doRefresh = async () => {
   }
 };
 
-const requestContextIsCurrent = (config) => (!config?._expectedUser || config._expectedUser === currentSessionIdentity?.userId)
-  && (!config?._expectedBarn || config._expectedBarn === (activeBarn.get() || currentSessionIdentity?.barnId));
+const requestContextIsCurrent = (config) => {
+  const authEndpoint = /^\/?auth\//.test(config?.url || "");
+  if (!authEndpoint && currentSessionIdentity && !credentialsCurrent()) {
+    sealRecovery(); sessionIdentity.invalidate(); return false;
+  }
+  return (authEndpoint || !identityValidationRequired)
+    && (config?._expectedSessionVersion === undefined || config._expectedSessionVersion === identityVersion)
+    && (!config?._expectedUser || config._expectedUser === currentSessionIdentity?.userId)
+    && (!config?._expectedBarn || config._expectedBarn === (activeBarn.get() || currentSessionIdentity?.barnId));
+};
 api.interceptors.response.use(
   (r) => { if (!requestContextIsCurrent(r.config)) return Promise.reject(new Error("The response belongs to an earlier session or barn.")); return r; },
   async (error) => {
+    // A local request barrier has no dispatched config or server response.
+    if (!error?.config) return Promise.reject(error);
     const original = error?.config || {};
     const status = error?.response?.status;
     if (!requestContextIsCurrent(original)) return Promise.reject(new Error("The request belongs to an earlier session or barn."));
@@ -113,10 +157,18 @@ api.interceptors.response.use(
       original._retried = true;
       const refreshIdentity = currentSessionIdentity;
       const refreshToken = tokens.getRefresh();
-      const sameRefreshSession = () => currentSessionIdentity === refreshIdentity && tokens.getRefresh() === refreshToken;
+      const refreshAccess = tokens.getAccess();
+      const refreshVersion = identityVersion;
+      const sameRefreshSession = () => currentSessionIdentity === refreshIdentity && tokens.getRefresh() === refreshToken &&
+        tokens.getAccess() === refreshAccess && identityVersion === refreshVersion;
       try {
-        if (!refreshInFlight) refreshInFlight = doRefresh().finally(() => { refreshInFlight = null; });
-        await refreshInFlight;
+        if (!refreshInFlight || refreshInFlight.identity !== refreshIdentity || refreshInFlight.version !== refreshVersion ||
+            refreshInFlight.access !== refreshAccess || refreshInFlight.refresh !== refreshToken) {
+          const flight = { identity: refreshIdentity, version: refreshVersion, access: refreshAccess, refresh: refreshToken };
+          flight.promise = doRefresh().finally(() => { if (refreshInFlight === flight) refreshInFlight = null; });
+          refreshInFlight = flight;
+        }
+        await refreshInFlight.promise;
         const token = tokens.getAccess();
         original.headers = { ...(original.headers || {}), Authorization: `Bearer ${token}` };
         return api(original);

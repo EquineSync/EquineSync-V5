@@ -129,3 +129,10 @@ test.each([
   expect(screen.queryByTestId("invoice-page")).not.toBeInTheDocument();
   expect(loginCalls).toHaveLength(0); expect(mfaCalls).toHaveLength(0);
 });
+
+test.each(["/billing", "/dashboard/facility"])("fresh owner sign-in does not reuse a former facility account's %s return", async returnTo => {
+  renderFlow({}, { pathname: "/login", state: { returnTo } });
+  await submitLogin();
+  await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/owner"));
+  expect(loginCalls).toHaveLength(1);
+});
