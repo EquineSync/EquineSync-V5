@@ -6,8 +6,25 @@ import { activeBarn } from "../lib/api";
 
 const label = (v) => String(v || "").replace(/_/g, " ");
 
+// /auth/me includes only the home context and active facility memberships.
+// Never synthesize choices from roles or the account-context planning layer.
+export const eligibleBarnContexts = (user) => {
+  const seen = new Set();
+  return (Array.isArray(user?.barns) ? user.barns : []).filter((barn) => {
+    if (!barn?.barn_id || !barn.role || seen.has(barn.barn_id)) return false;
+    if (barn.membership_status && barn.membership_status !== "active") return false;
+    seen.add(barn.barn_id);
+    return true;
+  });
+};
+
+export const activateBarnContext = (barnId) => {
+  activeBarn.set(barnId);
+  window.location.assign("/dashboard");
+};
+
 export default function BarnSwitcher({ user }) {
-  const barns = Array.isArray(user?.barns) ? user.barns : [];
+  const barns = eligibleBarnContexts(user);
   if (barns.length < 2) return null;
   const current = barns.find((b) => b.active) || barns.find((b) => b.home);
   const choose = (barnId) => {
@@ -16,8 +33,7 @@ export default function BarnSwitcher({ user }) {
     // The home barn is stored too: the server treats it as "no switch", and
     // the stored choice is what lets a platform admin land in the barn's
     // role dashboard instead of the platform one (lib/roleLanding).
-    activeBarn.set(target.barn_id);
-    window.location.assign("/dashboard");
+    activateBarnContext(target.barn_id);
   };
   return (
     <label className="block px-3 pb-2" data-testid="barn-switcher">

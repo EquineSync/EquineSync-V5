@@ -130,9 +130,34 @@ const formatConfidence = (value) => {
 
 const arrayValue = (value) => Array.isArray(value) ? value.filter(Boolean) : [];
 
-const draftResultFor = (job) => job.draft_result || {};
+// Review metadata alone is not evidence of a proposed item. Keep meaningful
+// zero/false values, source questions and incomplete rows with actual detail.
+// The untouched extraction stays available in the raw-result inspector below.
+const CANDIDATE_METADATA_FIELDS = new Set([
+  "id", "record_type", "review_status", "candidate_status", "source_confidence", "confidence",
+  "payment_status_candidate", "priority", "requires_human_confirmation", "draft_only", "review_required",
+]);
+const hasCandidateContent = (value) => {
+  if (value === null || value === undefined) return false;
+  if (typeof value === "string") return Boolean(value.trim());
+  if (Array.isArray(value)) return value.some(hasCandidateContent);
+  if (typeof value === "object") return Object.entries(value).some(
+    ([key, entry]) => !CANDIDATE_METADATA_FIELDS.has(key) && hasCandidateContent(entry),
+  );
+  return typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value));
+};
+const meaningfulCandidates = (value) => Array.isArray(value) ? value.filter((candidate) => (
+  (typeof candidate === "string" || (candidate && typeof candidate === "object" && !Array.isArray(candidate)))
+  && hasCandidateContent(candidate)
+)) : [];
+const draftResultFor = (job) => Object.fromEntries(Object.entries(job.draft_result || {}).map(([key, value]) => [
+  key,
+  (key.startsWith("draft_") && key.endsWith("_candidates")) || ["draft_tasks", "draft_records"].includes(key)
+    ? meaningfulCandidates(value) : value,
+]));
 
-const inventoryCandidatesFor = (job) => arrayValue(draftResultFor(job).draft_inventory_candidates);
+const inventoryCandidatesFor = (job) => meaningfulCandidates(draftResultFor(job).draft_inventory_candidates)
+  .filter((candidate) => candidate && typeof candidate === "object");
 const isInvoiceSource = (sourceType) => sourceType === "invoice" || sourceType === "service_invoice";
 const invoicePaymentReviewFor = (job) => {
   const result = draftResultFor(job);
@@ -178,7 +203,7 @@ const healthScoreCandidateFor = (job) => {
 
 const textFromValue = (value) => {
   if (value === null || value === undefined || value === "") return "";
-  if (Array.isArray(value)) return value.filter(Boolean).map(textFromValue).filter(Boolean).join("; ");
+  if (Array.isArray(value)) return value.map(textFromValue).filter((text) => text !== "").join("; ");
   if (typeof value === "object") {
     const primaryText = [
       value.title,
@@ -211,7 +236,7 @@ const workCandidatesFor = (job) => {
       return type.includes("task") || type.includes("repair") || type.includes("work");
     }),
   ];
-  return candidates.map((candidate, index) => {
+  return meaningfulCandidates(candidates).map((candidate, index) => {
     if (typeof candidate === "string") {
       return {
         id: `work-${index}`,
@@ -1047,7 +1072,9 @@ export default function AiAutomation() {
                 >
                   <div className="label-eyebrow-muted mb-2">{sourceLanePreviewFor(job).title}</div>
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
-                    {sourceLanePreviewFor(job).items.map(([label, value]) => (
+                    {sourceLanePreviewFor(job).items
+                      .filter(([label, value]) => !label.toLowerCase().includes("candidates") || !Array.isArray(value) || value.length > 0)
+                      .map(([label, value]) => (
                       <div key={label} className="rounded-lg border border-equine-cloud bg-equine-cloud/25 px-3 py-2">
                         <div className="label-eyebrow-muted mb-1">{label}</div>
                         <div className="text-[12.5px] text-equine-inkMuted leading-relaxed">

@@ -28,7 +28,7 @@ export default function SessionsCard() {
   return (
     <Card className="mt-6" data-testid="sessions-card">
       <div className="flex items-start justify-between gap-4 flex-wrap">
-        <div className="flex-1 min-w-[260px]">
+        <div className="flex-1 min-w-[min(260px,100%)]">
           <div className="label-eyebrow">Sessions</div>
           <h3 className="font-display text-2xl text-equine-ivory mt-1">Sign out everywhere</h3>
           <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">
@@ -40,7 +40,7 @@ export default function SessionsCard() {
             <LogOut className="w-4 h-4" /> Sign out everywhere
           </button>
         ) : (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={signOutEverywhere} disabled={busy} data-testid="sessions-confirm" className="btn-primary inline-flex items-center gap-2 whitespace-nowrap disabled:opacity-50">
               {busy ? "Signing out…" : "Yes, sign out everywhere"}
             </button>

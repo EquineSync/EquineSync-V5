@@ -169,8 +169,9 @@ export default function OwnerBillingCard() {
         <>
           <div className="grid grid-cols-2 gap-4 mb-5">
             <div className="bg-equine-soft/60 border border-equine-hairline rounded-xl px-4 py-3" data-testid="owner-balance">
-              <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft mb-1">Open balance</div>
+              <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft mb-1">Listed service charges</div>
               <div className="font-display text-2xl text-equine-ink">{money(balance)}</div>
+              <p className="text-xs text-equine-inkMuted mt-1">Open invoices in this list, excluding platform service fees. Review the full payment price before confirming.</p>
             </div>
             <div className="bg-equine-soft/60 border border-equine-hairline rounded-xl px-4 py-3" data-testid="owner-next-due">
               <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft mb-1">Next due</div>

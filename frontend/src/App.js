@@ -33,6 +33,8 @@ import OwnerDocuments from "./pages/OwnerDocuments";
 import Incidents from "./pages/Incidents";
 import Inventory from "./pages/Inventory";
 import Settings from "./pages/Settings";
+import MyProfile from "./pages/MyProfile";
+import Account from "./pages/Account";
 import BulkImport from "./pages/BulkImport";
 import Onboarding from "./pages/Onboarding";
 import AcceptInvite from "./pages/AcceptInvite";
@@ -420,6 +422,8 @@ function App() {
               <Route path="/owner-portal" element={permit(<OwnerPortal />, ROLE_GROUPS.ownerPortal)} />
               <Route path="/lesson-packages" element={permit(<LessonPackages />, ROLE_GROUPS.lessonPackageBuyers)} />
               <Route path="/owner-documents" element={permit(<OwnerDocuments />, ["horse_owner", "parent", "rider"])} />
+              <Route path="/profile" element={permit(<MyProfile />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
+              <Route path="/account" element={permit(<Account />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/import" element={permit(<BulkImport />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/support" element={<Support />} />

@@ -103,7 +103,7 @@ test("quick add on the invoice form keeps the catalogue reference on the line", 
   await userEvent.click(screen.getByTestId("quick-add-selected"));
   await userEvent.click(screen.getByTestId("new-invoice-submit"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({
-    items: [{ description: "Extra flake", quantity: 1, unit_amount: 3, amount: 3, catalog_item_id: "c2" }],
+    items: [{ description: "Extra flake", quantity: 1, unit_amount: 3, catalog_item_id: "c2" }],
   })));
 });
 

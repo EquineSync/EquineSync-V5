@@ -10,6 +10,7 @@ import {
 import { Link } from "react-router-dom";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import OwnerWellbeingPanel from "../../components/OwnerWellbeingPanel";
+import CompactBillingCard from "../../components/CompactBillingCard";
 import { useAuth } from "../../context/AuthContext";
 import { BARN_ACCESS_ROUTE, needsBarnAccess } from "../../lib/roleLanding";
 
@@ -85,6 +86,7 @@ export default function PersonalDashboard({ profile }) {
 
       <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
         <div className="md:col-span-2 xl:col-span-3">
+          <div className="mb-4"><CompactBillingCard /></div>
           <TrustWorkflowPanel roleKey={profile} testid={`${config.testId}-north-star`} />
           <OwnerWellbeingPanel profile={profile} testid={`${config.testId}-wellbeing-map`} />
         </div>
