@@ -1,0 +1,118 @@
+{
+  "head": "a3a577753a03f73604ab1e614372d7369c6a4ebd",
+  "base": "89551b48fb08d366ff493ad315417f1cab6d479a",
+  "working_tree_clean": true,
+  "pack_checksum_count": 8,
+  "pack_checksums": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "matches": true
+    },
+    {
+      "file": "README.md",
+      "matches": true
+    },
+    {
+      "file": "REVIEW.md",
+      "matches": true
+    },
+    {
+      "file": "artifact_integrity.json",
+      "matches": true
+    },
+    {
+      "file": "cowork_consistency_review.json",
+      "matches": true
+    },
+    {
+      "file": "guards.xml",
+      "matches": true
+    },
+    {
+      "file": "guards_metadata.json",
+      "matches": true
+    },
+    {
+      "file": "review_evidence.json",
+      "matches": true
+    }
+  ],
+  "zip_source": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR410_Codex_Rework_89551b4_2026-10-14.zip",
+  "pack_zip_comparisons": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "README.md",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "REVIEW.md",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "SHA256SUMS",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "artifact_integrity.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "cowork_consistency_review.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "guards.xml",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "guards_metadata.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "review_evidence.json",
+      "zip_candidates": 1,
+      "matches": true
+    }
+  ],
+  "cowork_receipt": {
+    "path": "docs/admin_portal/evidence/P01-A/DIRECTIVE_38_COWORK_RECORD_2026-10-14.md",
+    "unchanged": true,
+    "sha256": "0a3e0506135c26acba021da902a2533c178fb60169c38cdac534c6194c718884",
+    "expected_sha256_matches": true
+  },
+  "original_run_json": {
+    "path": "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_VERIFY_329a0c37_2026-10-14.json",
+    "unchanged": true,
+    "sha256": "4f17dc874d49fdc17d68efb0072cd8881ecc9c573accc652e91399b0b77d62f2"
+  },
+  "older_review_files": {
+    "count": 159,
+    "changed": []
+  },
+  "helpers_including_checksum_index": {
+    "count": 9,
+    "changed": []
+  },
+  "historical_manifests": {
+    "count": 6,
+    "changed": []
+  },
+  "existing_admin_files_changed": [
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md",
+    "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md"
+  ],
+  "unexpected_changed_paths": [],
+  "runtime_and_test_changes": []
+}
