@@ -117,6 +117,7 @@ def _money(x: Any) -> float:
 
 
 def _require_trainer(user: Dict[str, Any]) -> None:
+    billing_access.require_not_minor(user)  # Financial routes only; operational trainer access is separate.
     if (user.get("role") or "").strip().lower() != "trainer":
         raise HTTPException(403, "Trainer account required")
 
@@ -360,6 +361,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/trainer-package-purchases")
     async def list_own_purchases(user=Depends(get_current_user)):
         """Owner-facing: purchases this account made, with remaining credits."""
+        billing_access.require_not_minor(user)
         rows = await db.trainer_package_purchases.find(
             barn_filter(user, {"purchased_by_user_id": user["id"]}), {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=500)
@@ -650,6 +652,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/trainer-packages/{package_id}/purchase")
     async def purchase_package(package_id: str, body: PurchaseIn, request: Request,
                                user=Depends(get_current_user)):
+        billing_access.require_not_minor(user)
         package = await db.trainer_packages.find_one(
             barn_filter(user, {"id": package_id, "active": True}), {"_id": 0},
         )
@@ -869,6 +872,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         webhooks would have applied: activated on a paid session, failed on a
         failed intent, otherwise reported unchanged. Platform billing roles only;
         audited; a real Stripe read, never a webhook replay."""
+        billing_access.require_not_minor(user)
         if not has_platform_role(user, "super_admin", "platform_admin", "billing_admin"):
             raise HTTPException(403, "Platform billing authority required (super_admin, platform_admin, billing_admin).")
         purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})

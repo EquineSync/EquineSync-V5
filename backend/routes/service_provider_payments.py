@@ -50,6 +50,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from core import audit
+from core.billing_access import require_not_minor
 from core.permissions import has_platform_role
 from core import connect_webhook_ledger as ledger
 from core import platform_service_fee as psf
@@ -103,6 +104,7 @@ def _is_production() -> bool:
 
 
 def _require_provider(user: Dict[str, Any]) -> None:
+    require_not_minor(user)  # Financial routes only; provider care permissions are unchanged.
     if not is_provider_user(user):
         raise HTTPException(403, "Service provider account required")
 
@@ -727,6 +729,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/admin/provider-invoices/run")
     async def run_automation_now(request: Request, user=Depends(get_current_user)):
+        require_not_minor(user)
         if not has_platform_role(user, "super_admin", "platform_admin", "billing_admin", "ops_admin"):
             raise HTTPException(403, "Platform authority required.")
         result = await run_invoice_automation()
@@ -784,6 +787,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """What the owner's receipt shows above the lines: the snapshot taken
         at creation plus a short-lived logo URL while the provider is on the
         plan. Off the plan, or with no branding, the provider's name alone."""
+        require_not_minor(user)
         scope = barn_filter(user, {"id": invoice_id})
         invoice = await db.provider_invoices.find_one(scope, {"_id": 0, "owner_id": 1, "provider_user_id": 1, "provider_name": 1, "branding": 1})
         if not invoice or user.get("id") not in (invoice.get("owner_id"), invoice.get("provider_user_id")):
@@ -799,6 +803,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/provider-invoices")
     async def list_owner_provider_invoices(user=Depends(get_current_user)):
+        require_not_minor(user)
         rows = await db.provider_invoices.find(
             barn_filter(user, {"owner_id": user["id"]}), {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=500)
@@ -809,12 +814,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/provider-invoices/payment-options")
     async def provider_invoice_payment_options(user=Depends(get_current_user)):
+        require_not_minor(user)
         return psf.payment_options(_bank_transfer_available())
 
     @router.get("/provider-invoices/{invoice_id}/pricing")
     async def provider_invoice_pricing(invoice_id: str, user=Depends(get_current_user)):
         """What the owner will pay: the provider's total plus the platform
         service fee (6%, minimum $2.00), and the bank-transfer price."""
+        require_not_minor(user)
         scope = barn_filter(user, {"id": invoice_id})
         invoice = await db.provider_invoices.find_one(scope, {"_id": 0})
         if not invoice or user.get("id") not in (invoice.get("owner_id"), invoice.get("provider_user_id")):
@@ -828,6 +835,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def checkout_provider_invoice(invoice_id: str, request: Request,
                                         body: Optional[ProviderInvoiceCheckoutIn] = None,
                                         user=Depends(get_current_user)):
+        require_not_minor(user)
         rail = (body.payment_rail if body else None) or psf.RAIL_CARD
         scope = barn_filter(user, {"id": invoice_id, "owner_id": user["id"]})
         invoice = await db.provider_invoices.find_one(scope, {"_id": 0})
@@ -839,8 +847,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core.billing_projection import project_provider_invoice
         financial = project_provider_invoice(invoice)
         if not financial["collectable"]: raise HTTPException(409, financial["collection_hold"] or "No balance remains")
-        from core.billing_access import require_not_minor
-        require_not_minor(user)
         # KYC-3 (§3.5): the payee stored on the invoice — the practitioner's
         # own account, or the practice's — receives the money, decides the
         # block rule, and carries the fee tier.

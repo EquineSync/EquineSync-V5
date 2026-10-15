@@ -254,6 +254,13 @@ _STRIPE_REFUND_REASONS = {"duplicate", "fraudulent", "requested_by_customer"}
 _BARN_CONNECT_ROLES = {"admin", "barn_owner", "barn_manager"}
 _LIVE_KEY_MODES = {"restricted_live", "secret_live"}
 
+
+def _require_barn_connect_actor(user):
+    billing_access.require_not_minor(user)  # FD-2026-10-02-41 applies before financial reads or onboarding.
+    if user.get("role") not in _BARN_CONNECT_ROLES:
+        raise HTTPException(403, "Barn owner or manager access required")
+
+
 logger = logging.getLogger("equinesync.billing")
 
 
@@ -1242,8 +1249,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def create_barn_onboarding_link(request: Request,
                                           body: ConnectOnboardingIn = ConnectOnboardingIn(),
                                           user=Depends(get_current_user)):
-        if user.get("role") not in _BARN_CONNECT_ROLES:
-            raise HTTPException(403, "Barn owner or manager access required")
+        _require_barn_connect_actor(user)
         barn_id = user.get("barn_id") or "primary"
         is_live = _require_live_barn_invoices_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
@@ -1305,8 +1311,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.get("/billing/connect/status")
     async def barn_connect_status(user=Depends(get_current_user)):
-        if user.get("role") not in _BARN_CONNECT_ROLES:
-            raise HTTPException(403, "Barn owner or manager access required")
+        _require_barn_connect_actor(user)
         barn = await db.barns.find_one(
             {"id": user.get("barn_id") or "primary"},
             {"_id": 0, "stripe_connect_account_id": 1, "stripe_connect_status": 1, "payout_eligibility": 1},
