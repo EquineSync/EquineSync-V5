@@ -15,10 +15,30 @@ import ConnectStatusPanel from "../components/ConnectStatusPanel";
 import BarnCatalogCard from "../components/BarnCatalogCard";
 import BarnRecurringChargesCard from "../components/BarnRecurringChargesCard";
 import { invoiceDraftSubtotal, validateInvoiceDraftLine } from "../lib/invoiceDraftLines";
+import { invoiceFinancialProjection, invoiceMoney } from "../lib/invoiceFinancialProjection";
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
 const isInvoiceDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "") && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 const sendRequestId = () => globalThis.crypto?.randomUUID?.() || `send-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+// Sum only current server-projected service balances. An issued total or an
+// uncertain allocation is not a fallback for money that remains outstanding.
+const outstandingSummary = (invoices) => invoices.reduce((summary, invoice) => {
+  if (!["open", "overdue"].includes(invoice.status)) return summary;
+  const projection = invoiceFinancialProjection(invoice);
+  const remaining = projection?.remaining_service_amount_cents;
+  if (!projection || projection.collection_hold || !["payable", "zero_balance"].includes(projection.state) ||
+      !Number.isSafeInteger(remaining) || remaining < 0 || !Number.isSafeInteger(summary.cents + remaining)) {
+    return { ...summary, reviewCount: summary.reviewCount + 1 };
+  }
+  return { ...summary, cents: summary.cents + remaining };
+}, { cents: 0, reviewCount: 0 });
+
+function OutstandingBalance({ summary, testId }) {
+  return <div data-testid={testId}>
+    {summary.reviewCount ? <><span>Needs review</span><div className="text-[12px] font-sans text-equine-inkMuted">{summary.reviewCount} invoice{summary.reviewCount === 1 ? "" : "s"} need{summary.reviewCount === 1 ? "s" : ""} review{summary.cents > 0 ? ` · Verified remaining ${invoiceMoney(summary.cents)}` : ""}</div></> : invoiceMoney(summary.cents)}
+  </div>;
+}
 
 export const invoiceNoticeSummary = (delivery) => {
   if (!delivery) return "Notification status unavailable. Check before sending again.";
@@ -86,7 +106,7 @@ function InvoiceRow({ inv, onPay, onSend, sending, onChanged }) {
             </div>
           </div>
         </button>
-        <div className="font-display text-2xl text-equine-ink w-24 text-right shrink-0">{money(d.total)}</div>
+        <div className="font-display text-2xl text-equine-ink w-36 text-right shrink-0" data-testid={`invoice-original-amount-${inv.id}`}><div className="text-[11.5px] font-sans text-equine-inkSoft">{inv.status === "draft" ? "Draft total" : "Original invoice total"}</div>{money(d.total)}</div>
         <StatusPill tone={deliveryTone(inv)}>{deliveryLabel(inv)}</StatusPill>
         {sendable && (
           <button disabled={sending} onClick={() => onSend(inv)} data-testid={`send-${inv.id}`} className="btn-primary !py-1.5 !px-4 text-[12.5px] shrink-0 disabled:opacity-50">
@@ -102,7 +122,7 @@ function InvoiceRow({ inv, onPay, onSend, sending, onChanged }) {
           {inv.last_delivery && <p className="text-[12.5px] mb-2" data-testid={`invoice-notice-${inv.id}`}>{invoiceNoticeSummary(inv.last_delivery)}</p>}
           {inv.notes && <div className="text-[12.5px] text-equine-inkMuted mb-2">{inv.notes}</div>}
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines} />
-          <InvoiceBreakdown invoiceId={inv.id} {...d} />
+          <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel={inv.status === "draft" ? "Draft total" : "Original invoice total"} />
           {inv.status !== "draft" && <InvoiceFinancialReview invoice={inv} onChanged={onChanged} />}
         </div>
       )}
@@ -485,18 +505,17 @@ export default function Billing() {
   };
 
   const sum = (s) => invoices.filter((i) => i.status === s).reduce((a, i) => a + (Number(i.total) || 0), 0);
-  const totals = { open: sum("open"), overdue: sum("overdue"), paid: sum("paid"), draft: sum("draft") };
+  const totals = { open: outstandingSummary(invoices.filter((inv) => inv.status === "open")), overdue: outstandingSummary(invoices.filter((inv) => inv.status === "overdue")), paid: sum("paid"), draft: sum("draft") };
 
   const groups = useMemo(() => {
     const map = new Map();
     for (const inv of invoices) {
       const k = groupKey(inv, groupBy);
-      if (!map.has(k)) map.set(k, { key: k, name: groupName(inv, groupBy), rows: [], outstanding: 0 });
+      if (!map.has(k)) map.set(k, { key: k, name: groupName(inv, groupBy), rows: [] });
       const g = map.get(k);
       g.rows.push(inv);
-      if (["open", "overdue"].includes(inv.status)) g.outstanding += Number(inv.total) || 0;
     }
-    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return [...map.values()].map((group) => ({ ...group, outstanding: outstandingSummary(group.rows) })).sort((a, b) => a.name.localeCompare(b.name));
   }, [invoices, groupBy]);
 
   return (
@@ -517,8 +536,8 @@ export default function Billing() {
       <BarnRecurringChargesCard catalogVersion={catalogVersion} onGenerated={load} />
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-5 mb-8">
-        <Card><div className="label-eyebrow">Open</div><div className="font-display text-4xl mt-2 text-equine-lilac">{money(totals.open)}</div></Card>
-        <Card><div className="label-eyebrow">Overdue</div><div className="font-display text-4xl mt-2 text-equine-clay">{money(totals.overdue)}</div></Card>
+        <Card><div className="label-eyebrow">Open service balance</div><div className="font-display text-4xl mt-2 text-equine-lilac"><OutstandingBalance summary={totals.open} testId="billing-open-balance" /></div></Card>
+        <Card><div className="label-eyebrow">Overdue service balance</div><div className="font-display text-4xl mt-2 text-equine-clay"><OutstandingBalance summary={totals.overdue} testId="billing-overdue-balance" /></div></Card>
         <Card><div className="label-eyebrow">Paid (lifetime)</div><div className="font-display text-4xl mt-2 text-equine-sage">{money(totals.paid)}</div></Card>
         <Card><div className="label-eyebrow">Drafts</div><div className="font-display text-4xl mt-2 text-equine-inkMuted">{money(totals.draft)}</div></Card>
       </div>
@@ -544,8 +563,8 @@ export default function Billing() {
               <button type="button" onClick={() => setExpanded({ ...expanded, [g.key]: !isOpen })} aria-expanded={isOpen} className="w-full py-3 flex items-center gap-3 text-left" data-testid={`invoice-group-toggle-${g.key}`}>
                 <ChevronDown strokeWidth={1.5} className={`w-4 h-4 shrink-0 text-equine-inkSoft transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`} />
                 <div className="flex-1 text-equine-ink">{g.name} <span className="text-[12px] text-equine-inkSoft">· {g.rows.length} invoice{g.rows.length === 1 ? "" : "s"}</span></div>
-                <div className="text-[12.5px] text-equine-inkMuted">Outstanding</div>
-                <div className="font-display text-xl text-equine-ink w-24 text-right">{money(g.outstanding)}</div>
+                <div className="text-[12.5px] text-equine-inkMuted">Outstanding service</div>
+                <div className="font-display text-xl text-equine-ink min-w-24 text-right"><OutstandingBalance summary={g.outstanding} testId={`invoice-group-balance-${g.key}`} /></div>
               </button>
               {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onPay={pay} onChanged={load} onSend={send} sending={sending[inv.id]} />)}</div>}
             </div>

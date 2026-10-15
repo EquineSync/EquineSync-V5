@@ -104,6 +104,11 @@ test("the list groups by owner or horse with names, numbers and sent/viewed stat
     { id: "b", invoice_number: "INV-0002", owner_id: "owner-1", owner_name: "Rian Ray", horse_id: "h2", horse_name: "Other", items: [{ description: "Lesson", amount: 60 }], total: 60, status: "paid", issue_date: "2026-09-20", sent_at: "2026-09-20T10:00:00Z", viewed_at: "2026-09-21T10:00:00Z", due_date: "2026-09-25", delivery_state: "paid" },
     { id: "c", invoice_number: "INV-0003", owner_id: "owner-2", owner_name: "Sam Smith", horse_id: null, items: [{ description: "Board", amount: 400 }], total: 400, status: "draft", issue_date: "2026-09-01", sent_at: null, viewed_at: null, due_date: "2026-10-10", delivery_state: "draft" },
   ];
+  invoices[0].financial_projection = {
+    version: "invoice-financial-projection-v1", invoice_id: "a", issuer_kind: "facility", issuer_id: "primary", currency: "USD",
+    state: "payable", collectable: true, collection_hold: null, issued_amount_cents: 2500, remaining_service_amount_cents: 2500,
+    payment_basis: "invoice_record", quote: { proceeds_cents: 2500, platform_service_fee_cents: 200, buyer_price_cents: 2700 },
+  };
   render(<MemoryRouter><Billing /></MemoryRouter>);
   const rian = await screen.findByTestId("invoice-group-toggle-owner-1");
   expect(rian).toHaveTextContent("Rian Ray");
