@@ -1,0 +1,32 @@
+{
+  "head": "1da92b93ebc9c71fb6d7448fcaa6c65bef3c392e",
+  "whitespace_command": [
+    "git",
+    "-c",
+    "core.whitespace=cr-at-eol",
+    "diff",
+    "--check",
+    "4b5af4c",
+    "1da92b9"
+  ],
+  "whitespace_exit": 0,
+  "whitespace_output": "",
+  "tests": 86,
+  "failures": 0,
+  "errors": 0,
+  "skips": 0,
+  "repository_status": "",
+  "lint": {
+    "command": [
+      "/Users/rianray/EquineSync-V5/.venv/bin/python",
+      "-m",
+      "flake8",
+      "backend/core/platform_assist.py",
+      "backend/tests/test_assist_ticket_linkage_p01b.py",
+      "--extend-ignore=E501"
+    ],
+    "observed_exit": 0,
+    "observed_output": ""
+  },
+  "deselected": 1
+}

@@ -1,0 +1,527 @@
+{
+  "reviewed_head": "de7124c54b4c968863e46661467e4edadaae3783",
+  "base": "6a5c336b8159aa18b2423ce87c7a3f7486c72196",
+  "scope": "Offline file hashes, Git snapshots, ZIP membership and source reading only; no tests or remote calls.",
+  "runtime_and_tests_changed_since_approved_e21aed4": [],
+  "staging_manifests": [
+    {
+      "file": "docs/admin_portal/evidence/P01-A/P01-A_STAGING_MANIFEST_20261013T181106Z.json",
+      "sha256": "819fc9b99851145411f7836ef504da3f75bc22c920b94f7956ed4d8a61ce1528",
+      "unchanged_from_base": true
+    },
+    {
+      "file": "docs/admin_portal/evidence/P01-A/P01-A_STAGING_MANIFEST_20261013T181716Z.json",
+      "sha256": "48c6affc3435297356e55ba817eb8d590e7d8b525c284b9d8bb00b6715860117",
+      "unchanged_from_base": true
+    },
+    {
+      "file": "docs/admin_portal/evidence/P01-A/P01-A_STAGING_MANIFEST_20261013T182304Z.json",
+      "sha256": "ad853b12aa07da7255273a7e9493bb5fd6e5f450a8dfd42bff3683fab8b5cb59",
+      "unchanged_from_base": true
+    }
+  ],
+  "checksum_manifests": [
+    {
+      "manifest": "docs/admin_portal/evidence/P01-A/session_helpers/SHA256SUMS.txt",
+      "verified_entries": 5,
+      "entries": [
+        {
+          "file": "apg_create_staging_operator.py",
+          "sha256": "d1bde60f0cb46ab77bc4ea6577c7715f6a49f42f20ef9ab0e7e7e53840c18b24"
+        },
+        {
+          "file": "apg_p01a_staging_run.sh",
+          "sha256": "fe31823cf7448b4491cdfeb8bea6b7e50588548b6a97c92d95c7717279506268"
+        },
+        {
+          "file": "apg_render_lookup.py",
+          "sha256": "1f80df371ee4bc5cb1b9ee925cd58de68b0c6779f6621b6996931fa563998530"
+        },
+        {
+          "file": "apg_staging_log_check.sh",
+          "sha256": "c3d4fb67c3e48422346ff20bcce85f07ebbcdf8d5d960f129e5538755ec378fe"
+        },
+        {
+          "file": "apg_staging_operator_setup.sh",
+          "sha256": "09991aaefd23d951e951d0fdfc1467ed4ca34a99b36d044aa7bc482f1604cfc2"
+        }
+      ]
+    },
+    {
+      "manifest": "docs/admin_portal/pack_2026-10-13/SHA256SUMS.txt",
+      "verified_entries": 5,
+      "entries": [
+        {
+          "file": "EquineSync_Admin_Portal_Build_Backlog_2026-10-13.csv",
+          "sha256": "bca0463b4f4ccd859533603cc34947e209dd4b4d3041daeab5f99ebe32205846"
+        },
+        {
+          "file": "EquineSync_Admin_Portal_Build_Plan_2026-10-13.md",
+          "sha256": "7073445f984c625d988a4eb7707d9d70b1df070299b738c6b0dc8ffb78519f45"
+        },
+        {
+          "file": "EquineSync_Admin_Portal_Gate_Register_2026-10-13.csv",
+          "sha256": "dbc155d792a957cbd6e305ddb0c5d0d71730293d07bc0c56de3820b549fce2c0"
+        },
+        {
+          "file": "EquineSync_Admin_Portal_Introduction_Prompt_2026-10-13.md",
+          "sha256": "134da575658026d883faa532f9a77eded94c3f89a32ecc9c900ca5429b83e09e"
+        },
+        {
+          "file": "README_START_HERE.md",
+          "sha256": "f09175f64f41331a5cf779a49a276393599caa64c4d1a0242c265f31bf400913"
+        }
+      ]
+    },
+    {
+      "manifest": "docs/admin_portal/reviews/codex_2026-10-13/SHA256SUMS.txt",
+      "verified_entries": 5,
+      "entries": [
+        {
+          "file": "Claude_Code_APG00_Review_Followup_2026-10-13.md",
+          "sha256": "3be46d16774e317225cddc7c4eff9cd5c585c84671b88dfc284d2fa9788cd9fc"
+        },
+        {
+          "file": "EquineSync_APG00_Codex_Review_2026-10-13.md",
+          "sha256": "4903a7ce26004b2e7cab8ca376cbe35210d150d26dc8dc55fe9498af237f9d48"
+        },
+        {
+          "file": "EquineSync_APG00_Codex_Review_Checks_2026-10-13.txt",
+          "sha256": "ec5e62a0fd16e8cf38f4610274e04189fb4c0e33420f606992733714f6edc920"
+        },
+        {
+          "file": "EquineSync_APG00_Codex_Review_Checks_2026-10-13.xml",
+          "sha256": "df4c3bd8f3e5f19cb32dbce6821be7e5dc1e15a4388f8cdc9b487e875b1771c6"
+        },
+        {
+          "file": "EquineSync_APG00_Codex_Review_Evidence_2026-10-13.json",
+          "sha256": "51685f31b8c98fc68738dea0a77d33befc3822a0e389bd98dac657bcfe643b20"
+        }
+      ]
+    },
+    {
+      "manifest": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/SHA256SUMS.txt",
+      "verified_entries": 11,
+      "entries": [
+        {
+          "file": "EquineSync_P01A_Codex_Review_fbbed31_2026-10-13.md",
+          "sha256": "698ae5fcc96feb49ee89d5e2bbf1c6e03cf69884521f0ca1abf1cbbc4c8afce5"
+        },
+        {
+          "file": "Claude_Code_P01A_Codex_Review_Followup_2026-10-13.md",
+          "sha256": "564c4323dc16d19d9636efd9d955ab69db12a173073221dd9690d8dc8803d8f7"
+        },
+        {
+          "file": "EquineSync_P01A_Codex_regression_fbbed31_2026-10-13.xml",
+          "sha256": "a1360d2b7923e6e6e1d9fbf7af8a12c767cf1a6eb75ce0f029133af8aae3a6f4"
+        },
+        {
+          "file": "EquineSync_P01A_Codex_regression_fbbed31_2026-10-13.log",
+          "sha256": "84bdd424ffeea4c9960ee5faea2f1ef3470dc82f1c61fa137c27f196b7431c30"
+        },
+        {
+          "file": "EquineSync_P01A_Codex_mutation_fbbed31_2026-10-13.xml",
+          "sha256": "bda013eda7ed35639c6fcc0d26c6a16791de6bcacb194b6408d621216c3d4ea4"
+        },
+        {
+          "file": "EquineSync_P01A_Codex_mutation_fbbed31_2026-10-13.log",
+          "sha256": "1876d74053eb4863dbab760d8a37f1ed893a8d4460990c0be5e2c24361fa5c59"
+        },
+        {
+          "file": "EquineSync_P01A_Codex_apg00_fbbed31_2026-10-13.xml",
+          "sha256": "ae83ead54182b5556115d7714ca89ffe9d8de1e9995376339c4699b221d7dc80"
+        },
+        {
+          "file": "EquineSync_P01A_Codex_apg00_fbbed31_2026-10-13.log",
+          "sha256": "0d4fb30da5d2d6033bcb06e8f2d1a31443d596b01b343c694f5febb80cb752c7"
+        },
+        {
+          "file": "P01A_Codex_run_checks.py",
+          "sha256": "72711b551c59ffd87472f073bfee776cfcb532d52e6f64676089af668b8adfdf"
+        },
+        {
+          "file": "P01A_Codex_mutate_assist.py",
+          "sha256": "6c53eb8cd088422b6da08af183ed8ef196d77e01d7a9e7b3e6dbba89b786d3c0"
+        },
+        {
+          "file": "EquineSync_P01A_Codex_Review_fbbed31_Evidence_2026-10-13.json",
+          "sha256": "83a1a729dedb9a55aa3d7dbc84d62344a60399e293b0a63fed2d22322799936c"
+        }
+      ]
+    },
+    {
+      "manifest": "docs/admin_portal/reviews/codex_pr401_approval_e21aed4_2026-10-13/SHA256SUMS.txt",
+      "verified_entries": 12,
+      "entries": [
+        {
+          "file": "EquineSync_PR401_Codex_Approval_e21aed4_2026-10-13.md",
+          "sha256": "a1768a62e83462082ca46f926a22021558cbf12022ef8152e96c6f9dc20ce1a3"
+        },
+        {
+          "file": "Claude_Code_PR401_Approved_e21aed4_Next_Steps_2026-10-13.md",
+          "sha256": "97f94f3898c87a9d5326252f47f99af69cedc6b30526a57eff5a41fb477df269"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Approval_e21aed4_Checks_2026-10-13.log",
+          "sha256": "4a3c52dec1037129c0017ab545f65cd47ea3a579c9bd06317219428b0f4c8174"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Approval_e21aed4_Checks_2026-10-13.xml",
+          "sha256": "778ddb9b242359f5d3402dee9e2943929554bad9e15886b38d24371e1b2560a7"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Approval_e21aed4_Dry_Run_2026-10-13.txt",
+          "sha256": "6512f8d9a5a9ffe47dd8bb77af9943dfc429206af0b89cfc0af1416af8715d83"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Approval_e21aed4_Cleanup_Probes.py",
+          "sha256": "473da07eba81a27d7c4cc6e42e6686437099fbc1d274a2789ded067ac2f393e4"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Approval_e21aed4_Cleanup_Probes_2026-10-13.json",
+          "sha256": "45d40305d4982ed5789fccceabaab0ac9d6098a1b1400e814081a0d6176d387e"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Approval_e21aed4_Session_Evaluator_Probes.py",
+          "sha256": "9d77a3eb8ac5414e44a3570292d4221bc3ff3c8d4ef6153f1be9c0207884be82"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Approval_e21aed4_Session_Evaluator_Probes_2026-10-13.json",
+          "sha256": "eaad8fb36764e50252150ea38e76ed49cfc55d055a21dfa0441d05c7cf29f94c"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Approval_e21aed4_Prior_Probe_Definitions.py",
+          "sha256": "9a64fd7ad2a828a8c6b1dd531e11aaf54a396983f191b6f20ec49ec4c2939ea2"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Approval_e21aed4_Evidence_2026-10-13.json",
+          "sha256": "145405e690b00bda9148ec7812489eb38b29cc08155f572a3292afa272974fc7"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Approval_e21aed4_Pack_README.txt",
+          "sha256": "3f8ba7772f4c2e170a4f1a6209ef9bce9996852ca9e86f85a3c8ac08eb7b4825"
+        }
+      ]
+    },
+    {
+      "manifest": "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/SHA256SUMS.txt",
+      "verified_entries": 5,
+      "entries": [
+        {
+          "file": "EquineSync_PR401_Codex_Delta_Review_d67a060_2026-10-13.md",
+          "sha256": "68ae7157414d2f95839eb5a3c0862d9e04206bda211b2aee91409395fcf0e633"
+        },
+        {
+          "file": "Claude_Code_PR401_Codex_Delta_Followup_2026-10-13.md",
+          "sha256": "7987e4b3809db0b34038e561c49be7a8016ae91a44c806f52a5b7ec802254fb1"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Checks_256b047_2026-10-13.xml",
+          "sha256": "bcba285666498f2e800be8a637e20bddd87c6c986b71f5de880a347212945a8e"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Checks_256b047_2026-10-13.log",
+          "sha256": "cb2420c5b00be150d70398b8591b8af45936179f710aa95611631d668871edcd"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Delta_Evidence_d67a060_2026-10-13.json",
+          "sha256": "5f9b841db7aa2f56e7b770a7d029f835cc4ef654a079abba48e2c7f789351ae8"
+        }
+      ]
+    },
+    {
+      "manifest": "docs/admin_portal/reviews/codex_pr401_rereview_5d7958a_2026-10-13/SHA256SUMS.txt",
+      "verified_entries": 13,
+      "entries": [
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_5d7958a_2026-10-13.md",
+          "sha256": "586d01cee95c49ccee1acae2adbbee2fba1391b540801349d2b1da5cb2117455"
+        },
+        {
+          "file": "Claude_Code_PR401_Codex_Rereview_5d7958a_Followup_2026-10-13.md",
+          "sha256": "8cf9417c47c94d35ebf64dd92bcdf158c5ea1d4d50db8c8aab2f5e2d46a7dbd6"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_5d7958a_Checks_2026-10-13.log",
+          "sha256": "a39f2614208684f136e8ac49e4a819e80c9d6fb08920e160e75d841ccfc54b0a"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_5d7958a_Checks_2026-10-13.xml",
+          "sha256": "582d6e65c3841589ddf5ea596ecaca2ce7382a79a4f9ec9cc960df99ed4aa338"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_5d7958a_Dry_Run_2026-10-13.txt",
+          "sha256": "c7e3369caa1016e196247e9d3a9ccf154521f49c5399a0fcc29adbae2881de1c"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_5d7958a_Security_Probes.py",
+          "sha256": "77c2c0bb7296292b7cd49c2802ee786bd12ef6a3e1da023f9e3de2845b8f805b"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_5d7958a_Security_Probes_2026-10-13.json",
+          "sha256": "8ec511a3c341678f3a1ebd7e5422da73c0e6a07225f8b191297f74c5e0498cd9"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_5d7958a_Interruption_Probe.py",
+          "sha256": "942cf3b67dc9ac0f4b0e695259d12f9dcb6ce94daa701ddc722bf1c4b32fae5e"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_5d7958a_Interruption_Probe_2026-10-13.json",
+          "sha256": "5c55c8df596ccfc9f0ef8af43e46a09e15821444d905ee9f07bd19880c95dc32"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_5d7958a_Session_Probes.py",
+          "sha256": "9a64fd7ad2a828a8c6b1dd531e11aaf54a396983f191b6f20ec49ec4c2939ea2"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_5d7958a_Session_Probes_2026-10-13.json",
+          "sha256": "215271abfd5ef7a8396dee369548c043a7b173f194c4822666b98f7b3c522d0b"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_5d7958a_Evidence_2026-10-13.json",
+          "sha256": "7a8c1e050ac7854702d68e65d3e818927266e7e9666f8028a963945aa77dddfb"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_5d7958a_Pack_README.txt",
+          "sha256": "440bf81d47daca396b6df30c7b7ccf73dca7fb3797849f2fcb377108e99598f7"
+        }
+      ]
+    },
+    {
+      "manifest": "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/SHA256SUMS.txt",
+      "verified_entries": 11,
+      "entries": [
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_cf83743_2026-10-13.md",
+          "sha256": "ea84d75f160df235140d0c2b0c59cedeffd42e63aec32eea2fa2ea1bdc3819fd"
+        },
+        {
+          "file": "Claude_Code_PR401_Codex_Rereview_cf83743_Followup_2026-10-13.md",
+          "sha256": "3767f864a549a8ff6afd16ae8710502ac844c11c3f02bcebecc487f577fec273"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_cf83743_Checks_2026-10-13.log",
+          "sha256": "1879735e9b7f281fc2183077f2bdd7d7d16ec233751813e394881107d12fcdc3"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_cf83743_Checks_2026-10-13.xml",
+          "sha256": "8401b837485d336e0f579c0a3e838bcdce4cee40d0785d828fcaaeadf9e7b508"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_cf83743_Dry_Run_2026-10-13.txt",
+          "sha256": "914fa9f5526c7d3c72ab84e0c0f6a673fd367dc41a719ae7880a12e5f41e03b6"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_cf83743_Security_Probes.py",
+          "sha256": "9dbfb7d9cc4d32c7a6d54d2c3efa170ce4230335a34050714912ded08ad98a25"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_cf83743_Security_Probes_2026-10-13.json",
+          "sha256": "dd32ba72e36cb45564efab28cc424084078fea7096b289ee107134667e10c2ed"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_cf83743_Evaluator_Probes.py",
+          "sha256": "228384233a4b3bdacaf055b76a74b83a3cac69f911af60754e26e3ca5c0db575"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_cf83743_Evaluator_Probes_2026-10-13.json",
+          "sha256": "88743ec8aac364109116eed5a6a69afed6c6f330082ccece08b40c97e413a9c2"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_cf83743_Evidence_2026-10-13.json",
+          "sha256": "a991ffafc8ec670374cb5503501469440d9464a0dc9c5d542a2b2a82a9f32b81"
+        },
+        {
+          "file": "EquineSync_PR401_Codex_Rereview_cf83743_Pack_README.txt",
+          "sha256": "a09584751a9fa337587e7556cadd6cd869ad66c229583c573659cd5d2f1576f5"
+        }
+      ]
+    },
+    {
+      "manifest": "docs/admin_portal/reviews/codex_pr402_7d125f6_2026-10-13/SHA256SUMS.txt",
+      "verified_entries": 15,
+      "entries": [
+        {
+          "file": "Claude_Code_PR402_7d125f6_Records_Followup_2026-10-13.md",
+          "sha256": "fd6da26c164f9e8c77d6184863570c76a5b0ef9f4fb393e24948151a3cccd633"
+        },
+        {
+          "file": "EquineSync_PR402_Codex_Review_7d125f6_2026-10-13.md",
+          "sha256": "f3631672650875368e0dd45cd0ef599e101a9e71e5c96d1dba060b56ef2a47cf"
+        },
+        {
+          "file": "EquineSync_PR402_Codex_Review_7d125f6_Evidence_2026-10-13.json",
+          "sha256": "e0d11071020aae1afb895e8264a10fcb090e994b8f0dc37c0e9e4b9419a1cbea"
+        },
+        {
+          "file": "README.txt",
+          "sha256": "5ee402c83d8a51bcff8dec332ed28eb3e89f874b1d36f2e019982535852b5df7"
+        },
+        {
+          "file": "guards.log",
+          "sha256": "3ce3e60033f627a70647eecd57b2ba1466b7e4a88a81947798a9cdd5e0bed09e"
+        },
+        {
+          "file": "guards.xml",
+          "sha256": "475a21304bc4f694d48ab83a8992556ee0fd1520be60c56f7f9ecc34ea69e0e7"
+        },
+        {
+          "file": "guards_metadata.json",
+          "sha256": "dc8c2c4534b24d4f0924472f9297320346f020c251014b3d7a67ac21a0196a04"
+        },
+        {
+          "file": "manifest_consistency.json",
+          "sha256": "115bfaab8c900a66d2e0c32fcaf08e6bba72bf9f26b6611c95049409b29c3b60"
+        },
+        {
+          "file": "manifest_consistency.py",
+          "sha256": "f2b9bbb240f9980bb9ae12ca435b1737638e22674059c6bc04fd0bbe3d493a47"
+        },
+        {
+          "file": "original_staging_evidence/P01-A_STAGING_MANIFEST_20261013T181106Z.json",
+          "sha256": "819fc9b99851145411f7836ef504da3f75bc22c920b94f7956ed4d8a61ce1528"
+        },
+        {
+          "file": "original_staging_evidence/P01-A_STAGING_MANIFEST_20261013T181716Z.json",
+          "sha256": "48c6affc3435297356e55ba817eb8d590e7d8b525c284b9d8bb00b6715860117"
+        },
+        {
+          "file": "original_staging_evidence/P01-A_STAGING_MANIFEST_20261013T182304Z.json",
+          "sha256": "ad853b12aa07da7255273a7e9493bb5fd6e5f450a8dfd42bff3683fab8b5cb59"
+        },
+        {
+          "file": "original_staging_evidence/P01-A_STAGING_SPECIMENS_2026-10-13.md",
+          "sha256": "bfdbf2235ee61075c62847ec8686606e5bd145281c3b5bdfa181258140f9e202"
+        },
+        {
+          "file": "run_checks_original.py",
+          "sha256": "72711b551c59ffd87472f073bfee776cfcb532d52e6f64676089af668b8adfdf"
+        },
+        {
+          "file": "security_review_checks.json",
+          "sha256": "12d02483e30a95defe704b399389d6dd9b425748e0a37ce02c7b1a7bc35439e6"
+        }
+      ]
+    },
+    {
+      "manifest": "docs/admin_portal/reviews/codex_rereview_efe7ab1_2026-10-13/SHA256SUMS.txt",
+      "verified_entries": 4,
+      "entries": [
+        {
+          "file": "EquineSync_APG00_Codex_Rereview_efe7ab1_2026-10-13.md",
+          "sha256": "203e45e84d16b23bdebc0576ddc70237c12bd02b3a8bd7ef4ea57b5fb01ef843"
+        },
+        {
+          "file": "Claude_Code_APG00_Rereview_Followup_2026-10-13.md",
+          "sha256": "15abac1434bed0c969feb6807ff948665341ff0d11a9fbfabbb6b6425e8c4286"
+        },
+        {
+          "file": "EquineSync_APG00_Codex_Rereview_efe7ab1_Evidence_2026-10-13.json",
+          "sha256": "f5bfbc2905fd08017b513d331008cb12e919ad20be8d8de564369ff9bb38ed38"
+        },
+        {
+          "file": "EquineSync_APG00_Codex_Rereview_efe7ab1_Checks_2026-10-13.xml",
+          "sha256": "acdf8b479a6a4af39c8db4bc74fc630f6c4f5f24e4c5cbe06ff7e7736b5f45db"
+        }
+      ]
+    }
+  ],
+  "checksum_manifest_count": 10,
+  "checksum_entry_count": 86,
+  "preexisting_pack_review_helper_files_unchanged_from_base": 80,
+  "new_pack_zip": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR402_Codex_Review_7d125f6_Pack_2026-10-13.zip",
+  "new_pack_zip_sha256": "ea34c32a103a6d296476c98bfba82eb2b36cb7f04df6931d7ce5940774a3f436",
+  "new_pack_members": [
+    {
+      "file": "EquineSync_PR402_Codex_Review_7d125f6_2026-10-13.md",
+      "sha256": "f3631672650875368e0dd45cd0ef599e101a9e71e5c96d1dba060b56ef2a47cf",
+      "same_as_original_zip_member": true
+    },
+    {
+      "file": "Claude_Code_PR402_7d125f6_Records_Followup_2026-10-13.md",
+      "sha256": "fd6da26c164f9e8c77d6184863570c76a5b0ef9f4fb393e24948151a3cccd633",
+      "same_as_original_zip_member": true
+    },
+    {
+      "file": "EquineSync_PR402_Codex_Review_7d125f6_Evidence_2026-10-13.json",
+      "sha256": "e0d11071020aae1afb895e8264a10fcb090e994b8f0dc37c0e9e4b9419a1cbea",
+      "same_as_original_zip_member": true
+    },
+    {
+      "file": "guards.log",
+      "sha256": "3ce3e60033f627a70647eecd57b2ba1466b7e4a88a81947798a9cdd5e0bed09e",
+      "same_as_original_zip_member": true
+    },
+    {
+      "file": "guards.xml",
+      "sha256": "475a21304bc4f694d48ab83a8992556ee0fd1520be60c56f7f9ecc34ea69e0e7",
+      "same_as_original_zip_member": true
+    },
+    {
+      "file": "guards_metadata.json",
+      "sha256": "dc8c2c4534b24d4f0924472f9297320346f020c251014b3d7a67ac21a0196a04",
+      "same_as_original_zip_member": true
+    },
+    {
+      "file": "manifest_consistency.py",
+      "sha256": "f2b9bbb240f9980bb9ae12ca435b1737638e22674059c6bc04fd0bbe3d493a47",
+      "same_as_original_zip_member": true
+    },
+    {
+      "file": "manifest_consistency.json",
+      "sha256": "115bfaab8c900a66d2e0c32fcaf08e6bba72bf9f26b6611c95049409b29c3b60",
+      "same_as_original_zip_member": true
+    },
+    {
+      "file": "security_review_checks.json",
+      "sha256": "12d02483e30a95defe704b399389d6dd9b425748e0a37ce02c7b1a7bc35439e6",
+      "same_as_original_zip_member": true
+    },
+    {
+      "file": "run_checks_original.py",
+      "sha256": "72711b551c59ffd87472f073bfee776cfcb532d52e6f64676089af668b8adfdf",
+      "same_as_original_zip_member": true
+    },
+    {
+      "file": "original_staging_evidence/P01-A_STAGING_MANIFEST_20261013T181106Z.json",
+      "sha256": "819fc9b99851145411f7836ef504da3f75bc22c920b94f7956ed4d8a61ce1528",
+      "same_as_original_zip_member": true
+    },
+    {
+      "file": "original_staging_evidence/P01-A_STAGING_MANIFEST_20261013T181716Z.json",
+      "sha256": "48c6affc3435297356e55ba817eb8d590e7d8b525c284b9d8bb00b6715860117",
+      "same_as_original_zip_member": true
+    },
+    {
+      "file": "original_staging_evidence/P01-A_STAGING_MANIFEST_20261013T182304Z.json",
+      "sha256": "ad853b12aa07da7255273a7e9493bb5fd6e5f450a8dfd42bff3683fab8b5cb59",
+      "same_as_original_zip_member": true
+    },
+    {
+      "file": "original_staging_evidence/P01-A_STAGING_SPECIMENS_2026-10-13.md",
+      "sha256": "bfdbf2235ee61075c62847ec8686606e5bd145281c3b5bdfa181258140f9e202",
+      "same_as_original_zip_member": true
+    },
+    {
+      "file": "README.txt",
+      "sha256": "5ee402c83d8a51bcff8dec332ed28eb3e89f874b1d36f2e019982535852b5df7",
+      "same_as_original_zip_member": true
+    },
+    {
+      "file": "SHA256SUMS.txt",
+      "sha256": "5930b4a1d7d5ec82ec7c3be6a08dc71a8eac39ddba03ca9d9f6c431f72b57819",
+      "same_as_original_zip_member": true
+    }
+  ],
+  "new_pack_member_count": 16,
+  "new_pack_membership_exact": true,
+  "N-E02": {
+    "status": "resolved",
+    "evidence": "P01-A_STAGING_SPECIMENS_2026-10-13.md:20-21 explicitly states underlying 401 cause not established. Earlier vault-item use against financial-assurance staging is grounded in backend/scripts/stead_gate_d_capture.py:14,158."
+  },
+  "N-E03": {
+    "status": "resolved",
+    "evidence": "P01-A_STAGING_SPECIMENS_2026-10-13.md:13-14 distinguishes the capture launcher, provisioning/audit/bootstrap helpers, read-only Render lookup and superseded log helper; source at 7d125f6 unchanged and not executed; archiving expressly is not reuse approval."
+  },
+  "findings_in_assigned_scope": []
+}

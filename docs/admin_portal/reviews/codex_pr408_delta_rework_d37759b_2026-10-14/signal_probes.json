@@ -1,0 +1,2087 @@
+{
+  "head": "d37759b5eccf21593235074e68789be7ebe0858b",
+  "source": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/scripts/apg_staging_operator_verify.py",
+  "source_sha256": "33a57ad7206cd8cf7faa08256a1dafbebb046818ce6f54c86fb7124998d9ef00",
+  "python": "3.11.16 (main, Aug 12 2026, 23:03:19) [Clang 21.0.0 (clang-2100.1.1.101)]",
+  "scope": "Real OS signals sent only to locally spawned fake-service subprocesses; no network or real DB. Most deferral timers use 0.2s; one uses production default20s. Late insertion uses a local fake-server thread after client cancellation.",
+  "cases": [
+    {
+      "name": "portal_SIGINT",
+      "phase": "portal",
+      "signals": [
+        "SIGINT"
+      ],
+      "events_seen": [
+        "portal",
+        "cleanup"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T11:39:32+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "login_user_email",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "logout_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "session_revoked",
+              "result": "PASS",
+              "detail": "confirmed"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGINT"
+              ]
+            }
+          ],
+          "diagnostics": [],
+          "session": {
+            "state": "confirmed",
+            "attributed_rows": 1,
+            "logout_http": 200
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "finished_at": "2026-10-14T11:39:33+00:00",
+          "passed": false
+        },
+        "events": [
+          "portal",
+          "cleanup"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": true,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.5048436249780934,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "login_response_SIGINT",
+      "phase": "login_response",
+      "signals": [
+        "SIGINT"
+      ],
+      "events_seen": [
+        "login_response",
+        "cleanup"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "sign-in in flight; interrupt deferred until its response or 0.2s\n",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T11:39:33+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "login_user_email",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "logout_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "session_revoked",
+              "result": "PASS",
+              "detail": "confirmed"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGINT"
+              ]
+            }
+          ],
+          "diagnostics": [],
+          "session": {
+            "state": "confirmed",
+            "attributed_rows": 1,
+            "logout_http": 200
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "finished_at": "2026-10-14T11:39:33+00:00",
+          "passed": false
+        },
+        "events": [
+          "login_response",
+          "cleanup"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": true,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.6049459579808172,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "second_SIGINT",
+      "phase": "portal_then_cleanup",
+      "signals": [
+        "SIGINT",
+        "SIGINT"
+      ],
+      "events_seen": [
+        "portal",
+        "cleanup"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "cleanup in progress; interrupt noted, cleanup continues\n",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T11:39:33+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "login_user_email",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "logout_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "session_revoked",
+              "result": "PASS",
+              "detail": "confirmed"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGINT",
+                "SIGINT"
+              ]
+            }
+          ],
+          "diagnostics": [],
+          "session": {
+            "state": "confirmed",
+            "attributed_rows": 1,
+            "logout_http": 200
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "finished_at": "2026-10-14T11:39:34+00:00",
+          "passed": false
+        },
+        "events": [
+          "portal",
+          "cleanup"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": true,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.5038127500156406,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "portal_SIGTERM",
+      "phase": "portal",
+      "signals": [
+        "SIGTERM"
+      ],
+      "events_seen": [
+        "portal",
+        "cleanup"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T11:39:34+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "login_user_email",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "logout_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "session_revoked",
+              "result": "PASS",
+              "detail": "confirmed"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGTERM"
+              ]
+            }
+          ],
+          "diagnostics": [],
+          "session": {
+            "state": "confirmed",
+            "attributed_rows": 1,
+            "logout_http": 200
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "finished_at": "2026-10-14T11:39:34+00:00",
+          "passed": false
+        },
+        "events": [
+          "portal",
+          "cleanup"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": true,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.5035496249911375,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "login_response_SIGTERM",
+      "phase": "login_response",
+      "signals": [
+        "SIGTERM"
+      ],
+      "events_seen": [
+        "login_response",
+        "cleanup"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "sign-in in flight; interrupt deferred until its response or 0.2s\n",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T11:39:35+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "login_user_email",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "logout_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "session_revoked",
+              "result": "PASS",
+              "detail": "confirmed"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGTERM"
+              ]
+            }
+          ],
+          "diagnostics": [],
+          "session": {
+            "state": "confirmed",
+            "attributed_rows": 1,
+            "logout_http": 200
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "finished_at": "2026-10-14T11:39:35+00:00",
+          "passed": false
+        },
+        "events": [
+          "login_response",
+          "cleanup"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": true,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.6049385419755708,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "second_SIGTERM",
+      "phase": "portal_then_cleanup",
+      "signals": [
+        "SIGINT",
+        "SIGTERM"
+      ],
+      "events_seen": [
+        "portal",
+        "cleanup"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "cleanup in progress; interrupt noted, cleanup continues\n",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T11:39:35+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "login_user_email",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "logout_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "session_revoked",
+              "result": "PASS",
+              "detail": "confirmed"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGINT",
+                "SIGTERM"
+              ]
+            }
+          ],
+          "diagnostics": [],
+          "session": {
+            "state": "confirmed",
+            "attributed_rows": 1,
+            "logout_http": 200
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "finished_at": "2026-10-14T11:39:36+00:00",
+          "passed": false
+        },
+        "events": [
+          "portal",
+          "cleanup"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": true,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.5039929999911692,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "portal_SIGHUP",
+      "phase": "portal",
+      "signals": [
+        "SIGHUP"
+      ],
+      "events_seen": [
+        "portal",
+        "cleanup"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T11:39:36+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "login_user_email",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "logout_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "session_revoked",
+              "result": "PASS",
+              "detail": "confirmed"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGHUP"
+              ]
+            }
+          ],
+          "diagnostics": [],
+          "session": {
+            "state": "confirmed",
+            "attributed_rows": 1,
+            "logout_http": 200
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "finished_at": "2026-10-14T11:39:36+00:00",
+          "passed": false
+        },
+        "events": [
+          "portal",
+          "cleanup"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": true,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.5049959580064751,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "login_response_SIGHUP",
+      "phase": "login_response",
+      "signals": [
+        "SIGHUP"
+      ],
+      "events_seen": [
+        "login_response",
+        "cleanup"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "sign-in in flight; interrupt deferred until its response or 0.2s\n",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T11:39:37+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "login_user_email",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "logout_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "session_revoked",
+              "result": "PASS",
+              "detail": "confirmed"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGHUP"
+              ]
+            }
+          ],
+          "diagnostics": [],
+          "session": {
+            "state": "confirmed",
+            "attributed_rows": 1,
+            "logout_http": 200
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "finished_at": "2026-10-14T11:39:37+00:00",
+          "passed": false
+        },
+        "events": [
+          "login_response",
+          "cleanup"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": true,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.6066180409980007,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "second_SIGHUP",
+      "phase": "portal_then_cleanup",
+      "signals": [
+        "SIGINT",
+        "SIGHUP"
+      ],
+      "events_seen": [
+        "portal",
+        "cleanup"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "cleanup in progress; interrupt noted, cleanup continues\n",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T11:39:37+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "login_user_email",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "logout_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "session_revoked",
+              "result": "PASS",
+              "detail": "confirmed"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGINT",
+                "SIGHUP"
+              ]
+            }
+          ],
+          "diagnostics": [],
+          "session": {
+            "state": "confirmed",
+            "attributed_rows": 1,
+            "logout_http": 200
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "finished_at": "2026-10-14T11:39:38+00:00",
+          "passed": false
+        },
+        "events": [
+          "portal",
+          "cleanup"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": true,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.5046124159998726,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "preflight_SIGINT",
+      "phase": "preflight",
+      "signals": [
+        "SIGINT"
+      ],
+      "events_seen": [
+        "preflight"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T11:39:38+00:00",
+          "checks": [
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGINT"
+              ]
+            }
+          ],
+          "diagnostics": [],
+          "session": {
+            "state": "not_started"
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": "not compared: interrupted before the baseline was taken"
+          },
+          "finished_at": "2026-10-14T11:39:38+00:00",
+          "passed": false
+        },
+        "events": [
+          "preflight"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": false,
+        "logout_attempted": false,
+        "this_session_created": false,
+        "this_session_revoked": null,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.0023585409799125046,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "first_during_cleanup_SIGTERM",
+      "phase": "cleanup_only",
+      "signals": [
+        "SIGTERM"
+      ],
+      "events_seen": [
+        "cleanup"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "cleanup in progress; interrupt noted, cleanup continues\n",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T11:39:38+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "login_user_email",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "PASS",
+              "detail": ""
+            },
+            {
+              "name": "portal_me_http_403",
+              "result": "PASS",
+              "detail": 403
+            },
+            {
+              "name": "assist_search_http_403",
+              "result": "PASS",
+              "detail": 403
+            },
+            {
+              "name": "logout_http_200",
+              "result": "PASS",
+              "detail": 200
+            },
+            {
+              "name": "session_revoked",
+              "result": "PASS",
+              "detail": "confirmed"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGTERM"
+              ]
+            }
+          ],
+          "diagnostics": [],
+          "session": {
+            "state": "confirmed",
+            "attributed_rows": 1,
+            "logout_http": 200
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "finished_at": "2026-10-14T11:39:39+00:00",
+          "passed": false
+        },
+        "events": [
+          "cleanup"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": true,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.5039591670210939,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "hung_login_short_bound_SIGINT",
+      "phase": "hung_login",
+      "signals": [
+        "SIGINT"
+      ],
+      "events_seen": [
+        "login_in_flight"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "sign-in in flight; interrupt deferred until its response or 0.2s\n",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T11:39:39+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "FAIL",
+              "detail": "no response"
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_user_email",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "session_revoked",
+              "result": "FAIL",
+              "detail": "confirmed"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGINT"
+              ]
+            }
+          ],
+          "diagnostics": [
+            {
+              "phase": "login",
+              "type": "DeferralExpired"
+            }
+          ],
+          "session": {
+            "state": "confirmed",
+            "attributed_rows": 1,
+            "reconciled_rows": 1
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "finished_at": "2026-10-14T11:39:39+00:00",
+          "passed": false
+        },
+        "events": [
+          "login_in_flight"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": false,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.20403983298456296,
+        "defer_seconds": 0.2
+      }
+    },
+    {
+      "name": "hung_login_default_bound_SIGTERM",
+      "phase": "hung_login_default_bound",
+      "signals": [
+        "SIGTERM"
+      ],
+      "events_seen": [
+        "login_in_flight"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "sign-in in flight; interrupt deferred until its response or 20s\n",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T11:39:39+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "FAIL",
+              "detail": "no response"
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_user_email",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "session_revoked",
+              "result": "FAIL",
+              "detail": "confirmed"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGTERM"
+              ]
+            }
+          ],
+          "diagnostics": [
+            {
+              "phase": "login",
+              "type": "DeferralExpired"
+            }
+          ],
+          "session": {
+            "state": "confirmed",
+            "attributed_rows": 1,
+            "reconciled_rows": 1
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "finished_at": "2026-10-14T11:39:59+00:00",
+          "passed": false
+        },
+        "events": [
+          "login_in_flight"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": false,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 20.015347417007433,
+        "defer_seconds": 20.0
+      }
+    },
+    {
+      "name": "late_insert_SIGINT",
+      "phase": "late_insert",
+      "signals": [
+        "SIGINT"
+      ],
+      "events_seen": [
+        "login_in_flight",
+        "server_insert_after_cleanup"
+      ],
+      "process_returncode": 130,
+      "timed_out": false,
+      "stderr": "sign-in in flight; interrupt deferred until its response or 0.2s\n",
+      "record": {
+        "code": 130,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "started_at": "2026-10-14T11:39:59+00:00",
+          "checks": [
+            {
+              "name": "preflight_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "preflight_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "login_http_200",
+              "result": "FAIL",
+              "detail": "no response"
+            },
+            {
+              "name": "login_no_mfa_challenge",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_access_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_refresh_token_present",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_user_id",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_user_email",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "login_no_platform_role",
+              "result": "FAIL",
+              "detail": null
+            },
+            {
+              "name": "login_session_attributed",
+              "result": "FAIL",
+              "detail": ""
+            },
+            {
+              "name": "session_revoked",
+              "result": "FAIL",
+              "detail": "no attributable session found"
+            },
+            {
+              "name": "after_account_identity",
+              "result": "PASS",
+              "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+            },
+            {
+              "name": "after_no_platform_role",
+              "result": "PASS",
+              "detail": null
+            },
+            {
+              "name": "after_no_new_active_sessions",
+              "result": "PASS",
+              "detail": 0
+            },
+            {
+              "name": "no_interrupt",
+              "result": "FAIL",
+              "detail": [
+                "SIGINT"
+              ]
+            }
+          ],
+          "diagnostics": [
+            {
+              "phase": "login",
+              "type": "DeferralExpired"
+            }
+          ],
+          "session": {
+            "state": "no attributable session found",
+            "attributed_rows": 0
+          },
+          "before": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1
+          },
+          "outcome": "interrupted",
+          "after": {
+            "user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a",
+            "platform_role": null,
+            "active_sessions": 1,
+            "new_active_sessions": 0
+          },
+          "finished_at": "2026-10-14T11:39:59+00:00",
+          "passed": false
+        },
+        "events": [
+          "login_in_flight",
+          "server_insert_after_cleanup"
+        ],
+        "db_closed": true,
+        "http_closed": true,
+        "login_attempted": true,
+        "logout_attempted": false,
+        "this_session_created": true,
+        "this_session_revoked": false,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.2037023750017397,
+        "defer_seconds": 0.2,
+        "late_row_explicit_recovery": {
+          "mode": "recover",
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "active_rows_found": 1,
+          "revoked_confirmed": 1,
+          "remaining_active": 0,
+          "outcome": "recovered"
+        },
+        "late_row_revoked_after_explicit_recovery": true
+      }
+    },
+    {
+      "name": "recover_SIGTERM",
+      "phase": "recover_signal",
+      "signals": [
+        "SIGTERM"
+      ],
+      "events_seen": [
+        "recovery_update"
+      ],
+      "process_returncode": 0,
+      "timed_out": false,
+      "stderr": "cleanup in progress; interrupt noted, cleanup continues\n",
+      "record": {
+        "code": 0,
+        "summary": {
+          "service_id": "srv-dac5ttp5efls73flnsgg",
+          "db_name": "equinesync_gate_d_app_development",
+          "api_origin": "https://equinesync-api-app-development.onrender.com",
+          "binding": {
+            "service_id": "srv-dac5ttp5efls73flnsgg",
+            "service_name": null,
+            "service_url": "https://equinesync-api-app-development.onrender.com",
+            "db_name": "equinesync_gate_d_app_development",
+            "mongo_host_fingerprint": "30dd3ac8bac8",
+            "local_uri_supplied": false
+          },
+          "mode": "recover",
+          "run_id": "0123456789abcdef0123456789abcdef",
+          "active_rows_found": 1,
+          "revoked_confirmed": 1,
+          "remaining_active": 0,
+          "outcome": "recovered",
+          "passed": true
+        },
+        "events": [
+          "recovery_update"
+        ],
+        "db_closed": true,
+        "http_closed": false,
+        "login_attempted": false,
+        "logout_attempted": false,
+        "this_session_created": true,
+        "this_session_revoked": true,
+        "unrelated_session_unchanged": true,
+        "elapsed_seconds": 0.5040232909959741,
+        "defer_seconds": 0.2
+      }
+    }
+  ]
+}

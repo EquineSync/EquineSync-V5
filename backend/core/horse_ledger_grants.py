@@ -580,8 +580,10 @@ async def horse_owner_user(db, horse: Dict[str, Any]) -> Optional[Dict[str, Any]
     owner_id = _horse_owner_id(horse)
     if not owner_id:
         return None
+    # Inclusion-only (SR-01). minor_status is read so platform_assist.horse_view can classify the read
+    # (P01-I, F-P01A-1); request_removal's account-standing check does not use it.
     return await db.users.find_one({"id": owner_id}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1, "email": 1,
-                                                       "full_name": 1})
+                                                       "full_name": 1, "minor_status": 1})
 
 
 def new_removal_request(*, horse: Dict[str, Any], initiator: Dict[str, Any], initiator_role: str,

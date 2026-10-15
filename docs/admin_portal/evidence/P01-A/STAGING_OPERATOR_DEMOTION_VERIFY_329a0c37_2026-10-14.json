@@ -1,0 +1,43 @@
+{
+ "service_id": "srv-dac5ttp5efls73flnsgg",
+ "db_name": "equinesync_gate_d_app_development",
+ "api_origin": "https://equinesync-api-app-development.onrender.com",
+ "binding": {
+  "service_id": "srv-dac5ttp5efls73flnsgg",
+  "service_name": "equinesync-api-app-development",
+  "service_url": "https://equinesync-api-app-development.onrender.com",
+  "db_name": "equinesync_gate_d_app_development",
+  "mongo_host_fingerprint": "1b26af1c8d5b",
+  "local_uri_supplied": false
+ },
+ "run_id": "329a0c37707c4235aac8fdf1fa168154",
+ "started_at": "2026-10-14T13:59:21+00:00",
+ "checks": [
+  {"name": "preflight_account_identity", "result": "PASS", "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"},
+  {"name": "preflight_no_platform_role", "result": "PASS", "detail": null},
+  {"name": "login_http_200", "result": "PASS", "detail": 200},
+  {"name": "login_no_mfa_challenge", "result": "PASS", "detail": ""},
+  {"name": "login_access_token_present", "result": "PASS", "detail": ""},
+  {"name": "login_refresh_token_present", "result": "PASS", "detail": ""},
+  {"name": "login_user_id", "result": "PASS", "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"},
+  {"name": "login_user_email", "result": "PASS", "detail": ""},
+  {"name": "login_no_platform_role", "result": "PASS", "detail": null},
+  {"name": "login_session_attributed", "result": "PASS", "detail": ""},
+  {"name": "portal_me_http_403", "result": "PASS", "detail": 403},
+  {"name": "assist_search_http_403", "result": "PASS", "detail": 403},
+  {"name": "logout_http_200", "result": "PASS", "detail": 200},
+  {"name": "session_revoked", "result": "PASS", "detail": "confirmed"},
+  {"name": "after_account_identity", "result": "PASS", "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"},
+  {"name": "after_no_platform_role", "result": "PASS", "detail": null},
+  {"name": "after_no_new_active_sessions", "result": "PASS", "detail": 0},
+  {"name": "no_interrupt", "result": "PASS", "detail": ""}
+ ],
+ "diagnostics": [],
+ "session": {"state": "confirmed", "attributed_rows": 1, "logout_http": 200},
+ "before": {"user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a", "platform_role": null, "active_sessions": 0},
+ "outcome": "probed",
+ "after": {"user_id": "2fc5f52d-194f-4f20-b6f0-8811d11e799a", "platform_role": null, "active_sessions": 0, "new_active_sessions": 0},
+ "finished_at": "2026-10-14T13:59:24+00:00",
+ "passed": true,
+ "_record_note": "Printed summary of backend/scripts/apg_staging_operator_verify.py (main a0abf68) as pasted by the Founder into the builder session on 14 Oct 2026; exit status 0. Checks array reformatted one per line; values unchanged."
+}

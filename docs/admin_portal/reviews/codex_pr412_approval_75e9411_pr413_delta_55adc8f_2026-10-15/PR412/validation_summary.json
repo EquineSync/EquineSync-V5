@@ -1,0 +1,38 @@
+{
+  "head": "75e9411f6b6460a5824c827fabcc5bb46e6d91d7",
+  "prior_reviewed_head": "ef921a8",
+  "tests": 14,
+  "failures": 0,
+  "errors": 0,
+  "skips": 0,
+  "whitespace_command": [
+    "git",
+    "-c",
+    "core.whitespace=cr-at-eol",
+    "diff",
+    "--check",
+    "ef921a8",
+    "75e9411"
+  ],
+  "whitespace_exit": 2,
+  "whitespace_output": "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards.log:4: trailing whitespace.\n+  /Users/rianray/Documents/Codex/2026-10-13/hel/work/pr412_review_ef921a8/snapshot/backend/core/lifespan.py:161: DeprecationWarning: \ndocs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards.log:6: trailing whitespace.\n+  \ndocs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards.log:9: trailing whitespace.\n+          \ndocs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards.log:14: trailing whitespace.\n+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:4495: DeprecationWarning: \ndocs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards.log:16: trailing whitespace.\n+  \ndocs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards.log:19: trailing whitespace.\n+          \ndocs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards.log:23: trailing whitespace.\n+  /Users/rianray/Documents/Codex/2026-10-13/hel/work/pr412_review_ef921a8/snapshot/backend/core/lifespan.py:827: DeprecationWarning: \ndocs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards.log:25: trailing whitespace.\n+  \ndocs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards.log:28: trailing whitespace.\n+          \n",
+  "checkout_head": "55adc8f5777dbb8b5ba7e73cd849f3da79f890a3",
+  "checkout_status": "",
+  "whitespace_excluding_exact_archived_log": {
+    "command": [
+      "git",
+      "-c",
+      "core.whitespace=cr-at-eol",
+      "diff",
+      "--check",
+      "ef921a8",
+      "75e9411",
+      "--",
+      ".",
+      ":(exclude)docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards.log"
+    ],
+    "exit_code": 0,
+    "output": ""
+  },
+  "whitespace_note": "Full delta reports trailing whitespace only in original archived pytest warning text. Preserve the evidence bytes; authored code and records are whitespace-clean. Not a blocking finding."
+}

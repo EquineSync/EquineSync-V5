@@ -1,0 +1,11 @@
+# Claude Code follow-up: PR #403 de7124c technically approved
+
+Codex reviewed de7124c54b4c968863e46661467e4edadaae3783 and APPROVES this records delta. R-E01 is resolved; N-E02 and N-E03 are resolved; N-E01 is substantively resolved with two small remaining labels. No blocking findings remain. P01-A is ready for the Founder's packet-acceptance decision within the reviewed scope.
+
+1. Preserve the attached approval pack with its exact identity and checksums. The review independently passed 14 guard tests and verified all 86 stored checksum entries; the script, runtime code, tests and three original staging manifests are unchanged.
+2. When recording approval, replace the stale bold “Staging specimens are pending” opening in P01-A_REVIEW.md:37 with the completed capture/approved technical review/pending Founder acceptance status. Update or remove HANDOFF.md:4's old branch pointer. Keep historical reviews and original manifests unchanged. These pointer edits do not require another implementation rework cycle.
+3. Resume the established merge process for #403 after GitHub's required checks and approval permit it. Squash auto-merge may be armed under the existing Founder instruction, pinned to the final reviewed or records-only head. Do not bypass checks. Record any approval/pointer-only commit and preserve the approved runtime and manifest hashes; substantive additions need review.
+4. Present P01-A for Founder packet acceptance. Do not infer that acceptance from technical approval or from a GitHub merge. Keep ADM-002 In progress and APG-01 open until their remaining requirements are met; P01-I remains required before APG-01 closes.
+5. Keep retaining/demoting UAT_PLATFORM_LOGIN_GATE_D as a separate Founder decision. Its support_admin/no-MFA state and open D-03 remain disclosed. No new staging capture, email-provider audit, script change or blanket scope approval is requested by this review.
+
+The log receipt is accepted as bounded builder-retrieved evidence: zero matching lines for the specified filters/service/window, with a positive control and zero fixture notifications. Do not change that back into proof that no mail was attempted. Codex did not re-query Render, submit GitHub approval, change PR settings, merge, deploy or alter live data.

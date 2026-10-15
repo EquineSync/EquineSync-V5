@@ -1,0 +1,240 @@
+{
+  "head": "0fc1595df0102c971ff15c6976a4e67334fa4b80",
+  "scope": "Local production frontend build, real AuthContext/router, synthetic Playwright API responses; external requests intercepted, no live backend.",
+  "checks": [
+    {
+      "name": "desktop_wrong_code_then_success",
+      "viewport": {
+        "width": 1365,
+        "height": 900
+      },
+      "requests": [
+        {
+          "path": "/api/auth/login",
+          "method": "POST",
+          "body": {
+            "email": "reviewer@equinesync.test",
+            "password": "synthetic-password"
+          }
+        },
+        {
+          "path": "/api/auth/mfa/verify",
+          "method": "POST",
+          "body": {
+            "challenge": "synthetic-challenge",
+            "code": "000000",
+            "remember_device": false
+          }
+        },
+        {
+          "path": "/api/auth/mfa/verify",
+          "method": "POST",
+          "body": {
+            "challenge": "synthetic-challenge",
+            "code": "123456",
+            "remember_device": false
+          }
+        },
+        {
+          "path": "/api/admin/portal/support",
+          "method": "GET",
+          "body": null
+        }
+      ],
+      "console_errors": [
+        "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+      ],
+      "page_errors": [],
+      "external_requests_intercepted": [
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2"
+      ],
+      "title": "EquineSync | Stable Operating Software",
+      "initial_url": "http://127.0.0.1:4315/admin/portal/login?redirect=%2Fadmin%2Fportal%2Fsupport",
+      "result": "PASS",
+      "final_url": "http://127.0.0.1:4315/admin/portal/support"
+    },
+    {
+      "name": "mobile_expired_retry_start_over",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "requests": [
+        {
+          "path": "/api/auth/login",
+          "method": "POST",
+          "body": {
+            "email": "reviewer@equinesync.test",
+            "password": "synthetic-password"
+          }
+        },
+        {
+          "path": "/api/auth/mfa/verify",
+          "method": "POST",
+          "body": {
+            "challenge": "synthetic-challenge",
+            "code": "123456",
+            "remember_device": false
+          }
+        },
+        {
+          "path": "/api/auth/login",
+          "method": "POST",
+          "body": {
+            "email": "reviewer@equinesync.test",
+            "password": "synthetic-password"
+          }
+        }
+      ],
+      "console_errors": [
+        "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+      ],
+      "page_errors": [],
+      "external_requests_intercepted": [
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2"
+      ],
+      "title": "EquineSync | Stable Operating Software",
+      "initial_url": "http://127.0.0.1:4315/admin/portal/login?redirect=%2Fadmin%2Fportal%2Fsupport",
+      "result": "PASS",
+      "final_url": "http://127.0.0.1:4315/admin/portal/login?redirect=%2Fadmin%2Fportal%2Fsupport"
+    },
+    {
+      "name": "customer_completes_mfa_is_forbidden",
+      "viewport": {
+        "width": 1365,
+        "height": 900
+      },
+      "requests": [
+        {
+          "path": "/api/auth/login",
+          "method": "POST",
+          "body": {
+            "email": "reviewer@equinesync.test",
+            "password": "synthetic-password"
+          }
+        },
+        {
+          "path": "/api/auth/mfa/verify",
+          "method": "POST",
+          "body": {
+            "challenge": "synthetic-challenge",
+            "code": "123456",
+            "remember_device": false
+          }
+        }
+      ],
+      "console_errors": [],
+      "page_errors": [],
+      "external_requests_intercepted": [
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2"
+      ],
+      "title": "EquineSync | Stable Operating Software",
+      "initial_url": "http://127.0.0.1:4315/admin/portal/login?redirect=%2Fadmin%2Fportal%2Fsupport",
+      "result": "PASS",
+      "final_url": "http://127.0.0.1:4315/admin/portal/login?redirect=%2Fadmin%2Fportal%2Fsupport"
+    },
+    {
+      "name": "remembered_device_is_still_used",
+      "viewport": {
+        "width": 1365,
+        "height": 900
+      },
+      "requests": [
+        {
+          "path": "/api/auth/login",
+          "method": "POST",
+          "body": {
+            "email": "reviewer@equinesync.test",
+            "password": "synthetic-password",
+            "device_token": "synthetic-remembered-device"
+          }
+        }
+      ],
+      "console_errors": [],
+      "page_errors": [],
+      "external_requests_intercepted": [
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2"
+      ],
+      "title": "EquineSync | Stable Operating Software",
+      "initial_url": "http://127.0.0.1:4315/admin/portal/login?redirect=%2Fadmin%2Fportal%2Fsupport",
+      "result": "EXISTING_POLICY_REPRODUCED",
+      "final_url": "http://127.0.0.1:4315/admin/portal/support"
+    },
+    {
+      "name": "start_over_during_pending_verify",
+      "viewport": {
+        "width": 1365,
+        "height": 900
+      },
+      "requests": [
+        {
+          "path": "/api/auth/login",
+          "method": "POST",
+          "body": {
+            "email": "reviewer@equinesync.test",
+            "password": "synthetic-password"
+          }
+        },
+        {
+          "path": "/api/auth/mfa/verify",
+          "method": "POST",
+          "body": {
+            "challenge": "synthetic-challenge",
+            "code": "123456",
+            "remember_device": false
+          }
+        },
+        {
+          "path": "/api/admin/portal/support",
+          "method": "GET",
+          "body": null
+        }
+      ],
+      "console_errors": [],
+      "page_errors": [],
+      "external_requests_intercepted": [
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2"
+      ],
+      "title": "EquineSync | Stable Operating Software",
+      "initial_url": "http://127.0.0.1:4315/admin/portal/login?redirect=%2Fadmin%2Fportal%2Fsupport",
+      "start_over_enabled_during_request": true,
+      "credentials_submit_disabled": true,
+      "credentials_submit_text": "Signing in…",
+      "late_success_stored_access_token": true,
+      "result": "R-415-01_REPRODUCED",
+      "final_url": "http://127.0.0.1:4315/admin/portal/support"
+    },
+    {
+      "name": "uppercase_login_redirect_does_not_loop",
+      "viewport": {
+        "width": 1365,
+        "height": 900
+      },
+      "requests": [
+        {
+          "path": "/api/auth/login",
+          "method": "POST",
+          "body": {
+            "email": "reviewer@equinesync.test",
+            "password": "synthetic-password"
+          }
+        }
+      ],
+      "console_errors": [],
+      "page_errors": [],
+      "external_requests_intercepted": [
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2"
+      ],
+      "title": "EquineSync | Stable Operating Software",
+      "initial_url": "http://127.0.0.1:4315/admin/portal/login?redirect=%2Fadmin%2Fportal%2FLOGIN",
+      "result": "NO_BLOCKER",
+      "final_url": "http://127.0.0.1:4315/admin/portal/dashboard"
+    }
+  ]
+}

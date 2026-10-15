@@ -1,0 +1,27 @@
+{
+  "head": "6af0294ba1f31c49629b1347c0404abae04a4937",
+  "base": "353c20005d5664adb0d462a5310ad194e2ce3951",
+  "tree": "0ae25a6b7ec29954d14edeed5b077393db784d3e",
+  "status": "",
+  "changed_files": [
+    "A\tbackend/routes/admin_portal/_observations.py",
+    "M\tbackend/routes/admin_portal/dashboard.py",
+    "M\tbackend/routes/admin_portal/integrations.py",
+    "M\tbackend/routes/admin_portal/reports.py",
+    "A\tbackend/tests/test_admin_portal_observed_vs_zero_p01g.py",
+    "M\tdocs/admin_portal/APG_BACKLOG.csv",
+    "M\tdocs/admin_portal/HANDOFF.md",
+    "A\tdocs/admin_portal/PACKET_P01-G_ADM-009.md",
+    "A\tdocs/admin_portal/evidence/P01-G/P01-G_BUILD_RECORD_2026-10-15.md",
+    "A\tdocs/admin_portal/evidence/P01-G/P01-G_PREVIEW_INTEGRATIONS_2026-10-15.jpg",
+    "A\tdocs/admin_portal/evidence/P01-G/P01-G_PREVIEW_KPI_PARTIAL_2026-10-15.jpg",
+    "A\tdocs/admin_portal/evidence/P01-G/SHA256SUMS.txt",
+    "M\tfrontend/src/pages/admin/AdminIntegrationDrawer.jsx",
+    "M\tfrontend/src/pages/admin/AdminIntegrations.jsx",
+    "A\tfrontend/src/pages/admin/AdminIntegrations.observed.test.jsx",
+    "M\tfrontend/src/pages/admin/AdminKpiCards.jsx",
+    "A\tfrontend/src/pages/admin/AdminKpiCards.unavailable.test.jsx",
+    "M\tfrontend/src/pages/admin/AdminReports.jsx",
+    "A\tfrontend/src/pages/admin/AdminReports.unavailable.test.jsx"
+  ]
+}

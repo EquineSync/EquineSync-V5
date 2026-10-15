@@ -1,0 +1,29 @@
+{
+  "scope": "All 23 changed/new documentation files at cba8d8c; bounded patterns, no environment/vault reads or script execution; candidate values omitted",
+  "files_scanned": 23,
+  "pattern_hits": [
+    {
+      "file": "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md",
+      "line": 13,
+      "category": "email",
+      "classification": "synthetic_or_reserved_test_value",
+      "value_sha256": "036ed2033ba1"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/focused_metadata.json",
+      "line": 33,
+      "category": "ipv4",
+      "classification": "synthetic_or_reserved_test_value",
+      "value_sha256": "12ca17b49af2"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/focused_metadata.json",
+      "line": 43,
+      "category": "ipv4",
+      "classification": "synthetic_or_reserved_test_value",
+      "value_sha256": "12ca17b49af2"
+    }
+  ],
+  "unclassified_count": 0,
+  "limits": "Pattern review does not prove absence of every possible credential. Source artifact preservation is checked separately; references to local paths, staging IDs and synthetic operator identity are expected evidence metadata."
+}

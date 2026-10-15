@@ -1,0 +1,68 @@
+{
+  "head": "0fc1595df0102c971ff15c6976a4e67334fa4b80",
+  "scope": "Offline exact AdminLogin + AuthContext + permissions; synthetic API, side-effect and routing adapters; no network, no repository edits",
+  "cases": [
+    {
+      "name": "Start over while verify pending",
+      "before": {
+        "start_over_disabled": false,
+        "submit_disabled": true,
+        "verify_requests": 1
+      },
+      "after_start_over": {
+        "credentials_visible": true,
+        "mfa_visible": false,
+        "submit_disabled": true,
+        "submit_text": "Signing in…"
+      },
+      "after_delayed_success": {
+        "session_committed": true,
+        "navigation": [
+          [
+            "/admin/portal/support",
+            {
+              "replace": true
+            }
+          ],
+          [
+            "/admin/portal/support",
+            {
+              "replace": true
+            }
+          ]
+        ]
+      },
+      "confirmed": "Start over renders credentials but does not abandon pending verification or prevent session/navigation"
+    },
+    {
+      "name": "Existing remembered device is submitted by real AuthContext",
+      "requests": [
+        {
+          "url": "/auth/login",
+          "body": {
+            "email": "synthetic@example.test",
+            "password": "synthetic-password",
+            "device_token": "synthetic-remembered-device"
+          }
+        }
+      ],
+      "session_committed": true,
+      "mfa_visible": false,
+      "navigation": [
+        [
+          "/admin/portal/support",
+          {
+            "replace": true
+          }
+        ],
+        [
+          "/admin/portal/support",
+          {
+            "replace": true
+          }
+        ]
+      ],
+      "scope": "Synthetic server follows current trusted-device source branch; this demonstrates client behavior, not a live backend run"
+    }
+  ]
+}

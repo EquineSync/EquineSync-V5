@@ -1,0 +1,1060 @@
+diff --git a/backend/routes/admin_portal/_observations.py b/backend/routes/admin_portal/_observations.py
+index 10d9815..00bf0df 100644
+--- a/backend/routes/admin_portal/_observations.py
++++ b/backend/routes/admin_portal/_observations.py
+@@ -9,8 +9,12 @@ or health:
+   exception, records the name and returns ``None``. Callers put ``None`` in
+   the payload (the UI shows "unavailable"), never a substituted 0.
+ * ``MetricSet.meta()`` adds ``_partial`` (kept for existing readers),
+-  ``_unavailable`` (the names), ``_coverage`` (observed / expected) and
+-  ``_data_through`` (the time the surviving numbers describe).
++  ``_unavailable`` (the names), ``_coverage`` (observed / expected),
++  ``_data_through`` and ``_generated_at``. ``_generated_at`` is when the
++  attempt ran. ``_data_through`` is the time the surviving numbers describe:
++  for live counts that is the same instant **only if at least one read
++  succeeded**; when every read failed there is no valid observation and it is
++  ``None`` (the UI says "unknown"), never the attempt time (Codex R-417-03).
+ * ``health_label()`` derives an integration's label from four separate
+   facts: whether it is configured, whether the observation query succeeded,
+   whether anything was ever observed, and whether attention is needed.
+@@ -63,14 +67,24 @@ class MetricSet:
+     def partial(self) -> bool:
+         return bool(self.unavailable)
+ 
++    @property
++    def observed(self) -> int:
++        return len(self.attempted) - len(self.unavailable)
++
+     def meta(self, data_through: Optional[str] = None) -> Dict[str, Any]:
++        """``data_through`` may name a retained valid observation; otherwise the attempt time
++        stands for the reads that succeeded, and nothing stands for a run in which none did."""
+         generated = now_iso()
+         expected = len(self.attempted)
++        if self.observed == 0:
++            through = None
++        else:
++            through = data_through or generated
+         return {
+             "_partial": self.partial,
+             "_unavailable": sorted(self.unavailable),
+-            "_coverage": {"observed": expected - len(self.unavailable), "expected": expected},
+-            "_data_through": data_through or generated,
++            "_coverage": {"observed": self.observed, "expected": expected},
++            "_data_through": through,
+             "_generated_at": generated,
+         }
+ 
+diff --git a/backend/routes/admin_portal/dashboard.py b/backend/routes/admin_portal/dashboard.py
+index 6265693..b2db026 100644
+--- a/backend/routes/admin_portal/dashboard.py
++++ b/backend/routes/admin_portal/dashboard.py
+@@ -230,27 +230,29 @@ def register(router, ctx) -> None:
+         """
+         require_platform_role(user)
+ 
+-        async def _safe_count(coll, query):
+-            try:
+-                return int(await coll.count_documents(query))
+-            except Exception:
+-                logger.exception("admin.portal.subscription-health count failed")
+-                return 0
++        # ADM-009 / P01-G (Codex N-417-01): a count that cannot be read is None, named and
++        # counted in the meta keys; it is never shown as a zero.
++        ms = MetricSet(logger, "admin.portal.subscription-health")
++
++        async def _count(name, coll, query):
++            v = await ms.get(name, coll.count_documents(query))
++            return int(v) if v is not None else None
+ 
+         # Subscription status counts.
+         statuses = ("active", "trialing", "past_due", "canceled", "incomplete")
+         status_counts = {}
+         for s in statuses:
+-            status_counts[s] = await _safe_count(db.subscriptions, {"status": s})
++            status_counts[s] = await _count(f"status.{s}", db.subscriptions, {"status": s})
+ 
+         # FD-2026-09-11-03: counts by the source that sold the subscription.
+         # A Stripe row is one with a Stripe subscription id (legacy rows
+         # predate `billing_provider`); store and manual rows carry theirs.
+         provider_counts = {
+-            "stripe": await _safe_count(db.subscriptions, {"stripe_subscription_id": {"$ne": None}}),
++            "stripe": await _count("provider.stripe", db.subscriptions, {"stripe_subscription_id": {"$ne": None}}),
+         }
+         for provider in ("apple", "google", "manual", "comped"):
+-            provider_counts[provider] = await _safe_count(db.subscriptions, {"billing_provider": provider})
++            provider_counts[provider] = await _count(f"provider.{provider}", db.subscriptions,
++                                                     {"billing_provider": provider})
+ 
+         # Webhook health. `billing_events` rows end in one of the handler's own
+         # statuses (routes/subscriptions_webhook_handlers.py); the two that mean
+@@ -261,12 +263,12 @@ def register(router, ctx) -> None:
+         from routes.subscriptions_webhook_handlers import REPLAY_STATUSES
+         unresolved = {"$in": sorted(REPLAY_STATUSES)}
+         twenty_four_h = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+-        failed_24h = await _safe_count(
+-            db.billing_events,
++        failed_24h = await _count(
++            "webhook.failed_last_24h", db.billing_events,
+             {"processing_status": unresolved, "updated_at": {"$gte": twenty_four_h}},
+         )
+-        stuck_in_retry = await _safe_count(
+-            db.billing_events,
++        stuck_in_retry = await _count(
++            "webhook.stuck_in_retry", db.billing_events,
+             {"retry_count": {"$gte": 3}, "processing_status": unresolved},
+         )
+ 
+@@ -283,7 +285,7 @@ def register(router, ctx) -> None:
+                 "failed_last_24h": failed_24h,
+                 "stuck_in_retry": stuck_in_retry,
+             },
+-            "_generated_at": datetime.now(timezone.utc).isoformat(),
++            **ms.meta(),
+         }
+ 
+     @router.get("/admin/portal/activity")
+diff --git a/backend/routes/admin_portal/integrations.py b/backend/routes/admin_portal/integrations.py
+index 98017c6..e9a7ad7 100644
+--- a/backend/routes/admin_portal/integrations.py
++++ b/backend/routes/admin_portal/integrations.py
+@@ -27,6 +27,13 @@ from core.permissions import platform_role, require_platform_role
+ 
+ from ._observations import UNAVAILABLE, MetricSet, health_label, observation
+ 
++# The billing-event ledger is written by routes/subscriptions_webhook_handlers.py.
++# A successfully handled event ends in STATUS_OK ("ok"), not "processed"; the two
++# retryable outcomes are REPLAY_STATUSES (Codex R-417-01). The timestamp reported
++# as the last valid observation is the handler's own `processed_at` (when it
++# finished the event), not Stripe's `event_created_at`.
++from routes.subscriptions_webhook_handlers import REPLAY_STATUSES, STATUS_OK
++
+ 
+ # ----------------------------------------------------------------------
+ # Module-level constants — promoted from build_router closure scope so
+@@ -91,11 +98,11 @@ def register(router, ctx) -> None:
+ 
+             async def _last_ok():
+                 row = await db.billing_events.find_one(
+-                    {"processing_status": "processed"},
+-                    sort=[("event_created_at", -1)],
+-                    projection={"_id": 0, "event_created_at": 1},
++                    {"processing_status": STATUS_OK},
++                    sort=[("processed_at", -1)],
++                    projection={"_id": 0, "processed_at": 1, "event_created_at": 1},
+                 )
+-                return row.get("event_created_at") if row else None
++                return row if row else None
+ 
+             async def _recent():
+                 # Recent sanitized summaries — count + status only.
+@@ -113,25 +120,26 @@ def register(router, ctx) -> None:
+                     })
+                 return out
+ 
+-            last_ok = await ms.get("last_successful_event_at", _last_ok())
++            last_row = await ms.get("last_successful_event_at", _last_ok())
+             stale_count = await ms.get("stale_count", db.billing_events.count_documents({
+-                "processing_status": {"$in": [
+-                    "retry_502", "metadata_missing_retryable",
+-                ]},
++                "processing_status": {"$in": sorted(REPLAY_STATUSES)},
+             }))
+             recent_summaries = await ms.get("recent_summaries", _recent())
+             observed_ok = not ms.partial
++            last_processed = (last_row or {}).get("processed_at")
+             return {
+                 "slug": "stripe",
+                 "label": INTEGRATION_LABELS["stripe"],
+                 "configured": configured,
+-                "observed": observation(ok=observed_ok, last_valid_observation_at=last_ok,
+-                                        basis="last processed billing event; retryable events counted",
++                "observed": observation(ok=observed_ok, last_valid_observation_at=last_processed,
++                                        basis="processed_at of the latest billing event the webhook handler "
++                                              "finished with status ok; retryable statuses counted",
+                                         unavailable=ms.unavailable),
+                 "status_label": health_label(configured=configured, observed_ok=observed_ok,
+-                                             has_observation=last_ok is not None,
++                                             has_observation=last_row is not None,
+                                              attention=bool(stale_count)),
+-                "last_successful_event_at": last_ok,
++                "last_successful_event_at": (last_row or {}).get("event_created_at"),
++                "last_processed_at": last_processed,
+                 "stale_count": int(stale_count) if stale_count is not None else None,
+                 "retry_count": int(stale_count) if stale_count is not None else None,
+                 "recent_summaries": recent_summaries,
+@@ -165,31 +173,32 @@ def register(router, ctx) -> None:
+ 
+             async def _last_ok():
+                 row = await db.billing_events.find_one(
+-                    {"processing_status": "processed"},
+-                    sort=[("event_created_at", -1)],
+-                    projection={"_id": 0, "event_created_at": 1},
++                    {"processing_status": STATUS_OK},
++                    sort=[("processed_at", -1)],
++                    projection={"_id": 0, "processed_at": 1, "event_created_at": 1},
+                 )
+-                return row.get("event_created_at") if row else None
++                return row if row else None
+ 
+             stale_count = await ms.get("stale_count", db.billing_events.count_documents({
+-                "processing_status": {"$in": [
+-                    "retry_502", "metadata_missing_retryable",
+-                ]},
++                "processing_status": {"$in": sorted(REPLAY_STATUSES)},
+             }))
+-            last_ok = await ms.get("last_successful_event_at", _last_ok())
++            last_row = await ms.get("last_successful_event_at", _last_ok())
+             observed_ok = not ms.partial
++            last_processed = (last_row or {}).get("processed_at")
+             return {
+                 "slug": "webhooks",
+                 "label": INTEGRATION_LABELS["webhooks"],
+                 "configured": configured,
+-                "observed": observation(ok=observed_ok, last_valid_observation_at=last_ok,
+-                                        basis="last processed inbound event; retryable events counted",
++                "observed": observation(ok=observed_ok, last_valid_observation_at=last_processed,
++                                        basis="processed_at of the latest inbound event the webhook handler "
++                                              "finished with status ok; retryable statuses counted",
+                                         unavailable=ms.unavailable),
+                 "status_label": health_label(configured=configured, observed_ok=observed_ok,
+-                                             has_observation=last_ok is not None,
++                                             has_observation=last_row is not None,
+                                              attention=bool(stale_count)),
+                 "stale_count": int(stale_count) if stale_count is not None else None,
+-                "last_successful_event_at": last_ok,
++                "last_successful_event_at": (last_row or {}).get("event_created_at"),
++                "last_processed_at": last_processed,
+             }
+ 
+         if slug == "jobs":
+@@ -197,13 +206,17 @@ def register(router, ctx) -> None:
+                 os.environ.get("SCHEDULER_ENABLED") or "true"
+             ).strip().lower() in ("1", "true", "yes", "on")
+             # No job leaves a heartbeat the portal can read, so an enabled scheduler is
+-            # "configured, unobserved" until one does (later packet), never healthy.
++            # "configured, unobserved" until one does (later packet), never healthy. The flag
++            # is also not what the loops consult: core/lifespan.py starts each loop unless its
++            # own DISABLE_* variable is set, so "configured" here is a stated intent, not
++            # effective configuration (Codex N-417-01).
+             return {
+                 "slug": "jobs",
+                 "label": INTEGRATION_LABELS["jobs"],
+                 "configured": scheduler_enabled,
+                 "observed": observation(ok=True, last_valid_observation_at=None,
+-                                        basis="no job heartbeat is recorded; flag only"),
++                                        basis="no job heartbeat is recorded; SCHEDULER_ENABLED is a stated "
++                                              "intent, the loops consult their own DISABLE_* flags"),
+                 "status_label": health_label(configured=scheduler_enabled, observed_ok=True,
+                                              has_observation=False, attention=False,
+                                              not_configured_label="disabled"),
+diff --git a/backend/tests/test_admin_portal_observed_vs_zero_p01g.py b/backend/tests/test_admin_portal_observed_vs_zero_p01g.py
+index ddf24be..523a826 100644
+--- a/backend/tests/test_admin_portal_observed_vs_zero_p01g.py
++++ b/backend/tests/test_admin_portal_observed_vs_zero_p01g.py
+@@ -23,7 +23,6 @@ from __future__ import annotations
+ import os
+ import sys
+ from pathlib import Path
+-from typing import Any, Dict
+ 
+ import pytest
+ from fastapi import FastAPI
+@@ -43,8 +42,9 @@ from test_owner_sees_everything import _RichDB  # noqa: E402
+ from routes.admin_portal import build_router  # noqa: E402
+ from routes.admin_portal import dashboard as dashboard_mod  # noqa: E402
+ from routes.admin_portal._observations import (  # noqa: E402
+-    ATTENTION, CONFIGURED_UNOBSERVED, HEALTHY, NOT_CONFIGURED, UNAVAILABLE, health_label,
++    ATTENTION, CONFIGURED_UNOBSERVED, HEALTHY, NOT_CONFIGURED, UNAVAILABLE, MetricSet, health_label,
+ )
++from routes import subscriptions_webhook_handlers as producer  # noqa: E402
+ 
+ PLATFORM = {"id": "es-platform", "role": "horse_owner", "platform_role": "platform_admin", "barn_id": "hq",
+             "email": "p@equinesync.test", "full_name": "Platform"}
+@@ -150,6 +150,12 @@ def _quiet_audit_and_cache(monkeypatch):
+     yield
+ 
+ 
++def _ok_event(db, event_id: str, created: str, processed: str) -> None:
++    """A billing event the way the webhook handler leaves it: STATUS_OK with its own processed_at."""
++    db.billing_events.rows.append({"stripe_event_id": event_id, "processing_status": producer.STATUS_OK,
++                                   "event_created_at": created, "processed_at": processed})
++
++
+ def _aggregate_ok(rows):
+     def agg(*a, **k):
+         return _Agg(rows)
+@@ -282,14 +288,16 @@ def test_oz9_stripe_configured_with_nothing_observed_is_configured_unobserved(mo
+ def test_oz10_stripe_healthy_needs_an_observation_and_no_attention(monkeypatch):
+     _stripe_env(monkeypatch, True)
+     db = _db()
+-    db.billing_events.rows.append({"id": "e1", "processing_status": "processed",
+-                                   "event_created_at": "2026-10-15T01:00:00+00:00"})
+-    db.billing_events.aggregate = _aggregate_ok([{"_id": "processed", "n": 1}])
++    _ok_event(db, "evt_1", "2026-10-15T01:00:00+00:00", "2026-10-15T01:00:05+00:00")
++    db.billing_events.aggregate = _aggregate_ok([{"_id": producer.STATUS_OK, "n": 1}])
+     body = _client(db).get("/api/admin/portal/integrations/stripe").json()
+     assert body["status_label"] == HEALTHY
+-    assert body["observed"]["last_valid_observation_at"] == "2026-10-15T01:00:00+00:00"
+-    db.billing_events.rows.append({"id": "e2", "processing_status": "retry_502",
+-                                   "event_created_at": "2026-10-15T01:01:00+00:00"})
++    assert body["observed"]["last_valid_observation_at"] == "2026-10-15T01:00:05+00:00", "the handler's processed_at"
++    assert body["last_processed_at"] == "2026-10-15T01:00:05+00:00"
++    assert body["last_successful_event_at"] == "2026-10-15T01:00:00+00:00", "Stripe's event time, kept for readers"
++    db.billing_events.rows.append({"stripe_event_id": "evt_2", "processing_status": producer.STATUS_RETRY_502,
++                                   "event_created_at": "2026-10-15T01:01:00+00:00",
++                                   "processed_at": "2026-10-15T01:01:02+00:00"})
+     body = _client(db).get("/api/admin/portal/integrations/stripe").json()
+     assert body["status_label"] == ATTENTION and body["stale_count"] == 1
+ 
+@@ -297,9 +305,8 @@ def test_oz10_stripe_healthy_needs_an_observation_and_no_attention(monkeypatch):
+ def test_oz11_stripe_not_configured_is_not_configured_whatever_was_observed(monkeypatch):
+     _stripe_env(monkeypatch, False)
+     db = _db()
+-    db.billing_events.rows.append({"id": "e1", "processing_status": "processed",
+-                                   "event_created_at": "2026-10-15T01:00:00+00:00"})
+-    db.billing_events.aggregate = _aggregate_ok([{"_id": "processed", "n": 1}])
++    _ok_event(db, "evt_1", "2026-10-15T01:00:00+00:00", "2026-10-15T01:00:05+00:00")
++    db.billing_events.aggregate = _aggregate_ok([{"_id": producer.STATUS_OK, "n": 1}])
+     body = _client(db).get("/api/admin/portal/integrations/stripe").json()
+     assert body["configured"] is False and body["status_label"] == NOT_CONFIGURED
+ 
+@@ -370,3 +377,130 @@ def test_oz14_health_label_truth_table(configured, observed_ok, has_obs, attenti
+ def test_oz14b_disabled_label_for_jobs():
+     assert health_label(configured=False, observed_ok=True, has_observation=False, attention=False,
+                         not_configured_label="disabled") == "disabled"
++
++
++# ---------------------------------------------------------------------------
++# R-417-01: the producer's own finalize writes the status the readers look for
++# ---------------------------------------------------------------------------
++
++def test_oz15_a_row_finalized_by_the_webhook_handler_is_seen_as_a_valid_observation(monkeypatch):
++    _stripe_env(monkeypatch, True)
++    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_fixture")
++    db = _db()
++    # The handler inserts a processing row, then _finalize sets the terminal status and processed_at.
++    db.billing_events.rows.append({"stripe_event_id": "evt_real", "processing_status": producer.STATUS_PROCESSING,
++                                   "event_created_at": "2026-10-15T02:00:00+00:00",
++                                   "processed_at": "2026-10-15T02:00:00+00:00"})
++    import asyncio
++    asyncio.run(producer._finalize(db, "evt_real", producer.STATUS_OK, summary="fixture", barn_id="b1"))
++    row = db.billing_events.rows[-1]
++    assert row["processing_status"] == "ok" and row["processed_at"] >= "2026-10-15T02:00:00+00:00"
++    db.billing_events.aggregate = _aggregate_ok([{"_id": producer.STATUS_OK, "n": 1}])
++    c = _client(db)
++    for slug in ("stripe", "webhooks"):
++        body = c.get(f"/api/admin/portal/integrations/{slug}").json()
++        assert body["status_label"] == HEALTHY, (slug, body["status_label"])
++        assert body["observed"]["last_valid_observation_at"] == row["processed_at"]
++        assert body["last_successful_event_at"] == "2026-10-15T02:00:00+00:00"
++    # A row with the status the old readers looked for is not a producer outcome and is not counted.
++    db2 = _db()
++    db2.billing_events.rows.append({"stripe_event_id": "evt_x", "processing_status": "processed",
++                                    "event_created_at": "2026-10-15T02:00:00+00:00", "processed_at": "2026-10-15T02:00:01+00:00"})
++    db2.billing_events.aggregate = _aggregate_ok([])
++    assert _client(db2).get("/api/admin/portal/integrations/stripe").json()["status_label"] == CONFIGURED_UNOBSERVED
++
++
++def test_oz16_retry_statuses_come_from_the_producer_constants():
++    assert producer.REPLAY_STATUSES == {producer.STATUS_RETRY_502, producer.STATUS_METADATA_MISSING_RETRYABLE}
++    assert producer.STATUS_OK == "ok"
++
++
++# ---------------------------------------------------------------------------
++# R-417-03: no invented data-through
++# ---------------------------------------------------------------------------
++
++def _fail_all(db):
++    for coll in ("users", "barns", "horses", "subscriptions", "audit_log", "support_tickets", "billing_events"):
++        _fail(db, coll, "count_documents", "aggregate", "find_one", "find")
++
++
++def test_oz17_all_reads_failed_has_no_data_through_but_a_generated_at():
++    db = _db()
++    _fail_all(db)
++    c = _client(db)
++    kpis = c.get("/api/admin/portal/kpis").json()
++    assert kpis["_coverage"] == {"observed": 0, "expected": 11}
++    assert kpis["_data_through"] is None and kpis["_generated_at"]
++    assert all(kpis[k] is None for k in ("users_total", "mrr_cents", "approvals_pending"))
++    for path, expected in (("usage", 6), ("subscriptions", 4), ("facilities", 5)):
++        body = c.get(f"/api/admin/portal/reports/{path}?window=30d").json()
++        assert body["_coverage"] == {"observed": 0, "expected": expected}, path
++        assert body["_data_through"] is None and body["_generated_at"], path
++    assert dashboard_mod._KPI_CACHE["data"] is None, "an all-failed result is not cached"
++
++
++def test_oz18_partial_and_empty_but_successful_results_keep_a_data_through():
++    db = _db()
++    db.subscriptions.aggregate = _aggregate_ok([{"_id": None, "total": 1499}])
++    _fail(db, "horses", "count_documents")
++    partial = _client(db).get("/api/admin/portal/kpis").json()
++    assert partial["_coverage"]["observed"] == 9 and partial["_data_through"] == partial["_generated_at"]
++    empty = _RichDB()
++    empty.users.rows.append(dict(PLATFORM))
++    colls = object.__getattribute__(empty, "_colls")
++    colls["billing_events"] = _SortedFindOne(empty["billing_events"])
++    empty.subscriptions.aggregate = _aggregate_ok([])
++    body = _client(empty).get("/api/admin/portal/kpis").json()
++    assert body["horses_total"] == 0 and body["mrr_cents"] == 0, "genuine zeros stay zeros"
++    assert body["_coverage"] == {"observed": 11, "expected": 11} and body["_data_through"] is not None
++
++
++def test_oz19_a_cache_hit_keeps_the_cached_observations_timestamps():
++    db = _db()
++    db.subscriptions.aggregate = _aggregate_ok([{"_id": None, "total": 1499}])
++    c = _client(db)
++    first = c.get("/api/admin/portal/kpis").json()
++    second = c.get("/api/admin/portal/kpis").json()
++    assert second["_generated_at"] == first["_generated_at"] and second["_data_through"] == first["_data_through"]
++
++
++def test_oz19b_metric_set_meta_rules():
++    import asyncio
++    import logging
++
++    async def ok():
++        return 1
++
++    async def boom():
++        raise RuntimeError("down")
++
++    async def run(fns):
++        ms = MetricSet(logging.getLogger("t"), "t")
++        for i, fn in enumerate(fns):
++            await ms.get(f"m{i}", fn())
++        return ms.meta()
++    none = asyncio.run(run([boom, boom]))
++    assert none["_data_through"] is None and none["_coverage"] == {"observed": 0, "expected": 2}
++    some = asyncio.run(run([ok, boom]))
++    assert some["_data_through"] == some["_generated_at"] and some["_coverage"] == {"observed": 1, "expected": 2}
++    assert asyncio.run(run([]))["_data_through"] is None
++
++
++# ---------------------------------------------------------------------------
++# N-417-01: subscription health is on the same footing
++# ---------------------------------------------------------------------------
++
++def test_oz20_subscription_health_failed_counts_are_null_and_named():
++    db = _db()
++    _fail(db, "billing_events", "count_documents")
++    body = _client(db).get("/api/admin/portal/subscription-health").json()
++    assert body["status_counts"]["active"] == 1 and body["provider_counts"]["apple"] == 0
++    assert body["webhook_health"] == {"failed_last_24h": None, "stuck_in_retry": None}
++    assert body["_partial"] is True
++    assert body["_unavailable"] == ["webhook.failed_last_24h", "webhook.stuck_in_retry"]
++    assert body["_coverage"] == {"observed": 10, "expected": 12}
++    assert body["_data_through"] and body["_generated_at"]
++    _fail(db, "subscriptions", "count_documents")
++    body = _client(db).get("/api/admin/portal/subscription-health").json()
++    assert body["_coverage"] == {"observed": 0, "expected": 12} and body["_data_through"] is None
++    assert all(v is None for v in body["status_counts"].values())
+diff --git a/docs/admin_portal/APG_BACKLOG.csv b/docs/admin_portal/APG_BACKLOG.csv
+index a9db401..ab66002 100644
+--- a/docs/admin_portal/APG_BACKLOG.csv
++++ b/docs/admin_portal/APG_BACKLOG.csv
+@@ -7,7 +7,7 @@ ADM-005,0,P0,Audit,Define and implement durable audit for privileged operations,
+ ADM-006,0,P0,Authorization,"Establish role, scope and action matrix",Founder,ADM-001,core/permissions.py; platform-role isolation tests; App.js:307,Matrix covers direct API/record/export access and distinguishes customer roles; Founder-only initial provisioning recorded; allow and deny acceptance fixtures defined.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Complete: APG-00 PASSED 2026-10-13,"Design deliverable; source inspection; 14 mixed local checks in 2 modules (7 source/document, 4 unit/script, 3 in-process API on fake DB with mocked audit capture); builder and Codex runs PASS; not end-to-end/staging/production/MFA/durable-audit proof; application suites not run (not affected)",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-00,"Baseline, scope and decisions",,RV-01;RV-02;RV-04;RV-05;RV-07;RV-10;RV-11;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"READY_FOR_FOUNDER_ACCEPTANCE (Codex re-review 2026-10-13 of efe7ab1, set bfb2d49d); rev 3 = N-01/N-02 wording only. Historical: Codex review 1 REWORK (2f5efc6); Claude self-reviews","ACCEPTED: Founder, 2026-10-13, 'Once changes above made - founder approved' (D-11, D-13) on documents at 98d27c3 (set 2d43687c); not merge/release/deployment authority",docs/admin_portal/APG-00_ROLES_SCOPES_ACTIONS.md; docs/admin_portal/APG-00_ROUTE_ROLE_ACTION_MATRIX.csv,98d27c3 (docs; application baseline b4ee8ef212037ed97bfa741d1f0578bac00e7444),source inspection at baseline (findings verified at fcf03c3; cited files unchanged at b4ee8ef); No deployed runtime environment exercised; local test environments and runs recorded in APG-00_REVIEW.md.,NOT_RECORDED (design gate; none requested)
+ ADM-007,0,P0,Metrics,Create canonical customer and billing entity map,Founder,ADM-001,subscription_records.py; billing_provisioning.py; account_memberships,User/account/facility/practice/horse/subscription distinct; multi-facility and standalone customers map without duplicate account counts; test/synthetic/internal flags defined.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Complete: APG-00 PASSED 2026-10-13,"Design deliverable; source inspection; 14 mixed local checks in 2 modules (7 source/document, 4 unit/script, 3 in-process API on fake DB with mocked audit capture); builder and Codex runs PASS; not end-to-end/staging/production/MFA/durable-audit proof; application suites not run (not affected)",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-00,"Baseline, scope and decisions",,RV-01;RV-02;RV-04;RV-05;RV-07;RV-10;RV-11;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"READY_FOR_FOUNDER_ACCEPTANCE (Codex re-review 2026-10-13 of efe7ab1, set bfb2d49d); rev 3 = N-01/N-02 wording only. Historical: Codex review 1 REWORK (2f5efc6); Claude self-reviews","ACCEPTED: Founder, 2026-10-13, 'Once changes above made - founder approved' (D-11, D-13) on documents at 98d27c3 (set 2d43687c); not merge/release/deployment authority",docs/admin_portal/APG-00_ENTITY_MAP.md,98d27c3 (docs; application baseline b4ee8ef212037ed97bfa741d1f0578bac00e7444),source inspection at baseline (findings verified at fcf03c3; cited files unchanged at b4ee8ef); No deployed runtime environment exercised; local test environments and runs recorded in APG-00_REVIEW.md.,NOT_RECORDED (design gate; none requested)
+ ADM-008,0,P0,Revenue,Unify recurring revenue and plan-tier definitions,Founder,ADM-007,admin_portal/dashboard.py:124-150; admin_billing.py:87-124; reports.py:157-172,"Fixture totals reconcile monthly/six-month/annual, discounts, trials, past-due, currencies and missing amounts; plan_tier_code mapping explicit; two existing surfaces agree.","Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)",Confirm business policy and verify fixture/provider reconciliation,Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Planned,Not run,Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,NOT_REVIEWED,NOT_RECORDED,,,,NOT_RECORDED
+-ADM-009,0,P0,Data truth,Replace false zeros and configuration-derived health,Founder,ADM-001,admin_portal/dashboard.py; reports.py; integrations.py:95-169,"Query failure yields unavailable/partial rather than zero or healthy; configured differs from observed success; cards show coverage, data-through and last valid observation.","Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"In progress: P01-G built 15 Oct 2026 (a failed KPI or report read is null and named in _unavailable with _coverage and _data_through, never 0 or {}; a partial KPI result is not cached; integrations separate configured from observed, with healthy only when configured, observed, something observed and no attention, else unavailable / configured_unobserved; webhooks configured from the signing secret; a failed slug listed as unavailable; cards show unavailable, coverage, data-through, last valid observation), in Codex technical review (PACKET_P01-G_ADM-009.md). Out of scope here: population exclusion from counts (D-01c) and MRR normalisation (ADM-008 / D-06)","Local: test_admin_portal_observed_vs_zero_p01g.py OZ-1..OZ-14 (22) through the real admin-portal router with failing fake reads PASS; admin-portal, console and guard suites PASS; frontend Jest for KPI cards, reports and integrations PASS; whole frontend suite and CI-mode build. Mutation: zero fallback, configured-means-healthy, partial caching and {} fallback each caught. No staging run",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,P01-G: PENDING Codex review,NOT_RECORDED,docs/admin_portal/evidence/P01-G/ (build record); PACKET_P01-G_ADM-009.md,,local test environments (in-process routers over fakes; local Jest; local CI-mode build),NOT_RECORDED
++ADM-009,0,P0,Data truth,Replace false zeros and configuration-derived health,Founder,ADM-001,admin_portal/dashboard.py; reports.py; integrations.py:95-169,"Query failure yields unavailable/partial rather than zero or healthy; configured differs from observed success; cards show coverage, data-through and last valid observation.","Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"In progress: P01-G built 15 Oct 2026; Codex REWORK R-417-01..04 and N-417-01 at 6af0294 applied: a failed KPI, report or subscription-health read is null and named in _unavailable with _coverage, _generated_at and a _data_through that is null when no read succeeded (never the attempt time); partial KPI results not cached; integrations separate configured from observed using the webhook handler's STATUS_OK / REPLAY_STATUSES contract and report its processed_at; webhooks configured from the signing secret; a failed slug listed as unavailable; null counters read unavailable on both surfaces; every card states coverage and data-through from its own response. In Codex delta review (PACKET_P01-G_ADM-009.md). Known limit: SCHEDULER_ENABLED is a stated intent (loops consult DISABLE_* flags); Resend and Jobs stay configured_unobserved until a delivery record / heartbeat exists. Out of scope: population exclusion (D-01c), MRR normalisation (ADM-008 / D-06), CSV export, pulse","Local: test_admin_portal_observed_vs_zero_p01g.py OZ-1..OZ-20 (29) through the real admin-portal router with failing fake reads, incl. a row finalized by the producer's own _finalize PASS; admin-portal, console and guard suites PASS; frontend Jest 5 files / 11 cases PASS; whole frontend suite and CI-mode build; browser preview with stubbed responses. Mutation: zero fallback, configured-means-healthy, partial caching, {} fallback, producer status and invented data-through each caught. No staging run",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"P01-G: REWORK R-417-01..04 + N-417-01 at 6af0294 (Codex), corrections applied; PENDING Codex delta review",NOT_RECORDED,docs/admin_portal/evidence/P01-G/ (build record); PACKET_P01-G_ADM-009.md,,local test environments (in-process routers over fakes; local Jest; local CI-mode build),NOT_RECORDED
+ ADM-010,0,P1,Acceptance,Agree Founder workflows and first-release test fixtures,Founder,ADM-001;ADM-006,Build plan sections 6 and 9; current support runbook,Founder accepts scenario scope and named outcomes; critical-action policy decisions tracked; no test fixture contains real private customer data; split tasks into reviewable AI packets with explicit Founder acceptance.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Complete: APG-00 PASSED 2026-10-13,"Design deliverable; source inspection; 14 mixed local checks in 2 modules (7 source/document, 4 unit/script, 3 in-process API on fake DB with mocked audit capture); builder and Codex runs PASS; not end-to-end/staging/production/MFA/durable-audit proof; application suites not run (not affected)",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-00,"Baseline, scope and decisions",,RV-01;RV-02;RV-04;RV-05;RV-07;RV-10;RV-11;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"READY_FOR_FOUNDER_ACCEPTANCE (Codex re-review 2026-10-13 of efe7ab1, set bfb2d49d); rev 3 = N-01/N-02 wording only. Historical: Codex review 1 REWORK (2f5efc6); Claude self-reviews","ACCEPTED: Founder, 2026-10-13, 'Once changes above made - founder approved' (D-11, D-13) on documents at 98d27c3 (set 2d43687c); not merge/release/deployment authority",docs/admin_portal/APG-00_FIXTURES.md; docs/admin_portal/PACKET_P01-A_ADM-002.md; docs/admin_portal/APG_DECISION_LOG.md,98d27c3 (docs; application baseline b4ee8ef212037ed97bfa741d1f0578bac00e7444),source inspection at baseline (findings verified at fcf03c3; cited files unchanged at b4ee8ef); No deployed runtime environment exercised; local test environments and runs recorded in APG-00_REVIEW.md.,NOT_RECORDED (design gate; none requested)
+ ADM-011,1,P1,Customer workspace,Build unified customer search and overview,Founder,ADM-002;ADM-004;ADM-005;ADM-006;ADM-007,AdminAssist; AdminUsers; AdminFacilities; AdminHorses,"Search opens correct entity; overview combines memberships, horses, plans, tickets and last evidence; displays pagination/truncation; sensitive reveal records case and purpose.","Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Planned,Not run,Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-02,Read-only customer investigation,APG-01,RV-B;RV-D;RV-H;RV-04;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,NOT_REVIEWED,NOT_RECORDED,,,,NOT_RECORDED
+ ADM-012,1,P1,Customer workspace,Add chronological account and action timeline,Founder,ADM-011,Audit logs; support tickets; billing events; account lifecycle,Timeline shows attributable actions and event times with source links; UTC/display timezone clear; restricted content and secrets excluded; unavailable sources labeled.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Planned,Not run,Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-02,Read-only customer investigation,APG-01,RV-B;RV-D;RV-H;RV-04;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,NOT_REVIEWED,NOT_RECORDED,,,,NOT_RECORDED
+diff --git a/docs/admin_portal/HANDOFF.md b/docs/admin_portal/HANDOFF.md
+index 716a19e..6944430 100644
+--- a/docs/admin_portal/HANDOFF.md
++++ b/docs/admin_portal/HANDOFF.md
+@@ -2,7 +2,7 @@
+ 
+ **Roles:** builder **Claude Code**; reviewer **Codex** (the Founder's assignment, 13 Oct 2026; Codex cites it as plan Revision 3.1, whose text is not in this repository). One active writer.
+ **Active writer:** Claude Code. Records merge to `main` through squash auto-merge pinned to the reviewed head (Founder instruction, 13 Oct). For evidence and records PRs, auto-merge is armed only after Codex's review of that head.
+-**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open. ADM-002 / P01-A: code merged (`b7d39b1`, #400); staging tooling approved and merged (#401 → `3ae9b7f`); **staging capture complete** (13 Oct 18:23Z on `3ae9b7f`, Render `dep-db770arl550s73avtaa0`; evidence #402 → `6a5c336`). **Codex reviewed the core specimen evidence: it passes within stated limits.** The sender evidence is bounded: zero matching fixture-domain and sender log lines in the queried service and window, a seven-request positive control, and zero fixture notifications; not proof that no mail was attempted (receipt `evidence/P01-A/P01-A_STAGING_LOG_RECEIPT_2026-10-13.md`). Codex approved the evidence records at `de7124c`; #403 squash-merged as `2614072` (tree identical to the final head `d9ee66e`). **Founder accepted P01-A on 14 Oct 2026** within the reviewed scope and documented evidence limitations (D-15): **ADM-002 is complete for its original Assist secret-exposure fix**, and its follow-up P01-I / F-P01A-1 is **complete** (below), so nothing on ADM-002 is outstanding. The dedicated staging operator `UAT_PLATFORM_LOGIN_GATE_D` was **demoted** on the Gate D database on the Founder's decision (D-16, 13 Oct): role removed through the audited bootstrap, sessions ended; account and vault item kept. **Verified 14 Oct 13:59Z** with the Codex-approved verifier (#408 → `a0abf68`): no platform role before or after, `/api/admin/portal/me` and Assist search both 403, the run's own session signed out and confirmed revoked, exit 0 (`evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`). Cowork's Directive 38B log read (received 14 Oct) agrees: the server logged exactly those two 403s, one login 200 and one logout 200 for the run; Cowork reported no matching `/api/admin/portal/...` 200 lines in a user-ID full-text search on the service from 13 Oct 18:23:38Z through 14 Oct 20:54Z, a bounded search result (interpretation note in `evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`, Part B). Records merged: #409 → `907e9af` (tree identical to `f6bffef`); #410 → `f226afe` (tree identical to `a3a5777`; Codex approval pack stored). **P01-I complete**: Codex approved `97e7f54` (#411), merged as `4b5af4c` (tree identical), Founder accepted 14 Oct (D-17); the ADM-002 follow-up F-P01A-1 is closed. MFA policy (D-03) stays open; no staging-role restoration is authorized. **P01-B (ADM-004) complete**: `submitter_user_id` is the canonical ticket requester, the three legacy names are read-only aliases, the canonical field wins, and the 200-ticket limit counts eligible tickets only; a person's tickets appear once on their Assist account view (`PACKET_P01-B_ADM-004.md`, `evidence/P01-B/`). Codex approved `9837076` (#413), merged as `aa74b00` (tree identical), Founder accepted 15 Oct (D-18). The legacy-requester roster follow-up stays under ADM-014. Records merged: #414 → `ba6fc64` (tree identical to `bb4ec31`; Codex approval pack stored). **P01-C (ADM-003 part 1) built** 15 Oct: `AdminLogin` completes the MFA challenge through the existing `verifyMfa`, honours a safe internal `?redirect=`, keeps the forbidden rule for non-platform accounts, offers no remember-device control and passes `remember_device=false` when challenged (the shared `AuthContext.login` still forwards a device token saved by the customer sign-in, which the server may accept; policy for platform roles is P01-D / D-03), and holds "Start over" while a verification is in flight (`PACKET_P01-C_ADM-003.md`, `evidence/P01-C/`); Codex REWORK R-415-01/02 applied, in delta review. Mandatory enrolment and step-up stay with P01-D / D-03. **P01-G (ADM-009) built** 15 Oct: a failed KPI or report read is null and named (`_unavailable`, `_coverage`, `_data_through`), never 0 or {}; a partial KPI result is not cached; integrations keep `configured` apart from `observed`, with "healthy" only when configured, observed, something observed and nothing needing attention (`unavailable` and `configured_unobserved` otherwise), webhooks' `configured` from the signing secret, and a failed slug listed as unavailable rather than dropped; the cards show unavailable, coverage, data-through and last valid observation (`PACKET_P01-G_ADM-009.md`, `evidence/P01-G/`); in Codex review. APG-01 stays open on ADM-003 (part 2), ADM-005, ADM-008 and ADM-009.
++**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open. ADM-002 / P01-A: code merged (`b7d39b1`, #400); staging tooling approved and merged (#401 → `3ae9b7f`); **staging capture complete** (13 Oct 18:23Z on `3ae9b7f`, Render `dep-db770arl550s73avtaa0`; evidence #402 → `6a5c336`). **Codex reviewed the core specimen evidence: it passes within stated limits.** The sender evidence is bounded: zero matching fixture-domain and sender log lines in the queried service and window, a seven-request positive control, and zero fixture notifications; not proof that no mail was attempted (receipt `evidence/P01-A/P01-A_STAGING_LOG_RECEIPT_2026-10-13.md`). Codex approved the evidence records at `de7124c`; #403 squash-merged as `2614072` (tree identical to the final head `d9ee66e`). **Founder accepted P01-A on 14 Oct 2026** within the reviewed scope and documented evidence limitations (D-15): **ADM-002 is complete for its original Assist secret-exposure fix**, and its follow-up P01-I / F-P01A-1 is **complete** (below), so nothing on ADM-002 is outstanding. The dedicated staging operator `UAT_PLATFORM_LOGIN_GATE_D` was **demoted** on the Gate D database on the Founder's decision (D-16, 13 Oct): role removed through the audited bootstrap, sessions ended; account and vault item kept. **Verified 14 Oct 13:59Z** with the Codex-approved verifier (#408 → `a0abf68`): no platform role before or after, `/api/admin/portal/me` and Assist search both 403, the run's own session signed out and confirmed revoked, exit 0 (`evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`). Cowork's Directive 38B log read (received 14 Oct) agrees: the server logged exactly those two 403s, one login 200 and one logout 200 for the run; Cowork reported no matching `/api/admin/portal/...` 200 lines in a user-ID full-text search on the service from 13 Oct 18:23:38Z through 14 Oct 20:54Z, a bounded search result (interpretation note in `evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`, Part B). Records merged: #409 → `907e9af` (tree identical to `f6bffef`); #410 → `f226afe` (tree identical to `a3a5777`; Codex approval pack stored). **P01-I complete**: Codex approved `97e7f54` (#411), merged as `4b5af4c` (tree identical), Founder accepted 14 Oct (D-17); the ADM-002 follow-up F-P01A-1 is closed. MFA policy (D-03) stays open; no staging-role restoration is authorized. **P01-B (ADM-004) complete**: `submitter_user_id` is the canonical ticket requester, the three legacy names are read-only aliases, the canonical field wins, and the 200-ticket limit counts eligible tickets only; a person's tickets appear once on their Assist account view (`PACKET_P01-B_ADM-004.md`, `evidence/P01-B/`). Codex approved `9837076` (#413), merged as `aa74b00` (tree identical), Founder accepted 15 Oct (D-18). The legacy-requester roster follow-up stays under ADM-014. Records merged: #414 → `ba6fc64` (tree identical to `bb4ec31`; Codex approval pack stored). **P01-C (ADM-003 part 1) built** 15 Oct: `AdminLogin` completes the MFA challenge through the existing `verifyMfa`, honours a safe internal `?redirect=`, keeps the forbidden rule for non-platform accounts, offers no remember-device control and passes `remember_device=false` when challenged (the shared `AuthContext.login` still forwards a device token saved by the customer sign-in, which the server may accept; policy for platform roles is P01-D / D-03), and holds "Start over" while a verification is in flight (`PACKET_P01-C_ADM-003.md`, `evidence/P01-C/`); Codex REWORK R-415-01/02 applied, in delta review. Mandatory enrolment and step-up stay with P01-D / D-03. **P01-G (ADM-009) built** 15 Oct: a failed KPI or report read is null and named (`_unavailable`, `_coverage`, `_data_through`), never 0 or {}; a partial KPI result is not cached; integrations keep `configured` apart from `observed`, with "healthy" only when configured, observed, something observed and nothing needing attention (`unavailable` and `configured_unobserved` otherwise), webhooks' `configured` from the signing secret, and a failed slug listed as unavailable rather than dropped; the cards show unavailable, coverage, data-through and last valid observation (`PACKET_P01-G_ADM-009.md`, `evidence/P01-G/`); Codex REWORK R-417-01..04 and N-417-01 applied (producer status contract, nullable counters, no invented data-through, freshness on every card, subscription-health on the same footing), in delta review. APG-01 stays open on ADM-003 (part 2), ADM-005, ADM-008 and ADM-009.
+ **APG-00 source baseline (historical snapshot, 13 Oct 2026):** `b4ee8ef`; production then `45e02ee` (code = `2f86de3`), staging then `b4ee8ef`.
+ **Latest observed deployment (13 Oct 2026):** staging (Gate D app-development, `srv-dac5ttp5efls73flnsgg`) on `main`. The capture ran on `3ae9b7f` (deploy run `38442330911`, Render `dep-db770arl550s73avtaa0`; Codex independently confirmed the workflow job). Later docs-only merges (`6a5c336`, #402) redeploy staging with no code change. Production unchanged at `45e02ee`; no promotion authorized. (Historical: the 15:14Z observation recorded earlier is superseded.)
+ **Document identity:** reviewed set `a5fca9ad…` = `2f5efc6`; corrected set `bfb2d49d…` = `efe7ab1` (Codex re-reviewed: READY_FOR_FOUNDER_ACCEPTANCE); rev 3 (N-01/N-02 wording plus review record) = the next commit, whose hash is in its commit message.
+@@ -91,5 +91,5 @@ Present (13): Dashboard, Users, Platform Roles, Facilities, Horses, Subscription
+ 
+ 1. **Codex:** review P01-G (ADM-009) at its PR head; auto-merge is armed only after that review and GitHub approval.
+ 2. **Founder:** MFA policy (D-03) remains open; any future test needing the operator's role is a separate decision per D-16.
+-3. **Claude Code:** after P01-G merges, the remaining APG-01 packets each wait on a decision: P01-D (ADM-003 part 2) on D-03, P01-E (ADM-005) on D-08, P01-F (ADM-008) on D-06.
++3. **Claude Code:** after P01-G merges, the remaining APG-01 packets each wait on a decision: P01-D (ADM-003 part 2) on D-03, P01-E (ADM-005) on D-08, P01-F (ADM-008) on D-06, P01-H on D-02.
+ 4. **Decisions still open, each attached to its dependent work:** D-03 → P01-D (MFA); D-06 → P01-F; D-08 → P01-E; D-02 → P01-H; D-01 / D-01b / D-01c → trusted metric publication; D-14 → P03-GRANT (deferred); D-04, D-05, D-09 → their later packets.
+diff --git a/docs/admin_portal/PACKET_P01-G_ADM-009.md b/docs/admin_portal/PACKET_P01-G_ADM-009.md
+index 5fa03ea..33fba77 100644
+--- a/docs/admin_portal/PACKET_P01-G_ADM-009.md
++++ b/docs/admin_portal/PACKET_P01-G_ADM-009.md
+@@ -4,11 +4,12 @@
+ Gate: APG-01 / review checklists RV-02, RV-B, RV-D, RV-H, RV-I, RV-04, RV-05, RV-07, RV-08
+ Task: ADM-009 Replace false zeros and configuration-derived health
+ Owner: Claude Code builds; Codex reviews. Accountable: Founder.
+-Status: BUILT 15 Oct 2026 on the Founder's instruction of 15 Oct ("proceed with
+-  P01-G / ADM-009 on a fresh branch from current main under its existing
+-  packet. Keep auto-merge off until Codex reviews the resulting head"); in
+-  Codex technical review. Packet row: APG-00_FIXTURES.md §3 (P01-G, medium /
+-  medium).
++Status: BUILT 15 Oct 2026 on the Founder's instruction of 15 Oct; Codex REWORK
++  R-417-01..04 at 6af0294 applied (producer status contract; nullable counters;
++  no invented data-through; freshness and coverage on every card) together
++  with N-417-01 (subscription-health on the same footing; jobs flag limit
++  recorded); in Codex delta review. Packet row: APG-00_FIXTURES.md §3 (P01-G,
++  medium / medium).
+ 
+ Problem (APG-00 findings S6 and S8):
+   S6  routes/admin_portal/dashboard.py turned a failed KPI query into 0 (a
+@@ -30,7 +31,10 @@ Scope:
+   routes/admin_portal/_observations.py (new)
+     MetricSet: awaits each named read; on failure logs, records the name and
+       returns None. meta() adds _partial (kept), _unavailable (names),
+-      _coverage {observed, expected}, _data_through, _generated_at.
++      _coverage {observed, expected}, _generated_at (when the attempt ran) and
++      _data_through: the time the surviving numbers describe, present only when
++      at least one read succeeded; null when none did, never the attempt time
++      (R-417-03). A cache hit returns the cached observation's timestamps.
+     health_label(configured, observed_ok, has_observation, attention):
+       not configured → not_configured (or "disabled" for jobs);
+       observation query failed → unavailable; attention → attention;
+@@ -44,25 +48,43 @@ Scope:
+   reports.py    usage / subscriptions / facilities: the same; a failed
+       distribution is null, not {}. The CSV export is unchanged.
+   integrations.py  `configured` and `observed` are separate fields:
+-      stripe:   configured = key; observed from billing_events (last processed
+-                event, retryable count, recent summaries); label per rule.
++      stripe:   configured = key; observed from billing_events using the webhook
++                handler's own contract (routes/subscriptions_webhook_handlers.py):
++                a successful event ends in STATUS_OK ("ok"), the retryable ones
++                are REPLAY_STATUSES; the last valid observation is the handler's
++                processed_at of the latest ok row (last_processed_at), with
++                Stripe's event_created_at kept as last_successful_event_at for
++                readers (R-417-01); label per rule.
+       webhooks: configured = STRIPE_WEBHOOK_SECRET present (no longer hard-
+-                coded); observed from billing_events; label per rule.
++                coded); observed the same way; label per rule.
+       resend:   configured = key; no delivery record is kept here, so the
+                 label is configured_unobserved, never healthy.
+       jobs:     configured = SCHEDULER_ENABLED; no job heartbeat is recorded,
+-                so configured_unobserved, never healthy (heartbeat: later).
++                so configured_unobserved, never healthy (heartbeat: later). That
++                flag is a stated intent only: core/lifespan.py starts each loop
++                unless its own DISABLE_* variable is set, so "configured" here
++                does not establish effective loop configuration (N-417-01).
+       A slug whose status computation fails is listed as unavailable with
+       configured null, not dropped. Failed counts are null, not 0.
++  dashboard.py  /admin/portal/subscription-health: its twelve counts through
++      MetricSet too (N-417-01): a failed count is null and named; the meta keys
++      are added; response keys unchanged.
+   Frontend: AdminKpiCards shows "unavailable" (marked data-unavailable) for a
+-      null metric and a partial notice with the names, coverage and data-
+-      through; AdminReports shows "unavailable" per stat, "unavailable" for a
+-      null distribution, and a per-card partial notice; AdminIntegrations and
+-      the drawer render the two new labels and an "Observed" row (last valid
+-      observation or unavailable), and "unknown" for a null `configured`.
++      null metric, a partial notice with the names, and a freshness line with
++      coverage and data-through on every result, "unknown (no valid
++      observation)" when data-through is null (R-417-03/04); AdminReports shows
++      "unavailable" per stat, "unavailable" for a null distribution, a per-card
++      freshness line (its own coverage and data-through, complete or partial)
++      and a partial notice; AdminIntegrations and the drawer render the two new
++      labels, an "Observed" row, "unknown" for a null `configured`, and
++      "unavailable" for a null stale / retry / pending-email counter on both
++      surfaces, a genuine 0 staying 0 (R-417-02); AdminSubscriptionHealth shows
++      "unavailable" per null count and a partial notice. No freshness value is
++      generated in the client.
+   Out of scope: population exclusion of staff/seed/tombstone rows from the
+       counts (E-07-1 counts, D-01c) and MRR normalisation (S6 second half,
+-      ADM-008 / D-06); the pulse route (F-06-15); a job heartbeat.
++      ADM-008 / D-06); the pulse route (F-06-15); the CSV export; a job
++      heartbeat or delivery record (so Resend and Jobs stay configured_unobserved).
+ 
+ Acceptance cases (backend/tests/test_admin_portal_observed_vs_zero_p01g.py, 22):
+   OZ-1  all KPI reads succeed → _partial false, coverage 11/11, numbers shown.
+@@ -82,8 +104,24 @@ Acceptance cases (backend/tests/test_admin_portal_observed_vs_zero_p01g.py, 22):
+         unavailable; resend and jobs → configured_unobserved; jobs disabled.
+   OZ-13 a slug whose status computation fails is listed as unavailable.
+   OZ-14 health_label truth table (8 rows) and the jobs "disabled" label.
+-Frontend (Jest): AdminKpiCards.unavailable.test.jsx (3), AdminReports.
+-  unavailable.test.jsx (1), AdminIntegrations.observed.test.jsx (1).
++  OZ-15 (R-417-01) a row finalized by the handler's own _finalize(STATUS_OK) is
++        a valid observation for stripe and webhooks (processed_at reported); a
++        "processed" row is not a producer outcome and is not counted.
++  OZ-16 the retry statuses are the producer's REPLAY_STATUSES; STATUS_OK is "ok".
++  OZ-17 (R-417-03) all reads failed: coverage 0/n, _data_through null,
++        _generated_at present, nothing cached (KPIs and the three reports).
++  OZ-18 partial keeps a data-through; genuine zeros with every read succeeding
++        keep 0 and a data-through.
++  OZ-19 a cache hit returns the cached timestamps; MetricSet.meta rules.
++  OZ-20 (N-417-01) subscription-health: failed webhook counts null and named,
++        coverage 10/12; all twelve failed → 0/12 and data-through null.
++Frontend (Jest): AdminKpiCards.unavailable.test.jsx (4: complete coverage,
++  unknown data-through, partial, genuine zero), AdminReports.unavailable.test.jsx
++  (2: per-card freshness with distinct timestamps and complete coverage; an
++  all-failed card with an unknown data-through),
++  AdminIntegrations.observed.test.jsx (1: pills, observed, null vs zero
++  counters), AdminIntegrationDrawer.counts.test.jsx (2), AdminSubscriptionHealth.
++  unavailable.test.jsx (2).
+ Regression: test_admin_portal_*.py, test_equinesync_admin_console.py,
+   guards; the whole frontend suite; the CI-mode build.
+ 
+diff --git a/docs/admin_portal/evidence/P01-G/P01-G_BUILD_RECORD_2026-10-15.md b/docs/admin_portal/evidence/P01-G/P01-G_BUILD_RECORD_2026-10-15.md
+index 9ff6df8..13b04f4 100644
+--- a/docs/admin_portal/evidence/P01-G/P01-G_BUILD_RECORD_2026-10-15.md
++++ b/docs/admin_portal/evidence/P01-G/P01-G_BUILD_RECORD_2026-10-15.md
+@@ -1,6 +1,6 @@
+ # P01-G build record: unavailable is not zero; configured is not observed (ADM-009)
+ 
+-Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 15 Oct 2026 on a branch from `main` `353c200` under `PACKET_P01-G_ADM-009.md` and the Founder's instruction of 15 Oct.
++Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 15 Oct 2026 on a branch from `main` `353c200` under `PACKET_P01-G_ADM-009.md` and the Founder's instruction of 15 Oct. Corrected the same day for Codex REWORK R-417-01..04 and N-417-01 at `6af0294` (section "Codex R-417 corrections" below).
+ 
+ ## The defects (APG-00 S6, S8)
+ 
+@@ -27,7 +27,7 @@ Response keys that existed before are unchanged; the meta keys and `observed` ar
+ 
+ ## Acceptance cases → tests
+ 
+-Backend (`backend/tests/test_admin_portal_observed_vs_zero_p01g.py`, the real admin-portal router over a fake database whose named reads can be made to fail): OZ-1..OZ-14b, **22 passed**. Frontend (Jest, CI command): `AdminKpiCards.unavailable.test.jsx` 3, `AdminReports.unavailable.test.jsx` 1, `AdminIntegrations.observed.test.jsx` 1, **5 passed**.
++Backend (`backend/tests/test_admin_portal_observed_vs_zero_p01g.py`, the real admin-portal router over a fake database whose named reads can be made to fail): OZ-1..OZ-20 (OZ-15..OZ-20 added for R-417 / N-417-01), **29 passed**. Frontend (Jest, CI command): `AdminKpiCards.unavailable.test.jsx` 4, `AdminReports.unavailable.test.jsx` 2, `AdminIntegrations.observed.test.jsx` 1, `AdminIntegrationDrawer.counts.test.jsx` 2, `AdminSubscriptionHealth.unavailable.test.jsx` 2, **11 passed**.
+ 
+ | Case | Result |
+ |---|---|
+@@ -45,6 +45,12 @@ Backend (`backend/tests/test_admin_portal_observed_vs_zero_p01g.py`, the real ad
+ | OZ-12 webhooks `configured` from the signing secret; failed count → `unavailable`; resend and jobs `configured_unobserved`; jobs `disabled` | PASS |
+ | OZ-13 a slug whose computation fails is listed as `unavailable`, not dropped | PASS |
+ | OZ-14 `health_label` truth table (8) + jobs `disabled` | PASS |
++| OZ-15 (R-417-01) a billing event finalized by the handler's own `_finalize(STATUS_OK)` is a valid observation for stripe and webhooks; `last_processed_at` = its `processed_at`; a `"processed"` row is not counted | PASS |
++| OZ-16 retry statuses are the producer's `REPLAY_STATUSES`; `STATUS_OK == "ok"` | PASS |
++| OZ-17 (R-417-03) every read failed: coverage 0/n, `_data_through` null, `_generated_at` set, nothing cached (KPIs, usage, subscriptions, facilities) | PASS |
++| OZ-18 a partial result keeps its data-through; genuine zeros with every read succeeding keep 0 and a data-through | PASS |
++| OZ-19 a cache hit returns the cached observation's timestamps; `MetricSet.meta` rules | PASS |
++| OZ-20 (N-417-01) subscription-health: failed webhook counts null and named, coverage 10/12; all twelve failed → 0/12, data-through null | PASS |
+ | KPI cards: full result; null metric reads unavailable with the notice (names, coverage, "Unavailable is not zero"); a genuine 0 is 0 | PASS |
+ | Reports: null stats and a null distribution read unavailable; per-card notice | PASS |
+ | Integrations: `unavailable` and `configured_unobserved` pills, Observed row, "unknown" configured | PASS |
+@@ -53,19 +59,32 @@ Backend (`backend/tests/test_admin_portal_observed_vs_zero_p01g.py`, the real ad
+ 
+ | Suite | Result |
+ |---|---|
+-| `test_admin_portal_*.py`, the P01-G file, `test_equinesync_admin_console.py`, guards, role isolation (`-m "not live"`) | 133 passed |
+-| whole frontend component suite (`CI=true npm test -- --watchAll=false --ci`) | 74 suites, 289 tests passed |
++| `test_admin_portal_*.py`, the P01-G file, `test_equinesync_admin_console.py`, guards, role isolation (`-m "not live"`) | 140 passed (133 before R-417) |
++| whole frontend component suite (`CI=true npm test -- --watchAll=false --ci`) | 76 suites, 295 tests passed (74 / 289 before R-417) |
+ | flake8 `--extend-ignore=E501` on the four backend files | no findings beyond those already on `main` (`_observations.py` clean) |
+-| `CI=true craco build` (lint warnings are errors) | compiled, rc 0; 133 third-party source-map notices, none for `src/` |
++| `CI=true craco build` (lint warnings are errors) | compiled, rc 0; third-party source-map notices only, none for `src/` (re-run after R-417) |
+ | Browser preview of this branch's build (`serve -s`, no API reachable; the portal's calls answered by an in-page XHR stub after a stubbed sign-in) | dashboard: `horses` and `mrr` values read "unavailable" (marked `data-unavailable`), `users` 12, notice "Partial data: 3 of 11 metrics unavailable (horses_new_7d, horses_total, mrr_cents). Coverage 8/11; data through …. Unavailable is not zero."; integrations: pills Unavailable / Configured, unobserved / Healthy / Configured, unobserved, Observed rows "unavailable (last_successful_event_at, stale_count, recent_summaries)", "none recorded", "last valid …". Screenshots `P01-G_PREVIEW_KPI_PARTIAL_2026-10-15.jpg`, `P01-G_PREVIEW_INTEGRATIONS_2026-10-15.jpg` |
+ 
+-**Mutation check** (files restored and `cmp`-verified): KPI failed metric → 0 (old behaviour): 2 fail; configured ⇒ healthy (old rule): 6 fail; partial results cached: 1 fails; report distribution failure → `{}`: 1 fails.
++**Mutation check** (files restored and `cmp`-verified): KPI failed metric → 0 (old behaviour): 2 fail; configured ⇒ healthy (old rule): 6 fail; partial results cached: 1 fails; report distribution failure → `{}`: 1 fails. After R-417: readers select `"processed"` instead of the producer's `STATUS_OK` (the 6af0294 defect): 2 fail (OZ-15, OZ-16); `_data_through` defaulted to the attempt time on all-failure (the 6af0294 defect): 3 fail (OZ-17 ×2, OZ-20).
++
++## Codex R-417 corrections (REWORK at `6af0294`, pack `reviews/codex_pr417_rework_6af0294_2026-10-15/`)
++
++| Finding | Correction |
++|---|---|
++| R-417-01 readers selected `processing_status="processed"`, a value the webhook handler never writes | `integrations.py` imports `STATUS_OK` and `REPLAY_STATUSES` from `routes/subscriptions_webhook_handlers.py` and selects `{"processing_status": STATUS_OK}` sorted by the handler's `processed_at`; `observed.last_valid_observation_at` and the new `last_processed_at` are that `processed_at`, with Stripe's `event_created_at` kept as `last_successful_event_at`; the stale count uses `REPLAY_STATUSES`. OZ-15 builds its fixture through the handler's own `_finalize`. |
++| R-417-02 null counters rendered as blank cells | `AdminIntegrations.jsx` and `AdminIntegrationDrawer.jsx` render a null / undefined stale, retry or pending-email count as "unavailable" (`data-unavailable`) through a shared `Count`; a numeric 0 stays 0; no numeric fallback. Tests on both surfaces for null versus zero. |
++| R-417-03 `_data_through` defaulted to the generation time when every read failed | `MetricSet.meta()` keeps `_generated_at` (the attempt) apart from `_data_through`, which is null when `observed == 0` and otherwise the caller's `data_through` or the generation time of the surviving reads; a cache hit returns the cached observation's timestamps. OZ-17/18/19. |
++| R-417-04 reports never rendered data-through; complete results dropped coverage | `AdminKpiCards.jsx` renders an `admin-kpi-freshness` line (coverage and data-through, "unknown (no valid observation)" for null) on every result; `AdminReports.jsx` renders a `Freshness` line per card from that card's own response; no client-side "now". Tests for distinct per-card timestamps, complete and partial coverage, and the unknown state. |
++| N-417-01 `/admin/portal/subscription-health` still turned failed reads into zeros | its twelve counts go through `MetricSet` (names `status.*`, `provider.*`, `webhook.*`); a failed count is null and named; meta keys added; `AdminSubscriptionHealth.jsx` shows "unavailable" per null count and a partial notice. OZ-20 and two Jest cases. |
++| N-417-01 jobs flag | recorded in the packet and the Limits below: `SCHEDULER_ENABLED` is a stated intent; `core/lifespan.py` consults each loop's own `DISABLE_*` variable. |
++| Minor records note | `HANDOFF.md` remaining-packets list now names P01-H (D-02). |
+ 
+ ## Limits
+ 
+ - Counts still include every row (staff, seeds, tombstones; E-07-1): population exclusion is D-01c, not this packet. MRR is still a plain sum of `amount_cents` (ADM-008 / D-06).
+ - "Observed" for Resend and Jobs cannot be more than "nothing recorded here" until a delivery record or a job heartbeat exists (later packets); until then they are never "healthy".
+-- `data_through` for counts is the generation time; a count has no later observation to report.
++- `_data_through` for counts is the generation time of the surviving reads (a count has no later observation to report); it is null when no read succeeded, and `_generated_at` always records the attempt (R-417-03).
++- `configured` for Jobs reflects `SCHEDULER_ENABLED` only; the lifespan loops consult their own `DISABLE_*` variables, so the flag does not establish effective loop configuration or operation (N-417-01). Real job observation is deferred.
+ - The pulse route (F-06-15) is untouched.
+ - No staging run; the browser preview used stubbed responses.
+ 
+diff --git a/frontend/src/pages/admin/AdminIntegrationDrawer.counts.test.jsx b/frontend/src/pages/admin/AdminIntegrationDrawer.counts.test.jsx
+new file mode 100644
+index 0000000..9803590
+--- /dev/null
++++ b/frontend/src/pages/admin/AdminIntegrationDrawer.counts.test.jsx
+@@ -0,0 +1,39 @@
++// P01-G (Codex R-417-02): the drawer renders a counter the server could not read as "unavailable"; a zero is 0.
++import React from "react";
++import { render, screen, waitFor } from "@testing-library/react";
++jest.mock("../../lib/api", () => ({ api: { get: jest.fn() }, parseDate: (iso) => new Date(iso) }));
++import { api } from "../../lib/api";
++import AdminIntegrationDrawer from "./AdminIntegrationDrawer";
++
++test("null stale/retry counts read unavailable; a genuine zero reads 0", async () => {
++  api.get.mockResolvedValue({ data: {
++    slug: "stripe", label: "Stripe (Payments)", configured: true, status_label: "unavailable",
++    observed: { status: "unavailable", last_valid_observation_at: null, basis: "processed_at of the latest billing event", unavailable: ["stale_count"] },
++    last_successful_event_at: null, stale_count: null, retry_count: null, recent_summaries: null,
++  } });
++  render(<AdminIntegrationDrawer slug="stripe" onClose={() => {}} />);
++  await waitFor(() => expect(screen.getByTestId("integration-detail-stale-count")).toBeInTheDocument());
++  expect(screen.getByTestId("integration-detail-stale-count")).toHaveTextContent("unavailable");
++  expect(screen.getByTestId("integration-detail-stale-count")).toHaveAttribute("data-unavailable", "true");
++  expect(screen.getByTestId("integration-detail-retry-count")).toHaveTextContent("unavailable");
++  expect(screen.getByTestId("integration-detail-observed")).toHaveTextContent("unavailable");
++});
++
++test("pending emails: null is unavailable, zero is 0", async () => {
++  api.get.mockResolvedValueOnce({ data: {
++    slug: "resend", label: "Resend (Transactional Email)", configured: true, status_label: "unavailable",
++    observed: { status: "unavailable", last_valid_observation_at: null, basis: "no delivery record", unavailable: ["pending_email_count"] },
++    pending_email_count: null,
++  } });
++  const { unmount } = render(<AdminIntegrationDrawer slug="resend" onClose={() => {}} />);
++  await waitFor(() => expect(screen.getByTestId("integration-detail-pending-emails")).toHaveTextContent("unavailable"));
++  unmount();
++  api.get.mockResolvedValueOnce({ data: {
++    slug: "resend", label: "Resend (Transactional Email)", configured: true, status_label: "configured_unobserved",
++    observed: { status: "ok", last_valid_observation_at: null, basis: "no delivery record", unavailable: [] },
++    pending_email_count: 0,
++  } });
++  render(<AdminIntegrationDrawer slug="resend" onClose={() => {}} />);
++  await waitFor(() => expect(screen.getByTestId("integration-detail-pending-emails")).toHaveTextContent("0"));
++  expect(screen.getByTestId("integration-detail-pending-emails")).not.toHaveAttribute("data-unavailable");
++});
+diff --git a/frontend/src/pages/admin/AdminIntegrationDrawer.jsx b/frontend/src/pages/admin/AdminIntegrationDrawer.jsx
+index cb04d89..f3c5114 100644
+--- a/frontend/src/pages/admin/AdminIntegrationDrawer.jsx
++++ b/frontend/src/pages/admin/AdminIntegrationDrawer.jsx
+@@ -17,6 +17,14 @@ const formatTs = (iso) => {
+   } catch { return iso; }
+ };
+ 
++// A counter the server could not read arrives as null; a genuine zero is 0 (Codex R-417-02).
++const Count = ({ value, testid }) =>
++  value === null || value === undefined ? (
++    <dd data-testid={testid} data-unavailable="true" className="text-equinesync-graphite/60 italic">unavailable</dd>
++  ) : (
++    <dd data-testid={testid} className="text-equinesync-graphite tabular-nums">{value}</dd>
++  );
++
+ export default function AdminIntegrationDrawer({ slug, onClose }) {
+   const [detail, setDetail] = useState(null);
+   const [err, setErr] = useState(null);
+@@ -115,21 +123,19 @@ export default function AdminIntegrationDrawer({ slug, onClose }) {
+                   {detail.stale_count !== undefined && (
+                     <>
+                       <dt className="text-equinesync-graphite/55">Stale / retries</dt>
+-                      <dd className="text-equinesync-graphite tabular-nums">{detail.stale_count}</dd>
++                      <Count value={detail.stale_count} testid="integration-detail-stale-count" />
+                     </>
+                   )}
+                   {detail.retry_count !== undefined && (
+                     <>
+                       <dt className="text-equinesync-graphite/55">Retry count</dt>
+-                      <dd className="text-equinesync-graphite tabular-nums">{detail.retry_count}</dd>
++                      <Count value={detail.retry_count} testid="integration-detail-retry-count" />
+                     </>
+                   )}
+                   {detail.pending_email_count !== undefined && (
+                     <>
+                       <dt className="text-equinesync-graphite/55">Pending emails</dt>
+-                      <dd className="text-equinesync-graphite tabular-nums">
+-                        {detail.pending_email_count}
+-                      </dd>
++                      <Count value={detail.pending_email_count} testid="integration-detail-pending-emails" />
+                     </>
+                   )}
+                   {detail.scheduler_enabled !== undefined && (
+diff --git a/frontend/src/pages/admin/AdminIntegrations.jsx b/frontend/src/pages/admin/AdminIntegrations.jsx
+index 24588f5..601174e 100644
+--- a/frontend/src/pages/admin/AdminIntegrations.jsx
++++ b/frontend/src/pages/admin/AdminIntegrations.jsx
+@@ -50,6 +50,14 @@ const STATUS_TONE = {
+   },
+ };
+ 
++// A counter the server could not read arrives as null; a genuine zero is 0 (Codex R-417-02).
++const Count = ({ value, testid }) =>
++  value === null || value === undefined ? (
++    <dd data-testid={testid} data-unavailable="true" className="text-equinesync-graphite/60 italic">unavailable</dd>
++  ) : (
++    <dd data-testid={testid} className="text-equinesync-graphite tabular-nums">{value}</dd>
++  );
++
+ const observedText = (row) => {
+   const o = row?.observed;
+   if (!o) return null;
+@@ -125,15 +133,13 @@ const Card = ({ row, onOpen }) => (
+       {row.stale_count !== undefined && (
+         <>
+           <dt className="text-equinesync-graphite/55">Stale / retries</dt>
+-          <dd className="text-equinesync-graphite tabular-nums">{row.stale_count}</dd>
++          <Count value={row.stale_count} testid={`integration-${row.slug}-stale-count`} />
+         </>
+       )}
+       {row.pending_email_count !== undefined && (
+         <>
+           <dt className="text-equinesync-graphite/55">Pending emails</dt>
+-          <dd className="text-equinesync-graphite tabular-nums">
+-            {row.pending_email_count}
+-          </dd>
++          <Count value={row.pending_email_count} testid={`integration-${row.slug}-pending-emails`} />
+         </>
+       )}
+       {row.scheduler_enabled !== undefined && (
+diff --git a/frontend/src/pages/admin/AdminIntegrations.observed.test.jsx b/frontend/src/pages/admin/AdminIntegrations.observed.test.jsx
+index 36b7ce7..48e0d66 100644
+--- a/frontend/src/pages/admin/AdminIntegrations.observed.test.jsx
++++ b/frontend/src/pages/admin/AdminIntegrations.observed.test.jsx
+@@ -36,4 +36,10 @@ test("unavailable and configured-unobserved render as themselves, with the obser
+   expect(screen.getByTestId("integration-resend-observed")).toHaveTextContent("none recorded");
+   expect(screen.getByTestId("integration-webhooks-observed")).toHaveTextContent("last valid");
+   expect(screen.getByTestId("integration-jobs-configured")).toHaveTextContent("unknown");
++  // R-417-02: a null counter reads unavailable on the list; a genuine zero is 0
++  expect(screen.getByTestId("integration-stripe-stale-count")).toHaveTextContent("unavailable");
++  expect(screen.getByTestId("integration-stripe-stale-count")).toHaveAttribute("data-unavailable", "true");
++  expect(screen.getByTestId("integration-webhooks-stale-count")).toHaveTextContent("0");
++  expect(screen.getByTestId("integration-webhooks-stale-count")).not.toHaveAttribute("data-unavailable");
++  expect(screen.getByTestId("integration-resend-pending-emails")).toHaveTextContent("0");
+ });
+diff --git a/frontend/src/pages/admin/AdminKpiCards.jsx b/frontend/src/pages/admin/AdminKpiCards.jsx
+index 65efb74..be93db5 100644
+--- a/frontend/src/pages/admin/AdminKpiCards.jsx
++++ b/frontend/src/pages/admin/AdminKpiCards.jsx
+@@ -23,8 +23,10 @@ const formatMrr = (cents) => {
+   return (Number(cents) / 100).toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+ };
+ 
++// Freshness comes from the response, never from the client's clock. A null
++// data-through means no read succeeded, so there is no valid observation.
+ const formatTs = (iso) => {
+-  if (!iso) return "unknown";
++  if (!iso) return "unknown (no valid observation)";
+   try {
+     return new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
+   } catch { return String(iso); }
+@@ -169,11 +171,9 @@ export default function AdminKpiCards({ kpis, loading, error }) {
+         accent
+       />
+     </div>
+-      {!kpis._partial && kpis._data_through && (
+-        <div data-testid="admin-kpi-data-through" className="mt-3 text-[11px] text-equinesync-graphite/50">
+-          Data through {formatTs(kpis._data_through)}
+-        </div>
+-      )}
++      <div data-testid="admin-kpi-freshness" className="mt-3 text-[11px] text-equinesync-graphite/50">
++        Coverage {coverage?.observed ?? "?"}/{coverage?.expected ?? "?"} · data through {formatTs(kpis._data_through)}
++      </div>
+     </div>
+   );
+ }
+diff --git a/frontend/src/pages/admin/AdminKpiCards.unavailable.test.jsx b/frontend/src/pages/admin/AdminKpiCards.unavailable.test.jsx
+index 94d117d..109631b 100644
+--- a/frontend/src/pages/admin/AdminKpiCards.unavailable.test.jsx
++++ b/frontend/src/pages/admin/AdminKpiCards.unavailable.test.jsx
+@@ -15,7 +15,23 @@ test("a full result shows every number and no partial notice", () => {
+   expect(screen.getByTestId("admin-kpi-users-value")).toHaveTextContent("12");
+   expect(screen.getByTestId("admin-kpi-mrr-value")).toHaveTextContent("$44.97");
+   expect(screen.queryByTestId("admin-kpi-partial")).toBeNull();
+-  expect(screen.getByTestId("admin-kpi-data-through")).toHaveTextContent("Data through");
++  // R-417-04: coverage is shown for a complete result too, from the response
++  expect(screen.getByTestId("admin-kpi-freshness")).toHaveTextContent("Coverage 11/11");
++  expect(screen.getByTestId("admin-kpi-freshness")).toHaveTextContent("data through");
++  expect(screen.getByTestId("admin-kpi-freshness")).not.toHaveTextContent("unknown");
++});
++
++test("when no read succeeded, data through is unknown rather than now", () => {
++  const none = { ...FULL, users_total: null, users_new_7d: null, facilities_total: null, facilities_new_7d: null,
++                 horses_total: null, horses_new_7d: null, subs_active: null, subs_trialing: null, subs_past_due: null,
++                 approvals_pending: null, mrr_cents: null, _partial: true,
++                 _unavailable: ["approvals_pending", "facilities_new_7d", "facilities_total", "horses_new_7d", "horses_total", "mrr_cents", "subs_active", "subs_past_due", "subs_trialing", "users_new_7d", "users_total"],
++                 _coverage: { observed: 0, expected: 11 }, _data_through: null };
++  render(<AdminKpiCards kpis={none} loading={false} error={null} />);
++  expect(screen.getByTestId("admin-kpi-freshness")).toHaveTextContent("Coverage 0/11");
++  expect(screen.getByTestId("admin-kpi-freshness")).toHaveTextContent("unknown (no valid observation)");
++  expect(screen.getByTestId("admin-kpi-partial")).toHaveTextContent("11 of 11 metrics unavailable");
++  expect(screen.getByTestId("admin-kpi-partial")).toHaveTextContent("unknown (no valid observation)");
+ });
+ 
+ test("a null metric reads unavailable, is marked, and the notice names it with coverage", () => {
+@@ -32,7 +48,7 @@ test("a null metric reads unavailable, is marked, and the notice names it with c
+   expect(notice).toHaveTextContent("horses_new_7d, horses_total, mrr_cents");
+   expect(notice).toHaveTextContent("Coverage 8/11");
+   expect(notice).toHaveTextContent("Unavailable is not zero");
+-  expect(screen.queryByTestId("admin-kpi-data-through")).toBeNull();
++  expect(screen.getByTestId("admin-kpi-freshness")).toHaveTextContent("Coverage 8/11");
+   // the horses card shows no "+unavailable last 7 days" trend line
+   expect(screen.getByTestId("admin-kpi-horses")).not.toHaveTextContent("last 7 days");
+ });
+diff --git a/frontend/src/pages/admin/AdminReports.jsx b/frontend/src/pages/admin/AdminReports.jsx
+index 9754988..081ec0d 100644
+--- a/frontend/src/pages/admin/AdminReports.jsx
++++ b/frontend/src/pages/admin/AdminReports.jsx
+@@ -16,7 +16,7 @@ import {
+ } from "lucide-react";
+ import { useAuth } from "../../context/AuthContext";
+ import { canExportAdminReports } from "../../lib/permissions";
+-import { api, API, tokens } from "../../lib/api";
++import { api, API, tokens, parseDate } from "../../lib/api";
+ 
+ const WINDOWS = [
+   { id: "7d", label: "Last 7 days" },
+@@ -61,6 +61,23 @@ const Stat = ({ label, value, testid }) => {
+   );
+ };
+ 
++// Every card states its own coverage and data-through from its own response (Codex R-417-04);
++// a null data-through means no read in that payload succeeded.
++const formatThrough = (iso) => {
++  if (!iso) return "unknown (no valid observation)";
++  try { return parseDate(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }); } catch { return String(iso); }
++};
++
++const Freshness = ({ data, testid }) => {
++  if (!data) return null;
++  const cov = data._coverage;
++  return (
++    <div data-testid={testid} className="mb-2 text-[11px] text-equinesync-graphite/55">
++      Coverage {cov?.observed ?? "?"}/{cov?.expected ?? "?"} · data through {formatThrough(data._data_through)}
++    </div>
++  );
++};
++
+ const PartialNotice = ({ data, testid }) => {
+   if (!data?._partial) return null;
+   const names = Array.isArray(data._unavailable) ? data._unavailable : [];
+@@ -247,6 +264,7 @@ export default function AdminReports() {
+       ) : (
+         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+           <Card title="Usage" testid="admin-reports-usage-card">
++            <Freshness data={usage} testid="admin-reports-usage-freshness" />
+             <PartialNotice data={usage} testid="admin-reports-usage-partial" />
+             <div className="flex items-center gap-2 mb-3">
+               <BarChart3 className="w-4 h-4 text-equinesync-slate" />
+@@ -263,6 +281,7 @@ export default function AdminReports() {
+           </Card>
+ 
+           <Card title="Subscriptions" testid="admin-reports-subs-card">
++            <Freshness data={subs} testid="admin-reports-subs-freshness" />
+             <PartialNotice data={subs} testid="admin-reports-subs-partial" />
+             <div className="flex items-center gap-2 mb-3">
+               <CreditCard className="w-4 h-4 text-equinesync-slate" />
+@@ -283,6 +302,7 @@ export default function AdminReports() {
+           </Card>
+ 
+           <Card title="Facilities" testid="admin-reports-facilities-card">
++            <Freshness data={facs} testid="admin-reports-facilities-freshness" />
+             <PartialNotice data={facs} testid="admin-reports-facilities-partial" />
+             <div className="flex items-center gap-2 mb-3">
+               <Building2 className="w-4 h-4 text-equinesync-slate" />
+diff --git a/frontend/src/pages/admin/AdminReports.unavailable.test.jsx b/frontend/src/pages/admin/AdminReports.unavailable.test.jsx
+index 3919e77..17282ce 100644
+--- a/frontend/src/pages/admin/AdminReports.unavailable.test.jsx
++++ b/frontend/src/pages/admin/AdminReports.unavailable.test.jsx
+@@ -18,11 +18,12 @@ test("null report values read unavailable and each card carries its own partial
+       _coverage: { observed: 4, expected: 6 } } });
+     if (url.includes("/reports/subscriptions")) return Promise.resolve({ data: {
+       window: "30d", window_days: 30, total: 1, new_in_window: 1, by_status: null, by_tier: null, ...META_OK,
+-      _partial: true, _unavailable: ["by_status", "by_tier"], _coverage: { observed: 2, expected: 4 } } });
++      _partial: true, _unavailable: ["by_status", "by_tier"], _coverage: { observed: 2, expected: 4 },
++      _data_through: "2026-10-15T02:30:00+00:00" } });
+     if (url.includes("/reports/facilities")) return Promise.resolve({ data: {
+       window: "30d", window_days: 30, total_facilities: 3, new_facilities_in_window: 0, total_horses: 40,
+       facilities_by_status: { active: 3 }, horses_summary: { facilities_with_horses: 2, max_horses_at_facility: 30 },
+-      ...META_OK, _coverage: { observed: 5, expected: 5 } } });
++      ...META_OK, _coverage: { observed: 5, expected: 5 }, _data_through: "2026-10-15T03:45:00+00:00" } });
+     return Promise.resolve({ data: {} });
+   });
+   render(<MemoryRouter><AdminReports /></MemoryRouter>);
+@@ -35,4 +36,35 @@ test("null report values read unavailable and each card carries its own partial
+   expect(screen.getByTestId("admin-reports-subs-partial")).toHaveTextContent("by_status, by_tier unavailable");
+   expect(screen.queryByTestId("admin-reports-facilities-partial")).toBeNull();
+   expect(screen.getByTestId("report-facilities-by-status")).not.toHaveAttribute("data-unavailable");
++  // R-417-04: every card states its own coverage and data-through, complete results included
++  const fmt = (iso) => new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
++  const usageF = screen.getByTestId("admin-reports-usage-freshness");
++  const subsF = screen.getByTestId("admin-reports-subs-freshness");
++  const facsF = screen.getByTestId("admin-reports-facilities-freshness");
++  expect(usageF).toHaveTextContent("Coverage 4/6");
++  expect(usageF).toHaveTextContent(`data through ${fmt("2026-10-15T01:00:00+00:00")}`);
++  expect(subsF).toHaveTextContent("Coverage 2/4");
++  expect(subsF).toHaveTextContent(`data through ${fmt("2026-10-15T02:30:00+00:00")}`);
++  expect(facsF).toHaveTextContent("Coverage 5/5");
++  expect(facsF).toHaveTextContent(`data through ${fmt("2026-10-15T03:45:00+00:00")}`);
++  expect(usageF.textContent).not.toEqual(subsF.textContent);
++  expect(screen.queryAllByText(/unknown \(no valid observation\)/)).toHaveLength(0);
++});
++
++test("a report whose reads all failed states an unknown data-through, not now", async () => {
++  const allFailed = { window: "30d", window_days: 30, new_users: null, new_facilities: null, new_horses: null,
++    audit_events: null, denied_events: null, new_support_tickets: null, _partial: true,
++    _unavailable: ["audit_events", "denied_events", "new_facilities", "new_horses", "new_support_tickets", "new_users"],
++    _coverage: { observed: 0, expected: 6 }, _data_through: null, _generated_at: "2026-10-15T04:00:00+00:00" };
++  api.get.mockImplementation((url) => {
++    if (url.includes("/reports/usage")) return Promise.resolve({ data: allFailed });
++    return Promise.resolve({ data: { window: "30d", window_days: 30, ...META_OK } });
++  });
++  render(<MemoryRouter><AdminReports /></MemoryRouter>);
++  await waitFor(() => expect(screen.getByTestId("admin-reports-usage-freshness")).toBeInTheDocument());
++  const f = screen.getByTestId("admin-reports-usage-freshness");
++  expect(f).toHaveTextContent("Coverage 0/6");
++  expect(f).toHaveTextContent("unknown (no valid observation)");
++  expect(f).not.toHaveTextContent("Oct 15, 2026, 4:00");
++  expect(screen.getByTestId("report-new-users")).toHaveTextContent("unavailable");
+ });
+diff --git a/frontend/src/pages/admin/AdminSubscriptionHealth.jsx b/frontend/src/pages/admin/AdminSubscriptionHealth.jsx
+index 3886701..af13aa9 100644
+--- a/frontend/src/pages/admin/AdminSubscriptionHealth.jsx
++++ b/frontend/src/pages/admin/AdminSubscriptionHealth.jsx
+@@ -32,7 +32,7 @@ const StatusPill = ({ label, value, tone }) => {
+         {label}
+       </div>
+       <div className="mt-1 font-display text-xl font-light leading-tight">
+-        {value ?? "—"}
++        {value === null || value === undefined ? <span data-unavailable="true" className="italic text-[12px] font-light">unavailable</span> : value}
+       </div>
+     </div>
+   );
+@@ -72,6 +72,15 @@ export default function AdminSubscriptionHealth({ data, loading, error }) {
+       )}
+       {data && (
+         <>
++          {data._partial && (
++            <div
++              data-testid="admin-subscription-health-partial"
++              role="status"
++              className="mb-3 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost px-3 py-2 text-[12px] text-equinesync-graphite/80"
++            >
++              Partial data: {(data._unavailable || []).join(", ") || "some counts"} unavailable. Coverage {data._coverage?.observed ?? "?"}/{data._coverage?.expected ?? "?"}. Unavailable is not zero.
++            </div>
++          )}
+           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+             <StatusPill label="Active" value={data.status_counts?.active} />
+             <StatusPill label="Trialing" value={data.status_counts?.trialing} />
+diff --git a/frontend/src/pages/admin/AdminSubscriptionHealth.unavailable.test.jsx b/frontend/src/pages/admin/AdminSubscriptionHealth.unavailable.test.jsx
+new file mode 100644
+index 0000000..67e176c
+--- /dev/null
++++ b/frontend/src/pages/admin/AdminSubscriptionHealth.unavailable.test.jsx
+@@ -0,0 +1,28 @@
++// P01-G (Codex N-417-01): the subscription-health card shows a count it could not read as "unavailable".
++import React from "react";
++import { render, screen } from "@testing-library/react";
++import AdminSubscriptionHealth from "./AdminSubscriptionHealth";
++
++const DATA = {
++  status_counts: { active: 3, trialing: 1, past_due: 0, canceled: 2, incomplete: 0 },
++  provider_counts: { stripe: 3, apple: 0, google: 0, manual: 0, comped: 0 },
++  webhook_health: { failed_last_24h: null, stuck_in_retry: null },
++  _partial: true, _unavailable: ["webhook.failed_last_24h", "webhook.stuck_in_retry"],
++  _coverage: { observed: 10, expected: 12 }, _data_through: "2026-10-15T01:00:00+00:00", _generated_at: "2026-10-15T01:00:00+00:00",
++};
++
++test("null webhook counts read unavailable, zeros stay zero, and the notice names the gap", () => {
++  render(<AdminSubscriptionHealth data={DATA} loading={false} error={null} />);
++  const failed = screen.getByTestId("admin-sub-health-failed-24-h-");
++  expect(failed).toHaveTextContent("unavailable");
++  expect(failed.querySelector("[data-unavailable]")).not.toBeNull();
++  expect(screen.getByTestId("admin-sub-health-past-due")).toHaveTextContent("0");
++  expect(screen.getByTestId("admin-subscription-health-partial")).toHaveTextContent("webhook.failed_last_24h, webhook.stuck_in_retry unavailable");
++  expect(screen.getByTestId("admin-subscription-health-partial")).toHaveTextContent("Coverage 10/12");
++});
++
++test("a complete result shows no notice", () => {
++  render(<AdminSubscriptionHealth data={{ ...DATA, webhook_health: { failed_last_24h: 0, stuck_in_retry: 0 }, _partial: false, _unavailable: [], _coverage: { observed: 12, expected: 12 } }} loading={false} error={null} />);
++  expect(screen.queryByTestId("admin-subscription-health-partial")).toBeNull();
++  expect(screen.getByTestId("admin-sub-health-failed-24-h-")).toHaveTextContent("0");
++});

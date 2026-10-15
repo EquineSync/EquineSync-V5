@@ -1,0 +1,5 @@
+{
+  "backend/scripts/apg_staging_operator_verify.py": "a39bb3f287bcb85958f3ced63b96ae37d3f37f5e7d16d7559dc3894807f7c313",
+  "backend/tests/test_apg_staging_operator_verify.py": "f4f702076b61eca33268b761dc96d829514014c8e6217a824952ae0db1d38ec6",
+  "backend/scripts/apg_p01a_staging_specimens.py": "81204f49e5210b113f4bb053c2920aa401286bd2bc8c9c3fdaa9ca96cc302b4e"
+}

@@ -1,0 +1,57 @@
+{
+  "lint": {
+    "backend/core/horse_ledger_grants.py": {
+      "head": {
+        "exit_code": 1,
+        "output": "backend/core/horse_ledger_grants.py:506:50: E127 continuation line over-indented for visual indent\nbackend/core/horse_ledger_grants.py:582:56: E127 continuation line over-indented for visual indent\nbackend/core/horse_ledger_grants.py:658:63: E127 continuation line over-indented for visual indent\nbackend/core/horse_ledger_grants.py:681:59: E127 continuation line over-indented for visual indent\nbackend/core/horse_ledger_grants.py:682:59: E127 continuation line over-indented for visual indent\n",
+        "stderr": ""
+      },
+      "base": {
+        "exit_code": 1,
+        "output": "backend/core/horse_ledger_grants.py:506:50: E127 continuation line over-indented for visual indent\nbackend/core/horse_ledger_grants.py:580:56: E127 continuation line over-indented for visual indent\nbackend/core/horse_ledger_grants.py:656:63: E127 continuation line over-indented for visual indent\nbackend/core/horse_ledger_grants.py:679:59: E127 continuation line over-indented for visual indent\nbackend/core/horse_ledger_grants.py:680:59: E127 continuation line over-indented for visual indent\n",
+        "stderr": ""
+      }
+    },
+    "backend/tests/test_assist_query_projection_p01a.py": {
+      "head": {
+        "exit_code": 0,
+        "output": "",
+        "stderr": ""
+      },
+      "base": {
+        "exit_code": 0,
+        "output": "",
+        "stderr": ""
+      }
+    },
+    "backend/tests/test_assist_horse_minor_owner_p01i.py": {
+      "head": {
+        "exit_code": 0,
+        "output": "",
+        "stderr": ""
+      }
+    }
+  },
+  "junit": {
+    "name": "pytest",
+    "errors": "0",
+    "failures": "0",
+    "skipped": "0",
+    "tests": "53",
+    "time": "15.229",
+    "timestamp": "2026-10-14T20:18:56.600005-05:00",
+    "hostname": "Mac.lan"
+  },
+  "real_mongo_tests": [
+    {
+      "name": "test_mi6_real_mongodb_sends_the_projection_and_flags_the_minor_owner",
+      "class": "backend.tests.test_assist_horse_minor_owner_p01i",
+      "passed": true
+    },
+    {
+      "name": "test_projections_reach_the_server_and_mongodb_returns_no_secret",
+      "class": "backend.tests.test_assist_query_projection_p01a",
+      "passed": true
+    }
+  ]
+}

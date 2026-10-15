@@ -1,0 +1,3 @@
+# PR #417 Codex review pack
+
+REWORK at 6af0294ba1f31c49629b1347c0404abae04a4937. Start with REVIEW.md and CLAUDE_FOLLOWUP.md. SHA256SUMS covers every other file. Four P2 corrections and explicit inherited scope limits are recorded. No app build, source archive or dependencies bundled; probes reference the recorded exact source and existing runtimes. Browser data is synthetic, mostly captured from offline backend probes; no provider/staging verification is claimed. Credentials and identifiers in probes/screenshots are synthetic. Full-suite test output is preserved; Jest detail is limited to affected suites and total counts.

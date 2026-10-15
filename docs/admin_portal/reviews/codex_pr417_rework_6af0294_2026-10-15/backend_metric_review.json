@@ -1,0 +1,48 @@
+{
+  "head": "6af0294ba1f31c49629b1347c0404abae04a4937",
+  "base": "353c20005d5664adb0d462a5310ad194e2ce3951",
+  "scope": "Backend dashboard, reports, MetricSet, failure propagation, freshness, cache behavior and acceptance/test boundaries. Read-only source and standalone exact-function probes; no repository changes, service calls or duplicate suite execution.",
+  "source_sha256": {
+    "backend/routes/admin_portal/_observations.py": "371e36a1672052163a7ecd141fa142cbc321add8fe46e873a927c97dec8a1f52",
+    "backend/routes/admin_portal/dashboard.py": "1b5bf7f225b96389a25ced7cd9af2a5273199c3fa8d5b517379af72517d857b9",
+    "backend/routes/admin_portal/reports.py": "bbe64c3c3cd05731afc2b4f41d4acdb428f409b1bed9bb7315f061d9fbbfbf9d",
+    "backend/tests/test_admin_portal_observed_vs_zero_p01g.py": "43f8d2d58fcd80a1c054db08793ad762d73dd3ec1f3f8f255bfbdf054c4d238d"
+  },
+  "findings": [
+    {
+      "id": "metric-data-through-without-data",
+      "priority": "P2",
+      "source": "backend/routes/admin_portal/_observations.py:66-74",
+      "title": "Do not label an all-failed read as data through now",
+      "evidence": "metric_failure_probe.json: all reads fail for KPI 0/11, usage 0/6, subscriptions 0/4 and facilities 0/5, but every _data_through equals the current _generated_at. No value was successfully observed.",
+      "impact": "Consumers receive a fresh-looking valid-data watermark during total observation failure. _generated_at already identifies the attempt/computation time, so using it as data-through conflates two meanings.",
+      "correction": "Keep computation time separate. If no successful observation exists, emit null for _data_through (or a retained actual successful observation timestamp only when supported). Add total-outage assertions; do not require a new persistent history system for this packet.",
+      "scope_limit": "Successful counts legitimately have query-time freshness; this finding is specifically the no-success case, not a requirement for transactional snapshots."
+    }
+  ],
+  "remaining_scope_gap": [
+    {
+      "source": "backend/routes/admin_portal/dashboard.py:233-238",
+      "title": "Subscription-health still turns failed reads into zeros",
+      "introduced_by_this_delta": false,
+      "evidence": "Exact unchanged portal_subscription_health invoked with every async count failing yields 5 status zeros, 5 provider zeros and 2 webhook-health zeros, without partial or unavailable fields. Identical to genuine-zero fixture except _generated_at. AdminDashboard.jsx:47 loads this route; AdminSubscriptionHealth.jsx:100-106 displays webhook zeros with muted tone.",
+      "acceptance_basis": "Original APG-00_FIXTURES.md:124 P01-G and ADM-009 backlog acceptance require failed queries unavailable/partial and reference dashboard.py. The new packet excludes CSV and pulse explicitly, but not this dashboard card. Original S6 source evidence specifically cited KPI code, so this is an unresolved adjacent acceptance gap rather than a newly introduced regression.",
+      "bounded_resolution": "Apply the existing null/partial rendering approach to this dashboard health card, or explicitly retain it as outstanding ADM-009 work before claiming that task complete. Do not broaden this finding to CSV, which the packet explicitly excludes."
+    }
+  ],
+  "verified_behavior": {
+    "query_failures": "The modified KPI and report paths preserve null values and name failures; surviving metrics remain available. Failed aggregates are null rather than empty distributions. Deferred aggregate failures are caught by actual MetricSet.",
+    "true_zero": "Successful empty counts and aggregates remain zero/empty with full coverage; no failed read is silently turned into zero in the modified paths.",
+    "cache": "Standalone exact-source cache probe confirms cache hit preserves data-through, an expired complete cache does not hide a failing refresh, partial results are not stored, and recovery immediately recomputes a full cache result.",
+    "producer_fields": "audit_log.ts and support_tickets.created_at queries agree with source writers; no new mismatch found in these reports."
+  },
+  "test_assessment": {
+    "covered": "Supplied cases meaningfully inject failed counts/distributions and check null, unavailable names and expected coverage; independent cache probe extends old-full -> expired-failure -> recovery beyond supplied initial-empty cache case.",
+    "uncovered": "No total-failure/no-success freshness assertion; supplied metadata test only checks timestamp truthiness. Integration success fixtures use processing_status processed despite producer STATUS_OK=ok; reported separately to parent/integration reviewer.",
+    "fake_limits": "Fake aggregation successes are supplied rows, so they validate error plumbing and payload handling rather than actual Mongo aggregation or producer-schema compatibility."
+  },
+  "probe": "metric_failure_probe.py",
+  "probe_output": "metric_failure_probe.json",
+  "tests_run_here": false,
+  "external_connections": false
+}
