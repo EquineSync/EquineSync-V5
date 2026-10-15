@@ -100,7 +100,8 @@ def test_the_shell_sells_through_revenuecat_and_identifies_the_user():
     assert "await purchases.restorePurchases();" in src
     assert "await ui.presentCustomerCenter();" in src
     # the backend is the source of truth through the webhook
-    assert 'api.get("/subscriptions/me")' in src
+    assert 'api.get("/subscriptions/me", requestConfig)' in src
+    assert src.count("if (!isCurrent()) return null;") == 2  # before and after the scoped read
     assert 'export const STORE_PROVIDERS = new Set(["apple", "google"]);' in src
     auth = _read("frontend/src/context/AuthContext.jsx")
     assert 'import { configureStoreBilling, logOutStoreBilling } from "../native/storeBilling";' in auth
@@ -115,10 +116,11 @@ def test_the_billing_page_sells_manages_and_restores_in_the_shell_and_keeps_one_
     assert "const nativeShell = isNativeShell();" in ui
     assert "const storeBilling = nativeShell && storeBillingAvailable();" in ui
     # only the Stripe portal refuses inside the shell; checkout routes to the store
-    assert ui.count("if (nativeShell) return;") == 1
+    assert ui.count("if (nativeShell || !current()) return;") == 1
     assert "if (nativeShell) {\n      await launchStorePurchase(tier);" in ui
     assert "await presentStorePaywall(tier);" in ui
-    assert "await waitForStoreSubscription({ planCode: tier });" in ui
+    assert "await waitForStoreSubscription({ planCode: tier, isCurrent: current, requestConfig });" in ui
+    assert "await waitForStoreSubscription({ isCurrent: current, requestConfig });" in ui
     # the priced tiers only; Enterprise and Community Program never appear in the shell
     assert ".filter((p) => SUBSCRIBABLE_TIERS.has(p.tier_code))" in ui
     assert 'data-testid="subscription-store-plan-grid"' in ui
