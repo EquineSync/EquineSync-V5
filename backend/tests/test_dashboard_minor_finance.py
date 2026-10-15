@@ -32,9 +32,13 @@ class Collection:
         self.calls.append((self.name, query, projection))
         assert query["barn_id"] == "barn-a"
         if self.name == "invoices":
+            if "credit_for_invoice_id" in query:
+                assert query["status"] == "credit"
+                return Cursor([])
             assert query == {"barn_id": "barn-a", "status": {"$in": ["open", "overdue"]}}
-            assert projection == {"_id": 0, "total": 1}
-            return Cursor([{"total": 695.0}, {"total": 100.0}])
+            assert projection == {"_id": 0}
+            return Cursor([{"id": "bill-1", "barn_id": "barn-a", "status": "open", "due_date": "2020-01-01", "total": 695.0},
+                           {"id": "bill-2", "barn_id": "barn-a", "status": "open", "due_date": "2020-01-01", "total": 100.0}])
         return Cursor([{"wellness_score": 70}, {"wellness_score": 90}])
 
 
@@ -87,7 +91,7 @@ def test_existing_adult_management_financial_scope_is_preserved(role, status):
     result, calls = read_summary(role, status)
     assert result["overdue_amount"] == 795.0
     assert result["overdue_invoices"] == 2
-    assert sum(name == "invoices" for name, _, _ in calls) == 1
+    assert sum(name == "invoices" for name, _, _ in calls) == 2
     assert result["total_horses"] == 2
 
 
