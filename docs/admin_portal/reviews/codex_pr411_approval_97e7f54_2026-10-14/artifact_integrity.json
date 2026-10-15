@@ -1,0 +1,164 @@
+{
+  "head": "97e7f54819e0b11bcf1eef46f8f2de8630e3518e",
+  "base": "f226afef315aae2880cf2aa38f492222137d8df9",
+  "working_tree_clean": true,
+  "merge_identity": {
+    "approved_head": "a3a577753a03f73604ab1e614372d7369c6a4ebd",
+    "merge_tree": "5333ae7f3f990c9c9964b110b019658770aa5397",
+    "approved_tree": "5333ae7f3f990c9c9964b110b019658770aa5397",
+    "trees_equal": true,
+    "parents": [
+      "907e9af944b867d0488bd186a6d2544d382ae34c"
+    ],
+    "expected_only_parent": "907e9af944b867d0488bd186a6d2544d382ae34c"
+  },
+  "pack_checksums": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "matches": true
+    },
+    {
+      "file": "README.md",
+      "matches": true
+    },
+    {
+      "file": "REVIEW.md",
+      "matches": true
+    },
+    {
+      "file": "artifact_integrity.json",
+      "matches": true
+    },
+    {
+      "file": "guards.xml",
+      "matches": true
+    },
+    {
+      "file": "guards_metadata.json",
+      "matches": true
+    },
+    {
+      "file": "review_evidence.json",
+      "matches": true
+    }
+  ],
+  "zip_source": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR410_Codex_Approval_a3a5777_2026-10-14.zip",
+  "pack_zip_comparisons": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "matches": true
+    },
+    {
+      "file": "README.md",
+      "matches": true
+    },
+    {
+      "file": "REVIEW.md",
+      "matches": true
+    },
+    {
+      "file": "SHA256SUMS",
+      "matches": true
+    },
+    {
+      "file": "artifact_integrity.json",
+      "matches": true
+    },
+    {
+      "file": "guards.xml",
+      "matches": true
+    },
+    {
+      "file": "guards_metadata.json",
+      "matches": true
+    },
+    {
+      "file": "review_evidence.json",
+      "matches": true
+    }
+  ],
+  "p01i_checksums": [
+    {
+      "file": "P01-I_REAL_MONGO_PROJECTION_2026-10-14.json",
+      "matches": true
+    },
+    {
+      "file": "p01i_real_mongo_capture.py",
+      "matches": true
+    }
+  ],
+  "older_review_files": {
+    "count": 168,
+    "changed": []
+  },
+  "session_helpers": {
+    "count": 9,
+    "changed": []
+  },
+  "historical_manifests": {
+    "count": 6,
+    "changed": []
+  },
+  "cowork_receipt": {
+    "path": "docs/admin_portal/evidence/P01-A/DIRECTIVE_38_COWORK_RECORD_2026-10-14.md",
+    "unchanged": true,
+    "sha256": "0a3e0506135c26acba021da902a2533c178fb60169c38cdac534c6194c718884"
+  },
+  "operator_run": {
+    "path": "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_VERIFY_329a0c37_2026-10-14.json",
+    "unchanged": true,
+    "sha256": "4f17dc874d49fdc17d68efb0072cd8881ecc9c573accc652e91399b0b77d62f2"
+  },
+  "classifier_source": {
+    "path": "backend/core/platform_assist.py",
+    "unchanged": true,
+    "sha256": "8dc1e068d448486002f6d20b7332672f129d05fae9cd13e531b08d19bfe68908"
+  },
+  "minor_policy_source": {
+    "path": "backend/core/minor_safety.py",
+    "unchanged": true,
+    "sha256": "64627458da71e33f5b63a1bd5948705d81cee4bde8a128d7ef582a9eb3884d41"
+  },
+  "runtime_test_paths_changed": [
+    "backend/core/horse_ledger_grants.py",
+    "backend/tests/test_assist_horse_minor_owner_p01i.py",
+    "backend/tests/test_assist_query_projection_p01a.py"
+  ],
+  "csv": {
+    "before": {
+      "CRLF": 53,
+      "bare_LF": 0,
+      "space_or_tab_before_line_ending": 0
+    },
+    "after": {
+      "CRLF": 53,
+      "bare_LF": 0,
+      "space_or_tab_before_line_ending": 0
+    },
+    "default_diff_check": {
+      "exit_code": 2,
+      "diagnostic_lines": [
+        "docs/admin_portal/APG_BACKLOG.csv:3: trailing whitespace."
+      ]
+    },
+    "cr_at_eol_diff_check": {
+      "exit_code": 0,
+      "diagnostic_lines": []
+    }
+  },
+  "stored_capture_structural_checks": {
+    "owner_find_count": 3,
+    "all_owner_find_projections_expected": true,
+    "users_find_count": 5,
+    "minor_true": true,
+    "adult_false": true,
+    "minor_status_not_in_owner_summary": true,
+    "sentinel_result_false": true
+  },
+  "evidence_limits": [
+    "Capture not executed by this reviewer; historical local-Mongo result is builder-supplied evidence, not staging or production proof.",
+    "Listener records client CommandStartedEvent; as-received-by-server label is stronger than the retained event itself, though awaited query results support successful completion.",
+    "Capture script uses inherited MONGO_URL if present; local target is a reported run context, not enforced by the archived script. Do not treat it as an approved remote capture launcher.",
+    "Packet explicitly retains Founder acceptance, APG-01, MFA and production boundaries."
+  ]
+}
