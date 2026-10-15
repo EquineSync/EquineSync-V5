@@ -1,0 +1,100 @@
+"""Provider-free route regression for the dashboard's FD41 financial boundary."""
+import asyncio
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from routes.dashboard import build_router
+
+
+class Cursor:
+    def __init__(self, rows):
+        self.rows = rows
+
+    async def to_list(self, *args, **kwargs):
+        return self.rows
+
+
+class Collection:
+    def __init__(self, name, calls):
+        self.name, self.calls = name, calls
+
+    async def find_one(self, query, projection=None):
+        assert query == {"id": "barn-a"}
+        return {"id": "barn-a", "status": "active"}
+
+    async def count_documents(self, query):
+        assert query["barn_id"] == "barn-a"
+        return 2 if self.name == "horses" else 1
+
+    def find(self, query, projection=None):
+        self.calls.append((self.name, query, projection))
+        assert query["barn_id"] == "barn-a"
+        if self.name == "invoices":
+            assert query == {"barn_id": "barn-a", "status": {"$in": ["open", "overdue"]}}
+            assert projection == {"_id": 0, "total": 1}
+            return Cursor([{"total": 695.0}, {"total": 100.0}])
+        return Cursor([{"wellness_score": 70}, {"wellness_score": 90}])
+
+
+class DB:
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        return Collection(name, self.calls)
+
+
+def read_summary(role, status):
+    db = DB()
+    user = {"id": "synthetic-user", "barn_id": "barn-a", "home_barn_id": "barn-a", "role": role}
+    if status is not None:
+        user["minor_status"] = status
+
+    async def current_user():
+        return user
+
+    app = FastAPI()
+    app.include_router(build_router(db, current_user, "synthetic-tenant"), prefix="/api")
+
+    async def call():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://isolated") as client:
+            response = await client.get("/api/dashboard/summary")
+            assert response.status_code == 200
+            return response.json()
+
+    return asyncio.run(call()), db.calls
+
+
+@pytest.mark.parametrize("role", ["admin", "barn_owner", "barn_manager"])
+@pytest.mark.parametrize("status", ["minor_13_to_17", "under_13", "unknown", " UNKNOWN "])
+def test_minor_and_unknown_operational_accounts_keep_care_metrics_but_never_load_finance(role, status):
+    result, calls = read_summary(role, status)
+    assert result["overdue_amount"] == 0
+    assert result["overdue_invoices"] == 0
+    assert not any(name == "invoices" for name, _, _ in calls)
+    assert result["total_horses"] == 2
+    assert result["feed_pending"] == 1
+    assert result["lessons_today"] == 1
+    assert result["avg_wellness"] == 80
+    assert result["_source"] == "engine"
+
+
+@pytest.mark.parametrize("role", ["admin", "barn_owner", "barn_manager"])
+@pytest.mark.parametrize("status", ["adult", None])
+def test_existing_adult_management_financial_scope_is_preserved(role, status):
+    result, calls = read_summary(role, status)
+    assert result["overdue_amount"] == 795.0
+    assert result["overdue_invoices"] == 2
+    assert sum(name == "invoices" for name, _, _ in calls) == 1
+    assert result["total_horses"] == 2
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "parent", "rider", "trainer", "groom"])
+def test_nonmanagement_adults_do_not_gain_facility_financial_totals(role):
+    result, calls = read_summary(role, "adult")
+    assert result["overdue_amount"] == 0
+    assert result["overdue_invoices"] == 0
+    assert not any(name == "invoices" for name, _, _ in calls)
+    assert result["total_horses"] == 2

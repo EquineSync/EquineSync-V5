@@ -11,7 +11,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, Response
 
-from core import barn_scope
+from core import barn_scope, billing_access
 from core.account_route_context import resolve_read_facility_barn_id
 
 
@@ -55,15 +55,17 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         open_incidents = await db.incidents.count_documents({"barn_id": barn_id, "status": {"$ne": "closed"}})
         lessons_today = await db.lessons.count_documents({"barn_id": barn_id, "start_time": {"$regex": f"^{_now_utc().date().isoformat()}"}})
 
-        overdue_list = await db.invoices.find(
-            {"barn_id": barn_id, "status": {"$in": ["open", "overdue"]}}, {"_id": 0, "total": 1},
-        ).to_list(1000)
-        overdue_invoices = len(overdue_list)
-        overdue_amount = sum(i.get("total", 0) for i in overdue_list)
         # FD-2026-10-02-41: billing figures are for the barn's staff. Every other
-        # account, a rider's or a minor's included, reads zero here.
-        if user.get("role") not in ("admin", "barn_owner", "barn_manager"):
-            overdue_invoices, overdue_amount = 0, 0
+        # account, a rider's or a minor's included, reads zero here. Resolve the
+        # account-holder age boundary before even loading financial records;
+        # an operational role never overrides the minor/unknown-age denial.
+        overdue_invoices, overdue_amount = 0, 0
+        if not billing_access.is_minor_account(user) and user.get("role") in ("admin", "barn_owner", "barn_manager"):
+            overdue_list = await db.invoices.find(
+                {"barn_id": barn_id, "status": {"$in": ["open", "overdue"]}}, {"_id": 0, "total": 1},
+            ).to_list(1000)
+            overdue_invoices = len(overdue_list)
+            overdue_amount = sum(i.get("total", 0) for i in overdue_list)
 
         wellness_list = await db.horses.find({"barn_id": barn_id}, {"_id": 0, "wellness_score": 1}).to_list(1000)
         avg_wellness = round(sum(h.get("wellness_score", 0) for h in wellness_list) / max(1, len(wellness_list))) if wellness_list else 0
