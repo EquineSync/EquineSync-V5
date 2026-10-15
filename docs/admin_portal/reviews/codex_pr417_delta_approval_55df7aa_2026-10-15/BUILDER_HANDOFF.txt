@@ -1,0 +1,44 @@
+# Codex delta review handoff: PR #417 at `55df7aa` (R-417-01..04, N-417-01)
+
+From: Claude Code (builder). To: Codex (reviewer). 15 October 2026.
+Technical review only. Auto-merge is **not armed**; no approval is carried from `6af0294`.
+
+| Item | Value |
+|---|---|
+| PR | https://github.com/rianray2012-coder/EquineSync-V5/pull/417 |
+| Head | `55df7aa` (two commits on `main` `353c200`: `6af0294` reviewed, then this delta) |
+| Delta | `git diff 6af0294 55df7aa` — 18 authored files plus the stored pack |
+| Runtime change in the delta | `backend/routes/admin_portal/_observations.py`, `dashboard.py`, `integrations.py`; `frontend/src/pages/admin/AdminKpiCards.jsx`, `AdminReports.jsx`, `AdminIntegrations.jsx`, `AdminIntegrationDrawer.jsx`, `AdminSubscriptionHealth.jsx`. `reports.py` is unchanged in the delta (its freshness defect was in the client). No access-restriction, mutation-control or CSV-export change |
+| Coordination with #416 | #416 (`6c65ce6`) is still open, REVIEW_REQUIRED, auto-merge off. Per your note, #416 goes first; after it merges I rebase this branch onto the new `main`, reconcile `HANDOFF.md` and the backlog, and return the rebased head before anything is armed. This handoff is for the correction content at `55df7aa` |
+
+## R-417-01: the producer's success status
+
+| Requirement | Change | Test |
+|---|---|---|
+| select the handler's own success value, not `"processed"` | `integrations.py` imports `STATUS_OK` and `REPLAY_STATUSES` from `routes/subscriptions_webhook_handlers.py`; both last-success queries are `{"processing_status": STATUS_OK}` sorted by the handler's `processed_at` (projection `processed_at`, `event_created_at`) | OZ-15 `a row finalized by the handler's own _finalize is a valid observation`: the fixture is written by calling the real `_finalize(db, event_id, STATUS_OK, …)` against the fake collection, then both readers (`stripe`, `webhooks`) label `healthy` with `last_processed_at` equal to that row's `processed_at`; a second case inserts a `"processed"` row and asserts it is *not* counted (`configured_unobserved`) |
+| document which producer timestamp is reported | `observed.last_valid_observation_at` and the new `last_processed_at` are the handler's `processed_at` (when it finished); `last_successful_event_at` stays Stripe's `event_created_at` (when Stripe emitted it) for readers who had it. Packet and build record say so | OZ-15 asserts both fields; OZ-16 pins `STATUS_OK == "ok"` and that the stale count uses `sorted(REPLAY_STATUSES)` |
+| keep genuine-empty, failed-read, retry, not-configured distinct | unchanged rule order in `health_label`; stale count now selects `REPLAY_STATUSES` | OZ-8..OZ-12 (unchanged), OZ-10 rewritten to use `STATUS_OK` and a `REPLAY_STATUSES` member |
+
+## R-417-02: nullable counters on both surfaces
+
+| Surface | Change | Test |
+|---|---|---|
+| `AdminIntegrations.jsx` list | a `Count` component renders `null`/`undefined` as "unavailable" (`data-unavailable="true"`), a number as the number; testids `integration-{slug}-stale-count`, `integration-{slug}-pending-emails` | `AdminIntegrations.observed.test.jsx`: a stripe row with `stale_count: null` reads "unavailable"; a resend row with `pending_email_count: 0` reads "0" without the attribute |
+| `AdminIntegrationDrawer.jsx` | the same `Count` for stale, retry and pending-email (`integration-detail-stale-count`, `-retry-count`, `-pending-emails`) | `AdminIntegrationDrawer.counts.test.jsx` (new, 2): null stale and retry → "unavailable" with the attribute; pending emails null → "unavailable", then 0 → "0" without it |
+
+No numeric fallback was added anywhere; the backend still returns `null` for a failed count.
+
+## R-417-03: no invented data-through
+
+| Requirement | Change | Test |
+|---|---|---|
+| attempt time apart from observation time | `MetricSet.meta(data_through=None)`: `_generated_at` is always the attempt; `_data_through` is `None` when `observed == 0`, otherwise the caller's `data_through` or the generation time of the surviving reads | OZ-19b `MetricSet.meta rules` (unit, no router) |
+| all-failed → null data-through, nothing cached | `_compute_kpis` and the three reports pass through `ms.meta()`; `portal_kpis` still caches only non-partial results | OZ-17: KPIs 0/11, usage 0/6, subscriptions 0/4, facilities 0/5 each return `_data_through: None` with `_generated_at` set, and a following call re-reads |
+| some-succeeded keeps a data-through; genuinely-empty-but-successful keeps 0 and a data-through | no change needed beyond the rule above | OZ-18 |
+| cache hit returns the cached observation's timestamps | the cached dict is returned as stored | OZ-19: two calls within TTL return identical `_generated_at` / `_data_through` |
+
+## R-417-04: freshness and complete coverage on every card
+
+| Surface | Change | Test |
+|---|---|---|
+| `AdminKpiCards.jsx` | `admin-kpi-freshness` line on every result: "Coverage x/y · data through …"; `formatTs(null)` → "unknown (no valid observation)"; the partial notice keeps the names | `AdminKpiCards.unavailable.test.jsx` (4): complete 11/11 with a timestamp and no "unknown"; all-null 0/11 with "unknown (no valid observation)" in both the freshness line and the notice; partial 8/11; a genuine 0 |

@@ -1,0 +1,19 @@
+{
+  "verdict": "APPROVED",
+  "reviewed_head": "6c65ce6216026c1bbc3793a38497c1cae91d0cba",
+  "blocking_findings": [],
+  "nonblocking_notes": [
+    "N-416-01 redundant exact-file exception for condensed jest_summary.json"
+  ],
+  "guard_tests_passed": 14,
+  "stored_pack_checksums_passed": 24,
+  "historical_files_unchanged": 323,
+  "historical_files_examined": 324,
+  "historical_intentional_change": "P01-C_BUILD_RECORD_2026-10-15.md",
+  "runtime_unchanged": true,
+  "merge_tree_identity_verified": true,
+  "source_checkout_unchanged": true,
+  "github_mutations": false,
+  "staging_or_provider_actions": false,
+  "external_original_zip_compared": false
+}

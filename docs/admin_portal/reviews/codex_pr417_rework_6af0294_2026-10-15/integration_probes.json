@@ -1,0 +1,307 @@
+{
+  "head": "6af0294ba1f31c49629b1347c0404abae04a4937",
+  "network": "none",
+  "database": "in-memory fake only",
+  "cases": [
+    {
+      "name": "actual_success_schema_stripe",
+      "produced_row": {
+        "stripe_event_id": "evt-synthetic",
+        "event_created_at": "2026-10-15T09:00:00+00:00",
+        "processing_status": "ok",
+        "processed_at": "2026-10-15T10:00:00+00:00",
+        "updated_at": "2026-10-15T10:00:00+00:00",
+        "summary": "synthetic successful subscription event",
+        "barn_id": "synthetic-barn",
+        "last_error_class": null
+      },
+      "response": {
+        "slug": "stripe",
+        "label": "Stripe (Payments)",
+        "configured": true,
+        "observed": {
+          "status": "ok",
+          "last_valid_observation_at": null,
+          "basis": "last processed billing event; retryable events counted",
+          "unavailable": [],
+          "observed_at": "2026-10-15T09:38:24.006313+00:00"
+        },
+        "status_label": "configured_unobserved",
+        "last_successful_event_at": null,
+        "stale_count": 0,
+        "retry_count": 0,
+        "recent_summaries": [
+          {
+            "processing_status": "ok",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty_ledger_stripe",
+      "response": {
+        "slug": "stripe",
+        "label": "Stripe (Payments)",
+        "configured": true,
+        "observed": {
+          "status": "ok",
+          "last_valid_observation_at": null,
+          "basis": "last processed billing event; retryable events counted",
+          "unavailable": [],
+          "observed_at": "2026-10-15T09:38:24.006668+00:00"
+        },
+        "status_label": "configured_unobserved",
+        "last_successful_event_at": null,
+        "stale_count": 0,
+        "retry_count": 0,
+        "recent_summaries": []
+      }
+    },
+    {
+      "name": "count_failure_stripe",
+      "response": {
+        "slug": "stripe",
+        "label": "Stripe (Payments)",
+        "configured": true,
+        "observed": {
+          "status": "unavailable",
+          "last_valid_observation_at": null,
+          "basis": "last processed billing event; retryable events counted",
+          "unavailable": [
+            "stale_count"
+          ],
+          "observed_at": "2026-10-15T09:38:24.006718+00:00"
+        },
+        "status_label": "unavailable",
+        "last_successful_event_at": null,
+        "stale_count": null,
+        "retry_count": null,
+        "recent_summaries": [
+          {
+            "processing_status": "ok",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "retry_attention_stripe",
+      "response": {
+        "slug": "stripe",
+        "label": "Stripe (Payments)",
+        "configured": true,
+        "observed": {
+          "status": "ok",
+          "last_valid_observation_at": null,
+          "basis": "last processed billing event; retryable events counted",
+          "unavailable": [],
+          "observed_at": "2026-10-15T09:38:24.006761+00:00"
+        },
+        "status_label": "attention",
+        "last_successful_event_at": null,
+        "stale_count": 1,
+        "retry_count": 1,
+        "recent_summaries": [
+          {
+            "processing_status": "ok",
+            "count": 1
+          },
+          {
+            "processing_status": "retry_502",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "nonproducer_processed_fixture_stripe",
+      "response": {
+        "slug": "stripe",
+        "label": "Stripe (Payments)",
+        "configured": true,
+        "observed": {
+          "status": "ok",
+          "last_valid_observation_at": "2026-10-15T09:00:00+00:00",
+          "basis": "last processed billing event; retryable events counted",
+          "unavailable": [],
+          "observed_at": "2026-10-15T09:38:24.006799+00:00"
+        },
+        "status_label": "healthy",
+        "last_successful_event_at": "2026-10-15T09:00:00+00:00",
+        "stale_count": 0,
+        "retry_count": 0,
+        "recent_summaries": [
+          {
+            "processing_status": "processed",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "actual_success_schema_webhooks",
+      "produced_row": {
+        "stripe_event_id": "evt-synthetic",
+        "event_created_at": "2026-10-15T09:00:00+00:00",
+        "processing_status": "ok",
+        "processed_at": "2026-10-15T10:00:00+00:00",
+        "updated_at": "2026-10-15T10:00:00+00:00",
+        "summary": "synthetic successful subscription event",
+        "barn_id": "synthetic-barn",
+        "last_error_class": null
+      },
+      "response": {
+        "slug": "webhooks",
+        "label": "Inbound Webhooks",
+        "configured": true,
+        "observed": {
+          "status": "ok",
+          "last_valid_observation_at": null,
+          "basis": "last processed inbound event; retryable events counted",
+          "unavailable": [],
+          "observed_at": "2026-10-15T09:38:24.006819+00:00"
+        },
+        "status_label": "configured_unobserved",
+        "stale_count": 0,
+        "last_successful_event_at": null
+      }
+    },
+    {
+      "name": "empty_ledger_webhooks",
+      "response": {
+        "slug": "webhooks",
+        "label": "Inbound Webhooks",
+        "configured": true,
+        "observed": {
+          "status": "ok",
+          "last_valid_observation_at": null,
+          "basis": "last processed inbound event; retryable events counted",
+          "unavailable": [],
+          "observed_at": "2026-10-15T09:38:24.006835+00:00"
+        },
+        "status_label": "configured_unobserved",
+        "stale_count": 0,
+        "last_successful_event_at": null
+      }
+    },
+    {
+      "name": "count_failure_webhooks",
+      "response": {
+        "slug": "webhooks",
+        "label": "Inbound Webhooks",
+        "configured": true,
+        "observed": {
+          "status": "unavailable",
+          "last_valid_observation_at": null,
+          "basis": "last processed inbound event; retryable events counted",
+          "unavailable": [
+            "stale_count"
+          ],
+          "observed_at": "2026-10-15T09:38:24.006869+00:00"
+        },
+        "status_label": "unavailable",
+        "stale_count": null,
+        "last_successful_event_at": null
+      }
+    },
+    {
+      "name": "retry_attention_webhooks",
+      "response": {
+        "slug": "webhooks",
+        "label": "Inbound Webhooks",
+        "configured": true,
+        "observed": {
+          "status": "ok",
+          "last_valid_observation_at": null,
+          "basis": "last processed inbound event; retryable events counted",
+          "unavailable": [],
+          "observed_at": "2026-10-15T09:38:24.006892+00:00"
+        },
+        "status_label": "attention",
+        "stale_count": 1,
+        "last_successful_event_at": null
+      }
+    },
+    {
+      "name": "nonproducer_processed_fixture_webhooks",
+      "response": {
+        "slug": "webhooks",
+        "label": "Inbound Webhooks",
+        "configured": true,
+        "observed": {
+          "status": "ok",
+          "last_valid_observation_at": "2026-10-15T09:00:00+00:00",
+          "basis": "last processed inbound event; retryable events counted",
+          "unavailable": [],
+          "observed_at": "2026-10-15T09:38:24.006912+00:00"
+        },
+        "status_label": "healthy",
+        "stale_count": 0,
+        "last_successful_event_at": "2026-10-15T09:00:00+00:00"
+      }
+    },
+    {
+      "name": "scheduler_flag_false",
+      "actual_loop_startup_conditions": {
+        "DISABLE_TASK_MATERIALIZER": true,
+        "DISABLE_NOTIFICATIONS": true,
+        "DISABLE_OWNER_DIGEST": true,
+        "DISABLE_OWNER_WEEKLY_RECAP": true,
+        "DISABLE_AUTO_NUDGES": true,
+        "DISABLE_CARE_REMINDERS": true,
+        "DISABLE_PROVIDER_INVOICE_AUTOMATION": true,
+        "DISABLE_BARN_RECURRING_AUTOMATION": true,
+        "DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER": true,
+        "DISABLE_DUNNING_TICK": true,
+        "DISABLE_COMMUNITY_HELP_ESCALATION": true,
+        "DISABLE_RETENTION_JOB": true
+      },
+      "response": {
+        "slug": "jobs",
+        "label": "Background Jobs",
+        "configured": false,
+        "observed": {
+          "status": "ok",
+          "last_valid_observation_at": null,
+          "basis": "no job heartbeat is recorded; flag only",
+          "unavailable": [],
+          "observed_at": "2026-10-15T09:38:24.015156+00:00"
+        },
+        "status_label": "disabled",
+        "scheduler_enabled": false
+      }
+    },
+    {
+      "name": "scheduler_flag_true",
+      "actual_loop_startup_conditions": {
+        "DISABLE_TASK_MATERIALIZER": false,
+        "DISABLE_NOTIFICATIONS": false,
+        "DISABLE_OWNER_DIGEST": false,
+        "DISABLE_OWNER_WEEKLY_RECAP": false,
+        "DISABLE_AUTO_NUDGES": false,
+        "DISABLE_CARE_REMINDERS": false,
+        "DISABLE_PROVIDER_INVOICE_AUTOMATION": false,
+        "DISABLE_BARN_RECURRING_AUTOMATION": false,
+        "DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER": false,
+        "DISABLE_DUNNING_TICK": false,
+        "DISABLE_COMMUNITY_HELP_ESCALATION": false,
+        "DISABLE_RETENTION_JOB": false
+      },
+      "response": {
+        "slug": "jobs",
+        "label": "Background Jobs",
+        "configured": true,
+        "observed": {
+          "status": "ok",
+          "last_valid_observation_at": null,
+          "basis": "no job heartbeat is recorded; flag only",
+          "unavailable": [],
+          "observed_at": "2026-10-15T09:38:24.015440+00:00"
+        },
+        "status_label": "configured_unobserved",
+        "scheduler_enabled": true
+      }
+    }
+  ]
+}

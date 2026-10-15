@@ -1,0 +1,17 @@
+{
+  "checks": [
+    {
+      "file": "P01-G_PREVIEW_KPI_PARTIAL_2026-10-15.jpg",
+      "expected": "aa39c30e7d346b2f90939a60b00393911d14de5fc0790727911edd39088074cf",
+      "actual": "aa39c30e7d346b2f90939a60b00393911d14de5fc0790727911edd39088074cf",
+      "matches": true
+    },
+    {
+      "file": "P01-G_PREVIEW_INTEGRATIONS_2026-10-15.jpg",
+      "expected": "4f325f4d34adbc0efe1c34dbe9e9bd452ccf6bef6dcd32bf75378aa59a09ba19",
+      "actual": "4f325f4d34adbc0efe1c34dbe9e9bd452ccf6bef6dcd32bf75378aa59a09ba19",
+      "matches": true
+    }
+  ],
+  "all_match": true
+}

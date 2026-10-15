@@ -1,0 +1,38 @@
+{
+  "docs/admin_portal/APG_BACKLOG.csv": {
+    "ADM-003": {
+      "status": {
+        "before": "In progress: P01-C (part 1) built 15 Oct 2026 (AdminLogin completes the MFA challenge through the existing verifyMfa; safe internal ?redirect= honoured; forbidden rule for non-platform accounts preserved; no remember-device control and remember_device=false when challenged, while the unchanged AuthContext.login still forwards a saved device token the server may accept; Start over held while a verification is in flight), Codex REWORK R-415-01/02 applied, in Codex delta review (PACKET_P01-C_ADM-003.md). Part 2 (P01-D: mandatory enrolment for platform roles, step-up, remembered-device policy) waits on D-03",
+        "after": "In progress: part 1 (P01-C) COMPLETE, accepted by the Founder 15 Oct 2026 within the reviewed scope and documented local-test limitations (D-19): AdminLogin completes the MFA challenge through the existing verifyMfa, honours a safe internal ?redirect=, preserves the forbidden rule for non-platform accounts, offers no remember-device control and passes remember_device=false when challenged (the unchanged AuthContext.login still forwards a saved device token the server may accept), and holds Start over while a verification is in flight. Codex approved 8c3d40d (#415); merged 353c200 (tree identical). Part 2 (P01-D: mandatory enrolment for platform roles, step-up, remembered-device policy) waits on D-03"
+      },
+      "technical_review_status": {
+        "before": "P01-C: REWORK R-415-01, R-415-02 at 0fc1595 (Codex), corrections applied; PENDING Codex delta review. P01-D: NOT_REVIEWED",
+        "after": "P01-C: REWORK R-415-01/02 at 0fc1595 (Codex), resolved; APPROVED at 8c3d40d (Codex, 15 Oct 2026); #415 squash-merged as 353c200, tree identical. P01-D: NOT_REVIEWED"
+      },
+      "founder_acceptance_status": {
+        "before": "NOT_RECORDED",
+        "after": "P01-C ACCEPTED: Founder, 15 Oct 2026, 'Founder accepts P01-C / ADM-003 part 1 at 8c3d40d within the reviewed scope and documented local-test limitations' (D-19). Not ADM-003 completion, D-03, APG-01 closure, staging verification or production promotion. P01-D: NOT_RECORDED"
+      },
+      "verified_build_sha": {
+        "before": "",
+        "after": "8c3d40d (P01-C; merged as 353c200)"
+      }
+    }
+  },
+  "docs/admin_portal/APG_GATE_REGISTER.csv": {
+    "APG-01": {
+      "technical_review_status": {
+        "before": "Per packet: P01-A APPROVED (Codex: code fbbed31, staging tooling e21aed4, staging evidence de7124c); P01-I APPROVED (Codex, 97e7f54; merged 4b5af4c, tree identical); P01-B APPROVED (Codex, 9837076; merged aa74b00, tree identical); gate review not started",
+        "after": "Per packet: P01-A APPROVED (Codex: code fbbed31, staging tooling e21aed4, staging evidence de7124c); P01-I APPROVED (Codex, 97e7f54; merged 4b5af4c, tree identical); P01-B APPROVED (Codex, 9837076; merged aa74b00, tree identical); P01-C APPROVED (Codex, 8c3d40d; merged 353c200, tree identical); gate review not started"
+      },
+      "founder_acceptance_status": {
+        "before": "NOT_RECORDED for the gate. Packet P01-A (ADM-002 original fix) accepted by the Founder 14 Oct 2026 (D-15); packet P01-I / F-P01A-1 accepted 14 Oct 2026 (D-17) within documented local-test limitations; packet P01-B / ADM-004 accepted 15 Oct 2026 (D-18) within documented local-test limitations; ADM-002 and ADM-004 have nothing outstanding; ADM-003, ADM-005, ADM-008 and ADM-009 remain before the gate closes",
+        "after": "NOT_RECORDED for the gate. Packet P01-A (ADM-002 original fix) accepted by the Founder 14 Oct 2026 (D-15); packet P01-I / F-P01A-1 accepted 14 Oct 2026 (D-17) within documented local-test limitations; packet P01-B / ADM-004 accepted 15 Oct 2026 (D-18) within documented local-test limitations; packet P01-C / ADM-003 part 1 accepted 15 Oct 2026 (D-19) within documented local-test limitations; ADM-002 and ADM-004 have nothing outstanding; ADM-003 (part 2, P01-D / D-03), ADM-005, ADM-008 and ADM-009 remain before the gate closes"
+      },
+      "evidence_reference": {
+        "before": "docs/admin_portal/evidence/P01-A/ (ADM-002 complete, including the P01-I follow-up) docs/admin_portal/evidence/P01-I/ and docs/admin_portal/evidence/P01-B/ (ADM-004 complete); packets in APG-00_FIXTURES.md \u00a73",
+        "after": "docs/admin_portal/evidence/P01-A/ (ADM-002 complete, including the P01-I follow-up) docs/admin_portal/evidence/P01-I/ and docs/admin_portal/evidence/P01-B/ (ADM-004 complete) and docs/admin_portal/evidence/P01-C/ (ADM-003 part 1); packets in APG-00_FIXTURES.md \u00a73"
+      }
+    }
+  }
+}

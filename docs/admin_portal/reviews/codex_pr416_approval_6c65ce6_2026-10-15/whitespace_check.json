@@ -1,0 +1,18 @@
+{
+  "command": [
+    "git",
+    "-c",
+    "core.whitespace=cr-at-eol",
+    "diff",
+    "--check",
+    "353c200",
+    "6c65ce6",
+    "--",
+    ".",
+    ":!docs/admin_portal/reviews"
+  ],
+  "exit_code": 0,
+  "stdout": "",
+  "stderr": "",
+  "archived_review_files_excluded": true
+}
