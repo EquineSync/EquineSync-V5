@@ -1,0 +1,78 @@
+import React from "react";
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import MyLessons from "./MyLessons";
+import { api } from "../lib/api";
+import { GUARDIAN_NAVIGATION, RIDER_NAVIGATION } from "../lib/roleNavigation";
+
+let mockUser;
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, activeBarn: { get: () => null } }));
+const data = { riders: [{ id: "rider", name: "My rider" }], lessons: [{ id: "lesson", rider_id: "rider", start_time: "2026-11-02T17:00:00-06:00", duration_min: 45, status: "scheduled", trainer_name: "Taylor" }], allowances: [
+  { id: "package", rider_id: "rider", kind: "package_credits", label: "Ten lessons", total: 10, remaining: 7 },
+  { id: "contract", rider_id: "rider", kind: "contract_allowance", label: "Weekly program", count: 2, unit: "private lessons", period: "weekly" },
+] };
+const view = () => <MemoryRouter initialEntries={["/my-lessons"]}><Routes><Route path="/my-lessons" element={<MyLessons />} /></Routes></MemoryRouter>;
+beforeEach(() => { jest.clearAllMocks(); mockUser = { id: "minor", barn_id: "barn-a", role: "rider", minor_status: "minor_13_to_17" }; });
+
+test.each(["rider", "parent"])("%s normal navigation reaches actual own schedule and nonfinancial allowances", async (role) => {
+  mockUser.role = role;
+  const nav = role === "rider" ? RIDER_NAVIGATION : GUARDIAN_NAVIGATION;
+  const names = role === "rider" ? ["Schedule", "Lessons"] : ["Rider Overview", "Schedule"];
+  for (const name of names) expect(nav.flatMap((g) => g.items).find((i) => i.label === name).to).toBe("/my-lessons");
+  api.get.mockResolvedValue({ data: { ...data, price_cents: 999999, payer_user_id: "SECRET-PAYER", provider_id: "SECRET-PROVIDER" } });
+  render(view());
+  expect(await screen.findByRole("heading", { name: "My rider" })).toBeInTheDocument();
+  expect(screen.getByText("Package credits: 7 remaining of 10.")).toBeInTheDocument();
+  expect(screen.getByText("Contract allowance: 2 private lessons per week.")).toBeInTheDocument();
+  expect(screen.getByText(/remaining balance is not calculated/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "My lessons" })).toHaveAttribute("href", "/my-lessons");
+  expect(screen.queryByText(/SECRET|999999/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /pay|buy|book|complete/i })).not.toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledWith("/my-lessons", { _expectedUser: "minor", _expectedBarn: "barn-a" });
+});
+
+test("account or facility change immediately hides former records and ignores delayed response", async () => {
+  const replies = [];
+  api.get.mockImplementation(() => new Promise((resolve) => replies.push(resolve)));
+  const { rerender } = render(view());
+  mockUser = { ...mockUser, id: "other", barn_id: "barn-b" };
+  rerender(view());
+  expect(api.get).toHaveBeenCalledTimes(2);
+  await act(async () => replies[0]({ data }));
+  expect(screen.queryByRole("heading", { name: "My rider" })).not.toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("Loading");
+  await act(async () => replies[1]({ data: { riders: [], lessons: [], allowances: [] } }));
+  expect(screen.getByRole("status")).toHaveTextContent("No rider profile");
+});
+
+test("refresh revocation removes old information and earlier request cannot replace newest result", async () => {
+  const replies = [];
+  api.get.mockResolvedValueOnce({ data }).mockImplementation(() => new Promise((resolve) => replies.push(resolve)));
+  render(view());
+  expect(await screen.findByRole("heading", { name: "My rider" })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Refresh lessons" }));
+  expect(screen.queryByRole("heading", { name: "My rider" })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Refresh lessons" }));
+  await act(async () => replies[1]({ data: { riders: [], lessons: [], allowances: [] } }));
+  await act(async () => replies[0]({ data }));
+  expect(screen.getByRole("status")).toHaveTextContent("No rider profile");
+  expect(screen.queryByRole("heading", { name: "My rider" })).not.toBeInTheDocument();
+});
+
+test("failed read is unavailable with retry, never a zero-lesson or zero-credit claim", async () => {
+  api.get.mockRejectedValueOnce(new Error("network down")).mockResolvedValueOnce({ data });
+  render(view());
+  expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
+  expect(screen.queryByText(/No rider profile|0 remaining|No lessons are/)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Refresh lessons" }));
+  expect(await screen.findByRole("heading", { name: "My rider" })).toBeInTheDocument();
+});
+
+test("staff visiting direct own-lesson route get no family read", () => {
+  mockUser.role = "barn_manager";
+  render(view());
+  expect(screen.getByRole("status")).toHaveTextContent("unavailable");
+  expect(api.get).not.toHaveBeenCalled();
+});

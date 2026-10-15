@@ -24,12 +24,21 @@ test("an owner on their own is offered create or join; one in a barn keeps the p
   expect(screen.getByRole("link", { name: /Messages/ })).toBeInTheDocument();
 });
 
-test("a rider on their own gets the same link; a rider in a barn keeps the schedule button", () => {
+test("a rider on their own gets the same link; a rider in a barn reaches their own schedule", () => {
   mockUser = { id: "u3", role: "rider", workspace: "private" };
   const { unmount } = render(<MemoryRouter><PersonalDashboard profile="rider" /></MemoryRouter>);
   expect(screen.getByRole("link", { name: /Create a barn or join one/ })).toBeInTheDocument();
   unmount();
   mockUser = { id: "u4", role: "rider", workspace: "barn" };
   render(<MemoryRouter><PersonalDashboard profile="rider" /></MemoryRouter>);
-  expect(screen.getByRole("button", { name: /View Schedule/ })).toBeDisabled();
+  expect(screen.getByRole("link", { name: /View Schedule/ })).toHaveAttribute("href", "/my-lessons");
+  expect(screen.getByRole("link", { name: "Schedule" })).toHaveAttribute("href", "/my-lessons");
+  expect(screen.getByRole("link", { name: "Lessons" })).toHaveAttribute("href", "/my-lessons");
+});
+
+
+test("a connected guardian reaches the current linked-rider workspace from overview and schedule", () => {
+  mockUser = { id: "guardian", role: "parent", workspace: "barn", barn_id: "barn-a" };
+  render(<MemoryRouter><PersonalDashboard profile="guardian" /></MemoryRouter>);
+  for (const name of ["View Rider Overview", "Rider Overview", "Schedule"]) expect(screen.getByRole("link", { name })).toHaveAttribute("href", "/my-lessons");
 });

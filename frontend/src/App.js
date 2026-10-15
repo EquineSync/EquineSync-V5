@@ -85,6 +85,7 @@ import Integrations from "./pages/Integrations";
 import MobileReadiness from "./pages/MobileReadiness";
 import AuditLog from "./pages/AuditLog";
 import SubscriptionBilling from "./pages/SubscriptionBilling";
+import MyLessons from "./pages/MyLessons";
 import SubscriptionSuccess from "./pages/SubscriptionSuccess";
 import TrainerPackagePurchase from "./pages/TrainerPackagePurchase";
 import InvoicePaymentReturn from "./pages/InvoicePaymentReturn";
@@ -361,6 +362,7 @@ function App() {
               <Route path="/onboarding" element={<Navigate to={SETUP_ROUTE} replace />} />
               <Route path="/horses" element={permit(<Horses />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
               <Route path="/horses/:id" element={permit(<HorseProfile />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
+              <Route path="/my-lessons" element={permit(<MyLessons />, ["parent", "rider", "horse_owner"])} />
               <Route path="/riders" element={permit(<Riders />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
               <Route path="/owners" element={permit(<Owners />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
               <Route path="/lessons" element={permit(<Lessons />, BN17D_DIRECT_ROUTE_ROLES.trainingWorkflow)} />

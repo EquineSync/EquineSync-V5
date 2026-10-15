@@ -1,0 +1,132 @@
+"""Nonfinancial, current-relationship lesson reads for participants and guardians.
+
+This does not grant invoice access or calculate recurring contract consumption.
+Only already recorded package credits and accepted contract allowances are shown.
+"""
+from datetime import date, datetime, timezone
+
+from fastapi import HTTPException
+
+from core import billing_responsibility as br, rider_access
+from core.billing_projection import project_package_purchase
+from core.minor_safety import (
+    AUTHORITY_SCOPE_LESSON_PARTICIPATION, WORKFLOW_LESSON_READY,
+    _link_failure_reason, load_verified_guardian_linked_students, minor_status_for_student,
+)
+from core.tenancy import barn_filter, resolve_barn_id
+from core.trainer_billing_authority import version_at, subject
+
+ROLES = frozenset({'parent', 'rider', 'horse_owner'})
+
+
+def _available(row):
+    return bool(row and not row.get('deleted_at') and row.get('status') not in {'deleted', 'inactive', 'archived'})
+
+
+async def visible_riders(db, user):
+    current = await br.member_in_context(db, user, user.get('id'))
+    if current.get('role') not in ROLES or current.get('role') != user.get('role'):
+        raise HTTPException(403, 'Your lesson workspace is unavailable in this context')
+    barn = await db.barns.find_one({'id': resolve_barn_id(user)}, {'_id': 0, 'status': 1})
+    if barn and barn.get('status') == 'disabled':
+        raise HTTPException(403, 'Your lesson workspace is unavailable in this context')
+    # Canonical candidates include the participant, an authorized guardian and
+    # the existing adult account link. Staff-wide rider access is never used.
+    candidates = await rider_access.riders_visible_to(db, current)
+    own_students = await db.student_profiles.find(barn_filter(current, {'linked_user_id': current['id']}), {'_id': 0}).to_list(None)
+    students = {s['id'] for s in own_students if _available(s)}
+    if current.get('student_profile_id'):
+        own = await db.student_profiles.find_one(barn_filter(current, {'id': current['student_profile_id']}), {'_id': 0})
+        if _available(own) and own.get('linked_user_id') in (None, current['id']):
+            students.add(own['id'])
+    for pair in await load_verified_guardian_linked_students(db, barn_id=resolve_barn_id(current), guardian_user_id=current['id']):
+        student, link = pair['student'], pair['guardian_link']
+        # Read authority uses the same central link restrictions, not a new
+        # booking consent. A seeded/old relationship alone does not override a
+        # suspension, expiry, dispute or scope restriction.
+        if (_available(student) and minor_status_for_student(student) != 'adult'
+                and link.get('consent_status') == 'granted'
+                and not _link_failure_reason(link, student=student, barn_id=resolve_barn_id(current),
+                    workflow=WORKFLOW_LESSON_READY, required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION,
+                    as_of=datetime.now(timezone.utc))):
+            students.add(student['id'])
+    return [r for r in candidates if _available(r) and (
+        r.get('student_profile_id') in students or
+        (rider_access.rider_is_adult(r) and r.get('account_user_id') == current['id']))]
+
+
+async def _trainer_current(db, user, trainer_id):
+    try:
+        trainer = await br.require_adult(db, user, trainer_id)
+        return trainer.get('role') == 'trainer'
+    except HTTPException:
+        return False
+
+
+def _count(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+async def workspace(db, user):
+    riders = await visible_riders(db, user)
+    rider_ids = [r['id'] for r in riders]
+    if not rider_ids:
+        return {'riders': [], 'lessons': [], 'allowances': []}
+    lessons = await db.lessons.find(barn_filter(user, {'rider_id': {'$in': rider_ids}}), {'_id': 0}).sort('start_time', 1).to_list(None)
+    # Each projection is an explicit allowlist; notes, payment amounts, payer
+    # identities, invoice references and provider identifiers never leave here.
+    lesson_rows = [{k: row.get(k) for k in ('id', 'rider_id', 'start_time', 'duration_min', 'trainer_name', 'horse_name', 'location_name')}
+        | {'status': 'cancelled' if row.get('cancelled') or row.get('status') == 'cancelled' else 'completed' if row.get('completed') else 'scheduled'}
+        for row in lessons if not row.get('deleted_at')]
+    allowances = []
+    purchases = await db.trainer_package_purchases.find(barn_filter(user, {'rider_id': {'$in': rider_ids}, 'status': {'$in': ['active', 'depleted']}}), {'_id': 0}).to_list(None)
+    for row in purchases:
+        projection = project_package_purchase(row)
+        if projection['hold'] or not await _trainer_current(db, user, row.get('trainer_user_id')):
+            continue
+        latest = await db.trainer_package_purchases.find_one(barn_filter(user, {'id': row['id']}), {'_id': 0})
+        if latest != row:
+            continue  # refund, settlement or credit use changed during review
+        allowances.append({'id': 'package:' + row['id'], 'rider_id': row['rider_id'], 'kind': 'package_credits',
+            'label': row.get('package_name') or 'Lesson package', 'total': row['lesson_credits_total'],
+            'remaining': projection['available_credits']})
+    student_riders = {r['student_profile_id']: r['id'] for r in riders if r.get('student_profile_id')}
+    agreements = await db.trainer_billing_agreements.find(barn_filter(user, {'status': 'active', '$or': [
+        {'versions': {'$elemMatch': {'beneficiary.kind': 'rider', 'beneficiary.id': {'$in': rider_ids}}}},
+        {'versions': {'$elemMatch': {'beneficiary.kind': 'student', 'beneficiary.id': {'$in': list(student_riders)}}}}
+    ]}), {'_id': 0}).to_list(None)
+    today = date.today().isoformat()
+    for row in agreements:
+        try:
+            version = version_at(row, today)
+        except (KeyError, TypeError, ValueError):
+            continue  # incomplete legacy terms cannot support an allowance claim
+        if not version or version.get('accepted_source_hash') != version.get('source_hash') or not version.get('source_hash'):
+            continue
+        beneficiary = version.get('beneficiary') or {}
+        rid = beneficiary.get('id') if beneficiary.get('kind') == 'rider' else student_riders.get(beneficiary.get('id')) if beneficiary.get('kind') == 'student' else None
+        count = _count(version.get('allowance_count'))
+        if rid not in rider_ids or count is None or count == 0 or version.get('allowance_period') not in {'weekly', 'monthly', 'contract_term'}:
+            continue
+        program = await db.trainer_billing_programs.find_one(barn_filter(user, {'id': row.get('program_id'), 'status': 'active'}), {'_id': 0})
+        if not program or not await _trainer_current(db, user, program.get('trainer_user_id')):
+            continue
+        if row.get('trainer_user_id') != program.get('trainer_user_id') or version.get('accepted_by') != version.get('payer_user_id'):
+            continue
+        try:
+            await subject(db, user, version['payer_user_id'], beneficiary['kind'], beneficiary['id'])
+        except HTTPException:
+            continue
+        latest = await db.trainer_billing_agreements.find_one(barn_filter(user, {'id': row['id'], 'status': 'active'}), {'_id': 0})
+        if latest != row:
+            continue  # terms changed while their current parties were checked
+        allowances.append({'id': 'contract:' + row['id'], 'rider_id': rid, 'kind': 'contract_allowance',
+            'label': program.get('name') or 'Training agreement', 'count': count, 'unit': version.get('allowance_unit') or 'lessons',
+            'period': version['allowance_period'], 'effective_from': version.get('effective_from'),
+            'effective_through': version.get('effective_through')})
+    # A relationship revoked while these reads were pending cannot release old
+    # data. This is a read fence, not a transaction or mutation authorization.
+    allowed = {r['id'] for r in await visible_riders(db, user)}
+    return {'riders': [{'id': r['id'], 'name': r.get('full_name') or 'Rider'} for r in riders if r['id'] in allowed],
+        'lessons': [r for r in lesson_rows if r['rider_id'] in allowed],
+        'allowances': [r for r in allowances if r['rider_id'] in allowed]}
