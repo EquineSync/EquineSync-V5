@@ -1,0 +1,61 @@
+{
+  "numTotalTestSuites": 76,
+  "numPassedTestSuites": 76,
+  "numTotalTests": 298,
+  "numPassedTests": 298,
+  "numFailedTests": 0,
+  "numPendingTests": 0,
+  "success": true,
+  "affected_suite": [
+    {
+      "assertionResults": [
+        {
+          "ancestorTitles": [],
+          "failureMessages": [],
+          "fullName": "null webhook counts read unavailable, zeros stay zero, and the notice names the gap",
+          "location": null,
+          "status": "passed",
+          "title": "null webhook counts read unavailable, zeros stay zero, and the notice names the gap"
+        },
+        {
+          "ancestorTitles": [],
+          "failureMessages": [],
+          "fullName": "a complete result shows no notice",
+          "location": null,
+          "status": "passed",
+          "title": "a complete result shows no notice"
+        },
+        {
+          "ancestorTitles": [],
+          "failureMessages": [],
+          "fullName": "a complete result states full coverage and the response's data-through",
+          "location": null,
+          "status": "passed",
+          "title": "a complete result states full coverage and the response's data-through"
+        },
+        {
+          "ancestorTitles": [],
+          "failureMessages": [],
+          "fullName": "a partial result states its coverage and the surviving reads' data-through",
+          "location": null,
+          "status": "passed",
+          "title": "a partial result states its coverage and the surviving reads' data-through"
+        },
+        {
+          "ancestorTitles": [],
+          "failureMessages": [],
+          "fullName": "when every read failed, data-through is unknown, not the attempt time",
+          "location": null,
+          "status": "passed",
+          "title": "when every read failed, data-through is unknown, not the attempt time"
+        }
+      ],
+      "endTime": 1792071103760,
+      "message": "",
+      "name": "/private/tmp/equinesync-pr418-13c874c/frontend/src/pages/admin/AdminSubscriptionHealth.unavailable.test.jsx",
+      "startTime": 1792071103496,
+      "status": "passed",
+      "summary": ""
+    }
+  ]
+}

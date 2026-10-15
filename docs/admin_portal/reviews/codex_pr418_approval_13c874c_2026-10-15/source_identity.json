@@ -1,0 +1,10 @@
+{
+  "head": "13c874cf48bf56b7e862f8297ae96041e4f20c62",
+  "base": "bb832a3a193c51ef116a7649505621841a468fc7",
+  "source_checkout": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00",
+  "source_checkout_clean": true,
+  "runtime_changed_files": [
+    "frontend/src/pages/admin/AdminSubscriptionHealth.jsx"
+  ],
+  "merge417_tree_diff_empty": true
+}

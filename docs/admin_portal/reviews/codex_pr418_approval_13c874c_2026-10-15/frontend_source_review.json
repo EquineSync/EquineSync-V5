@@ -1,0 +1,46 @@
+{
+  "review": "PR 418 frontend source and contract review",
+  "head": "13c874cf48bf56b7e862f8297ae96041e4f20c62",
+  "base": "bb832a3",
+  "verdict": "APPROVED_WITHIN_REVIEWED_SCOPE",
+  "blocking_findings": [],
+  "nonblocking_findings": [],
+  "reviewed_files": [
+    "frontend/src/pages/admin/AdminSubscriptionHealth.jsx",
+    "frontend/src/pages/admin/AdminSubscriptionHealth.unavailable.test.jsx",
+    "frontend/src/lib/api.js",
+    "frontend/src/pages/admin/AdminDashboard.jsx",
+    "frontend/src/pages/admin/AdminReports.jsx",
+    "frontend/src/pages/admin/AdminKpiCards.jsx",
+    "backend/routes/admin_portal/dashboard.py",
+    "backend/routes/admin_portal/_observations.py"
+  ],
+  "verified_source_facts": [
+    "The only runtime diff adds subscription-health freshness rendering and imports the existing parseDate helper.",
+    "Freshness renders inside the existing data-present branch independently of the partial flag, so both complete and partial payloads display it.",
+    "Coverage reads the same data object's _coverage; nullish fallback preserves numeric zero and does not manufacture successful reads.",
+    "The display reads only _data_through for the timestamp. It never substitutes _generated_at or the client's current time.",
+    "A missing or null data-through displays unknown (no valid observation).",
+    "The unchanged backend returns an ISO offset timestamp when at least one read succeeded and null when all 12 reads failed.",
+    "The unchanged parseDate implementation preserves backend ISO instants through new Date(s); localized rendering follows the existing report-card convention.",
+    "AdminDashboard passes the subscription-health response directly to this component; no KPI or report response is borrowed for freshness.",
+    "Existing unavailable and zero rendering, loading, error, authorization, and metric production logic are unchanged."
+  ],
+  "test_review": {
+    "existing_tests": 2,
+    "new_tests": 3,
+    "total_component_cases": 5,
+    "coverage": [
+      "Complete payload displays 12/12 coverage, its data-through, and no partial notice.",
+      "Partial payload displays 10/12 coverage and a data-through deliberately different from generated-at.",
+      "All-failed payload displays 0/12, unknown, no attempt-time substitution, and unavailable count rendering."
+    ],
+    "execution": "No duplicate test or browser execution by this subagent. Parent reviewer independently runs Jest, build, and browser checks."
+  },
+  "limits": [
+    "Static source and test adequacy review only; no live API, provider, staging, or production action.",
+    "No claim of durable audit persistence, observed provider health, Founder acceptance, ADM-009 completion, or gate closure.",
+    "Invalid arbitrary timestamp strings are outside the reviewed backend contract; the shared formatter is unchanged."
+  ],
+  "mutations": "No application source, tests, git state, or GitHub state changed. Only this external evidence file was created."
+}
