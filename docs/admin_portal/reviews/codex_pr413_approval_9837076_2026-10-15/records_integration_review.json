@@ -1,0 +1,130 @@
+{
+  "reviewed_at_utc": "2026-10-15T05:53:21.621398+00:00",
+  "scope": "Read-only exact-ref records and integration review; no checkout changes, repository writes, tests, staging, providers, credentials, or external mutations.",
+  "head": "98370768e905c5401a14afbb2a77e94c5d3116c2",
+  "base": "00db9658d86a84fcb6aecadcf643cb08f021df5e",
+  "previous_pr413_head": "55adc8f5777dbb8b5ba7e73cd849f3da79f890a3",
+  "current_checkout": "98370768e905c5401a14afbb2a77e94c5d3116c2",
+  "worktree_status": "",
+  "pr412_merge_identity": {
+    "merge": "00db9658d86a84fcb6aecadcf643cb08f021df5e",
+    "approved_head": "75e9411f6b6460a5824c827fabcc5bb46e6d91d7",
+    "tree": "5accda5288f8e13e250ac7fced8c3cf7dcd7253b",
+    "approved_tree": "5accda5288f8e13e250ac7fced8c3cf7dcd7253b",
+    "trees_equal": true,
+    "actual_parents": [
+      "4b5af4c31ce9c339e53a7311d0ee16caad987da3"
+    ],
+    "expected_single_parent": "4b5af4c31ce9c339e53a7311d0ee16caad987da3",
+    "single_parent_matches": true
+  },
+  "history": {
+    "count": 3,
+    "commits": [
+      {
+        "commit": "60eb296e912da6dedbc2fa8677947630c3838ec7",
+        "parents": [
+          "00db9658d86a84fcb6aecadcf643cb08f021df5e"
+        ],
+        "subject": "P01-B: a person's support tickets appear once on their Assist account (ADM-004, S5)"
+      },
+      {
+        "commit": "9aa8fbc39db1f20ed8da0eb811cb23ab21ab8e77",
+        "parents": [
+          "60eb296e912da6dedbc2fa8677947630c3838ec7"
+        ],
+        "subject": "P01-B: the ticket limit counts eligible tickets only (Codex R-413-01)"
+      },
+      {
+        "commit": "98370768e905c5401a14afbb2a77e94c5d3116c2",
+        "parents": [
+          "9aa8fbc39db1f20ed8da0eb811cb23ab21ab8e77"
+        ],
+        "subject": "P01-B: store Codex's 15 Oct pack (#412 approval at 75e9411; #413 R-413-01 resolved at 55adc8f)"
+      }
+    ],
+    "three_linear_commits": true
+  },
+  "backlog": {
+    "ADM002_parsed_exact_base": true,
+    "ADM002_raw_row_exact_base": true,
+    "ADM004_parsed_exact_previous": true,
+    "ADM004_raw_row_exact_previous": true,
+    "changed_rows_vs_base": [
+      "ADM-004"
+    ],
+    "changed_fields_ADM004": [
+      "status",
+      "verification_status",
+      "technical_review_status",
+      "evidence_reference",
+      "verified_environment"
+    ]
+  },
+  "handoff": {
+    "current_state_line": 5,
+    "base_current_state_retained_as_prefix": true,
+    "addition_to_line5": " **P01-B (ADM-004) built** 14 Oct: `submitter_user_id` is the canonical ticket requester, the three legacy names are read-only aliases, the canonical field wins; a person's tickets now appear once on their Assist account view (`PACKET_P01-B_ADM-004.md`, `evidence/P01-B/`); in Codex review.",
+    "diff": "diff --git a/docs/admin_portal/HANDOFF.md b/docs/admin_portal/HANDOFF.md\nindex 0d582ad..8750468 100644\n--- a/docs/admin_portal/HANDOFF.md\n+++ b/docs/admin_portal/HANDOFF.md\n@@ -3,5 +3,5 @@\n **Roles:** builder **Claude Code**; reviewer **Codex** (the Founder's assignment, 13 Oct 2026; Codex cites it as plan Revision 3.1, whose text is not in this repository). One active writer.\n **Active writer:** Claude Code. Records merge to `main` through squash auto-merge pinned to the reviewed head (Founder instruction, 13 Oct). For evidence and records PRs, auto-merge is armed only after Codex's review of that head.\n-**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open. ADM-002 / P01-A: code merged (`b7d39b1`, #400); staging tooling approved and merged (#401 \u2192 `3ae9b7f`); **staging capture complete** (13 Oct 18:23Z on `3ae9b7f`, Render `dep-db770arl550s73avtaa0`; evidence #402 \u2192 `6a5c336`). **Codex reviewed the core specimen evidence: it passes within stated limits.** The sender evidence is bounded: zero matching fixture-domain and sender log lines in the queried service and window, a seven-request positive control, and zero fixture notifications; not proof that no mail was attempted (receipt `evidence/P01-A/P01-A_STAGING_LOG_RECEIPT_2026-10-13.md`). Codex approved the evidence records at `de7124c`; #403 squash-merged as `2614072` (tree identical to the final head `d9ee66e`). **Founder accepted P01-A on 14 Oct 2026** within the reviewed scope and documented evidence limitations (D-15): **ADM-002 is complete for its original Assist secret-exposure fix**, and its follow-up P01-I / F-P01A-1 is **complete** (below), so nothing on ADM-002 is outstanding. The dedicated staging operator `UAT_PLATFORM_LOGIN_GATE_D` was **demoted** on the Gate D database on the Founder's decision (D-16, 13 Oct): role removed through the audited bootstrap, sessions ended; account and vault item kept. **Verified 14 Oct 13:59Z** with the Codex-approved verifier (#408 \u2192 `a0abf68`): no platform role before or after, `/api/admin/portal/me` and Assist search both 403, the run's own session signed out and confirmed revoked, exit 0 (`evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`). Cowork's Directive 38B log read (received 14 Oct) agrees: the server logged exactly those two 403s, one login 200 and one logout 200 for the run; Cowork reported no matching `/api/admin/portal/...` 200 lines in a user-ID full-text search on the service from 13 Oct 18:23:38Z through 14 Oct 20:54Z, a bounded search result (interpretation note in `evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`, Part B). Records merged: #409 \u2192 `907e9af` (tree identical to `f6bffef`); #410 \u2192 `f226afe` (tree identical to `a3a5777`; Codex approval pack stored). **P01-I complete**: Codex approved `97e7f54` (#411), merged as `4b5af4c` (tree identical), Founder accepted 14 Oct (D-17); the ADM-002 follow-up F-P01A-1 is closed. APG-01 stays open on ADM-003, ADM-004, ADM-005, ADM-008 and ADM-009. MFA policy (D-03) stays open; no staging-role restoration is authorized.\n+**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open. ADM-002 / P01-A: code merged (`b7d39b1`, #400); staging tooling approved and merged (#401 \u2192 `3ae9b7f`); **staging capture complete** (13 Oct 18:23Z on `3ae9b7f`, Render `dep-db770arl550s73avtaa0`; evidence #402 \u2192 `6a5c336`). **Codex reviewed the core specimen evidence: it passes within stated limits.** The sender evidence is bounded: zero matching fixture-domain and sender log lines in the queried service and window, a seven-request positive control, and zero fixture notifications; not proof that no mail was attempted (receipt `evidence/P01-A/P01-A_STAGING_LOG_RECEIPT_2026-10-13.md`). Codex approved the evidence records at `de7124c`; #403 squash-merged as `2614072` (tree identical to the final head `d9ee66e`). **Founder accepted P01-A on 14 Oct 2026** within the reviewed scope and documented evidence limitations (D-15): **ADM-002 is complete for its original Assist secret-exposure fix**, and its follow-up P01-I / F-P01A-1 is **complete** (below), so nothing on ADM-002 is outstanding. The dedicated staging operator `UAT_PLATFORM_LOGIN_GATE_D` was **demoted** on the Gate D database on the Founder's decision (D-16, 13 Oct): role removed through the audited bootstrap, sessions ended; account and vault item kept. **Verified 14 Oct 13:59Z** with the Codex-approved verifier (#408 \u2192 `a0abf68`): no platform role before or after, `/api/admin/portal/me` and Assist search both 403, the run's own session signed out and confirmed revoked, exit 0 (`evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`). Cowork's Directive 38B log read (received 14 Oct) agrees: the server logged exactly those two 403s, one login 200 and one logout 200 for the run; Cowork reported no matching `/api/admin/portal/...` 200 lines in a user-ID full-text search on the service from 13 Oct 18:23:38Z through 14 Oct 20:54Z, a bounded search result (interpretation note in `evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`, Part B). Records merged: #409 \u2192 `907e9af` (tree identical to `f6bffef`); #410 \u2192 `f226afe` (tree identical to `a3a5777`; Codex approval pack stored). **P01-I complete**: Codex approved `97e7f54` (#411), merged as `4b5af4c` (tree identical), Founder accepted 14 Oct (D-17); the ADM-002 follow-up F-P01A-1 is closed. APG-01 stays open on ADM-003, ADM-004, ADM-005, ADM-008 and ADM-009. MFA policy (D-03) stays open; no staging-role restoration is authorized. **P01-B (ADM-004) built** 14 Oct: `submitter_user_id` is the canonical ticket requester, the three legacy names are read-only aliases, the canonical field wins; a person's tickets now appear once on their Assist account view (`PACKET_P01-B_ADM-004.md`, `evidence/P01-B/`); in Codex review.\n **APG-00 source baseline (historical snapshot, 13 Oct 2026):** `b4ee8ef`; production then `45e02ee` (code = `2f86de3`), staging then `b4ee8ef`.\n **Latest observed deployment (13 Oct 2026):** staging (Gate D app-development, `srv-dac5ttp5efls73flnsgg`) on `main`. The capture ran on `3ae9b7f` (deploy run `38442330911`, Render `dep-db770arl550s73avtaa0`; Codex independently confirmed the workflow job). Later docs-only merges (`6a5c336`, #402) redeploy staging with no code change. Production unchanged at `45e02ee`; no promotion authorized. (Historical: the 15:14Z observation recorded earlier is superseded.)\n@@ -90,6 +90,6 @@ Present (13): Dashboard, Users, Platform Roles, Facilities, Horses, Subscription\n ## Next actions\n \n-1. **Codex:** review this records delta (D-17; #411 merge record; #411 approval pack), then P01-B (ADM-004) when its PR opens.\n+1. **Codex:** review P01-B (ADM-004) at its rebased PR head (delta against `55adc8f`); auto-merge is armed only after that review and GitHub approval. (#412, the D-17 records delta, merged as `00db965`.)\n 2. **Founder:** MFA policy (D-03) remains open; any future test needing the operator's role is a separate decision per D-16.\n-3. **Claude Code:** P01-B (ADM-004) in progress on the Founder's 14 Oct instruction; then P01-C (ADM-003 part 1) and P01-G (ADM-009), dependency-ready and needing no open decision.\n+3. **Claude Code:** after P01-B merges: P01-C (ADM-003 part 1) and P01-G (ADM-009), dependency-ready and needing no open decision.\n 4. **Decisions still open, each attached to its dependent work:** D-03 \u2192 P01-D (MFA); D-06 \u2192 P01-F; D-08 \u2192 P01-E; D-02 \u2192 P01-H; D-01 / D-01b / D-01c \u2192 trusted metric publication; D-14 \u2192 P03-GRANT (deferred); D-04, D-05, D-09 \u2192 their later packets.",
+    "assessment": "PR412 accepted P01-I state and open APG-01 dependencies retained. Appended P01-B state explicitly built and in Codex review. Next actions require delta review and GitHub approval before auto-merge arming; do not assert merge or Founder acceptance."
+  },
+  "exact_base_files": {
+    "docs/admin_portal/APG_DECISION_LOG.md": {
+      "unchanged": true,
+      "sha256": "f9013b0f3646eb60b492b26b64fa87a91b21ea5e3d26c38b733055ccf549fe58"
+    },
+    "docs/admin_portal/PACKET_P01-I_F-P01A-1.md": {
+      "unchanged": true,
+      "sha256": "c37f3ecad3c29ae8530dd26c572bfc636ebcc4f91306722a82223a5113dade33"
+    },
+    "docs/admin_portal/APG_GATE_REGISTER.csv": {
+      "unchanged": true,
+      "sha256": "f6d517359f76d4023515b3558b8077394cd0e641200613dc7ce56edcddc35179"
+    },
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md": {
+      "unchanged": true,
+      "sha256": "b77b80162b0784f3c8d979ff13f271efbb664a808de53788d27bef5c3613ebba"
+    }
+  },
+  "historical_base_artifacts": {
+    "count": 224,
+    "changed_or_missing": []
+  },
+  "prior_pr413_code_packet_evidence": {
+    "count": 8,
+    "exact_previous": {
+      "backend/core/platform_assist.py": true,
+      "backend/tests/test_assist_ticket_linkage_p01b.py": true,
+      "docs/admin_portal/PACKET_P01-B_ADM-004.md": true,
+      "docs/admin_portal/evidence/P01-B/P01-B_BUILD_RECORD_2026-10-14.md": true,
+      "docs/admin_portal/evidence/P01-B/P01-B_REAL_MONGO_TICKET_JOIN_2026-10-14.json": true,
+      "docs/admin_portal/evidence/P01-B/SHA256SUMS.txt": true,
+      "docs/admin_portal/evidence/P01-B/codex_ticket_cap_probe_rerun_after_fix_2026-10-14.json": true,
+      "docs/admin_portal/evidence/P01-B/p01b_real_mongo_capture.py": true
+    }
+  },
+  "conflict_marker_scan": {
+    "paths": [
+      "backend/core/platform_assist.py",
+      "backend/tests/test_assist_ticket_linkage_p01b.py",
+      "docs/admin_portal/APG_BACKLOG.csv",
+      "docs/admin_portal/HANDOFF.md",
+      "docs/admin_portal/PACKET_P01-B_ADM-004.md",
+      "docs/admin_portal/evidence/P01-B/P01-B_BUILD_RECORD_2026-10-14.md",
+      "docs/admin_portal/evidence/P01-B/P01-B_REAL_MONGO_TICKET_JOIN_2026-10-14.json",
+      "docs/admin_portal/evidence/P01-B/SHA256SUMS.txt",
+      "docs/admin_portal/evidence/P01-B/codex_ticket_cap_probe_rerun_after_fix_2026-10-14.json",
+      "docs/admin_portal/evidence/P01-B/p01b_real_mongo_capture.py"
+    ],
+    "pattern": "^(<<<<<<< |=======$|>>>>>>> )",
+    "findings": [],
+    "excluded": "Stored review archives excluded because they preserve prior historical reports, logs and diff examples."
+  },
+  "limits": [
+    "No runtime tests rerun in this records-only subreview.",
+    "No original Documents ZIP read or hydration attempted; review uses exact Git refs and object identity.",
+    "Gate acceptance, release authority and provider/deployment state are not inferred from reviewed records."
+  ],
+  "material_findings": [],
+  "conclusion": "No remaining records integration blocker found at the reviewed head; PR412 boundaries preserved and PR413 prior code/packet/evidence carried forward unchanged."
+}

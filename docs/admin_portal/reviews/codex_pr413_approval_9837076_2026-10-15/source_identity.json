@@ -1,0 +1,15 @@
+{
+  "reviewed_head": "98370768e905c5401a14afbb2a77e94c5d3116c2",
+  "reviewed_tree": "dcaf4d391547f6d8292f39db8e43fd93d2f2705c",
+  "base": "00db9658d86a84fcb6aecadcf643cb08f021df5e",
+  "previous_code_review_head": "55adc8f5777dbb8b5ba7e73cd849f3da79f890a3",
+  "created_utc": "2026-10-15T05:54:15.372964+00:00",
+  "source_file_sha256": {
+    "backend/core/platform_assist.py": "33e01e72a20c1c7a433c1c3bec066a97f5356a3a2d3fadfb1200f06901d825bb",
+    "backend/tests/test_assist_ticket_linkage_p01b.py": "8ce54a8d58577eab78ef9cd54241d36fd205eb6d1d0a423e50810652ca0f57d6",
+    "docs/admin_portal/HANDOFF.md": "ffc6fb8c77afc916db5d6db09ee3ec132809e68b8bd3fa25840ab85885205d19",
+    "docs/admin_portal/APG_BACKLOG.csv": "ce36d44df1ba7e46e8c56c01e02dac2f90129866893e9ecbd92b026e76d5fd3a",
+    "docs/admin_portal/APG_DECISION_LOG.md": "f9013b0f3646eb60b492b26b64fa87a91b21ea5e3d26c38b733055ccf549fe58",
+    "docs/admin_portal/APG_GATE_REGISTER.csv": "f6d517359f76d4023515b3558b8077394cd0e641200613dc7ce56edcddc35179"
+  }
+}

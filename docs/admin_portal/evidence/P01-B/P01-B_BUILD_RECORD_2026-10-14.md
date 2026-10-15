@@ -59,3 +59,13 @@ The test fakes return each matching row once (as MongoDB does); the P01-A record
 ## Not implied
 
 Founder acceptance of P01-B, APG-01 closure, MFA policy (D-03), staging-role restoration, production promotion.
+
+## Review, merge and acceptance (15 Oct 2026)
+
+| Item | Value |
+|---|---|
+| Codex | REWORK R-413-01 at `1da92b9`; correction resolved at `55adc8f`; **APPROVED at `9837076`** (rebased onto `00db965`; `backend/` identical to `55adc8f`). Packs: `reviews/codex_pr413_rework_1da92b9_2026-10-14/`, `reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/`, `reviews/codex_pr413_approval_9837076_2026-10-15/` |
+| Merge | squash auto-merge pinned to `9837076` after the Founder's GitHub approval; merged as `aa74b00`, single parent `00db965`, `git diff 9837076 aa74b00` empty |
+| Founder | "Founder accepts P01-B / ADM-004 at 9837076 within the reviewed scope and documented local-test limitations" (15 Oct 2026), recorded as D-18. ADM-004 complete |
+| Retained follow-up | legacy rows show no requester in the admin support roster: under ADM-014 |
+| Not implied | staging verification, APG-01 closure, D-03, production promotion |
