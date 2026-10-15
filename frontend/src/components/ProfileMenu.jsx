@@ -55,9 +55,10 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
     event.preventDefault();
     if (busy) return;
     setBusy(true);
+    // Release the menu's modal focus before logout opens the draft-recovery dialog.
+    setOpen(false);
     try {
       if (await logout() === false) return;
-      setOpen(false);
       onNavigate?.();
       navigate("/login", { replace: true });
     } catch {
