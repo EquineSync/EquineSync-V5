@@ -1,0 +1,173 @@
+{
+  "autoMergeRequest": null,
+  "baseRefOid": "4b5af4c31ce9c339e53a7311d0ee16caad987da3",
+  "files": [
+    {
+      "path": "docs/admin_portal/APG_BACKLOG.csv",
+      "additions": 1,
+      "deletions": 1,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "docs/admin_portal/APG_DECISION_LOG.md",
+      "additions": 1,
+      "deletions": 0,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "docs/admin_portal/HANDOFF.md",
+      "additions": 3,
+      "deletions": 3,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "docs/admin_portal/PACKET_P01-I_F-P01A-1.md",
+      "additions": 3,
+      "deletions": 1,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md",
+      "additions": 1,
+      "deletions": 1,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/CLAUDE_FOLLOWUP.md",
+      "additions": 15,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/README.md",
+      "additions": 3,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/REVIEW.md",
+      "additions": 34,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/SHA256SUMS",
+      "additions": 11,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/artifact_integrity.json",
+      "additions": 164,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/code_review.json",
+      "additions": 163,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/focused.xml",
+      "additions": 1,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/focused_metadata.json",
+      "additions": 61,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/review_evidence.json",
+      "additions": 161,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/runtime_scope_probe.py",
+      "additions": 123,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/test_review.json",
+      "additions": 104,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/validation_details.json",
+      "additions": 57,
+      "deletions": 0,
+      "changeType": "ADDED"
+    }
+  ],
+  "headRefOid": "ef921a80cdd2ad55d954c1965d98ee37993735c3",
+  "number": 412,
+  "reviewDecision": "REVIEW_REQUIRED",
+  "state": "OPEN",
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T04:07:55Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38679723189/job/116241341455",
+      "name": "Backend suite is collectable",
+      "startedAt": "2026-10-15T04:06:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T04:13:45Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38679723189/job/116241341389",
+      "name": "Backend known-failure non-regression gate",
+      "startedAt": "2026-10-15T04:06:50Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T04:08:46Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38679723189/job/116241341235",
+      "name": "Frontend component tests",
+      "startedAt": "2026-10-15T04:06:49Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T04:09:21Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38679723189/job/116241341109",
+      "name": "Frontend build",
+      "startedAt": "2026-10-15T04:06:49Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "StatusContext",
+      "context": "Vercel",
+      "startedAt": "2026-10-15T04:07:43Z",
+      "state": "SUCCESS",
+      "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/HhtR28RumUmEvzuZRx8wzyLHX65S"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T04:07:46Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://vercel.com/github",
+      "name": "Vercel Preview Comments",
+      "startedAt": "2026-10-15T04:07:46Z",
+      "status": "COMPLETED",
+      "workflowName": ""
+    }
+  ],
+  "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/412",
+  "retrieved_at_utc": "2026-10-15T04:29:45.627922+00:00"
+}
