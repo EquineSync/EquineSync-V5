@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { UNSAFE_NavigationContext } from "react-router-dom";
 import { setRecoveryLeaveHandler } from "../lib/recoveryLifecycle";
+import { useAuth } from "./AuthContext";
 
 const InputRecoveryContext = createContext(null);
 export const useInputRecovery = () => useContext(InputRecoveryContext);
@@ -38,9 +39,12 @@ export function RecoveryStatus({ recovery, className = "" }) {
 
 export function InputRecoveryProvider({ children }) {
   const navigation = useContext(UNSAFE_NavigationContext);
+  const actorId = useAuth()?.user?.id || null;
   const entries = useRef(new Map());
   const pending = useRef(null);
   const bypass = useRef(false);
+  const actor = useRef(actorId);
+  const generation = useRef(0);
   const [dialog, setDialog] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -55,7 +59,22 @@ export function InputRecoveryProvider({ children }) {
     setError(null); setDialog(dirtyEntries().map((entry) => entry.label));
     return decision;
   }, [dirtyEntries]);
-  const register = useCallback((id, entry) => { entries.current.set(id, entry); return () => entries.current.delete(id); }, []);
+  // A leave decision belongs to the account which opened it. Signing out or
+  // replacing that account cannot retain its dialog or run a late continuation.
+  useLayoutEffect(() => {
+    if (actor.current === actorId) return;
+    actor.current = actorId; generation.current += 1;
+    const previous = pending.current;
+    pending.current = null; entries.current.clear(); bypass.current = false;
+    setDialog(null); setBusy(false); setError(null); priorFocus.current = null;
+    previous?.resolve(false);
+  }, [actorId]);
+  const register = useCallback((id, entry) => {
+    entries.current.set(id, entry);
+    return () => { if (entries.current.get(id) === entry) entries.current.delete(id); };
+    // Re-register surviving editors for the new account after old entries clear.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actorId]);
   useEffect(() => setRecoveryLeaveHandler(requestLeave), [requestLeave]);
   useEffect(() => {
     if (dialog) dialogRef.current?.querySelector("button")?.focus();
@@ -79,9 +98,10 @@ export function InputRecoveryProvider({ children }) {
       if (typeof navigator[name] !== "function") continue;
       originals[name] = navigator[name];
       navigator[name] = (...args) => requestLeave(() => {
+        const previousBypass = bypass.current;
         bypass.current = true;
         try { const result = originals[name].apply(navigator, args); index = window.history.state?.idx; return result; }
-        finally { bypass.current = false; }
+        finally { bypass.current = previousBypass; }
       });
     }
     const pop = (event) => {
@@ -123,23 +143,30 @@ export function InputRecoveryProvider({ children }) {
     priorFocus.current?.focus?.();
   };
   const choose = async (choice) => {
+    const continuation = pending.current;
+    const currentGeneration = generation.current;
+    const isCurrent = () => pending.current === continuation && generation.current === currentGeneration;
+    if (!continuation || busy) return;
     setBusy(true); setError(null);
     try {
       for (const entry of dirtyEntries()) {
+        if (!isCurrent()) return;
         if (choice === "save") await entry.flush();
         if (choice === "delete") await entry.discard();
         if (choice === "submit" && await entry.submit() !== true) throw new Error("Finish the required validation or confirmation before submitting. Your input remains here.");
       }
-      const continuation = pending.current;
+      if (!isCurrent()) return;
+      const previousBypass = bypass.current;
       bypass.current = true;
       try {
-        const result = await continuation?.action();
+        const result = await continuation.action();
+        if (!isCurrent()) return;
         pending.current = null; setDialog(null);
-        continuation?.resolve(result === undefined ? true : result);
-      } finally { bypass.current = false; }
+        continuation.resolve(result === undefined ? true : result);
+      } finally { if (generation.current === currentGeneration) bypass.current = previousBypass; }
     } catch (failure) {
-      setError(failure?.message || "Your draft needs attention. Stay here to keep your input.");
-    } finally { setBusy(false); }
+      if (isCurrent()) setError(failure?.message || "Your draft needs attention. Stay here to keep your input.");
+    } finally { if (generation.current === currentGeneration) setBusy(false); }
   };
   const value = useMemo(() => ({ register, requestLeave }), [register, requestLeave]);
   return <InputRecoveryContext.Provider value={value}>
