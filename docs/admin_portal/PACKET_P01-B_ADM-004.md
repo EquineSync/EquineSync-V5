@@ -4,10 +4,11 @@
 Gate: APG-01 / review checklists RV-02, RV-B, RV-D, RV-H, RV-I, RV-04, RV-05, RV-07, RV-08
 Task: ADM-004 Repair account-to-ticket linkage and canonical identity
 Owner: Claude Code builds; Codex reviews. Accountable: Founder.
-Status: BUILT 14 Oct 2026 on the Founder's instruction of 14 Oct ("proceed with
-  P01-B under its existing packet, with Codex review before merge"); Codex
-  REWORK R-413-01 at 1da92b9 (the limit counted candidates, not eligible
-  tickets) applied; in Codex delta review. Packet row: APG-00_FIXTURES.md §3 (P01-B, small / medium).
+Status: COMPLETE. Built 14 Oct 2026 on the Founder's instruction of 14 Oct; Codex
+  REWORK R-413-01 at 1da92b9 applied; Codex APPROVED at 9837076 (#413); merged as
+  aa74b00 (tree identical to 9837076); Founder accepted 15 Oct 2026 within the
+  reviewed scope and documented local-test limitations (D-18). The legacy-
+  requester roster follow-up is retained under ADM-014. Packet row: APG-00_FIXTURES.md §3 (P01-B, small / medium).
 
 Problem (APG-00 finding S5, entity map E-07-6):
   The one live intake path, POST /api/support/tickets (routes/support.py:122,
