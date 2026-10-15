@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useAuth } from "../context/AuthContext";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -15,6 +15,7 @@ export default function Login() {
   const [password, setPassword] = useState("");
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(false);
+  const signingIn = useRef(false);
   // G1 WS-E (ES-FEAT-IDENTITY-004): second-factor step
   const [mfa, setMfa] = useState(null);
   const [rememberDevice, setRememberDevice] = useState(true);
@@ -38,11 +39,16 @@ export default function Login() {
   };
 
   useEffect(() => {
-    if (user) navigate(resolveLoginReturnPath(user, requestedPath), { replace: true });
-  }, [user, navigate, requestedPath]);
+    // Back may revisit an older login history entry with a retained returnTo.
+    // Only this page's fresh password/MFA completion may consume that target.
+    // An existing session uses its normal role/setup landing instead.
+    if (user && !signingIn.current) navigate(resolveLoginReturnPath(user, null), { replace: true });
+  }, [user, navigate]);
 
   const submit = async (e) => {
     if (e?.preventDefault) e.preventDefault();
+    if (signingIn.current) return;
+    signingIn.current = true;
     setErr(""); setLoading(true);
     try {
       if (mfa) {
@@ -51,9 +57,10 @@ export default function Login() {
         return;
       }
       const u = await login(email, password);
-      if (u?.mfa_required) { setMfa({ challenge: u.challenge }); setCode(""); return; }
+      if (u?.mfa_required) { signingIn.current = false; setMfa({ challenge: u.challenge }); setCode(""); return; }
       navigate(resolveLoginReturnPath(u, requestedPath), { replace: true });
     } catch (err2) {
+      signingIn.current = false;
       const d = err2?.response?.data?.detail;
       const msg =
         typeof d === "string"

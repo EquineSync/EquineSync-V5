@@ -56,7 +56,10 @@ def test_login_uses_role_resolver_not_hardcoded_dashboard():
     # before returning to an authorized local deep link. All login paths,
     # including MFA, must use that wrapper rather than bypassing its gates.
     assert 'import { resolveLoginReturnPath } from "../lib/roleLanding";' in src
-    assert "navigate(resolveLoginReturnPath(user, requestedPath)" in src
+    # A previously authenticated login-history entry cannot replay returnTo;
+    # only the current password/MFA completion consumes its validated target.
+    assert "user && !signingIn.current" in src
+    assert "navigate(resolveLoginReturnPath(user, null)" in src
     assert src.count("navigate(resolveLoginReturnPath(u, requestedPath)") == 2
     assert "const landing = resolvePostLoginPath(user);" in return_resolver
     assert "const target = safeLoginReturnPath(requestedPath);" in return_resolver
