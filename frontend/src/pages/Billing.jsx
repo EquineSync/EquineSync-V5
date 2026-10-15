@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtDate, money } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Logo } from "../components/Logo";
@@ -12,6 +12,29 @@ import BarnCatalogCard from "../components/BarnCatalogCard";
 import BarnRecurringChargesCard from "../components/BarnRecurringChargesCard";
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
+const isInvoiceDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "") && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+const sendRequestId = () => globalThis.crypto?.randomUUID?.() || `send-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+export const invoiceNoticeSummary = (delivery) => {
+  if (!delivery) return "Notification status unavailable. Check before sending again.";
+  const inbox = delivery.inbox ? "In-app notice created." : "In-app notice failed.";
+  const email = delivery.email || {};
+  if (email.status === "provider_accepted") return `${inbox} Email accepted by the provider; delivery is not confirmed.`;
+  if (email.status === "disabled") return `${inbox} Email not sent: email sending is disabled.`;
+  if (email.status === "sandbox") return `${inbox} Email not sent: restricted by the email sandbox.`;
+  if (email.status === "failed") return `${inbox} Email failed.`;
+  if (email.status === "held") return `${inbox} Email held by recipient delivery rules.`;
+  if (email.status === "partial") return `${inbox} Email: ${email.provider_accepted || 0} accepted by the provider; ${email.failed || 0} failed, ${email.held || 0} held, ${email.disabled || 0} disabled, ${email.sandbox || 0} sandbox restricted, ${email.unknown || 0} unknown. Delivery is not confirmed.`;
+  if (email.status === "not_attempted") return `${inbox} Email was not attempted.`;
+  return `${inbox} Email outcome unknown. Check before sending again.`;
+};
+
+const showInvoiceSendOutcome = (invoice, ownerName) => {
+  const delivery = invoice.delivery;
+  const message = `Invoice ${invoice.invoice_number || ""} issued to ${ownerName || "the owner"}. ${invoiceNoticeSummary(delivery)}`.replace(/\s+/g, " ");
+  if (delivery?.inbox && delivery?.email?.status === "provider_accepted") toast.success(message);
+  else toast.warning(message);
+};
 
 // Founder notes, 30 Sep 2026: the list reads "Sent, not viewed" / "Sent and
 // viewed" / "Paid" rather than the raw status word.
@@ -23,6 +46,8 @@ export const deliveryLabel = (inv) => {
   if (state === "paid") return "Paid";
   if (state === "overdue") return "Overdue";
   if (state === "open") return "Open, not sent";
+  if (state === "notification_failed") return "Issued; notices failed";
+  if (state === "notification_unknown") return "Issued; notice status unknown";
   return state || "—";
 };
 const deliveryTone = (inv) => {
@@ -32,7 +57,7 @@ const deliveryTone = (inv) => {
   return statusTone(inv.status);
 };
 
-function InvoiceRow({ inv, onPay, onSend }) {
+function InvoiceRow({ inv, onPay, onSend, sending }) {
   const [open, setOpen] = useState(false);
   const d = normalizeInvoiceForDisplay(inv);
   const pastDue = isPastDue(inv);
@@ -59,8 +84,8 @@ function InvoiceRow({ inv, onPay, onSend }) {
         <div className="font-display text-2xl text-equine-ink w-24 text-right shrink-0">{money(d.total)}</div>
         <StatusPill tone={deliveryTone(inv)}>{deliveryLabel(inv)}</StatusPill>
         {sendable && (
-          <button onClick={() => onSend(inv)} data-testid={`send-${inv.id}`} className="btn-primary !py-1.5 !px-4 text-[12.5px] shrink-0">
-            {inv.sent_at ? "Send again" : "Send"}
+          <button disabled={sending} onClick={() => onSend(inv)} data-testid={`send-${inv.id}`} className="btn-primary !py-1.5 !px-4 text-[12.5px] shrink-0 disabled:opacity-50">
+            {sending ? "Working…" : inv.sent_at ? "Send again" : "Send"}
           </button>
         )}
         {inv.status !== "paid" && inv.status !== "draft" && (
@@ -69,6 +94,7 @@ function InvoiceRow({ inv, onPay, onSend }) {
       </div>
       {open && (
         <div className="pb-4 pl-7 pr-2" data-testid={`invoice-detail-${inv.id}`}>
+          {inv.last_delivery && <p className="text-[12.5px] mb-2" data-testid={`invoice-notice-${inv.id}`}>{invoiceNoticeSummary(inv.last_delivery)}</p>}
           {inv.notes && <div className="text-[12.5px] text-equine-inkMuted mb-2">{inv.notes}</div>}
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines} />
           <InvoiceBreakdown invoiceId={inv.id} {...d} />
@@ -82,13 +108,17 @@ function InvoiceRow({ inv, onPay, onSend }) {
 // should move to the send date (founder notes, 30 Sep 2026). Inline choice,
 // not window.confirm, so it reads the same in tests and in the app.
 function SendDatePrompt({ inv, onChoose, onCancel }) {
+  const [dueDate, setDueDate] = useState("");
+  const needsDueDate = !isInvoiceDate(inv.due_date);
+  const oldDraft = inv.status === "draft" && inv.issue_date && inv.issue_date < todayIso();
   return (
     <div className="rounded-xl border border-equine-hairline p-4 mb-4 flex flex-wrap items-center gap-3" role="dialog" data-testid={`send-date-prompt-${inv.id}`}>
       <div className="text-[13px] text-equine-ink flex-1 min-w-[200px]">
-        {inv.invoice_number} is dated {fmtDate(inv.issue_date)}. Change the invoice date to today, the send date?
+        {oldDraft ? `${inv.invoice_number} is dated ${fmtDate(inv.issue_date)}. Change the invoice date to today, the send date?` : `${inv.invoice_number} needs a due date before sending.`}
       </div>
-      <button type="button" className="btn-primary text-[12.5px]" onClick={() => onChoose(todayIso())} data-testid={`send-date-today-${inv.id}`}>Date it today</button>
-      <button type="button" className="btn-secondary text-[12.5px]" onClick={() => onChoose(null)} data-testid={`send-date-keep-${inv.id}`}>Keep {fmtDate(inv.issue_date)}</button>
+      {needsDueDate && <label>Due date<input type="date" aria-label="Required invoice due date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></label>}
+      {oldDraft && <button disabled={needsDueDate && !isInvoiceDate(dueDate)} type="button" className="btn-primary text-[12.5px]" onClick={() => onChoose(todayIso(), dueDate || null)} data-testid={`send-date-today-${inv.id}`}>Date it today</button>}
+      <button disabled={needsDueDate && !isInvoiceDate(dueDate)} type="button" className="btn-secondary text-[12.5px]" onClick={() => onChoose(null, dueDate || null)} data-testid={`send-date-keep-${inv.id}`}>{oldDraft ? `Keep ${fmtDate(inv.issue_date)}` : "Send invoice"}</button>
       <button type="button" className="text-[12.5px] text-equine-inkMuted underline" onClick={onCancel}>Cancel</button>
     </div>
   );
@@ -144,7 +174,7 @@ function QuickAdd({ items, onAdd, onCreate, onDelete }) {
 // and due date, quick-add lines, Save draft and Send as separate acts.
 const emptyLine = () => ({ description: "", amount: "" });
 
-function NewInvoiceForm({ onCreated, onSent, catalogVersion = 0 }) {
+function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
   const [open, setOpen] = useState(false);
   const [payers, setPayers] = useState([]);
   const [horses, setHorses] = useState([]);
@@ -177,24 +207,24 @@ function NewInvoiceForm({ onCreated, onSent, catalogVersion = 0 }) {
 
   const submit = async (mode) => {
     const items = lines.filter((l) => l.description.trim() && Number(l.amount) > 0).map((l) => ({ description: l.description.trim(), quantity: 1, unit_amount: Number(l.amount), amount: Number(l.amount), ...(l.catalog_item_id ? { catalog_item_id: l.catalog_item_id } : {}) }));
-    if (!form.owner_id || !form.due_date || items.length === 0) { setError("Choose who to bill, a due date, and at least one line with an amount."); return; }
+    if (!form.owner_id || (mode === "send" && !form.due_date) || items.length === 0) { setError("Choose who to bill and at least one line with an amount. A due date is required before sending."); return; }
     setSaving(true);
     setError(null);
     try {
       const { data: created } = await api.post("/invoices", {
         owner_id: form.owner_id, horse_id: form.horse_id || null, items,
         issue_date: form.issue_date || todayIso(), due_date: form.due_date,
-        notes: form.notes.trim() || null, status: mode === "draft" ? "draft" : "open",
+        notes: form.notes.trim() || null, status: "draft",
       });
+      // Once creation succeeds, retries belong to this saved invoice. Do not
+      // leave a new-invoice form that could duplicate it after a send timeout.
+      reset();
+      onCreated();
       if (mode === "send") {
-        const { data: sent } = await api.post(`/invoices/${created.id}/send`, {});
-        toast.success(`Invoice ${sent.invoice_number || created.invoice_number || ""} sent to ${payerName || "the owner"}`.replace(/\s+/g, " "));
-        onSent?.(sent);
+        await onSendInvoice({ ...created, owner_name: payerName }, null);
       } else {
         toast.success(`Draft ${created.invoice_number || ""} saved. It is not sent yet.`.replace(/\s+/g, " "));
       }
-      reset();
-      onCreated();
     } catch (err) {
       setError(err?.response?.data?.detail || "Could not save the invoice.");
     } finally { setSaving(false); }
@@ -264,21 +294,38 @@ export default function Billing() {
   const [expanded, setExpanded] = useState({});
   const [pendingSend, setPendingSend] = useState(null);
   const [catalogVersion, setCatalogVersion] = useState(0);
+  const sendAttempts = useRef({});
+  const activeSends = useRef(new Set());
+  const [sending, setSending] = useState({});
   const load = () => api.get("/invoices").then((r) => setInvoices(Array.isArray(r.data) ? r.data : []));
   useEffect(() => { load(); }, []);
 
   const pay = async (id) => { await api.post(`/invoices/${id}/pay`); load(); };
 
-  const doSend = async (inv, issueDate) => {
+  const doSend = async (inv, issueDate, dueDate) => {
+    if (activeSends.current.has(inv.id)) return;
+    activeSends.current.add(inv.id);
+    setSending((prev) => ({ ...prev, [inv.id]: true }));
+    // Retain the same command after a lost response; a later deliberate
+    // Send again starts a new command only once a receipt was obtained.
+    const body = sendAttempts.current[inv.id] || { request_id: sendRequestId(), ...(issueDate ? { issue_date: issueDate } : {}), ...(dueDate ? { due_date: dueDate } : {}) };
+    sendAttempts.current[inv.id] = body;
     try {
-      const { data } = await api.post(`/invoices/${inv.id}/send`, issueDate ? { issue_date: issueDate } : {});
-      toast.success(`Invoice ${data.invoice_number || ""} sent to ${inv.owner_name || "the owner"}`.replace(/\s+/g, " "));
+      const { data } = await api.post(`/invoices/${inv.id}/send`, body);
+      delete sendAttempts.current[inv.id];
+      showInvoiceSendOutcome(data, inv.owner_name);
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not send the invoice.");
-    } finally { setPendingSend(null); load(); }
+      if ([400, 403, 404, 422].includes(err?.response?.status)) delete sendAttempts.current[inv.id];
+      toast.error(typeof err?.response?.data?.detail === "string" ? err.response.data.detail : "The invoice is saved, but its notification outcome is unknown. Retry Send on this invoice to check the same request.");
+    } finally {
+      activeSends.current.delete(inv.id);
+      setSending((prev) => ({ ...prev, [inv.id]: false }));
+      setPendingSend(null);
+      load();
+    }
   };
   const send = (inv) => {
-    if (inv.status === "draft" && inv.issue_date && inv.issue_date < todayIso()) { setPendingSend(inv); return; }
+    if (!sendAttempts.current[inv.id] && (!isInvoiceDate(inv.due_date) || (inv.status === "draft" && inv.issue_date && inv.issue_date < todayIso()))) { setPendingSend(inv); return; }
     doSend(inv, null);
   };
 
@@ -305,7 +352,7 @@ export default function Billing() {
       {/* Barn Connect status (routes/billing.py): hidden for roles the backend refuses. */}
       <ConnectStatusPanel surface="barn" testid="barn-connect-status" className="!mb-8" />
 
-      <NewInvoiceForm onCreated={load} catalogVersion={catalogVersion} />
+      <NewInvoiceForm onCreated={load} onSendInvoice={doSend} catalogVersion={catalogVersion} />
 
       <BarnCatalogCard onChange={() => setCatalogVersion((v) => v + 1)} />
       <BarnRecurringChargesCard catalogVersion={catalogVersion} onGenerated={load} />
@@ -327,7 +374,7 @@ export default function Billing() {
             ))}
           </div>
         </div>
-        {pendingSend && <SendDatePrompt inv={pendingSend} onChoose={(d) => doSend(pendingSend, d)} onCancel={() => setPendingSend(null)} />}
+        {pendingSend && <SendDatePrompt key={pendingSend.id} inv={pendingSend} onChoose={(d, due) => doSend(pendingSend, d, due)} onCancel={() => setPendingSend(null)} />}
         {invoices.length === 0 && (
           <div className="py-8 text-center text-equine-inkSoft text-[13px]">No invoices yet.</div>
         )}
@@ -341,7 +388,7 @@ export default function Billing() {
                 <div className="text-[12.5px] text-equine-inkMuted">Outstanding</div>
                 <div className="font-display text-xl text-equine-ink w-24 text-right">{money(g.outstanding)}</div>
               </button>
-              {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onPay={pay} onSend={send} />)}</div>}
+              {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onPay={pay} onSend={send} sending={sending[inv.id]} />)}</div>}
             </div>
           );
         })}

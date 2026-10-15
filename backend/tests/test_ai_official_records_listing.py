@@ -24,6 +24,8 @@ def _save_ticket(client):
     assert created.status_code == 201, created.text
     job = created.json()["job"]
     saved = client.post(f"/api/ai/draft-jobs/{job['id']}/official-save", json={
+        "expected_output_version": job["output_version"],
+        "idempotency_key": "test-save-intent",
         "lane": "work_task_repair",
         "items": [{"name": "Fix stall 4 latch", "title": "Fix stall 4 latch", "category": "repair", "priority": "critical",
                    "due_date": "2026-10-01", "source_confidence": 0.9, "review_status": "reviewed"}],

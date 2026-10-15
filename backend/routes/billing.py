@@ -36,15 +36,17 @@ bookkeeping-only too; `/stripe-refund` is the processor-backed reversal.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 import stripe
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from core.tenancy import barn_filter, find_barn_doc, stamp_barn
 from core.minor_communication import resolve_delivery_recipients
@@ -108,6 +110,16 @@ class RefundInvoiceBody(InvoiceActionBody):
     amount: Optional[float] = Field(None, gt=0, description="Partial refund/credit amount; omit for the full total.")
 
 
+def _invoice_date(value: str) -> str:
+    """Keep invoice dates as canonical calendar dates, including legacy sends."""
+    try:
+        if not isinstance(value, str) or len(value) != 10 or date.fromisoformat(value).isoformat() != value:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError("Enter a valid date in YYYY-MM-DD format") from None
+    return value
+
+
 class InvoiceIn(BaseModel):
     owner_id: str
     horse_id: Optional[str] = None
@@ -121,7 +133,7 @@ class InvoiceIn(BaseModel):
     # Accepted for backward-compatibility but IGNORED — the server computes the
     # authoritative total from the line items (Phase 9A).
     total: Optional[float] = None
-    due_date: str
+    due_date: Optional[str] = None
     # Founder notes, 30 Sep 2026: an issue date beside the due date, defaulting
     # to the day it is created; a draft sent later may move it to the send date.
     issue_date: Optional[str] = None
@@ -130,12 +142,37 @@ class InvoiceIn(BaseModel):
     discount: float = 0.0   # absolute amount, clamped to 0..subtotal
     tax_rate: float = 0.0   # percentage applied to (subtotal - discount)
 
+    @field_validator("due_date")
+    @classmethod
+    def valid_due_date(cls, value):
+        return _invoice_date(value) if value is not None and value.strip() else None
+
+    @model_validator(mode="after")
+    def require_due_date_before_issue(self):
+        if self.status != "draft" and self.due_date is None:
+            raise ValueError("A due date is required before issuing an invoice")
+        return self
+
+    @field_validator("issue_date")
+    @classmethod
+    def valid_issue_date(cls, value):
+        return _invoice_date(value) if value is not None else value
+
 
 class SendInvoiceIn(BaseModel):
     """Send (or re-send) an invoice to its owner. A draft becomes open. When the
     staff member chose to re-date a draft to its send date, `issue_date` carries
     the new date; otherwise the stored issue date stands."""
     issue_date: Optional[str] = None
+    due_date: Optional[str] = None
+    # A retry of this command replays its receipt. A deliberate resend uses a
+    # new id. Legacy callers without an id retain explicit resend semantics.
+    request_id: Optional[str] = Field(None, min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
+
+    @field_validator("issue_date", "due_date")
+    @classmethod
+    def valid_issue_date(cls, value):
+        return _invoice_date(value) if value is not None else value
 
 
 class QuickItemIn(BaseModel):
@@ -345,33 +382,73 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
     if barn_name is None:
         barn = await find_barn_doc(db, actor.get("barn_id") or "primary", {"_id": 0, "name": 1}) or {}
         barn_name = barn.get("name") or "Your barn"
-    await db.notifications.insert_one({
-        "id": new_id(), "user_id": owner_id, "event_id": event_id,
-        "event_type": event_type, "category": "billing",
-        "title": title, "summary": summary,
-        "link": "/owner-portal", "link_label": "View billing",
-        "task_id": None, "subject_horse_ids": [horse_id] if horse_id else [],
-        "occurred_at": _iso(now), "read_at": None, "created_at": _iso(now),
-    })
-    delivered = 0
+    notification_id = new_id()
+    in_app = {"status": "created", "notification_id": notification_id}
+    try:
+        await db.notifications.insert_one({
+            "id": notification_id, "user_id": owner_id, "event_id": event_id,
+            "event_type": event_type, "category": "billing",
+            "title": title, "summary": summary,
+            "link": "/owner-portal", "link_label": "View billing",
+            "task_id": None, "subject_horse_ids": [horse_id] if horse_id else [],
+            "occurred_at": _iso(now), "read_at": None, "created_at": _iso(now),
+        })
+    except Exception:
+        in_app = {"status": "failed"}
+        logger.exception("barn billing in-app notice failed kind=%s id=%s", source_kind, event_id)
+    # The synchronous mailer can confirm provider acceptance, never delivery.
+    # Keep the legacy `emails` count, but count only accepted messages with a
+    # provider receipt. Do not expose email addresses or provider error bodies.
+    email = {"status": "not_attempted", "attempted": 0, "provider_accepted": 0,
+             "delivered": 0, "failed": 0, "disabled": 0, "sandbox": 0,
+             "unknown": 0, "held": 0, "outcomes": []}
     try:
         resolved = await resolve_delivery_recipients(
             db, channel="email", recipient_user_ids=[owner_id],
             source={"kind": source_kind, "id": event_id}, template=None, actor_user=actor,
         )
-        base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
-        for d in resolved.get("deliveries") or []:
+    except Exception:
+        logger.exception("barn billing notice recipient resolution failed kind=%s id=%s", source_kind, event_id)
+        email["status"] = "failed"
+        email["reason"] = "recipient_resolution_failed"
+        return {"inbox": in_app["status"] == "created", "in_app": in_app,
+                "emails": 0, "email": email}
+
+    email["held"] = len(resolved.get("held") or [])
+    email["outcomes"].extend({"user_id": h.get("user_id"), "status": "held", "reason": h.get("reason")}
+                             for h in resolved.get("held") or [])
+    base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+    for d in resolved.get("deliveries") or []:
+        outcome = {"user_id": d.get("user_id"), "status": "unknown"}
+        email["attempted"] += 1
+        try:
             owner = await db.users.find_one({"id": d.get("user_id")}, {"_id": 0, "full_name": 1}) or {}
-            await mailer_send(
+            result = await mailer_send(
                 d["address"], title, template="barn_invoice_notice",
                 variables={"barn_name": barn_name, "title": title, "summary": summary,
                            "owner_name": owner.get("full_name") or "there",
                            "invoice_url": f"{base_url}/owner-portal"},
             )
-            delivered += 1
-    except Exception:
-        logger.exception("barn billing notice mail failed kind=%s id=%s", source_kind, event_id)
-    return {"inbox": True, "emails": delivered}
+            result = result if isinstance(result, dict) else {}
+            status = result.get("status")
+            if status in {"sent", "provider_accepted"} and result.get("id") and not result.get("dev"):
+                outcome.update(status="provider_accepted", provider_id=str(result["id"]))
+            elif status == "dev_logged":
+                outcome["status"] = "disabled"
+            elif status == "sandbox":
+                outcome["status"] = "sandbox"
+            elif status == "error":
+                outcome["status"] = "failed"
+        except Exception:
+            # A transport exception may have occurred after provider acceptance.
+            # Leave it unknown rather than implying that a blind retry is safe.
+            logger.exception("barn billing notice mail outcome unknown kind=%s id=%s", source_kind, event_id)
+        email[outcome["status"]] += 1
+        email["outcomes"].append(outcome)
+    statuses = {o["status"] for o in email["outcomes"]}
+    email["status"] = next(iter(statuses)) if len(statuses) == 1 else ("partial" if statuses else "not_attempted")
+    return {"inbox": in_app["status"] == "created", "in_app": in_app,
+            "emails": email["provider_accepted"], "email": email}
 
 
 async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[str, Any], new_id) -> Dict[str, Any]:
@@ -382,10 +459,15 @@ async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[
     title = f"Invoice {invoice.get('invoice_number') or ''} from {barn_name}".replace("  ", " ").strip()
     summary = (f"{money_text(invoice.get('total'))} due {invoice.get('due_date')}. "
                f"Open your Owner Portal to view and pay.")
-    return await notify_owner_billing(
+    delivery = await notify_owner_billing(
         db, owner_id=invoice.get("owner_id"), title=title, summary=summary, event_type="barn_invoice.sent",
         event_id=invoice["id"], horse_id=invoice.get("horse_id"), actor=actor, new_id=new_id,
         source_kind="barn_invoice", barn_name=barn_name)
+    delivery["attempted_at"] = _iso(_now_utc())
+    # Recurring invoices use this helper too. Their channel outcomes must not
+    # disappear just because the monthly run only returns generation counts.
+    await db.invoices.update_one({"id": invoice["id"]}, {"$set": {"last_delivery": delivery}})
+    return delivery
 
 
 async def next_invoice_number(db, barn_id: str) -> str:
@@ -412,6 +494,9 @@ def invoice_delivery_state(inv: Dict[str, Any]) -> str:
     if inv.get("viewed_at"):
         return "viewed"
     if inv.get("sent_at"):
+        receipt = inv.get("last_delivery")
+        if receipt and not receipt.get("inbox") and not receipt.get("emails"):
+            return "notification_unknown" if receipt.get("email", {}).get("unknown") else "notification_failed"
         return "sent"
     return "open"
 
@@ -679,22 +764,77 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.invoices.find_one(barn_filter(user, {"id": invoice_id}), {"_id": 0})
         if not existing:
             raise HTTPException(404, "Invoice not found")
+        request_id = body.request_id or new_id()
+        # Mongo's mandatory unique _id index makes this a cross-process claim.
+        # A crashed/ambiguous attempt stays claimed for reconciliation; replay
+        # must never risk sending another email merely because a response died.
+        attempt_key = hashlib.sha256(
+            f"{user.get('barn_id') or 'primary'}:{invoice_id}:{request_id}".encode()
+        ).hexdigest()
+        command = {"issue_date": body.issue_date, "due_date": body.due_date, "actor_id": user.get("id")}
+
+        def replay_attempt(attempt):
+            if attempt.get("command") != command:
+                raise HTTPException(409, "This send request was already used with different details")
+            if attempt.get("status") == "complete":
+                return attempt["response"]
+            if attempt.get("status") == "rejected":
+                raise HTTPException(409, attempt["detail"])
+            raise HTTPException(409, "This send is still processing or its outcome needs review. No new notification was sent; retry this same request to check its receipt.")
+
+        attempts = db.invoice_send_attempts
+        previous = await attempts.find_one({"_id": attempt_key})
+        if previous:
+            return replay_attempt(previous)
         if existing.get("status") not in {"draft", "open", "overdue"}:
             raise HTTPException(409, f"An invoice that is {existing.get('status')} cannot be sent")
+        if body.due_date and existing.get("status") != "draft" and body.due_date != existing.get("due_date"):
+            raise HTTPException(409, "An issued invoice's due date cannot be changed by resending it")
+        if body.issue_date and existing.get("status") != "draft" and body.issue_date != existing.get("issue_date"):
+            raise HTTPException(409, "An issued invoice's issue date cannot be changed by resending it")
+        try:
+            _invoice_date(body.due_date or existing.get("due_date"))
+        except ValueError:
+            raise HTTPException(422, "A valid due date is required before sending this invoice") from None
         now = _now_utc()
+        try:
+            await attempts.insert_one({"_id": attempt_key, "request_id": request_id,
+                                       "invoice_id": invoice_id, "barn_id": user.get("barn_id") or "primary",
+                                       "command": command, "status": "processing", "created_at": _iso(now)})
+        except DuplicateKeyError:
+            return replay_attempt(await attempts.find_one({"_id": attempt_key}) or {})
         update = {"sent_at": _iso(now), "status": "open" if existing.get("status") == "draft" else existing.get("status")}
         if body.issue_date:
             update["issue_date"] = body.issue_date
-        await db.invoices.update_one({"id": invoice_id}, {"$set": update})
+        if body.due_date:
+            update["due_date"] = body.due_date
+        issued = await db.invoices.update_one(barn_filter(user, {"id": invoice_id, "status": existing.get("status")}), {"$set": update})
+        if issued.matched_count != 1:
+            detail = "The invoice changed before sending. Refresh its status before starting a new send."
+            await attempts.update_one({"_id": attempt_key}, {"$set": {"status": "rejected", "detail": detail}})
+            raise HTTPException(409, detail)
         invoice = {**existing, **update}
         delivery = await _notify_owner_barn_invoice(invoice, actor=user)
-        await audit.record(
-            action="invoice.sent", user=user, request=request,
-            resource_type="invoice", resource_id=invoice_id,
-            metadata={"invoice_number": invoice.get("invoice_number"), "was_draft": existing.get("status") == "draft",
-                      "issue_date": invoice.get("issue_date"), "emails": delivery["emails"]},
-        )
-        return {**clean(invoice), "delivery": delivery, "delivery_state": invoice_delivery_state(invoice)}
+        delivery.update(request_id=request_id, attempted_at=_iso(now))
+        await db.invoices.update_one({"id": invoice_id}, {"$set": {"last_delivery": delivery}})
+        invoice["last_delivery"] = delivery
+        response = {**clean(invoice), "delivery": delivery, "delivery_state": invoice_delivery_state(invoice)}
+        # The durable receipt is primary. Auxiliary audit availability cannot
+        # turn a known provider result into an indefinitely processing command.
+        await attempts.update_one({"_id": attempt_key}, {"$set": {"status": "complete", "response": response,
+                                                                  "completed_at": _iso(_now_utc())}})
+        try:
+            await audit.record(
+                action="invoice.sent", user=user, request=request,
+                resource_type="invoice", resource_id=invoice_id,
+                metadata={"invoice_number": invoice.get("invoice_number"), "was_draft": existing.get("status") == "draft",
+                          "issue_date": invoice.get("issue_date"), "emails": delivery["emails"],
+                          "due_date": invoice.get("due_date"),
+                          "delivery": delivery}, _db=db,
+            )
+        except Exception:
+            logger.exception("invoice send audit unavailable invoice_id=%s", invoice_id)
+        return response
 
     @router.post("/invoices/{invoice_id}/viewed")
     async def mark_invoice_viewed(invoice_id: str, user=Depends(get_current_user)):
