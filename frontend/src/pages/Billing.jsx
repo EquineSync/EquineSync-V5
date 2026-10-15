@@ -384,11 +384,11 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
                   {errors.description && <span id={`line-${l.id}-description-error`} className="text-equine-clay text-[12px]">{errors.description}</span>}
                 </label>
                 <label><span className={label}>Quantity</span>
-                  <input aria-label={`Line ${i + 1} quantity`} aria-invalid={Boolean(errors.quantity)} aria-describedby={errors.quantity ? `line-${l.id}-quantity-error` : undefined} type="number" min="0" step="any" value={l.quantity} onChange={(e) => editLine(l.id, "quantity", e.target.value)} className={input} data-testid={`new-invoice-line-quantity-${i}`} />
+                  <input aria-label={`Line ${i + 1} quantity`} aria-invalid={Boolean(errors.quantity)} aria-describedby={errors.quantity ? `line-${l.id}-quantity-error` : undefined} type="text" inputMode="decimal" value={l.quantity} onChange={(e) => editLine(l.id, "quantity", e.target.value)} className={input} data-testid={`new-invoice-line-quantity-${i}`} />
                   {errors.quantity && <span id={`line-${l.id}-quantity-error`} className="text-equine-clay text-[12px]">{errors.quantity}</span>}
                 </label>
                 <label><span className={label}>Unit price (USD)</span>
-                  <input aria-label={`Line ${i + 1} unit price in USD`} aria-invalid={Boolean(errors.unit_amount)} aria-describedby={errors.unit_amount ? `line-${l.id}-price-error` : undefined} type="number" min="0" step="0.01" value={l.unit_amount} onChange={(e) => editLine(l.id, "unit_amount", e.target.value)} className={input} data-testid={`new-invoice-line-amount-${i}`} />
+                  <input aria-label={`Line ${i + 1} unit price in USD`} aria-invalid={Boolean(errors.unit_amount)} aria-describedby={errors.unit_amount ? `line-${l.id}-price-error` : undefined} type="text" inputMode="decimal" value={l.unit_amount} onChange={(e) => editLine(l.id, "unit_amount", e.target.value)} className={input} data-testid={`new-invoice-line-amount-${i}`} />
                   {errors.unit_amount && <span id={`line-${l.id}-price-error`} className="text-equine-clay text-[12px]">{errors.unit_amount}</span>}
                 </label>
                 <div className="col-span-2 md:col-span-1"><span className={label}>Line total</span>

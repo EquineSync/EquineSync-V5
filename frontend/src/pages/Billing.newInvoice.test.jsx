@@ -1,7 +1,7 @@
 // Barn staff create, save and send invoices from the Billing page (B4 prep,
 // rewritten to the founder's 30 Sep 2026 notes).
 import React from "react";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -85,7 +85,7 @@ test("quick add puts several picked items on the invoice at once", async () => {
   await userEvent.click(screen.getByTestId("quick-item-q3"));
   await userEvent.click(screen.getByTestId("quick-add-selected"));
   expect(screen.getByTestId("new-invoice-line-desc-0")).toHaveValue("Daily Stall Board");
-  expect(screen.getByTestId("new-invoice-line-amount-0")).toHaveValue(25);
+  expect(screen.getByTestId("new-invoice-line-amount-0")).toHaveValue("25");
   expect(screen.getByTestId("new-invoice-line-desc-1")).toHaveValue("Blanketing");
   expect(screen.queryByTestId("new-invoice-line-desc-2")).not.toBeInTheDocument();
 });
@@ -205,11 +205,11 @@ test("quantity edits update a saved-item line and subtotal without changing its 
   await userEvent.click(screen.getByTestId("quick-add-toggle"));
   await userEvent.click(await screen.findByTestId("quick-item-q1"));
   await userEvent.click(screen.getByTestId("quick-add-selected"));
-  const quantity = screen.getByRole("spinbutton", { name: "Line 1 quantity" });
-  expect(quantity).toHaveValue(1);
+  const quantity = screen.getByRole("textbox", { name: "Line 1 quantity" });
+  expect(quantity).toHaveValue("1");
   await userEvent.clear(quantity);
   await userEvent.type(quantity, "2");
-  expect(screen.getByTestId("new-invoice-line-amount-0")).toHaveValue(25);
+  expect(screen.getByTestId("new-invoice-line-amount-0")).toHaveValue("25");
   expect(screen.getByTestId("new-invoice-line-total-0")).toHaveTextContent("$50");
   await userEvent.click(screen.getByTestId("new-invoice-add-line"));
   await userEvent.type(screen.getByTestId("new-invoice-line-desc-1"), "Manual service");
@@ -433,5 +433,58 @@ test("unready invoice recovery permits exact pending invoice and quick-item rece
   expect(screen.getByTestId("quick-item-create")).toBeEnabled();
   await userEvent.click(screen.getByTestId("quick-item-create"));
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/invoices/quick-items/create-receipts/existing-item"));
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+
+test("restored raw partial decimals stay visible and editable until explicit invoice submission", async () => {
+  let options;
+  useProtectedDraft.mockImplementation(value => {
+    if (value.adapter === "invoice_composer") options = value;
+    return readyRecovery();
+  });
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await act(async () => options.onRestore({
+    form: { owner_id: "", horse_id: "", issue_date: "", due_date: "", notes: "SYNTHETIC unfinished input" },
+    lines: [{ id: "retained-raw-line", description: "SYNTHETIC unfinished service", quantity: "1.", unit_amount: "12.", placeholder: false }],
+    open: true, pendingCreate: null,
+  }));
+  const quantity = screen.getByTestId("new-invoice-line-quantity-0");
+  const price = screen.getByTestId("new-invoice-line-amount-0");
+  expect(quantity).toHaveValue("1."); expect(price).toHaveValue("12.");
+  expect(quantity).toHaveAttribute("inputmode", "decimal"); expect(price).toHaveAttribute("inputmode", "decimal");
+  expect(screen.getByTestId("new-invoice-subtotal")).toHaveTextContent("Subtotal $12");
+  expect(api.post).not.toHaveBeenCalled();
+  await userEvent.type(quantity, "5");
+  expect(quantity).toHaveValue("1.5");
+  await userEvent.tab(); expect(price).toHaveFocus();
+  await userEvent.type(price, "5");
+  expect(price).toHaveValue("12.5");
+  expect(options.value.lines[0]).toEqual(expect.objectContaining({ quantity: "1.5", unit_amount: "12.5" }));
+  await userEvent.selectOptions(screen.getByTestId("new-invoice-owner"), "owner-1");
+  await userEvent.click(screen.getByTestId("new-invoice-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({
+    status: "draft", items: [{ description: "SYNTHETIC unfinished service", quantity: 1.5, unit_amount: 12.5 }],
+  })));
+  expect(api.post.mock.calls.filter(([url]) => url === "/invoices")).toHaveLength(1);
+  expect(api.post.mock.calls.some(([url]) => url.endsWith("/send"))).toBe(false);
+});
+
+test.each([
+  ["quantity", "1..2", /quantity greater than zero/],
+  ["quantity", "1,2", /quantity greater than zero/],
+  ["quantity", "0.123456789012345678901", /more precision than can be saved/],
+  ["amount", "12..", /valid unit price/],
+  ["amount", "-1", /valid unit price/],
+  ["amount", "0.001", /no more than two decimal places/],
+])("raw %s value %s remains visible but cannot save an invalid invoice", async (field, raw, explanation) => {
+  await openForm();
+  await userEvent.type(screen.getByTestId("new-invoice-line-desc-0"), "Reviewed service");
+  fireEvent.change(screen.getByTestId("new-invoice-line-amount-0"), { target: { value: "25" } });
+  const input = screen.getByTestId(`new-invoice-line-${field}-0`);
+  fireEvent.change(input, { target: { value: raw } });
+  await userEvent.click(screen.getByTestId("new-invoice-submit"));
+  expect(input).toHaveValue(raw); expect(input).toHaveAttribute("aria-invalid", "true");
+  expect(screen.getByText(explanation)).toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
