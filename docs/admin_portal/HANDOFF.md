@@ -91,5 +91,5 @@ Present (13): Dashboard, Users, Platform Roles, Facilities, Horses, Subscription
 
 1. **Codex:** review this records delta (D-21; the #418 merge record; N-418-01/02; the #418 approval pack); auto-merge is armed only after that review and GitHub approval.
 2. **Founder:** MFA policy (D-03) remains open; any future test needing the operator's role is a separate decision per D-16.
-3. **Claude Code:** the remaining APG-01 packets each wait on a decision: P01-D (ADM-003 part 2) on D-03, P01-E (ADM-005) on D-08, P01-F (ADM-008) on D-06, P01-H on D-02.
-4. **Decisions still open, each attached to its dependent work:** D-03 → P01-D (MFA); D-06 → P01-F; D-08 → P01-E; D-02 → P01-H; D-01 / D-01b / D-01c → trusted metric publication; D-14 → P03-GRANT (deferred); D-04, D-05, D-09 → their later packets.
+3. **Claude Code:** D-08, D-06 and D-03 were accepted with amendments on 15 Oct (rows above; implementation authority only). Build in the Founder's accepted order: **P01-E** (ADM-005, D-08) → **P01-F** (ADM-008, D-06; revise the §2 fixtures first) → **P01-D** (ADM-003 part 2, D-03); each on a fresh branch from `main`, auto-merge off until Codex reviews the resulting head; unresolved route classifications stay explicit in the packet. P01-H still waits on D-02.
+4. **Decisions still open, each attached to its dependent work:** D-02 → P01-H; D-01 / D-01b / D-01c → trusted metric publication; D-14 → P03-GRANT (deferred); D-04, D-05, D-09 → their later packets.
