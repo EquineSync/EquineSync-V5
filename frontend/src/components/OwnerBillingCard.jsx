@@ -9,6 +9,13 @@ import { useAuth } from "../context/AuthContext";
 import { invoiceFinancialProjection, invoiceMoney } from "../lib/invoiceFinancialProjection";
 import PaymentRailChooser from "./PaymentRailChooser";
 
+const readableText = (value) => typeof value === "string" ? value.trim() : "";
+const invoiceIssueDate = (value) => {
+  const date = readableText(value);
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(Date.parse(date)) &&
+    new Date(date).toISOString().slice(0, 10) === date ? fmtDate(date) : null;
+};
+
 /**
  * Phase 7D-1 — owner-facing billing summary, with payment since
  * FD-2026-09-28-39: an open or overdue invoice has a Pay control that shows
@@ -29,6 +36,12 @@ function OwnerInvoiceRow({ inv, rails, requestContext, requested = false }) {
   const d = normalizeInvoiceForDisplay(inv);
   const pastDue = isPastDue(inv);
   const financial = invoiceFinancialProjection(inv);
+  const reference = readableText(inv.invoice_number);
+  const issued = invoiceIssueDate(inv.issue_date);
+  // Use only names supplied on this authorized invoice. The API may fall back
+  // to a raw subject id when a name is missing; that is not a readable label.
+  const horseName = readableText(inv.horse_name);
+  const riderName = readableText(inv.rider_name);
   const payable = financial?.collectable === true && financial?.state === "payable" && ["open", "overdue"].includes(inv.status);
   const hold = financial?.collection_hold || (!financial ? "The current balance needs verification before payment." : null);
   const awaitingSettlement = inv.status !== "paid" && inv.payment_rail === "bank_transfer" && inv.settlement_status === "processing";
@@ -73,7 +86,11 @@ function OwnerInvoiceRow({ inv, rails, requestContext, requested = false }) {
           strokeWidth={1.5}
           className={`w-4 h-4 shrink-0 text-equine-inkSoft transition-transform duration-200 ${open ? "rotate-180" : ""}`}
         />
-        <div className="flex-1 min-w-[140px]">
+        <div className="flex-1 min-w-0">
+          <div className="text-[13.5px] font-medium text-equine-ink break-words">{reference ? `Invoice ${reference}` : "Invoice reference unavailable"}</div>
+          <div className="text-[12px] text-equine-inkMuted">{issued ? `Issued ${issued}` : "Issue date unavailable"}</div>
+          {horseName && horseName !== inv.horse_id && <div className="text-[12px] text-equine-inkMuted break-words">Horse: {horseName}</div>}
+          {riderName && riderName !== inv.rider_id && <div className="text-[12px] text-equine-inkMuted break-words">Rider: {riderName}</div>}
           <div className="text-[13.5px] text-equine-ink">{financial?.state === "payable" ? `${invoiceMoney(financial.quote.buyer_price_cents)} due` : `${money(d.total)} issued`}</div>
           {financial?.state === "payable" && <div className="text-xs text-equine-inkMuted">Includes {invoiceMoney(financial.quote.platform_service_fee_cents)} service fee</div>}
           <div className={`text-[12px] ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkMuted"}`}>
