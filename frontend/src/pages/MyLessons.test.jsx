@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import MyLessons from "./MyLessons";
 import { api } from "../lib/api";
-import { GUARDIAN_NAVIGATION, RIDER_NAVIGATION } from "../lib/roleNavigation";
+import { GUARDIAN_NAVIGATION, RIDER_NAVIGATION, OWNER_NAVIGATION, INDIVIDUAL_OWNER_NAVIGATION } from "../lib/roleNavigation";
 
 let mockUser;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
@@ -16,10 +16,10 @@ const data = { riders: [{ id: "rider", name: "My rider" }], lessons: [{ id: "les
 const view = () => <MemoryRouter initialEntries={["/my-lessons"]}><Routes><Route path="/my-lessons" element={<MyLessons />} /></Routes></MemoryRouter>;
 beforeEach(() => { jest.clearAllMocks(); mockUser = { id: "minor", barn_id: "barn-a", role: "rider", minor_status: "minor_13_to_17" }; });
 
-test.each(["rider", "parent"])("%s normal navigation reaches actual own schedule and nonfinancial allowances", async (role) => {
+test.each(["rider", "parent", "horse_owner"])("%s normal navigation reaches actual own schedule and nonfinancial allowances", async (role) => {
   mockUser.role = role;
-  const nav = role === "rider" ? RIDER_NAVIGATION : GUARDIAN_NAVIGATION;
-  const names = role === "rider" ? ["Schedule", "Lessons"] : ["Rider Overview", "Schedule"];
+  const nav = role === "rider" ? RIDER_NAVIGATION : role === "horse_owner" ? OWNER_NAVIGATION : GUARDIAN_NAVIGATION;
+  const names = role === "rider" ? ["Schedule", "Lessons"] : role === "horse_owner" ? ["My Lessons"] : ["Rider Overview", "Schedule"];
   for (const name of names) expect(nav.flatMap((g) => g.items).find((i) => i.label === name).to).toBe("/my-lessons");
   api.get.mockResolvedValue({ data: { ...data, price_cents: 999999, payer_user_id: "SECRET-PAYER", provider_id: "SECRET-PROVIDER" } });
   render(view());
@@ -75,4 +75,11 @@ test("staff visiting direct own-lesson route get no family read", () => {
   render(view());
   expect(screen.getByRole("status")).toHaveTextContent("unavailable");
   expect(api.get).not.toHaveBeenCalled();
+});
+
+
+test("individual horse owners can discover their permitted lesson view without staff routes", () => {
+  const items = INDIVIDUAL_OWNER_NAVIGATION.flatMap((group) => group.items);
+  expect(items.find((item) => item.label === "My Lessons").to).toBe("/my-lessons");
+  expect(items.some((item) => ["/lessons", "/riders"].includes(item.to))).toBe(false);
 });
