@@ -1,0 +1,24 @@
+{
+  "ADM-009": {
+    "status": {
+      "before": "Planned",
+      "after": "In progress: P01-G built 15 Oct 2026; Codex REWORK R-417-01..04 and N-417-01 at 6af0294 applied: a failed KPI, report or subscription-health read is null and named in _unavailable with _coverage, _generated_at and a _data_through that is null when no read succeeded (never the attempt time); partial KPI results not cached; integrations separate configured from observed using the webhook handler's STATUS_OK / REPLAY_STATUSES contract and report its processed_at; webhooks configured from the signing secret; a failed slug listed as unavailable; null counters read unavailable on both surfaces; every KPI and report card states coverage and data-through from its own response; subscription-health shows a null count as unavailable and its coverage in the partial notice only, with no data-through (N-417-D01, recorded limit). Codex approved the correction content at 55df7aa; rebased onto 3d7b235 after #416; in Codex final-head review (PACKET_P01-G_ADM-009.md). Known limit: SCHEDULER_ENABLED is a stated intent (loops consult DISABLE_* flags); Resend and Jobs stay configured_unobserved until a delivery record / heartbeat exists. Out of scope: population exclusion (D-01c), MRR normalisation (ADM-008 / D-06), CSV export, pulse"
+    },
+    "verification_status": {
+      "before": "Not run",
+      "after": "Local: test_admin_portal_observed_vs_zero_p01g.py OZ-1..OZ-20 (29) through the real admin-portal router with failing fake reads, incl. a row finalized by the producer's own _finalize PASS; admin-portal, console and guard suites PASS; frontend Jest 5 files / 11 cases PASS; whole frontend suite and CI-mode build; browser preview with stubbed responses. Mutation: zero fallback, configured-means-healthy, partial caching, {} fallback, producer status and invented data-through each caught. No staging run"
+    },
+    "technical_review_status": {
+      "before": "NOT_REVIEWED",
+      "after": "P01-G: REWORK R-417-01..04 + N-417-01 at 6af0294 (Codex); delta APPROVED at 55df7aa (Codex, 15 Oct; N-417-D01/D02 non-blocking, applied); rebased onto 3d7b235; PENDING Codex final-head review"
+    },
+    "evidence_reference": {
+      "before": "",
+      "after": "docs/admin_portal/evidence/P01-G/ (build record); PACKET_P01-G_ADM-009.md"
+    },
+    "verified_environment": {
+      "before": "",
+      "after": "local test environments (in-process routers over fakes; local Jest; local CI-mode build)"
+    }
+  }
+}

@@ -4,15 +4,12 @@
 Gate: APG-01 / review checklists RV-02, RV-B, RV-D, RV-H, RV-I, RV-04, RV-05, RV-07, RV-08
 Task: ADM-009 Replace false zeros and configuration-derived health
 Owner: Claude Code builds; Codex reviews. Accountable: Founder.
-Status: BUILT 15 Oct 2026 on the Founder's instruction of 15 Oct; Codex REWORK
-  R-417-01..04 at 6af0294 applied (producer status contract; nullable counters;
-  no invented data-through; freshness and coverage on every KPI and report
-  card) together with N-417-01 (subscription-health null counts and partial
-  notice; jobs flag limit recorded); Codex APPROVED the correction content at
-  55df7aa (N-417-D01 subscription-health freshness limit recorded below;
-  N-417-D02 case count corrected). Rebased onto main 3d7b235 after #416 (D-19
-  records) merged; in Codex final-head review. Packet row: APG-00_FIXTURES.md
-  §3 (P01-G, medium / medium).
+Status: ACCEPTED by the Founder 15 Oct 2026 (D-20) at 6b6a0fc, merged as
+  bb832a3 (#417, tree identical), after Codex REWORK R-417-01..04 at 6af0294,
+  delta approval at 55df7aa and final-head approval at 6b6a0fc. ADM-009 stays
+  in progress: the Founder directed the subscription-health freshness line
+  (below, "Follow-up") as further work under this packet; built 15 Oct, in
+  Codex review. Packet row: APG-00_FIXTURES.md §3 (P01-G, medium / medium).
 
 Problem (APG-00 findings S6 and S8):
   S6  routes/admin_portal/dashboard.py turned a failed KPI query into 0 (a
@@ -82,11 +79,11 @@ Scope:
       labels, an "Observed" row, "unknown" for a null `configured`, and
       "unavailable" for a null stale / retry / pending-email counter on both
       surfaces, a genuine 0 staying 0 (R-417-02); AdminSubscriptionHealth shows
-      "unavailable" per null count and a partial notice that states coverage;
-      it does not render _data_through and shows no coverage on a complete
-      result (N-417-D01, a recorded presentation limit of this packet; the
-      coverage-and-data-through guarantee is the KPI and report cards). No
-      freshness value is generated in the client.
+      "unavailable" per null count and a partial notice that states coverage.
+      At acceptance (D-20) it rendered no _data_through and no coverage on a
+      complete result (N-417-D01); the follow-up below adds its freshness line,
+      after which every KPI, report and subscription-health card states its own
+      coverage and data-through. No freshness value is generated in the client.
   Out of scope: population exclusion of staff/seed/tombstone rows from the
       counts (E-07-1 counts, D-01c) and MRR normalisation (S6 second half,
       ADM-008 / D-06); the pulse route (F-06-15); the CSV export; a job
@@ -130,6 +127,16 @@ Frontend (Jest): AdminKpiCards.unavailable.test.jsx (4: complete coverage,
   unavailable.test.jsx (2).
 Regression: test_admin_portal_*.py, test_equinesync_admin_console.py,
   guards; the whole frontend suite; the CI-mode build.
+
+Follow-up (Founder, 15 Oct 2026, with D-20): subscription-health freshness.
+  AdminSubscriptionHealth renders admin-subscription-health-freshness on every
+  result: "Coverage x/y · data through …" from the response's _coverage and
+  _data_through, "unknown (no valid observation)" when _data_through is null;
+  the partial notice is unchanged. No backend change: the route already returns
+  the meta keys (N-417-01). Cases (AdminSubscriptionHealth.unavailable.test.jsx,
+  5): SH-3 complete 12/12 with the response timestamp and no "unknown"; SH-4
+  partial 10/12 with the surviving reads' timestamp; SH-5 all twelve failed →
+  0/12, "unknown", and not the attempt time (_generated_at).
 
 Data change: none. Rollback: revert the commit.
 Authority: build/review under the standing build assignment; merge per the

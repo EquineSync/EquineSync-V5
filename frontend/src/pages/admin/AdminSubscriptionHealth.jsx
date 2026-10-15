@@ -4,6 +4,24 @@
  */
 import React from "react";
 import { Activity, AlertTriangle } from "lucide-react";
+import { parseDate } from "../../lib/api";
+
+// Response-derived freshness (P01-G follow-up, Founder 15 Oct 2026 / D-20): the card states
+// its own coverage and data-through for complete and partial results; a null data-through
+// means no read in this payload succeeded, so it reads "unknown" rather than a client clock.
+const formatThrough = (iso) => {
+  if (!iso) return "unknown (no valid observation)";
+  try { return parseDate(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }); } catch { return String(iso); }
+};
+
+const Freshness = ({ data }) => {
+  const cov = data._coverage;
+  return (
+    <div data-testid="admin-subscription-health-freshness" className="mb-3 text-[11px] text-equinesync-graphite/55">
+      Coverage {cov?.observed ?? "?"}/{cov?.expected ?? "?"} · data through {formatThrough(data._data_through)}
+    </div>
+  );
+};
 
 const StatusPill = ({ label, value, tone }) => {
   // Admin Portal palette only — Midnight Graphite, Slate Navy, Frost
@@ -81,6 +99,7 @@ export default function AdminSubscriptionHealth({ data, loading, error }) {
               Partial data: {(data._unavailable || []).join(", ") || "some counts"} unavailable. Coverage {data._coverage?.observed ?? "?"}/{data._coverage?.expected ?? "?"}. Unavailable is not zero.
             </div>
           )}
+          <Freshness data={data} />
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
             <StatusPill label="Active" value={data.status_counts?.active} />
             <StatusPill label="Trialing" value={data.status_counts?.trialing} />

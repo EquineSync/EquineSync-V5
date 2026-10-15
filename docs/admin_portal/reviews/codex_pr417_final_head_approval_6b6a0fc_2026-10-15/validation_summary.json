@@ -1,0 +1,23 @@
+{
+  "verdict": "APPROVED",
+  "head": "6b6a0fc216bead9639acc8b66bade2fba58c80df",
+  "blocking_findings": [],
+  "resolved_notes": [
+    "N-416-01",
+    "N-417-D01",
+    "N-417-D02"
+  ],
+  "runtime_and_frontend_tests_identical_to_55df7aa": true,
+  "rebase_proof_verified": true,
+  "merge416_tree_verified": true,
+  "fresh_test_passes": 43,
+  "stored_pack_checksum_passes": 53,
+  "stored_pack_exact_member_comparison": true,
+  "original_zip_bytes_compared": false,
+  "whole_frontend_and_build_rerun_locally": false,
+  "github_review_decision": "APPROVED",
+  "auto_merge": null,
+  "checkout_clean": true,
+  "github_mutations": false,
+  "staging_or_provider_runtime_actions": false
+}
