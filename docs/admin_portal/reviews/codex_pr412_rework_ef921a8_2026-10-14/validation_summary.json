@@ -1,0 +1,19 @@
+{
+  "head": "ef921a80cdd2ad55d954c1965d98ee37993735c3",
+  "whitespace_command": [
+    "git",
+    "-c",
+    "core.whitespace=cr-at-eol",
+    "diff",
+    "--check",
+    "4b5af4c",
+    "ef921a8"
+  ],
+  "whitespace_exit": 0,
+  "whitespace_output": "",
+  "tests": 14,
+  "failures": 0,
+  "errors": 0,
+  "skips": 0,
+  "repository_status": ""
+}

@@ -1,0 +1,83 @@
+{
+  "head": "f473cd31ed4118f4595926e958f4c4d75d6ee8a5",
+  "scope": "Offline direct invocation with existing test fakes; network/DNS entry points blocked; no real credentials or database operations; no source edits",
+  "results": [
+    {
+      "probe": "wrong_login_identity_and_role",
+      "exit": 1,
+      "outcome": "failed_login",
+      "calls": [
+        "POST /api/auth/login",
+        "GET /api/admin/portal/me",
+        "GET /api/admin/portal/assist/search",
+        "POST /api/auth/logout"
+      ],
+      "failed_checks": [
+        "login_user_id",
+        "login_no_platform_role"
+      ],
+      "session": {
+        "actor": "operator",
+        "attempted": true,
+        "logout_http": 200,
+        "state": "confirmed",
+        "method": "logout"
+      }
+    },
+    {
+      "probe": "actual_h11_header_validation_error",
+      "method": "Real installed h11.Request rejects newline in synthetic returned access token; fake HTTP adapter only; no transport created",
+      "exit": 1,
+      "synthetic_secret_fragment_in_stdout": true,
+      "errors": [
+        {
+          "phase": "primary",
+          "type": "LocalProtocolError",
+          "message": "Illegal header value b'Bearer synthetic_access_secret\\ninvalid'"
+        }
+      ],
+      "session": {
+        "actor": "operator",
+        "attempted": true,
+        "logout_http": 200,
+        "state": "confirmed",
+        "method": "logout"
+      },
+      "active_after": 0
+    },
+    {
+      "probe": "generic_portal_exception_cleanup",
+      "exit": 1,
+      "outcome": "failed",
+      "calls": [
+        "POST /api/auth/login",
+        "GET /api/admin/portal/me",
+        "POST /api/auth/logout"
+      ],
+      "session": {
+        "actor": "operator",
+        "attempted": true,
+        "logout_http": 200,
+        "state": "confirmed",
+        "method": "logout"
+      },
+      "active_before": 1,
+      "active_after": 1,
+      "other_token_unchanged": true,
+      "http_closed": true
+    },
+    {
+      "probe": "issued_login_response_lost",
+      "exit": 1,
+      "outcome": "failed",
+      "session": null,
+      "active_after": 1,
+      "calls": [
+        "POST /api/auth/login"
+      ],
+      "failed_checks": [
+        "after_no_new_active_sessions"
+      ]
+    }
+  ]
+}

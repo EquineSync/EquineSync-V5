@@ -1,0 +1,726 @@
+{
+  "head": "f473cd31ed4118f4595926e958f4c4d75d6ee8a5",
+  "source_sha256": "a39bb3f287bcb85958f3ced63b96ae37d3f37f5e7d16d7559dc3894807f7c313",
+  "builder_fake_source_sha256": "f4f702076b61eca33268b761dc96d829514014c8e6217a824952ae0db1d38ec6",
+  "approved_capture_script_unchanged": true,
+  "approved_capture_script_sha256": "81204f49e5210b113f4bb053c2920aa401286bd2bc8c9c3fdaa9ca96cc302b4e",
+  "scope": "Offline injection probes; no staging/provider calls. Cases specify unexpected response and concurrency assumptions.",
+  "cases": [
+    {
+      "case": "normal_positive_control",
+      "injected_condition": "Normal login/logout; one unrelated preexisting operator session.",
+      "derived_main_exit_code": 0,
+      "passed": true,
+      "session_summary": {
+        "actor": "operator",
+        "attempted": true,
+        "logout_http": 200,
+        "state": "confirmed",
+        "method": "logout"
+      },
+      "checks": [
+        {
+          "name": "preflight_account_identity",
+          "result": "PASS",
+          "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+        },
+        {
+          "name": "preflight_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "login_http_200",
+          "result": "PASS",
+          "detail": 200
+        },
+        {
+          "name": "login_no_mfa_challenge",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_access_token_present",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_refresh_token_present",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_user_id",
+          "result": "PASS",
+          "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+        },
+        {
+          "name": "login_user_email",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "portal_me_http_403",
+          "result": "PASS",
+          "detail": 403
+        },
+        {
+          "name": "assist_search_http_403",
+          "result": "PASS",
+          "detail": 403
+        },
+        {
+          "name": "logout_http_200",
+          "result": "PASS",
+          "detail": 200
+        },
+        {
+          "name": "session_revoked",
+          "result": "PASS",
+          "detail": "confirmed"
+        },
+        {
+          "name": "revoked_row_belongs_to_operator",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "after_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "after_no_new_active_sessions",
+          "result": "PASS",
+          "detail": {
+            "before": 1,
+            "after": 1
+          }
+        }
+      ],
+      "errors": [],
+      "outcome": "probed",
+      "before_rows": [
+        {
+          "identity_label": "preexisting-operator-row",
+          "owner": "operator",
+          "revoked": false
+        }
+      ],
+      "after_rows": [
+        {
+          "identity_label": "preexisting-operator-row",
+          "owner": "operator",
+          "revoked": false
+        },
+        {
+          "identity_label": "returned-token-row",
+          "owner": "operator",
+          "revoked": true
+        }
+      ],
+      "http_calls": [
+        "POST /api/auth/login",
+        "GET /api/admin/portal/me",
+        "GET /api/admin/portal/assist/search",
+        "POST /api/auth/logout"
+      ]
+    },
+    {
+      "case": "login_applied_then_response_lost",
+      "injected_condition": "Login persisted its refresh row, then the response was interrupted before the client received it.",
+      "derived_main_exit_code": 1,
+      "passed": false,
+      "session_summary": null,
+      "checks": [
+        {
+          "name": "preflight_account_identity",
+          "result": "PASS",
+          "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+        },
+        {
+          "name": "preflight_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "after_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "after_no_new_active_sessions",
+          "result": "FAIL",
+          "detail": {
+            "before": 0,
+            "after": 1
+          }
+        }
+      ],
+      "errors": [
+        {
+          "phase": "primary",
+          "type": "ConnectionError",
+          "message": "offline: login persisted, response lost"
+        }
+      ],
+      "outcome": "failed",
+      "before_rows": [],
+      "after_rows": [
+        {
+          "identity_label": "returned-token-row",
+          "owner": "operator",
+          "revoked": false
+        }
+      ],
+      "http_calls": [
+        "POST /api/auth/login"
+      ]
+    },
+    {
+      "case": "login_applied_then_cancelled",
+      "injected_condition": "Login persisted its refresh row, then the response was interrupted before the client received it.",
+      "derived_main_exit_code": 130,
+      "passed": false,
+      "session_summary": null,
+      "checks": [
+        {
+          "name": "preflight_account_identity",
+          "result": "PASS",
+          "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+        },
+        {
+          "name": "preflight_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "after_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "after_no_new_active_sessions",
+          "result": "FAIL",
+          "detail": {
+            "before": 0,
+            "after": 1
+          }
+        }
+      ],
+      "errors": [],
+      "outcome": "interrupted",
+      "before_rows": [],
+      "after_rows": [
+        {
+          "identity_label": "returned-token-row",
+          "owner": "operator",
+          "revoked": false
+        }
+      ],
+      "http_calls": [
+        "POST /api/auth/login"
+      ]
+    },
+    {
+      "case": "wrong_owner_mutated_before_ownership_rejection",
+      "injected_condition": "Unexpected login identity/token belongs to another preexisting user; logout returns 500, triggering direct fallback.",
+      "derived_main_exit_code": 1,
+      "passed": false,
+      "session_summary": {
+        "actor": "operator",
+        "attempted": true,
+        "logout_http": 500,
+        "state": "confirmed",
+        "method": "direct revocation of this run's row after logout did not revoke it"
+      },
+      "checks": [
+        {
+          "name": "preflight_account_identity",
+          "result": "PASS",
+          "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+        },
+        {
+          "name": "preflight_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "login_http_200",
+          "result": "PASS",
+          "detail": 200
+        },
+        {
+          "name": "login_no_mfa_challenge",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_access_token_present",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_refresh_token_present",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_user_id",
+          "result": "FAIL",
+          "detail": "offline-unrelated-user"
+        },
+        {
+          "name": "login_user_email",
+          "result": "FAIL",
+          "detail": ""
+        },
+        {
+          "name": "login_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "portal_me_http_403",
+          "result": "PASS",
+          "detail": 403
+        },
+        {
+          "name": "assist_search_http_403",
+          "result": "PASS",
+          "detail": 403
+        },
+        {
+          "name": "logout_http_200",
+          "result": "FAIL",
+          "detail": 500
+        },
+        {
+          "name": "session_revoked",
+          "result": "PASS",
+          "detail": "confirmed"
+        },
+        {
+          "name": "revoked_row_belongs_to_operator",
+          "result": "FAIL",
+          "detail": ""
+        },
+        {
+          "name": "after_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "after_no_new_active_sessions",
+          "result": "PASS",
+          "detail": {
+            "before": 0,
+            "after": 0
+          }
+        }
+      ],
+      "errors": [],
+      "outcome": "failed_login",
+      "before_rows": [
+        {
+          "identity_label": "returned-token-row",
+          "owner": "unrelated-user",
+          "revoked": false
+        }
+      ],
+      "after_rows": [
+        {
+          "identity_label": "returned-token-row",
+          "owner": "unrelated-user",
+          "revoked": true
+        }
+      ],
+      "http_calls": [
+        "POST /api/auth/login",
+        "GET /api/admin/portal/me",
+        "GET /api/admin/portal/assist/search",
+        "POST /api/auth/logout"
+      ]
+    },
+    {
+      "case": "preexisting_same_operator_token_revoked_and_passed",
+      "injected_condition": "Unexpected login response returns a token for a session already present before this invocation.",
+      "derived_main_exit_code": 0,
+      "passed": true,
+      "session_summary": {
+        "actor": "operator",
+        "attempted": true,
+        "logout_http": 200,
+        "state": "confirmed",
+        "method": "logout"
+      },
+      "checks": [
+        {
+          "name": "preflight_account_identity",
+          "result": "PASS",
+          "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+        },
+        {
+          "name": "preflight_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "login_http_200",
+          "result": "PASS",
+          "detail": 200
+        },
+        {
+          "name": "login_no_mfa_challenge",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_access_token_present",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_refresh_token_present",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_user_id",
+          "result": "PASS",
+          "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+        },
+        {
+          "name": "login_user_email",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "portal_me_http_403",
+          "result": "PASS",
+          "detail": 403
+        },
+        {
+          "name": "assist_search_http_403",
+          "result": "PASS",
+          "detail": 403
+        },
+        {
+          "name": "logout_http_200",
+          "result": "PASS",
+          "detail": 200
+        },
+        {
+          "name": "session_revoked",
+          "result": "PASS",
+          "detail": "confirmed"
+        },
+        {
+          "name": "revoked_row_belongs_to_operator",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "after_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "after_no_new_active_sessions",
+          "result": "PASS",
+          "detail": {
+            "before": 1,
+            "after": 0
+          }
+        }
+      ],
+      "errors": [],
+      "outcome": "probed",
+      "before_rows": [
+        {
+          "identity_label": "returned-token-row",
+          "owner": "operator",
+          "revoked": false
+        }
+      ],
+      "after_rows": [
+        {
+          "identity_label": "returned-token-row",
+          "owner": "operator",
+          "revoked": true
+        }
+      ],
+      "http_calls": [
+        "POST /api/auth/login",
+        "GET /api/admin/portal/me",
+        "GET /api/admin/portal/assist/search",
+        "POST /api/auth/logout"
+      ]
+    },
+    {
+      "case": "extra_active_row_hidden_by_count_offset",
+      "injected_condition": "A second new session is present; one preexisting operator session ends concurrently, leaving equal before/after active counts.",
+      "derived_main_exit_code": 0,
+      "passed": true,
+      "session_summary": {
+        "actor": "operator",
+        "attempted": true,
+        "logout_http": 200,
+        "state": "confirmed",
+        "method": "logout"
+      },
+      "checks": [
+        {
+          "name": "preflight_account_identity",
+          "result": "PASS",
+          "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+        },
+        {
+          "name": "preflight_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "login_http_200",
+          "result": "PASS",
+          "detail": 200
+        },
+        {
+          "name": "login_no_mfa_challenge",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_access_token_present",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_refresh_token_present",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_user_id",
+          "result": "PASS",
+          "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+        },
+        {
+          "name": "login_user_email",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "portal_me_http_403",
+          "result": "PASS",
+          "detail": 403
+        },
+        {
+          "name": "assist_search_http_403",
+          "result": "PASS",
+          "detail": 403
+        },
+        {
+          "name": "logout_http_200",
+          "result": "PASS",
+          "detail": 200
+        },
+        {
+          "name": "session_revoked",
+          "result": "PASS",
+          "detail": "confirmed"
+        },
+        {
+          "name": "revoked_row_belongs_to_operator",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "after_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "after_no_new_active_sessions",
+          "result": "PASS",
+          "detail": {
+            "before": 1,
+            "after": 1
+          }
+        }
+      ],
+      "errors": [],
+      "outcome": "probed",
+      "before_rows": [
+        {
+          "identity_label": "preexisting-operator-row",
+          "owner": "operator",
+          "revoked": false
+        }
+      ],
+      "after_rows": [
+        {
+          "identity_label": "preexisting-operator-row",
+          "owner": "operator",
+          "revoked": true
+        },
+        {
+          "identity_label": "returned-token-row",
+          "owner": "operator",
+          "revoked": true
+        },
+        {
+          "identity_label": "extra-session-row",
+          "owner": "operator",
+          "revoked": false
+        }
+      ],
+      "http_calls": [
+        "POST /api/auth/login",
+        "GET /api/admin/portal/me",
+        "GET /api/admin/portal/assist/search",
+        "POST /api/auth/logout"
+      ]
+    },
+    {
+      "case": "absent_returned_row_and_count_offset",
+      "injected_condition": "Login persists a row different from the returned token; one preexisting operator session ends concurrently, leaving equal before/after active counts.",
+      "derived_main_exit_code": 0,
+      "passed": true,
+      "session_summary": {
+        "actor": "operator",
+        "attempted": true,
+        "logout_http": 200,
+        "state": "confirmed",
+        "method": "logout"
+      },
+      "checks": [
+        {
+          "name": "preflight_account_identity",
+          "result": "PASS",
+          "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+        },
+        {
+          "name": "preflight_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "login_http_200",
+          "result": "PASS",
+          "detail": 200
+        },
+        {
+          "name": "login_no_mfa_challenge",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_access_token_present",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_refresh_token_present",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_user_id",
+          "result": "PASS",
+          "detail": "2fc5f52d-194f-4f20-b6f0-8811d11e799a"
+        },
+        {
+          "name": "login_user_email",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "login_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "portal_me_http_403",
+          "result": "PASS",
+          "detail": 403
+        },
+        {
+          "name": "assist_search_http_403",
+          "result": "PASS",
+          "detail": 403
+        },
+        {
+          "name": "logout_http_200",
+          "result": "PASS",
+          "detail": 200
+        },
+        {
+          "name": "session_revoked",
+          "result": "PASS",
+          "detail": "confirmed"
+        },
+        {
+          "name": "revoked_row_belongs_to_operator",
+          "result": "PASS",
+          "detail": ""
+        },
+        {
+          "name": "after_no_platform_role",
+          "result": "PASS",
+          "detail": null
+        },
+        {
+          "name": "after_no_new_active_sessions",
+          "result": "PASS",
+          "detail": {
+            "before": 1,
+            "after": 1
+          }
+        }
+      ],
+      "errors": [],
+      "outcome": "probed",
+      "before_rows": [
+        {
+          "identity_label": "preexisting-operator-row",
+          "owner": "operator",
+          "revoked": false
+        }
+      ],
+      "after_rows": [
+        {
+          "identity_label": "preexisting-operator-row",
+          "owner": "operator",
+          "revoked": true
+        },
+        {
+          "identity_label": "unreturned-created-session-row",
+          "owner": "operator",
+          "revoked": false
+        }
+      ],
+      "http_calls": [
+        "POST /api/auth/login",
+        "GET /api/admin/portal/me",
+        "GET /api/admin/portal/assist/search",
+        "POST /api/auth/logout"
+      ]
+    }
+  ]
+}

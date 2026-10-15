@@ -1,0 +1,48 @@
+{
+  "numPassedTestSuites": 74,
+  "numTotalTestSuites": 74,
+  "numPassedTests": 289,
+  "numFailedTests": 0,
+  "numPendingTests": 0,
+  "success": true,
+  "affected_suites": [
+    {
+      "file": "src/pages/admin/AdminIntegrations.observed.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "unavailable and configured-unobserved render as themselves, with the observed row",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/admin/AdminReports.unavailable.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "null report values read unavailable and each card carries its own partial notice",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/admin/AdminKpiCards.unavailable.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a full result shows every number and no partial notice",
+          "status": "passed"
+        },
+        {
+          "title": "a null metric reads unavailable, is marked, and the notice names it with coverage",
+          "status": "passed"
+        },
+        {
+          "title": "a genuine zero is still a zero",
+          "status": "passed"
+        }
+      ]
+    }
+  ]
+}

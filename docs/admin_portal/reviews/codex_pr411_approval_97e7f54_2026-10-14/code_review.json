@@ -1,0 +1,163 @@
+{
+  "head": "97e7f54819e0b11bcf1eef46f8f2de8630e3518e",
+  "base": "f226afef315aae2880cf2aa38f492222137d8df9",
+  "decision": "APPROVE_WITHIN_RUNTIME_REVIEW_SCOPE",
+  "actionable_findings": [],
+  "method": "Source trace, base/head AST comparisons, selected exact function bodies executed offline with projection-respecting in-memory DB fakes. No full module imports, application startup, conftest, external connections, credentials or repository edits.",
+  "runtime_delta": {
+    "path": "backend/core/horse_ledger_grants.py",
+    "lines": [
+      579,
+      582
+    ],
+    "change": "Adds only minor_status to existing inclusion projection; selector and owner resolution unchanged."
+  },
+  "callers": [
+    {
+      "path": "backend/core/platform_assist.py",
+      "lines": [
+        238,
+        266
+      ],
+      "flow": "horse_view -> horse_owner_user -> _is_minor_data -> includes_minor_data; owner response passes through _summary and scrub."
+    },
+    {
+      "path": "backend/core/horse_ledger_grants.py",
+      "lines": [
+        624,
+        643
+      ],
+      "flow": "request_removal -> horse_owner_user -> owner_account_standing; only standing enters saved removal request/audit, never raw owner or minor_status."
+    }
+  ],
+  "classification_policy": {
+    "unchanged_at_base": true,
+    "references": [
+      "backend/core/platform_assist.py:105-107",
+      "backend/core/minor_safety.py:19-28"
+    ],
+    "cases": [
+      {
+        "status": "minor_13_to_17",
+        "classification": true,
+        "owner_dto_excludes_status": true,
+        "query_excludes_secret_fields": true
+      },
+      {
+        "status": "under_13",
+        "classification": true,
+        "owner_dto_excludes_status": true,
+        "query_excludes_secret_fields": true
+      },
+      {
+        "status": "unknown",
+        "classification": true,
+        "owner_dto_excludes_status": true,
+        "query_excludes_secret_fields": true
+      },
+      {
+        "status": "UNKNOWN",
+        "classification": true,
+        "owner_dto_excludes_status": true,
+        "query_excludes_secret_fields": true
+      },
+      {
+        "status": "adult",
+        "classification": false,
+        "owner_dto_excludes_status": true,
+        "query_excludes_secret_fields": true
+      },
+      {
+        "status": "Adult",
+        "classification": false,
+        "owner_dto_excludes_status": true,
+        "query_excludes_secret_fields": true
+      },
+      {
+        "status": null,
+        "classification": false,
+        "owner_dto_excludes_status": true,
+        "query_excludes_secret_fields": true
+      },
+      {
+        "status": "",
+        "classification": false,
+        "owner_dto_excludes_status": true,
+        "query_excludes_secret_fields": true
+      },
+      {
+        "status": "   ",
+        "classification": false,
+        "owner_dto_excludes_status": true,
+        "query_excludes_secret_fields": true
+      },
+      {
+        "status": "<absent>",
+        "classification": false,
+        "owner_dto_excludes_status": true,
+        "query_excludes_secret_fields": true
+      }
+    ]
+  },
+  "owner_response": {
+    "status_not_in_owner_dto": true,
+    "references": [
+      "backend/core/platform_assist.py:123-146",
+      "backend/core/platform_assist.py:252-265"
+    ]
+  },
+  "audit_flow": {
+    "same_flag_forwarded_to_metadata": true,
+    "references": [
+      "backend/routes/admin_portal/assist.py:56-67",
+      "backend/core/platform_assist.py:110-118"
+    ],
+    "limit": "Source trace verifies classification forwarded to audit writer; no claim of durable audit persistence."
+  },
+  "standing_policy": {
+    "unchanged_at_base": true,
+    "references": [
+      "backend/core/horse_ledger_grants.py:543-562",
+      "backend/core/horse_ledger_grants.py:585-643",
+      "backend/routes/horse_ledger_grants.py:336-349"
+    ],
+    "cases": [
+      {
+        "scenario": "standalone",
+        "dependent_on_facility": false,
+        "unchanged_for_all_statuses": true
+      },
+      {
+        "scenario": "individual_membership",
+        "dependent_on_facility": false,
+        "unchanged_for_all_statuses": true
+      },
+      {
+        "scenario": "other_active_membership",
+        "dependent_on_facility": false,
+        "unchanged_for_all_statuses": true
+      },
+      {
+        "scenario": "other_inactive_membership",
+        "dependent_on_facility": true,
+        "unchanged_for_all_statuses": true
+      },
+      {
+        "scenario": "same_barn",
+        "dependent_on_facility": true,
+        "unchanged_for_all_statuses": true
+      },
+      {
+        "scenario": "no_memberships",
+        "dependent_on_facility": true,
+        "unchanged_for_all_statuses": true
+      }
+    ]
+  },
+  "other_boundaries": [
+    "Approved owner selection and single-owner classification remain unchanged.",
+    "No new permission/reason behavior or frontend code.",
+    "Absent owner/no owner id remains None and false classification."
+  ],
+  "tests_limit": "Parent independently runs focused regression. This subreview did not run pytest, MongoDB, staging or provider commands."
+}

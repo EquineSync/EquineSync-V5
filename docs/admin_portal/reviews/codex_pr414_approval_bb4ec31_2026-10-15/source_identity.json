@@ -1,0 +1,14 @@
+{
+  "reviewed_head": "bb4ec312f33f3c3e057bc384daca827bed3d6c28",
+  "reviewed_tree": "97a69713603f699c64907c324985afe9b28121be",
+  "base": "aa74b00e4e06de8930cacd83487a8b48116ef91d",
+  "created_utc": "2026-10-15T06:56:57.087872+00:00",
+  "maintained_records_sha256": {
+    "docs/admin_portal/APG_BACKLOG.csv": "b65feaef50d131ed336a648eb1d74c1e9d9852e58015a035ac892d9d2637380b",
+    "docs/admin_portal/APG_DECISION_LOG.md": "348a387b8b578aee7142d0e3605d46c3711d79988d13161f360484667bc263f4",
+    "docs/admin_portal/APG_GATE_REGISTER.csv": "2a6a9c3b20f38cb4f81b81e33742b3d679ba28a121d81e53efe34a92984cfcb5",
+    "docs/admin_portal/HANDOFF.md": "f73fce6a03b5e410ce9a43e6a1042e81dd3535d45c51f853e08edd5f1ae1f5da",
+    "docs/admin_portal/PACKET_P01-B_ADM-004.md": "854faf8ca5e72145a97ee14199462cac61e4790a81952abac72e64237747d8cd",
+    "docs/admin_portal/evidence/P01-B/P01-B_BUILD_RECORD_2026-10-14.md": "101b1b3cb80405ca66c52f7905a8a7bb5137f5166b447dfd5748b5320984ae01"
+  }
+}

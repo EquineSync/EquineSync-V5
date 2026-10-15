@@ -1,0 +1,227 @@
+{
+  "head": "55df7aaae07fbadb73a48d8cccdeb724f1c26cf9",
+  "passed": true,
+  "count": 31,
+  "network": "socket.connect blocked",
+  "cases": [
+    {
+      "case": "latest_processed_stripe",
+      "status": "healthy",
+      "processed": "2026-10-15T03:00:00+00:00",
+      "event_created": "2026-10-15T01:00:00+00:00"
+    },
+    {
+      "case": "latest_processed_webhooks",
+      "status": "healthy",
+      "processed": "2026-10-15T03:00:00+00:00",
+      "event_created": "2026-10-15T01:00:00+00:00"
+    },
+    {
+      "case": "producer_status_stripe",
+      "producer_status": "processing",
+      "label": "configured_unobserved"
+    },
+    {
+      "case": "producer_status_webhooks",
+      "producer_status": "processing",
+      "label": "configured_unobserved"
+    },
+    {
+      "case": "producer_status_stripe",
+      "producer_status": "ok",
+      "label": "healthy"
+    },
+    {
+      "case": "producer_status_webhooks",
+      "producer_status": "ok",
+      "label": "healthy"
+    },
+    {
+      "case": "producer_status_stripe",
+      "producer_status": "retry_502",
+      "label": "attention"
+    },
+    {
+      "case": "producer_status_webhooks",
+      "producer_status": "retry_502",
+      "label": "attention"
+    },
+    {
+      "case": "producer_status_stripe",
+      "producer_status": "metadata_missing_retryable",
+      "label": "attention"
+    },
+    {
+      "case": "producer_status_webhooks",
+      "producer_status": "metadata_missing_retryable",
+      "label": "attention"
+    },
+    {
+      "case": "producer_status_stripe",
+      "producer_status": "metadata_missing_permanent",
+      "label": "configured_unobserved"
+    },
+    {
+      "case": "producer_status_webhooks",
+      "producer_status": "metadata_missing_permanent",
+      "label": "configured_unobserved"
+    },
+    {
+      "case": "producer_status_stripe",
+      "producer_status": "unknown_event",
+      "label": "configured_unobserved"
+    },
+    {
+      "case": "producer_status_webhooks",
+      "producer_status": "unknown_event",
+      "label": "configured_unobserved"
+    },
+    {
+      "case": "producer_status_stripe",
+      "producer_status": "not_subscription_event",
+      "label": "configured_unobserved"
+    },
+    {
+      "case": "producer_status_webhooks",
+      "producer_status": "not_subscription_event",
+      "label": "configured_unobserved"
+    },
+    {
+      "case": "producer_status_stripe",
+      "producer_status": "processed",
+      "label": "configured_unobserved"
+    },
+    {
+      "case": "producer_status_webhooks",
+      "producer_status": "processed",
+      "label": "configured_unobserved"
+    },
+    {
+      "case": "integration_failure_stripe",
+      "method": "find_one",
+      "unavailable": [
+        "last_successful_event_at"
+      ],
+      "last_valid": null
+    },
+    {
+      "case": "integration_failure_webhooks",
+      "method": "find_one",
+      "unavailable": [
+        "last_successful_event_at"
+      ],
+      "last_valid": null
+    },
+    {
+      "case": "integration_failure_stripe",
+      "method": "count_documents",
+      "unavailable": [
+        "stale_count"
+      ],
+      "last_valid": "2026-10-15T01:01:00+00:00"
+    },
+    {
+      "case": "integration_failure_webhooks",
+      "method": "count_documents",
+      "unavailable": [
+        "stale_count"
+      ],
+      "last_valid": "2026-10-15T01:01:00+00:00"
+    },
+    {
+      "case": "integration_failure_stripe",
+      "method": "aggregate",
+      "unavailable": [
+        "recent_summaries"
+      ],
+      "last_valid": "2026-10-15T01:01:00+00:00"
+    },
+    {
+      "case": "subscription_collection_failure",
+      "coverage": {
+        "observed": 2,
+        "expected": 12
+      },
+      "unavailable": [
+        "provider.apple",
+        "provider.comped",
+        "provider.google",
+        "provider.manual",
+        "provider.stripe",
+        "status.active",
+        "status.canceled",
+        "status.incomplete",
+        "status.past_due",
+        "status.trialing"
+      ],
+      "webhook_health": {
+        "failed_last_24h": 0,
+        "stuck_in_retry": 0
+      }
+    },
+    {
+      "case": "individual_provider_failure",
+      "coverage": {
+        "observed": 11,
+        "expected": 12
+      },
+      "unavailable": [
+        "provider.apple"
+      ]
+    },
+    {
+      "case": "all_fail_kpis",
+      "coverage": {
+        "observed": 0,
+        "expected": 11
+      },
+      "data_through": null,
+      "generated_at_present": true
+    },
+    {
+      "case": "all_fail_subscription-health",
+      "coverage": {
+        "observed": 0,
+        "expected": 12
+      },
+      "data_through": null,
+      "generated_at_present": true
+    },
+    {
+      "case": "all_fail_reports/usage?window=30d",
+      "coverage": {
+        "observed": 0,
+        "expected": 6
+      },
+      "data_through": null,
+      "generated_at_present": true
+    },
+    {
+      "case": "all_fail_reports/subscriptions?window=30d",
+      "coverage": {
+        "observed": 0,
+        "expected": 4
+      },
+      "data_through": null,
+      "generated_at_present": true
+    },
+    {
+      "case": "all_fail_reports/facilities?window=30d",
+      "coverage": {
+        "observed": 0,
+        "expected": 5
+      },
+      "data_through": null,
+      "generated_at_present": true
+    },
+    {
+      "case": "cache_good_failure_recovery",
+      "cache_hit_identical": true,
+      "expired_failure_data_through": null,
+      "recovered_coverage": {
+        "observed": 11,
+        "expected": 11
+      }
+    }
+  ]
+}

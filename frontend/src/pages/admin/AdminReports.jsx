@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { canExportAdminReports } from "../../lib/permissions";
-import { api, API, tokens } from "../../lib/api";
+import { api, API, tokens, parseDate } from "../../lib/api";
 
 const WINDOWS = [
   { id: "7d", label: "Last 7 days" },
@@ -43,17 +43,67 @@ const Card = ({ title, children, testid }) => (
   </div>
 );
 
-const Stat = ({ label, value, testid }) => (
-  <div className="flex items-baseline justify-between py-2 border-b border-equinesync-graphite/5 last:border-0">
-    <span className="text-[13px] text-equinesync-graphite/70">{label}</span>
-    <span
+// ADM-009 / P01-G: a value the server could not read arrives as null and is
+// shown as "unavailable", never as 0 or a bare dash.
+const Stat = ({ label, value, testid }) => {
+  const unavailable = value === null || value === undefined;
+  return (
+    <div className="flex items-baseline justify-between py-2 border-b border-equinesync-graphite/5 last:border-0">
+      <span className="text-[13px] text-equinesync-graphite/70">{label}</span>
+      <span
+        data-testid={testid}
+        data-unavailable={unavailable ? "true" : undefined}
+        className={`font-display tabular-nums ${unavailable ? "text-sm italic text-equinesync-graphite/60" : "text-xl text-equinesync-graphite"}`}
+      >
+        {unavailable ? "unavailable" : value}
+      </span>
+    </div>
+  );
+};
+
+// Every card states its own coverage and data-through from its own response (Codex R-417-04);
+// a null data-through means no read in that payload succeeded.
+const formatThrough = (iso) => {
+  if (!iso) return "unknown (no valid observation)";
+  try { return parseDate(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }); } catch { return String(iso); }
+};
+
+const Freshness = ({ data, testid }) => {
+  if (!data) return null;
+  const cov = data._coverage;
+  return (
+    <div data-testid={testid} className="mb-2 text-[11px] text-equinesync-graphite/55">
+      Coverage {cov?.observed ?? "?"}/{cov?.expected ?? "?"} · data through {formatThrough(data._data_through)}
+    </div>
+  );
+};
+
+const PartialNotice = ({ data, testid }) => {
+  if (!data?._partial) return null;
+  const names = Array.isArray(data._unavailable) ? data._unavailable : [];
+  const cov = data._coverage;
+  return (
+    <div
       data-testid={testid}
-      className="font-display text-xl text-equinesync-graphite tabular-nums"
+      role="status"
+      className="mb-3 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost px-3 py-2 text-[12px] text-equinesync-graphite/80"
     >
-      {value ?? "—"}
-    </span>
-  </div>
-);
+      Partial data: {names.length ? names.join(", ") : "some metrics"} unavailable. Coverage {cov?.observed ?? "?"}/{cov?.expected ?? "?"}.
+      Unavailable is not zero.
+    </div>
+  );
+};
+
+// A distribution the server could not read arrives as null: say so, rather
+// than draw an empty chart that reads like "nothing".
+const Dist = ({ map, testid }) =>
+  map === null || map === undefined ? (
+    <div data-testid={testid} data-unavailable="true" className="text-[12.5px] italic text-equinesync-graphite/60">
+      unavailable
+    </div>
+  ) : (
+    <div data-testid={testid}><DistBar map={map} /></div>
+  );
 
 const DistBar = ({ map }) => {
   const entries = Object.entries(map || {}).sort((a, b) => b[1] - a[1]);
@@ -214,6 +264,8 @@ export default function AdminReports() {
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           <Card title="Usage" testid="admin-reports-usage-card">
+            <Freshness data={usage} testid="admin-reports-usage-freshness" />
+            <PartialNotice data={usage} testid="admin-reports-usage-partial" />
             <div className="flex items-center gap-2 mb-3">
               <BarChart3 className="w-4 h-4 text-equinesync-slate" />
               <span className="text-[12.5px] text-equinesync-graphite/70">
@@ -229,6 +281,8 @@ export default function AdminReports() {
           </Card>
 
           <Card title="Subscriptions" testid="admin-reports-subs-card">
+            <Freshness data={subs} testid="admin-reports-subs-freshness" />
+            <PartialNotice data={subs} testid="admin-reports-subs-partial" />
             <div className="flex items-center gap-2 mb-3">
               <CreditCard className="w-4 h-4 text-equinesync-slate" />
               <span className="text-[12.5px] text-equinesync-graphite/70">
@@ -240,14 +294,16 @@ export default function AdminReports() {
             <div className="mt-4 text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               By status
             </div>
-            <div className="mt-2"><DistBar map={subs?.by_status} /></div>
+            <div className="mt-2"><Dist map={subs?.by_status} testid="report-subs-by-status" /></div>
             <div className="mt-4 text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               By tier
             </div>
-            <div className="mt-2"><DistBar map={subs?.by_tier} /></div>
+            <div className="mt-2"><Dist map={subs?.by_tier} testid="report-subs-by-tier" /></div>
           </Card>
 
           <Card title="Facilities" testid="admin-reports-facilities-card">
+            <Freshness data={facs} testid="admin-reports-facilities-freshness" />
+            <PartialNotice data={facs} testid="admin-reports-facilities-partial" />
             <div className="flex items-center gap-2 mb-3">
               <Building2 className="w-4 h-4 text-equinesync-slate" />
               <span className="text-[12.5px] text-equinesync-graphite/70">
@@ -262,7 +318,7 @@ export default function AdminReports() {
             <div className="mt-4 text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               By status
             </div>
-            <div className="mt-2"><DistBar map={facs?.facilities_by_status} /></div>
+            <div className="mt-2"><Dist map={facs?.facilities_by_status} testid="report-facilities-by-status" /></div>
           </Card>
         </div>
       )}

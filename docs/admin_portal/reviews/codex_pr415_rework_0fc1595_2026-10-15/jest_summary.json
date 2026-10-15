@@ -1,0 +1,1543 @@
+{
+  "numPassedTestSuites": 70,
+  "numFailedTestSuites": 0,
+  "numTotalTestSuites": 70,
+  "numPassedTests": 278,
+  "numFailedTests": 0,
+  "numPendingTests": 0,
+  "success": true,
+  "suites": [
+    {
+      "file": "src/pages/admin/AdminLogin.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a platform admin without MFA signs in and lands on the dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "a wrong password shows the server's message and does not navigate",
+          "status": "passed"
+        },
+        {
+          "title": "a challenge turns the form into the code step; the code completes sign-in and honours the redirect",
+          "status": "passed"
+        },
+        {
+          "title": "the admin surface never offers to remember the device",
+          "status": "passed"
+        },
+        {
+          "title": "a wrong code shows the message and stays on the code step",
+          "status": "passed"
+        },
+        {
+          "title": "a 401 Sign in again response returns to the credentials step",
+          "status": "passed"
+        },
+        {
+          "title": "a 423 Too many codes tried. Sign in again. response returns to the credentials step",
+          "status": "passed"
+        },
+        {
+          "title": "start over abandons the challenge",
+          "status": "passed"
+        },
+        {
+          "title": "a customer account that completes the challenge is shown forbidden, not the portal",
+          "status": "passed"
+        },
+        {
+          "title": "a signed-in customer sees forbidden without any sign-in call",
+          "status": "passed"
+        },
+        {
+          "title": "an already signed-in platform admin is bounced to the safe redirect",
+          "status": "passed"
+        },
+        {
+          "title": "while the session is still loading nothing is decided",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/support\") \u2192 /admin/portal/support",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/audit-logs/\") \u2192 /admin/portal/audit-logs",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/users/u_1\") \u2192 /admin/portal/users/u_1",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(null) \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/login\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/login\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/dashboard/owner\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"https://evil.example/admin/portal/support\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"//evil.example/admin/portal/support\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/../login\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/support?x=1\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/support#frag\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"javascript:alert(1)\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/support\\\\evil\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/sup port\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\" /admin/portal/support\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "an external redirect in the URL is ignored after sign-in",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/Billing.catalog.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "the catalogue lists items by kind and adds a new monthly item",
+          "status": "passed"
+        },
+        {
+          "title": "changing a price says it applies to invoices generated from now on",
+          "status": "passed"
+        },
+        {
+          "title": "a monthly charge is built from monthly catalogue items and carries their references",
+          "status": "passed"
+        },
+        {
+          "title": "an existing charge shows the current catalogue price, and generating reports what was sent",
+          "status": "passed"
+        },
+        {
+          "title": "quick add on the invoice form keeps the catalogue reference on the line",
+          "status": "passed"
+        },
+        {
+          "title": "a monthly item can be marked as a board level",
+          "status": "passed"
+        },
+        {
+          "title": "a board move is previewed, then recorded, and the owner is told",
+          "status": "passed"
+        },
+        {
+          "title": "automatic monthly generation is an option the barn turns on",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/Billing.newInvoice.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "saves a draft with the invoice date defaulting to today, without sending",
+          "status": "passed"
+        },
+        {
+          "title": "Send creates the invoice, sends it and confirms who it went to",
+          "status": "passed"
+        },
+        {
+          "title": "quick add puts several picked items on the invoice at once",
+          "status": "passed"
+        },
+        {
+          "title": "refuses to submit without a payer, a due date and a line",
+          "status": "passed"
+        },
+        {
+          "title": "the list groups by owner or horse with names, numbers and sent/viewed states",
+          "status": "passed"
+        },
+        {
+          "title": "sending an old draft asks whether to move the invoice date to today",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/TrainerPackagesPanel.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "typing what the trainer receives previews the fee and the buyer price, and submits cents",
+          "status": "passed"
+        },
+        {
+          "title": "the fee rounds up to the cent in the preview, with the $2.00 minimum below about $28.57",
+          "status": "passed"
+        },
+        {
+          "title": "below the ten dollar floor nothing is sent",
+          "status": "passed"
+        },
+        {
+          "title": "the list shows the buyer price and what the trainer receives",
+          "status": "passed"
+        },
+        {
+          "title": "the refund sheet shows the buyer's refund and the fee disclosure before the trainer commits",
+          "status": "passed"
+        },
+        {
+          "title": "no refund control on a depleted or pending purchase",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/TrainerPackagesShop.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "buying for a rider starts the API checkout and follows its URL",
+          "status": "passed"
+        },
+        {
+          "title": "a refusal from the API is shown as returned and nothing navigates",
+          "status": "passed"
+        },
+        {
+          "title": "buying without choosing a rider never reaches the API",
+          "status": "passed"
+        },
+        {
+          "title": "the shop shows the one regular price with no fee line (FD-2026-09-27-37 clause 2.1)",
+          "status": "passed"
+        },
+        {
+          "title": "when bank transfer is offered, the rail is chosen here with both prices shown before anything is authorised",
+          "status": "passed"
+        },
+        {
+          "title": "a pending bank-transfer purchase is labelled as awaiting the transfer",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/lib/writeQueue.test.js",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a queued write is never silently lost: unsent state shown, retried, surfaced on a permanent failure",
+          "status": "passed"
+        },
+        {
+          "title": "a queued write is idempotent on the client key across retries",
+          "status": "passed"
+        },
+        {
+          "title": "a held duplicate surfaces for review and is never a second record on the device either",
+          "status": "passed"
+        },
+        {
+          "title": "task completions ride the same queue and keep their shape for Today",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/Lessons.complete.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a trainer marks a scheduled lesson complete in one click and the list reloads",
+          "status": "passed"
+        },
+        {
+          "title": "a completed lesson offers no Mark complete button",
+          "status": "passed"
+        },
+        {
+          "title": "a scheduled lesson offers Reschedule and the sheet posts the new time",
+          "status": "passed"
+        },
+        {
+          "title": "a completed lesson offers Undo, which reopens it",
+          "status": "passed"
+        },
+        {
+          "title": "Substitute, Cancel and Safety stop live in the More menu, not on the row",
+          "status": "passed"
+        },
+        {
+          "title": "a rider query parameter opens the schedule sheet for that rider",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/admin/AdminBilling.feeTiers.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "the roster shows individuals only and the form shows the current assignment",
+          "status": "passed"
+        },
+        {
+          "title": "assigning without a reason is refused before any request",
+          "status": "passed"
+        },
+        {
+          "title": "a tier change with a reason is sent to the audited endpoint; override only for enterprise",
+          "status": "passed"
+        },
+        {
+          "title": "enterprise enables the negotiated basis points and sends them",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/HorseDocumentsSection.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "the owner sees the form, the list and the remove action",
+          "status": "passed"
+        },
+        {
+          "title": "the facility sees the list without the form or remove; a provider gets the form but not remove",
+          "status": "passed"
+        },
+        {
+          "title": "adding a file mints an intent, PUTs to storage, confirms with size and digest, then reloads",
+          "status": "passed"
+        },
+        {
+          "title": "a 404 from the API renders nothing (the viewer may not see this horse)",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/HorseIdentityPanel.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "shows identity, a correction with its prior value, and records a new correction with a reason",
+          "status": "passed"
+        },
+        {
+          "title": "records a passport and reconciles a likely duplicate with a reason",
+          "status": "passed"
+        },
+        {
+          "title": "a merged profile shows where it went and offers no writes",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/HorseMoves.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a move to a new barn: pick the horse, find the barn, start",
+          "status": "passed"
+        },
+        {
+          "title": "a move to a new trainer offers every trainer but the current one",
+          "status": "passed"
+        },
+        {
+          "title": "a move waiting on me is shown first; a completed one says what happened to the owner's account",
+          "status": "passed"
+        },
+        {
+          "title": "a trainer who no longer has the horse can delete their own training records",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/onboarding/CsvImportPanel.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "preview lists every row with its status and the held row's reason",
+          "status": "passed"
+        },
+        {
+          "title": "commit sends the previewed rows with the review marker and reports holds",
+          "status": "passed"
+        },
+        {
+          "title": "an error row disables the commit and says why",
+          "status": "passed"
+        },
+        {
+          "title": "previewing with nothing pasted never calls the API",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/OwnerBillingCard.pay.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "Pay shows the breakdown and both prices, then sends the chosen rail to checkout",
+          "status": "passed"
+        },
+        {
+          "title": "a refusal from the API is shown and nothing navigates",
+          "status": "passed"
+        },
+        {
+          "title": "a paid invoice and one awaiting a bank transfer have no Pay control",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/lib/analytics.test.js",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "analytics gates (PostHog directive, 2 Oct 2026) production hosts never send",
+          "status": "passed"
+        },
+        {
+          "title": "analytics gates (PostHog directive, 2 Oct 2026) development and staging hosts may send",
+          "status": "passed"
+        },
+        {
+          "title": "analytics gates (PostHog directive, 2 Oct 2026) off without a key, and off for any environment but development or staging",
+          "status": "passed"
+        },
+        {
+          "title": "analytics gates (PostHog directive, 2 Oct 2026) pilot flags read as off while analytics is off",
+          "status": "passed"
+        },
+        {
+          "title": "routeTemplate record ids become :id",
+          "status": "passed"
+        },
+        {
+          "title": "routeTemplate query strings and hashes are dropped (one-time tokens live there)",
+          "status": "passed"
+        },
+        {
+          "title": "routeTemplate named routes are kept",
+          "status": "passed"
+        },
+        {
+          "title": "sanitizeEvent events outside the allowlist are dropped",
+          "status": "passed"
+        },
+        {
+          "title": "sanitizeEvent only allowlisted properties survive, and URLs become route templates",
+          "status": "passed"
+        },
+        {
+          "title": "public/index.html carries no analytics snippet",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/HorseDocumentsSection.lifecycle.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "staff see the open request and expiry badge, decline with a reason, and ask for a document",
+          "status": "passed"
+        },
+        {
+          "title": "the owner sees the declined reason, can correct with a reason, and revoke",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/native/nativePluginLoaders.test.js",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "native plugin loaders never resolve with the plugin proxy registerNativePush reaches the plugin and posts the token",
+          "status": "passed"
+        },
+        {
+          "title": "native plugin loaders never resolve with the plugin proxy configureStoreBilling reaches the RevenueCat plugin",
+          "status": "passed"
+        },
+        {
+          "title": "push registration on a device where the FCM token arrives after permission posts the token from the tokenReceived event when getToken is not ready yet",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/Lessons.safetyStop.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a trainer raises a stop on the lesson's horse with a reason",
+          "status": "passed"
+        },
+        {
+          "title": "a trainer sees the active stop and its badge but cannot lift it; a manager can",
+          "status": "passed"
+        },
+        {
+          "title": "a groom gets no safety-stop action",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/BarnAccess.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "searching shows barn names and asking sends a request",
+          "status": "passed"
+        },
+        {
+          "title": "creating a barn posts the name and refreshes the session",
+          "status": "passed"
+        },
+        {
+          "title": "a pending request can be withdrawn; an invite-only account is told so",
+          "status": "passed"
+        },
+        {
+          "title": "management approves a request after confirming",
+          "status": "passed"
+        },
+        {
+          "title": "a barn owner with no barn lands on the create-or-join page; an owner on their own does not",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/OwnerPortal.arenaRequest.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "the list carries the owner's arena request beside care-ledger requests, newest first",
+          "status": "passed"
+        },
+        {
+          "title": "an arena request is posted structured to /service-requests, not as a ledger note",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/IncidentDetail.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a groom sees who to call, escalates, and adds a statement, but cannot resolve or preserve",
+          "status": "passed"
+        },
+        {
+          "title": "a manager resolves and preserves; a sealed incident shows the seal and marks later evidence",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/BarnGrantsCard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "the trainer asked to cover accepts or declines; they are not shown End on their own pending offer",
+          "status": "passed"
+        },
+        {
+          "title": "management grants invoice authority to a trainer",
+          "status": "passed"
+        },
+        {
+          "title": "an owner turns a sharing group on; an account with no horses sees no card",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/CommunityHelp.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "an opted-in owner sees the board with today's task, not a white page",
+          "status": "passed"
+        },
+        {
+          "title": "management can run the escalation check from the page (F-35-11)",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/lib/steadPolicy.test.js",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "the flag is the only switch and it is off unless exactly true",
+          "status": "passed"
+        },
+        {
+          "title": "only the two approved surfaces, and only in a successfully loaded state",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /medications never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /medication/123 never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /injuries never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /injury/9 never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /incidents never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /safeguarding never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /minors never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /guardian-dashboard never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /students/sp-1 never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /billing never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /payments/approve never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /invoices/1 never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /checkout never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /payouts never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /security never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /legal never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /privacy never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /terms never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /documents/sign never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /signatures never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /waivers never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /admin never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /admin/users never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /status never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /outage never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /login never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /reset-password never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "denied route /verify-email never shows Stead",
+          "status": "passed"
+        },
+        {
+          "title": "a pending loading state refuses Stead",
+          "status": "passed"
+        },
+        {
+          "title": "a pending error state refuses Stead",
+          "status": "passed"
+        },
+        {
+          "title": "a pending offline state refuses Stead",
+          "status": "passed"
+        },
+        {
+          "title": "a pending permissionDenied state refuses Stead",
+          "status": "passed"
+        },
+        {
+          "title": "a pending apiFailure state refuses Stead",
+          "status": "passed"
+        },
+        {
+          "title": "a pending failedWrite state refuses Stead",
+          "status": "passed"
+        },
+        {
+          "title": "a pending unsentWrites state refuses Stead",
+          "status": "passed"
+        },
+        {
+          "title": "a pending pending state refuses Stead",
+          "status": "passed"
+        },
+        {
+          "title": "a pending warning state refuses Stead",
+          "status": "passed"
+        },
+        {
+          "title": "a pending warnings state refuses Stead",
+          "status": "passed"
+        },
+        {
+          "title": "a pending degraded state refuses Stead",
+          "status": "passed"
+        },
+        {
+          "title": "a pending outage state refuses Stead",
+          "status": "passed"
+        },
+        {
+          "title": "the denylists name every hard constraint",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/ProtectedReportCard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a groom names the student and the guardian and opens the report",
+          "status": "passed"
+        },
+        {
+          "title": "a lead reads open reports and closes one with an outcome and a note",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/Signup.fields.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "collects first and last name and offers country and state lists",
+          "status": "passed"
+        },
+        {
+          "title": "the horse owner's profile step offers a breed list with crosses and an age field",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/lib/roleNavigation.test.js",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "the barn owner's Billing item opens the Owner Portal",
+          "status": "passed"
+        },
+        {
+          "title": "the guardian's Billing item opens the Owner Portal",
+          "status": "passed"
+        },
+        {
+          "title": "owners and parents are payers; a minor account never is",
+          "status": "passed"
+        },
+        {
+          "title": "buyers reach Lesson Packages from the menu, and managers reach Billing",
+          "status": "passed"
+        },
+        {
+          "title": "a platform admin sees the platform menu until a barn is chosen, then the barn role's menu plus Admin Portal",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/TrainerPackagePurchase.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a pending bank transfer explains the settlement wait and itemises the discount",
+          "status": "passed"
+        },
+        {
+          "title": "a returned bank transfer says no credits were issued and names the fee",
+          "status": "passed"
+        },
+        {
+          "title": "a card purchase still shows the waiting-for-confirmation text while pending",
+          "status": "passed"
+        },
+        {
+          "title": "F-26-6: the headline follows the purchase state, not the query string",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/Messaging.attachments.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a reader acknowledges another's message; the sender sees who read theirs",
+          "status": "passed"
+        },
+        {
+          "title": "sending with a file mints an intent, confirms it and sends the attachment id",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/admin/AdminBilling.kycPayouts.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "the roster shows payout summaries and flags the failed first payout",
+          "status": "passed"
+        },
+        {
+          "title": "opening an account lists its payouts with failure reasons and no bank detail beyond the label",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/Stead.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "renders decorative only: aria-hidden, unfocusable, no role, no handler, no text",
+          "status": "passed"
+        },
+        {
+          "title": "reveals once per session, then stays still; nothing durable is written",
+          "status": "passed"
+        },
+        {
+          "title": "under prefers-reduced-motion the badge is still from the first render",
+          "status": "passed"
+        },
+        {
+          "title": "does not mount when the flag is off, the surface is not approved, or the state is not a clean success",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/InvoicePaymentReturn.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a paid barn invoice shows the itemised receipt",
+          "status": "passed"
+        },
+        {
+          "title": "a processing bank transfer on a provider invoice explains the wait",
+          "status": "passed"
+        },
+        {
+          "title": "a returned transfer says the invoice is still due",
+          "status": "passed"
+        },
+        {
+          "title": "a closed checkout says nothing was charged",
+          "status": "passed"
+        },
+        {
+          "title": "F-26-6: a paid invoice opened without ?paid=1 still reads as paid",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/AddPeople.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a trainer is offered client roles only; management is offered staff too",
+          "status": "passed"
+        },
+        {
+          "title": "a trainer sends an invitation for a rider",
+          "status": "passed"
+        },
+        {
+          "title": "a pending invitation can be sent again or withdrawn; an accepted one cannot",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/HorseFeedPanel.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "lists the barn's meals with the horse's state and switches one on",
+          "status": "passed"
+        },
+        {
+          "title": "a reader sees the state without a switch; no meals points management to Setup",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/OwnerProviderInvoicesCard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "card-only: the breakdown shows and checkout is called with card",
+          "status": "passed"
+        },
+        {
+          "title": "a returned bank transfer is explained and the invoice stays payable",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/Training.share.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "sharing a session posts owner_visible=true and the badge appears after reload",
+          "status": "passed"
+        },
+        {
+          "title": "unsharing posts owner_visible=false",
+          "status": "passed"
+        },
+        {
+          "title": "a cancelled session offers no share control",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/ProviderInvoices.recurring.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "off the plan the section is locked",
+          "status": "passed"
+        },
+        {
+          "title": "on the plan a monthly template posts with one line and the schedule",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/Messaging.blocked.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a refusal with a notice renders the reason, the fix and the student",
+          "status": "passed"
+        },
+        {
+          "title": "any other failure is a plain error toast",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/Login.mfa.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a challenge turns the form into the code step, then the code signs in",
+          "status": "passed"
+        },
+        {
+          "title": "unticking remember-this-device sends false",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/GuardianContactRestrictions.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a guardian sees their requests with the reason and can withdraw one",
+          "status": "passed"
+        },
+        {
+          "title": "recording a barn-wide request posts organization scope without an adult",
+          "status": "passed"
+        },
+        {
+          "title": "anyone who is not a guardian sees nothing",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/CarePlanChangesPanel.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "staff see the prior value and record a change with a reason, telling the owner",
+          "status": "passed"
+        },
+        {
+          "title": "the owner sees which fields changed, when and why, and no form",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/CareWatch.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a manager acknowledges a miss with reason and action; stall-rest restrictions are shown",
+          "status": "passed"
+        },
+        {
+          "title": "a groom sees the miss but has no acknowledge control",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/DelegationCard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "delegates incident resolution to a groom until a date, with a reason",
+          "status": "passed"
+        },
+        {
+          "title": "a groom sees what was delegated to them and no form",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/MfaCard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "enrols and confirms, then shows the recovery codes once",
+          "status": "passed"
+        },
+        {
+          "title": "turning off asks for a code",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/EmergencyVetAuthorizationCard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "the owner sets an amount and conditions",
+          "status": "passed"
+        },
+        {
+          "title": "staff see the summary and no edit control; the summary reads the three states",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/SyncConflictsCard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a barn manager sees the held note and can keep the existing record",
+          "status": "passed"
+        },
+        {
+          "title": "a groom sees the held note but no decision buttons",
+          "status": "passed"
+        },
+        {
+          "title": "nothing renders when nothing is held",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/OwnerClientRequestsCard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "the owner unticks a horse and approves; only the chosen horses are sent",
+          "status": "passed"
+        },
+        {
+          "title": "decline posts without horses",
+          "status": "passed"
+        },
+        {
+          "title": "nothing renders when there is no pending request",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/dashboard/EmptyBarnCard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a loaded barn with no horses and nothing pending shows the card with Stead",
+          "status": "passed"
+        },
+        {
+          "title": "no card at all while the summary is missing or the barn has horses",
+          "status": "passed"
+        },
+        {
+          "title": "the card stays but Stead does not render on a failed load, a refresh, offline, or with attention pending",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/GuardianAuthorityPanel.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "restricts the LESSON_PARTICIPATION scope with a reason and reference",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/features/dashboards/PersonalDashboard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "an owner on their own is offered create or join; one in a barn keeps the pending button with no route",
+          "status": "passed"
+        },
+        {
+          "title": "a rider on their own gets the same link; a rider in a barn keeps the schedule button",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/lib/api.dates.test.js",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a date-only value is the same calendar day in every timezone",
+          "status": "passed"
+        },
+        {
+          "title": "a value with a time part keeps its instant, and junk is returned as given",
+          "status": "passed"
+        },
+        {
+          "title": "fmtDateTime reads a date-only value as a local day and takes the page's empty wording",
+          "status": "passed"
+        },
+        {
+          "title": "quantity and unit never run together",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/PushProofCard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "sends the proof to the caller's own device and shows the provider and token hash",
+          "status": "passed"
+        },
+        {
+          "title": "no registered device is explained as a sign-in step, not an error code",
+          "status": "passed"
+        },
+        {
+          "title": "a server refusal is shown as the server's reason",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/lib/edgeSwipe.test.js",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a rightward swipe that starts at the left edge opens the drawer",
+          "status": "passed"
+        },
+        {
+          "title": "a swipe that starts away from the edge does nothing",
+          "status": "passed"
+        },
+        {
+          "title": "a mostly vertical gesture never opens the drawer",
+          "status": "passed"
+        },
+        {
+          "title": "a leftward swipe closes an open drawer from anywhere",
+          "status": "passed"
+        },
+        {
+          "title": "detaching stops the listeners",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/NotificationsBell.links.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "clicking a notification marks it read and opens its page",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/SmsProofCard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "sends the proof to the entered number and shows status and hashes, never the number",
+          "status": "passed"
+        },
+        {
+          "title": "a refusal while SMS is off is shown as the server's reason",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/Riders.age.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a rider with no age is flagged and staff record it",
+          "status": "passed"
+        },
+        {
+          "title": "the paying account control shows only on an adult rider",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/ProviderDocumentsList.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "lists the reports with the viewer the API named and no remove action",
+          "status": "passed"
+        },
+        {
+          "title": "renders nothing when there are no reports or the viewer may not see the horse",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/QuietHoursCard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "enables quiet hours and saves the barn's time zone and window",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/OwnerCareRemindersCard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "lists the schedule and mutes it",
+          "status": "passed"
+        },
+        {
+          "title": "renders nothing with no schedules",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/OfficialRecordsSection.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "tickets and inventory rows carry their provenance; an empty lane says so",
+          "status": "passed"
+        },
+        {
+          "title": "provenanceText leaves out what is missing",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/onboarding/SetupCompletePanel.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "shows the panel with Stead once setup is complete",
+          "status": "passed"
+        },
+        {
+          "title": "no panel before completion; panel without Stead when loading failed or blockers remain",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/AddOnCatalogCard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "lists the catalog with what each add-on raises",
+          "status": "passed"
+        },
+        {
+          "title": "renders nothing when the catalog read is refused",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/admin/AdminPlatformRoles.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "lists the holders with set-at and set-by",
+          "status": "passed"
+        },
+        {
+          "title": "a refused reader sees the reason and no list",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/SessionsCard.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "confirms, calls logout-all, then logs this device out",
+          "status": "passed"
+        },
+        {
+          "title": "cancel backs out without a request",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/BarnSwitcher.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "choosing the other barn stores it and reloads through the dashboard resolver",
+          "status": "passed"
+        },
+        {
+          "title": "choosing the home barn stores it too, so the choice is explicit",
+          "status": "passed"
+        },
+        {
+          "title": "one barn shows no switcher",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/lib/roleLanding.platformAdmin.test.js",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "with no barn chosen the platform admin lands on the platform dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "once a barn is chosen the platform admin lands in that barn's role dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "a person without a platform role is unaffected either way",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/components/PrivacyNudge.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "links to location sharing and privacy settings, as a note that never blocks the form",
+          "status": "passed"
+        },
+        {
+          "title": "each connected-user context gets its own wording",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/admin/AdminSidebar.backToApp.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "leaving the portal records the home barn as the chosen barn",
+          "status": "passed"
+        },
+        {
+          "title": "an earlier choice from the switcher is kept",
+          "status": "passed"
+        },
+        {
+          "title": "a platform admin with no barn at all records nothing",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/pages/admin/AdminTopbar.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "sign out ends the session and lands on the admin sign-in",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/native/shellViewport.test.js",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "inside the shell the viewport scale is pinned",
+          "status": "passed"
+        },
+        {
+          "title": "in a plain browser the viewport is left alone so pinch zoom still works",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/lib/invoices.pastDue.test.js",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "an invoice is past due from the day after its due date, in local time",
+          "status": "passed"
+        }
+      ]
+    }
+  ]
+}

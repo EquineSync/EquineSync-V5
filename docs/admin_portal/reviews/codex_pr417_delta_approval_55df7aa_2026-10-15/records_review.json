@@ -1,0 +1,28 @@
+{
+  "scope": "Read-only records and artifact integrity delta review, 6af0294 -> 55df7aa. No test suite or runtime claim independently re-run by this sub-review.",
+  "blocking_records_findings": [],
+  "minor_notes": [
+    {
+      "id": "N-417D-records-count",
+      "path": "docs/admin_portal/PACKET_P01-G_ADM-009.md",
+      "line": 89,
+      "issue": "Acceptance heading still says 22 backend cases; added cases and maintained backlog/build record say 29. Tidy on next substantive records touch."
+    },
+    {
+      "id": "N-417D-subscription-freshness-scope",
+      "path": "docs/admin_portal/APG_BACKLOG.csv",
+      "line": 10,
+      "issue": "New every-card coverage/data-through wording overstates AdminSubscriptionHealth: it renders coverage only in partial notice and never renders _data_through. Parent notified to assess against new subscription-health scope and ADM-009 acceptance; packet narrower description accurately says unavailable+partial notice."
+    }
+  ],
+  "verified_dispositions": [
+    "N-417-01 false zeros: dashboard subscription-health has all 12 counts routed through MetricSet and ms.meta; client renders null as unavailable and partial notice.",
+    "Jobs SCHEDULER_ENABLED intent versus actual DISABLE_* loop flags is explicitly documented in packet, build-record Limits and backlog, with heartbeat deferred.",
+    "HANDOFF next-actions list now includes P01-H -> D-02.",
+    "ADM-009 remains In progress and PENDING delta review, Founder acceptance NOT_RECORDED. Gate/decision/release acceptance records are untouched.",
+    "No staging verification, production promotion, Founder acceptance, ADM-009 completion or APG-01 closure is claimed in build-record Not implied.",
+    "Delta touches exactly 18 authored files plus 34 files in stored prior review pack; no prior evidence/review pack modified.",
+    "Shared HANDOFF current-state line still contains old P01-C delta-review state inherited from base; #416 supplies its records and must be reconciled after #416 merges, per supplied handoff. No review or approval of #416 performed."
+  ],
+  "integrity_limits": "Original delivered ZIP and original work SHA256SUMS are compressed,dataless. No hydration attempted; verified all 33 stored manifest entries from immutable Git blobs, and stored REVIEW.md byte-equal to hydrated originally delivered standalone review. Do not describe this as independent original-ZIP-byte comparison."
+}

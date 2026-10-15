@@ -1,0 +1,116 @@
+{
+  "head": "98370768e905c5401a14afbb2a77e94c5d3116c2",
+  "reviewed_runtime_head": "55adc8f5777dbb8b5ba7e73cd849f3da79f890a3",
+  "disposition": "APPROVE_RUNTIME_INTEGRATION_NO_FINDINGS",
+  "findings": [],
+  "working_tree_clean": true,
+  "outside_docs_identity": {
+    "tracked_entries": 1194,
+    "reviewed_sha256": "36f77c88290ec681839e7966033db648c8b606673f48fba34fbb1d97f907d8ae",
+    "final_sha256": "36f77c88290ec681839e7966033db648c8b606673f48fba34fbb1d97f907d8ae",
+    "identical": true,
+    "coverage": "All tracked paths outside docs/: runtime, application/native code, tests, manifests, workflows, build configuration."
+  },
+  "subtrees": {
+    "backend": {
+      "reviewed_tree": "19b22abada5ec00477ad10ac147ceabbf54ad420",
+      "final_tree": "19b22abada5ec00477ad10ac147ceabbf54ad420"
+    },
+    "frontend": {
+      "reviewed_tree": "5e5e9c1c1f0d1acc9b5f9e830c79a69a5fc152fd",
+      "final_tree": "5e5e9c1c1f0d1acc9b5f9e830c79a69a5fc152fd"
+    },
+    ".github": {
+      "reviewed_tree": "05bfc25f33ffb5d05e577726153a73c37d67252b",
+      "final_tree": "05bfc25f33ffb5d05e577726153a73c37d67252b"
+    },
+    "scripts": {
+      "reviewed_tree": "fb6d9b882527044e9e513e9eddc369c16dd494b6",
+      "final_tree": "fb6d9b882527044e9e513e9eddc369c16dd494b6"
+    }
+  },
+  "changed_paths_total": 50,
+  "all_changed_paths_under_docs": true,
+  "rebased_commit_mapping": [
+    {
+      "old": "1da92b93ebc9c71fb6d7448fcaa6c65bef3c392e",
+      "rebased": "60eb296e912da6dedbc2fa8677947630c3838ec7",
+      "outside_docs_patch_and_tree_identical": true,
+      "patch_sha256": "386e460a7162508b0a89c8e94167ca0ae1ad385c8d5eba8f828e3aa8ba462ce0"
+    },
+    {
+      "old": "55adc8f5777dbb8b5ba7e73cd849f3da79f890a3",
+      "rebased": "9aa8fbc39db1f20ed8da0eb811cb23ab21ab8e77",
+      "outside_docs_patch_and_tree_identical": true,
+      "patch_sha256": "c85bade33854d506eae750b5c00edf9be907b75f16c1085f5f44e7d95f8cd11a"
+    }
+  ],
+  "range_diff_changed_sections": [
+    "docs/admin_portal/APG_BACKLOG.csv",
+    "docs/admin_portal/HANDOFF.md"
+  ],
+  "final_pack_commit": {
+    "parent": "9aa8fbc39db1f20ed8da0eb811cb23ab21ab8e77",
+    "paths": 23,
+    "all_under_review_records": true
+  },
+  "corrected_pr412_merge_is_rebased_parent": "00db9658d86a84fcb6aecadcf643cb08f021df5e",
+  "assessment": "No new runtime integration issue. Exact reviewed runtime and tests retained; R-413-01 fix remains unchanged. Rebase patch adjustments confined to HANDOFF.md and APG_BACKLOG.csv. Final commit stores review records.",
+  "tests": "No new app tests by this subreview; non-doc identity makes prior runtime review applicable. Parent handles final focused/records checks.",
+  "limits": [
+    "No repository edits, provider/staging/vault calls or GitHub writes.",
+    "Record accuracy, Founder acceptance and merge authority handled separately by parent."
+  ],
+  "changed_paths": [
+    "docs/admin_portal/APG_BACKLOG.csv",
+    "docs/admin_portal/APG_DECISION_LOG.md",
+    "docs/admin_portal/APG_GATE_REGISTER.csv",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/PACKET_P01-I_F-P01A-1.md",
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/CLAUDE_FOLLOWUP.md",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/README.md",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/SHA256SUMS",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/artifact_integrity.json",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/code_review.json",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/focused.xml",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/focused_metadata.json",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/review_evidence.json",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/runtime_scope_probe.py",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/test_review.json",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/validation_details.json",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/CLAUDE_FOLLOWUP.md",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR412/REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR412/SHA256SUMS",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR412/artifact_and_records_review.json",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR412/github_snapshot.json",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR412/guards.xml",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR412/guards_metadata.json",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR412/source_identity.json",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR412/validation_summary.json",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR413/REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR413/SHA256SUMS",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR413/code_review.json",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR413/focused.xml",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR413/focused_metadata.json",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR413/github_snapshot.json",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR413/source_identity.json",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR413/test_and_evidence_review.json",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR413/ticket_scope_probe.json",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR413/ticket_scope_probe.py",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR413/validation_summary.json",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/README.md",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/SHA256SUMS",
+    "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/run_delta_checks.py",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/SHA256SUMS",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/artifact_and_records_review.json",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/github_snapshot.json",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards.log",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards.xml",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards_metadata.json",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/source_identity.json",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/validation_summary.json"
+  ]
+}

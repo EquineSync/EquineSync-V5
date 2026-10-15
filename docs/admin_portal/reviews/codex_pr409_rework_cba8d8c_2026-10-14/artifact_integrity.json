@@ -1,0 +1,222 @@
+{
+  "head": "cba8d8c64e0e1b368dc5e9a9563b8d44cc699944",
+  "base_full": "a0abf682216e2c956e20347930dabd22c6a20e75",
+  "reviewed_head": "c654f054f84d56193026885110ba5ef74646bb45",
+  "base_tree": "e8009d3a890a1b58e950c333d6c9794446e01571",
+  "reviewed_tree": "e8009d3a890a1b58e950c333d6c9794446e01571",
+  "runtime_paths_changed": [],
+  "pack_checksum_entries": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "matches": true
+    },
+    {
+      "file": "README.md",
+      "matches": true
+    },
+    {
+      "file": "REVIEW.md",
+      "matches": true
+    },
+    {
+      "file": "focused.xml",
+      "matches": true
+    },
+    {
+      "file": "focused_metadata.json",
+      "matches": true
+    },
+    {
+      "file": "redaction_probes.json",
+      "matches": true
+    },
+    {
+      "file": "reproduce_redaction_probes.py",
+      "matches": true
+    },
+    {
+      "file": "review_evidence.json",
+      "matches": true
+    },
+    {
+      "file": "review_pack_integrity.json",
+      "matches": true
+    },
+    {
+      "file": "session_probes.json",
+      "matches": true
+    },
+    {
+      "file": "session_probes.py",
+      "matches": true
+    },
+    {
+      "file": "signal_probes.json",
+      "matches": true
+    },
+    {
+      "file": "signal_probes.py",
+      "matches": true
+    }
+  ],
+  "zip_source": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR408_Codex_Approval_c654f05_2026-10-14.zip",
+  "pack_zip_comparisons": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "README.md",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "REVIEW.md",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "SHA256SUMS",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "focused.xml",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "focused_metadata.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "redaction_probes.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "reproduce_redaction_probes.py",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "review_evidence.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "review_pack_integrity.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "session_probes.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "session_probes.py",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "signal_probes.json",
+      "zip_candidates": 1,
+      "matches": true
+    },
+    {
+      "file": "signal_probes.py",
+      "zip_candidates": 1,
+      "matches": true
+    }
+  ],
+  "helper_checksum_entries": [
+    {
+      "file": "apg_create_staging_operator.py",
+      "matches": true
+    },
+    {
+      "file": "apg_p01a_staging_run.sh",
+      "matches": true
+    },
+    {
+      "file": "apg_render_lookup.py",
+      "matches": true
+    },
+    {
+      "file": "apg_staging_log_check.sh",
+      "matches": true
+    },
+    {
+      "file": "apg_staging_operator_setup.sh",
+      "matches": true
+    },
+    {
+      "file": "apg_staging_operator_demote.sh",
+      "matches": true
+    },
+    {
+      "file": "apg_staging_operator_sessions.py",
+      "matches": true
+    },
+    {
+      "file": "apg_staging_operator_verify.sh",
+      "matches": true
+    }
+  ],
+  "helper_origin_comparisons": [
+    {
+      "file": "apg_create_staging_operator.py",
+      "original_exists": true,
+      "matches_original": true
+    },
+    {
+      "file": "apg_p01a_staging_run.sh",
+      "original_exists": true,
+      "matches_original": true
+    },
+    {
+      "file": "apg_render_lookup.py",
+      "original_exists": true,
+      "matches_original": true
+    },
+    {
+      "file": "apg_staging_log_check.sh",
+      "original_exists": true,
+      "matches_original": true
+    },
+    {
+      "file": "apg_staging_operator_demote.sh",
+      "original_exists": true,
+      "matches_original": true
+    },
+    {
+      "file": "apg_staging_operator_sessions.py",
+      "original_exists": true,
+      "matches_original": true
+    },
+    {
+      "file": "apg_staging_operator_setup.sh",
+      "original_exists": true,
+      "matches_original": true
+    },
+    {
+      "file": "apg_staging_operator_verify.sh",
+      "original_exists": true,
+      "matches_original": true
+    }
+  ],
+  "earlier_helper_count": 5,
+  "earlier_helpers_changed": [],
+  "earlier_review_file_count": 127,
+  "earlier_reviews_changed": [],
+  "earlier_evidence_count": 17,
+  "earlier_evidence_changed": [
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md",
+    "docs/admin_portal/evidence/P01-A/session_helpers/SHA256SUMS.txt"
+  ],
+  "historical_manifests_changed": [],
+  "working_tree_clean": true
+}

@@ -1,0 +1,129 @@
+{
+ "api_origin": "https://equinesync-api-app-development.onrender.com",
+ "binding": {
+  "db_name": "equinesync_gate_d_app_development",
+  "local_uri_supplied": false,
+  "mongo_host_fingerprint": "1b26af1c8d5b",
+  "service_id": "srv-dac5ttp5efls73flnsgg",
+  "service_name": "equinesync-api-app-development",
+  "service_url": "https://equinesync-api-app-development.onrender.com"
+ },
+ "cleanup": {
+  "recovery_filter": {
+   "apg_run_id": "f1603ad6",
+   "collections": {
+    "barns": [
+     "apg-p01a-f1603ad6-b-1"
+    ],
+    "horses": [
+     "apg-p01a-f1603ad6-h-1"
+    ],
+    "support_tickets": [
+     "apg-p01a-f1603ad6-t-1"
+    ],
+    "users": [
+     "apg-p01a-f1603ad6-u-secret",
+     "apg-p01a-f1603ad6-u-owner",
+     "apg-p01a-f1603ad6-u-cust",
+     "apg-p01a-f1603ad6-u-badmin"
+    ]
+   },
+   "fixture_provenance": "apg_synthetic"
+  },
+  "removed": {
+   "barns": 1,
+   "horses": 1,
+   "refresh_tokens(fixture users)": 0,
+   "support_tickets": 1,
+   "users": 4
+  },
+  "residual": {
+   "barns": 0,
+   "horses": 0,
+   "support_tickets": 0,
+   "users": 0
+  }
+ },
+ "created_at": "2026-10-13T18:11:38+00:00",
+ "db_name": "equinesync_gate_d_app_development",
+ "ended_at": "2026-10-13T18:11:43+00:00",
+ "errors": {
+  "cleanup": [],
+  "primary": {
+   "message": "sign-in failed (status 401)",
+   "type": "RuntimeError"
+  },
+  "session_revocation": []
+ },
+ "insert_reconciliation": {},
+ "inserts": {
+  "barns": {
+   "attempted": [
+    "apg-p01a-f1603ad6-b-1"
+   ],
+   "confirmed": [
+    "apg-p01a-f1603ad6-b-1"
+   ],
+   "uncertain": []
+  },
+  "horses": {
+   "attempted": [
+    "apg-p01a-f1603ad6-h-1"
+   ],
+   "confirmed": [
+    "apg-p01a-f1603ad6-h-1"
+   ],
+   "uncertain": []
+  },
+  "support_tickets": {
+   "attempted": [
+    "apg-p01a-f1603ad6-t-1"
+   ],
+   "confirmed": [
+    "apg-p01a-f1603ad6-t-1"
+   ],
+   "uncertain": []
+  },
+  "users": {
+   "attempted": [
+    "apg-p01a-f1603ad6-u-secret",
+    "apg-p01a-f1603ad6-u-owner",
+    "apg-p01a-f1603ad6-u-cust",
+    "apg-p01a-f1603ad6-u-badmin"
+   ],
+   "confirmed": [
+    "apg-p01a-f1603ad6-u-secret",
+    "apg-p01a-f1603ad6-u-owner",
+    "apg-p01a-f1603ad6-u-cust",
+    "apg-p01a-f1603ad6-u-badmin"
+   ],
+   "uncertain": []
+  }
+ },
+ "mode": "apply",
+ "outcome": "failed",
+ "owned": {
+  "barns": [
+   "apg-p01a-f1603ad6-b-1"
+  ],
+  "horses": [
+   "apg-p01a-f1603ad6-h-1"
+  ],
+  "support_tickets": [
+   "apg-p01a-f1603ad6-t-1"
+  ],
+  "users": [
+   "apg-p01a-f1603ad6-u-secret",
+   "apg-p01a-f1603ad6-u-owner",
+   "apg-p01a-f1603ad6-u-cust",
+   "apg-p01a-f1603ad6-u-badmin"
+  ]
+ },
+ "run": "f1603ad6",
+ "sender_check": {
+  "notifications_for_fixture_users": 0,
+  "runtime_log_grep": "pending (operator)"
+ },
+ "sessions": [],
+ "started_at": "2026-10-13T18:11:40+00:00"
+}

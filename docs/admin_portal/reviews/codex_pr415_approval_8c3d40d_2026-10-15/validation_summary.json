@@ -1,0 +1,34 @@
+{
+  "verdict": "APPROVED",
+  "head": "8c3d40de709a8fd76e891c329bde8e508be680d4",
+  "prior_review": "0fc1595df0102c971ff15c6976a4e67334fa4b80",
+  "resolved": [
+    "R-415-01",
+    "R-415-02"
+  ],
+  "blocking_findings": [],
+  "nonblocking_note": "N-415-01: stale 31-case heading; correct with next substantive records touch",
+  "frontend": {
+    "numPassedTestSuites": 71,
+    "numPassedTests": 284,
+    "numFailedTests": 0,
+    "numPendingTests": 0,
+    "success": true
+  },
+  "guard_exit": 0,
+  "build_exit": 0,
+  "browser_scenarios": 7,
+  "browser_page_errors": 0,
+  "browser_console_errors": [
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+  ],
+  "github_head": "8c3d40de709a8fd76e891c329bde8e508be680d4",
+  "github_auto_merge": null,
+  "limits": [
+    "Local/synthetic UI only; no live authentication backend or staging verification",
+    "Technical approval is not Founder acceptance, ADM-003 completion, gate closure, policy decision or deployment",
+    "Original external review ZIP not hydrated; repository archive checksums verified"
+  ]
+}

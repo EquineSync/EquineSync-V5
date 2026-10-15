@@ -1,0 +1,133 @@
+{
+ "captured_at": "2026-10-15T01:03:13+00:00",
+ "mongodb_server_version": "8.0.26",
+ "database": "temporary, dropped after capture",
+ "source_tree": "working tree of the P01-I branch; committed head named in the PR",
+ "owner_lookup_find_commands_as_received_by_the_server": [
+  {
+   "collection": "users",
+   "filter": {
+    "id": "fx-u-owner"
+   },
+   "projection": {
+    "_id": 0,
+    "id": 1,
+    "role": 1,
+    "barn_id": 1,
+    "email": 1,
+    "full_name": 1,
+    "minor_status": 1
+   }
+  },
+  {
+   "collection": "users",
+   "filter": {
+    "id": "fx-u-owner-adult"
+   },
+   "projection": {
+    "_id": 0,
+    "id": 1,
+    "role": 1,
+    "barn_id": 1,
+    "email": 1,
+    "full_name": 1,
+    "minor_status": 1
+   }
+  },
+  {
+   "collection": "users",
+   "filter": {
+    "id": "fx-u-owner"
+   },
+   "projection": {
+    "_id": 0,
+    "id": 1,
+    "role": 1,
+    "barn_id": 1,
+    "email": 1,
+    "full_name": 1,
+    "minor_status": 1
+   }
+  }
+ ],
+ "users_find_count": 5,
+ "users_find_projections": [
+  {
+   "_id": 0,
+   "id": 1,
+   "role": 1,
+   "barn_id": 1,
+   "email": 1,
+   "full_name": 1,
+   "minor_status": 1
+  },
+  {
+   "_id": 0,
+   "id": 1,
+   "email": 1,
+   "full_name": 1,
+   "role": 1,
+   "role_status": 1,
+   "platform_role": 1,
+   "barn_id": 1,
+   "profile_type": 1,
+   "enrollment_path": 1,
+   "created_at": 1
+  },
+  {
+   "_id": 0,
+   "id": 1,
+   "role": 1,
+   "barn_id": 1,
+   "email": 1,
+   "full_name": 1,
+   "minor_status": 1
+  },
+  {
+   "_id": 0,
+   "id": 1,
+   "email": 1,
+   "full_name": 1,
+   "role": 1,
+   "role_status": 1,
+   "platform_role": 1,
+   "barn_id": 1,
+   "profile_type": 1,
+   "enrollment_path": 1,
+   "created_at": 1
+  },
+  {
+   "_id": 0,
+   "id": 1,
+   "role": 1,
+   "barn_id": 1,
+   "email": 1,
+   "full_name": 1,
+   "minor_status": 1
+  }
+ ],
+ "all_users_find_projections_inclusion_only_and_secret_free": true,
+ "horse_view_fx-h-1_minor_owner_includes_minor_data": true,
+ "horse_view_fx-h-2_adult_owner_includes_minor_data": false,
+ "owner_summary_fields_in_response": [
+  "barn_id",
+  "created_at",
+  "email",
+  "enrollment_path",
+  "full_name",
+  "id",
+  "platform_role",
+  "profile_type",
+  "role",
+  "role_status"
+ ],
+ "raw_owner_row_fields_returned_to_the_helper": [
+  "barn_id",
+  "email",
+  "full_name",
+  "id",
+  "minor_status",
+  "role"
+ ],
+ "sentinel_in_views_or_raw": false
+}

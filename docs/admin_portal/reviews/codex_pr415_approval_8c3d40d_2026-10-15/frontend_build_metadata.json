@@ -1,0 +1,23 @@
+{
+  "command": [
+    "node",
+    "/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr415_delta_8c3d40d/frontend/node_modules/@craco/craco/dist/bin/craco.js",
+    "build"
+  ],
+  "exit_code": 0,
+  "seconds": 110.43,
+  "source": "frontend git archive of 8c3d40d; shared preinstalled node_modules",
+  "environment": {
+    "HOME": "/Users/rianray",
+    "PATH": "/Users/rianray/.local/bin:/Library/Frameworks/Python.framework/Versions/3.14/bin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/rianray/.codex/tmp/arg0/codex-arg037gG8P:/Users/rianray/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/Users/rianray/.maestro-runner/bin:/Users/rianray/.npm-global/bin:/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home/bin:/Users/rianray/.local/bin:/Library/Frameworks/Python.framework/Versions/3.14/bin:/Users/rianray/.docker/bin:/Users/rianray/Library/Android/sdk/platform-tools:/Users/rianray/Library/Android/sdk/cmdline-tools/latest/bin:/Users/rianray/.maestro/bin:/Users/rianray/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/Applications/ChatGPT.app/Contents/Resources:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:/Users/rianray/.docker/bin",
+    "TMPDIR": "/var/folders/q2/jsclmbv91tgdh8lns8pd2pdm0000gn/T/",
+    "LANG": "C.UTF-8",
+    "CI": "true",
+    "REACT_APP_BACKEND_URL": "http://127.0.0.1:4315",
+    "REACT_APP_POSTHOG_KEY": "",
+    "REACT_APP_SENTRY_DSN": "",
+    "BUILD_PATH": "/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr415_delta_8c3d40d/build",
+    "GENERATE_SOURCEMAP": "false",
+    "BROWSER": "none"
+  }
+}

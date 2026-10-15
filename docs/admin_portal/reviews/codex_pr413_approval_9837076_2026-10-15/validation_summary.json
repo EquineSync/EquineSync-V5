@@ -1,0 +1,26 @@
+{
+  "head": "98370768e905c5401a14afbb2a77e94c5d3116c2",
+  "base": "00db9658d86a84fcb6aecadcf643cb08f021df5e",
+  "whitespace_command": [
+    "git",
+    "-c",
+    "core.whitespace=cr-at-eol",
+    "diff",
+    "--check",
+    "00db965",
+    "9837076",
+    "--",
+    ".",
+    ":!docs/admin_portal/reviews"
+  ],
+  "whitespace_exit": 0,
+  "whitespace_output": "",
+  "backend_frontend_delta": "",
+  "checkout_status": "",
+  "tests": 31,
+  "failures": 0,
+  "errors": 0,
+  "skips": 0,
+  "mongo_version": "8.0.26",
+  "primary_synthetic_database_removed": true
+}

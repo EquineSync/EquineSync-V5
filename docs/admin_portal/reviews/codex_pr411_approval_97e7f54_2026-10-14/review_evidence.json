@@ -1,0 +1,161 @@
+{
+  "verdict": "APPROVED",
+  "reviewed_head": "97e7f54819e0b11bcf1eef46f8f2de8630e3518e",
+  "base": "f226afef315aae2880cf2aa38f492222137d8df9",
+  "review_date_local": "2026-10-14",
+  "timezone": "America/Chicago",
+  "github_snapshot_at_utc": "2026-10-15T01:22:10.960900+00:00",
+  "github_snapshot": {
+    "autoMergeRequest": null,
+    "baseRefOid": "f226afef315aae2880cf2aa38f492222137d8df9",
+    "headRefOid": "97e7f54819e0b11bcf1eef46f8f2de8630e3518e",
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-15T01:07:16Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38663777238/job/116190859559",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-15T01:06:07Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-15T01:13:05Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38663777238/job/116190859467",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-15T01:06:07Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-15T01:08:05Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38663777238/job/116190859131",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-15T01:06:07Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-15T01:07:51Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38663777238/job/116190859502",
+        "name": "Frontend build",
+        "startedAt": "2026-10-15T01:06:07Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-15T01:07:16Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/6tmXx7v3LQ7orhHdCDryK7WP1KRi"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-15T01:07:16Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-15T01:07:16Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ],
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/411"
+  },
+  "blocking_findings": [],
+  "finding_disposition": {
+    "F-P01A-1": "resolved in reviewed implementation; Founder packet acceptance separate"
+  },
+  "changed_paths": [
+    "backend/core/horse_ledger_grants.py",
+    "backend/tests/test_assist_horse_minor_owner_p01i.py",
+    "backend/tests/test_assist_query_projection_p01a.py",
+    "docs/admin_portal/APG_BACKLOG.csv",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/PACKET_P01-I_F-P01A-1.md",
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md",
+    "docs/admin_portal/evidence/P01-I/P01-I_BUILD_RECORD_2026-10-14.md",
+    "docs/admin_portal/evidence/P01-I/P01-I_REAL_MONGO_PROJECTION_2026-10-14.json",
+    "docs/admin_portal/evidence/P01-I/SHA256SUMS.txt",
+    "docs/admin_portal/evidence/P01-I/p01i_real_mongo_capture.py",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/CLAUDE_FOLLOWUP.md",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/README.md",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/SHA256SUMS",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/artifact_integrity.json",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/guards.xml",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/guards_metadata.json",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/review_evidence.json"
+  ],
+  "changed_file_sha256": {
+    "backend/core/horse_ledger_grants.py": "0f380f9224f9a0afc4378555d235b5aeb71aac283b64471045ffc67b8f59e9d9",
+    "backend/tests/test_assist_horse_minor_owner_p01i.py": "d319cd30690e39b70a1ce726fa1c937b184583e4073459f590c3ce1dba465458",
+    "backend/tests/test_assist_query_projection_p01a.py": "4bd0ad88e2c883985c741cf1528aba6fc676a8ad6dc22cc9e791bcc38dbb2512",
+    "docs/admin_portal/APG_BACKLOG.csv": "f206f6355db3e2ea008116f02a1079afee576b30cc4a30209e56c983cddcc1db",
+    "docs/admin_portal/HANDOFF.md": "15ebb018e02c6839934503aa196786c4b76c05f04aec9b0f809cec929843bb3b",
+    "docs/admin_portal/PACKET_P01-I_F-P01A-1.md": "17d7781f9eff72ed4fccd9869fe530ced016b5d691c2742e2e14479d2654733d",
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md": "37e0097ebcdf4373b63b43e6abfc2237d7079f5118e0bf3a411baa79a06f701e",
+    "docs/admin_portal/evidence/P01-I/P01-I_BUILD_RECORD_2026-10-14.md": "15bc4026dc8380eb572b43cdc4bca21b0bfdd27d60fbf48e0037d62ed6153fe3",
+    "docs/admin_portal/evidence/P01-I/P01-I_REAL_MONGO_PROJECTION_2026-10-14.json": "7679f58cf24515d4a70f6597e14639df3123787aef6841b96df620163a4a8718",
+    "docs/admin_portal/evidence/P01-I/SHA256SUMS.txt": "9164cb188cc93f8cbe8985c6441bfa81519411434e98c756ebe3fde836c9ce6a",
+    "docs/admin_portal/evidence/P01-I/p01i_real_mongo_capture.py": "aa632feffab0e2e9819850170150ed5f2576c394a990e38f52bdf88baa39a1db",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/CLAUDE_FOLLOWUP.md": "76fba53e5a233014ad7c82b8da8b3e7c76deff991f4d1d87d8c2740149521114",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/README.md": "45d24e97d4555444490e8f8b128dc12cef42d6120e07cf178e354c099ba5dc5f",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/REVIEW.md": "139bdaa807d85627846614ee4f8470029fc9575e7dfbb56e0080deef46daa719",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/SHA256SUMS": "9c915fffca884957ed7ca83ba9d8c5c393c3640989259252d591eee41e7eb60b",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/artifact_integrity.json": "a0d2f074263ebb00e7626c7133b8c2122b384302ebf2846c6881982684090720",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/guards.xml": "6b390cde1307d58f20e82c6ab123fdcaac01a40f8e613c7d30bbe86b9f1f9dbb",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/guards_metadata.json": "410f58b157985ecd786d933a64b798aacf5bfb8f6f0aa91bb831709e588c7265",
+    "docs/admin_portal/reviews/codex_pr410_approval_a3a5777_2026-10-14/review_evidence.json": "cadbebe62b68d862d1f4f2b1d6c3e0e60c33344123744320083bf01431848587"
+  },
+  "test_result": {
+    "passed": 53,
+    "warnings": 4,
+    "seconds": 15.23,
+    "skipped": 0,
+    "exit_code": 0,
+    "real_mongo_tests": [
+      {
+        "name": "test_mi6_real_mongodb_sends_the_projection_and_flags_the_minor_owner",
+        "class": "backend.tests.test_assist_horse_minor_owner_p01i",
+        "passed": true
+      },
+      {
+        "name": "test_projections_reach_the_server_and_mongodb_returns_no_secret",
+        "class": "backend.tests.test_assist_query_projection_p01a",
+        "passed": true
+      }
+    ],
+    "temporary_database_cleanup_completed": true
+  },
+  "offline_probes": {
+    "classification_cases": 10,
+    "standing_comparisons": 60,
+    "scope": "extracted source functions with projection-respecting in-memory fakes"
+  },
+  "lint": "changed tests pass; runtime five preexisting E127 occurrences unchanged",
+  "diff_check": "passes with core.whitespace=cr-at-eol; default check flags preserved CSV CRLF",
+  "repo_clean": true,
+  "builder_only_claims": [
+    "244-test broad run",
+    "nine-failure mutation check"
+  ],
+  "limits": [
+    "No staging/provider query",
+    "Audit arguments tested, not audit persistence",
+    "Command listener is client evidence during successful local Mongo queries",
+    "Archived capture inherits MONGO_URL; no remote execution authorization",
+    "Founder P01-I acceptance separate",
+    "APG-01 and D-03 open"
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "reviewed_head": "ef921a80cdd2ad55d954c1965d98ee37993735c3",
+  "base": "4b5af4c31ce9c339e53a7311d0ee16caad987da3",
+  "reviewed_tree": "1850f0c26e9563e1709f3f816cc7d08959773e03",
+  "changed_file_sha256": {
+    "docs/admin_portal/APG_BACKLOG.csv": "0aa79e87c6142a3fd7160babd604c7b538e009d041af2c5a986a10044e9b025f",
+    "docs/admin_portal/APG_DECISION_LOG.md": "f9013b0f3646eb60b492b26b64fa87a91b21ea5e3d26c38b733055ccf549fe58",
+    "docs/admin_portal/HANDOFF.md": "3d9c48448011227247e72683653d4a01a477f17a5f1bb5c535d089ae376e9daa",
+    "docs/admin_portal/PACKET_P01-I_F-P01A-1.md": "c37f3ecad3c29ae8530dd26c572bfc636ebcc4f91306722a82223a5113dade33",
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md": "b77b80162b0784f3c8d979ff13f271efbb664a808de53788d27bef5c3613ebba",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/CLAUDE_FOLLOWUP.md": "80330d493098f5fc597ae26410685fa9eaf138c7b338b2bd2fa5a6c9eaf92a9f",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/README.md": "f7f284e546df8353cb3272e26385adcb2c7084fda6b8d37c8706a0f8f97cafcb",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/REVIEW.md": "ed2a1d655bf8ea71cd6626a5dc4a012944f6b075f8e305d34f9d045cf9d32fb2",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/SHA256SUMS": "b9c38e5878a57d7f1d7a0fe67c6684e993263fbc966c97fabded3357b3a92f82",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/artifact_integrity.json": "e58b5bdb6fb4051fd8b9dc8502df711b31ddcb5d883dde73c788899328afb221",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/code_review.json": "70058ab4032d675a8463ac731c86e48872dbba7915d1144e1e9e6df3afdf7b51",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/focused.xml": "504ece0d693d94838151fef1576905de12756e79dac59a70af25ea539c36a35a",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/focused_metadata.json": "5ee1cbcbf2399b5f9421d1922a25fadb244fa7013e072358d544f68f6152d877",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/review_evidence.json": "3e606b67931f586e7e1837ec287aeeb58d414625b7b6658bcd45baffc9fe121e",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/runtime_scope_probe.py": "47d7047333fdda48e28d97eda2f0aeeff327d6df327634bb450ca7192f522cd9",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/test_review.json": "7573e083b790e6d3c0a3f9760cf1a655d13cb3d727c508ab21dcc991523dd044",
+    "docs/admin_portal/reviews/codex_pr411_approval_97e7f54_2026-10-14/validation_details.json": "483957c68402cc415315ce18a6013dbd3c94899570d0d81d6bf87c5da66fba0b"
+  },
+  "created_utc": "2026-10-15T04:32:14.822871+00:00"
+}

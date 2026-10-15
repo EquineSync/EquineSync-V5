@@ -1,0 +1,227 @@
+{
+  "captured_at_utc": "2026-10-14T11:43:38.281786+00:00",
+  "verdict": "REWORK",
+  "head": "d37759b5eccf21593235074e68789be7ebe0858b",
+  "previous_reviewed_head": "f473cd31ed4118f4595926e958f4c4d75d6ee8a5",
+  "findings": [
+    {
+      "id": "R-V01",
+      "status": "RESOLVED"
+    },
+    {
+      "id": "R-V02",
+      "status": "REWORK",
+      "priority": 2,
+      "remaining": "Silent 1000-row truncation can make incomplete identity sets pass"
+    },
+    {
+      "id": "R-V03",
+      "status": "REWORK",
+      "priority": 2,
+      "remaining": "Zero-row cleanup can erase uncertain login state and recovery guidance before late insertion"
+    },
+    {
+      "id": "R-V04",
+      "status": "RESOLVED"
+    }
+  ],
+  "nonblocking_notes": [
+    "Nested escaped dynamic strings can evade the secondary scrub layer; exception-text leak is resolved",
+    "Recovery-mode signals return zero after successful cleanup despite blanket exit-130 wording"
+  ],
+  "source_sha256": {
+    "backend/scripts/apg_staging_operator_verify.py": "33a57ad7206cd8cf7faa08256a1dafbebb046818ce6f54c86fb7124998d9ef00",
+    "backend/tests/test_apg_staging_operator_verify.py": "651a48b8cc0ea0335e2a163358bda1fe3299007848e149dfbc4059f2bd5606ae",
+    "backend/scripts/apg_p01a_staging_specimens.py": "81204f49e5210b113f4bb053c2920aa401286bd2bc8c9c3fdaa9ca96cc302b4e"
+  },
+  "capture_helper_unchanged_from_approved": true,
+  "worktree_clean": true,
+  "github_snapshot": {
+    "autoMergeRequest": null,
+    "baseRefOid": "39b4cf02106f9c4c3f9329d0b62382c6678dc679",
+    "files": [
+      {
+        "path": "backend/scripts/apg_staging_operator_verify.py",
+        "additions": 551,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "backend/tests/test_apg_staging_operator_verify.py",
+        "additions": 704,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/CLAUDE_FOLLOWUP.md",
+        "additions": 14,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/README.md",
+        "additions": 19,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/REVIEW.md",
+        "additions": 70,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/SHA256SUMS",
+        "additions": 13,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/focused.xml",
+        "additions": 1,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/focused_metadata.json",
+        "additions": 59,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/reliability_offline_probes.json",
+        "additions": 83,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/reproduce_reliability_probes.py",
+        "additions": 155,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/review_evidence.json",
+        "additions": 139,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/session_counterexamples.json",
+        "additions": 726,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/session_counterexamples.py",
+        "additions": 142,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/signal_probes.json",
+        "additions": 1210,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/signal_probes.py",
+        "additions": 196,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/source_hashes.json",
+        "additions": 5,
+        "deletions": 0,
+        "changeType": "ADDED"
+      }
+    ],
+    "headRefOid": "d37759b5eccf21593235074e68789be7ebe0858b",
+    "mergeStateStatus": "BLOCKED",
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T10:52:04Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38552419177/job/115813308981",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-14T10:50:56Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T10:58:35Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38552419177/job/115813308581",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-14T10:50:55Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T10:52:51Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38552419177/job/115813308329",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-14T10:50:55Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T10:53:09Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38552419177/job/115813308727",
+        "name": "Frontend build",
+        "startedAt": "2026-10-14T10:50:56Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-14T10:52:14Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/DrtL9GjAbteyToj8c1Tb1e31DuEJ"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T10:52:15Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-14T10:52:15Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ],
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/408"
+  },
+  "validation": {
+    "focused_tests_passed": 101,
+    "focused_warnings": 4,
+    "focused_elapsed_seconds": 19.56,
+    "flake8": "PASS with --extend-ignore=E501",
+    "diff_check": "PASS",
+    "real_signal_scenarios": 15,
+    "signal_harness_timeouts": 0,
+    "session_scenarios": 9,
+    "diagnostic_exception_scenarios": 9,
+    "dynamic_scrub_scenarios": 4,
+    "stored_prior_review_checksums": 13,
+    "stored_prior_pack_files": 14,
+    "older_review_files_unchanged": 98,
+    "builder_mutations": "Not independently rerun"
+  },
+  "scope": "Read-only repository and GitHub review; local synthetic tests only. No staging, vault, role, deployment or merge operations.",
+  "limitations": [
+    "High-cardinality and delayed-insert cases are offline injected scenarios, not staging incidents.",
+    "The 15 signal scenarios include reproduced issues; do not label all as contract passes.",
+    "Named-run recovery only proves the state of attributable rows, not unmarked ambiguous sessions."
+  ]
+}

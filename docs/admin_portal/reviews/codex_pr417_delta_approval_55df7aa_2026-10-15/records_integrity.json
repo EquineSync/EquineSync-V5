@@ -1,0 +1,238 @@
+{
+  "head": "55df7aaae07fbadb73a48d8cccdeb724f1c26cf9",
+  "base": "6af0294ba1f31c49629b1347c0404abae04a4937",
+  "pack_file_count": 34,
+  "manifest_entry_count": 33,
+  "verified_count": 33,
+  "all_checksums_valid": true,
+  "stored_review_matches_delivered_markdown": true,
+  "stored_review_sha256": "79700b4d86c154c7cc783b20cb508ee8935df6b41c8a35a0b90d430dda4ac5fe",
+  "authored_file_count": 18,
+  "authored_files": [
+    "M\tbackend/routes/admin_portal/_observations.py",
+    "M\tbackend/routes/admin_portal/dashboard.py",
+    "M\tbackend/routes/admin_portal/integrations.py",
+    "M\tbackend/tests/test_admin_portal_observed_vs_zero_p01g.py",
+    "M\tdocs/admin_portal/APG_BACKLOG.csv",
+    "M\tdocs/admin_portal/HANDOFF.md",
+    "M\tdocs/admin_portal/PACKET_P01-G_ADM-009.md",
+    "M\tdocs/admin_portal/evidence/P01-G/P01-G_BUILD_RECORD_2026-10-15.md",
+    "A\tfrontend/src/pages/admin/AdminIntegrationDrawer.counts.test.jsx",
+    "M\tfrontend/src/pages/admin/AdminIntegrationDrawer.jsx",
+    "M\tfrontend/src/pages/admin/AdminIntegrations.jsx",
+    "M\tfrontend/src/pages/admin/AdminIntegrations.observed.test.jsx",
+    "M\tfrontend/src/pages/admin/AdminKpiCards.jsx",
+    "M\tfrontend/src/pages/admin/AdminKpiCards.unavailable.test.jsx",
+    "M\tfrontend/src/pages/admin/AdminReports.jsx",
+    "M\tfrontend/src/pages/admin/AdminReports.unavailable.test.jsx",
+    "M\tfrontend/src/pages/admin/AdminSubscriptionHealth.jsx",
+    "A\tfrontend/src/pages/admin/AdminSubscriptionHealth.unavailable.test.jsx"
+  ],
+  "all_delta_files": 52,
+  "authored_diff_check": {
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "original_zip": "compressed,dataless; did not hydrate or claim zip-byte comparison",
+  "checks": [
+    {
+      "path": "CLAUDE_FOLLOWUP.md",
+      "expected": "f205a8adb8d58d0ddc7ed93710bfeb355b07aa8f88b2b1bc6b60a94e6cf7a318",
+      "actual": "f205a8adb8d58d0ddc7ed93710bfeb355b07aa8f88b2b1bc6b60a94e6cf7a318",
+      "ok": true
+    },
+    {
+      "path": "README.md",
+      "expected": "6fccabc3cb8b66fa08f05f4dc9142286018513d5c4adcd76373a3faca7b57524",
+      "actual": "6fccabc3cb8b66fa08f05f4dc9142286018513d5c4adcd76373a3faca7b57524",
+      "ok": true
+    },
+    {
+      "path": "REVIEW.md",
+      "expected": "79700b4d86c154c7cc783b20cb508ee8935df6b41c8a35a0b90d430dda4ac5fe",
+      "actual": "79700b4d86c154c7cc783b20cb508ee8935df6b41c8a35a0b90d430dda4ac5fe",
+      "ok": true
+    },
+    {
+      "path": "artifact_integrity.json",
+      "expected": "9b0799117c537448d7674c3343acd8b390c047816392c9c1794a6d7d3f77e6f2",
+      "actual": "9b0799117c537448d7674c3343acd8b390c047816392c9c1794a6d7d3f77e6f2",
+      "ok": true
+    },
+    {
+      "path": "backend.xml",
+      "expected": "11d6fa08ca14ec1c6490ddbf5c6eff66c7657e4878e93e4c46ed90c38fc4a304",
+      "actual": "11d6fa08ca14ec1c6490ddbf5c6eff66c7657e4878e93e4c46ed90c38fc4a304",
+      "ok": true
+    },
+    {
+      "path": "backend_metadata.json",
+      "expected": "eb258be9c13f51ea163db7ae9f13644ac1c1f7c26321fa85ee41fa2159517fb1",
+      "actual": "eb258be9c13f51ea163db7ae9f13644ac1c1f7c26321fa85ee41fa2159517fb1",
+      "ok": true
+    },
+    {
+      "path": "backend_metric_review.json",
+      "expected": "1903609b5f1ec9ae9f44289046ddc167cf8a218d83207abfd8afab69ad9523d3",
+      "actual": "1903609b5f1ec9ae9f44289046ddc167cf8a218d83207abfd8afab69ad9523d3",
+      "ok": true
+    },
+    {
+      "path": "browser_probe.cjs",
+      "expected": "dacf3d383d206d7df433e59e58056c63b21969d3100c5bf166b01fa4ca60943d",
+      "actual": "dacf3d383d206d7df433e59e58056c63b21969d3100c5bf166b01fa4ca60943d",
+      "ok": true
+    },
+    {
+      "path": "browser_probe.json",
+      "expected": "97ef2078257cdeff8ec84af77e9fc0f115ab215cc6a3fa7c82b00210d7753bbf",
+      "actual": "97ef2078257cdeff8ec84af77e9fc0f115ab215cc6a3fa7c82b00210d7753bbf",
+      "ok": true
+    },
+    {
+      "path": "dashboard_all_reads_failed.png",
+      "expected": "30b4e19ae83de6a32cfeaa2fdfe6f54b097afc0234cf88624a51b37dd2022a79",
+      "actual": "30b4e19ae83de6a32cfeaa2fdfe6f54b097afc0234cf88624a51b37dd2022a79",
+      "ok": true
+    },
+    {
+      "path": "frontend_build.log",
+      "expected": "9d09b322faf16519a235889a56660616e9d9a1cacb66233b68dab60037d090aa",
+      "actual": "9d09b322faf16519a235889a56660616e9d9a1cacb66233b68dab60037d090aa",
+      "ok": true
+    },
+    {
+      "path": "frontend_build_metadata.json",
+      "expected": "c678430c0c39f7f7f9d62c529d8abf195e88625b64b1408dbf927f09164f7953",
+      "actual": "c678430c0c39f7f7f9d62c529d8abf195e88625b64b1408dbf927f09164f7953",
+      "ok": true
+    },
+    {
+      "path": "frontend_contract_probe.cjs",
+      "expected": "9ab5c50414aa4a7f552ec3e9fd66d4e9e2b3b22894e5a58e2baedc2c202896ad",
+      "actual": "9ab5c50414aa4a7f552ec3e9fd66d4e9e2b3b22894e5a58e2baedc2c202896ad",
+      "ok": true
+    },
+    {
+      "path": "frontend_contract_probe.json",
+      "expected": "d8e51911ee04a3ba336fd60e29a5b645f648ef3201455da99c859c715ba367eb",
+      "actual": "d8e51911ee04a3ba336fd60e29a5b645f648ef3201455da99c859c715ba367eb",
+      "ok": true
+    },
+    {
+      "path": "frontend_records_review.md",
+      "expected": "01d2d0e7fdbec3dc2d61ec3f6d0af08aa9199a265f4ecdab0ef341843fdc1468",
+      "actual": "01d2d0e7fdbec3dc2d61ec3f6d0af08aa9199a265f4ecdab0ef341843fdc1468",
+      "ok": true
+    },
+    {
+      "path": "frontend_tests.log",
+      "expected": "2c1dd476bf292f416819806216ea05f5c63d145b905b9d29c8aa68f4b2539676",
+      "actual": "2c1dd476bf292f416819806216ea05f5c63d145b905b9d29c8aa68f4b2539676",
+      "ok": true
+    },
+    {
+      "path": "frontend_tests_metadata.json",
+      "expected": "e3ee9ae78345d5b50794ea6138b0219e597c88959a01b26b3cba0d85d67810fc",
+      "actual": "e3ee9ae78345d5b50794ea6138b0219e597c88959a01b26b3cba0d85d67810fc",
+      "ok": true
+    },
+    {
+      "path": "github_snapshot.json",
+      "expected": "8584f1cbd16b8ac9594e84123f8234c5a9efc571cd083360df9ad65cecb0e0ba",
+      "actual": "8584f1cbd16b8ac9594e84123f8234c5a9efc571cd083360df9ad65cecb0e0ba",
+      "ok": true
+    },
+    {
+      "path": "integration_drawer_blank_counts.png",
+      "expected": "f25bf02eb186ed7c46b7044a9b3714a4a38f97cc2f2d3d6e798e7c58e6b155cd",
+      "actual": "f25bf02eb186ed7c46b7044a9b3714a4a38f97cc2f2d3d6e798e7c58e6b155cd",
+      "ok": true
+    },
+    {
+      "path": "integration_probes.json",
+      "expected": "1661287714b90b0b9cb99774a2f3cabb17b6764fea7a0f0d17a8cb6d001acb7e",
+      "actual": "1661287714b90b0b9cb99774a2f3cabb17b6764fea7a0f0d17a8cb6d001acb7e",
+      "ok": true
+    },
+    {
+      "path": "integration_probes.py",
+      "expected": "5f6c29e20cadabc561e3ff9889215362118a1d31d5bed98acaea647d20bc0f87",
+      "actual": "5f6c29e20cadabc561e3ff9889215362118a1d31d5bed98acaea647d20bc0f87",
+      "ok": true
+    },
+    {
+      "path": "integration_review.md",
+      "expected": "0d69f5a305b19de4c72479d742180897297199832d4512b0f48167572acdcd29",
+      "actual": "0d69f5a305b19de4c72479d742180897297199832d4512b0f48167572acdcd29",
+      "ok": true
+    },
+    {
+      "path": "integrations_unavailable_blank_counters.png",
+      "expected": "a6d4e601fcbdf1b1ab123f70ff49ddeeb4aaddc3d250499523d0521d91c9ea18",
+      "actual": "a6d4e601fcbdf1b1ab123f70ff49ddeeb4aaddc3d250499523d0521d91c9ea18",
+      "ok": true
+    },
+    {
+      "path": "jest_summary.json",
+      "expected": "a147cf2cd1db19bf03d715276d72752fe387c5aa9d53da0dc7b8801e2aafc6d2",
+      "actual": "a147cf2cd1db19bf03d715276d72752fe387c5aa9d53da0dc7b8801e2aafc6d2",
+      "ok": true
+    },
+    {
+      "path": "metric_failure_probe.json",
+      "expected": "6e7d1deb869dba5683152852a607da3ab48259efa43befbb88a895ffc4ba7272",
+      "actual": "6e7d1deb869dba5683152852a607da3ab48259efa43befbb88a895ffc4ba7272",
+      "ok": true
+    },
+    {
+      "path": "metric_failure_probe.py",
+      "expected": "27eb3afde5e5067ef6e21c96034eb81a2145a9a943e5c208ef706c1951750306",
+      "actual": "27eb3afde5e5067ef6e21c96034eb81a2145a9a943e5c208ef706c1951750306",
+      "ok": true
+    },
+    {
+      "path": "mobile_kpi_unavailable.png",
+      "expected": "775c06a4045e2de678174e71a53a525dfe1a51079b736813847c734aee777cc8",
+      "actual": "775c06a4045e2de678174e71a53a525dfe1a51079b736813847c734aee777cc8",
+      "ok": true
+    },
+    {
+      "path": "pr416_snapshot.json",
+      "expected": "c1c202d2fad3b467b3017fb2d010c430add3272a25c12210906ac68f69d6426a",
+      "actual": "c1c202d2fad3b467b3017fb2d010c430add3272a25c12210906ac68f69d6426a",
+      "ok": true
+    },
+    {
+      "path": "reports_partial_missing_freshness.png",
+      "expected": "03de6be456a8f7f6911cdb62083174b79c0c2eaab38957fea47f348831b96789",
+      "actual": "03de6be456a8f7f6911cdb62083174b79c0c2eaab38957fea47f348831b96789",
+      "ok": true
+    },
+    {
+      "path": "run_frontend_checks.py",
+      "expected": "3377b7ceac717829520d87ae65276d8fa98c754314888916656231f69aec4033",
+      "actual": "3377b7ceac717829520d87ae65276d8fa98c754314888916656231f69aec4033",
+      "ok": true
+    },
+    {
+      "path": "run_guards.py",
+      "expected": "bd6513388246effc110b24a3cb3321f9ac270cb1c5e2a1ccac02c1931b6bf9a5",
+      "actual": "bd6513388246effc110b24a3cb3321f9ac270cb1c5e2a1ccac02c1931b6bf9a5",
+      "ok": true
+    },
+    {
+      "path": "source_identity.json",
+      "expected": "7dee0a3f6947f819ff9752ffbe24aaae0c319d8e31d69b2f6bedf8ea85aaaa5f",
+      "actual": "7dee0a3f6947f819ff9752ffbe24aaae0c319d8e31d69b2f6bedf8ea85aaaa5f",
+      "ok": true
+    },
+    {
+      "path": "validation_summary.json",
+      "expected": "43ff073651844db47112125ec3613978bc80ed66341c4061e49414dc540d61ab",
+      "actual": "43ff073651844db47112125ec3613978bc80ed66341c4061e49414dc540d61ab",
+      "ok": true
+    }
+  ]
+}

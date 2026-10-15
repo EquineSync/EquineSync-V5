@@ -1,0 +1,37 @@
+{
+  "head": "0fc1595df0102c971ff15c6976a4e67334fa4b80",
+  "base": "ba6fc6482ffecace19a718a4ebc11aa3182531c1",
+  "tree": "10676567e2cf9359d32b4e23b544b6684d58772f",
+  "status": "",
+  "diff_names": [
+    "M\tdocs/admin_portal/APG_BACKLOG.csv",
+    "M\tdocs/admin_portal/HANDOFF.md",
+    "A\tdocs/admin_portal/PACKET_P01-C_ADM-003.md",
+    "A\tdocs/admin_portal/evidence/P01-C/P01-C_BUILD_RECORD_2026-10-15.md",
+    "A\tdocs/admin_portal/evidence/P01-C/P01-C_PREVIEW_MFA_STEP_2026-10-15.jpg",
+    "A\tdocs/admin_portal/reviews/codex_pr414_approval_bb4ec31_2026-10-15/CLAUDE_FOLLOWUP.md",
+    "A\tdocs/admin_portal/reviews/codex_pr414_approval_bb4ec31_2026-10-15/README.md",
+    "A\tdocs/admin_portal/reviews/codex_pr414_approval_bb4ec31_2026-10-15/REVIEW.md",
+    "A\tdocs/admin_portal/reviews/codex_pr414_approval_bb4ec31_2026-10-15/SHA256SUMS",
+    "A\tdocs/admin_portal/reviews/codex_pr414_approval_bb4ec31_2026-10-15/artifact_integrity.json",
+    "A\tdocs/admin_portal/reviews/codex_pr414_approval_bb4ec31_2026-10-15/github_snapshot.json",
+    "A\tdocs/admin_portal/reviews/codex_pr414_approval_bb4ec31_2026-10-15/guards.xml",
+    "A\tdocs/admin_portal/reviews/codex_pr414_approval_bb4ec31_2026-10-15/guards_metadata.json",
+    "A\tdocs/admin_portal/reviews/codex_pr414_approval_bb4ec31_2026-10-15/pr413_merge_snapshot.json",
+    "A\tdocs/admin_portal/reviews/codex_pr414_approval_bb4ec31_2026-10-15/records_review.json",
+    "A\tdocs/admin_portal/reviews/codex_pr414_approval_bb4ec31_2026-10-15/run_checks.py",
+    "A\tdocs/admin_portal/reviews/codex_pr414_approval_bb4ec31_2026-10-15/source_identity.json",
+    "A\tdocs/admin_portal/reviews/codex_pr414_approval_bb4ec31_2026-10-15/validation_summary.json",
+    "M\tfrontend/src/pages/admin/AdminLogin.jsx",
+    "A\tfrontend/src/pages/admin/AdminLogin.test.jsx"
+  ],
+  "runtime_files_changed": [
+    "frontend/src/pages/admin/AdminLogin.jsx"
+  ],
+  "hashes": {
+    "frontend/src/pages/admin/AdminLogin.jsx": "0bd7fa5d2185bb1a2849818e383181f689328fc03b81d69136436978cc95ee16",
+    "frontend/src/pages/admin/AdminLogin.test.jsx": "6e1acebb84a4c041ed4d1a21dfab5d1e6496c287a225635c42707a0f9573b2dc",
+    "frontend/src/context/AuthContext.jsx": "2991b46f4037cc9bb91d1a745ab42342537c6b27d2fd4bbf8baf56a351c3541d",
+    "backend/routes/auth.py": "55dc5dd6f56a8d5e984e3f8957e2b822bc49129420896170ff615997392ff54c"
+  }
+}

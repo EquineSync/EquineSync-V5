@@ -1,0 +1,160 @@
+{
+  "verdict": "REWORK",
+  "reviewed_head": "89551b48fb08d366ff493ad315417f1cab6d479a",
+  "base": "907e9af944b867d0488bd186a6d2544d382ae34c",
+  "review_date_local": "2026-10-14",
+  "timezone": "America/Chicago",
+  "github_snapshot_at_utc": "2026-10-15T00:07:42.803422+00:00",
+  "github_snapshot": {
+    "autoMergeRequest": null,
+    "baseRefOid": "907e9af944b867d0488bd186a6d2544d382ae34c",
+    "headRefOid": "89551b48fb08d366ff493ad315417f1cab6d479a",
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-15T00:01:48Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38657520033/job/116170701287",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-15T00:00:53Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-15T00:07:26Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38657520033/job/116170701296",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-15T00:00:53Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-15T00:02:54Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38657520033/job/116170700833",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-15T00:00:53Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-15T00:02:39Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38657520033/job/116170701305",
+        "name": "Frontend build",
+        "startedAt": "2026-10-15T00:00:53Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-15T00:02:09Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/HGFnufZcLJLFKaCjnMz9tUPcjX7A"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-15T00:02:10Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-15T00:02:10Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ],
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/410"
+  },
+  "pr409_merge_snapshot": {
+    "mergeCommit": {
+      "oid": "907e9af944b867d0488bd186a6d2544d382ae34c"
+    },
+    "mergedAt": "2026-10-14T20:54:39Z",
+    "reviews": [
+      {
+        "id": "PRR_kwDOUJ_xk88AAAABSUlGvA",
+        "author": {
+          "login": "prspoon23"
+        },
+        "authorAssociation": "COLLABORATOR",
+        "body": "",
+        "submittedAt": "2026-10-14T20:51:51Z",
+        "includesCreatedEdit": false,
+        "reactionGroups": [],
+        "state": "APPROVED",
+        "commit": {
+          "oid": "f6bffefd706be82036d5f23a9f47252d783a32c9"
+        }
+      }
+    ],
+    "state": "MERGED"
+  },
+  "blocking_findings": [
+    {
+      "id": "R-410-01",
+      "priority": 2,
+      "locations": [
+        "docs/admin_portal/HANDOFF.md:5",
+        "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md:143"
+      ],
+      "claim": "no post-demotion portal 200 for the user",
+      "remedy": "Bound to reported user-ID query matches on stated service/window; preserve original Cowork receipt and add interpretation note in companion record. No new provider queries."
+    }
+  ],
+  "changed_paths": [
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/evidence/P01-A/DIRECTIVE_38_COWORK_RECORD_2026-10-14.md",
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md",
+    "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/CLAUDE_FOLLOWUP.md",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/README.md",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/SHA256SUMS",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/artifact_integrity.json",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/guards.xml",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/guards_metadata.json",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/review_evidence.json"
+  ],
+  "changed_file_sha256": {
+    "docs/admin_portal/HANDOFF.md": "25a1e7a3cba1d2ca36fe28978f09fc4b6956cb55da6eac6dd5584e3a8ba58464",
+    "docs/admin_portal/evidence/P01-A/DIRECTIVE_38_COWORK_RECORD_2026-10-14.md": "0a3e0506135c26acba021da902a2533c178fb60169c38cdac534c6194c718884",
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md": "215bee25495d7ea6c14f14e5037752574c9d0b2bf30e2d5b0a78b4120cddf21d",
+    "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md": "9fb9c58965d8895d5e2754fbc3d8e8f6dc7432aeab39c7ce4ad8a23e5ba54481",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/CLAUDE_FOLLOWUP.md": "8d117fbc1ad954b532c68c4ea8f6c6dd7c964f0baa4366576761b939bef0bb53",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/README.md": "6f0bd2b2486f93338c78a4fbf7abecfa66fa64ef72e771c83b9875c8eb881f4c",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/REVIEW.md": "34a4217a3081c60c1fdc75459ac9d21f25ca1eee83d25ed3494bc5e0e061f1d9",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/SHA256SUMS": "81e719881fa832bb68551542b583be020b1d73dca24610b1cf165ce5a59ed4d7",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/artifact_integrity.json": "f567d4316c8bbf1bf56a37e3d4a4e75c2c500623a710261a3735acb8c03ced74",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/guards.xml": "973cfe54cb94aabcdd6df6d093ed47e55951e88a335376df613193f7c05d5bcf",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/guards_metadata.json": "323bd2b4024728842004f9e5cfbf6e92c69ea1e0b7c78f4b0f1c083c95979f3c",
+    "docs/admin_portal/reviews/codex_pr409_approval_f6bffef_2026-10-14/review_evidence.json": "413444f13e66feedf684063e4789ae5de64642b4b106a15cfaaf15aa1ae65281"
+  },
+  "test_result": {
+    "passed": 14,
+    "warnings": 4,
+    "seconds": 34.11,
+    "exit_code": 0,
+    "temporary_database_cleanup_completed": true
+  },
+  "diff_check": "PASS",
+  "repo_clean": true,
+  "independent_provider_read": false,
+  "new_staging_run": false,
+  "positive_log_consistency": "PASS within reported source limits",
+  "original_founder_paste_byte_comparison": "not available; unchanged-filing claim builder-attested",
+  "preserved_boundaries": [
+    "Directive 38B received",
+    "Original run JSON unchanged",
+    "Audit persistence unchecked",
+    "No browser-flow pass",
+    "D-03/P01-I/APG-01 open",
+    "P01-A accepted and ADM-002 complete unchanged"
+  ]
+}

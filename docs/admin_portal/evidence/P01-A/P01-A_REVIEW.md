@@ -34,8 +34,8 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 
 ## Status
 
-- **ADM-002:** In progress. The code is merged and on staging. **Staging specimens are pending** (plan revision 4 and the bounded script were technically APPROVED by Codex at `e21aed4`: 33 script tests, 63 focused checks. Staging capture is pending the access listed in the plan; evidence not yet collected), and so is Founder acceptance of the packet.
-- **APG-01:** open.
+- **ADM-002:** **Complete for its original Assist secret-exposure fix.** Founder accepted P01-A on 14 Oct 2026 within the reviewed scope and documented evidence limitations (D-15; record below). Code `b7d39b1`; staging tooling `3ae9b7f`; staging capture 13 Oct 18:23Z; evidence approved by Codex at `de7124c`. The sender evidence stays bounded as recorded: not proof that no mail was attempted. **P01-I / F-P01A-1 stays open**, owner and acceptance criteria unchanged; required before APG-01 closes and before ADM-011 or the broader sensitive-read workflow is considered complete.
+- **APG-01:** open (P01-I and the other APG-01 tasks remain).
 
 ## Codex delta review of the records follow-up #401: REWORK (13 Oct 2026)
 
@@ -100,3 +100,48 @@ Builder: Claude Code. Reviewer: Codex. Any AI review is technical only: it is no
 | Stored copy | `reviews/codex_pr401_approval_e21aed4_2026-10-13/` (Codex `SHA256SUMS.txt` 12/12 OK) |
 | Founder | "Founder approves above actions" (13 Oct 2026): merge #401 under the standing method; run the bounded staging capture when access is available; return the evidence to Codex |
 | Records-only delta after approval | current pointers updated to plan revision 4 / 33 script tests / 63 focused checks (HANDOFF, this file, ADM-002 row); approval stored. **No runtime change.** |
+
+## Codex review of PR #402 at `7d125f6`: functional specimens pass; REWORK limited to R-E01 (13 Oct 2026)
+
+| Item | Value |
+|---|---|
+| Reviewed | `7d125f6ff0125ed9b95658e88e111ee04fa8082d` (base `3ae9b7f`) |
+| Result | Functional staging specimens **pass technical review within stated limits**: the 13 saved checks recompute identically; sessions and cleanup are consistent; script identity is confirmed; 14 guard tests passed; 71 checksum entries verified. **REWORK limited to R-E01**: the absolute "no mail activity / no mail attempted" wording. Nonblocking: N-E01 (stale pointers), N-E02 ("no such account" should read 401 with cause not established), N-E03 (helper roles) |
+| Merge timing | #402 was approved on GitHub and squash auto-merged as `6a5c336` (19:09:15Z) **before** this review arrived, so the uncorrected wording reached `main`. The tree equals the reviewed `7d125f6`. The corrections land in the follow-up PR |
+| Stored copy | `reviews/codex_pr402_7d125f6_2026-10-13/` (Codex `SHA256SUMS.txt` 15/15 OK) |
+| Dispositions | R-E01: bounded wording in the specimen record, HANDOFF and ADM-002; sanitized connector receipt `P01-A_STAGING_LOG_RECEIPT_2026-10-13.md` (retrieved 19:10:07–19:10:18Z; 5 queries, all `hasMore: false`). N-E01: current pointers updated (historical entries kept). N-E02: both 401s recorded with cause not established. N-E03: helper roles separated (capture launcher vs provisioning, Render lookup, superseded log helper; archiving is not reuse approval). The three manifests are byte-for-byte unchanged |
+
+## Codex approval of #403 at `de7124c`: APPROVED (13 Oct 2026). Current
+
+| Item | Value |
+|---|---|
+| Reviewed | `de7124c54b4c968863e46661467e4edadaae3783` |
+| Decision | **APPROVED** records delta: R-E01, N-E02 and N-E03 resolved; N-E01 substantively resolved (two pointer labels fixed in the records-only commit that follows). No blocking findings. P01-A is ready for the Founder's packet-acceptance decision within the reviewed scope |
+| Codex checks | 14 guard tests passed; 86 stored checksum entries verified; script, runtime code, tests and the three staging manifests unchanged |
+| Log receipt | Accepted as bounded, builder-retrieved evidence; must not be restated as proof that no mail was attempted |
+| Stored copy | `reviews/codex_pr403_approval_de7124c_2026-10-13/` (Codex `SHA256SUMS.txt` 13/13 OK) |
+| Not implied | Founder packet acceptance, APG-01 closure, production authority, or any decision about the staging operator `UAT_PLATFORM_LOGIN_GATE_D` (support_admin, no MFA; D-03 open) |
+
+## #403 merge and Founder packet acceptance (14 Oct 2026). Current
+
+| Item | Value |
+|---|---|
+| #403 merge | Squash auto-merge pinned to the final head `d9ee66e` (Founder: "Use squash auto-merge at d9ee66e"); GitHub merged it as `2614072`. `git diff d9ee66e 2614072` is empty: main's tree equals the approved head |
+| Founder decision | "Founder accepts P01-A within the reviewed scope and documented evidence limitations" (14 Oct 2026, builder session). Recorded as D-15 in `APG_DECISION_LOG.md` |
+| Effect | ADM-002 complete for its original Assist secret-exposure fix. The original evidence, the three manifests and the bounded mail conclusion are unchanged |
+| Still open | P01-I / F-P01A-1 (`PACKET_P01-I_F-P01A-1.md`, owner and acceptance criteria unchanged): required before APG-01 closes and before ADM-011 or the broader sensitive-read workflow is considered complete |
+| Not implied | APG-01 closure, production promotion, MFA policy (D-03), or the staging-operator decision |
+
+## Staging operator demoted and verified; verifier #408 (14 Oct 2026). Current
+
+| Item | Value |
+|---|---|
+| Founder decision | D-16 (13 Oct 2026): demote `UAT_PLATFORM_LOGIN_GATE_D` on Gate D app-development only, keep the account and vault item, verify and record |
+| Demotion | 13 Oct, Founder ran the helper: `support_admin` → none through the audited bootstrap (`admin.platform_role.bootstrap`); sessions ended (`admin.staging_operator.sessions_ended`); the helper's own 403 check did not run (newline bug) |
+| Verifier | `backend/scripts/apg_staging_operator_verify.py`, PR #408. Codex: REWORK at `f473cd3` (R-V01 to R-V04), REWORK at `d37759b` (R-V02/R-V03 remaining cases), **APPROVED at `c654f05`**. Squash auto-merge pinned to `c654f05`; merged as `a0abf68`, `git diff c654f05 a0abf68` empty. Packs: `reviews/codex_pr408_rework_f473cd3_2026-10-14/`, `reviews/codex_pr408_delta_rework_d37759b_2026-10-14/`, `reviews/codex_pr408_approval_c654f05_2026-10-14/` (13/13, 14/14 and 13/13 checksums OK) |
+| Verification | 14 Oct 13:59:21Z to 13:59:24Z, Founder ran the launcher at `a0abf68`: all 18 checks PASS, exit 0; no platform role before or after; `/api/admin/portal/me` 403, `/api/admin/portal/assist/search` 403; sign-out 200, session confirmed revoked; 0 new active sessions. Record `STAGING_OPERATOR_DEMOTION_2026-10-14.md`, summary `STAGING_OPERATOR_DEMOTION_VERIFY_329a0c37_2026-10-14.json` |
+| Directive 38B | Received 14 Oct, filed unchanged as `DIRECTIVE_38_COWORK_RECORD_2026-10-14.md`: the server's application log shows exactly one login 200, the two portal 403s and one logout 200 for the run; Cowork reported no matching `/api/admin/portal/...` 200 lines in a user-ID full-text search on the service from 13 Oct 18:23:38Z through 14 Oct 20:54Z, a bounded search result (interpretation note in `STAGING_OPERATOR_DEMOTION_2026-10-14.md`, Part B). Agrees with the script's summary; says nothing about audit-row persistence |
+| #409 records | Codex: REWORK at `cba8d8c` (R-409-01: audit writes attempted, not verified), **APPROVED at `f6bffef`**. Squash auto-merge pinned to `f6bffef` after the Founder's GitHub approval; merged as `907e9af`, `git diff f6bffef 907e9af` empty. Packs: `reviews/codex_pr409_rework_cba8d8c_2026-10-14/` (9/9), `reviews/codex_pr409_approval_f6bffef_2026-10-14/` (7/7) |
+| #410 records | Codex: REWORK at `89551b4` (R-410-01: bound the negative-log claim), **APPROVED at `a3a5777`**. Squash auto-merge pinned to `a3a5777` after the Founder's GitHub approval; merged as `f226afe`, single parent `907e9af`, `git diff a3a5777 f226afe` empty. Packs: `reviews/codex_pr410_rework_89551b4_2026-10-14/` (8/8), `reviews/codex_pr410_approval_a3a5777_2026-10-14/` (7/7) |
+| P01-I | **Complete.** Built 14 Oct 2026: `minor_status` added to `horse_owner_user`'s inclusion projection; classification policy unchanged; MI-1..MI-6 tests plus the P01-A QL-5 and real-server pins updated to add only that field. Codex **APPROVED at `97e7f54`** (#411); squash auto-merge pinned to `97e7f54` after the Founder's GitHub approval; merged as `4b5af4c`, single parent `f226afe`, `git diff 97e7f54 4b5af4c` empty. Founder accepted 14 Oct 2026 (D-17). Pack: `reviews/codex_pr411_approval_97e7f54_2026-10-14/`. Record: `evidence/P01-I/P01-I_BUILD_RECORD_2026-10-14.md` |
+| Not implied | MFA policy (D-03), any role restoration, APG-01 closure, production promotion |

@@ -160,6 +160,17 @@ def test_repository_holds_no_stead_component():
                "backend/scripts/stead_accession.py", "backend/tests/test_service_register_and_stead.py",
                # the Codex APG-00 review evidence names this test module's tests; kept byte-exact for its checksum
                "docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_Evidence_2026-10-13.json",
+               # Codex #403 approval evidence cites backend/scripts/stead_gate_d_capture.py by path (byte-exact)
+               "docs/admin_portal/reviews/codex_pr403_approval_de7124c_2026-10-13/preservation_review.py",
+               "docs/admin_portal/reviews/codex_pr403_approval_de7124c_2026-10-13/preservation_review.json",
+               "docs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/jest_summary.json",
+               "docs/admin_portal/reviews/codex_pr415_approval_8c3d40d_2026-10-15/artifact_and_r41502_review.json",
+               # Codex #416 approval: its review of these guard exceptions quotes the guarded term (byte-exact)
+               "docs/admin_portal/reviews/codex_pr416_approval_6c65ce6_2026-10-15/pack_guard_review.json",
+               # Codex #417 final-head approval: its allowlist integrity review quotes the guarded term (byte-exact)
+               "docs/admin_portal/reviews/codex_pr417_final_head_approval_6b6a0fc_2026-10-15/integrity_review.json",
+               "docs/admin_portal/reviews/codex_pr403_approval_de7124c_2026-10-13/"
+               "EquineSync_PR403_Codex_Approval_de7124c_Evidence_2026-10-13.json",
                # the authorized implementation (FD-2026-09-20-29)
                "frontend/src/lib/steadPolicy.js", "frontend/src/lib/steadPolicy.test.js",
                "frontend/src/components/stead/Stead.jsx", "frontend/src/components/stead/stead.css",

@@ -1,0 +1,68 @@
+{
+  "stored_pack_checks": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "sha256": "5368dc7b6f0fcb787b0d91e2737f0be16c58ce0cb5e0bf9ccc96413a6622bd74",
+      "matches": true
+    },
+    {
+      "file": "README.md",
+      "sha256": "8bb5f4170537465a4c2adbb1cb151f2da55de518e2a08aa07b6f0c7a2680acd9",
+      "matches": true
+    },
+    {
+      "file": "REVIEW.md",
+      "sha256": "1641eb8951d145b3a5d1aa4c89996b7a406766ca15efc760ef552dcad1118ec4",
+      "matches": true
+    },
+    {
+      "file": "artifact_integrity.json",
+      "sha256": "fa7b9fecb6a5ffaf91c379b109d9d9e422db92a51f5799033b9ac24e2bcfd023",
+      "matches": true
+    },
+    {
+      "file": "github_snapshot.json",
+      "sha256": "184c3a3de126554312a6f94adfdff3038f33d58997d8d31e49d451b4fd9cd06c",
+      "matches": true
+    },
+    {
+      "file": "guards.xml",
+      "sha256": "d7c87ba579a5de2a20e3d141ebcd4fe1aa7d6decfbcbfb8ca40d9c61513715b2",
+      "matches": true
+    },
+    {
+      "file": "guards_metadata.json",
+      "sha256": "dd156628ce8eda842ba9ea566ea82e4fa10c6d5bbe96af068623285cf7dbd169",
+      "matches": true
+    },
+    {
+      "file": "pr413_merge_snapshot.json",
+      "sha256": "e023faf4d36999f05193f3ecae78aa727b01f5c02b53091bdcf39e03b4cf876e",
+      "matches": true
+    },
+    {
+      "file": "records_review.json",
+      "sha256": "0ac795db9301b2794a76baf7a39cb449a7ab2b44cd493586a5c37691128bd6ca",
+      "matches": true
+    },
+    {
+      "file": "run_checks.py",
+      "sha256": "bd6513388246effc110b24a3cb3321f9ac270cb1c5e2a1ccac02c1931b6bf9a5",
+      "matches": true
+    },
+    {
+      "file": "source_identity.json",
+      "sha256": "e2db0b9fcd3addf682c08d7ac2dc55886a73b9a6937d719bc5ad8bbdf069ff39",
+      "matches": true
+    },
+    {
+      "file": "validation_summary.json",
+      "sha256": "6da4588ddfab7c836cc0f2ebbcba983479df391f7057174560556800a511d288",
+      "matches": true
+    }
+  ],
+  "all_match": true,
+  "approved_tree": "97a69713603f699c64907c324985afe9b28121be",
+  "merge_tree": "97a69713603f699c64907c324985afe9b28121be",
+  "parent": "aa74b00e4e06de8930cacd83487a8b48116ef91d"
+}

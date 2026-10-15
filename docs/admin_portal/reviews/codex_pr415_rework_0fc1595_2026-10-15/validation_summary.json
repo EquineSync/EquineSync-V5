@@ -1,0 +1,132 @@
+{
+  "verdict": "REWORK",
+  "head": "0fc1595df0102c971ff15c6976a4e67334fa4b80",
+  "base": "ba6fc6482ffecace19a718a4ebc11aa3182531c1",
+  "auto_merge": null,
+  "frontend": {
+    "numPassedTestSuites": 70,
+    "numTotalTestSuites": 70,
+    "numPassedTests": 278,
+    "numFailedTests": 0,
+    "numPendingTests": 0,
+    "success": true
+  },
+  "guards": {
+    "head": "0fc1595df0102c971ff15c6976a4e67334fa4b80",
+    "repo": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00",
+    "command": [
+      "/Users/rianray/EquineSync-V5/.venv/bin/python",
+      "-m",
+      "pytest",
+      "backend/tests/test_service_register_and_stead.py",
+      "backend/tests/test_platform_role_isolation.py",
+      "-m",
+      "not live",
+      "-q",
+      "-rA",
+      "-p",
+      "no:cacheprovider",
+      "--basetemp",
+      "/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr415_review_0fc1595/records_tmp",
+      "--junitxml",
+      "/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr415_review_0fc1595/records.xml"
+    ],
+    "environment": {
+      "HOME": "/Users/rianray",
+      "PATH": "/Users/rianray/.local/bin:/Library/Frameworks/Python.framework/Versions/3.14/bin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/rianray/.codex/tmp/arg0/codex-arg037gG8P:/Users/rianray/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/Users/rianray/.maestro-runner/bin:/Users/rianray/.npm-global/bin:/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home/bin:/Users/rianray/.local/bin:/Library/Frameworks/Python.framework/Versions/3.14/bin:/Users/rianray/.docker/bin:/Users/rianray/Library/Android/sdk/platform-tools:/Users/rianray/Library/Android/sdk/cmdline-tools/latest/bin:/Users/rianray/.maestro/bin:/Users/rianray/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/Applications/ChatGPT.app/Contents/Resources:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:/Users/rianray/.docker/bin",
+      "TMPDIR": "/var/folders/q2/jsclmbv91tgdh8lns8pd2pdm0000gn/T/",
+      "LANG": "C.UTF-8",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+      "PYTHONPATH": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend:/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/backend/tests:/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr415_review_0fc1595",
+      "APP_ENV": "test",
+      "DB_NAME": "equinesync_test_codex_delta_ecccc768cf424ffbaa047e0cc06e2ce9",
+      "MONGO_URL": "mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=5000",
+      "JWT_SECRET": "equinesync-test-jwt-secret-not-for-production-use",
+      "RATE_LIMIT_ENABLED": "false",
+      "RESEND_API_KEY": "",
+      "STRIPE_API_KEY": "",
+      "STRIPE_WEBHOOK_SECRET": "",
+      "TWILIO_SMS_ENABLED": "false",
+      "AUTO_SEED": "false",
+      "AUTO_SEED_ENABLED": "false",
+      "PYTHON_DOTENV_DISABLED": "1",
+      "REACT_APP_BACKEND_URL": "http://127.0.0.1:1",
+      "DISABLE_DUNNING_TICK": "true",
+      "DISABLE_AUTO_NUDGES": "true",
+      "DISABLE_CARE_REMINDERS": "true",
+      "DISABLE_BARN_RECURRING_AUTOMATION": "true",
+      "DISABLE_PROVIDER_INVOICE_AUTOMATION": "true",
+      "DISABLE_OWNER_WEEKLY_RECAP": "true",
+      "DISABLE_RETENTION_JOB": "true",
+      "DISABLE_NOTIFICATIONS": "true",
+      "DISABLE_TASK_MATERIALIZER": "true",
+      "DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER": "true",
+      "DISABLE_OWNER_DIGEST": "true",
+      "DISABLE_COMMUNITY_HELP_ESCALATION": "true"
+    },
+    "started_utc": "2026-10-15T08:08:22.283737+00:00",
+    "scope": "Local MongoDB only; isolated synthetic database; providers disabled",
+    "source_kind": "Existing clean checkout",
+    "exit_code": 0,
+    "primary_synthetic_database_removed": true,
+    "mongo_version": "8.0.26",
+    "finished_utc": "2026-10-15T08:08:34.773920+00:00"
+  },
+  "production_build": {
+    "command": [
+      "node",
+      "/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr415_review_0fc1595/frontend/node_modules/@craco/craco/dist/bin/craco.js",
+      "build"
+    ],
+    "exit_code": 0,
+    "seconds": 187.39,
+    "source": "frontend git archive of 0fc1595; shared preinstalled node_modules",
+    "environment": {
+      "HOME": "/Users/rianray",
+      "PATH": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/rianray/.maestro-runner/bin:/Users/rianray/.npm-global/bin:/Users/rianray/.npm-global/bin:/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home/bin:/Users/rianray/.local/bin:/Library/Frameworks/Python.framework/Versions/3.14/bin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/rianray/.codex/tmp/arg0/codex-arg037gG8P:/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/rianray/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/Users/rianray/.maestro-runner/bin:/Users/rianray/.npm-global/bin:/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home/bin:/Users/rianray/.local/bin:/Library/Frameworks/Python.framework/Versions/3.14/bin:/Users/rianray/.docker/bin:/Users/rianray/Library/Android/sdk/platform-tools:/Users/rianray/Library/Android/sdk/cmdline-tools/latest/bin:/Users/rianray/.maestro/bin:/Users/rianray/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/Applications/ChatGPT.app/Contents/Resources:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:/Users/rianray/.docker/bin:/Users/rianray/Library/Android/sdk/platform-tools:/Users/rianray/Library/Android/sdk/cmdline-tools/latest/bin:/Users/rianray/.maestro/bin",
+      "TMPDIR": "/var/folders/q2/jsclmbv91tgdh8lns8pd2pdm0000gn/T/",
+      "LANG": "C.UTF-8",
+      "CI": "true",
+      "REACT_APP_BACKEND_URL": "http://127.0.0.1:4315",
+      "REACT_APP_POSTHOG_KEY": "",
+      "REACT_APP_SENTRY_DSN": "",
+      "BUILD_PATH": "/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr415_review_0fc1595/build",
+      "GENERATE_SOURCEMAP": "false",
+      "BROWSER": "none"
+    }
+  },
+  "browser": {
+    "cases": 6,
+    "page_errors": 0,
+    "console_errors": "Two expected 401 resource messages from synthetic failure cases; no other console errors",
+    "external_network": "All browser requests outside localhost intercepted before network",
+    "result": "R-415-01 reproduced; remaining tested flows behaved as recorded"
+  },
+  "findings": [
+    {
+      "id": "R-415-01",
+      "priority": "P2",
+      "title": "Disable Start over while verification is pending",
+      "file": "frontend/src/pages/admin/AdminLogin.jsx",
+      "line": 227
+    },
+    {
+      "id": "R-415-02",
+      "priority": "P3",
+      "title": "Bound the trusted-device claims to what changed",
+      "files": [
+        "frontend/src/pages/admin/AdminLogin.jsx:97",
+        "docs/admin_portal/PACKET_P01-C_ADM-003.md:28",
+        "docs/admin_portal/APG_BACKLOG.csv:4",
+        "docs/admin_portal/HANDOFF.md:5"
+      ]
+    }
+  ],
+  "limits": [
+    "Synthetic browser API responses; no live MFA backend request or staging verification",
+    "Existing AuthContext and backend policy unchanged",
+    "Technical review is not Founder acceptance, ADM-003 completion, APG-01 closure, D-03 decision or deployment approval",
+    "Stored #414 checksums verified; original ZIP is dataless and was not hydrated or revalidated"
+  ]
+}
