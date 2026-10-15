@@ -71,8 +71,8 @@ class _Cursor:
             self.rows.sort(key=lambda row: str(_value(row, field) or ""), reverse=direction < 0)
         return self
 
-    async def to_list(self, limit):
-        return [_project(row, self.projection) for row in self.rows[:limit]]
+    async def to_list(self, length=None):
+        return [_project(row, self.projection) for row in self.rows[:length]]
 
 
 class _Collection:
@@ -239,6 +239,12 @@ def test_owner_payment_prepare_is_scoped_and_configuration_only():
 
 def test_quickbooks_export_is_barn_scoped_manifest_not_live_sync():
     client, _db = _client({"id": "admin-1", "barn_id": "barn-1", "role": "admin"})
+    invoice = next(row for row in _db.invoices.rows if row["id"] == "invoice-own")
+    invoice["financial_ledger"] = {
+        "version": "invoice-allocation-ledger-v1", "currency": "USD", "issued_cents": 12000,
+        "entries": [{"id": "external-30", "kind": "external_payment", "amount_cents": 3000,
+                     "currency": "USD", "evidence_reference": "PRIVATE-EXTERNAL-EVIDENCE"}],
+    }
 
     response = client.post("/api/integrations/quickbooks/export", json={
         "include_expenses": True,
@@ -250,7 +256,22 @@ def test_quickbooks_export_is_barn_scoped_manifest_not_live_sync():
     assert body["status"] == "quickbooks_export_ready"
     assert body["provider"] == "quickbooks"
     assert body["content_type"] == "text/csv"
-    assert "before configuring live QuickBooks sync" in body["message"]
+    assert "no QuickBooks sync, profit or processor settlement is implied" in body["message"]
     assert {row["transaction_id"] for row in body["rows"]} == {"expense-own", "invoice-own", "invoice-paid"}
     assert "expense-other" not in str(body)
     assert "invoice-other-barn" not in str(body)
+    # Current manual export separates original invoice amounts from current
+    # receivables and does not call unknown legacy paid amounts collected cash.
+    by_id = {row["transaction_id"]: row for row in body["rows"]}
+    assert by_id["invoice-own"]["issued_service_amount_cents"] == 12000
+    assert by_id["invoice-own"]["remaining_service_amount_cents"] == 9000
+    assert by_id["invoice-own"]["recorded_payment_cents"] == 3000
+    assert "PRIVATE-EXTERNAL-EVIDENCE" not in str(body)
+    assert by_id["invoice-paid"]["issued_service_amount_cents"] == 7500
+    assert by_id["invoice-paid"]["remaining_service_amount_cents"] == 0
+    assert by_id["invoice-paid"]["recorded_payment_cents"] is None
+    assert body["totals"] == [
+        {"transaction_type": "Expense", "currency": "USD", "amount_cents": 4000},
+        {"transaction_type": "Invoice", "currency": "USD", "amount_cents": 19500},
+    ]
+    assert "total_amount" not in body

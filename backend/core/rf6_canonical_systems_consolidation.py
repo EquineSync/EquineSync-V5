@@ -210,7 +210,8 @@ def build_rf6_consolidation(root: Path = ROOT) -> Dict[str, object]:
                     '@router.get("/integrations/placeholders")',
                     '@router.post("/integrations/{provider}/prepare")',
                     "Credentials and webhook configuration are required before live sync is enabled.",
-                    "Use this CSV-compatible manifest for review before configuring live QuickBooks sync.",
+                    "Manual review export; Invoice amount is original issued service value.",
+                    "no QuickBooks sync, profit or processor settlement is implied.",
                     "preview_only",
                 ],
             )

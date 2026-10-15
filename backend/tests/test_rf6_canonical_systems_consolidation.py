@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from core import rf6_canonical_systems_consolidation as consolidation
 from core.rf6_canonical_systems_consolidation import (
     FOUNDER_DECISIONS,
     build_rf6_consolidation,
@@ -94,3 +97,20 @@ def test_rf6_founder_decisions_and_report_boundaries_are_explicit():
     assert "RF6 chooses source-of-truth posture" in rendered
     assert "does not migrate data or hide routes" in rendered
     assert "does not add schemas, auth changes, provider calls, billing mutations" in rendered
+
+
+@pytest.mark.parametrize("boundary", [
+    "Manual review export; Invoice amount is original issued service value.",
+    "no QuickBooks sync, profit or processor settlement is implied.",
+    "Credentials and webhook configuration are required before live sync is enabled.",
+])
+def test_rf6_integration_readiness_requires_explicit_export_and_provider_limits(monkeypatch, boundary):
+    source = _read("backend/routes/backlog.py")
+    assert boundary in source
+    original_read = consolidation._read
+    monkeypatch.setattr(consolidation, "_read", lambda root, path: source.replace(boundary, "")
+                        if path == "backend/routes/backlog.py" else original_read(root, path))
+    report = build_rf6_consolidation(ROOT)
+    rows = {row.domain: row for row in report["rows"]}
+    assert rows["integration_readiness"].status == "blocked"
+    assert report["overall_status"] == "blocked"
