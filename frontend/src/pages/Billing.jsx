@@ -102,7 +102,8 @@ function InvoiceRow({ inv, onPay, onSend, sending, onChanged }) {
               {labels || "Invoice"} to {who}{horse ? ` (${horse})` : ""}
             </div>
             <div className={`text-[11.5px] mt-0.5 ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkSoft"}`}>
-              {inv.sent_at ? `Sent ${fmtDate(inv.sent_at)}` : `Dated ${fmtDate(inv.issue_date || inv.created_at)}`} · Due {fmtDate(inv.due_date)}{pastDue ? " · Past due" : ""}
+              <span>{isInvoiceDate(inv.issue_date) ? `Invoice date ${fmtDate(inv.issue_date)}` : "Invoice date unavailable"}</span>
+              {inv.sent_at && <> · <span>Sent {fmtDate(inv.sent_at)}</span></>} · Due {fmtDate(inv.due_date)}{pastDue ? " · Past due" : ""}
             </div>
           </div>
         </button>
