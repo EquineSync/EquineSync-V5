@@ -488,3 +488,57 @@ test.each([
   expect(screen.getByText(explanation)).toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
+
+test("restored quick-item partial price stays visible and is saved only by explicit confirmation", async () => {
+  let options;
+  const preserve = jest.fn().mockResolvedValue(true);
+  useProtectedDraft.mockImplementation(value => {
+    if (value.adapter === "invoice_quick_item") { options = value; return { ...readyRecovery(), preserve }; }
+    return readyRecovery();
+  });
+  await openForm(); await userEvent.click(screen.getByTestId("quick-add-toggle"));
+  await act(async () => options.onRestore({ description: "Recovered quick service", unit_amount: "12.", picked: [], pendingCreate: null }));
+  const price = screen.getByTestId("quick-item-new-amount");
+  expect(price).toHaveValue("12."); expect(price).toHaveAttribute("inputmode", "decimal");
+  expect(api.post).not.toHaveBeenCalled(); expect(preserve).not.toHaveBeenCalled();
+  await userEvent.type(price, "5"); expect(price).toHaveValue("12.5");
+  expect(options.value.unit_amount).toBe("12.5");
+  await userEvent.click(screen.getByTestId("quick-item-create"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/quick-items", { description: "Recovered quick service", unit_amount: 12.5, request_id: expect.any(String) }));
+  expect(preserve).toHaveBeenCalledWith(expect.objectContaining({ unit_amount: "12.5", pendingCreate: expect.objectContaining({ body: { description: "Recovered quick service", unit_amount: 12.5 } }) }));
+  expect(api.post.mock.calls.filter(([url]) => url === "/invoices/quick-items")).toHaveLength(1);
+  expect(api.post.mock.calls.some(([url]) => url === "/invoices" || url.endsWith("/send"))).toBe(false);
+});
+
+test.each([
+  ["12..", /valid unit price/], ["0x10", /valid unit price/], ["12,50", /valid unit price/],
+  ["0.001", /no more than two decimal places/], ["-1", /valid unit price/], ["0", /price greater than zero/],
+])("quick-item raw price %s is preserved and rejected without coercion or rounding", async (raw, explanation) => {
+  await openForm(); await userEvent.click(screen.getByTestId("quick-add-toggle"));
+  await userEvent.type(screen.getByTestId("quick-item-new-desc"), "Test service");
+  const price = screen.getByTestId("quick-item-new-amount");
+  fireEvent.change(price, { target: { value: raw } });
+  await userEvent.click(screen.getByTestId("quick-item-create"));
+  expect(price).toHaveValue(raw); expect(screen.getByText(explanation)).toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("restored quick-item receipt remains a read-only check even when raw fields are invalid", async () => {
+  let options;
+  useProtectedDraft.mockImplementation(value => {
+    if (value.adapter === "invoice_quick_item") options = value;
+    return readyRecovery();
+  });
+  const original = api.get.getMockImplementation();
+  api.get.mockImplementation(url => url === "/invoices/quick-items/create-receipts/existing-only" ? Promise.resolve({ data: { state: "pending" } }) : original(url));
+  await openForm(); await userEvent.click(screen.getByTestId("quick-add-toggle"));
+  await act(async () => options.onRestore({ description: "", unit_amount: "unfinished", picked: [],
+    pendingCreate: { request_id: "existing-only", body: { description: "Previously submitted", unit_amount: 12 } } }));
+  expect(screen.getByTestId("quick-item-new-amount")).toHaveValue("unfinished");
+  expect(screen.getByTestId("quick-item-new-amount")).toBeDisabled();
+  await userEvent.click(screen.getByTestId("quick-item-create"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/invoices/quick-items/create-receipts/existing-only"));
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByTestId("quick-item-create")).toHaveTextContent("Check saved item");
+  expect(options.value.pendingCreate).toEqual({ request_id: "existing-only", body: { description: "Previously submitted", unit_amount: 12 } });
+});

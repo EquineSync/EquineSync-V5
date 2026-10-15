@@ -160,7 +160,15 @@ function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh, parentReady = t
   };
   const create = async () => {
     if (busy || (!pendingCreate && (!parentReady || !recovery.ready))) return false;
-    if (!pendingCreate && (!draft.description.trim() || !(Number(draft.unit_amount) > 0))) return false;
+    let validatedItem = null;
+    if (!pendingCreate) {
+      const validation = validateInvoiceDraftLine({ description: draft.description, quantity: "1", unit_amount: draft.unit_amount });
+      if (!validation.item || validation.cents <= 0) {
+        setError(validation.errors.description ? "Enter a description for this reusable item." : validation.errors.unit_amount || validation.errors.amount || "Enter a price greater than zero.");
+        return false;
+      }
+      validatedItem = validation.item;
+    }
     setBusy(true); setError(""); let submitted = false;
     try {
       if (pendingCreate) {
@@ -168,7 +176,7 @@ function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh, parentReady = t
         if (data.state === "complete" && data.item) return await finish();
         throw new Error("The creation outcome is still unknown. Check the same request again.");
       }
-      const body = { description: draft.description.trim(), unit_amount: Number(draft.unit_amount) };
+      const body = { description: validatedItem.description, unit_amount: validatedItem.unit_amount };
       const command = { request_id: sendRequestId(), body };
       await recovery.preserve({ ...draft, picked, pendingCreate: command });
       setPendingCreate(command); submitted = true;
@@ -204,7 +212,7 @@ function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh, parentReady = t
           </ul>
           <div className="flex items-center gap-2 pt-2 border-t border-equine-hairline mt-2">
             <input disabled={!editable} value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} placeholder="New quick item" className={`${input} flex-1 min-w-0`} data-testid="quick-item-new-desc" />
-            <input disabled={!editable} type="number" min="0.01" step="0.01" value={draft.unit_amount} onChange={(e) => setDraft({ ...draft, unit_amount: e.target.value })} placeholder="USD" className={`${input} w-24`} data-testid="quick-item-new-amount" />
+            <input disabled={!editable} type="text" inputMode="decimal" value={draft.unit_amount} onChange={(e) => setDraft({ ...draft, unit_amount: e.target.value })} placeholder="USD" className={`${input} w-24`} data-testid="quick-item-new-amount" />
             <button type="button" disabled={busy || (!pendingCreate && (!parentReady || !recovery.ready))} onClick={create} className="text-[12.5px] text-equine-inkMuted underline" data-testid="quick-item-create">{pendingCreate ? "Check saved item" : "Save"}</button>
           </div>
           <div className="pt-3 flex justify-end">
