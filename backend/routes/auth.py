@@ -15,7 +15,7 @@ import bcrypt
 import jwt as pyjwt
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Response, APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr
 
@@ -960,7 +960,12 @@ def build_router(db) -> APIRouter:
         return {"ok": True}
 
     @router.get("/auth/me")
-    async def me(user=Depends(get_current_user)):
+    async def me(response: Response, user=Depends(get_current_user)):
+        # This identity is request-specific even when the URL is unchanged.
+        # Browser Back must not reuse a former account's private cache entry.
+        response.headers["Cache-Control"] = "no-store, private"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Vary"] = "Authorization, X-Active-Barn"
         # Phase Admin-4b (additive): expose a generic `facility_status`
         # so the frontend can render a "Facility unavailable" banner
         # for soft-disabled barns. Other fields unchanged.

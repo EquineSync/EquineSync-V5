@@ -1,7 +1,10 @@
 import React from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AuthProvider, useAuth } from "./AuthContext";
 import { api, tokens, sessionIdentity } from "../lib/api";
+import { BrowserRouter, Routes, Route } from "react-router-dom";
+import Login from "../pages/Login";
+import { InputRecoveryProvider, useInputRecovery } from "./InputRecoveryContext";
 import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 
 jest.mock("../lib/writeQueue", () => ({ setWriteQueueContext: jest.fn() }));
@@ -200,4 +203,81 @@ test("a fresh signed-out page keeps public reads available without an auth reque
   await screen.findByText("Sign in");
   expect((await result).data).toEqual({ public: true });
   expect(adapter).toHaveBeenCalledTimes(1);
+});
+
+test("Back through a login history entry validates the current actor before any cached profile renders", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  const pending = defer(); api.get.mockImplementationOnce(() => pending.promise);
+  // A restored document can retain a former React tree while the API session
+  // has already observed the account used by another current document.
+  tokens.set({ token: "access-b", refresh_token: "refresh-b" });
+  sessionIdentity.set(b);
+  act(() => window.dispatchEvent(new PopStateEvent("popstate", { state: { idx: 1 } })));
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+  expect(screen.getByText("Confirming account")).toBeVisible();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await act(async () => pending.resolve({ data: b }));
+  expect(screen.getByText("Alex private page")).toBeVisible();
+  expect(sessionIdentity.get()?.userId).toBe("b");
+});
+
+test("identity reads after history traversal request an uncached current response", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  const first = api.get.mock.calls[0];
+  act(() => window.dispatchEvent(new PopStateEvent("popstate", { state: { idx: 1 } })));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await screen.findByText("Bailey private page");
+  const second = api.get.mock.calls[1];
+  expect(first[0]).toBe("/auth/me"); expect(second[0]).toBe("/auth/me");
+  expect(first[1]?.headers?.["Cache-Control"]).toBe("no-cache, no-store");
+  expect(second[1]?.params?._session_check).toEqual(expect.any(String));
+  expect(second[1]?.params?._session_check).not.toBe(first[1]?.params?._session_check);
+});
+
+
+test("actual Router Back from an old login entry cannot combine the cached profile with current billing", async () => {
+  window.history.replaceState({ idx: 0 }, "", "/login");
+  function Panel() {
+    const value = useAuth();
+    if (value.loading) return <p>Checking before navigation</p>;
+    return <><p>{value.user?.full_name || "No actor"}</p><Routes>
+      <Route path="/login" element={<Login />} />
+      <Route path="*" element={<p>Current protected route</p>} />
+    </Routes></>;
+  }
+  render(<BrowserRouter><AuthProvider><InputRecoveryProvider><Panel /></InputRecoveryProvider></AuthProvider></BrowserRouter>);
+  await screen.findByText("Bailey");
+  await waitFor(() => expect(window.location.pathname).toBe("/dashboard/facility"));
+  const pending = defer(); api.get.mockImplementationOnce(() => pending.promise);
+  tokens.set({ token: "access-b", refresh_token: "refresh-b" }); sessionIdentity.set(b);
+  // Browser traversal changes the URL and dispatches popstate; it need not
+  // emit persisted pageshow for this document's retained login entry.
+  act(() => { window.history.replaceState({ idx: 0 }, "", "/login"); window.dispatchEvent(new PopStateEvent("popstate", { state: { idx: 0 } })); });
+  expect(screen.queryByText("Bailey")).not.toBeInTheDocument();
+  expect(screen.getByText("Checking before navigation")).toBeVisible();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await act(async () => pending.resolve({ data: { ...b, role_intake_completed: true } }));
+  await waitFor(() => expect(window.location.pathname).toBe("/dashboard/owner"));
+  expect(screen.getByText("Alex")).toBeVisible();
+});
+
+test("a dirty Back Stay decision keeps its actor and input without starting auth revalidation", async () => {
+  window.history.replaceState({ idx: 2 }, "", "/editor");
+  const go = jest.spyOn(window.history, "go").mockImplementation(() => {});
+  const flush = jest.fn(async () => true);
+  function Draft() {
+    const recovery = useInputRecovery();
+    React.useEffect(() => recovery.register("private", { label: "Unsent local text", dirty: () => true, flush, discard: jest.fn(), submit: jest.fn() }), [recovery]);
+    return <input aria-label="Unsent local text" defaultValue="still here" />;
+  }
+  function Guarded() { const value=useAuth(); return value.loading ? <p>Checking identity</p> : <><p>{value.user?.full_name}</p><Draft /></>; }
+  render(<BrowserRouter><AuthProvider><InputRecoveryProvider><Guarded /></InputRecoveryProvider></AuthProvider></BrowserRouter>);
+  await screen.findByText("Bailey");
+  const pop = idx => { window.history.replaceState({ idx }, "", idx===2?"/editor":"/previous"); window.dispatchEvent(new PopStateEvent("popstate", {state:{idx}})); };
+  act(() => pop(1)); expect(go).toHaveBeenCalledWith(1);
+  act(() => pop(2)); expect(screen.getByRole("alertdialog")).toBeVisible();
+  fireEvent.click(screen.getByText("Stay"));
+  expect(screen.getByText("Bailey")).toBeVisible();
+  expect(screen.getByLabelText("Unsent local text")).toHaveValue("still here");
+  expect(api.get).toHaveBeenCalledTimes(1); expect(flush).not.toHaveBeenCalled();
 });

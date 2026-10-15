@@ -11,6 +11,13 @@ const AuthContext = createContext(null);
 
 // Trusted-device token for the second factor; the server decides whether it still counts.
 const DEVICE_KEY = "equine_mfa_device";
+let identityReadSequence = 0;
+// A restored document must ask the server for current identity, never reuse a
+// private HTTP-cache entry for the same /auth/me URL from a former account.
+const currentIdentityRequest = () => ({
+  headers: { "Cache-Control": "no-cache, no-store", Pragma: "no-cache" },
+  params: { _session_check: `${Date.now()}-${++identityReadSequence}` },
+});
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
@@ -52,7 +59,7 @@ export const AuthProvider = ({ children }) => {
       if (!current()) return;
       if (!access) { sessionIdentity.set(null); setUser(null); setLoading(false); return; }
       try {
-        const { data } = await api.get("/auth/me");
+        const { data } = await api.get("/auth/me", currentIdentityRequest());
         if (!current()) return;
         sessionIdentity.set(data); setUser(data); setLoading(false);
         registerNativePush(); configureStoreBilling(data?.id);
@@ -73,9 +80,15 @@ export const AuthProvider = ({ children }) => {
       Promise.resolve().then(() => sealRecovery());
     };
     const pageShow = event => { if (event.persisted || hiddenVisibility.current !== null) resume(); };
+    // Back/Forward can restore a same-document login/role route without a
+    // persisted pageshow or storage event. Clear the prior React identity
+    // within the history event before the restored route renders. The
+    // recovery provider's capture listener can first stop dirty Back.
+    const historyResume = () => { if (tokens.getAccess() || sessionIdentity.get()) resume(); };
     const storage = event => {
       if (event.key === null || ["equine_token", "equine_refresh_token", "equine_active_barn"].includes(event.key)) resume();
     };
+    window.addEventListener("popstate", historyResume);
     window.addEventListener("pagehide", pageHide);
     window.addEventListener("pageshow", pageShow);
     window.addEventListener("storage", storage);
@@ -83,6 +96,7 @@ export const AuthProvider = ({ children }) => {
     validate();
     return () => {
       mounted.current = false; generation.current += 1;
+      window.removeEventListener("popstate", historyResume);
       window.removeEventListener("pagehide", pageHide);
       window.removeEventListener("pageshow", pageShow);
       window.removeEventListener("storage", storage);
@@ -178,7 +192,7 @@ export const AuthProvider = ({ children }) => {
     const version = sessionIdentity.version?.();
     const actor = sessionIdentity.get()?.userId;
     try {
-      const { data } = await api.get("/auth/me");
+      const { data } = await api.get("/auth/me", currentIdentityRequest());
       if (!mounted.current || attempt !== generation.current || version !== sessionIdentity.version?.() ||
           (sessionIdentity.credentialsCurrent && !sessionIdentity.credentialsCurrent()) ||
           !actor || actor !== data.id || sessionIdentity.get()?.userId !== actor) return null;
