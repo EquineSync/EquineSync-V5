@@ -1,0 +1,170 @@
+{
+  "numPassedTestSuites": 71,
+  "numTotalTestSuites": 71,
+  "numPassedTests": 284,
+  "numFailedTests": 0,
+  "numPendingTests": 0,
+  "success": true,
+  "affected_suites": [
+    {
+      "file": "src/pages/admin/AdminLogin.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a platform admin without MFA signs in and lands on the dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "a wrong password shows the server's message and does not navigate",
+          "status": "passed"
+        },
+        {
+          "title": "a challenge turns the form into the code step; the code completes sign-in and honours the redirect",
+          "status": "passed"
+        },
+        {
+          "title": "the admin surface never offers to remember the device",
+          "status": "passed"
+        },
+        {
+          "title": "a wrong code shows the message and stays on the code step",
+          "status": "passed"
+        },
+        {
+          "title": "a 401 Sign in again response returns to the credentials step",
+          "status": "passed"
+        },
+        {
+          "title": "a 423 Too many codes tried. Sign in again. response returns to the credentials step",
+          "status": "passed"
+        },
+        {
+          "title": "start over abandons the challenge",
+          "status": "passed"
+        },
+        {
+          "title": "while verification is pending, Start over is disabled and a click keeps the code step",
+          "status": "passed"
+        },
+        {
+          "title": "a delayed success after the pending period still lands on the safe redirect",
+          "status": "passed"
+        },
+        {
+          "title": "a retryable failure re-enables the controls and Start over then works",
+          "status": "passed"
+        },
+        {
+          "title": "Start over is enabled before any verification is sent",
+          "status": "passed"
+        },
+        {
+          "title": "a customer account that completes the challenge is shown forbidden, not the portal",
+          "status": "passed"
+        },
+        {
+          "title": "a signed-in customer sees forbidden without any sign-in call",
+          "status": "passed"
+        },
+        {
+          "title": "an already signed-in platform admin is bounced to the safe redirect",
+          "status": "passed"
+        },
+        {
+          "title": "while the session is still loading nothing is decided",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/support\") \u2192 /admin/portal/support",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/audit-logs/\") \u2192 /admin/portal/audit-logs",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/users/u_1\") \u2192 /admin/portal/users/u_1",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(null) \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/login\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/login\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/dashboard/owner\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"https://evil.example/admin/portal/support\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"//evil.example/admin/portal/support\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/../login\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/support?x=1\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/support#frag\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"javascript:alert(1)\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/support\\\\evil\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\"/admin/portal/sup port\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "safeRedirectTarget(\" /admin/portal/support\") \u2192 /admin/portal/dashboard",
+          "status": "passed"
+        },
+        {
+          "title": "an external redirect in the URL is ignored after sign-in",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "src/context/AuthContext.deviceToken.test.jsx",
+      "status": "passed",
+      "assertions": [
+        {
+          "title": "a saved device token is forwarded with the credentials and, if accepted, no code is asked",
+          "status": "passed"
+        },
+        {
+          "title": "without a saved device token the credentials go alone and a challenge is returned to the caller",
+          "status": "passed"
+        }
+      ]
+    }
+  ]
+}

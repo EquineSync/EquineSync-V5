@@ -1,0 +1,94 @@
+PASS src/pages/admin/AdminLogin.test.jsx (6.574 s)
+PASS src/pages/Billing.catalog.test.jsx (7.964 s)
+PASS src/pages/Billing.newInvoice.test.jsx
+PASS src/components/TrainerPackagesPanel.test.jsx
+PASS src/components/TrainerPackagesShop.test.jsx
+PASS src/lib/writeQueue.test.js
+PASS src/pages/Lessons.complete.test.jsx
+PASS src/pages/admin/AdminBilling.feeTiers.test.jsx
+PASS src/components/HorseDocumentsSection.test.jsx
+PASS src/components/HorseIdentityPanel.test.jsx
+PASS src/pages/HorseMoves.test.jsx
+PASS src/components/onboarding/CsvImportPanel.test.jsx
+PASS src/components/OwnerBillingCard.pay.test.jsx
+PASS src/lib/analytics.test.js
+PASS src/components/HorseDocumentsSection.lifecycle.test.jsx
+PASS src/native/nativePluginLoaders.test.js
+  ● Console
+
+    console.warn
+      [push] token not available yet; waiting for tokenReceived No APNS token specified before fetching FCM Token
+
+    [0m [90m 67 |[39m       ({ token } [33m=[39m [36mawait[39m messaging[33m.[39mgetToken())[33m;[39m
+     [90m 68 |[39m     } [36mcatch[39m (err) {
+    [31m[1m>[22m[39m[90m 69 |[39m       console[33m.[39mwarn([32m"[push] token not available yet; waiting for tokenReceived"[39m[33m,[39m err[33m?[39m[33m.[39mmessage [33m||[39m err)[33m;[39m
+     [90m    |[39m               [31m[1m^[22m[39m
+     [90m 70 |[39m     }
+     [90m 71 |[39m     [36mif[39m ([33m![39mtoken) [36mreturn[39m { registered[33m:[39m [36mfalse[39m[33m,[39m reason[33m:[39m [32m"awaiting_token"[39m }[33m;[39m
+     [90m 72 |[39m     [36mconst[39m tokenHash [33m=[39m [36mawait[39m postPushToken(token[33m,[39m receive)[33m;[39m[0m
+
+      at registerNativePush (src/native/pushRegistration.js:69:15)
+      at Object.<anonymous> (src/native/nativePluginLoaders.test.js:90:20)
+
+PASS src/pages/Lessons.safetyStop.test.jsx
+PASS src/pages/BarnAccess.test.jsx
+PASS src/pages/OwnerPortal.arenaRequest.test.jsx
+PASS src/components/IncidentDetail.test.jsx
+PASS src/components/BarnGrantsCard.test.jsx
+PASS src/context/AuthContext.deviceToken.test.jsx
+PASS src/pages/CommunityHelp.test.jsx
+PASS src/lib/steadPolicy.test.js
+PASS src/components/ProtectedReportCard.test.jsx
+PASS src/pages/Signup.fields.test.jsx
+PASS src/lib/roleNavigation.test.js
+PASS src/pages/TrainerPackagePurchase.test.jsx
+PASS src/pages/Messaging.attachments.test.jsx
+PASS src/pages/admin/AdminBilling.kycPayouts.test.jsx
+PASS src/components/Stead.test.jsx
+PASS src/pages/InvoicePaymentReturn.test.jsx
+PASS src/pages/AddPeople.test.jsx
+PASS src/components/HorseFeedPanel.test.jsx
+PASS src/components/OwnerProviderInvoicesCard.test.jsx
+PASS src/pages/Training.share.test.jsx
+PASS src/pages/ProviderInvoices.recurring.test.jsx
+PASS src/pages/Messaging.blocked.test.jsx
+PASS src/pages/Login.mfa.test.jsx
+PASS src/components/GuardianContactRestrictions.test.jsx
+PASS src/components/CarePlanChangesPanel.test.jsx
+PASS src/components/CareWatch.test.jsx
+PASS src/components/DelegationCard.test.jsx
+PASS src/components/MfaCard.test.jsx
+PASS src/components/EmergencyVetAuthorizationCard.test.jsx
+PASS src/components/SyncConflictsCard.test.jsx
+PASS src/components/OwnerClientRequestsCard.test.jsx
+PASS src/components/dashboard/EmptyBarnCard.test.jsx
+PASS src/components/GuardianAuthorityPanel.test.jsx
+PASS src/features/dashboards/PersonalDashboard.test.jsx
+PASS src/lib/api.dates.test.js
+PASS src/components/PushProofCard.test.jsx
+PASS src/lib/edgeSwipe.test.js
+PASS src/components/NotificationsBell.links.test.jsx
+PASS src/components/SmsProofCard.test.jsx
+PASS src/pages/Riders.age.test.jsx
+PASS src/components/ProviderDocumentsList.test.jsx
+PASS src/components/QuietHoursCard.test.jsx
+PASS src/components/OwnerCareRemindersCard.test.jsx
+PASS src/components/OfficialRecordsSection.test.jsx
+PASS src/components/onboarding/SetupCompletePanel.test.jsx
+PASS src/components/AddOnCatalogCard.test.jsx
+PASS src/pages/admin/AdminPlatformRoles.test.jsx
+PASS src/components/SessionsCard.test.jsx
+PASS src/components/BarnSwitcher.test.jsx
+PASS src/lib/roleLanding.platformAdmin.test.js
+PASS src/components/PrivacyNudge.test.jsx
+PASS src/pages/admin/AdminSidebar.backToApp.test.jsx
+PASS src/pages/admin/AdminTopbar.test.jsx
+PASS src/native/shellViewport.test.js
+PASS src/lib/invoices.pastDue.test.js
+
+Test Suites: 71 passed, 71 total
+Tests:       284 passed, 284 total
+Snapshots:   0 total
+Time:        77.68 s
+Ran all test suites.
+Test results written to: ../jest_results.json
