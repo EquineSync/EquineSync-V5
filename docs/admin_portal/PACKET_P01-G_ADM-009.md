@@ -6,10 +6,13 @@ Task: ADM-009 Replace false zeros and configuration-derived health
 Owner: Claude Code builds; Codex reviews. Accountable: Founder.
 Status: BUILT 15 Oct 2026 on the Founder's instruction of 15 Oct; Codex REWORK
   R-417-01..04 at 6af0294 applied (producer status contract; nullable counters;
-  no invented data-through; freshness and coverage on every card) together
-  with N-417-01 (subscription-health on the same footing; jobs flag limit
-  recorded); in Codex delta review. Packet row: APG-00_FIXTURES.md §3 (P01-G,
-  medium / medium).
+  no invented data-through; freshness and coverage on every KPI and report
+  card) together with N-417-01 (subscription-health null counts and partial
+  notice; jobs flag limit recorded); Codex APPROVED the correction content at
+  55df7aa (N-417-D01 subscription-health freshness limit recorded below;
+  N-417-D02 case count corrected). Rebased onto main 3d7b235 after #416 (D-19
+  records) merged; in Codex final-head review. Packet row: APG-00_FIXTURES.md
+  §3 (P01-G, medium / medium).
 
 Problem (APG-00 findings S6 and S8):
   S6  routes/admin_portal/dashboard.py turned a failed KPI query into 0 (a
@@ -79,14 +82,17 @@ Scope:
       labels, an "Observed" row, "unknown" for a null `configured`, and
       "unavailable" for a null stale / retry / pending-email counter on both
       surfaces, a genuine 0 staying 0 (R-417-02); AdminSubscriptionHealth shows
-      "unavailable" per null count and a partial notice. No freshness value is
-      generated in the client.
+      "unavailable" per null count and a partial notice that states coverage;
+      it does not render _data_through and shows no coverage on a complete
+      result (N-417-D01, a recorded presentation limit of this packet; the
+      coverage-and-data-through guarantee is the KPI and report cards). No
+      freshness value is generated in the client.
   Out of scope: population exclusion of staff/seed/tombstone rows from the
       counts (E-07-1 counts, D-01c) and MRR normalisation (S6 second half,
       ADM-008 / D-06); the pulse route (F-06-15); the CSV export; a job
       heartbeat or delivery record (so Resend and Jobs stay configured_unobserved).
 
-Acceptance cases (backend/tests/test_admin_portal_observed_vs_zero_p01g.py, 22):
+Acceptance cases (backend/tests/test_admin_portal_observed_vs_zero_p01g.py, 29):
   OZ-1  all KPI reads succeed → _partial false, coverage 11/11, numbers shown.
   OZ-2  a failed count → null, named, coverage 9/11, unaffected metrics kept,
         no 0 substituted.

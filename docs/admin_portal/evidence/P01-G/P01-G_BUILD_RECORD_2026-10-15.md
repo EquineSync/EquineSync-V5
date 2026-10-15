@@ -84,9 +84,19 @@ Backend (`backend/tests/test_admin_portal_observed_vs_zero_p01g.py`, the real ad
 - Counts still include every row (staff, seeds, tombstones; E-07-1): population exclusion is D-01c, not this packet. MRR is still a plain sum of `amount_cents` (ADM-008 / D-06).
 - "Observed" for Resend and Jobs cannot be more than "nothing recorded here" until a delivery record or a job heartbeat exists (later packets); until then they are never "healthy".
 - `_data_through` for counts is the generation time of the surviving reads (a count has no later observation to report); it is null when no read succeeded, and `_generated_at` always records the attempt (R-417-03).
+- `AdminSubscriptionHealth` shows coverage only in its partial notice and never renders `_data_through`; a complete result shows neither (N-417-D01). The coverage-and-data-through guarantee of this packet is the KPI and report cards.
 - `configured` for Jobs reflects `SCHEDULER_ENABLED` only; the lifespan loops consult their own `DISABLE_*` variables, so the flag does not establish effective loop configuration or operation (N-417-01). Real job observation is deferred.
 - The pulse route (F-06-15) is untouched.
 - No staging run; the browser preview used stubbed responses.
+
+## Codex delta approval and rebase (15 Oct 2026)
+
+| Item | Value |
+|---|---|
+| Codex | **APPROVED the correction content at `55df7aa`** (R-417-01..04 resolved; N-417-01 false-zero correction verified). Pack: `reviews/codex_pr417_delta_approval_55df7aa_2026-10-15/` (38/38). Non-blocking N-417-D01 (subscription-health freshness limit, recorded above) and N-417-D02 (packet heading 22 → 29, corrected) |
+| #416 | merged as `3d7b235` (sole parent `353c200`; `git diff 6c65ce6 3d7b235` empty). Pack: `reviews/codex_pr416_approval_6c65ce6_2026-10-15/`; N-416-01 applied (the redundant `codex_pr415_approval_8c3d40d_2026-10-15/jest_summary.json` guard entry removed; `artifact_and_r41502_review.json` kept) |
+| Rebase | `6af0294` → `88e4499`, `55df7aa` → `fd7d9d1` on `3d7b235`; both conflicts in `HANDOFF.md` line 5 and the next-actions list only; `git diff 353c200 55df7aa` and `git diff 3d7b235 fd7d9d1` identical outside `HANDOFF.md` (one `index` line differs for the backlog, whose base changed in #416) |
+| Approval carry | none: the rebased head needs Codex's final-head review before auto-merge is armed |
 
 ## Not implied
 

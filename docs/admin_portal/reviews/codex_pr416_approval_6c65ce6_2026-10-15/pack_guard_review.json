@@ -1,0 +1,227 @@
+{
+  "head": "6c65ce6216026c1bbc3793a38497c1cae91d0cba",
+  "base": "353c20005d5664adb0d462a5310ad194e2ce3951",
+  "pack_count": 24,
+  "all_checksums_pass": true,
+  "checksums": [
+    {
+      "path": "CLAUDE_FOLLOWUP.md",
+      "expected": "2cbbb8096b321e7fe719b18daab814f6cf45540e200f018a79e3865cad30e359",
+      "actual": "2cbbb8096b321e7fe719b18daab814f6cf45540e200f018a79e3865cad30e359",
+      "match": true
+    },
+    {
+      "path": "README.md",
+      "expected": "386024e4f92422ea03f8725a0c45f76a6bfa2176398bee1c02a0dc5c08de5e7d",
+      "actual": "386024e4f92422ea03f8725a0c45f76a6bfa2176398bee1c02a0dc5c08de5e7d",
+      "match": true
+    },
+    {
+      "path": "REVIEW.md",
+      "expected": "13d32b0cd4c2ab59e2a14b018a3293258a831b6cfcd554b00f7f16a914269985",
+      "actual": "13d32b0cd4c2ab59e2a14b018a3293258a831b6cfcd554b00f7f16a914269985",
+      "match": true
+    },
+    {
+      "path": "artifact_and_r41502_review.json",
+      "expected": "1212af1c3ac8a1119742f143ec048acea757ef1997612b628b0f3835f0a20331",
+      "actual": "1212af1c3ac8a1119742f143ec048acea757ef1997612b628b0f3835f0a20331",
+      "match": true
+    },
+    {
+      "path": "auth_contract_delta_review.md",
+      "expected": "4bf4878d6e3ad161d4274de5468ff139fe3ed0dcce0c800ae457a1dc113d0a34",
+      "actual": "4bf4878d6e3ad161d4274de5468ff139fe3ed0dcce0c800ae457a1dc113d0a34",
+      "match": true
+    },
+    {
+      "path": "auth_ui_probe.cjs",
+      "expected": "c68d32e2b59ab8955d1817fe7626c1ec5d3eef037efe3d3e6890bac1f056024d",
+      "actual": "c68d32e2b59ab8955d1817fe7626c1ec5d3eef037efe3d3e6890bac1f056024d",
+      "match": true
+    },
+    {
+      "path": "auth_ui_probe.json",
+      "expected": "e8720e5b2d1bfd0af0157a3ba3c92354c8222b37aa526b77d36daf80a284c4be",
+      "actual": "e8720e5b2d1bfd0af0157a3ba3c92354c8222b37aa526b77d36daf80a284c4be",
+      "match": true
+    },
+    {
+      "path": "browser_probe.cjs",
+      "expected": "9f0d8b9c6a7fcfef0d909da9090c60b075bf0054d42333f7529424fabd28adc3",
+      "actual": "9f0d8b9c6a7fcfef0d909da9090c60b075bf0054d42333f7529424fabd28adc3",
+      "match": true
+    },
+    {
+      "path": "browser_probe.json",
+      "expected": "21c1df6216d3cbc37d59134dbbf74352e57d0e5db15f0c01f7f36514ff1d1b28",
+      "actual": "21c1df6216d3cbc37d59134dbbf74352e57d0e5db15f0c01f7f36514ff1d1b28",
+      "match": true
+    },
+    {
+      "path": "desktop_mfa_wrong_code.png",
+      "expected": "bf3c5e8370a24da995c06c6864ea598201f4b8ca6caa0f3a22a4b3f89d3e4b2c",
+      "actual": "bf3c5e8370a24da995c06c6864ea598201f4b8ca6caa0f3a22a4b3f89d3e4b2c",
+      "match": true
+    },
+    {
+      "path": "frontend_build.log",
+      "expected": "b121d441906cd20806fb722eeaaa1591c033a7641be05d5bf1b7ff0aeeb69925",
+      "actual": "b121d441906cd20806fb722eeaaa1591c033a7641be05d5bf1b7ff0aeeb69925",
+      "match": true
+    },
+    {
+      "path": "frontend_build_metadata.json",
+      "expected": "6b358b76b7ae3e942b8aebd1e0f9f3d05e0be371586af478d11977d9a02ba76b",
+      "actual": "6b358b76b7ae3e942b8aebd1e0f9f3d05e0be371586af478d11977d9a02ba76b",
+      "match": true
+    },
+    {
+      "path": "frontend_tests.log",
+      "expected": "056e37549e5bc4cc0c256facb507be4c5f4d75301dd750b9cccea9247934cac8",
+      "actual": "056e37549e5bc4cc0c256facb507be4c5f4d75301dd750b9cccea9247934cac8",
+      "match": true
+    },
+    {
+      "path": "frontend_tests_metadata.json",
+      "expected": "ec47a2a48ccfa0f4dc45a550905a262eea871c87f8834ab76dcb8f219d575183",
+      "actual": "ec47a2a48ccfa0f4dc45a550905a262eea871c87f8834ab76dcb8f219d575183",
+      "match": true
+    },
+    {
+      "path": "github_snapshot.json",
+      "expected": "b74ed0f3e46dae7d404448919fdb7133e25551d8f5f97264ffd6e9ec5143b6e7",
+      "actual": "b74ed0f3e46dae7d404448919fdb7133e25551d8f5f97264ffd6e9ec5143b6e7",
+      "match": true
+    },
+    {
+      "path": "jest_summary.json",
+      "expected": "5c74cc17aa0ea167f0fe57a23be5646618ea8bd1b34adafd846fb6828e44c502",
+      "actual": "5c74cc17aa0ea167f0fe57a23be5646618ea8bd1b34adafd846fb6828e44c502",
+      "match": true
+    },
+    {
+      "path": "mobile_mfa_step.png",
+      "expected": "599f3aee02be8384f28fcc9a85620d21231d526b2b561f6a7250e2148d71640d",
+      "actual": "599f3aee02be8384f28fcc9a85620d21231d526b2b561f6a7250e2148d71640d",
+      "match": true
+    },
+    {
+      "path": "records.xml",
+      "expected": "7d400c6771eb84df258ab2241a37e3ae3e1cf31c8dc7ec4175f4d62c7e37dfcd",
+      "actual": "7d400c6771eb84df258ab2241a37e3ae3e1cf31c8dc7ec4175f4d62c7e37dfcd",
+      "match": true
+    },
+    {
+      "path": "records_metadata.json",
+      "expected": "6dfc57553d6e6b66f3665f5d9862a9ca23a0ccaff94f37dc3b125fd2f3811772",
+      "actual": "6dfc57553d6e6b66f3665f5d9862a9ca23a0ccaff94f37dc3b125fd2f3811772",
+      "match": true
+    },
+    {
+      "path": "run_frontend_checks.py",
+      "expected": "9a1c12682a0d8a303be305746e3a198ca3895e25e19d4433ebe0572a924056c8",
+      "actual": "9a1c12682a0d8a303be305746e3a198ca3895e25e19d4433ebe0572a924056c8",
+      "match": true
+    },
+    {
+      "path": "run_guards.py",
+      "expected": "bd6513388246effc110b24a3cb3321f9ac270cb1c5e2a1ccac02c1931b6bf9a5",
+      "actual": "bd6513388246effc110b24a3cb3321f9ac270cb1c5e2a1ccac02c1931b6bf9a5",
+      "match": true
+    },
+    {
+      "path": "source_identity.json",
+      "expected": "d7bdeaf1517b9b3e99f68cb29bd3af939864e79b09a23a681aec6845104f81a5",
+      "actual": "d7bdeaf1517b9b3e99f68cb29bd3af939864e79b09a23a681aec6845104f81a5",
+      "match": true
+    },
+    {
+      "path": "start_over_disabled_pending.png",
+      "expected": "8bd00b3a4a2f11ab1c258f661d722a4f33842673a0df76c6e0aee3a814ffd2fc",
+      "actual": "8bd00b3a4a2f11ab1c258f661d722a4f33842673a0df76c6e0aee3a814ffd2fc",
+      "match": true
+    },
+    {
+      "path": "validation_summary.json",
+      "expected": "12ec4abf0534d720652d6f18b4973d599687442115d87459da5ec7fa361ccff6",
+      "actual": "12ec4abf0534d720652d6f18b4973d599687442115d87459da5ec7fa361ccff6",
+      "match": true
+    }
+  ],
+  "guard_matches": {
+    "jest_summary.json": [],
+    "artifact_and_r41502_review.json": [
+      {
+        "line": 96,
+        "text": "    \"purpose\": \"Archived Jest summary contains existing Stead component/test names; preserving original record bytes requires this exact-file allowlist entry. No wildcard, directory bypass or product allowance added.\""
+      }
+    ]
+  },
+  "historical_files_total": 324,
+  "historical_files_unchanged": 323,
+  "historical_files_changed": [
+    "docs/admin_portal/evidence/P01-C/P01-C_BUILD_RECORD_2026-10-15.md"
+  ],
+  "approval_full_head_correct": true,
+  "approved_verdict": true,
+  "source_identity": {
+    "head": "8c3d40de709a8fd76e891c329bde8e508be680d4",
+    "base": "ba6fc6482ffecace19a718a4ebc11aa3182531c1",
+    "previous_review": "0fc1595df0102c971ff15c6976a4e67334fa4b80",
+    "tree": "4d2cd1d03e60e0431e79a95e5ac8c2d16ae32096",
+    "status": "",
+    "delta_files": [
+      "M\tbackend/tests/test_service_register_and_stead.py",
+      "M\tdocs/admin_portal/APG_BACKLOG.csv",
+      "M\tdocs/admin_portal/HANDOFF.md",
+      "M\tdocs/admin_portal/PACKET_P01-C_ADM-003.md",
+      "M\tdocs/admin_portal/evidence/P01-C/P01-C_BUILD_RECORD_2026-10-15.md",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/CLAUDE_FOLLOWUP.md",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/README.md",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/REVIEW.md",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/SHA256SUMS",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/artifact_integrity.json",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/auth_flow_probe.cjs",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/auth_flow_probe.json",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/auth_ui_probe.cjs",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/auth_ui_probe.json",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/browser_probe.cjs",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/browser_probe.json",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/desktop_mfa_wrong_code.png",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/frontend_build.log",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/frontend_build_metadata.json",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/frontend_tests.log",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/frontend_tests_metadata.json",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/github_snapshot.json",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/jest_summary.json",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/mobile_mfa_step.png",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/records.xml",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/records_metadata.json",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/records_review.json",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/run_frontend_checks.py",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/run_guards.py",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/source_identity.json",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/start_over_pending_defect.png",
+      "A\tdocs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/validation_summary.json",
+      "A\tfrontend/src/context/AuthContext.deviceToken.test.jsx",
+      "M\tfrontend/src/pages/admin/AdminLogin.jsx",
+      "M\tfrontend/src/pages/admin/AdminLogin.test.jsx"
+    ],
+    "runtime_delta": "diff --git a/frontend/src/pages/admin/AdminLogin.jsx b/frontend/src/pages/admin/AdminLogin.jsx\nindex 2585d9d..275a6d8 100644\n--- a/frontend/src/pages/admin/AdminLogin.jsx\n+++ b/frontend/src/pages/admin/AdminLogin.jsx\n@@ -6,8 +6,11 @@\n  * (ADM-003 part 1): when the account has a second factor the page asks for\n  * the code and completes the challenge; after sign-in it honours a safe\n  * internal `?redirect=` (the path AdminLayout sends when an unauthenticated\n- * visit is bounced here). Whether a platform role must have MFA enrolled,\n- * and any step-up policy, are P01-D / decision D-03, not this page.\n+ * visit is bounced here). This page never creates a remembered device; a\n+ * device token saved by the customer sign-in is still forwarded by the shared\n+ * AuthContext.login and the server may accept it. Whether a platform role\n+ * must have MFA enrolled, may skip the code, and any step-up policy, are\n+ * P01-D / decision D-03, not this page.\n  *\n  * Access rule unchanged: a signed-in user without a valid platform_role\n  * sees AdminForbidden here, whatever the redirect says.\n@@ -82,7 +85,11 @@ export default function AdminLogin() {\n     setSubmitting(false);\n   };\n \n+  // Abandon the challenge. Not while a verification is in flight: that request\n+  // still owns the session it may establish, so the code step stays until it\n+  // settles (Codex R-415-01).\n   const startOver = () => {\n+    if (submitting) return;\n     setMfa(null);\n     setCode(\"\");\n     setErr(\"\");\n@@ -94,9 +101,11 @@ export default function AdminLogin() {\n     setSubmitting(true);\n     try {\n       if (mfa) {\n-        // Second step. No trusted-device offer on the admin surface: whether a\n-        // platform role may skip the code is a policy question (D-03), not a\n-        // page default, so the server is always asked for the code.\n+        // Second step. This page never creates a remembered device (it passes\n+        // remember_device=false). It does not prevent the shared AuthContext.login\n+        // from forwarding a device token saved by the customer sign-in, which the\n+        // server may accept in place of a code; whether a platform role may skip\n+        // the code at all is policy (D-03 / P01-D), not decided here.\n         const u = await verifyMfa(mfa.challenge, code.trim(), false);\n         finish(u);\n         return;\n@@ -227,8 +236,9 @@ export default function AdminLogin() {\n                 <button\n                   type=\"button\"\n                   onClick={startOver}\n+                  disabled={submitting}\n                   data-testid=\"admin-login-mfa-back\"\n-                  className=\"underline text-equinesync-lilac hover:text-equinesync-frost\"\n+                  className=\"underline text-equinesync-lilac hover:text-equinesync-frost disabled:opacity-60 disabled:no-underline\"\n                 >\n                   Start over\n                 </button>",
+    "unchanged_auth_context": true,
+    "unchanged_backend_runtime": true
+  },
+  "all_added_pack_guard_hits": {
+    "docs/admin_portal/reviews/codex_pr415_approval_8c3d40d_2026-10-15/artifact_and_r41502_review.json": [
+      {
+        "line": 96,
+        "text": "    \"purpose\": \"Archived Jest summary contains existing Stead component/test names; preserving original record bytes requires this exact-file allowlist entry. No wildcard, directory bypass or product allowance added.\""
+      }
+    ]
+  },
+  "guard_diff": "Exactly two literal full-path additions to existing allowed set; scanner, ordinary-word exclusions, roots, and final assertion unchanged.",
+  "nonblocking_note": "The new jest_summary.json contains no guarded term. Its exact-file exception is redundant and could be removed at the next substantive records touch. artifact_and_r41502_review.json line 96 has the quoted historical guarded term, so that exact-file exception is justified.",
+  "original_delivery_comparison": "Not performed: original standalone Markdown and ZIP at outputs/EquineSync_PR415_Codex_Approval_8c3d40d_2026-10-15.* both have compressed,dataless flags. Stored Git blobs verify against their manifest only; no fresh external ZIP equality claim.",
+  "blocking_findings": []
+}

@@ -1,0 +1,17 @@
+{
+  "review_head": "6c65ce6216026c1bbc3793a38497c1cae91d0cba",
+  "base": "353c20005d5664adb0d462a5310ad194e2ce3951",
+  "checkout_head_untouched": "55df7aaae07fbadb73a48d8cccdeb724f1c26cf9",
+  "runtime_diff": "",
+  "merge_tree_diff": "",
+  "merge_metadata": "353c20005d5664adb0d462a5310ad194e2ce3951 ba6fc6482ffecace19a718a4ebc11aa3182531c1 4d2cd1d03e60e0431e79a95e5ac8c2d16ae32096",
+  "authored_changed_files": [
+    "backend/tests/test_service_register_and_stead.py",
+    "docs/admin_portal/APG_BACKLOG.csv",
+    "docs/admin_portal/APG_DECISION_LOG.md",
+    "docs/admin_portal/APG_GATE_REGISTER.csv",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/PACKET_P01-C_ADM-003.md",
+    "docs/admin_portal/evidence/P01-C/P01-C_BUILD_RECORD_2026-10-15.md"
+  ]
+}
