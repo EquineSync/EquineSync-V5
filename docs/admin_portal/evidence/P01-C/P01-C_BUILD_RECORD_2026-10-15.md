@@ -11,7 +11,8 @@ Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptanc
 | Item | Change |
 |---|---|
 | MFA step | when `login()` returns `mfa_required`, the form becomes the code step (authenticator or recovery code; "Start over"); the trimmed code goes through the existing `AuthContext.verifyMfa(challenge, code, false)` |
-| No trusted-device offer | the admin surface never sends `remember_device: true`; whether a platform role may skip the code is policy (D-03 / P01-D) |
+| No trusted-device offer | the admin surface has no remember-device control and never sends `remember_device: true`, so it never creates a remembered device. **Integration limit (Codex R-415-02):** the unchanged `AuthContext.login` still forwards a device token saved by the customer sign-in, and the unchanged server may accept it in place of a code (`routes/auth.py`, trusted-device branch); the admin page does not suppress that. Whether a platform role may skip the code at all is policy (D-03 / P01-D) |
+| Start over during a pending verification (Codex R-415-01) | the button is disabled and its handler returns while `submitting`; the code step stays until the verification settles, because that request still owns the session it may establish. Before any verification, and after a retryable failure, Start over works |
 | Failure handling | 401 "That code did not match" keeps the code step; 401 "Sign in again" (expired or spent challenge) and 423 (locked) return to the credentials step; server messages are shown as received |
 | Safe internal redirect | `safeRedirectTarget(raw)`: honoured only for `/admin/portal/<segments>` with no scheme, host, dot segment, query, fragment, space or backslash, and not the login page or bare portal root; otherwise `/admin/portal/dashboard`. Applied after a successful sign-in and to the already-signed-in bounce |
 | Access rule | unchanged: a signed-in user without a valid `platform_role` sees `AdminForbidden` here, whatever the redirect says; navigation on success is explicit |
@@ -34,8 +35,13 @@ Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptanc
 | AL-11 loading → nothing decided | PASS |
 | AL-12 `safeRedirectTarget` table (18 inputs) | PASS (18) |
 | AL-13 external redirect ignored after sign-in | PASS |
+| AL-14 pending verification: Start over disabled, click keeps the code step, no navigation | PASS |
+| AL-15 delayed success: code step shown until settled, then the safe redirect exactly once | PASS |
+| AL-16 retryable failure: controls re-enabled, Start over returns to credentials | PASS |
+| AL-17 Start over enabled before any verification | PASS |
+| Integration limit, `AuthContext.deviceToken.test.jsx` (real `AuthProvider`, mocked `api`): a saved device token is forwarded and an accepted session asks no code; without a token the challenge is returned | PASS (2) |
 
-Run: `CI=true npm test -- --watchAll=false --ci` (the CI command), restricted to the file: 31 passed. Whole frontend component suite: 70 suites, 278 tests passed.
+Run: `CI=true npm test -- --watchAll=false --ci` (the CI command), restricted to the file: 35 passed (31 at `0fc1595`, four added for R-415-01); `AuthContext.deviceToken.test.jsx`: 2 passed. Whole frontend component suite: 71 suites, 284 tests passed (70 / 278 at `0fc1595`). CI-mode build re-run after the corrections: compiled, rc 0, no `src/` lint findings.
 
 ## Build (lint)
 
@@ -49,13 +55,23 @@ Run: `CI=true npm test -- --watchAll=false --ci` (the CI command), restricted to
 | MFA step removed (the old behaviour) | 7 |
 | forbidden check on success removed | 1 |
 | expired/locked challenge reset removed | 2 |
+| R-415-01 guard removed (Start over enabled while pending; `0fc1595` behaviour) | 2 (AL-14, AL-15) |
 
 ## Limits
 
 - Frontend behaviour against the existing `/auth/login` and `/auth/mfa/verify` contract, verified with a mocked `AuthContext`; no live sign-in was performed and no staging run is part of this packet.
-- Whether a platform role must have MFA enrolled, step-up for privileged actions, and recovery/session/expiry policy proofs are P01-D and D-03.
+- Whether a platform role must have MFA enrolled, step-up for privileged actions, remembered-device policy for platform roles, and recovery/session/expiry policy proofs are P01-D and D-03.
+- The page cannot cancel a verification request already sent; it only refuses to present a restart while one is pending. Session cancellation policy is outside this packet (Codex R-415-01).
 - The frontend-tests CI job is not yet a required check (ci.yml note); the build job is.
 
 ## Not implied
 
 Founder acceptance of P01-C, ADM-003 completion (part 2 remains), APG-01 closure, MFA policy (D-03), staging verification, production promotion.
+
+## Codex REWORK at `0fc1595` (15 Oct 2026)
+
+| Finding | Correction |
+|---|---|
+| R-415-01 (P2) Start over enabled during a pending verification left a disabled credentials form while the earlier request could still establish a session and navigate | `startOver()` returns while `submitting`; the button is `disabled={submitting}`; AL-14..AL-17 with deferred responses |
+| R-415-02 (P3) "the server is always asked for the code" and "no trusted-device skip" overstated the change | comment, packet, backlog and handoff now say: no remember-device control and `remember_device=false` when challenged; the unchanged `AuthContext.login` still forwards a saved device token the server may accept; policy is P01-D / D-03. `AuthContext.deviceToken.test.jsx` pins the forwarded token |
+| Pack | `reviews/codex_pr415_rework_0fc1595_2026-10-15/` |

@@ -1,4 +1,6 @@
 // P01-C (ADM-003 part 1): the admin sign-in completes the MFA challenge and honours a safe internal redirect.
+// The page passes remember_device=false; it does not stop the shared AuthContext.login from forwarding a device
+// token saved by the customer sign-in (that is D-03 / P01-D territory), which these page tests do not exercise.
 import React from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -131,6 +133,73 @@ test("start over abandons the challenge", async () => {
   expect(screen.queryByTestId("admin-login-mfa")).toBeNull();
   expect(screen.getByTestId("admin-login-email")).toBeInTheDocument();
   expect(mockVerifyMfa).not.toHaveBeenCalled();
+});
+
+// ---------------------------------------------------------------------------
+// R-415-01: Start over is unavailable while a verification is in flight
+// ---------------------------------------------------------------------------
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+async function reachPendingVerification() {
+  mockLogin.mockResolvedValue({ mfa_required: true, challenge: "chal-1" });
+  const d = deferred();
+  mockVerifyMfa.mockReturnValue(d.promise);
+  renderAt("/admin/portal/login?redirect=%2Fadmin%2Fportal%2Fsupport");
+  fillCredentials();
+  await screen.findByTestId("admin-login-mfa");
+  fireEvent.change(screen.getByTestId("admin-login-mfa-code"), { target: { value: "123456" } });
+  fireEvent.click(screen.getByTestId("admin-login-submit"));
+  await waitFor(() => expect(mockVerifyMfa).toHaveBeenCalledWith("chal-1", "123456", false));
+  return d;
+}
+
+test("while verification is pending, Start over is disabled and a click keeps the code step", async () => {
+  const d = await reachPendingVerification();
+  expect(screen.getByTestId("admin-login-submit")).toBeDisabled();
+  expect(screen.getByTestId("admin-login-submit")).toHaveTextContent("Signing in…");
+  expect(screen.getByTestId("admin-login-mfa-back")).toBeDisabled();
+  fireEvent.click(screen.getByTestId("admin-login-mfa-back"));
+  expect(screen.getByTestId("admin-login-mfa")).toBeInTheDocument();
+  expect(screen.queryByTestId("admin-login-email")).toBeNull();
+  expect(mockNavigate).not.toHaveBeenCalled();
+  d.resolve(PLATFORM);
+});
+
+test("a delayed success after the pending period still lands on the safe redirect", async () => {
+  const d = await reachPendingVerification();
+  fireEvent.click(screen.getByTestId("admin-login-mfa-back"));   // ignored while pending
+  expect(screen.getByTestId("admin-login-mfa")).toBeInTheDocument();
+  expect(screen.queryByTestId("admin-login-email")).toBeNull();
+  auth.user = PLATFORM;
+  d.resolve(PLATFORM);
+  await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/admin/portal/support", { replace: true }));
+  expect(mockNavigate).toHaveBeenCalledTimes(1);
+});
+
+test("a retryable failure re-enables the controls and Start over then works", async () => {
+  const d = await reachPendingVerification();
+  d.reject(httpError(401, "That code did not match"));
+  expect(await screen.findByTestId("admin-login-error")).toHaveTextContent("That code did not match");
+  expect(screen.getByTestId("admin-login-mfa-back")).not.toBeDisabled();
+  expect(screen.getByTestId("admin-login-submit")).not.toBeDisabled();
+  fireEvent.click(screen.getByTestId("admin-login-mfa-back"));
+  expect(screen.queryByTestId("admin-login-mfa")).toBeNull();
+  expect(screen.getByTestId("admin-login-email")).toBeInTheDocument();
+  expect(screen.queryByTestId("admin-login-error")).toBeNull();
+  expect(mockNavigate).not.toHaveBeenCalled();
+});
+
+test("Start over is enabled before any verification is sent", async () => {
+  mockLogin.mockResolvedValue({ mfa_required: true, challenge: "chal-1" });
+  renderAt();
+  fillCredentials();
+  await screen.findByTestId("admin-login-mfa");
+  expect(screen.getByTestId("admin-login-mfa-back")).not.toBeDisabled();
 });
 
 // ---------------------------------------------------------------------------

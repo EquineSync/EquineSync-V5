@@ -6,8 +6,11 @@
  * (ADM-003 part 1): when the account has a second factor the page asks for
  * the code and completes the challenge; after sign-in it honours a safe
  * internal `?redirect=` (the path AdminLayout sends when an unauthenticated
- * visit is bounced here). Whether a platform role must have MFA enrolled,
- * and any step-up policy, are P01-D / decision D-03, not this page.
+ * visit is bounced here). This page never creates a remembered device; a
+ * device token saved by the customer sign-in is still forwarded by the shared
+ * AuthContext.login and the server may accept it. Whether a platform role
+ * must have MFA enrolled, may skip the code, and any step-up policy, are
+ * P01-D / decision D-03, not this page.
  *
  * Access rule unchanged: a signed-in user without a valid platform_role
  * sees AdminForbidden here, whatever the redirect says.
@@ -82,7 +85,11 @@ export default function AdminLogin() {
     setSubmitting(false);
   };
 
+  // Abandon the challenge. Not while a verification is in flight: that request
+  // still owns the session it may establish, so the code step stays until it
+  // settles (Codex R-415-01).
   const startOver = () => {
+    if (submitting) return;
     setMfa(null);
     setCode("");
     setErr("");
@@ -94,9 +101,11 @@ export default function AdminLogin() {
     setSubmitting(true);
     try {
       if (mfa) {
-        // Second step. No trusted-device offer on the admin surface: whether a
-        // platform role may skip the code is a policy question (D-03), not a
-        // page default, so the server is always asked for the code.
+        // Second step. This page never creates a remembered device (it passes
+        // remember_device=false). It does not prevent the shared AuthContext.login
+        // from forwarding a device token saved by the customer sign-in, which the
+        // server may accept in place of a code; whether a platform role may skip
+        // the code at all is policy (D-03 / P01-D), not decided here.
         const u = await verifyMfa(mfa.challenge, code.trim(), false);
         finish(u);
         return;
@@ -227,8 +236,9 @@ export default function AdminLogin() {
                 <button
                   type="button"
                   onClick={startOver}
+                  disabled={submitting}
                   data-testid="admin-login-mfa-back"
-                  className="underline text-equinesync-lilac hover:text-equinesync-frost"
+                  className="underline text-equinesync-lilac hover:text-equinesync-frost disabled:opacity-60 disabled:no-underline"
                 >
                   Start over
                 </button>
