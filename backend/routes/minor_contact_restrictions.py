@@ -78,4 +78,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         row = await mcr.withdraw_restriction(db, guardian_user=user, restriction_id=restriction_id, request=request)
         return mcr.public_view(row, include_reason=True)
 
+    from core.access_editor_commands import register as register_access_editors
+    register_access_editors(router, db, get_current_user, "minor_contact_restrictions", locals())
+
     return router

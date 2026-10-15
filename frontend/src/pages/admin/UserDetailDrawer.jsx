@@ -4,9 +4,11 @@
  * surface: ONLY the actions allowed by the actor's platform_role are
  * rendered. Read-only roles see no mutation buttons.
  */
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { X, Mail, Building2, Heart, History } from "lucide-react";
-import { api, parseDate } from "../../lib/api";
+import { api, activeBarn, parseDate } from "../../lib/api";
+import { useAuth } from "../../context/AuthContext";
+import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import UserStatusBadge from "./UserStatusBadge";
 
 const formatTs = (iso) => {
@@ -15,32 +17,39 @@ const formatTs = (iso) => {
   catch { return iso; }
 };
 
-export default function UserDetailDrawer({
+export default function UserDetailDrawer(props) {
+  const {user}=useAuth();
+  const key=JSON.stringify([user?.id,activeBarn?.get?.()||user?.barn_id||user?.primary_barn_id,user?.role,user?.platform_role,props.userId]);
+  return props.open && props.userId && user?.id ? <UserDetailBody key={key} {...props}/> : null;
+}
+
+function UserDetailBody({
   userId,
-  actor,            // current platform admin (for permission gates)
   open,
   onClose,
   onAction,         // (actionName) => void  — page-level handler
   busyAction,       // string | null  — currently-running action
+  initialAction,
 }) {
+  const {user:actor,capture,requestConfig,locked}=useOperationalContext();
+  const openedInitialAction=useRef(false);
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState(null);
 
   useEffect(() => {
-    if (!open || !userId) return;
+    if (!open || !userId || locked) return;
+    const current=capture();
     let cancelled = false;
     setLoading(true);
     setDetail(null);
     setErr(null);
-    api.get(`/admin/portal/users/${userId}`)
-      .then((r) => { if (!cancelled) setDetail(r.data); })
-      .catch((e) => { if (!cancelled) setErr(e?.response?.data?.detail || "Could not load user."); })
-      .finally(() => { if (!cancelled) setLoading(false); });
+    api.get(`/admin/portal/users/${encodeURIComponent(userId)}`,requestConfig)
+      .then((r) => { if (!cancelled&&current()) setDetail(r.data); })
+      .catch((e) => { if (!cancelled&&current()) setErr(e?.response?.data?.detail || "Could not load user."); })
+      .finally(() => { if (!cancelled&&current()) setLoading(false); });
     return () => { cancelled = true; };
-  }, [open, userId]);
-
-  if (!open) return null;
+  }, [open, userId,capture,requestConfig,locked]);
 
   const u = detail?.user;
   const actorPlatformRole = String((actor?.platform_role || "")).toLowerCase();
@@ -60,6 +69,18 @@ export default function UserDetailDrawer({
   const isPending  = u?.role_status === "pending_review";
   const isActive   = u?.role_status === "active";
   const isSuspended = u?.account_status === "suspended";
+  const initialAllowed=Boolean(u?.id===userId && (
+    (initialAction==="approve"||initialAction==="reject")&&canFullMutate&&isPending ||
+    initialAction==="request-info"&&canRequestInfo&&isPending ||
+    initialAction==="suspend"&&canFullMutate&&isActive&&!isSuspended ||
+    initialAction==="reactivate"&&canFullMutate&&isSuspended));
+  useEffect(()=>{
+    if(!locked&&initialAllowed&&!openedInitialAction.current&&capture()()) {
+      openedInitialAction.current=true;onAction?.(initialAction);
+    }
+  },[initialAllowed,initialAction,onAction,capture,locked]);
+
+  if (!open || locked) return null;
 
   const Btn = ({ id, label, onClick, primary }) => (
     <button

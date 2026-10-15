@@ -1,3 +1,5 @@
+import useCareEditor from "../hooks/useCareEditor";
+import CareEditorStatus from "./CareEditorStatus";
 import React, { useCallback, useEffect, useState } from "react";
 import PrivacyNudge from "./PrivacyNudge";
 import { toast } from "sonner";
@@ -27,14 +29,19 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const [revokeReason, setRevokeReason] = useState("");
   const [openHistory, setOpenHistory] = useState(null);
 
+  const editor = useCareEditor({ name: "access_lease", subjectId: horseId,
+    form: { grant: form, revokeFor, revokeReason },
+    setForm: saved => { setForm(saved.grant || { target: "", ends_at: "", note: "" }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || "");  },
+    label: "Horse lease access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });
+  const read = editor.read;
   const load = useCallback(() => {
-    return api.get(`/horses/${horseId}/leasee-grants`)
+    return read(`/horses/${horseId}/leasee-grants`)
       .then((r) => { setData(r.data); setForbidden(false); })
       .catch((e) => {
         if (e?.response?.status === 403 || e?.response?.status === 404) setForbidden(true);
         else toast.error(e?.response?.data?.detail || "Could not load leasee access.");
       });
-  }, [horseId]);
+  }, [horseId, read]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -58,15 +65,15 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const past = items.filter((g) => g.status === "revoked" || g.status === "expired");
 
   const submitGrant = async (e) => {
-    e.preventDefault();
+    e.preventDefault(); if (editor.disabled) return;
     const target = form.target.trim();
     if (!target) { toast.error("Enter the lessee's email or user id."); return; }
     setSaving(true);
     try {
       const body = { note: form.note || null, ends_at: endOfDayIso(form.ends_at) };
       if (target.includes("@")) body.email = target; else body.user_id = target;
-      const r = await api.post(`/horses/${horseId}/leasee-grants`, body);
-      toast.success(r.data?.grant?.status === "pending"
+      const r = await editor.execute("create", body); if (!r) return;
+      toast.success(r.data?.status === "pending"
         ? "Grant recorded; it activates when that email joins the barn."
         : "Leasee access granted.");
       setForm({ target: "", ends_at: "", note: "" });
@@ -83,7 +90,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
     if (revokeReason.trim().length < 3) { toast.error("Give a short reason."); return; }
     setSaving(true);
     try {
-      await api.post(`/horses/${horseId}/leasee-grants/${grant.id}/revoke`, { reason: revokeReason.trim() });
+      if (editor.disabled || !await editor.execute("revoke", { grant_id: grant.id, reason: revokeReason.trim() })) return;
       toast.success("Leasee access revoked.");
       setRevokeFor(null);
       setRevokeReason("");
@@ -131,9 +138,9 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
       )}
       {revokeFor === grant.id && (
         <div className="mt-3 flex flex-col sm:flex-row gap-2">
-          <input value={revokeReason} onChange={(e) => setRevokeReason(e.target.value)} placeholder="Reason for ending this access" className={input} data-testid="leasee-revoke-reason" />
-          <button type="button" disabled={saving} onClick={() => submitRevoke(grant)} className={`${button} ${text}`} data-testid="leasee-revoke-confirm">Confirm</button>
-          <button type="button" onClick={() => setRevokeFor(null)} className={`${button} ${muted}`}>Cancel</button>
+          <input disabled={editor.busy || editor.pending || editor.locked} value={revokeReason} onChange={(e) => setRevokeReason(e.target.value)} placeholder="Reason for ending this access" className={input} data-testid="leasee-revoke-reason" />
+          <button type="button" disabled={saving || editor.disabled} onClick={() => submitRevoke(grant)} className={`${button} ${text}`} data-testid="leasee-revoke-confirm">Confirm</button>
+          <button type="button" onClick={() => editor.guardLeave(() => setRevokeFor(null))} className={`${button} ${muted}`}>Cancel</button>
         </div>
       )}
     </li>
@@ -141,6 +148,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
 
   return (
     <div data-testid="leasee-grants-panel" data-viewer-role={viewerRole || ""}>
+      <CareEditorStatus editor={editor} />
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
         <div>
           <div className="label-eyebrow">Leasee access</div>
@@ -149,7 +157,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
           </div>
         </div>
         {viewerRole && (
-          <button type="button" onClick={() => setShowForm((v) => !v)} className={`${button} ${text}`} data-testid="leasee-grant-open">
+          <button type="button" onClick={() => editor.guardLeave(() => setShowForm((v) => !v))} className={`${button} ${text}`} data-testid="leasee-grant-open">
             {showForm ? "Close" : "Grant access"}
           </button>
         )}
@@ -158,21 +166,21 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
       {showForm && (
         <form onSubmit={submitGrant} className={`${rowFrame} mb-3 space-y-2`} data-testid="leasee-grant-form">
           <PrivacyNudge context="leasee" tone={tone} />
-          <input value={form.target} onChange={(e) => setForm({ ...form, target: e.target.value })} placeholder="Lessee's email or user id" className={input} data-testid="leasee-grant-target" />
+          <input disabled={editor.busy || editor.pending || editor.locked} value={form.target} onChange={(e) => setForm({ ...form, target: e.target.value })} placeholder="Lessee's email or user id" className={input} data-testid="leasee-grant-target" />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <label className={`text-[12px] ${muted}`}>
               Ends on (optional)
-              <input type="date" value={form.ends_at} onChange={(e) => setForm({ ...form, ends_at: e.target.value })} className={input} data-testid="leasee-grant-ends" />
+              <input disabled={editor.busy || editor.pending || editor.locked} type="date" value={form.ends_at} onChange={(e) => setForm({ ...form, ends_at: e.target.value })} className={input} data-testid="leasee-grant-ends" />
             </label>
             <label className={`text-[12px] ${muted}`}>
               Note (optional)
-              <input value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} className={input} data-testid="leasee-grant-note" />
+              <input disabled={editor.busy || editor.pending || editor.locked} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} className={input} data-testid="leasee-grant-note" />
             </label>
           </div>
           <div className={`text-[12px] ${muted}`}>
             An email without an account yet waits as pending and activates when that person joins the barn.
           </div>
-          <button type="submit" disabled={saving} className={`${button} ${text}`} data-testid="leasee-grant-submit">
+          <button type="submit" disabled={saving || editor.disabled} className={`${button} ${text}`} data-testid="leasee-grant-submit">
             {saving ? "Saving…" : "Grant"}
           </button>
         </form>
@@ -182,11 +190,11 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
         <div className={`text-[13px] ${muted}`}>No leasee access on this horse.</div>
       ) : (
         <>
-          {live.length > 0 && <ul className="space-y-2">{live.map((g) => <GrantRow key={g.id} grant={g} showActions />)}</ul>}
+          {live.length > 0 && <ul className="space-y-2">{live.map((g) => <React.Fragment key={g.id}>{GrantRow({ grant: g, showActions: true })}</React.Fragment>)}</ul>}
           {past.length > 0 && (
             <details className="mt-3">
               <summary className={`text-[12px] ${muted} cursor-pointer`}>Ended access ({past.length})</summary>
-              <ul className="space-y-2 mt-2">{past.map((g) => <GrantRow key={g.id} grant={g} showActions={false} />)}</ul>
+              <ul className="space-y-2 mt-2">{past.map((g) => <React.Fragment key={g.id}>{GrantRow({ grant: g, showActions: false })}</React.Fragment>)}</ul>
             </details>
           )}
         </>

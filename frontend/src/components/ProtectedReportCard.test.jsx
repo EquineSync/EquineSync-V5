@@ -1,5 +1,15 @@
 // G1 WS-E (HLF-115): a groom opens a protected report; a lead closes one with an outcome.
 import React from "react";
+const mockAccessExecute = jest.fn();
+const mockAccessForms = {};
+jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => {
+  mockAccessForms[options.name] = options;
+  return { disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, read: require("../lib/api").api.get,
+    guardLeave: action => action(), execute: async (action, data) => { const result = await mockAccessExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
+  };
+} }));
+beforeEach(() => { mockAccessExecute.mockReset(); mockAccessExecute.mockResolvedValue({ data: { ok: true } }); });
+
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
@@ -27,7 +37,7 @@ test("a groom names the student and the guardian and opens the report", async ()
   fireEvent.change(await screen.findByTestId("protected-report-student"), { target: { value: "s1" } });
   fireEvent.change(await screen.findByTestId("protected-report-guardian"), { target: { value: "p1" } });
   fireEvent.click(screen.getByTestId("protected-report-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/safeguarding/reports", { details: "Pat shouted at Tina and grabbed her arm in the aisle.", about_user_id: "p1", about_description: undefined, student_profile_id: "s1", anonymous: false }));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("create", { details: "Pat shouted at Tina and grabbed her arm in the aisle.", about_user_id: "p1", about_description: undefined, student_profile_id: "s1", anonymous: false }));
   expect(screen.queryByTestId("protected-report-leads")).not.toBeInTheDocument();
 });
 
@@ -42,5 +52,5 @@ test("a lead reads open reports and closes one with an outcome and a note", asyn
   fireEvent.change(screen.getByTestId("protected-report-outcome-r1"), { target: { value: "substantiated" } });
   fireEvent.change(screen.getByTestId("protected-report-note-r1"), { target: { value: "Contact restriction recorded" } });
   fireEvent.click(screen.getByTestId("protected-report-confirm-r1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/safeguarding/reports/r1/close", { outcome: "substantiated", note: "Contact restriction recorded" }));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("close", { outcome: "substantiated", note: "Contact restriction recorded" }));
 });

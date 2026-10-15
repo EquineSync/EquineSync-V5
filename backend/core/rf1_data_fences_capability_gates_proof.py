@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List
@@ -26,11 +27,108 @@ def _section(source: str, start: str, end: str) -> str:
     return source[start_at:end_at]
 
 
+def _function(source: str, name: str):
+    matches = [node for node in ast.walk(ast.parse(source))
+               if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
+    return matches[0] if len(matches) == 1 else ast.Module(body=[], type_ignores=[])
+
+
+def _has(node, expression: str) -> bool:
+    expected = ast.dump(ast.parse(expression, mode="eval").body)
+    return any(ast.dump(child) == expected for child in ast.walk(node))
+
+
+def _direct_call(node, expression: str):
+    expected = ast.dump(ast.parse(expression, mode="eval").body)
+    return next((child for child in node.body if isinstance(child, ast.Expr)
+                 and ast.dump(child.value) == expected), None)
+
+
+def _direct_statement(node, statement: str) -> bool:
+    expected = ast.dump(ast.parse(statement).body[0])
+    return any(ast.dump(child) == expected for child in node.body)
+
+
+def _invoice_reads(node):
+    expected = ast.dump(ast.parse("db.invoices.find", mode="eval").body)
+    return [child for child in ast.walk(node) if isinstance(child, ast.Call)
+            and ast.dump(child.func) == expected]
+
+
+def _barn_scoped_invoice_reads(node) -> bool:
+    reads = _invoice_reads(node)
+    # Inspect every invoice find in this handler, not a variable name or an
+    # unrelated matching query elsewhere in the file. Dynamic query changes
+    # need a new review instead of automatically earning source readiness.
+    return bool(reads) and all(
+        call.args and isinstance(call.args[0], ast.Dict)
+        and any(isinstance(key, ast.Constant) and key.value == "barn_id"
+                and isinstance(value, ast.Name) and value.id == "barn_id"
+                for key, value in zip(call.args[0].keys, call.args[0].values))
+        for call in reads
+    )
+
+
+def financial_source_fences(root: Path = ROOT) -> Dict[str, bool]:
+    """Source shape proof only; runtime authority remains covered by route tests."""
+    backlog = _read(root, "backend/routes/backlog.py")
+    projection = _read(root, "backend/core/financial_report_projection.py")
+    permissions = _read(root, "backend/core/permissions.py")
+    quickbooks = _function(backlog, "export_quickbooks")
+    dashboard = _function(backlog, "backlog_dashboard")
+    financial_gate = _function(projection, "require_financial_read")
+    current_barn = _function(projection, "_current_barn")
+    projected_rows = _function(projection, "invoice_report_rows")
+    allowed = _function(projection, "financial_read_allowed")
+    permission_gate = _function(permissions, "require")
+    helper_ready = all(_direct_call(financial_gate, expression) is not None for expression in (
+        "billing_access.require_not_minor(user)", 'require_permission(user, "financial:read")',
+        "_current_barn(user)",
+    )) and all(_has(current_barn, expression) for expression in (
+        '(user or {}).get("barn_id")', 'not isinstance(barn_id, str) or not barn_id.strip()',
+        'HTTPException(403, "An active facility is required")',
+    )) and all(_has(allowed, expression) for expression in (
+        '(isinstance(barn_id, str) and bool(barn_id.strip()) and not billing_access.is_minor_account(user) and can(user, "financial:read"))',
+    )) and _direct_call(projected_rows, "require_financial_read(user)") is not None \
+        and _direct_statement(projected_rows, "barn_id = _current_barn(user)") \
+        and _has(projected_rows, 'row.get("barn_id") == barn_id and not program_bound(row)') \
+        and _has(projected_rows, "enrich_invoices(db, scoped)") \
+        and _direct_call(_function(permissions, "require_permission"), "require(user, capability)") is not None \
+        and _has(permission_gate, "not has_capability(user, capability)") \
+        and _has(permission_gate, "HTTPException(status_code=403, detail=message)")
+    financial_import = "from core.financial_report_projection import require_financial_read, invoice_report_rows"
+    quickbooks_gate = _direct_call(quickbooks, "require_financial_read(user)")
+    quickbooks_ready = (
+        helper_ready and financial_import in ast.unparse(quickbooks)
+        and _direct_statement(quickbooks, 'barn_id = user.get("barn_id") or DEFAULT_BARN_ID')
+        and quickbooks_gate is not None and _barn_scoped_invoice_reads(quickbooks)
+        and all(quickbooks_gate.lineno < read.lineno for read in _invoice_reads(quickbooks))
+        and _has(quickbooks, "invoice_report_rows(db, user, raw)")
+    )
+    financial_branches = [node for node in dashboard.body if isinstance(node, ast.If)
+                          and ast.dump(node.test) == ast.dump(ast.parse("financial_read_allowed(user)", mode="eval").body)]
+    dashboard_ready = (
+        helper_ready and _barn_scoped_invoice_reads(dashboard)
+        and _direct_statement(dashboard, 'barn_id = user.get("barn_id") or DEFAULT_BARN_ID')
+        and _direct_statement(dashboard, 'from core.financial_report_projection import financial_read_allowed, invoice_report_rows')
+        and len(financial_branches) == 1
+        and {id(node) for node in _invoice_reads(dashboard)} == {id(node) for node in _invoice_reads(financial_branches[0])}
+        and _has(dashboard, "invoice_report_rows(db, user, raw[:_REPORT_LIMIT])")
+        and _direct_call(dashboard, 'require_permission(user, "reporting:read")') is not None
+    )
+    return {
+        "quickbooks_invoice_export_scope": quickbooks_ready,
+        "reporting_dashboard_revenue_scope": dashboard_ready,
+        "sensitive_route_capability_gates": quickbooks_ready and dashboard_ready
+            and _direct_call(_function(backlog, "custom_report"), 'require_permission(user, "reporting:write")') is not None,
+    }
+
+
 def build_rf1_proof(root: Path = ROOT) -> Dict[str, object]:
     backlog = _read(root, "backend/routes/backlog.py")
     ledger = _read(root, "backend/routes/horse_ledger.py")
     owner_updates = _read(root, "backend/routes/owner_updates.py")
-    permissions = _read(root, "backend/core/permissions.py")
+    financial_fences = financial_source_fences(root)
 
     owner_portal = _section(
         backlog,
@@ -60,10 +158,9 @@ def build_rf1_proof(root: Path = ROOT) -> Dict[str, object]:
         ProofRow(
             key="quickbooks_invoice_export_scope",
             status="ready"
-            if 'db.invoices.find({},' not in backlog
-            and 'invoices = await db.invoices.find({"barn_id": barn_id}' in backlog
+            if financial_fences["quickbooks_invoice_export_scope"]
             else "blocked",
-            evidence="QuickBooks invoice export now reads invoices with `barn_id` scope.",
+            evidence="QuickBooks invoice export uses current-barn queries and the canonical adult/capability-scoped invoice projection.",
             next_action="RF12 should handle deeper accounting/export truth and provider/payment variants.",
         ),
         ProofRow(
@@ -106,10 +203,7 @@ def build_rf1_proof(root: Path = ROOT) -> Dict[str, object]:
         ProofRow(
             key="sensitive_route_capability_gates",
             status="ready"
-            if 'require_permission(user, "financial:read")' in backlog
-            and 'require_permission(user, "reporting:read")' in backlog
-            and 'require_permission(user, "reporting:write")' in backlog
-            and "def require_permission" in permissions
+            if financial_fences["sensitive_route_capability_gates"]
             else "blocked",
             evidence="Financial and reporting routes retain backend capability gates backed by fail-closed permission helpers.",
             next_action="RF2/RF4 should continue route-by-route matrices as feature surfaces are hidden or certified.",
@@ -117,7 +211,7 @@ def build_rf1_proof(root: Path = ROOT) -> Dict[str, object]:
         ProofRow(
             key="reporting_dashboard_revenue_scope",
             status="ready"
-            if 'revenue_rows = await db.invoices.find({"barn_id": barn_id}' in backlog
+            if financial_fences["reporting_dashboard_revenue_scope"]
             else "blocked",
             evidence="Backlog dashboard revenue totals no longer read all invoices globally.",
             next_action="RF12 should finish export/report format truth.",

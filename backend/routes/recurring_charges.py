@@ -19,6 +19,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from core.finance_editor_commands import stamp_creation, proven_update, assert_source_record
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from pymongo.errors import DuplicateKeyError
@@ -27,6 +28,7 @@ from core.tenancy import barn_filter, stamp_barn
 from core.permissions import require, require_capability
 from core import audit
 from core import billing_access
+from core import billing_responsibility as br
 from core.minor_safety import (
     DECISION_ALLOW,
     MINOR_STATUS_ADULT,
@@ -64,6 +66,8 @@ _VALID_CADENCE = {"monthly"}
 
 
 class RecurringChargeIn(BaseModel):
+    payer_assignment_id: Optional[str] = None
+    payer_assignment_version: Optional[int] = None
     owner_id: str
     horse_id: Optional[str] = None
     rider_id: Optional[str] = None
@@ -264,9 +268,21 @@ def _template_total(items, discount, tax_rate):
 
 
 def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
+    from core import trainer_billing_authority as tba
+    async def require_facility_adapter(request: Request):
+        if request.method in {'POST', 'PATCH', 'PUT'}:
+            try:
+                raw = await request.json()
+            except ValueError:
+                return
+            if isinstance(raw, dict):
+                tba.hold_program_invoice(raw)
+                if str(raw.get('billing_agreement_id') or '').startswith('tba_'):
+                    raise HTTPException(409, 'Trainer agreements require a separate recurring and payee adapter')
     router = APIRouter(
         tags=["billing"],
         dependencies=[
+            Depends(require_facility_adapter),
             Depends(require_capability("recurring_charge:manage", get_current_user))
         ],
     )
@@ -413,15 +429,12 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         return None
 
     async def _validate_refs(user, owner_id, horse_id):
-        # FD-2026-10-02-41: a parent may be the payer of a monthly charge.
-        owner = await db.users.find_one(
-            barn_filter(user, {"id": owner_id, "role": {"$in": ["horse_owner", "parent"]}}),
-            {"_id": 0, "id": 1, "role": 1, "minor_status": 1},
-        )
-        if owner and billing_access.is_minor_account(owner):
-            owner = None  # a minor is never billed; same generic refusal
-        if not owner:
-            raise HTTPException(404, "Owner not found in this barn")
+        try:
+            owner = await br.require_adult(db, user, owner_id)
+        except HTTPException:
+            raise HTTPException(404, "Payer not found in this facility") from None
+        if owner.get("role") not in billing_access.PAYER_ROLES:
+            raise HTTPException(404, "Payer not found in this facility")
         if horse_id:
             # Bind the horse to the selected owner — a same-barn horse owned by a
             # different owner must be rejected (generic 404, no existence leak).
@@ -438,12 +451,20 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         _validate_scalars(body.discount, body.tax_rate, body.day_of_month, body.due_days)
         _validate_date_window(body.start_date, body.end_date)
         items = _validate_items(body.items)
-        await _validate_refs(user, body.owner_id, body.horse_id)
+        if body.payer_assignment_id:
+            br.require_issuer(user)
+            await br.resolve_assignment(db, user, body.model_dump(), service_date=body.start_date)
+        else:
+            if body.payer_assignment_version is not None:
+                raise HTTPException(409, "Billing responsibility is incomplete")
+            await _validate_refs(user, body.owner_id, body.horse_id)
         rc_id = new_id()
         now = _iso(_now_utc())
         doc = {
             "id": rc_id,
             "owner_id": body.owner_id,
+            "payer_assignment_id": body.payer_assignment_id,
+            "payer_assignment_version": body.payer_assignment_version,
             "horse_id": body.horse_id,
             "rider_id": body.rider_id,
             "student_profile_id": body.student_profile_id,
@@ -468,7 +489,24 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         }
         stamp_barn(user, doc)
         await _payment_gate(user=user, request=request, doc=doc, action="recurring_charge.create", raise_on_block=True)
-        await db.recurring_charges.insert_one(doc)
+        board_claim = None
+        if body.horse_id:
+            board_catalog = await db[CATALOG_COLLECTION].find(barn_filter(user, {"category": "board"}), {"_id": 0, "id": 1}).to_list(length=501)
+            if len(board_catalog) > 500: raise HTTPException(409, "Review the board catalogue before creating this charge")
+            board_ids = {item['id'] for item in board_catalog}
+            if any(item.get('catalog_item_id') in board_ids for item in items):
+                board_claim = getattr(request.state, "editor_request_id", None) or rc_id
+                horse = await db.horses.find_one(barn_filter(user, {"id": body.horse_id}), {"_id": 0})
+                if not horse or horse.get("board_move_command"): raise HTTPException(409, "This horse's board change needs confirmation first")
+                changed = await db.horses.update_one(barn_filter(user, {"id": body.horse_id, "board_move_command": horse.get("board_move_command"), "owner_id": horse.get("owner_id")}), {"$set": {"board_move_command": {"id": board_claim, "actor_id": user['id'], "kind": "create_charge", "recurring_charge_id": rc_id}}})
+                if changed.matched_count != 1: raise HTTPException(409, "The horse's board details changed")
+                others = await db.recurring_charges.find(barn_filter(user, {"horse_id": body.horse_id, "active": True}), {"_id": 0, "items": 1}).to_list(length=201)
+                if len(others)>200 or any(item.get('catalog_item_id') in board_ids for existing in others for item in existing.get('items', [])):
+                    await db.horses.update_one(barn_filter(user, {"id": body.horse_id, "board_move_command.id": board_claim}), {"$set": {"board_move_command": None}})
+                    raise HTTPException(409, "This horse already has a board charge; use Move board level to change it")
+        await db.recurring_charges.insert_one(stamp_creation(doc))
+        if board_claim:
+            await db.horses.update_one(barn_filter(user, {"id": body.horse_id, "board_move_command.id": board_claim}), {"$set": {"board_move_command": None}})
         await audit.record(
             action="recurring_charge.created", user=user, request=request,
             resource_type="recurring_charge", resource_id=doc["id"],
@@ -524,6 +562,7 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             updates["items"] = _validate_items(body.items)
         updates["updated_at"] = _iso(_now_utc())
         guarded_doc = {**existing, **updates}
+        await br.resolve_assignment(db, user, guarded_doc, service_date=guarded_doc.get("start_date"))
         await _payment_gate(
             user=user,
             request=request,
@@ -534,7 +573,8 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         for key in ("guardian_guard_scope_reference", "guardian_guard_state_token"):
             if key in guarded_doc:
                 updates[key] = guarded_doc[key]
-        await db.recurring_charges.update_one(scope, {"$set": updates})
+        changed = await db.recurring_charges.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("items", "active", "updated_at", "pending_adjustments", "last_run_period", "owner_id", "payer_change_revision")}}, {"$set": updates})
+        if changed.matched_count != 1: raise HTTPException(409, "This recurring charge changed; review it before editing")
         await audit.record(
             action="recurring_charge.updated", user=user, request=request,
             resource_type="recurring_charge", resource_id=rc_id,
@@ -548,12 +588,15 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
     ):
         require(user, "recurring_charge:manage")
         scope = barn_filter(user, {"id": rc_id})
-        existing = await db.recurring_charges.find_one(scope, {"_id": 0, "id": 1})
+        existing = await db.recurring_charges.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Recurring charge not found")
-        await db.recurring_charges.update_one(
-            scope, {"$set": {"active": False, "updated_at": _iso(_now_utc())}}
+        from core.finance_editor_commands import assert_source_record
+        assert_source_record("recurring_charges", existing)
+        changed = await db.recurring_charges.update_one(
+            {**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("active", "updated_at", "amount", "owner_id", "horse_id")}}, proven_update({"$set": {"active": False, "updated_at": _iso(_now_utc())}})
         )
+        if changed.matched_count != 1: raise HTTPException(409, "This recurring charge changed; review it before ending it")
         await audit.record(
             action="recurring_charge.deactivated", user=user, request=request,
             resource_type="recurring_charge", resource_id=rc_id,
@@ -591,6 +634,12 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             if line:
                 charge, old_item = rc, board_items[line["catalog_item_id"]]
                 break
+        matching = [rc for rc in charges if rc.get("active") and any(li.get("catalog_item_id") in board_items for li in rc.get("items") or [])]
+        if len(matching) > 1:
+            raise HTTPException(409, "Multiple active board charges need billing responsibility review before this move")
+        if charge and charge.get("payer_assignment_id"):
+            await br.resolve_assignment(db, user, charge, service_date=effective.isoformat())
+            owner_id = charge["owner_id"]
         if old_item and old_item["id"] == new_item["id"]:
             raise HTTPException(409, f"This horse is already on {new_item['description']}")
         period_key = f"{today.year:04d}-{today.month:02d}"
@@ -642,11 +691,27 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         level, the month is prorated once as one adjustment line, the owner is
         told what changed and from when."""
         plan = await _board_move_plan(user, body)
+        from core.finance_editor_commands import assert_source_record
+        assert_source_record("horses", plan["horse"])
+        if plan["charge"]: assert_source_record("recurring_charges", plan["charge"])
+        if plan["horse"].get("board_move_command"):
+            raise HTTPException(409, "A previous board move needs confirmation before another move")
+        move_id = getattr(request.state, "editor_request_id", None) or new_id()
+        horse_source = plan["horse"]
+        if not plan["charge"]: await _validate_refs(user, plan["owner_id"], horse_source["id"])
+        guarded = dict(plan["charge"] or {"id": move_id, "owner_id": plan["owner_id"], "horse_id": horse_source["id"]})
+        await _payment_gate(user=user, request=request, doc=guarded, action="recurring_charge.board_move", raise_on_block=True)
+        charge_id = plan["charge"]["id"] if plan["charge"] else "board-" + move_id
+        intent = {"id": move_id, "barn_id": user.get("barn_id") or "primary", "horse_id": horse_source["id"], "owner_id": plan["owner_id"], "recurring_charge_id": charge_id,
+            "from_item_id": plan["old_item"]["id"] if plan["old_item"] else None, "to_item_id": plan["new_item"]["id"], "effective_date": plan["effective"].isoformat(),
+            "proration_cents": plan["proration"]["proration_cents"], "for_period": plan["for_period"], "month_invoiced": plan["month_invoiced"], "recorded_by": user["id"], "recorded_at": _iso(_now_utc())}
+        claim_scope = barn_filter(user, {"id": horse_source["id"], **{key: horse_source[key] if key in horse_source else {"$exists": False} for key in ("owner_id", "board_item_id", "board_level", "board_since", "board_move_command")}})
+        claimed = await db.horses.update_one(claim_scope, {"$set": {"board_move_command": {"id": move_id, "actor_id": user["id"], "state": "pending", "intent": intent}}})
+        if claimed.matched_count != 1: raise HTTPException(409, "The horse's board details changed; review the current record")
         now = _iso(_now_utc())
         new_item, horse, cents = plan["new_item"], plan["horse"], plan["proration"]["proration_cents"]
         new_line = {"description": new_item["description"], "quantity": 1, "unit_amount": float(new_item["unit_amount"]),
                     "amount": float(new_item["unit_amount"]), "catalog_item_id": new_item["id"]}
-        move_id = new_id()
         adjustment = None
         if cents != 0:
             from_name = plan["old_item"]["description"] if plan["old_item"] else "no board"
@@ -660,11 +725,14 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             update = {"items": items, "updated_at": now}
             if adjustment:
                 update["pending_adjustments"] = (charge.get("pending_adjustments") or []) + [adjustment]
-            await db.recurring_charges.update_one(barn_filter(user, {"id": charge["id"]}), {"$set": update})
+            charge_scope = barn_filter(user, {"id": charge["id"], **{key: charge[key] if key in charge else {"$exists": False} for key in ("items", "active", "updated_at", "pending_adjustments", "last_run_period", "payer_assignment_id", "payer_assignment_version", "owner_id", "payer_change_revision")}})
+            changed = await db.recurring_charges.update_one(charge_scope, {"$set": {**update, "last_board_move_id": move_id}})
+            if changed.matched_count != 1:
+                await db.horses.update_one(barn_filter(user, {"id": horse["id"], "board_move_command.id": move_id}), {"$set": {"board_move_command": None}})
+                raise HTTPException(409, "The recurring charge changed; review it before recording this move")
             charge_id = charge["id"]
         else:
             await _validate_refs(user, plan["owner_id"], horse["id"])
-            charge_id = new_id()
             doc = {
                 "id": charge_id, "owner_id": plan["owner_id"], "horse_id": horse["id"], "rider_id": None,
                 "student_profile_id": None, "billing_agreement_id": None,
@@ -672,16 +740,17 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                 "discount": 0.0, "tax_rate": 0.0, "cadence": "monthly", "day_of_month": 1,
                 "start_date": plan["effective"].isoformat(), "end_date": None, "due_days": 7, "active": True,
                 "last_run_period": None, "created_by": user["id"], "created_at": now, "updated_at": now,
-                "pending_adjustments": [adjustment] if adjustment else [],
+                "pending_adjustments": [adjustment] if adjustment else [], "last_board_move_id": move_id,
                 "guardian_guard_scope_reference": None, "guardian_guard_state_token": None,
                 "guardian_guard_policy_version": "billing-payment-v1",
             }
             stamp_barn(user, doc)
             await _payment_gate(user=user, request=request, doc=doc, action="recurring_charge.create", raise_on_block=True)
             await db.recurring_charges.insert_one(doc)
-        await db.horses.update_one(barn_filter(user, {"id": horse["id"]}), {"$set": {
+        changed_horse = await db.horses.update_one(barn_filter(user, {"id": horse["id"], "board_move_command.id": move_id}), {"$set": {
             "board_item_id": new_item["id"], "board_level": new_item["description"],
             "board_since": plan["effective"].isoformat()}})
+        if changed_horse.matched_count != 1: raise HTTPException(409, "The board change needs receipt reconciliation before another move")
         move = {
             "id": move_id, "horse_id": horse["id"], "owner_id": plan["owner_id"], "recurring_charge_id": charge_id,
             "from_item_id": plan["old_item"]["id"] if plan["old_item"] else None, "to_item_id": new_item["id"],
@@ -701,6 +770,8 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                       "effective_date": move["effective_date"], "proration_cents": cents,
                       "for_period": move["for_period"], "recurring_charge_id": charge_id},
         )
+        finished = await db.horses.update_one(barn_filter(user, {"id": horse["id"], "board_move_command.id": move_id}), proven_update({"$set": {"board_move_command": None}}))
+        if finished.matched_count != 1: raise HTTPException(409, "Check the saved board move before another action")
         return {**_board_move_view(plan), "id": move_id, "recurring_charge_id": charge_id, "delivery": delivery}
 
     @router.post("/admin/recurring-charges/run")
@@ -726,14 +797,41 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         generated = 0
         skipped = 0
         generated_invoice_ids = []
+        held = []
         cur = db.recurring_charges.find(barn_filter(user, {}), {"_id": 0})
         async for rc in cur:
+            if rc.get("horse_id") and await db.horses.find_one(barn_filter(user, {"id": rc["horse_id"], "board_move_command": {"$ne": None}}), {"_id": 0, "id": 1}):
+                held.append({"recurring_charge_id": rc["id"], "reason": "board_move_confirmation_pending"})
+                skipped += 1
+                continue
+            if tba.program_bound(rc) or str(rc.get('billing_agreement_id') or '').startswith('tba_'):
+                skipped += 1
+                held.append({'recurring_charge_id': rc['id'], 'reason': 'trainer_payee_adapter_required'})
+                continue
             if not _eligible_for_period(rc, year, month):
                 skipped += 1
                 continue
             if due_by_day is not None and int(rc.get("day_of_month") or 1) > due_by_day:
                 skipped += 1  # not this charge's bill day yet
                 continue
+            from core.billing_payer_changes import period_binding, revision_filter
+            source_rc = rc
+            rc = period_binding(rc, period_key)
+            if rc.get("payer_assignment_id"):
+                try:
+                    issue_day = date(year, month, min(int(rc.get("day_of_month") or 1), calendar.monthrange(year, month)[1])).isoformat()
+                    await br.resolve_assignment(db, user, rc, service_date=issue_day)
+                except HTTPException:
+                    skipped += 1
+                    held.append({"recurring_charge_id": rc["id"], "reason": "responsibility_changed"})
+                    continue
+            else:
+                try:
+                    await _validate_refs(user, rc.get("owner_id"), rc.get("horse_id"))
+                except HTTPException:
+                    skipped += 1
+                    held.append({"recurring_charge_id": rc["id"], "reason": "payer_or_subject_unavailable"})
+                    continue
             gate = await _payment_gate(
                 user=user,
                 request=request,
@@ -784,6 +882,8 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                 "sent_at": _iso(_now_utc()),
                 "viewed_at": None,
                 "owner_id": rc["owner_id"],
+                "payer_assignment_id": rc.get("payer_assignment_id"),
+                "payer_assignment_version": rc.get("payer_assignment_version"),
                 "horse_id": rc.get("horse_id"),
                 "rider_id": rc.get("rider_id"),
                 "student_profile_id": rc.get("student_profile_id"),
@@ -806,6 +906,24 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                 "guardian_guard_state_token": gate.get("state_token"),
             }
             stamp_barn(user, doc)
+            try:
+                await br.resolve_assignment(db, user, doc, service_date=doc["issue_date"])
+            except HTTPException:
+                skipped += 1
+                held.append({"recurring_charge_id": rc["id"], "reason": "responsibility_changed"})
+                continue
+            # Claim this exact period before issuance. A payer preview/apply
+            # uses the same record and revision fence. Unknown post-claim
+            # outcomes remain held for reconciliation, never auto-reissued.
+            claim = await db.recurring_charges.update_one(
+                barn_filter(user, {"id": rc["id"], **revision_filter(source_rc),
+                                   **{key: source_rc[key] if key in source_rc else {"$exists": False} for key in ("items", "active", "updated_at", "pending_adjustments", "last_run_period")},
+                                   f"payer_period_locks.{period_key}": {"$exists": False}}),
+                {"$set": {f"payer_period_locks.{period_key}": {"invoice_id": doc["id"], "claimed_at": _iso(_now_utc())}}})
+            if claim.matched_count != 1:
+                skipped += 1
+                held.append({"recurring_charge_id": rc["id"], "reason": "period_changed_or_billing_outcome_requires_review"})
+                continue
             try:
                 await db.invoices.insert_one(doc)
             except DuplicateKeyError:
@@ -848,6 +966,8 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             "generated_count": generated,
             "skipped_count": skipped,
             "generated_invoice_ids": generated_invoice_ids,
+            "held_count": len(held),
+            "held": held,
         }
 
     # ---- automatic monthly generation, an option the barn turns on (FD-2026-10-02-41) ----
@@ -860,7 +980,7 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
     @router.get("/billing/settings")
     async def get_billing_settings(user=Depends(get_current_user)):
         require(user, "recurring_charge:manage")
-        barn = await db.barns.find_one({"id": user.get("barn_id") or "primary"}, {"_id": 0, "billing_settings": 1}) or {}
+        barn = await db.barns.find_one({"id": user.get("barn_id") or "primary"}, {"_id": 0, "id": 1, "billing_settings": 1}) or {}
         return _settings_view(barn)
 
     @router.put("/billing/settings")
@@ -870,11 +990,17 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         the button keeps working either way."""
         require(user, "recurring_charge:manage")
         barn_id = user.get("barn_id") or "primary"
-        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "billing_settings": 1}) or {}
+        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1, "billing_settings": 1}) or {}
+        from core.finance_editor_commands import assert_source_record
+        assert_source_record("barns", barn)
         settings = {**(barn.get("billing_settings") or {}),
                     "auto_generate_monthly": bool(body.auto_generate_monthly),
                     "updated_at": _iso(_now_utc()), "updated_by": user.get("id")}
-        await db.barns.update_one({"id": barn_id}, {"$set": {"billing_settings": settings}}, upsert=True)
+        if not barn:
+            raise HTTPException(409, "Facility settings are unavailable; reload this facility before editing.")
+        changed = await db.barns.update_one({"id": barn_id, "billing_settings": barn["billing_settings"] if "billing_settings" in barn else {"$exists": False}}, proven_update({"$set": {"billing_settings": settings}}))
+        if changed.matched_count != 1:
+            raise HTTPException(409, "Billing settings changed; review the current settings.")
         await audit.record(
             action="billing.settings.updated", user=user, request=request,
             resource_type="barn", resource_id=barn_id,
@@ -905,5 +1031,8 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         return out
 
     _AUTOMATION["pass"] = _automatic_pass
+
+    from core.finance_editor_commands import register as register_finance_editors
+    register_finance_editors(router, db, get_current_user, "recurring")
 
     return router

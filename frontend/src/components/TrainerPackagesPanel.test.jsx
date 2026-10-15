@@ -10,11 +10,15 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import TrainerPackagesPanel from "./TrainerPackagesPanel";
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "author", barn_id: "barn", role: "trainer" } }) }));
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({ready:true,status:"ready",preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true),guardLeave:action=>action()}) }));
+
 
 const legacyPkg = { id: "tpkg_old", name: "Consult", price: 3.0, trainer_proceeds_cents: 100, platform_service_fee_cents: 200, package_price_cents: 300, lesson_credits: 1, active: true };
 
 beforeEach(() => {
   api.get.mockImplementation((url) => {
+    if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"source-v1"}});
     if (url === "/trainer/packages") return Promise.resolve({ data: [legacyPkg] });
     return Promise.resolve({ data: [] });
   });
@@ -22,7 +26,7 @@ beforeEach(() => {
 });
 
 test("typing what the trainer receives previews the fee and the buyer price, and submits cents", async () => {
-  api.post.mockResolvedValue({ data: {} });
+  api.post.mockImplementation((url,body)=>Promise.resolve({data:{request_id:body.request_id,adapter:"trainer_package",action:"create",state:"completed",result:{id:"package-new"}}}));
   render(<TrainerPackagesPanel />);
   await userEvent.click(await screen.findByTestId("trainer-package-new"));
   await userEvent.type(screen.getByTestId("trainer-package-name"), "Ten lessons");
@@ -34,9 +38,9 @@ test("typing what the trainer receives previews the fee and the buyer price, and
   expect(screen.getByTestId("trainer-package-preview-price")).toHaveTextContent("$160.50");
 
   await userEvent.click(screen.getByTestId("trainer-package-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/trainer/packages", {
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/editor-commands/trainer_package/create", expect.objectContaining({data:{payload:{
     name: "Ten lessons", description: null, trainer_proceeds_cents: 15000, lesson_credits: 10,
-  }));
+  }}}),expect.objectContaining({_expectedUser:"author",_expectedBarn:"barn"})));
 });
 
 test("the fee rounds up to the cent in the preview, with the $2.00 minimum below about $28.57", async () => {
@@ -70,6 +74,7 @@ test("the list shows the buyer price and what the trainer receives", async () =>
 test("the refund sheet shows the buyer's refund and the fee disclosure before the trainer commits", async () => {
   const sale = { id: "tpp_1", package_name: "Ten lessons", price: 160.5, status: "active", lesson_credits_total: 10, lesson_credits_remaining: 7, stripe_payment_intent_id: "pi_1" };
   api.get.mockImplementation((url, cfg) => {
+    if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"source-v1"}});
     if (url === "/trainer/packages") return Promise.resolve({ data: [legacyPkg] });
     if (url === "/trainer/package-purchases") return Promise.resolve({ data: [sale] });
     if (url === "/trainer/package-purchases/tpp_1/refund-preview") {
@@ -79,7 +84,7 @@ test("the refund sheet shows the buyer's refund and the fee disclosure before th
     }
     return Promise.resolve({ data: [] });
   });
-  api.post.mockResolvedValue({ data: { disclosure: "done" } });
+  api.post.mockImplementation((url,body)=>Promise.resolve({data:{request_id:body.request_id,adapter:"trainer_package_refund",action:"refund",state:"completed",result:{id:"tpp_1"}}}));
   render(<TrainerPackagesPanel />);
   await userEvent.click(await screen.findByTestId("trainer-package-refund-tpp_1"));
   const preview = await screen.findByTestId("trainer-package-refund-preview-tpp_1");
@@ -92,11 +97,12 @@ test("the refund sheet shows the buyer's refund and the fee disclosure before th
 
   await userEvent.type(screen.getByTestId("trainer-package-refund-reason-tpp_1"), "Rider injured");
   await userEvent.click(screen.getByTestId("trainer-package-refund-submit-tpp_1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/trainer/package-purchases/tpp_1/refund", { lesson_credits: 2, reason: "Rider injured" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/editor-commands/trainer_package_refund/refund", expect.objectContaining({data:{target_id:"tpp_1",payload:{lesson_credits:2,reason:"Rider injured"}}}),expect.objectContaining({_expectedUser:"author",_expectedBarn:"barn"})));
 });
 
 test("no refund control on a depleted or pending purchase", async () => {
   api.get.mockImplementation((url) => {
+    if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"source-v1"}});
     if (url === "/trainer/packages") return Promise.resolve({ data: [legacyPkg] });
     if (url === "/trainer/package-purchases") return Promise.resolve({ data: [
       { id: "tpp_d", package_name: "Consult", price: 1, status: "depleted", lesson_credits_total: 1, lesson_credits_remaining: 0, stripe_payment_intent_id: "pi_d" },

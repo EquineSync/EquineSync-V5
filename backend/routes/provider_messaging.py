@@ -61,4 +61,6 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         )
         return msg
 
+    from core.provider_editor_commands import register_messages
+    register_messages(router,db,get_current_user,SendIn)
     return router

@@ -64,6 +64,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # request that waits for them and an email with a signup link; the request
         # attaches to their account when they sign up with this email.
         row = pcr.new_request(provider=user, owner=owner or {"email": email}, message=body.message, now=now)
+        from core.provider_editor_commands import stamp
+        stamp(row)
         await db[pcr.COLLECTION].insert_one(dict(row))
 
         category_label = {"vet": "veterinarian", "farrier": "farrier"}.get(row["provider_category"], "care provider")
@@ -210,4 +212,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            resource_type="provider_client_request", resource_id=request_id)
         return pcr.view({**row, "status": pcr.STATUS_DECLINED, "decided_at": ts})
 
+    from core.provider_editor_commands import register_create
+    register_create(router,db,get_current_user,"provider_client_editor",ClientRequestIn,create_request)
     return router

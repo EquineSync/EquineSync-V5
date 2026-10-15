@@ -82,3 +82,60 @@ test.each(["groom", "working_student", "parent", "rider", "veterinarian", "farri
   expect(getRoleNavigation({ role, barn_id: "barn-a" }).flatMap((section) => section.items)
     .some((entry) => entry.to === "/ai-automation")).toBe(false);
 });
+
+
+test("accepted adult payer and mixed staff have separate personal and management paths", () => {
+  const { getRoleNavigation } = require("./roleNavigation");
+  const rider = getRoleNavigation({ id: "r", barn_id: "barn", role: "rider", minor_status: "adult", billing_capabilities: { my_bills: true } }).flatMap((s) => s.items);
+  expect(rider.find((entry) => entry.label === "My bills")?.to).toBe("/my-bills");
+  expect(rider.some((entry) => entry.to === "/billing")).toBe(false);
+  const staff = getRoleNavigation({ id: "s", barn_id: "barn", role: "barn_manager", minor_status: "adult", billing_capabilities: { my_bills: true, manage_invoices: true } }).flatMap((s) => s.items);
+  expect(staff.find((entry) => entry.label === "Manage invoices")?.to).toBe("/billing");
+  expect(staff.find((entry) => entry.label === "My bills")?.to).toBe("/my-bills");
+});
+
+test("Barn Owner discovers invoice creation only with current context capability", () => {
+  const { getRoleNavigation } = require("./roleNavigation");
+  const actor = { role: "barn_owner", minor_status: "adult", barn_id: "barn-a" };
+  const items = caps => getRoleNavigation({ ...actor, billing_capabilities: caps }).flatMap(section => section.items);
+  expect(items({ manage_invoices: true }).filter(entry => entry.to === "/billing"))
+    .toEqual([expect.objectContaining({ label: "Billing" })]);
+  expect(items({ manage_invoices: false }).some(entry => entry.to === "/billing")).toBe(false);
+  expect(items(undefined).some(entry => entry.to === "/billing")).toBe(false);
+  const mixed = items({ manage_invoices: true, my_bills: true });
+  expect(mixed.find(entry => entry.to === "/billing")?.label).toBe("Manage invoices");
+  expect(mixed.filter(entry => entry.to === "/my-bills")).toHaveLength(1);
+});
+
+test.each(["barn_manager", "barn_owner", "admin", "horse_owner", "parent"])("minor %s loses inherited financial menu entries despite stale adult capabilities", role => {
+  const { getRoleNavigation } = require("./roleNavigation");
+  const entries = getRoleNavigation({ role, barn_id: "barn-a", minor_status: "minor_13_to_17",
+    billing_capabilities: { manage_invoices: true, manage_responsibilities: true, my_bills: true, trainer_agreements: true }
+  }).flatMap(section => section.items);
+  expect(entries.some(entry => entry.icon === "billing" || entry.to === "/lesson-packages" || entry.to.startsWith("/billing"))).toBe(false);
+  expect(entries.some(entry => entry.to === "/settings")).toBe(true);
+});
+
+test("a stale platform-admin label does not give a minor financial navigation", () => {
+  const { getRoleNavigation } = require("./roleNavigation");
+  const { activeBarn } = require("./api");
+  activeBarn.clear();
+  const entries = getRoleNavigation({ role: "barn_manager", platform_role: "super_admin", minor_status: "minor_13_to_17" })
+    .flatMap(section => section.items);
+  expect(entries.some(entry => entry.to === "/admin/portal/billing")).toBe(false);
+});
+
+test("trainer agreement discovery is separate from facility invoice and payment access", () => {
+  const { getRoleNavigation } = require("./roleNavigation");
+  const navFor = (role, caps = {}, minor_status = "adult") => getRoleNavigation({ id: "actor", role, barn_id: "barn", minor_status, billing_capabilities: caps });
+  const trainer = navFor("trainer", { trainer_agreements: true });
+  expect(trainer.find((section) => section.label === "Program").items.find((entry) => entry.label === "Trainer agreements")?.to).toBe("/billing/trainer-agreements");
+  expect(trainer.flatMap((section) => section.items).some((entry) => entry.to === "/billing")).toBe(false);
+  const pendingPayer = navFor("rider", { trainer_agreements: true });
+  expect(pendingPayer.flatMap((section) => section.items).map((entry) => entry.to)).toContain("/billing/trainer-agreements");
+  expect(pendingPayer.flatMap((section) => section.items).some((entry) => ["/billing", "/my-bills"].includes(entry.to))).toBe(false);
+  for (const nav of [navFor("rider"), navFor("rider", { trainer_agreements: true }, "minor_13_to_17"), navFor("trainer", { trainer_agreements: true }, "unknown")]) {
+    expect(nav.flatMap((section) => section.items).some((entry) => entry.to === "/billing/trainer-agreements")).toBe(false);
+  }
+  expect(navFor("rider", { trainer_agreements: true, my_bills: true }).filter((section) => section.label === "Personal")).toHaveLength(1);
+});

@@ -7,10 +7,12 @@
  * moves money. Payouts need the trainer's Connect onboarding, which the
  * trainer dashboard's status panel drives.
  */
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Package, Plus, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
+import useFinanceEditor from "../hooks/useFinanceEditor";
+import FinanceRecovery from "./FinanceRecovery";
 import { Card, StatusPill } from "./Primitives";
 import { MIN_TRAINER_PROCEEDS_CENTS, centsToMoney, dollarsToCents, packagePricing } from "../lib/trainerPackagePricing";
 import { purchaseLabel } from "./TrainerPackagesShop";
@@ -34,17 +36,20 @@ export default function TrainerPackagesPanel({ className = "" }) {
   const [refunding, setRefunding] = useState(null);
   const proceedsCents = dollarsToCents(form.proceeds);
   const preview = packagePricing(proceedsCents);
+  const editor = useFinanceEditor({ adapter: "trainer_package", form, setForm, emptyForm: { name: "", description: "", proceeds: "", lesson_credits: "" }, label: "Lesson package", onRestore: () => setOpen(true), onLock: () => { setPackages(null); setPurchases([]); setRefunding(null); }, onSuccess: () => { setOpen(false); load(); } });
 
+  const { capture, requestConfig, setError: setRecoveryError } = editor;
   const load = useCallback(() => {
-    api.get("/trainer/packages").then((r) => setPackages(r.data)).catch(() => setPackages([]));
-    api.get("/trainer/package-purchases").then((r) => setPurchases(r.data)).catch(() => setPurchases([]));
-  }, []);
+    const current = capture();
+    api.get("/trainer/packages", requestConfig).then((r) => { if (current()) setPackages(r.data); }).catch(() => { if (current()) setRecoveryError("Packages are unavailable."); });
+    api.get("/trainer/package-purchases", requestConfig).then((r) => { if (current()) setPurchases(r.data); }).catch(() => { if (current()) setRecoveryError("Package purchases are unavailable."); });
+  }, [capture, requestConfig, setRecoveryError]);
   useEffect(() => { load(); }, [load]);
 
   const submit = async (e) => {
     e.preventDefault();
     const credits = Number(form.lesson_credits);
-    if (!form.name.trim() || !(proceedsCents > 0) || !(credits > 0)) {
+    if (!form.name.trim() || !(proceedsCents > 0) || !(credits > 0) || !Number.isSafeInteger(credits)) {
       toast.error("Name, the amount you receive, and at least one lesson credit are required");
       return;
     }
@@ -54,12 +59,12 @@ export default function TrainerPackagesPanel({ className = "" }) {
     }
     setSaving(true);
     try {
-      await api.post("/trainer/packages", {
+      if (!await editor.execute("create", { payload: {
         name: form.name.trim(),
         description: form.description.trim() || null,
         trainer_proceeds_cents: proceedsCents,
-        lesson_credits: Math.floor(credits),
-      });
+        lesson_credits: credits,
+      } })) return;
       toast.success("Package published");
       setForm({ name: "", description: "", proceeds: "", lesson_credits: "" });
       setOpen(false);
@@ -73,6 +78,7 @@ export default function TrainerPackagesPanel({ className = "" }) {
 
   const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
 
+  if (editor.locked) return <p>Protected package inputs are locked. Reopen after signing in.</p>;
   return (
     <Card className={className} data-testid="trainer-packages-panel">
       <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
@@ -82,16 +88,18 @@ export default function TrainerPackagesPanel({ className = "" }) {
             Clients buy a block of lesson credits; one credit comes off each time you complete a lesson for that rider.
           </p>
         </div>
-        <button type="button" onClick={() => setOpen((v) => !v)} className="btn-secondary inline-flex items-center gap-2" data-testid="trainer-package-new">
+        <button type="button" onClick={() => open ? editor.guardLeave(() => setOpen(false)) : setOpen(true)} className="btn-secondary inline-flex items-center gap-2" data-testid="trainer-package-new">
           <Plus className="w-4 h-4" /> {open ? "Close" : "New package"}
         </button>
       </div>
 
+      <FinanceRecovery editor={editor} />
       {open && (
         <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-5" data-testid="trainer-package-form">
+          <fieldset disabled={editor.disabled} className="contents">
           <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Package name" className={`${input} md:col-span-2`} data-testid="trainer-package-name" />
-          <input type="number" min="10" step="0.01" value={form.proceeds} onChange={(e) => setForm({ ...form, proceeds: e.target.value })} placeholder="You receive (USD)" aria-label="You receive (USD)" className={input} data-testid="trainer-package-proceeds" />
-          <input type="number" min="1" step="1" value={form.lesson_credits} onChange={(e) => setForm({ ...form, lesson_credits: e.target.value })} placeholder="Lesson credits" className={input} data-testid="trainer-package-credits" />
+          <input type="text" inputMode="decimal" min="10" step="0.01" value={form.proceeds} onChange={(e) => setForm({ ...form, proceeds: e.target.value })} placeholder="You receive (USD)" aria-label="You receive (USD)" className={input} data-testid="trainer-package-proceeds" />
+          <input type="text" inputMode="decimal" min="1" step="1" value={form.lesson_credits} onChange={(e) => setForm({ ...form, lesson_credits: e.target.value })} placeholder="Lesson credits" className={input} data-testid="trainer-package-credits" />
           <textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="What the package includes (optional)" rows={2} className={`${input} md:col-span-4`} data-testid="trainer-package-description" />
           <dl className="md:col-span-4 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-[13px] rounded-lg border border-equine-graphite/50 px-3 py-2.5" data-testid="trainer-package-pricing-preview">
             <dt className="text-equine-platinum/65">You receive</dt>
@@ -107,6 +115,7 @@ export default function TrainerPackagesPanel({ className = "" }) {
               <Package className="w-4 h-4" /> {saving ? "Publishing…" : "Publish package"}
             </button>
           </div>
+          </fieldset>
         </form>
       )}
 
@@ -144,9 +153,9 @@ export default function TrainerPackagesPanel({ className = "" }) {
                 <div className="flex items-center justify-between gap-3 flex-wrap">
                   <div className="text-equine-silver/85">{s.package_name} <span className="text-equine-platinum/55">· {money(s.price)}</span></div>
                   <div className="flex items-center gap-2">
-                    <span className="text-equine-platinum/65">{s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
+                    <span className="text-equine-platinum/65">{s.financial_projection?.hold ? "Needs review" : s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
                     <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{purchaseLabel(s)}</StatusPill>
-                    {s.status === "active" && (s.lesson_credits_remaining ?? 0) > 0 && s.stripe_payment_intent_id && (
+                    {s.status === "active" && !s.financial_projection?.hold && (s.lesson_credits_remaining ?? 0) > 0 && s.stripe_payment_intent_id && (
                       <button type="button" onClick={() => setRefunding((cur) => (cur === s.id ? null : s.id))} className="btn-secondary text-[12px] !py-1.5 !px-2.5 inline-flex items-center gap-1" data-testid={`trainer-package-refund-${s.id}`}>
                         <Undo2 className="w-3.5 h-3.5" /> Refund
                       </button>
@@ -175,25 +184,29 @@ function RefundSheet({ purchase, onDone, onCancel }) {
   const [plan, setPlan] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
-  const n = Math.floor(Number(credits));
+  const n = Number(credits);
+  const privateForm = useMemo(() => ({ credits, reason }), [credits, reason]);
+  const editor = useFinanceEditor({ adapter: "trainer_package_refund", subjectId: purchase.id, recordId: purchase.id, form: privateForm,
+    setForm: (value) => { setCredits(value.credits); setReason(value.reason); }, emptyForm: { credits: String(max), reason: "" },
+    label: "Package refund details", onRestore: () => setPlan(null), onLock: () => setPlan(null), onSuccess: () => onDone() });
 
+  const { capture, requestConfig } = editor;
   useEffect(() => {
-    if (!(n >= 1 && n <= max)) { setPlan(null); return undefined; }
-    let live = true;
-    api.get(`/trainer/package-purchases/${purchase.id}/refund-preview`, { params: { lesson_credits: n } })
-      .then((r) => { if (live) { setPlan(r.data); setError(null); } })
-      .catch((err) => { if (live) { setPlan(null); setError(err?.response?.data?.detail || "Could not price this refund"); } });
+    if (!(n >= 1 && n <= max) || !Number.isSafeInteger(n)) { setPlan(null); return undefined; }
+    let live = true; const current = capture();
+    api.get(`/trainer/package-purchases/${purchase.id}/refund-preview`, { ...requestConfig, params: { lesson_credits: n } })
+      .then((r) => { if (live && current()) { setPlan(r.data); setError(null); } })
+      .catch((err) => { if (live && current()) { setPlan(null); setError(err?.response?.data?.detail || "Could not price this refund"); } });
     return () => { live = false; };
-  }, [n, max, purchase.id]);
+  }, [n, max, purchase.id, capture, requestConfig]);
 
   const submit = async () => {
     if (!reason.trim()) { toast.error("Give the buyer a reason"); return; }
     if (!plan) return;
     setBusy(true);
     try {
-      const { data } = await api.post(`/trainer/package-purchases/${purchase.id}/refund`, { lesson_credits: n, reason: reason.trim() });
-      toast.success(data?.disclosure || "Refund issued");
-      onDone();
+      if (!await editor.execute("refund", { target_id: purchase.id, payload: { lesson_credits: n, reason: reason.trim() } })) return;
+      toast.success("Refund request recorded. Review its processor status before any further action.");
     } catch (err) {
       toast.error(err?.response?.data?.detail || "The refund could not be issued");
     } finally {
@@ -202,12 +215,15 @@ function RefundSheet({ purchase, onDone, onCancel }) {
   };
 
   const input = "bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13px] min-h-[40px]";
+  if (editor.locked) return <p>Protected refund inputs are locked.</p>;
   return (
     <div className="mt-2 rounded-lg border border-equine-graphite/50 px-3 py-3 space-y-2" data-testid={`trainer-package-refund-sheet-${purchase.id}`}>
+      <FinanceRecovery editor={editor} />
+      <fieldset disabled={editor.disabled}>
       <div className="flex flex-wrap items-center gap-3">
         <label className="text-[12px] text-equine-platinum/65">
           Lesson credits to refund (of {max} unused)
-          <input type="number" min="1" max={max} step="1" value={credits} onChange={(e) => setCredits(e.target.value)} className={`${input} block mt-1 w-28`} data-testid={`trainer-package-refund-credits-${purchase.id}`} />
+          <input type="text" inputMode="decimal" min="1" max={max} step="1" value={credits} onChange={(e) => setCredits(e.target.value)} className={`${input} block mt-1 w-28`} data-testid={`trainer-package-refund-credits-${purchase.id}`} />
         </label>
         <label className="text-[12px] text-equine-platinum/65 flex-1 min-w-[200px]">
           Reason the buyer will see
@@ -223,8 +239,9 @@ function RefundSheet({ purchase, onDone, onCancel }) {
       {error && <div className="text-[12.5px] text-equine-amber" role="alert">{error}</div>}
       <div className="flex gap-2">
         <button type="button" disabled={busy || !plan} onClick={submit} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40" data-testid={`trainer-package-refund-submit-${purchase.id}`}>{busy ? "Refunding…" : "Issue refund"}</button>
-        <button type="button" onClick={onCancel} className="btn-secondary text-[12px] !py-2 !px-3">Cancel</button>
+        <button type="button" onClick={() => editor.guardLeave(onCancel)} className="btn-secondary text-[12px] !py-2 !px-3">Cancel</button>
       </div>
+      </fieldset>
     </div>
   );
 }

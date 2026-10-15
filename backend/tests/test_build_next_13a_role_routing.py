@@ -47,10 +47,26 @@ def test_role_landing_matrix_is_source_locked():
 
 def test_login_uses_role_resolver_not_hardcoded_dashboard():
     src = _read(FRONTEND / "pages" / "Login.jsx")
+    landing = _read(FRONTEND / "lib" / "roleLanding.js")
+    return_resolver = landing.split("export const resolveLoginReturnPath =", 1)[1].split(
+        "export const safeRedirectPath =", 1
+    )[0]
 
-    assert "resolvePostLoginPath" in src
-    assert "navigate(resolvePostLoginPath(user)" in src
-    assert "navigate(resolvePostLoginPath(u)" in src
+    # The guarded return resolver preserves the original role/intake gates
+    # before returning to an authorized local deep link. All login paths,
+    # including MFA, must use that wrapper rather than bypassing its gates.
+    assert 'import { resolveLoginReturnPath } from "../lib/roleLanding";' in src
+    # A previously authenticated login-history entry cannot replay returnTo;
+    # only the current password/MFA completion consumes its validated target.
+    assert "user && !signingIn.current" in src
+    assert "navigate(resolveLoginReturnPath(user, null)" in src
+    assert src.count("navigate(resolveLoginReturnPath(u, requestedPath)") == 2
+    assert "const landing = resolvePostLoginPath(user);" in return_resolver
+    assert "const target = safeLoginReturnPath(requestedPath);" in return_resolver
+    assert "isPlatformAdmin(user)" in return_resolver
+    assert '(roleStatus && roleStatus !== "active") || pendingMarketplace' in return_resolver
+    assert "landing !== resolveDashboardPath(user)) return landing;" in return_resolver
+    assert return_resolver.index("return landing;") < return_resolver.index("return target;")
     assert 'navigate("/dashboard"' not in src
 
 

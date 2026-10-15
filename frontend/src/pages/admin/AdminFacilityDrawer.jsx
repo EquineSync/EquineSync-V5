@@ -1,3 +1,6 @@
+import { useOperationalContext } from "../../hooks/useOperationalRecovery";
+import useWorkspaceEditor from "../../hooks/useWorkspaceEditor";
+import CareEditorStatus from "../../components/CareEditorStatus";
 /**
  * AdminFacilityDrawer — facility detail + Admin-4b mutations.
  *
@@ -20,6 +23,7 @@ import {
   X, Building2, CreditCard, History, Heart, Pencil, Power, RotateCcw,
 } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
+import { requestRecoveryLeave } from "../../lib/recoveryLifecycle";
 import UserStatusBadge from "./UserStatusBadge";
 
 const REASON_CATEGORIES = [
@@ -75,13 +79,14 @@ function FacilityEditForm({ barn, onCancel, onSaved, onError }) {
     timezone:      barn?.timezone      || "",
     notes:         barn?.notes         || "",
   });
-  const [saving, setSaving] = useState(false);
+  const editor=useWorkspaceEditor({adapter:"admin_facility_editor",subjectId:barn.id,form,setForm,label:"Facility profile",onSuccess:()=>onSaved()});
+  const saving=editor.busy;
   const [localErr, setLocalErr] = useState(null);
 
   const change = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
 
   const submit = async () => {
-    setSaving(true);
+
     setLocalErr(null);
     try {
       // Send ONLY changed fields so the server's "Empty body" guard is
@@ -92,17 +97,14 @@ function FacilityEditForm({ barn, onCancel, onSaved, onError }) {
       }
       if (Object.keys(body).length === 0) {
         setLocalErr("No changes to save.");
-        setSaving(false);
+
         return;
       }
-      const r = await api.patch(`/admin/portal/facilities/${barn.id}`, body);
-      onSaved(r.data?.barn || null);
+      await editor.execute("edit",body);
     } catch (e) {
       const detail = e?.response?.data?.detail || "Could not save changes.";
       setLocalErr(detail);
       onError?.(detail);
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -111,36 +113,37 @@ function FacilityEditForm({ barn, onCancel, onSaved, onError }) {
 
   return (
     <div className="space-y-3" data-testid="facility-edit-drawer">
+      <CareEditorStatus editor={editor} />
       <div>
         <label className={labelCls} htmlFor="facility-field-name">Name</label>
-        <input id="facility-field-name" data-testid="facility-field-name"
+        <input disabled={editor.disabled} id="facility-field-name" data-testid="facility-field-name"
                className={inputCls} value={form.name} onChange={change("name")} />
       </div>
       <div>
         <label className={labelCls} htmlFor="facility-field-address">Address</label>
-        <input id="facility-field-address" data-testid="facility-field-address"
+        <input disabled={editor.disabled} id="facility-field-address" data-testid="facility-field-address"
                className={inputCls} value={form.address} onChange={change("address")} />
       </div>
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label className={labelCls} htmlFor="facility-field-phone">Phone</label>
-          <input id="facility-field-phone" data-testid="facility-field-phone"
+          <input disabled={editor.disabled} id="facility-field-phone" data-testid="facility-field-phone"
                  className={inputCls} value={form.phone} onChange={change("phone")} />
         </div>
         <div>
           <label className={labelCls} htmlFor="facility-field-timezone">Timezone (IANA)</label>
-          <input id="facility-field-timezone" data-testid="facility-field-timezone"
+          <input disabled={editor.disabled} id="facility-field-timezone" data-testid="facility-field-timezone"
                  className={inputCls} value={form.timezone} onChange={change("timezone")} placeholder="America/New_York" />
         </div>
       </div>
       <div>
         <label className={labelCls} htmlFor="facility-field-contact_email">Contact email</label>
-        <input id="facility-field-contact_email" data-testid="facility-field-contact_email"
+        <input disabled={editor.disabled} id="facility-field-contact_email" data-testid="facility-field-contact_email"
                className={inputCls} type="email" value={form.contact_email} onChange={change("contact_email")} />
       </div>
       <div>
         <label className={labelCls} htmlFor="facility-field-notes">Notes</label>
-        <textarea id="facility-field-notes" data-testid="facility-field-notes"
+        <textarea disabled={editor.disabled} id="facility-field-notes" data-testid="facility-field-notes"
                   rows={3} className={`${inputCls} resize-y`} value={form.notes} onChange={change("notes")} />
       </div>
       {localErr && (
@@ -150,15 +153,15 @@ function FacilityEditForm({ barn, onCancel, onSaved, onError }) {
       <div className="flex gap-2 pt-1">
         <button type="button"
                 data-testid="facility-edit-save-btn"
-                disabled={saving}
+                disabled={saving || editor.disabled}
                 onClick={submit}
                 className="px-4 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[12.5px] tracking-[0.18em] uppercase disabled:opacity-50">
           {saving ? "Saving…" : "Save changes"}
         </button>
         <button type="button"
                 data-testid="facility-edit-cancel-btn"
-                onClick={onCancel}
-                disabled={saving}
+                onClick={()=>editor.guardLeave(onCancel)}
+                disabled={saving || editor.disabled}
                 className="px-4 py-2 rounded-lg border border-equinesync-graphite/15 text-equinesync-graphite text-[12.5px] tracking-[0.18em] uppercase">
           Cancel
         </button>
@@ -173,23 +176,22 @@ function FacilityEditForm({ barn, onCancel, onSaved, onError }) {
 function ConfirmDisable({ barnId, onCancel, onDone }) {
   const [category, setCategory] = useState("");
   const [details, setDetails] = useState("");
-  const [busy, setBusy] = useState(false);
+  const editor=useWorkspaceEditor({adapter:"admin_facility_status_editor",subjectId:barnId,recordId:"disable",form:{category,details},setForm:v=>{setCategory(v.category||"");setDetails(v.details||"");},label:"Facility disable reason",onSuccess:onDone});
+  const busy=editor.busy;
   const [localErr, setLocalErr] = useState(null);
 
   const submit = async () => {
     if (!category) { setLocalErr("Choose a reason category."); return; }
-    setBusy(true);
+
     setLocalErr(null);
     try {
-      await api.post(`/admin/portal/facilities/${barnId}/disable`, {
+      await editor.execute("disable", {
         reason_category: category,
         ...(details ? { reason_details: details } : {}),
       });
-      onDone();
+
     } catch (e) {
       setLocalErr(e?.response?.data?.detail || "Could not disable.");
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -206,12 +208,13 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
           Subscription, billing, and invoice records are not deleted; this is
           a reversible soft-disable.
         </p>
+        <CareEditorStatus editor={editor} />
         <div className="mt-4 space-y-3">
           <div>
             <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">
               Reason category
             </label>
-            <select
+            <select disabled={editor.disabled}
               data-testid="facility-disable-reason-category"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
@@ -227,7 +230,7 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
             <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">
               Details <span className="text-equinesync-graphite/40">(optional, internal-only, max 200)</span>
             </label>
-            <textarea
+            <textarea disabled={editor.disabled}
               data-testid="facility-disable-reason-details"
               rows={2}
               maxLength={200}
@@ -244,14 +247,14 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
         <div className="mt-5 flex gap-2 justify-end">
           <button type="button"
                   data-testid="facility-disable-cancel-btn"
-                  disabled={busy}
-                  onClick={onCancel}
+                  disabled={busy || editor.disabled}
+                  onClick={()=>editor.guardLeave(onCancel)}
                   className="px-4 py-2 rounded-lg border border-equinesync-graphite/15 text-equinesync-graphite text-[12.5px] tracking-[0.18em] uppercase">
             Cancel
           </button>
           <button type="button"
                   data-testid="facility-disable-confirm-btn"
-                  disabled={busy}
+                  disabled={busy || editor.disabled}
                   onClick={submit}
                   className="px-4 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[12.5px] tracking-[0.18em] uppercase disabled:opacity-50">
             {busy ? "Disabling…" : "Disable facility"}
@@ -263,19 +266,18 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
 }
 
 function ConfirmReenable({ barnId, onCancel, onDone }) {
-  const [busy, setBusy] = useState(false);
+  const [form,setForm]=useState({});
+  const editor=useWorkspaceEditor({adapter:"admin_facility_status_editor",subjectId:barnId,recordId:"reenable",form,setForm,label:"Facility action",onSuccess:onDone});
+  const busy=editor.busy;
   const [localErr, setLocalErr] = useState(null);
 
   const submit = async () => {
-    setBusy(true);
+
     setLocalErr(null);
     try {
-      await api.post(`/admin/portal/facilities/${barnId}/reenable`);
-      onDone();
+      await editor.execute("reenable",{});
     } catch (e) {
       setLocalErr(e?.response?.data?.detail || "Could not re-enable.");
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -291,6 +293,7 @@ function ConfirmReenable({ barnId, onCancel, onDone }) {
           Members will regain access to all product routes immediately.
           Historical disabled-at / disabled-by records are preserved for audit.
         </p>
+        <CareEditorStatus editor={editor} />
         {localErr && (
           <div className="mt-3 text-[12.5px] text-equinesync-graphite/75 bg-equinesync-frost border border-equinesync-graphite/15 rounded-lg p-2.5"
                data-testid="facility-reenable-error">{localErr}</div>
@@ -298,14 +301,14 @@ function ConfirmReenable({ barnId, onCancel, onDone }) {
         <div className="mt-5 flex gap-2 justify-end">
           <button type="button"
                   data-testid="facility-reenable-cancel-btn"
-                  disabled={busy}
-                  onClick={onCancel}
+                  disabled={busy || editor.disabled}
+                  onClick={()=>editor.guardLeave(onCancel)}
                   className="px-4 py-2 rounded-lg border border-equinesync-graphite/15 text-equinesync-graphite text-[12.5px] tracking-[0.18em] uppercase">
             Cancel
           </button>
           <button type="button"
                   data-testid="facility-reenable-confirm-btn"
-                  disabled={busy}
+                  disabled={busy || editor.disabled}
                   onClick={submit}
                   className="px-4 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[12.5px] tracking-[0.18em] uppercase disabled:opacity-50">
             {busy ? "Re-enabling…" : "Re-enable facility"}
@@ -317,7 +320,8 @@ function ConfirmReenable({ barnId, onCancel, onDone }) {
 }
 
 
-export default function AdminFacilityDrawer({ barnId, open, onClose, onMutated }) {
+export default function AdminFacilityDrawer(props) { return props.open ? <AdminFacilityBody key={props.barnId} {...props}/> : null; }
+function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
@@ -327,31 +331,34 @@ export default function AdminFacilityDrawer({ barnId, open, onClose, onMutated }
   const [showReenable, setShowReenable] = useState(false);
   // bumping `reloadTick` re-fetches the facility detail after a mutation.
   const [reloadTick, setReloadTick] = useState(0);
+  const scope=useOperationalContext(()=>{setData(null);setCanWrite(false);setEditMode(false);setShowDisable(false);setShowReenable(false);});
+  const {capture,requestConfig}=scope;
 
   useEffect(() => {
     if (!open || !barnId) return;
-    let cancelled = false;
+    let cancelled = false;const current=capture();
     // All state writes happen inside async callbacks (SWR-style):
     // previous data stays on screen until the new payload lands.
     // Matches the existing AdminDashboard pattern; satisfies
     // `react-hooks/set-state-in-effect`.
     Promise.all([
-      api.get(`/admin/portal/facilities/${barnId}`),
-      api.get("/admin/portal/me").catch(() => null),
+      api.get(`/admin/portal/facilities/${barnId}`,requestConfig),
+      api.get("/admin/portal/me",requestConfig).catch(() => null),
     ]).then(([detail, me]) => {
-      if (cancelled) return;
+      if (cancelled || !current()) return;
       setData(detail.data);
       setErr(null);
       setCanWrite(Boolean(me?.data?.capabilities?.facilities_write));
     }).catch((e) => {
-      if (!cancelled) setErr(e?.response?.data?.detail || "Could not load facility.");
+      if (!cancelled && current()) setErr(e?.response?.data?.detail || "Could not load facility.");
     }).finally(() => {
-      if (!cancelled) setLoading(false);
+      if (!cancelled && current()) setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [open, barnId, reloadTick]);
+  }, [open, barnId, reloadTick,capture,requestConfig]);
 
   if (!open) return null;
+  if(scope.locked)return <p role="status">This administration workspace is locked. Sign in again to continue.</p>;
   const b = data?.barn;
   const sub = data?.subscription_summary;
   const usage = data?.usage || {};
@@ -367,7 +374,7 @@ export default function AdminFacilityDrawer({ barnId, open, onClose, onMutated }
 
   return (
     <div className="fixed inset-0 z-50 flex" data-testid="admin-facility-drawer">
-      <div className="flex-1 bg-equinesync-graphite/40" onClick={onClose} />
+      <div className="flex-1 bg-equinesync-graphite/40" onClick={()=>requestRecoveryLeave(onClose)} />
       <aside className="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto">
         <header className="sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
@@ -381,7 +388,7 @@ export default function AdminFacilityDrawer({ barnId, open, onClose, onMutated }
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={()=>requestRecoveryLeave(onClose)}
             className="text-equinesync-graphite/40 hover:text-equinesync-graphite"
             data-testid="admin-facility-drawer-close"
             aria-label="Close"
@@ -431,7 +438,7 @@ export default function AdminFacilityDrawer({ barnId, open, onClose, onMutated }
                     </div>
                   </div>
                 ) : (
-                  <FacilityEditForm
+                  <FacilityEditForm key={barnId}
                     barn={b}
                     onCancel={() => setEditMode(false)}
                     onSaved={() => afterMutation()}
@@ -532,14 +539,14 @@ export default function AdminFacilityDrawer({ barnId, open, onClose, onMutated }
       </aside>
 
       {showDisable && (
-        <ConfirmDisable
+        <ConfirmDisable key={barnId}
           barnId={b?.id}
           onCancel={() => setShowDisable(false)}
           onDone={() => afterMutation()}
         />
       )}
       {showReenable && (
-        <ConfirmReenable
+        <ConfirmReenable key={barnId}
           barnId={b?.id}
           onCancel={() => setShowReenable(false)}
           onDone={() => afterMutation()}

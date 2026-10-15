@@ -1,12 +1,15 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Plus, GraduationCap, RotateCcw, XCircle, ShieldAlert, CheckCircle2, CalendarClock, MoreHorizontal, Undo2 } from "lucide-react";
 import { toast } from "sonner";
-import { api, fmtDate, fmtTime } from "../lib/api";
+import { activeBarn, api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import TrainerPackagesPanel from "../components/TrainerPackagesPanel";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import useFinanceEditor from "../hooks/useFinanceEditor";
+import FinanceRecovery from "../components/FinanceRecovery";
 import SoftWarning from "../components/SoftWarning";
 import { normalizeStaffDirectory, staffOptions } from "../lib/staffDirectory";
 
@@ -23,6 +26,11 @@ function defaultStart() {
 }
 
 export default function Lessons() {
+  const { user } = useAuth();
+  const barn=activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
+  return <LessonsWorkspace key={JSON.stringify([user?.id,barn,user?.role])} />;
+}
+function LessonsWorkspace() {
   const { user } = useAuth();
   const isTrainer = user?.role === "trainer";
   // G1 A16 (V5F-073): a trainer or manager raises a safety stop; a manager lifts one.
@@ -42,21 +50,24 @@ export default function Lessons() {
   const riderParam = searchParams.get("rider");
   useEffect(() => { if (riderParam) setAddOpen(true); }, [riderParam]);
 
-  const load = useCallback(() => api.get("/lessons").then((r) => setLessons(r.data)), []);
-  const loadStops = useCallback(() => api.get("/safety-stops").then((r) => setStops(r.data || [])).catch(() => setStops([])), []);
-  useEffect(() => {
-    load().catch((err) => toast.error(err?.response?.data?.detail || "Could not load lessons"));
-    loadStops();
-    api.get("/riders")
-      .then((r) => setRiders(r.data))
-      .catch(() => setRiders([]));
-    api.get("/horses")
-      .then((r) => setHorses(r.data))
-      .catch(() => setHorses([]));
-    api.get("/staff-portal/staff-directory")
-      .then((r) => setStaff(normalizeStaffDirectory(r.data)))
-      .catch(() => setStaff([]));
-  }, [load, loadStops]);
+  const scope=useOperationalContext(()=>{setLessons([]);setRiders([]);setHorses([]);setStaff([]);setStops([]);setAddOpen(false);setAction(null);setMenuFor(null);});
+  const {capture,requestConfig}=scope;
+  const listGeneration=useRef(0), stopGeneration=useRef(0), actionGate=useRef(false);
+  const [acting,setActing]=useState(false);
+  const load=useCallback(async()=>{const current=capture(),generation=++listGeneration.current;
+    try{const r=await api.get("/lessons",requestConfig);if(current()&&generation===listGeneration.current)setLessons(r.data);}
+    catch(err){if(current()&&generation===listGeneration.current)toast.error(err?.response?.data?.detail || "Could not load lessons");}
+  },[capture,requestConfig]);
+  const loadStops=useCallback(async()=>{const current=capture(),generation=++stopGeneration.current;
+    try{const r=await api.get("/safety-stops",requestConfig);if(current()&&generation===stopGeneration.current)setStops(r.data || []);}
+    catch{if(current()&&generation===stopGeneration.current)setStops([]);}
+  },[capture,requestConfig]);
+  useEffect(()=>{
+    load();loadStops();const current=capture();
+    api.get("/riders",requestConfig).then(r=>{if(current())setRiders(r.data);}).catch(()=>{if(current())setRiders([]);});
+    api.get("/horses",requestConfig).then(r=>{if(current())setHorses(r.data);}).catch(()=>{if(current())setHorses([]);});
+    api.get("/staff-portal/staff-directory",requestConfig).then(r=>{if(current())setStaff(normalizeStaffDirectory(r.data));}).catch(()=>{if(current())setStaff([]);});
+  },[load,loadStops,capture,requestConfig]);
 
   const stoppedSubjects = useMemo(() => new Set(stops.map((st) => st.subject_id)), [stops]);
 
@@ -141,40 +152,37 @@ export default function Lessons() {
   // Undo a completion marked on the wrong lesson: the lesson returns to
   // scheduled and the package credit it spent is restored.
   const reopenLesson = async (lesson) => {
+    if(scope.locked || !capture()() || actionGate.current)return;
+    actionGate.current=true;setActing(true);const current=capture();
     try {
-      await api.post(`/lessons/${lesson.id}/reopen`, {});
+      await api.post(`/lessons/${lesson.id}/reopen`, {},requestConfig);
+      if(!current())return;
       toast.success("Completion undone · lesson is scheduled again");
       load();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not undo the completion");
-    }
+      if(current())toast.error(err?.response?.data?.detail || "Could not undo the completion");
+    }finally{if(current()){actionGate.current=false;setActing(false);}}
   };
 
   const completeLesson = async (lesson) => {
+    if(scope.locked || actionGate.current)return;
+    actionGate.current=true;setActing(true);const current=capture();
     try {
-      const { data } = await api.post(`/lessons/${lesson.id}/complete`, {});
+      const { data } = await api.post(`/lessons/${lesson.id}/complete`, {},requestConfig);
+      if(!current())return;
       const spent = data?.package_credit_decremented || data?.lesson_credits_remaining != null;
       toast.success(spent
         ? `Lesson complete · package credit used${data?.lesson_credits_remaining != null ? ` (${data.lesson_credits_remaining} left)` : ""}`
         : "Lesson marked complete", { action: { label: "Undo", onClick: () => reopenLesson(lesson) } });
       load();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not mark the lesson complete");
-    }
+      if(current())toast.error(err?.response?.data?.detail || "Could not mark the lesson complete");
+    }finally{if(current()){actionGate.current=false;setActing(false);}}
   };
 
-  const mutateLesson = async (lesson, type, payload) => {
-    try {
-      await api.post(`/lessons/${lesson.id}/${type}`, payload);
-      toast.success(type === "cancel" ? "Lesson cancelled" : type === "safety-stop" ? "Safety stop raised" : type === "reschedule" ? "Lesson rescheduled" : "Lesson substitution recorded");
-      setAction(null);
-      load();
-      if (type === "safety-stop") loadStops();
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not update lesson");
-    }
-  };
 
+
+  if(scope.locked)return <p role="status">This workspace is locked. Sign in again to continue.</p>;
   return (
     <div data-testid="lessons-page">
       <PageHeader
@@ -236,6 +244,7 @@ export default function Lessons() {
                   <div className="relative flex flex-wrap items-center justify-end gap-2 basis-full sm:basis-auto">
                     <button
                       type="button"
+                      disabled={acting || scope.locked}
                       onClick={() => completeLesson(l)}
                       className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
                       data-testid={`lesson-complete-${l.id}`}
@@ -299,6 +308,7 @@ export default function Lessons() {
                   <div className="flex items-center gap-2 basis-full sm:basis-auto justify-end">
                     <button
                       type="button"
+                      disabled={acting || scope.locked}
                       onClick={() => reopenLesson(l)}
                       className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
                       data-testid={`lesson-reopen-${l.id}`}
@@ -358,13 +368,13 @@ export default function Lessons() {
         </button>
       )}
       {action && (
-        <LessonActionSheet
+        <LessonActionSheet key={`${action.lesson.id}:${action.type}`}
           action={action}
           riders={riders}
           horses={horses}
           staff={staff}
           onClose={() => setAction(null)}
-          onSubmit={(payload) => mutateLesson(action.lesson, action.type, payload)}
+          onSubmit={() => { setAction(null); load(); loadStops(); }}
         />
       )}
     </div>
@@ -393,16 +403,21 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
   const [newStart, setNewStart] = useState(toLocalInput(action.lesson.start_time));
   const [newDuration, setNewDuration] = useState(action.lesson.duration_min || 60);
   const [stopSubject, setStopSubject] = useState(action.lesson.horse_id ? "horse" : "rider");
-  const canSubmit = (isReschedule ? Boolean(newStart) : reason.trim().length > 0) && !saving;
+  const privateForm = useMemo(() => ({ reason, substituteTrainerId, substituteRiderId, substituteHorseId, newStart, newDuration, stopSubject }), [reason, substituteTrainerId, substituteRiderId, substituteHorseId, newStart, newDuration, stopSubject]);
+  const editor = useFinanceEditor({ adapter: "lesson_action", subjectId: `${action.lesson.id}:${action.type}`, recordId: action.lesson.id, form: privateForm,
+    emptyForm: { reason: "", substituteTrainerId: "", substituteRiderId: action.lesson.rider_id || "", substituteHorseId: action.lesson.horse_id || "", newStart: toLocalInput(action.lesson.start_time), newDuration: String(action.lesson.duration_min || 60), stopSubject: action.lesson.horse_id ? "horse" : "rider" },
+    setForm: value => { setReason(value.reason); setSubstituteTrainerId(value.substituteTrainerId); setSubstituteRiderId(value.substituteRiderId); setSubstituteHorseId(value.substituteHorseId); setNewStart(value.newStart); setNewDuration(value.newDuration); setStopSubject(value.stopSubject); }, label: "Lesson change", onSuccess: () => onSubmit() });
+  const canSubmit = (isReschedule ? Boolean(newStart) : reason.trim().length > 0) && !saving && !editor.disabled;
   const trainerOptions = staffOptions((staff || []).filter((person) => person.role === "trainer"));
 
   const submit = async (e) => {
     e.preventDefault();
     if (!canSubmit) return;
+    if (isReschedule && (!/^\d+$/.test(String(newDuration)) || !Number.isSafeInteger(Number(newDuration)) || Number(newDuration)<=0 || Number.isNaN(new Date(newStart).getTime()))) { editor.setError("Enter a valid start time and a whole positive duration. Your inputs are retained."); return; }
     setSaving(true);
-    await onSubmit(isReschedule ? {
+    await editor.execute(action.type, { target_id: action.lesson.id, payload: isReschedule ? {
       start_time: new Date(newStart).toISOString(),
-      duration_min: Number(newDuration) || null,
+      duration_min: Number(newDuration),
       reason: reason.trim() || null,
     } : isStop ? {
       subject: stopSubject,
@@ -415,20 +430,23 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
       substitute_trainer_id: substituteTrainerId || null,
       substitute_rider_id: substituteRiderId || null,
       substitute_horse_id: substituteHorseId || null,
-    });
+    } });
     setSaving(false);
   };
 
+  if (editor.locked) return <p>Protected change inputs are locked. Reopen after signing in.</p>;
   return (
     <div className="fixed inset-0 z-[60] flex justify-end" data-testid={`lesson-${action.type}-sheet`}>
-      <div className="absolute inset-0 bg-equine-black/70 backdrop-blur-sm" onClick={onClose} />
+      <div className="absolute inset-0 bg-equine-black/70 backdrop-blur-sm" onClick={() => editor.guardLeave(onClose)} />
       <form onSubmit={submit} className="relative h-full w-full max-w-md bg-equine-card border-l border-equine-hairline shadow-2xl overflow-y-auto px-6 py-6 space-y-4">
+        <FinanceRecovery editor={editor} />
+        <fieldset disabled={editor.disabled}>
         <div className="flex items-start justify-between gap-3">
           <div>
             <div className="label-eyebrow mb-1">Lesson workflow</div>
             <h2 className="font-display text-2xl text-equine-ivory">{isReschedule ? "Reschedule lesson" : isStop ? "Raise a safety stop" : isCancel ? "Cancel lesson" : "Record substitution"}</h2>
           </div>
-          <button type="button" onClick={onClose} className="text-equine-platinum/60 hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05]" aria-label="Close">×</button>
+          <button type="button" onClick={() => editor.guardLeave(onClose)} className="text-equine-platinum/60 hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05]" aria-label="Close">×</button>
         </div>
 
         {isStop && (
@@ -455,7 +473,7 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
             </label>
             <label className="block">
               <div className="label-eyebrow mb-1.5">Duration (min)</div>
-              <input type="number" min={1} max={480} value={newDuration} onChange={(e) => setNewDuration(e.target.value)} data-testid="lesson-reschedule-duration" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]" />
+              <input type="text" inputMode="numeric" min={1} max={480} value={newDuration} onChange={(e) => setNewDuration(e.target.value)} data-testid="lesson-reschedule-duration" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]" />
             </label>
           </div>
         )}
@@ -491,11 +509,12 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
           <textarea rows={4} value={reason} onChange={(e) => setReason(e.target.value)} data-testid={`lesson-${action.type}-reason`} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] transition-colors resize-y" />
         </label>
         <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="btn-secondary tap-44" data-testid={`lesson-${action.type}-close`}>Close</button>
+          <button type="button" onClick={() => editor.guardLeave(onClose)} className="btn-secondary tap-44" data-testid={`lesson-${action.type}-close`}>Close</button>
           <button type="submit" disabled={!canSubmit} className="btn-primary tap-44" data-testid={`lesson-${action.type}-submit`}>
             {saving ? "Saving..." : isReschedule ? "Move lesson" : isStop ? "Raise safety stop" : isCancel ? "Cancel lesson" : "Save substitution"}
           </button>
         </div>
+        </fieldset>
       </form>
     </div>
   );
@@ -506,12 +525,15 @@ const SafetyStopsCard = ({ stops, canLift, onLifted }) => {
   const [lifting, setLifting] = useState(null);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const privateForm = useMemo(() => ({ lifting, reason }), [lifting, reason]);
+  const editor = useFinanceEditor({ adapter: "safety_stop_lift", subjectId: "safety-stops", enabled: canLift, form: privateForm,
+    emptyForm: { lifting: null, reason: "" }, setForm: value => { setLifting(value.lifting); setReason(value.reason); }, label: "Safety stop review", onSuccess: () => onLifted() });
 
   const lift = async (stop) => {
     if (!reason.trim() || busy) return;
     setBusy(true);
     try {
-      await api.post(`/safety-stops/${stop.id}/lift`, { reason: reason.trim() });
+      if (!await editor.execute("lift", { target_id: stop.id, payload: { reason: reason.trim() } })) return;
       toast.success("Safety stop lifted");
       setLifting(null);
       setReason("");
@@ -523,8 +545,10 @@ const SafetyStopsCard = ({ stops, canLift, onLifted }) => {
     }
   };
 
+  if (editor.locked) return <p>Protected safety stop inputs are locked.</p>;
   return (
     <Card data-testid="safety-stops-card">
+      {canLift && <FinanceRecovery editor={editor} />}
       <h2 className="font-display text-2xl mb-1 flex items-center gap-2"><ShieldAlert className="w-5 h-5 text-equine-clay" /> Safety stops</h2>
       <div className="text-[12.5px] text-equine-platinum/60 mb-3">A stopped horse or rider cannot be scheduled until a manager lifts the stop.</div>
       {stops.length === 0 ? (
@@ -538,13 +562,13 @@ const SafetyStopsCard = ({ stops, canLift, onLifted }) => {
             <button type="button" onClick={() => { setLifting(st.id); setReason(""); }} data-testid={`safety-stop-lift-${st.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 mt-2">Lift stop</button>
           )}
           {canLift && lifting === st.id && (
-            <div className="mt-2 space-y-2">
+            <fieldset disabled={editor.disabled} className="mt-2 space-y-2">
               <textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why it is safe to resume" data-testid={`safety-stop-lift-reason-${st.id}`} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13px] resize-y" />
               <div className="flex gap-2">
                 <button type="button" onClick={() => lift(st)} disabled={!reason.trim() || busy} data-testid={`safety-stop-lift-confirm-${st.id}`} className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-40">{busy ? "Lifting…" : "Confirm lift"}</button>
-                <button type="button" onClick={() => setLifting(null)} className="btn-secondary text-[12px] !py-1.5 !px-3">Keep stop</button>
+                <button type="button" onClick={() => editor.guardLeave(() => setLifting(null))} className="btn-secondary text-[12px] !py-1.5 !px-3">Keep stop</button>
               </div>
-            </div>
+            </fieldset>
           )}
         </div>
       ))}

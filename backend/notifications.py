@@ -1155,4 +1155,6 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         n = await drain_once(db)
         return {"drained": n}
 
+    from core.notification_editor_commands import register as register_notification_editors
+    register_notification_editors(router,db,get_current_user,NotificationPrefsIn,sms_proof_send,SmsProofSendIn,_get_user_prefs)
     return router

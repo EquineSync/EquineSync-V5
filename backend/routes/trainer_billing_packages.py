@@ -117,6 +117,7 @@ def _money(x: Any) -> float:
 
 
 def _require_trainer(user: Dict[str, Any]) -> None:
+    billing_access.require_not_minor(user)  # Financial routes only; operational trainer access is separate.
     if (user.get("role") or "").strip().lower() != "trainer":
         raise HTTPException(403, "Trainer account required")
 
@@ -308,7 +309,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "created_at": _iso(_now()),
         }
         stamp_barn(user, doc)
-        await db.trainer_packages.insert_one(doc)
+        from core.finance_editor_commands import stamp_creation
+        await db.trainer_packages.insert_one(stamp_creation(doc))
         return with_pricing(_safe_row(doc))
 
     @router.get("/trainer/packages")
@@ -353,15 +355,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.trainer_package_purchases.find(
             {"trainer_user_id": user["id"]}, {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=500)
-        return rows
+        from core.billing_projection import project_package_purchase
+        return [{**row, "financial_projection": project_package_purchase(row)} for row in rows]
 
     @router.get("/trainer-package-purchases")
     async def list_own_purchases(user=Depends(get_current_user)):
         """Owner-facing: purchases this account made, with remaining credits."""
+        billing_access.require_not_minor(user)
         rows = await db.trainer_package_purchases.find(
             barn_filter(user, {"purchased_by_user_id": user["id"]}), {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=500)
-        return rows
+        from core.billing_projection import project_package_purchase
+        return [{**row, "financial_projection": project_package_purchase(row)} for row in rows]
 
     # ---------------- Guardian/minor payment guard ----------------
     # Faithful copy of routes/billing.py's subject-resolution + gate closures,
@@ -516,6 +521,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         is_live = _require_live_trainer_packages_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        from core import financial_effect_claims as effects
+        effect = await effects.claim(db.trainer_package_purchases, purchase, user=user, kind="refund", request_id=getattr(request.state, "editor_request_id", None))
         metadata = {
             "trainer_package_purchase_id": purchase_id,
             "equinesync_reason": body.reason[:500],
@@ -534,7 +541,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "refund_application_fee": True,
                 "reason": "requested_by_customer",
                 "metadata": metadata,
-            })
+            }, options={"idempotency_key": "package-refund:" + effect["id"]})
         else:
             # Option C, second limb: the fee stays with the platform and the
             # refund is the trainer's proceeds for the refunded credits. A
@@ -548,7 +555,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "refund_application_fee": False,
                 "reason": "requested_by_customer",
                 "metadata": metadata,
-            })
+            }, options={"idempotency_key": "package-refund:" + effect["id"]})
             intent = client.v1.payment_intents.retrieve(
                 purchase["stripe_payment_intent_id"], params={"expand": ["latest_charge"]})
             intent_obj = intent if isinstance(intent, dict) else intent.to_dict()
@@ -556,13 +563,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
             transfer_id = charge.get("transfer") if isinstance(charge, dict) else None
             if transfer_id:
                 reversal = client.v1.transfers.reversals.create(
-                    transfer_id, params={"amount": plan["proceeds_refunded_cents"], "metadata": metadata})
+                    transfer_id, params={"amount": plan["proceeds_refunded_cents"], "metadata": metadata}, options={"idempotency_key": "package-refund-reversal:" + effect["id"]})
                 reversal_obj = reversal if isinstance(reversal, dict) else reversal.to_dict()
                 reversal_id = reversal_obj.get("id")
             else:
                 logger.warning("trainer package refund %s: no transfer on the charge to reverse", purchase_id)
         refund_obj = refund if isinstance(refund, dict) else refund.to_dict()
 
+        if not refund_obj.get("id") or refund_obj.get("status") != "succeeded":
+            raise HTTPException(409, "The processor refund is pending or unresolved. The package remains held for receipt review.")
+        if not plan["full_unused_package"] and not reversal_id:
+            raise HTTPException(409, "The refund transfer reversal is unresolved. The package remains held for review.")
         ts = _iso(_now())
         remaining_after = plan["credits_remaining_after"]
         entry = {
@@ -593,7 +604,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if remaining_after == 0:
             updates["status"] = "refunded"
             updates["refunded_at"] = ts
-        await db.trainer_package_purchases.update_one({"id": purchase_id}, {"$set": updates})
+        await effects.complete(db.trainer_package_purchases, purchase, effect, updates, provider_id=refund_obj["id"])
 
         if purchase.get("purchased_by_user_id"):
             await db.notifications.insert_one({
@@ -641,6 +652,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/trainer-packages/{package_id}/purchase")
     async def purchase_package(package_id: str, body: PurchaseIn, request: Request,
                                user=Depends(get_current_user)):
+        billing_access.require_not_minor(user)
         package = await db.trainer_packages.find_one(
             barn_filter(user, {"id": package_id, "active": True}), {"_id": 0},
         )
@@ -860,6 +872,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         webhooks would have applied: activated on a paid session, failed on a
         failed intent, otherwise reported unchanged. Platform billing roles only;
         audited; a real Stripe read, never a webhook replay."""
+        billing_access.require_not_minor(user)
         if not has_platform_role(user, "super_admin", "platform_admin", "billing_admin"):
             raise HTTPException(403, "Platform billing authority required (super_admin, platform_admin, billing_admin).")
         purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
@@ -949,6 +962,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(400, "Invalid webhook payload.")
 
         event_type = event.get("type") or ""
+        if (((event.get("data") or {}).get("object") or {}).get("metadata") or {}).get("trainer_agreement_invoice_id"):
+            from core.trainer_invoice_payments import handle_event
+            return await handle_event(db, event)
         claim = await ledger.claim(db, "trainer_package_billing_events", event)
         if claim == ledger.CLAIM_DUPLICATE:
             return {"ok": True, "duplicate": True}
@@ -1013,5 +1029,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         await ledger.finalize(db, "trainer_package_billing_events", event, outcome, summary=summary, resource_id=resource_id)
         return {"ok": True}
+
+    from core.finance_editor_commands import register as register_finance_editors
+    register_finance_editors(router, db, get_current_user, "packages")
 
     return router

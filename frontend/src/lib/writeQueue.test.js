@@ -6,13 +6,17 @@ import { api } from "./api";
 import * as wq from "./writeQueue";
 
 let store;
+const storageAdapter = () => ({
+  get length() { return Object.keys(store).length; },
+  key: (index) => Object.keys(store)[index] ?? null,
+  getItem: (key) => store[key] ?? null,
+  setItem: (key, value) => { store[key] = value; },
+  removeItem: (key) => { delete store[key]; },
+});
 beforeEach(() => {
   store = {};
-  wq.__setStorageForTests(() => ({
-    getItem: (k) => (k in store ? store[k] : null),
-    setItem: (k, v) => { store[k] = v; },
-    removeItem: (k) => { delete store[k]; },
-  }));
+  wq.__setStorageForTests(storageAdapter);
+  wq.setWriteQueueContext({ id: "author", barn_id: "barn" });
   wq.clearAll();
   api.post.mockReset(); api.patch.mockReset();
 });
@@ -30,8 +34,7 @@ test("a queued write is never silently lost: unsent state shown, retried, surfac
   expect(item.nextAttemptAt).toBeGreaterThan(Date.now());
   expect(wq.getQueueSummary().pending).toBe(1);
   // the retry succeeds
-  item.nextAttemptAt = 0; wq.__setStorageForTests(() => ({ getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; }, removeItem: () => {} }));
-  store[wq.QUEUE_KEY] = JSON.stringify([item]);
+  wq.__setNextAttemptForTests(id, 0);
   api.post.mockResolvedValueOnce({ status: 200, data: { ok: true, id: "hdcl_1" } });
   await wq.processQueue();
   item = wq.load().find((x) => x.id === id);
@@ -56,8 +59,7 @@ test("a queued write is idempotent on the client key across retries", async () =
   const firstBody = api.post.mock.calls[0][1];
   expect(firstBody.client_write_id).toBe(id);
   expect(typeof firstBody.queued_at).toBe("string");
-  const item = wq.load().find((x) => x.id === id); item.nextAttemptAt = 0;
-  store[wq.QUEUE_KEY] = JSON.stringify([item]);
+  wq.__setNextAttemptForTests(id, 0);
   api.post.mockResolvedValueOnce({ status: 200, data: { id: "inc_1", duplicate: true } });
   await wq.processQueue();
   const secondBody = api.post.mock.calls[1][1];
@@ -96,4 +98,165 @@ test("task completions ride the same queue and keep their shape for Today", asyn
   expect(api.post.mock.calls[0][1].queued_at).toBeUndefined();   // task bodies are unchanged
   wq.clearAll();
   expect(wq.load()).toEqual([]);
+});
+
+
+test("failed storage never acknowledges a queued submission or starts a request", () => {
+  wq.__setStorageForTests(() => ({ getItem: () => "[]", setItem: () => { throw new Error("quota"); } }));
+  expect(() => wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { notes: "keep me" } })).toThrow("quota");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("an unknown author or facility cannot load or replay another queue", async () => {
+  api.post.mockRejectedValueOnce(new Error("offline"));
+  const id = wq.enqueue("incident", { path: "/incidents", body: { title: "private" } });
+  await flush();
+  const oldKey = wq.__queueStorageKeyForTests();
+  wq.setWriteQueueContext({ id: "someone_else", barn_id: "barn" });
+  expect(wq.load()).toEqual([]);
+  await wq.processQueue();
+  wq.setWriteQueueContext({ id: "author", barn_id: "other_barn" });
+  expect(wq.load()).toEqual([]);
+  await wq.processQueue();
+  wq.setWriteQueueContext(null);
+  expect(() => wq.enqueue("incident", { path: "/incidents" })).toThrow();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(Object.entries(store).some(([key, raw]) => key.startsWith(oldKey) && JSON.parse(raw).id === id)).toBe(true);
+});
+
+test("unbound legacy queue is retained without importing or submitting", async () => {
+  store[wq.QUEUE_KEY] = JSON.stringify([{ id: "old", path: "/incidents", body: { title: "unknown author" } }]);
+  expect(wq.load()).toEqual([]);
+  await wq.processQueue();
+  expect(api.post).not.toHaveBeenCalled();
+  expect(JSON.parse(store[wq.QUEUE_KEY])[0].id).toBe("old");
+});
+
+
+test("an in-flight result cannot erase a second queued item", async () => {
+  let finishFirst;
+  api.post.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }));
+  api.post.mockRejectedValueOnce(new Error("offline"));
+  const first = wq.enqueue("incident", { path: "/incidents", body: { title: "first" } });
+  const second = wq.enqueue("incident", { path: "/incidents", body: { title: "second" } });
+  finishFirst({ status: 200, data: { id: "first-record" } });
+  await flush();
+  expect(wq.load().map((item) => item.id)).toEqual([first, second]);
+  expect(wq.load().find((item) => item.id === second).state).toBe("queued");
+});
+
+const secondTab = () => {
+  let queue, transport;
+  jest.isolateModules(() => { queue = require("./writeQueue"); transport = require("./api").api; });
+  queue.__setStorageForTests(storageAdapter);
+  queue.setWriteQueueContext({ id: "author", barn_id: "barn" });
+  return { queue, transport };
+};
+
+test("two tabs interleaving enqueue writes retain both immutable commands", async () => {
+  const other = secondTab();
+  api.post.mockRejectedValue(new Error("offline"));
+  other.transport.post.mockRejectedValue(new Error("offline"));
+  let interleaved = false;
+  const base = storageAdapter();
+  wq.__setStorageForTests(() => ({ ...base,
+    get length() { return base.length; },
+    setItem: (key, raw) => {
+      if (!interleaved && JSON.parse(raw).type === "command") {
+        interleaved = true;
+        other.queue.enqueue("incident", { path: "/incidents", body: { client_write_id: "second-command", title: "second" } });
+      }
+      base.setItem(key, raw);
+    },
+  }));
+  wq.enqueue("incident", { path: "/incidents", body: { client_write_id: "first-command", title: "first" } });
+  await flush();
+  expect(new Set(wq.load().map((item) => item.id))).toEqual(new Set(["first-command", "second-command"]));
+  expect(new Set(other.queue.load().map((item) => item.id))).toEqual(new Set(["first-command", "second-command"]));
+});
+
+test("a competing tab's late timeout cannot downgrade a confirmed receipt", async () => {
+  const other = secondTab();
+  let failFirst;
+  api.post.mockImplementationOnce(() => new Promise((resolve, reject) => { failFirst = reject; }));
+  const id = wq.enqueue("incident", { path: "/incidents", body: { title: "same command" } });
+  other.transport.post.mockResolvedValueOnce({ status: 200, data: { id: "one-record", duplicate: true } });
+  await other.queue.processQueue();
+  failFirst(new Error("late timeout"));
+  await flush();
+  expect(wq.load().find((item) => item.id === id)).toMatchObject({ state: "synced", result: { id: "one-record" } });
+  expect(api.post.mock.calls[0][1].client_write_id).toBe(other.transport.post.mock.calls[0][1].client_write_id);
+});
+
+test("a concurrent same-id different-body enqueue is held with both copies", async () => {
+  const other = secondTab();
+  let finishOther;
+  other.transport.post.mockImplementationOnce(() => new Promise((resolve) => { finishOther = resolve; }));
+  api.post.mockRejectedValue(new Error("offline"));
+  const base = storageAdapter();
+  let interleaved = false;
+  wq.__setStorageForTests(() => ({ ...base, get length() { return base.length; },
+    setItem: (key, raw) => {
+      if (!interleaved && JSON.parse(raw).type === "command") {
+        interleaved = true;
+        other.queue.enqueue("incident", { path: "/incidents", body: { client_write_id: "same-id", title: "second input" } });
+      }
+      base.setItem(key, raw);
+    },
+  }));
+  wq.enqueue("incident", { path: "/incidents", body: { client_write_id: "same-id", title: "first input" } });
+  finishOther({ status: 200, data: { id: "one-record" } });
+  await flush();
+  expect(wq.load()[0]).toMatchObject({ state: "held" });
+  expect(wq.load()[0].commandCopies).toHaveLength(2);
+  expect(api.post.mock.calls.every((call) => call[1].title !== "first input")).toBe(true);
+});
+
+test("dismissal in another tab cannot be resurrected by an in-flight result", async () => {
+  const other = secondTab();
+  let finish;
+  api.post.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const id = wq.enqueue("incident", { path: "/incidents", body: { title: "discarded" } });
+  other.queue.dismiss(id);
+  finish({ status: 200, data: { id: "record" } });
+  await flush();
+  expect(wq.load()).toEqual([]);
+  expect(Object.values(store).join(" ")).not.toContain("discarded");
+});
+
+test("requests carry author and barn fences and late results stay in original context", async () => {
+  let finish;
+  api.post.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const id = wq.enqueue("incident", { path: "/incidents", body: { title: "author's work" } });
+  expect(api.post.mock.calls[0][2]).toMatchObject({ _expectedUser: "author", _expectedBarn: "barn" });
+  wq.setWriteQueueContext({ id: "replacement", barn_id: "barn" });
+  finish({ status: 200, data: { id: "record" } });
+  await flush();
+  expect(wq.load()).toEqual([]);
+  wq.setWriteQueueContext({ id: "author", barn_id: "barn" });
+  expect(wq.load().find((row) => row.id === id).state).toBe("synced");
+});
+
+test("a storage write without matching readback cannot acknowledge handoff", () => {
+  const base = storageAdapter();
+  wq.__setStorageForTests(() => ({ ...base, get length() { return base.length; }, setItem: () => {} }));
+  expect(() => wq.enqueue("incident", { path: "/incidents", body: { title: "stay here" } })).toThrow(/not be preserved/);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+
+test("queue requires a real facility scope and retains prior work while scope is unavailable", async () => {
+  api.post.mockRejectedValue(new Error("offline"));
+  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "water", status: "ok" } });
+  await flush();
+  const persisted = { ...store };
+  wq.setWriteQueueContext({ id: "author" });
+  expect(wq.load()).toEqual([]);
+  expect(() => wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: {} })).toThrow();
+  expect(store).toEqual(persisted);
+  wq.setWriteQueueContext({ id: "author", primary_barn_id: "barn" });
+  expect(wq.load().map((item) => item.id)).toEqual([id]);
+  wq.setWriteQueueContext({ id: "author", barn_id: "active", primary_barn_id: "barn" });
+  expect(wq.load()).toEqual([]);
+  expect(Object.keys(store).some((key) => key.includes(":primary:"))).toBe(false);
 });

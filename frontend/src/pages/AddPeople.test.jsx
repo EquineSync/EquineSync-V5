@@ -8,14 +8,15 @@ jest.mock("../lib/api", () => {
   const actual = jest.requireActual("../lib/api");
   return { ...actual, api: { get: jest.fn(), post: jest.fn() } };
 });
-let mockUser = { id: "t1", role: "trainer" };
+jest.mock("../hooks/useProtectedDraft", () => ({__esModule:true,default:()=>({status:"account",ready:true,preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true)})}));
+let mockUser = { id: "t1", role: "trainer", barn_id:"barn" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 import { api } from "../lib/api";
 import AddPeople, { rolesFor } from "./AddPeople";
 
 beforeEach(() => {
-  api.post.mockReset(); api.post.mockResolvedValue({ data: {} });
-  api.get.mockReset(); api.get.mockResolvedValue({ data: [] });
+  api.post.mockReset(); api.post.mockImplementation(async(url,b)=>({data:{state:"completed",request_id:b.request_id,adapter:url.split("/")[2],action:url.split("/")[3],result:{id:"i1",mail_status:"queued"}}}));
+  api.get.mockReset(); api.get.mockImplementation(async url=>({data:url.startsWith("/editor-sources/")?{source_version:"v1"}:[]}));
 });
 
 test("a trainer is offered client roles only; management is offered staff too", () => {
@@ -26,28 +27,31 @@ test("a trainer is offered client roles only; management is offered staff too", 
 });
 
 test("a trainer sends an invitation for a rider", async () => {
-  mockUser = { id: "t1", role: "trainer" };
+  mockUser = { id: "t1", role: "trainer", barn_id:"barn" };
   render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  await waitFor(()=>expect(screen.getByTestId("add-people-name")).toBeEnabled());
   await userEvent.type(screen.getByTestId("add-people-name"), "Riley Rider");
   await userEvent.type(screen.getByTestId("add-people-email"), "riley@example.com");
   await userEvent.selectOptions(screen.getByTestId("add-people-role"), "rider");
   expect(screen.queryByRole("option", { name: "Groom" })).not.toBeInTheDocument();
   await userEvent.click(screen.getByTestId("add-people-send"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invites", { full_name: "Riley Rider", email: "riley@example.com", role: "rider", message: null }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/editor-commands/workspace_invite/create", expect.objectContaining({data:{full_name: "Riley Rider", email: "riley@example.com", role: "rider", message: null},base_version:"v1"}),expect.objectContaining({_expectedUser:"t1",_expectedBarn:"barn"})));
 });
 
 test("a pending invitation can be sent again or withdrawn; an accepted one cannot", async () => {
-  mockUser = { id: "m1", role: "barn_manager" };
-  api.get.mockResolvedValue({ data: [
+  mockUser = { id: "m1", role: "barn_manager", barn_id:"barn" };
+  api.get.mockImplementation(async url => ({ data: url.startsWith("/editor-sources/") ? {source_version:"v1"} : [
     { id: "i1", email: "a@example.com", role: "horse_owner", status: "pending", created_at: "2026-10-05T10:00:00Z" },
     { id: "i2", email: "b@example.com", role: "groom", status: "accepted", created_at: "2026-10-04T10:00:00Z" },
-  ] });
+  ] }));
   jest.spyOn(window, "confirm").mockReturnValue(true);
   render(<MemoryRouter><AddPeople /></MemoryRouter>);
-  await userEvent.click(await screen.findByTestId("add-people-resend-i1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invites/i1/resend", {}));
+  await waitFor(()=>expect(screen.getByTestId("add-people-resend-i1")).toBeEnabled());
+  await userEvent.click(screen.getByTestId("add-people-resend-i1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/editor-commands/workspace_invite_action/resend",expect.objectContaining({data:{target_id:"i1"}}),expect.any(Object)));
+  await waitFor(()=>expect(screen.getByTestId("add-people-revoke-i1")).toBeEnabled());
   await userEvent.click(screen.getByTestId("add-people-revoke-i1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invites/i1/revoke", {}));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/editor-commands/workspace_invite_action/revoke",expect.objectContaining({data:{target_id:"i1"}}),expect.any(Object)));
   expect(screen.queryByTestId("add-people-resend-i2")).not.toBeInTheDocument();
   expect(screen.getByRole("option", { name: "Groom" })).toBeInTheDocument();
 });

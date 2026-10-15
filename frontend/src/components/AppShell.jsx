@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Outlet, Navigate, useNavigate } from "react-router-dom";
+import { Outlet, useNavigate } from "react-router-dom";
 import Sidebar from "./Sidebar";
 import ProfileMenu from "./ProfileMenu";
 import { AlertTriangle, Loader2, Menu, Search } from "lucide-react";
@@ -9,6 +9,7 @@ import { api } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { isNativeShell } from "../lib/nativeShell";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
+import LoginRedirect from "./LoginRedirect";
 
 const MIN_SEARCH_LENGTH = 2;
 const MAX_ENTITY_RESULTS = 6;
@@ -153,7 +154,7 @@ export default function AppShell() {
     }
   };
 
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) return <LoginRedirect />;
 
   return (
     <div className="flex h-screen bg-equine-black text-equine-ivory">

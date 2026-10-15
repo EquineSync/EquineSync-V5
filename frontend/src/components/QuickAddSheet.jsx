@@ -4,8 +4,10 @@ import { toast } from "sonner";
 import { enqueue as enqueueWrite } from "../lib/writeQueue";
 import { api } from "../lib/api";
 import { Select } from "./onboarding/FormPrimitives";
-
-const DRAFT_KEY = (endpoint) => `equine_draft_${endpoint}`;
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import useProtectedDraft from "../hooks/useProtectedDraft";
+import { RecoveryStatus } from "../context/InputRecoveryContext";
+import { quickAddRecoveryAdapter } from "../lib/recoveryAdapters";
 
 /**
  * Shallow-equal for primitive object comparisons — used to gate the
@@ -24,19 +26,9 @@ const shallowEqual = (a, b) => {
 /**
  * QuickAddSheet — calm right-side modal for "Add X" flows.
  *
- * Batch-A hardening (Feb 20 2026 — operational hardening sprint):
- *   • Auto-focus first interactive field on open
- *   • Press Enter to submit (native form behaviour; textareas excluded)
- *   • initialValues prop for smart defaults (now / today / next half-hour)
- *   • Draft preservation via sessionStorage keyed by endpoint:
- *       - debounced save on form change
- *       - silent restore on reopen (no banner; matches founder direction)
- *       - cleared after a successful POST
- *
- * Batch-B hardening:
- *   • On POST failure → sheet STAYS open with inline calm message
- *     ("Saved as draft — try again when you have signal") + form intact
- *     so the user never loses the work mid-aisle.
+ * Registered forms use protected private recovery. Unregistered forms show
+ * recovery unavailable and keep their current in-memory edits. Legacy
+ * endpoint-only sessionStorage copies are neither imported nor deleted.
  *
  * Props:
  *   open / onClose / title / eyebrow
@@ -50,7 +42,11 @@ const shallowEqual = (a, b) => {
  *   submitLabel?    default "Add"
  *   testidPrefix?   default derived from endpoint
  */
-export default function QuickAddSheet({
+export default function QuickAddSheet(props) {
+  return <QuickAddEditor key={props.endpoint} {...props} />;
+}
+
+function QuickAddEditor({
   open,
   onClose,
   title,
@@ -67,9 +63,14 @@ export default function QuickAddSheet({
   submitLabel = "Add",
   testidPrefix,
 }) {
-  const [form, setForm] = useState({});
+  const [form, setForm] = useState(() => ({ ...(initialValues || {}) }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [submission, setSubmission] = useState(null);
+  const [edited, setEdited] = useState(false);
+  const attemptGate=useRef(false);
+  const scope=useOperationalContext(()=>{setForm({});setSubmission(null);setEdited(false);setSaving(false);onClose?.();});
+  const adapter=quickAddRecoveryAdapter(endpoint);
   // We don't attach a ref directly to one field — Radix Select wraps inside
   // a div that isn't focusable. Instead we ref the whole form and query
   // for the first focusable element on open. This works for input,
@@ -83,34 +84,32 @@ export default function QuickAddSheet({
   // onValueChange("") on its own mount, which would otherwise wipe the
   // smart-default we just set.
   const openedAtRef = useRef(0);
-  const draftKey = DRAFT_KEY(endpoint);
+  const recovery = useProtectedDraft({
+    adapter, enabled: open && !scope.locked, value: { form, submission }, dirty: edited, label: title || "New record",
+    onRestore: (saved) => { setForm(saved.form || {}); setSubmission(saved.submission || null); setEdited(true); },
+    onLock: () => { setForm({}); setSubmission(null); setEdited(false); onClose?.(); },
+    onSubmit: () => submit(), onDiscard: () => { setForm({ ...(initialValues || {}) }); setSubmission(null); },
+  });
+  const close = () => { if (!saving) recovery.guardLeave(() => onClose?.()); };
+  const persistDraft = recovery.update;
 
   // Reset + smart-default + draft-restore on open (or when initial values change in *value*).
   useEffect(() => {
     if (!open) {
       appliedInitialRef.current = null;
+      setEdited(false);
       return undefined;
     }
     // Skip if these initialValues (by value) were already applied during this open cycle.
-    if (shallowEqual(appliedInitialRef.current, initialValues)) return undefined;
+    if (appliedInitialRef.current && (edited || shallowEqual(appliedInitialRef.current, initialValues))) return undefined;
     appliedInitialRef.current = initialValues || {};
     openedAtRef.current = Date.now();
 
-    let initial = { ...(initialValues || {}) };
-    try {
-      const stored = sessionStorage.getItem(draftKey);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        // Restore only if the draft has user content beyond defaults.
-        const hasUserContent = Object.entries(parsed).some(
-          ([k, v]) => v !== undefined && v !== "" && v !== (initialValues || {})[k],
-        );
-        if (hasUserContent) initial = { ...initial, ...parsed };
-      }
-    } catch {
-      /* ignore corrupted drafts silently */
-    }
+    // Legacy endpoint-only drafts have no trustworthy author/barn identity.
+    // Leave those copies untouched; never silently import or overwrite them.
+    const initial = { ...(initialValues || {}) };
     setForm(initial);
+    setSubmission(null);
     setError(null);
 
     // Defer focus so the slide-in animation completes first.
@@ -121,28 +120,7 @@ export default function QuickAddSheet({
       el?.focus?.();
     }, 320);
     return () => clearTimeout(t);
-  }, [open, draftKey, initialValues]);
-
-  // Debounced draft persistence (only while sheet is open and form changes).
-  useEffect(() => {
-    if (!open) return undefined;
-    const handle = setTimeout(() => {
-      try {
-        // Don't persist a draft that's identical to initialValues — keeps storage clean.
-        const isJustDefaults = Object.entries(form).every(
-          ([k, v]) => v === (initialValues || {})[k],
-        );
-        if (isJustDefaults || Object.keys(form).length === 0) {
-          sessionStorage.removeItem(draftKey);
-        } else {
-          sessionStorage.setItem(draftKey, JSON.stringify(form));
-        }
-      } catch {
-        /* sessionStorage quota / disabled — fail silently */
-      }
-    }, 250);
-    return () => clearTimeout(handle);
-  }, [form, open, draftKey, initialValues]);
+  }, [open, endpoint, initialValues, edited]);
 
   const prefix = testidPrefix || `${endpoint.replace(/^\//, "").replace(/[^a-z]+/gi, "-")}-add`;
 
@@ -160,20 +138,49 @@ export default function QuickAddSheet({
     ) {
       return;
     }
-    setForm((s) => ({ ...s, [key]: val }));
+    setEdited(true);
+    setForm((s) => { const next = { ...s, [key]: val }; persistDraft({ form: next, submission }).catch(() => {}); return next; });
     if (error) setError(null);
-  }, [error]);
+  }, [error, persistDraft, submission]);
 
+  const finish = async (result,current) => {
+    await recovery.complete();
+    if(!current())return false;
+    setSubmission(null);setForm({ ...(initialValues || {}) });setEdited(false);
+    toast.success("Added");onCreated?.(result);onClose?.();return true;
+  };
+  const check = async () => {
+    if(attemptGate.current || scope.locked || !submission?.request_id)return false;
+    attemptGate.current=true;setSaving(true);setError(null);const current=scope.capture();
+    try {
+      const r=await api.get(`/quick-add-receipts/${adapter}/${submission.request_id}`,scope.requestConfig);
+      if(!current())return false;
+      if(r.data?.state!=="completed" || r.data?.request_id!==submission.request_id || r.data?.adapter!==adapter || !r.data?.result?.id)throw new Error("This action still needs confirmation. Your input remains held.");
+      return await finish(r.data.result,current);
+    }catch(e){if(current())setError(e?.response?.data?.detail?.message || e?.message || "The action is not yet confirmed.");return false;}
+    finally{if(current()){attemptGate.current=false;setSaving(false);}}
+  };
   const submit = async (e) => {
     e?.preventDefault();
+    if (attemptGate.current || scope.locked || !recovery.ready || saving || submission?.state === "unknown") { setError("This submission needs reconciliation before another attempt. Your input is retained."); return false; }
     for (const f of fields) {
       if (f.required && (form[f.key] === undefined || form[f.key] === "")) {
         toast.error(`${f.label} is required`);
-        return;
+        return false;
       }
     }
+    for (const f of fields) {
+      const raw = form[f.key];
+      if (f.type === "number" && raw !== undefined && raw !== "" && (String(raw).trim() === "" || !Number.isFinite(Number(raw)))) {
+        setError(`${f.label} must be a complete number. Your input is retained.`);
+        return false;
+      }
+    }
+    attemptGate.current=true;const current=scope.capture();
     setSaving(true);
     setError(null);
+    let acknowledged = false;
+    let submitted = false;
     try {
       let payload = { ...form };
       fields.forEach((f) => {
@@ -183,27 +190,42 @@ export default function QuickAddSheet({
       });
       if (typeof transform === "function") payload = transform(payload);
       if (queueKind) {
-        const id = enqueueWrite(queueKind, { path: endpoint, body: payload, meta: { ...(queueMeta || {}), horse_id: payload.horse_id || null } });
-        try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
+        const id = await enqueueWrite(queueKind, { path: endpoint, body: payload, meta: { ...(queueMeta || {}), horse_id: payload.horse_id || null } });
+        acknowledged = true;
+        if(!current())return false;
+        await recovery.complete();
+        if(!current())return false;
+        setForm({ ...(initialValues || {}) }); setEdited(false);
         toast.success("Saved. It will send when you have signal.");
         onCreated?.(null, id);
         onClose?.();
-        return;
+        return true;
       }
-      const r = await api.post(endpoint, payload);
-      // Successful submit → clear draft + dismiss.
-      try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
-      toast.success("Added");
-      onCreated?.(r.data);
-      onClose?.();
+      if(!adapter)throw new Error("This editor has no registered action. Keep your input while support reviews it.");
+      const attempt = { state: "unknown", request_id: globalThis.crypto?.randomUUID?.() || `quick-${Date.now()}-${Math.random().toString(36).slice(2)}`, started_at: new Date().toISOString() };
+      setSubmission(attempt);
+      await recovery.preserve({ form, submission: attempt });
+      if(!current())return false;
+      submitted = true;
+      const r = await api.post(endpoint, payload, {...scope.requestConfig,headers:{"X-Editor-Request-ID":attempt.request_id}});
+      if(!current())return false;
+      if(!r.data?.id)throw new Error("The server did not return a complete record acknowledgement.");
+      acknowledged = true;
+      return await finish(r.data,current);
     } catch (err) {
-      // Calm, non-blame language. Form data + draft remain intact.
+      if(!current())return false;
+      if (acknowledged) { setError("The record was accepted. Refresh this list; do not submit the same record again."); return true; }
+      // Post-claim HTTP errors can follow effects. Keep the exact attempt held.
+      if (!submitted) setSubmission(null);
+      else if(err?.response?.data?.detail?.code === "quick_add_rejected"){await recovery.preserve({form,submission:null});if(current())setSubmission(null);}
+      // No durability claim is inferred from a failed domain request.
       setError(
-        err?.response?.data?.detail
-        || "Saved as draft — try again when you have signal.",
+        err?.response?.data?.detail?.message || (typeof err?.response?.data?.detail === "string" ? err.response.data.detail : null) || (!submitted ? err?.message : null)
+        || "The submission outcome is uncertain. Your input remains here; reconcile the record before trying again.",
       );
+      return false;
     } finally {
-      setSaving(false);
+      if(current()){attemptGate.current=false;setSaving(false);}
     }
   };
 
@@ -213,11 +235,11 @@ export default function QuickAddSheet({
     <div
       className="fixed inset-0 z-[60] flex justify-end"
       data-testid={`${prefix}-sheet`}
-      onKeyDown={(e) => { if (e.key === "Escape") onClose?.(); }}
+      onKeyDown={(e) => { if (e.key === "Escape") close(); }}
     >
       <div
         className="absolute inset-0 bg-equine-black/70 backdrop-blur-sm animate-in fade-in-0 duration-200"
-        onClick={onClose}
+        onClick={close}
       />
       <div className="relative h-full w-full max-w-md bg-equine-card border-l border-equine-hairline shadow-2xl overflow-y-auto scrollbar-luxe animate-in slide-in-from-right-4 duration-300">
         <div className="sticky top-0 z-10 bg-equine-card/95 backdrop-blur-md border-b border-equine-hairline px-6 py-5 flex items-start justify-between gap-3">
@@ -226,7 +248,7 @@ export default function QuickAddSheet({
             <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
           </div>
           <button
-            onClick={onClose}
+            onClick={close}
             data-testid={`${prefix}-close`}
             className="text-equine-platinum/60 hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05] transition-colors tap-44"
             aria-label="Close"
@@ -235,7 +257,9 @@ export default function QuickAddSheet({
           </button>
         </div>
 
+        <RecoveryStatus recovery={recovery} className="px-5 py-2" />
         <form onSubmit={submit} ref={formRef} className="px-6 py-6 space-y-4">
+          <fieldset disabled={saving || scope.locked || !recovery.ready || Boolean(submission)}>
           {/* Optional content rendered above the form fields (e.g. soft
               usage indicators surfaced inside the create flow). */}
           {typeof renderTop === "function" && renderTop(form, { prefix })}
@@ -252,7 +276,7 @@ export default function QuickAddSheet({
                   <div key={f.key} className={wrapperCls}>
                     <Select
                       label={f.label}
-                      value={form[f.key] || ""}
+                      value={form[f.key] ?? ""}
                       onChange={(v) => update(f.key, v)}
                       options={opts}
                       testid={`${prefix}-${f.key}`}
@@ -266,7 +290,7 @@ export default function QuickAddSheet({
                     <div className="label-eyebrow mb-1.5">{f.label}</div>
                     <textarea
                       rows={f.rows || 3}
-                      value={form[f.key] || ""}
+                      value={form[f.key] ?? ""}
                       placeholder={f.placeholder}
                       onChange={(e) => update(f.key, e.target.value)}
                       data-testid={`${prefix}-${f.key}`}
@@ -280,8 +304,9 @@ export default function QuickAddSheet({
                   <label className="block">
                     <div className="label-eyebrow mb-1.5">{f.label}</div>
                     <input
-                      type={f.type || "text"}
-                      value={form[f.key] || ""}
+                      type={f.type === "number" ? "text" : f.type || "text"}
+                      inputMode={f.type === "number" ? "decimal" : undefined}
+                      value={form[f.key] ?? ""}
                       onChange={(e) => update(f.key, e.target.value)}
                       placeholder={f.placeholder}
                       data-testid={`${prefix}-${f.key}`}
@@ -293,6 +318,7 @@ export default function QuickAddSheet({
             })}
           </div>
 
+          </fieldset>
           {error && (
             <div
               data-testid={`${prefix}-error`}
@@ -310,10 +336,11 @@ export default function QuickAddSheet({
             prefix,
           })}
 
+          {submission?.state === "unknown" && <button type="button" className="btn-secondary" disabled={saving || scope.locked || !submission.request_id} onClick={check}>Check saved action</button>}
           <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">
             <button
               type="button"
-              onClick={onClose}
+              onClick={close}
               data-testid={`${prefix}-cancel`}
               className="btn-secondary tap-44"
             >
@@ -321,7 +348,7 @@ export default function QuickAddSheet({
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={scope.locked || !recovery.ready || saving || submission?.state === "unknown"}
               data-testid={`${prefix}-submit`}
               className="btn-primary tap-44"
             >
@@ -334,7 +361,4 @@ export default function QuickAddSheet({
   );
 }
 
-// Tiny utility callers can import for "clear my draft" affordances (rarely needed).
-export const clearDraft = (endpoint) => {
-  try { sessionStorage.removeItem(DRAFT_KEY(endpoint)); } catch { /* ignore */ }
-};
+// Legacy endpoint-only drafts are intentionally left untouched.

@@ -169,11 +169,18 @@ def test_high_risk_frontend_copy_uses_status_aware_language():
         "stay gated until your facility approves visibility",
         "provider-required until approved document workflows and signature status are connected",
         "stay hidden until your facility shares them",
-        "stay pending until your barn or trainer publishes them",
+        "View the lesson times currently linked to your rider profile.",
         "Media records are provider-required",
         "Stripe processing remains provider-required until credentials, checkout, and webhooks are verified.",
     ]:
         assert required_phrase in personal + owner_updates + payments
+
+    # The participant schedule now exists; its copy describes scoped records
+    # without treating absent data or contract terms as a calculated balance.
+    lessons = _read(FRONTEND / "pages" / "MyLessons.jsx")
+    assert "No rider profile is currently linked to this account." in lessons
+    assert "Your lesson information could not be loaded." in lessons
+    assert "A remaining balance is not calculated here." in lessons
 
 
 def test_current_routes_and_navigation_have_tw1_surfaces_to_guard_later_gates():

@@ -1,9 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Download, ExternalLink, Plus, Receipt, RefreshCw, Search } from "lucide-react";
 import { toast } from "sonner";
-import { api, fmtDate, money } from "../lib/api";
+import { activeBarn, api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import { useAuth } from "../context/AuthContext";
+import { isMinorAccount } from "../lib/billingAccess";
+import { ROLE_GROUPS } from "../lib/permissions";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
 const CATEGORIES = ["all", "feed", "bedding", "labor", "vet", "farrier", "maintenance", "show", "other"];
 const ADD_FIELDS = [
@@ -15,10 +19,22 @@ const ADD_FIELDS = [
   { key: "notes", label: "Notes", kind: "textarea", rows: 3, full: true },
 ];
 
+const expenseMoney = (cents, currency) => {
+  if (!Number.isSafeInteger(cents) || !/^[A-Z]{3}$/.test(currency || "")) return "Unavailable";
+  try { return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(cents / 100); }
+  catch { return "Unavailable"; }
+};
 const csvCell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
 
 export default function Expenses() {
+  const { user } = useAuth() || {};
+  const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || null;
+  return <ScopedExpenses key={JSON.stringify([user?.id, barn, user?.role, user?.platform_role, user?.minor_status])} />;
+}
+
+function ScopedExpenses() {
   const [records, setRecords] = useState([]);
+  const [expenseReport, setExpenseReport] = useState(null);
   const [readinessItems, setReadinessItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -28,22 +44,34 @@ export default function Expenses() {
   const [exportingQuickBooks, setExportingQuickBooks] = useState(false);
   const [quickBooksManifest, setQuickBooksManifest] = useState(null);
 
+  const request = useRef(0);
+  const exporting = useRef(false);
+  const { user, barnId, requestConfig, capture, locked } = useOperationalContext(() => {
+    setRecords([]); setExpenseReport(null); setReadinessItems([]); setQuickBooksManifest(null); setAddOpen(false); setLoading(false);
+  });
+  const permitted = Boolean(user?.id && barnId && !isMinorAccount(user) && ROLE_GROUPS.financial.includes(user?.role));
   const load = useCallback(async () => {
+    if (!permitted || locked) return;
+    const current = capture(); const sequence = ++request.current;
+    const accepts = () => current() && sequence === request.current;
+    setRecords([]); setExpenseReport(null); setReadinessItems([]); setQuickBooksManifest(null);
     setLoading(true);
     setError(null);
     try {
       const [moduleRes, readinessRes] = await Promise.all([
-        api.get("/feature-modules/expenses"),
-        api.get("/integrations/placeholders"),
+        api.get("/feature-modules/expenses", requestConfig),
+        api.get("/integrations/placeholders", requestConfig),
       ]);
+      if (!accepts()) return;
       setRecords(moduleRes.data.records || []);
+      setExpenseReport(moduleRes.data.expense_report || null);
       setReadinessItems((readinessRes.data || []).filter((p) => p.provider === "quickbooks"));
-    } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load expenses.");
+    } catch {
+      if (accepts()) setError("Could not load current expenses.");
     } finally {
-      setLoading(false);
+      if (accepts()) setLoading(false);
     }
-  }, []);
+  }, [permitted, locked, capture, requestConfig]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -58,34 +86,46 @@ export default function Expenses() {
   }, [records, category, query]);
 
   const totals = useMemo(() => {
-    const byCategory = {};
-    records.forEach((record) => {
-      const data = record.data || {};
-      const key = data.category || "other";
-      byCategory[key] = (byCategory[key] || 0) + (Number(data.amount) || 0);
-    });
-    return {
-      all: records.reduce((sum, record) => sum + (Number((record.data || {}).amount) || 0), 0),
-      byCategory,
-    };
-  }, [records]);
+    const rows = expenseReport?.expense_rows;
+    const groups = expenseReport?.groups;
+    const valid = expenseReport?.status === "ready" && Array.isArray(rows) && Array.isArray(groups) && groups.length > 0
+      && groups.every(group => Number.isSafeInteger(group.expense_amount_cents) && /^[A-Z]{3}$/.test(group.currency || ""));
+    const byCategory = Object.create(null);
+    if (valid) {
+      for (const row of rows) {
+        if (row.collection_hold || !Number.isSafeInteger(row.amount_cents) || !/^[A-Z]{3}$/.test(row.currency || "")) return { valid: false, groups: [], byCategory: {} };
+        const category = row.category || "other";
+        byCategory[category] ||= {};
+        byCategory[category][row.currency] = (byCategory[category][row.currency] || 0) + row.amount_cents;
+        if (!Number.isSafeInteger(byCategory[category][row.currency])) return { valid: false, groups: [], byCategory: {} };
+      }
+    }
+    return { valid, groups: valid ? groups : [], byCategory };
+  }, [expenseReport]);
+  const expensePositions = useMemo(() => new Map((Array.isArray(expenseReport?.expense_rows) ? expenseReport.expense_rows : []).filter(row => row && typeof row === "object").map(row => [row.id, row])), [expenseReport]);
 
   const prepareQuickBooks = async () => {
+    if (!permitted || locked) return;
+    const current = capture();
     try {
-      const r = await api.post("/integrations/quickbooks/prepare");
+      const r = await api.post("/integrations/quickbooks/prepare", {}, requestConfig);
+      if (!current()) return;
       toast.success(r.data.message || "QuickBooks configuration ready");
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not prepare QuickBooks");
+    } catch {
+      if (current()) toast.error("Could not prepare QuickBooks");
     }
   };
 
   const exportQuickBooks = async () => {
-    setExportingQuickBooks(true);
+    if (!permitted || locked || exporting.current) return;
+    const current = capture(); exporting.current = true;
+    setQuickBooksManifest(null); setExportingQuickBooks(true);
     try {
       const r = await api.post("/integrations/quickbooks/export", {
         include_expenses: true,
         include_invoices: true,
-      });
+      }, requestConfig);
+      if (!current()) return;
       const manifest = r.data;
       setQuickBooksManifest(manifest);
       const columns = manifest.columns || [];
@@ -99,22 +139,27 @@ export default function Expenses() {
       a.click();
       URL.revokeObjectURL(url);
       toast.success("QuickBooks export prepared");
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not prepare QuickBooks export");
+    } catch {
+      if (current()) toast.error("Could not prepare QuickBooks export");
     } finally {
-      setExportingQuickBooks(false);
+      if (current()) { exporting.current = false; setExportingQuickBooks(false); }
     }
   };
 
   const archiveRecord = async (record) => {
+    if (!permitted || locked) return;
+    const current = capture();
     try {
-      await api.delete(`/feature-modules/expenses/records/${record.id}`);
+      await api.delete(`/feature-modules/expenses/records/${record.id}`, requestConfig);
+      if (!current()) return;
       toast.success("Archived");
       load();
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not archive expense");
+    } catch {
+      if (current()) toast.error("Could not archive expense");
     }
   };
+
+  if (!permitted || locked) return <div data-testid="expenses-page"><PageHeader title="Expenses" /><Card hover={false}>Expenses are unavailable in this account or facility context.</Card></div>;
 
   return (
     <div data-testid="expenses-page">
@@ -137,7 +182,7 @@ export default function Expenses() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 mb-6">
         <Card hover={false}>
           <div className="label-eyebrow">Total expenses</div>
-          <div className="font-display text-4xl mt-2 text-equine-ink">{money(totals.all)}</div>
+          <div className="font-display text-4xl mt-2 text-equine-ink">{loading || error || !totals.valid ? (expenseReport?.status === "review_required" ? "Needs review" : "Unavailable") : totals.groups.map(group => <div key={group.currency}>{group.currency} {expenseMoney(group.expense_amount_cents, group.currency)}</div>)}</div>
         </Card>
         <Card hover={false} className="lg:col-span-2 border-equine-lilac/30 bg-equine-lilac/5">
           <div className="flex flex-col lg:flex-row lg:items-center gap-4">
@@ -176,7 +221,11 @@ export default function Expenses() {
               <div className="label-eyebrow-muted mb-1">Latest QuickBooks export</div>
               <div className="font-display text-2xl text-equine-ink">{quickBooksManifest.filename}</div>
               <div className="text-[12.5px] text-equine-inkMuted">
-                {quickBooksManifest.row_count} row(s) · {money(quickBooksManifest.total_amount)} total
+                {quickBooksManifest.row_count} row(s)
+                {(quickBooksManifest.totals || []).map((total) => <span key={`${total.transaction_type}-${total.currency}`} className="block">
+                  {total.transaction_type} · {total.currency}: {expenseMoney(total.amount_cents, total.currency)}
+                </span>)}
+                <span className="block">Invoice and expense totals are separate; no combined profit or payment total.</span>
               </div>
             </div>
             <StatusPill tone="success">{quickBooksManifest.status.replace(/_/g, " ")}</StatusPill>
@@ -207,7 +256,7 @@ export default function Expenses() {
                 }`}
                 data-testid={`expenses-filter-${c}`}
               >
-                {c} {c !== "all" && totals.byCategory[c] ? `· ${money(totals.byCategory[c])}` : ""}
+                {c} {c !== "all" && totals.byCategory[c] ? Object.entries(totals.byCategory[c]).map(([currency, cents]) => `· ${currency} ${expenseMoney(cents, currency)}`).join(" ") : ""}
               </button>
             ))}
           </div>
@@ -240,6 +289,7 @@ export default function Expenses() {
           <div className="space-y-3">
             {filtered.map((record) => {
               const data = record.data || {};
+              const position = expensePositions.get(record.id);
               return (
                 <div key={record.id} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4" data-testid={`expense-row-${record.id}`}>
                   <div className="flex flex-col lg:flex-row lg:items-center gap-4">
@@ -250,7 +300,7 @@ export default function Expenses() {
                       </div>
                       {data.notes && <div className="mt-2 text-[13px] text-equine-inkMuted">{data.notes}</div>}
                     </div>
-                    <div className="font-display text-3xl text-equine-ink lg:w-32 lg:text-right">{money(data.amount)}</div>
+                    <div className="font-display text-3xl text-equine-ink lg:w-32 lg:text-right">{position?.collection_hold ? "Needs review" : expenseMoney(position?.amount_cents, position?.currency)}</div>
                     <StatusPill tone="neutral">{data.category || "other"}</StatusPill>
                     {data.receipt_url ? (
                       <a href={data.receipt_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1">

@@ -80,6 +80,40 @@ def pending_account_blocked(user, path: Optional[str]) -> bool:
     return not any(part in (path or "") for part in _PENDING_ALLOWED_PATH_PARTS)
 
 
+async def _audit_private_context_denial(user, request):
+    """Record authenticated AI/recovery denials without claiming target access.
+
+    The event belongs to the actor's authoritative home context. A requested
+    barn, record id, query, body, credentials and raw headers never enter it.
+    Existing audit fail-open behavior cannot turn a refusal into access.
+    """
+    if request is None:
+        return
+    path = request.url.path
+    resources = (
+        ('/api/ai/draft-jobs', 'ai_draft'),
+        ('/api/recovery-drafts', 'private_input_recovery'),
+        ('/api/account/private-export', 'private_input_recovery'),
+        ('/api/account/private-closure-export', 'private_input_recovery'),
+    )
+    resource = next((kind for prefix, kind in resources if path == prefix or path.startswith(prefix + '/')), None)
+    if resource is None:
+        return
+    try:
+        from core import audit
+        from core.logging_config import request_id_var
+        method = request.method if request.method in {'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'} else 'OTHER'
+        actor = {key: user.get(key) for key in ('id', 'barn_id', 'role')}
+        await audit.record(action='ai_recovery.context_denied', user=actor,
+            resource_type=resource, outcome='denied', status_code=403,
+            metadata={'reason': 'active_context_unavailable', 'method': method,
+                      'request_id': request_id_var.get()}, _db=db)
+    except Exception:
+        # The compliance writer is already fail-open; keep the same refusal if
+        # loading or invoking it also fails. Never retry the protected action.
+        pass
+
+
 async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depends(security),
                            request: Request = None):
     if not creds:
@@ -119,7 +153,12 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
     # request, and the request then runs in that barn with that membership's
     # role. With no header the person is in their home barn, as before.
     from core.active_barn import HEADER as _ACTIVE_BARN_HEADER, apply_active_barn
-    await apply_active_barn(db, user, request.headers.get(_ACTIVE_BARN_HEADER) if request is not None else None)
+    try:
+        await apply_active_barn(db, user, request.headers.get(_ACTIVE_BARN_HEADER) if request is not None else None)
+    except HTTPException as denial:
+        if denial.status_code == 403:
+            await _audit_private_context_denial(user, request)
+        raise
     # G1 WS-E (ES-FEAT-IDENTITY-012): capabilities delegated to this user right now.
     from core.delegation import active_delegated_capabilities
     user["delegated_capabilities"] = await active_delegated_capabilities(db, user)

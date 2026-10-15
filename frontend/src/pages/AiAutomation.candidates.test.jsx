@@ -5,6 +5,7 @@ import AiAutomation from "./AiAutomation";
 import { api } from "../lib/api";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (value) => value }));
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({ status: "ready", ready: true, preserve: async () => true, update: async () => true, complete: async () => true, guardLeave: (action) => action() }) }));
 jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
 jest.mock("../components/OfficialRecordsSection", () => () => <div>Official records</div>);
 

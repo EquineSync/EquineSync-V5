@@ -82,6 +82,66 @@ _BARN_SAFE_FIELDS = {
 _BARN_RESPONSE_STRIP_KEYS = ("subscription_id", "subscription_updated_at")
 
 
+def _validate_facility_patch(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate and normalise a PATCH body. Returns the trimmed,
+    whitelisted updates dict. Any unknown/disallowed field → 422.
+    Length + format rules per `_FACILITY_FIELD_LIMITS`."""
+    if not isinstance(payload, dict) or not payload:
+        raise HTTPException(422, "Empty request body.")
+
+    unknown = [k for k in payload.keys() if k not in _FACILITY_MUTABLE_FIELDS]
+    if unknown:
+        # Single, generic message — never reveal whether the
+        # unknown key was a Stripe/billing field vs a typo.
+        raise HTTPException(
+            422,
+            f"Field not editable: {sorted(unknown)[0]!r}",
+        )
+
+    # Optional timezone strict-IANA validation (fail closed when
+    # `zoneinfo` is unavailable — per founder decision 7).
+    tz_set: Optional[Set[str]] = None
+    try:
+        from zoneinfo import available_timezones  # py3.9+
+        tz_set = set(available_timezones())
+        if not tz_set:
+            tz_set = None
+    except Exception:
+        tz_set = None
+
+    updates: Dict[str, Any] = {}
+    for field in _FACILITY_MUTABLE_FIELDS:
+        if field not in payload:
+            continue
+        raw = payload[field]
+        if not isinstance(raw, str):
+            raise HTTPException(422, f"Field {field!r} must be a string.")
+        v = raw.strip()
+        lo, hi = _FACILITY_FIELD_LIMITS[field]
+        if len(v) < lo:
+            raise HTTPException(422, f"Field {field!r} is too short.")
+        if len(v) > hi:
+            raise HTTPException(422, f"Field {field!r} is too long.")
+        if field == "contact_email" and v:
+            # Permissive email pattern — defence-in-depth, not
+            # marketing-grade. Existing user signup uses the same.
+            if not _re_module.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v):
+                raise HTTPException(422, "Invalid email format.")
+        if field == "timezone":
+            if tz_set is None:
+                raise HTTPException(
+                    422,
+                    "Timezone validation is unavailable on this runtime; "
+                    "cannot accept timezone updates safely.",
+                )
+            if v not in tz_set:
+                raise HTTPException(422, "Unknown IANA timezone.")
+        updates[field] = v
+    if not updates:
+        raise HTTPException(422, "Empty request body.")
+    return updates
+
+
 def register(router, ctx) -> None:
     """Register this surface's routes onto `router` with the
     shared `ctx` (db, get_current_user, plus any cross-surface
@@ -134,7 +194,7 @@ def register(router, ctx) -> None:
             return barn
         out: Dict[str, Any] = {}
         for k, v in barn.items():
-            if k in _BARN_RESPONSE_STRIP_KEYS:
+            if k in _BARN_RESPONSE_STRIP_KEYS or k == '_editor_command_proofs':
                 continue
             if isinstance(v, str):
                 out[k] = _redact_stripe_in_string(v)
@@ -331,64 +391,6 @@ def register(router, ctx) -> None:
         if platform_role(user) not in _FACILITY_WRITER_ROLES:
             raise HTTPException(403, "Insufficient platform role.")
 
-    def _validate_facility_patch(payload: Dict[str, Any]) -> Dict[str, Any]:
-        """Validate and normalise a PATCH body. Returns the trimmed,
-        whitelisted updates dict. Any unknown/disallowed field → 422.
-        Length + format rules per `_FACILITY_FIELD_LIMITS`."""
-        if not isinstance(payload, dict) or not payload:
-            raise HTTPException(422, "Empty request body.")
-
-        unknown = [k for k in payload.keys() if k not in _FACILITY_MUTABLE_FIELDS]
-        if unknown:
-            # Single, generic message — never reveal whether the
-            # unknown key was a Stripe/billing field vs a typo.
-            raise HTTPException(
-                422,
-                f"Field not editable: {sorted(unknown)[0]!r}",
-            )
-
-        # Optional timezone strict-IANA validation (fail closed when
-        # `zoneinfo` is unavailable — per founder decision 7).
-        tz_set: Optional[Set[str]] = None
-        try:
-            from zoneinfo import available_timezones  # py3.9+
-            tz_set = set(available_timezones())
-            if not tz_set:
-                tz_set = None
-        except Exception:
-            tz_set = None
-
-        updates: Dict[str, Any] = {}
-        for field in _FACILITY_MUTABLE_FIELDS:
-            if field not in payload:
-                continue
-            raw = payload[field]
-            if not isinstance(raw, str):
-                raise HTTPException(422, f"Field {field!r} must be a string.")
-            v = raw.strip()
-            lo, hi = _FACILITY_FIELD_LIMITS[field]
-            if len(v) < lo:
-                raise HTTPException(422, f"Field {field!r} is too short.")
-            if len(v) > hi:
-                raise HTTPException(422, f"Field {field!r} is too long.")
-            if field == "contact_email" and v:
-                # Permissive email pattern — defence-in-depth, not
-                # marketing-grade. Existing user signup uses the same.
-                if not _re_module.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v):
-                    raise HTTPException(422, "Invalid email format.")
-            if field == "timezone":
-                if tz_set is None:
-                    raise HTTPException(
-                        422,
-                        "Timezone validation is unavailable on this runtime; "
-                        "cannot accept timezone updates safely.",
-                    )
-                if v not in tz_set:
-                    raise HTTPException(422, "Unknown IANA timezone.")
-            updates[field] = v
-        if not updates:
-            raise HTTPException(422, "Empty request body.")
-        return updates
 
     @router.patch("/admin/portal/facilities/{barn_id}")
     async def patch_facility(barn_id: str, request: Request,

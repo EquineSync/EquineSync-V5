@@ -107,6 +107,7 @@ from routes.student_guardians import build_router as build_student_guardians_rou
 from routes.minor_contact_restrictions import build_router as build_minor_contact_restrictions_router
 from routes.document_signatures import build_router as build_document_signatures_router
 from routes.rider_profile import build_router as build_rider_profile_router
+from routes.own_lessons import build_router as build_own_lessons_router
 from routes.guardian_intake import build_router as build_guardian_intake_router
 from routes.owner_intake import build_router as build_owner_intake_router
 from routes.barn_owner_intake import build_router as build_barn_owner_intake_router
@@ -131,6 +132,8 @@ from routes.manager_intake import build_router as build_manager_intake_router
 from routes.staff_intake import build_router as build_staff_intake_router
 from routes.support import build_router as build_support_router
 from routes.ai_assistant import build_router as build_ai_assistant_router
+from routes.input_recovery import build_router as build_input_recovery_router
+from routes.recovery_custody_operations import build_router as build_recovery_custody_operations_router
 from seed_data import run_seed
 
 # Phase Admin-4b: tenancy enforcement for soft-disabled facilities.
@@ -430,6 +433,10 @@ api_router.include_router(build_student_guardians_router(
     new_id=new_id,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+api_router.include_router(build_own_lessons_router(
+    db=db, get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Guardian stop-contact requests (FD-2026-09-20-02, routes/minor_contact_restrictions.py).
 api_router.include_router(build_minor_contact_restrictions_router(
     db=db, get_current_user=get_current_user, new_id=new_id,
@@ -669,6 +676,13 @@ api_router.include_router(build_ai_assistant_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# Protected unfinished inputs remain private and have no domain side effects.
+api_router.include_router(build_recovery_custody_operations_router(db=db, get_current_user=get_current_user))
+api_router.include_router(build_input_recovery_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Analytics (routes/analytics.py)
 api_router.include_router(build_analytics_router(db, get_current_user, require_setup_role),
                           dependencies=PRODUCT_FACILITY_DEPS)
@@ -758,6 +772,8 @@ api_router.include_router(
 )
 
 app.include_router(api_router)
+from core.quick_add_commands import install as install_quick_add_commands
+install_quick_add_commands(app, db=db, get_current_user=get_current_user, prefix="/api")
 
 # ---------------- Middleware ----------------
 app.add_middleware(

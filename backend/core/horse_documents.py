@@ -244,10 +244,14 @@ async def _document_on_horse(db, horse: Dict[str, Any], document_id: str) -> Dic
 async def confirm_upload(db, user: Dict[str, Any], horse: Dict[str, Any], document_id: str, *,
                          sha256: Optional[str] = None, byte_size: Optional[int] = None) -> Dict[str, Any]:
     row = await _document_on_horse(db, horse, document_id)
+    from core.document_editor_effects import ensure_idle
+    ensure_idle(row)
     if row.get("uploaded_by_user_id") != user.get("id"):
         raise HTTPException(403, "Only the uploader can confirm this document.")
     if row.get("status") == STATUS_UPLOADED:
         return safe_document(row)
+    if row.get("status") != STATUS_PENDING:
+        raise HTTPException(409, "This upload is no longer pending")
     if byte_size is not None and int(byte_size) != int(row.get("byte_size") or 0):
         raise HTTPException(409, "Uploaded size does not match the intent")
     update = {"status": STATUS_UPLOADED, "uploaded_at": _now_iso()}
@@ -276,6 +280,8 @@ async def decline_document(db, user: Dict[str, Any], horse: Dict[str, Any], view
     if viewer != VIEWER_FACILITY or not has_capability(user, "health:write"):
         raise HTTPException(403, "Only barn staff can decline a horse document.")
     row = await _document_on_horse(db, horse, document_id)
+    from core.document_editor_effects import ensure_idle
+    ensure_idle(row)
     if row.get("status") != STATUS_UPLOADED:
         raise HTTPException(409, "Only an uploaded document can be declined")
     if not (reason or "").strip():
@@ -283,7 +289,9 @@ async def decline_document(db, user: Dict[str, Any], horse: Dict[str, Any], view
     stamp = _now_iso()
     update = {"status": STATUS_DECLINED, "declined_at": stamp, "declined_by_user_id": user.get("id"),
               "declined_by_name": user.get("full_name"), "decline_reason": reason.strip()[:1000]}
-    await _coll(db).update_one({"id": document_id}, {"$set": update})
+    changed = await _coll(db).update_one({"id": document_id, "status": row["status"]}, {"$set": update})
+    if not changed.matched_count:
+        raise HTTPException(409, "The document changed; review its current status before acting")
     if row.get("request_id"):
         await db[REQUESTS_COLLECTION].update_one({"id": row["request_id"]}, {"$set": {"status": "open", "fulfilled_at": None, "fulfilled_by_document_id": None}})
     await notify_users(db, owner_user_ids(horse), event_type="document.declined",
@@ -301,6 +309,8 @@ async def revoke_document(db, user: Dict[str, Any], horse: Dict[str, Any], viewe
     if viewer == VIEWER_PROVIDER:
         raise HTTPException(403, "A provider cannot revoke a horse document.")
     row = await _document_on_horse(db, horse, document_id)
+    from core.document_editor_effects import ensure_idle
+    ensure_idle(row)
     if row.get("status") not in (STATUS_UPLOADED, STATUS_DECLINED):
         raise HTTPException(409, "This document cannot be revoked in its current state")
     if not (reason or "").strip():
@@ -308,7 +318,9 @@ async def revoke_document(db, user: Dict[str, Any], horse: Dict[str, Any], viewe
     stamp = _now_iso()
     update = {"status": STATUS_REVOKED, "revoked_at": stamp, "revoked_by_user_id": user.get("id"),
               "revoked_by_name": user.get("full_name"), "revoked_by_role": viewer, "revoke_reason": reason.strip()[:1000]}
-    await _coll(db).update_one({"id": document_id}, {"$set": update})
+    changed = await _coll(db).update_one({"id": document_id, "status": row["status"]}, {"$set": update})
+    if not changed.matched_count:
+        raise HTTPException(409, "The document changed; review its current status before acting")
     told = await manager_user_ids(db, row.get("barn_id")) if viewer == VIEWER_OWNER else owner_user_ids(horse)
     await notify_users(db, [t for t in told if t != user.get("id")], event_type="document.revoked",
                        title=f"{row.get('title') or KIND_LABELS.get(row.get('kind'), 'Document')} for {horse.get('name')} was revoked",
@@ -343,16 +355,21 @@ async def cancel_request(db, user: Dict[str, Any], horse: Dict[str, Any], viewer
     row = await db[REQUESTS_COLLECTION].find_one({"id": request_id, "horse_id": horse.get("id")}, {"_id": 0})
     if not row:
         raise HTTPException(404, "Request not found")
+    from core.document_editor_effects import ensure_idle
+    ensure_idle(row)
     if row.get("status") != "open":
         raise HTTPException(409, "Only an open request can be cancelled")
     if not (reason or "").strip():
         raise HTTPException(422, "A reason is required to cancel a request")
-    await db[REQUESTS_COLLECTION].update_one({"id": request_id}, {"$set": {"status": "cancelled", "cancelled_at": _now_iso(), "cancelled_by_user_id": user.get("id"), "cancel_reason": reason.strip()[:1000]}})
+    changed = await db[REQUESTS_COLLECTION].update_one({"id": request_id, "status": "open"}, {"$set": {"status": "cancelled", "cancelled_at": _now_iso(), "cancelled_by_user_id": user.get("id"), "cancel_reason": reason.strip()[:1000]}})
+    if not changed.matched_count:
+        raise HTTPException(409, "The request changed; review its current status before acting")
     return await db[REQUESTS_COLLECTION].find_one({"id": request_id}, {"_id": 0})
 
 
 async def list_requests_for_horse(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
-    return await db[REQUESTS_COLLECTION].find({"horse_id": horse.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(100)
+    rows=await db[REQUESTS_COLLECTION].find({"horse_id": horse.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(100)
+    return [{k:v for k,v in row.items() if k not in {'document_editor_effects','document_projection_proofs'}} for row in rows]
 
 
 async def list_expiring_for_barn(db, barn_id: str, *, days: int = 60, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
@@ -392,6 +409,8 @@ async def archive_document(db, user: Dict[str, Any], horse: Dict[str, Any], view
     if viewer != VIEWER_OWNER:
         raise HTTPException(403, "Only the horse's owner can remove a horse document.")
     row = await _document_on_horse(db, horse, document_id)
+    from core.document_editor_effects import ensure_idle
+    ensure_idle(row)
     stamp = _now_iso()
     await _coll(db).update_one({"id": document_id}, {"$set": {"archived_at": stamp, "archived_by": user.get("id")}})
     row["archived_at"] = stamp

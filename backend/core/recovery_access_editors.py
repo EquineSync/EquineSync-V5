@@ -1,0 +1,84 @@
+"""Raw drafts for explicit access decisions; preservation is never consent."""
+from fastapi import HTTPException
+from core.tenancy import resolve_barn_id
+from core import barn_scope, horse_ledger_grants as hlg, leasee_grants as lg
+
+FORMS = {
+    'access_barn': {'invoiceTrainer', 'coverTrainer'},
+    'access_delegation': {'to_user_id', 'capabilities', 'ends_at', 'reason', 'revokeId', 'revokeReason'},
+    'access_guardian': {'editing', 'picked', 'disputed', 'reason', 'evidence', 'liftId', 'liftReason'},
+    'access_contact': {'scope', 'adult_user_id', 'reason'},
+    'access_ledger': {'grant', 'revokeFor', 'revokeReason', 'removal', 'approveFor', 'successor', 'listing'},
+    'access_sharing': {'groups'},
+    'access_lease': {'grant', 'revokeFor', 'revokeReason'},
+    'access_report': {'details', 'about', 'studentId', 'guardianId', 'anonymous'},
+    'access_report_close': {'outcome', 'note'},
+    'access_guardian_selection': {'studentId'},
+    'access_contact_selection': {'studentId'},
+}
+
+
+def deny(status=403):
+    raise HTTPException(status, 'This access editor is not available in the current context.')
+
+
+async def authorize(db, user, context):
+    name = context['adapter'].removeprefix('care_editor_')
+    subject, barn = context['subject_id'], resolve_barn_id(user)
+    if context.get('record_id') is not None: deny(422)
+    if name in {'access_barn', 'access_delegation', 'access_report', 'access_guardian_selection', 'access_contact_selection'}:
+        if subject != barn: deny()
+        if name == 'access_barn' and not (barn_scope.is_barn_management(user) or user.get('role') == 'trainer'): deny()
+        if name == 'access_delegation' and user.get('role') not in {'admin', 'barn_manager', 'trainer'}: deny()
+        if name in {'access_guardian_selection', 'access_contact_selection'}:
+            from core.minor_contact_restrictions import active_guardian_links_for
+            if user.get('role') not in {'admin', 'barn_manager', 'trainer'} and not await active_guardian_links_for(db, user['id']): deny()
+        return
+    if name in {'access_guardian', 'access_contact'}:
+        student = await db.student_profiles.find_one({'id': subject, 'barn_id': barn}, {'_id': 0})
+        if not student: deny(404)
+        if name == 'access_guardian':
+            from routes.student_guardians import _require_student_manager
+            _require_student_manager(user)
+        else:
+            from core.minor_contact_restrictions import is_active_guardian_of
+            if not await is_active_guardian_of(db, user['id'], subject): deny()
+        return
+    if name == 'access_report_close':
+        from core.safeguarding import is_lead
+        row = await db.safeguarding_reports.find_one({'id': subject, 'barn_id': barn}, {'_id': 0})
+        if not row or not is_lead(user) or row.get('about_user_id') == user['id']: deny(404)
+        return
+    horse = await db.horses.find_one({'id': subject}, {'_id': 0})
+    if not horse or (horse.get('barn_id') != barn and not hlg.is_owner_of(user, horse)): deny(404)
+    if hlg.is_removed_custodian(user, horse): deny()
+    if name == 'access_sharing' and not hlg.is_owner_of(user, horse): deny()
+    if name == 'access_ledger' and not hlg.grantor_role(user, horse): deny()
+    if name == 'access_lease' and not lg.grantor_role(user, horse): deny()
+
+
+async def snapshot(db, user, context):
+    await authorize(db, user, context)
+    name = context['adapter'].removeprefix('care_editor_')
+    subject, barn = context['subject_id'], resolve_barn_id(user)
+    evidence = {'role': user.get('role'), 'context': context, '_access_rows': {}}
+    queries = {}
+    if name == 'access_barn': queries = {'barn_privilege_grants': {'barn_id': barn}}
+    elif name == 'access_delegation': queries = {'delegations': {'barn_id': barn}}
+    elif name in {'access_guardian', 'access_contact'}:
+        queries = {'student_profiles': {'id': subject}, 'guardian_links': {'student_profile_id': subject, 'barn_id': barn}}
+        if name == 'access_contact': queries['minor_contact_restrictions'] = {'student_profile_id': subject, 'guardian_user_id': user['id']}
+    elif name in {'access_ledger', 'access_sharing', 'access_lease'}:
+        queries = {'horses': {'id': subject}}
+        if name != 'access_sharing': queries.update({hlg.COLLECTION: {'horse_id': subject}, hlg.REMOVAL_COLLECTION: {'horse_id': subject}})
+    elif name == 'access_report_close': queries = {'safeguarding_reports': {'id': subject, 'barn_id': barn}}
+    else: queries = {'users': {'id': user['id'], 'barn_id': barn}}
+    if name == 'access_barn' and not barn_scope.is_barn_management(user):
+        queries['barn_privilege_grants']['$or'] = [{'grantor_user_id': user['id']}, {'grantee_user_id': user['id']}]
+    if name == 'access_delegation' and user.get('role') not in {'admin', 'barn_manager'}:
+        queries['delegations']['$or'] = [{'from_user_id': user['id']}, {'to_user_id': user['id']}]
+    for collection, query in queries.items():
+        rows = await db[collection].find(query, {'_id': 0}).sort('id', 1).to_list(1001)
+        if len(rows) > 1000: raise HTTPException(409, 'This access inventory requires paging before editing.')
+        evidence['_access_rows'][collection] = rows
+    return evidence

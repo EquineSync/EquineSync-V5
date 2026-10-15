@@ -1,6 +1,8 @@
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import React, { useEffect, useState } from "react";
-import { useParams, Link } from "react-router-dom";
-import { api, fmtDate, money } from "../lib/api";
+import { useParams, useSearchParams, Link } from "react-router-dom";
+import { api, fmtDate, money, activeBarn } from "../lib/api";
 import { Card, StatusPill } from "../components/Primitives";
 import { ArrowLeft } from "lucide-react";
 import CuratedTimeline from "../components/CuratedTimeline";
@@ -18,6 +20,13 @@ const BASE_TABS = ["Overview", "Care Ledger", "Timeline", "Feed", "Training", "H
 export default function HorseProfile() {
   const { id } = useParams();
   const { user } = useAuth();
+  const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
+  return <HorseProfileBody key={JSON.stringify([id, user?.id, barn, user?.role])} id={id} user={user} />;
+}
+function HorseProfileBody({id,user}) {
+  const [query] = useSearchParams();
+  const scope = useOperationalContext(() => setHorse(null));
+  const {capture,requestConfig}=scope;
   const canManage = ["admin", "barn_manager", "trainer"].includes(user?.role);
   // G1 A13: identity records (passport, corrections, reconciliation) are managed by admins and barn managers.
   const canManageIdentity = ["admin", "barn_manager"].includes(user?.role);
@@ -30,16 +39,24 @@ export default function HorseProfile() {
   const [training, setTraining] = useState([]);
   const [tab, setTab] = useState("Overview");
 
-  const reloadHorse = () => api.get(`/horses/${id}`).then((r) => setHorse(r.data));
   useEffect(() => {
-    api.get(`/horses/${id}`).then((r) => setHorse(r.data));
-    api.get(`/medications?horse_id=${id}`).then((r) => setMeds(r.data));
-    api.get(`/vet-records?horse_id=${id}`).then((r) => setVet(r.data));
-    api.get(`/injuries?horse_id=${id}`).then((r) => setInjuries(r.data));
-    api.get(`/wellness?horse_id=${id}`).then((r) => setWellness(r.data));
-    api.get(`/training?horse_id=${id}`).then((r) => setTraining(r.data));
-  }, [id]);
+    const wanted = {care:"Care Ledger",identity:"Identity",leasee:"Leasee access",ledger:"Ledger access"}[query.get("tab")] || "Overview";
+    setTab(TABS.includes(wanted) ? wanted : "Overview");
+    // Tabs are resolved from the current role and the requested editor.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, user?.role]);
+  const reloadHorse = async () => {
+    const current=capture();
+    try { const r=await api.get(`/horses/${id}`,requestConfig);if(current())setHorse(r.data); } catch { if(current())setHorse(null); }
+  };
+  useEffect(() => {
+    let mounted=true; const current=capture();
+    const entries = [[`/horses/${id}`,setHorse],[`/medications?horse_id=${id}`,setMeds],[`/vet-records?horse_id=${id}`,setVet],[`/injuries?horse_id=${id}`,setInjuries],[`/wellness?horse_id=${id}`,setWellness],[`/training?horse_id=${id}`,setTraining]];
+    entries.forEach(([url,assign]) => api.get(url,requestConfig).then(r=>{if(mounted&&current())assign(r.data);}).catch(()=>{}));
+    return ()=>{mounted=false;};
+  }, [id,capture,requestConfig]);
 
+  if (scope.locked) return <div role="status">Sign in again to view this horse.</div>;
   if (!horse) return <div className="text-equine-platinum/60">Loading…</div>;
 
   return (
@@ -53,7 +70,7 @@ export default function HorseProfile() {
           </div>
           <div className="p-6">
             <div className="label-eyebrow">{horse.discipline}</div>
-            <h1 className="font-display text-4xl text-equine-ivory mt-2">{horse.name}</h1>
+            <h1 className="font-display text-4xl text-equine-ivory mt-2"><FeatureHomeTitle>{horse.name}</FeatureHomeTitle></h1>
             <div className="text-equine-silver/70 mt-1">{horse.breed} · {horse.age} yrs · {horse.color} · {horse.height_hands}hh</div>
             <div className="mt-4 flex gap-2 flex-wrap">
               <StatusPill tone={horse.status === "active" ? "success" : horse.status === "stall_rest" ? "critical" : "warning"}>{horse.status.replace('_', ' ')}</StatusPill>
@@ -105,7 +122,7 @@ export default function HorseProfile() {
       {tab === "Overview" && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* G1 WS-E (ES-FEAT-CARE-007): stall rest with reason, restrictions and review date */}
-          <StallRestPanel horseId={id} canManage={canManage} className="md:col-span-2" />
+          <StallRestPanel key={id} horseId={id} canManage={canManage} className="md:col-span-2" />
           <Card><h3 className="font-display text-2xl mb-3">Feed Plan</h3><p className="text-equine-silver/80 text-[14px] leading-relaxed">{horse.feed_plan}</p></Card>
           <Card><h3 className="font-display text-2xl mb-3">Recent Wellness</h3>
             {wellness.slice(0, 3).map((w) => (
@@ -115,19 +132,19 @@ export default function HorseProfile() {
         </div>
       )}
       {tab === "Medications" && <List items={meds} render={(m) => <Row title={m.name} sub={`${m.dosage} · ${m.frequency} · ${m.route}`} right={m.prescribing_vet} />} />}
-      {tab === "Care Ledger" && <Card><CareLedgerTab horseId={id} /></Card>}
-      {tab === "Timeline" && <Card><CuratedTimeline horseId={id} limit={60} ownerView={false} /></Card>}
+      {tab === "Care Ledger" && <Card><CareLedgerTab key={id} horseId={id} /></Card>}
+      {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} /></Card>}
       {tab === "Health" && <List items={vet} render={(v) => <Row title={v.title} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)} />} />}
       {tab === "Injuries" && <List items={injuries} render={(i) => <Row title={i.title} sub={i.description} right={<StatusPill tone={i.status === "resolved" ? "success" : "warning"}>{i.status}</StatusPill>} />} />}
       {tab === "Wellness" && <List items={wellness} render={(w) => <Row title={`Wellness check · ${fmtDate(w.created_at)}`} sub={`Appetite ${w.appetite}/5 · Energy ${w.energy}/5 · Coat ${w.coat_quality}/5`} right={<StatusPill tone={w.status === "normal" ? "success" : "warning"}>{w.status}</StatusPill>} />} />}
       {tab === "Training" && <List items={training} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />}
-      {tab === "Feed" && <HorseFeedPanel horseId={id} canManage={canManage} />}
+      {tab === "Feed" && <HorseFeedPanel key={id} horseId={id} canManage={canManage} />}
       {tab === "Billing" && <Card hover={false}><p className="text-equine-platinum/60">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
       {tab === "Owner" && <Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p></Card>}
-      {tab === "Identity" && canManageIdentity && <HorseIdentityPanel horseId={id} onChanged={reloadHorse} />}
-      {tab === "Updates" && canManage && <HorseOwnerUpdates horseId={id} />}
-      {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel horseId={id} /></Card>}
-      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel horseId={id} /></Card>}
+      {tab === "Identity" && canManageIdentity && <HorseIdentityPanel key={id} horseId={id} onChanged={reloadHorse} />}
+      {tab === "Updates" && canManage && <HorseOwnerUpdates key={id} horseId={id} />}
+      {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} /></Card>}
+      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} /></Card>}
     </div>
   );
 }

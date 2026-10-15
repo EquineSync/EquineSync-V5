@@ -1,0 +1,26 @@
+import React,{useState} from 'react';
+import {act,render,screen,fireEvent,waitFor} from '@testing-library/react';
+import useWorkspaceEditor from './useWorkspaceEditor';
+import useProtectedDraft from './useProtectedDraft';
+import CareEditorStatus from '../components/CareEditorStatus';
+import {api} from '../lib/api';
+jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:{id:'actor',barn_id:'barn'}})}));
+jest.mock('../lib/api',()=>({activeBarn:{get:()=>null},api:{get:jest.fn(),post:jest.fn()}}));
+jest.mock('./useProtectedDraft',()=>({__esModule:true,default:jest.fn()}));
+let opts;
+function Harness(){const [form,setForm]=useState({name:'private change'});const e=useWorkspaceEditor({adapter:'admin_facility_editor',subjectId:'facility',form,setForm});return <><p>{form.name}</p><CareEditorStatus editor={e}/><button onClick={()=>e.execute('edit',form)}>Save</button></>;}
+test('a stale source requires viewing and accepting the exact current values without changing private input',async()=>{
+  useProtectedDraft.mockImplementation(o=>{opts=o;return {ready:true,status:'ready',preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true)};});
+  api.get.mockResolvedValue({data:{source_version:'original'}});
+  api.post.mockRejectedValue({response:{data:{detail:{code:'editor_command_rejected',message:'Record changed'}}}});
+  render(<Harness/>);await waitFor(()=>expect(api.get).toHaveBeenCalled());
+  act(()=>opts.onRestore({form:{name:'my retained input'},baseVersion:'old'}));
+  fireEvent.click(screen.getByText('Save'));await screen.findByText('Record changed');
+  api.get.mockResolvedValue({data:{source_version:'reviewed',review:[{label:'current record',values:{name:'other persons saved change'}}]}});
+  fireEvent.click(screen.getByRole('button',{name:'Review current saved information'}));
+  await screen.findByText('other persons saved change');expect(screen.getByText('my retained input')).toBeInTheDocument();
+  expect(api.post.mock.calls[0][1].base_version).toBe('old');expect(api.post).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button',{name:'Use these reviewed values as the starting version'}));
+  fireEvent.click(screen.getByText('Save'));await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1].base_version).toBe('reviewed');expect(api.post.mock.calls[1][1].data).toEqual({name:'my retained input'});
+});

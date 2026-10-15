@@ -17,6 +17,7 @@ off-platform. Rows are never deleted; withdrawal is a state change, and the
 retention job treats the collection as safeguarding evidence.
 """
 from __future__ import annotations
+from core.access_editor_commands import update_one as access_update, final_insert, acknowledge_noop
 
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
@@ -106,7 +107,7 @@ async def create_restriction(db, *, guardian_user: Dict[str, Any], student_profi
         duplicate = await _find_one(db[COLLECTION], {
             "student_profile_id": str(student_profile_id), "scope": SCOPE_ORGANIZATION, "status": STATUS_ACTIVE})
     if duplicate:
-        return duplicate
+        return await acknowledge_noop(db, COLLECTION, duplicate)
     row = {
         "id": new_id(),
         "student_profile_id": str(student_profile_id),
@@ -120,7 +121,7 @@ async def create_restriction(db, *, guardian_user: Dict[str, Any], student_profi
         "withdrawn_at": None,
         "withdrawn_by": None,
     }
-    await db[COLLECTION].insert_one(dict(row))
+    await final_insert(db, COLLECTION, row)
     await audit.record(
         action="minor_contact_restriction.created", user=guardian_user, request=request,
         resource_type="minor_contact_restriction", resource_id=row["id"],
@@ -139,9 +140,9 @@ async def withdraw_restriction(db, *, guardian_user: Dict[str, Any], restriction
     if not await is_active_guardian_of(db, gid, row["student_profile_id"]):
         raise HTTPException(403, "Only an active guardian of this student may withdraw a contact restriction.")
     if row.get("status") == STATUS_WITHDRAWN:
-        return row
+        return await acknowledge_noop(db, COLLECTION, row)
     update = {"status": STATUS_WITHDRAWN, "withdrawn_at": _now(), "withdrawn_by": gid}
-    await db[COLLECTION].update_one({"id": row["id"]}, {"$set": update})
+    await access_update(db, COLLECTION, {"id": row["id"]}, {"$set": update}, final_result={**row,**update})
     row.update(update)
     await audit.record(
         action="minor_contact_restriction.withdrawn", user=guardian_user, request=request,

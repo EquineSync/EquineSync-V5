@@ -79,7 +79,7 @@ def _recurring_charge_doc(rc_id: str, barn_id: str = BARN_ID) -> dict:
     return {
         "id": rc_id,
         "barn_id": barn_id,
-        "owner_id": f"owner-{rc_id}",  # need not resolve to a real user
+        "owner_id": f"owner-{rc_id}",  # current verified adult fixture below
         "horse_id": None,
         "rider_id": None,
         "student_profile_id": None,
@@ -138,6 +138,11 @@ def test_concurrent_materializer_runs_never_produce_duplicate_invoices(client, i
     })
     headers = _auth_headers(admin_id)
     rc_ids = [f"rc-dedup-{uuid.uuid4().hex[:8]}" for _ in range(8)]
+    isolated_app_database.users.insert_many([
+        {"id": f"owner-{rc_id}", "role": "horse_owner", "barn_id": BARN_ID,
+         "minor_status": "adult", "account_status": "active"}
+        for rc_id in rc_ids
+    ])
     isolated_app_database.recurring_charges.insert_many(
         [_recurring_charge_doc(rc_id) for rc_id in rc_ids]
     )

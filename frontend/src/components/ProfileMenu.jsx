@@ -55,9 +55,10 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
     event.preventDefault();
     if (busy) return;
     setBusy(true);
+    // Release the menu's modal focus before logout opens the draft-recovery dialog.
+    setOpen(false);
     try {
-      await logout();
-      setOpen(false);
+      if (await logout() === false) return;
       onNavigate?.();
       navigate("/login", { replace: true });
     } catch {
@@ -83,7 +84,7 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
         toast.error("That workspace is no longer available. Your current workspace has not changed.");
         return;
       }
-      activateBarnContext(target.barn_id);
+      await activateBarnContext(target.barn_id);
     } catch {
       toast.error("Could not switch workspace. Your current workspace has not changed.");
     } finally {

@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
+from core.recovery_profiles import profile_version, register_profile_commands
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -185,7 +186,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"user_id": user["id"]},
             {"_id": 0},
         )
-        return _project(existing or _default_profile(user))
+        return {**_project(existing or _default_profile(user)), "recovery_version": profile_version(existing)}
 
     @router.patch("/profile")
     async def patch_owner_intake_profile(body: OwnerIntakePatch, user=Depends(get_current_user)):
@@ -216,4 +217,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         updated = {**base, **safe_patch}
         return _project(updated)
 
+    register_profile_commands(router, db=db, get_current_user=get_current_user,
+        adapter="role_profile_owner", path="/profile", model=OwnerIntakePatch,
+        project=_project, default_profile=_default_profile, require_role=_require_horse_owner)
     return router

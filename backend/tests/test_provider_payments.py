@@ -55,7 +55,10 @@ def _matches(row: Dict[str, Any], query: Dict[str, Any]) -> bool:
                 return False
             continue
         actual = _value(row, key)
-        if isinstance(expected, dict) and "$in" in expected:
+        if isinstance(expected, dict) and "$exists" in expected:
+            if (actual is not None) != expected["$exists"]:
+                return False
+        elif isinstance(expected, dict) and "$in" in expected:
             if actual not in expected["$in"]:
                 return False
         elif isinstance(expected, dict) and "$ne" in expected:
@@ -116,6 +119,8 @@ class _Collection:
                     row[key] = value
                 for key, value in (update or {}).get("$inc", {}).items():
                     row[key] = (row.get(key) or 0) + value
+                for key, value in (update or {}).get("$push", {}).items():
+                    row.setdefault(key, []).append(value)
                 return type("UpdateResult", (), {"matched_count": 1})()
         if upsert:
             doc = dict(query or {})
@@ -161,7 +166,7 @@ class _FakeStripeClient:
         self.calls.append({"kind": "account_link", "params": params})
         return _FakeStripeObj({"url": "https://connect.stripe.com/setup/test"})
 
-    def _checkout_create(self, params):
+    def _checkout_create(self, params, options=None):
         self.calls.append({"kind": "checkout_session", "params": params})
         return _FakeStripeObj({"id": "cs_test_provider_1", "url": "https://checkout.stripe.com/c/test_provider"})
 
@@ -619,12 +624,12 @@ def _webhook_client(db: _FakeDB):
 def test_webhook_checkout_completed_marks_invoice_paid(monkeypatch):
     monkeypatch.delenv("STRIPE_PROVIDER_WEBHOOK_SECRET", raising=False)
     db = _FakeDB()
-    db.provider_invoices.rows.append({"id": "pinv-1", "status": "open"})
+    db.provider_invoices.rows.append({"id": "pinv-1", "status": "open", "stripe_checkout_session_id": "cs_9", "amount_charged_cents": 30000, "currency": "USD"})
     client = _webhook_client(db)
 
     r = client.post("/api/webhook/stripe-provider-payments", json={
         "id": "evt_1", "type": "checkout.session.completed",
-        "data": {"object": {"metadata": {"provider_invoice_id": "pinv-1"}, "payment_intent": "pi_1"}},
+        "data": {"object": {"id": "cs_9", "amount_total": 30000, "currency": "usd", "payment_status": "paid", "metadata": {"provider_invoice_id": "pinv-1"}, "payment_intent": "pi_1"}},
     })
     assert r.status_code == 200, r.text
     assert db.provider_invoices.rows[0]["status"] == "paid"
@@ -683,11 +688,11 @@ def test_webhook_accepts_connected_account_endpoint_secret(monkeypatch):
 def test_webhook_is_idempotent_on_duplicate_event_id(monkeypatch):
     monkeypatch.delenv("STRIPE_PROVIDER_WEBHOOK_SECRET", raising=False)
     db = _FakeDB()
-    db.provider_invoices.rows.append({"id": "pinv-1", "status": "open"})
+    db.provider_invoices.rows.append({"id": "pinv-1", "status": "open", "stripe_checkout_session_id": "cs_9", "amount_charged_cents": 30000, "currency": "USD"})
     client = _webhook_client(db)
     body = {
         "id": "evt_dup", "type": "checkout.session.completed",
-        "data": {"object": {"metadata": {"provider_invoice_id": "pinv-1"}, "payment_intent": "pi_1"}},
+        "data": {"object": {"id": "cs_9", "amount_total": 30000, "currency": "usd", "payment_status": "paid", "metadata": {"provider_invoice_id": "pinv-1"}, "payment_intent": "pi_1"}},
     }
 
     first = client.post("/api/webhook/stripe-provider-payments", json=body)
@@ -703,11 +708,11 @@ def test_webhook_ledger_row_records_outcome_and_object(monkeypatch):
     """F-25-5 (27 Sep 2026): the provider ledger carries the processing record."""
     monkeypatch.delenv("STRIPE_PROVIDER_WEBHOOK_SECRET", raising=False)
     db = _FakeDB()
-    db.provider_invoices.rows.append({"id": "pinv-1", "status": "open"})
+    db.provider_invoices.rows.append({"id": "pinv-1", "status": "open", "stripe_checkout_session_id": "cs_9", "amount_charged_cents": 30000, "currency": "USD"})
     client = _webhook_client(db)
     r = client.post("/api/webhook/stripe-provider-payments", json={
         "id": "evt_led", "type": "checkout.session.completed", "account": "acct_prov",
-        "data": {"object": {"id": "cs_9", "object": "checkout.session",
+        "data": {"object": {"id": "cs_9", "object": "checkout.session", "amount_total": 30000, "currency": "usd", "payment_status": "paid",
                             "metadata": {"provider_invoice_id": "pinv-1"}, "payment_intent": "pi_1"}},
     })
     assert r.status_code == 200
@@ -746,13 +751,13 @@ def test_webhook_failed_delivery_is_recorded_and_replayable(monkeypatch):
 def _bank_invoice(**over):
     row = {"id": "pinv-ach", "status": "open", "owner_id": "owner-1", "provider_user_id": "vet-1", "provider_name": "Dr. Vet",
            "horse_id": "horse-1", "total": 300.0, "payment_rail": "bank_transfer", "settlement_status": "awaiting_authorization",
-           "amount_charged_cents": 31164, "platform_service_fee_cents": 1164}
+           "amount_charged_cents": 31164, "platform_service_fee_cents": 1164, "stripe_checkout_session_id": "cs_ach", "currency": "USD"}
     row.update(over)
     return row
 
 
 def _session_event(event_id, event_type, invoice_id="pinv-ach", **obj):
-    o = {"id": "cs_ach", "object": "checkout.session", "metadata": {"provider_invoice_id": invoice_id}, "payment_intent": "pi_ach"}
+    o = {"id": "cs_ach", "object": "checkout.session", "amount_total": 31164, "currency": "usd", "metadata": {"provider_invoice_id": invoice_id}, "payment_intent": "pi_ach"}
     o.update(obj)
     return {"id": event_id, "type": event_type, "data": {"object": o}}
 
@@ -798,8 +803,20 @@ def test_async_payment_failed_leaves_the_invoice_open_and_records_the_returned_f
 def test_card_completed_event_with_paid_status_still_marks_paid(monkeypatch):
     monkeypatch.delenv("STRIPE_PROVIDER_WEBHOOK_SECRET", raising=False)
     db = _FakeDB()
-    db.provider_invoices.rows.append({"id": "pinv-card", "status": "open", "payment_rail": "card"})
+    db.provider_invoices.rows.append({"id": "pinv-card", "status": "open", "payment_rail": "card", "stripe_checkout_session_id": "cs_ach", "amount_charged_cents": 31164})
     client = _webhook_client(db)
     client.post("/api/webhook/stripe-provider-payments", json=_session_event("evt_p4", "checkout.session.completed", invoice_id="pinv-card", payment_status="paid"))
     row = db.provider_invoices.rows[0]
     assert row["status"] == "paid" and "settlement_status" not in row
+
+
+@pytest.mark.parametrize('change', [{'id':'wrong-session'}, {'amount_total':1}, {'currency':'eur'}, {'payment_status':'unpaid'}])
+def test_paid_provider_event_requires_exact_saved_quote(monkeypatch, change):
+    monkeypatch.delenv('STRIPE_PROVIDER_WEBHOOK_SECRET', raising=False)
+    db = _FakeDB()
+    db.provider_invoices.rows.append(_bank_invoice(settlement_status='processing'))
+    event = _session_event('evt_bad_quote', 'checkout.session.async_payment_succeeded', payment_status='paid')
+    event['data']['object'].update(change)
+    _webhook_client(db).post('/api/webhook/stripe-provider-payments', json=event)
+    assert db.provider_invoices.rows[0]['status'] == 'open'
+    assert db.provider_billing_events.rows[0]['processing_status'] == 'failed'

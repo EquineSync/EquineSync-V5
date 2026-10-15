@@ -47,6 +47,8 @@ gates the prospective categories.
 """
 from __future__ import annotations
 
+from core.access_editor_commands import update_one as access_update, insert_grant_pending, finalize_grant
+
 import uuid
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
@@ -253,7 +255,7 @@ async def set_listing(db, *, horse: Dict[str, Any], actor: Dict[str, Any], state
     current = now or now_utc()
     listing = {"state": state, "set_by_user_id": actor.get("id"), "set_by_role": grantor_role(actor, horse),
                "set_at": iso(current)}
-    await db.horses.update_one({"id": horse["id"]}, {"$set": {LISTING_FIELD: listing}})
+    await access_update(db, "horses", {"id": horse["id"]}, {"$set": {LISTING_FIELD: listing}}, final_result={"horse_id":horse["id"]})
     await audit.record(
         action="horse_listing.updated", user=actor, request=request, barn_id=horse.get("barn_id"),
         resource_type="horse", resource_id=horse.get("id"),
@@ -357,7 +359,7 @@ async def _add_viewer(db, horse_id: str, user_id: str) -> None:
     current = list((horse or {}).get(HORSE_FIELD) or [])
     if user_id not in current:
         current.append(user_id)
-        await db.horses.update_one({"id": horse_id}, {"$set": {HORSE_FIELD: current}})
+        await access_update(db, "horses", {"id": horse_id}, {"$set": {HORSE_FIELD: current}})
 
 
 async def _remove_viewer(db, horse_id: str, user_id: Optional[str]) -> None:
@@ -370,7 +372,7 @@ async def _remove_viewer(db, horse_id: str, user_id: Optional[str]) -> None:
         return
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, HORSE_FIELD: 1})
     current = [u for u in ((horse or {}).get(HORSE_FIELD) or []) if u != user_id]
-    await db.horses.update_one({"id": horse_id}, {"$set": {HORSE_FIELD: current}})
+    await access_update(db, "horses", {"id": horse_id}, {"$set": {HORSE_FIELD: current}})
 
 
 async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: str, category: str,
@@ -382,9 +384,10 @@ async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_k
                     grantee_user_id=(grantee or {}).get("id"),
                     grantee_email=grantee_email or (grantee or {}).get("email"),
                     redactions=validate_redactions(redactions), ends_at=ends_at, note=note, now=current)
-    await db[COLLECTION].insert_one(dict(doc))
+    staged = await insert_grant_pending(db, COLLECTION, doc)
     if doc["status"] == STATUS_ACTIVE:
         await _add_viewer(db, horse["id"], doc["grantee_user_id"])
+    if staged: await finalize_grant(db, COLLECTION, doc)
     await audit.record(
         action="ledger_grant.created", user=grantor, request=request, barn_id=horse.get("barn_id"),
         resource_type="horse_access_grant", resource_id=doc["id"],
@@ -404,11 +407,12 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
     history = list(grant_row.get("history") or []) + [
         _history("revoked", actor.get("id"), current, reason=reason, previous_status=grant_row.get("status"),
                  retained=dict(RETAINED_AFTER_REVOCATION))]
-    await db[COLLECTION].update_one(
+    await access_update(db, COLLECTION,
         {"id": grant_row["id"]},
         {"$set": {"status": STATUS_REVOKED, "revoked_at": iso(current), "revoked_by_user_id": actor.get("id"),
                   "revoke_reason": reason, "history": history, "updated_at": iso(current),
                   "retained_after_revocation": dict(RETAINED_AFTER_REVOCATION)}},
+        final_result={"id":grant_row["id"],"status":STATUS_REVOKED} if not grant_row.get("grantee_user_id") else None,
     )
     await _remove_viewer(db, grant_row["horse_id"], grant_row.get("grantee_user_id"))
     await audit.record(
@@ -436,7 +440,7 @@ async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[dat
         if _role(user) not in GRANTEE_ROLES.get(row.get("category"), frozenset()):
             continue
         history = list(row.get("history") or []) + [_history("activated", user.get("id"), current, via="account")]
-        await db[COLLECTION].update_one(
+        await access_update(db, COLLECTION,
             {"id": row["id"]},
             {"$set": {"status": STATUS_ACTIVE, "grantee_user_id": user.get("id"), "activated_at": iso(current),
                       "history": history, "updated_at": iso(current)}},
@@ -631,7 +635,10 @@ async def request_removal(db, *, horse: Dict[str, Any], initiator: Dict[str, Any
     doc = new_removal_request(horse=horse, initiator=initiator, initiator_role=initiator_role, target=target,
                               target_role=target_role, reason=reason, successor=successor, standing=standing,
                               now=current)
-    await db[REMOVAL_COLLECTION].insert_one(dict(doc))
+    from core.access_editor_commands import final_insert
+    if not doc.get("owner_user_id") or doc["owner_user_id"] == initiator.get("id"):
+        await final_insert(db, REMOVAL_COLLECTION, doc)
+    else: await db[REMOVAL_COLLECTION].insert_one(dict(doc))
     await audit.record(
         action="custodian_removal.requested", user=initiator, request=request, barn_id=horse.get("barn_id"),
         resource_type="custodian_removal_request", resource_id=doc["id"],
@@ -656,7 +663,7 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
     if standing.get("dependent_on_facility"):
         history = list(row.get("history") or []) + [_history("blocked", owner.get("id"), current,
                                                               basis=standing.get("basis"))]
-        await db[REMOVAL_COLLECTION].update_one(
+        await access_update(db, REMOVAL_COLLECTION,
             {"id": row["id"]},
             {"$set": {"status": REMOVAL_BLOCKED, "account_standing": standing, "history": history,
                       "updated_at": iso(current)}})
@@ -676,11 +683,11 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
                 horse_set[f] = successor.get("id")
         if not any(horse.get(f) for f in fd08.TRAINER_FIELDS):
             horse_set["trainer_id"] = successor.get("id")
-    await db.horses.update_one({"id": horse["id"]}, {"$set": horse_set})
+    await access_update(db, "horses", {"id": horse["id"]}, {"$set": horse_set})
     history = list(row.get("history") or []) + [_history("approved", owner.get("id"), current,
                                                           successor_user_id=successor.get("id"),
                                                           successor_role=_role(successor))]
-    await db[REMOVAL_COLLECTION].update_one(
+    await access_update(db, REMOVAL_COLLECTION,
         {"id": row["id"]},
         {"$set": {"status": REMOVAL_APPROVED, "approved_at": iso(current), "approved_by_user_id": owner.get("id"),
                   "successor_user_id": successor.get("id"), "successor_role": _role(successor),
@@ -699,10 +706,10 @@ async def cancel_removal(db, *, row: Dict[str, Any], actor: Dict[str, Any], reas
                          now: Optional[datetime] = None) -> Dict[str, Any]:
     current = now or now_utc()
     history = list(row.get("history") or []) + [_history("cancelled", actor.get("id"), current, reason=reason)]
-    await db[REMOVAL_COLLECTION].update_one(
+    await access_update(db, REMOVAL_COLLECTION,
         {"id": row["id"]},
         {"$set": {"status": REMOVAL_CANCELLED, "cancelled_at": iso(current), "history": history,
-                  "updated_at": iso(current)}})
+                  "updated_at": iso(current)}}, final_result={"id":row["id"],"status":REMOVAL_CANCELLED})
     await audit.record(
         action="custodian_removal.cancelled", user=actor, request=request, barn_id=row.get("barn_id"),
         resource_type="custodian_removal_request", resource_id=row["id"],

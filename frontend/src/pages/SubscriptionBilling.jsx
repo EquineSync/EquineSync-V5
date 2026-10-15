@@ -34,6 +34,9 @@ import {
 } from "lucide-react";
 
 import { api, fmtDate as fmtDateShared } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { isMinorAccount } from "../lib/billingAccess";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import AddOnCatalogCard from "../components/AddOnCatalogCard";
 import { isNativeShell, NATIVE_BILLING_NOTE, STORE_BILLING_UNAVAILABLE_NOTE, storeManagedNote } from "../lib/nativeShell";
 import {
@@ -58,6 +61,12 @@ const LOCAL_FREE_TIERS = new Set(["free", "service_provider_free"]);
 const fmtDate = (iso) => (iso ? fmtDateShared(iso) : "—");
 
 export default function SubscriptionBilling() {
+  const { user } = useAuth();
+  if (!user || isMinorAccount(user)) return <p role="status">Billing is not available on this account.</p>;
+  return <SubscriptionBillingWorkspace key={JSON.stringify([user.id, user.barn_id, user.role, user.minor_status])} />;
+}
+
+function SubscriptionBillingWorkspace() {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [me, setMe] = useState(null);          // { barn_id, subscription }
@@ -66,36 +75,44 @@ export default function SubscriptionBilling() {
   const [refreshing, setRefreshing] = useState(false);
   const [busyAction, setBusyAction] = useState(""); // "portal" | "checkout:<tier>:<cycle>" | "store:<tier>" | "restore" | "store-manage"
   const [params, setParams] = useSearchParams();
+  const { capture, requestConfig, locked } = useOperationalContext(() => { setMe(null); setUsage(null); setPlans([]); });
 
   const load = useCallback(async () => {
+    const current = capture();
+    if (!current()) return;
     setErr("");
     try {
       const [meR, uR, pR] = await Promise.all([
-        api.get("/subscriptions/me"),
-        api.get("/billing/usage"),
-        api.get("/billing/plans"),
+        api.get("/subscriptions/me", requestConfig),
+        api.get("/billing/usage", requestConfig),
+        api.get("/billing/plans", requestConfig),
       ]);
+      if (!current()) return;
       setMe(meR.data);
       setUsage(uR.data);
       setPlans(sortPlans(pR.data));
     } catch (e) {
+      if (!current()) return;
       setErr(e?.response?.data?.detail || "Could not load your subscription.");
     }
-  }, []);
+  }, [capture, requestConfig]);
 
   useEffect(() => {
     (async () => {
+      const current = capture();
       setLoading(true);
       await load();
-      setLoading(false);
+      if (current()) setLoading(false);
     })();
-  }, [load]);
+  }, [load, capture]);
 
   const refresh = useCallback(async () => {
+    const current = capture();
+    if (!current()) return;
     setRefreshing(true);
     await load();
-    setRefreshing(false);
-  }, [load]);
+    if (current()) setRefreshing(false);
+  }, [load, capture]);
 
   // FD-2026-09-11-03: inside the native shell subscriptions are bought and
   // managed through store billing; the Stripe portal and Stripe Checkout are
@@ -104,23 +121,27 @@ export default function SubscriptionBilling() {
   const storeBilling = nativeShell && storeBillingAvailable();
 
   const openPortal = useCallback(async () => {
-    if (nativeShell) return;
+    const current = capture();
+    if (nativeShell || !current()) return;
     setBusyAction("portal");
     try {
       const { data } = await api.post("/subscriptions/customer-portal", {
         origin_url: window.location.origin,
-      });
-      window.location.assign(data.url);
+      }, requestConfig);
+      if (current()) window.location.assign(data.url);
     } catch (e) {
+      if (!current()) return;
       toast.error(e?.response?.data?.detail || "Could not open the Stripe portal.");
       setBusyAction("");
     }
-  }, [nativeShell]);
+  }, [nativeShell, capture, requestConfig]);
 
   // The purchase step inside the shell: RevenueCat's paywall for the tier's
   // offering runs the native purchase sheet; the backend confirms through
   // the webhook, so we wait for /subscriptions/me to show the store row.
   const launchStorePurchase = useCallback(async (tier) => {
+    const current = capture();
+    if (!current()) return;
     if (!storeBilling) {
       toast.error(STORE_BILLING_UNAVAILABLE_NOTE);
       return;
@@ -128,9 +149,11 @@ export default function SubscriptionBilling() {
     setBusyAction(`store:${tier}`);
     try {
       const { outcome } = await presentStorePaywall(tier);
+      if (!current()) return;
       if (outcome === "purchased" || outcome === "restored") {
         toast.success(outcome === "purchased" ? "Thank you. Activating your plan…" : "Purchases restored. Activating your plan…");
-        const confirmed = await waitForStoreSubscription({ planCode: tier });
+        const confirmed = await waitForStoreSubscription({ planCode: tier, isCurrent: current, requestConfig });
+        if (!current()) return;
         if (!confirmed) toast.message("Your purchase is confirmed. It can take a moment to show here; refresh in a minute.");
         await load();
       } else if (outcome === "unavailable") {
@@ -139,36 +162,43 @@ export default function SubscriptionBilling() {
         toast.error("The store could not complete the purchase. Nothing was charged.");
       }
     } finally {
-      setBusyAction("");
+      if (current()) setBusyAction("");
     }
-  }, [storeBilling, load]);
+  }, [storeBilling, load, capture, requestConfig]);
 
   const restoreFromStore = useCallback(async () => {
+    const current = capture();
+    if (!current()) return;
     setBusyAction("restore");
     try {
       const { restored } = await restoreStorePurchases();
+      if (!current()) return;
       if (restored) {
         toast.success("Purchases restored. Activating your plan…");
-        await waitForStoreSubscription();
+        await waitForStoreSubscription({ isCurrent: current, requestConfig });
+        if (!current()) return;
       } else {
         toast.message("No purchases to restore for this store account.");
       }
       await load();
     } finally {
-      setBusyAction("");
+      if (current()) setBusyAction("");
     }
-  }, [load]);
+  }, [load, capture, requestConfig]);
 
   const manageInStore = useCallback(async () => {
+    const current = capture();
+    if (!current()) return;
     setBusyAction("store-manage");
     try {
       const { opened } = await openStoreCustomerCenter();
+      if (!current()) return;
       if (!opened) toast.error("Could not open subscription management.");
       await load();
     } finally {
-      setBusyAction("");
+      if (current()) setBusyAction("");
     }
-  }, [load]);
+  }, [load, capture]);
 
   // Sign-up inside the shell hands the chosen tier to this page
   // (?store_tier=<plan code>); the paywall opens once the page has loaded.
@@ -180,6 +210,8 @@ export default function SubscriptionBilling() {
   }, [loading, storeTierParam, nativeShell, launchStorePurchase, setParams]);
 
   const launchCheckout = useCallback(async (tier, cycle) => {
+    const current = capture();
+    if (!current()) return;
     if (nativeShell) {
       await launchStorePurchase(tier);
       return;
@@ -191,13 +223,14 @@ export default function SubscriptionBilling() {
         plan_tier_code: tier,
         billing_cycle: cycle,
         origin_url: window.location.origin,
-      });
-      window.location.assign(data.url);
+      }, requestConfig);
+      if (current()) window.location.assign(data.url);
     } catch (e) {
+      if (!current()) return;
       toast.error(e?.response?.data?.detail || "Could not start checkout.");
       setBusyAction("");
     }
-  }, [nativeShell, launchStorePurchase]);
+  }, [nativeShell, launchStorePurchase, capture, requestConfig]);
 
   // Phase 15.C — guard against a 500 from /subscriptions/checkout when the
   // backend `plans` row is missing its STRIPE_PRICE_* IDs. Surface a
@@ -208,6 +241,8 @@ export default function SubscriptionBilling() {
     () => plans.find((p) => p.tier_code === planTier) || null,
     [plans, planTier],
   );
+
+  if (locked) return <p role="status">Billing is locked. Reopen after signing in.</p>;
 
   if (loading) {
     return (

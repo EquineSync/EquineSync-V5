@@ -25,7 +25,7 @@ function Row({ inv, rails }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null);
   const awaiting = inv.payment_rail === "bank_transfer" && inv.settlement_status === "processing";
-  const payable = inv.status === "open" && !awaiting;
+  const payable = inv.financial_projection ? inv.financial_projection.collectable : inv.status === "open" && !awaiting;
 
   const startPay = async () => {
     setNotice(null);
@@ -43,9 +43,9 @@ function Row({ inv, rails }) {
     try {
       const { data } = await api.post(`/provider-invoices/${inv.id}/checkout`, { payment_rail: rail });
       if (data?.url) { window.location.assign(data.url); return; }
-      setNotice("Checkout could not be started. Nothing was charged.");
+      setNotice("The payment result is unconfirmed. Refresh this invoice before another attempt.");
     } catch (err) {
-      setNotice(err?.response?.data?.detail || "The payment could not be started. Nothing was charged.");
+      setNotice(err?.response?.data?.detail || "The payment result is unconfirmed. Refresh the invoice before trying another payment.");
     } finally {
       setBusy(false);
     }
@@ -71,21 +71,26 @@ function Row({ inv, rails }) {
       {paying && pricing && (
         <PaymentRailChooser id={inv.id} pricing={pricing} rails={rails} sellerLabel={`${inv.provider_name || "Provider"} invoice`} busy={busy} onConfirm={confirm} onCancel={() => setPaying(false)} />
       )}
+      {inv.financial_projection?.collection_hold && <p role="note">{inv.financial_projection.collection_hold}</p>}
       {notice && <div className="text-[12.5px] text-equine-clay mt-1" role="status" data-testid={`owner-provider-invoice-notice-${inv.id}`}>{notice}</div>}
     </div>
   );
 }
 
-export default function OwnerProviderInvoicesCard({ className = "" }) {
+export default function OwnerProviderInvoicesCard({ className = "", endpoint = "/provider-invoices" }) {
   const [invoices, setInvoices] = useState(null);
+  const [loadError, setLoadError] = useState(false);
   const [rails, setRails] = useState([{ rail: "card", label: "Card", discount_bps: 0 }]);
   const load = useCallback(() => {
-    api.get("/provider-invoices").then((r) => setInvoices(Array.isArray(r.data) ? r.data : [])).catch(() => setInvoices([]));
+    setLoadError(false);
+    api.get(endpoint).then((r) => { if (!Array.isArray(r.data)) throw new Error("Invalid response"); setInvoices(r.data); }).catch(() => setLoadError(true));
     api.get("/provider-invoices/payment-options").then((r) => { if (r.data?.rails?.length) setRails(r.data.rails); }).catch(() => {});
-  }, []);
+  }, [endpoint]);
   useEffect(() => { load(); }, [load]);
 
-  if (invoices === null || invoices.length === 0) return null;
+  if (loadError) return <div role="alert" className="my-4"><p>Provider bills are unavailable.</p><button className="btn-secondary" onClick={load}>Try again</button></div>;
+  if (invoices === null) return <p role="status">Loading provider bills…</p>;
+  if (invoices.length === 0) return null;
   return (
     <Card className={className} data-testid="owner-provider-invoices-card">
       <div className="flex items-center gap-3 mb-4">

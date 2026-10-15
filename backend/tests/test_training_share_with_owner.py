@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from types import SimpleNamespace
 from typing import Any, Dict, List
 
 from fastapi import FastAPI
@@ -35,6 +36,7 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
             continue
         actual = _value_for(doc, key)
         if isinstance(expected, dict):
+            if "$exists" in expected and (key in doc) != expected["$exists"]: return False
             if "$in" in expected and actual not in expected["$in"]:
                 return False
             if "$ne" in expected and actual == expected["$ne"]:
@@ -98,8 +100,8 @@ class _Collection:
         for row in self.rows:
             if _matches(row, query):
                 row.update(update.get("$set", {}))
-                return
-        raise AssertionError("update_one matched nothing")
+                return SimpleNamespace(matched_count=1)
+        return SimpleNamespace(matched_count=0)
 
 
 class _FakeDB:

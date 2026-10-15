@@ -1,3 +1,7 @@
+import MyBills from "./pages/MyBills";
+import BillingResponsibilities from "./pages/BillingResponsibilities";
+import TrainerBillingAgreements from "./pages/TrainerBillingAgreements";
+import { InputRecoveryProvider } from "./context/InputRecoveryContext";
 import { isNativeShell } from "./lib/nativeShell";
 import React, { useEffect, useRef, useState } from "react";
 import "./App.css";
@@ -9,6 +13,7 @@ import { ROLE_GROUPS, canAccessRole } from "./lib/permissions";
 
 import AppShell from "./components/AppShell";
 import Login from "./pages/Login";
+import LoginRedirect from "./components/LoginRedirect";
 import Landing from "./pages/Landing";
 import Signup from "./pages/Signup";
 import LegalPage from "./pages/LegalPage";
@@ -35,6 +40,8 @@ import Inventory from "./pages/Inventory";
 import Settings from "./pages/Settings";
 import MyProfile from "./pages/MyProfile";
 import Account from "./pages/Account";
+import PrivateDrafts from "./pages/PrivateDrafts";
+import { PrivateClosureExportDownload } from "./components/PrivateCustodyControls";
 import BulkImport from "./pages/BulkImport";
 import Onboarding from "./pages/Onboarding";
 import AcceptInvite from "./pages/AcceptInvite";
@@ -78,6 +85,7 @@ import Integrations from "./pages/Integrations";
 import MobileReadiness from "./pages/MobileReadiness";
 import AuditLog from "./pages/AuditLog";
 import SubscriptionBilling from "./pages/SubscriptionBilling";
+import MyLessons from "./pages/MyLessons";
 import SubscriptionSuccess from "./pages/SubscriptionSuccess";
 import TrainerPackagePurchase from "./pages/TrainerPackagePurchase";
 import InvoicePaymentReturn from "./pages/InvoicePaymentReturn";
@@ -127,7 +135,7 @@ import AddPeople from "./pages/AddPeople";
 const Protected = ({ children }) => {
   const { user, loading } = useAuth();
   if (loading) return <div className="min-h-screen flex items-center justify-center text-equine-platinum/60">Loading…</div>;
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) return <LoginRedirect />;
   return children;
 };
 
@@ -158,7 +166,7 @@ const SetupProtected = ({ children }) => {
     return () => { alive = false; };
   }, [user]);
 
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) return <LoginRedirect />;
   if (state.loading) {
     return (
       <div className="min-h-[40vh] flex items-center justify-center text-equine-platinum/60">
@@ -257,6 +265,7 @@ function App() {
     <div className="App">
       <BrowserRouter>
         <AuthProvider>
+          <InputRecoveryProvider>
           <Toaster position="top-right" theme="dark" />
           <AnalyticsRouteTracker />
           <Routes>
@@ -268,6 +277,7 @@ function App() {
             <Route path="/terms" element={<LegalPage doc="terms" />} />
             <Route path="/privacy" element={<LegalPage doc="privacy" />} />
             <Route path="/accept-invite" element={<AcceptInvite />} />
+            <Route path="/recover-private-export" element={<PrivateClosureExportDownload />} />
             <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/verify-email" element={<VerifyEmail />} />
             <Route path="/docusign/callback" element={<DocusignCallback />} />
@@ -352,6 +362,7 @@ function App() {
               <Route path="/onboarding" element={<Navigate to={SETUP_ROUTE} replace />} />
               <Route path="/horses" element={permit(<Horses />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
               <Route path="/horses/:id" element={permit(<HorseProfile />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
+              <Route path="/my-lessons" element={permit(<MyLessons />, ["parent", "rider", "horse_owner"])} />
               <Route path="/riders" element={permit(<Riders />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
               <Route path="/owners" element={permit(<Owners />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
               <Route path="/lessons" element={permit(<Lessons />, BN17D_DIRECT_ROUTE_ROLES.trainingWorkflow)} />
@@ -374,6 +385,9 @@ function App() {
               <Route path="/health-documents" element={permit(<HealthDocuments />, ROLE_GROUPS.care)} />
               <Route path="/health-care-logs" element={permit(<HealthCareLogs />, ROLE_GROUPS.care)} />
               <Route path="/weight-trends" element={permit(<WeightTrends />, ROLE_GROUPS.care)} />
+              <Route path="/my-bills" element={<MyBills />} />
+              <Route path="/billing/trainer-agreements" element={<TrainerBillingAgreements />} />
+              <Route path="/billing/responsibilities" element={permit(<BillingResponsibilities />, ["admin", "barn_owner", "barn_manager"])} />
               <Route path="/billing" element={permit(<Billing />, ROLE_GROUPS.financial)} />
               {/* F-27-3: Stripe returns Express onboarding to these addresses; each
                   lands on the page that hosts that surface's payouts panel. */}
@@ -386,8 +400,9 @@ function App() {
               <Route path="/billing/subscription" element={permit(<SubscriptionBilling />, ROLE_GROUPS.subscriptionBilling)} />
               <Route path="/billing/success" element={permit(<SubscriptionSuccess />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
               <Route path="/billing/trainer-packages/:purchaseId" element={permit(<TrainerPackagePurchase />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
-              <Route path="/billing/invoices/:invoiceId" element={permit(<InvoicePaymentReturn kind="barn" />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
-              <Route path="/billing/provider-invoices/:invoiceId" element={permit(<InvoicePaymentReturn kind="provider" />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
+              {/* Personal receipt access is authenticated here and authorized per record by the billing APIs. */}
+              <Route path="/billing/invoices/:invoiceId" element={<InvoicePaymentReturn kind="barn" />} />
+              <Route path="/billing/provider-invoices/:invoiceId" element={<InvoicePaymentReturn kind="provider" />} />
               <Route path="/review-queue" element={permit(<ReviewQueue />, ROLE_GROUPS.communication)} />
               <Route path="/admin/review-queue" element={<Navigate to="/admin/portal/approvals" replace />} />
               <Route path="/admin/billing" element={<Navigate to="/admin/portal/billing" replace />} />
@@ -424,6 +439,7 @@ function App() {
               <Route path="/owner-documents" element={permit(<OwnerDocuments />, ["horse_owner", "parent", "rider"])} />
               <Route path="/profile" element={permit(<MyProfile />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/account" element={permit(<Account />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
+              <Route path="/account/private-drafts" element={permit(<PrivateDrafts />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/import" element={permit(<BulkImport />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/support" element={<Support />} />
@@ -433,6 +449,7 @@ function App() {
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </InputRecoveryProvider>
         </AuthProvider>
       </BrowserRouter>
     </div>

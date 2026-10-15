@@ -334,7 +334,7 @@ def test_frontend_surfaces_use_the_grant_routes_and_keep_owner_oversight():
     carry the leasee surfaces, all through the routes above; the owner-safe
     page keeps its private-term boundary."""
     panel = (ROOT / "frontend" / "src" / "components" / "LeaseeGrantsPanel.jsx").read_text(encoding="utf-8")
-    for needle in ("`/horses/${horseId}/leasee-grants`", "`/horses/${horseId}/leasee-grants/${grant.id}/revoke`",
+    for needle in ("`/horses/${horseId}/leasee-grants`", 'editor.execute("revoke", { grant_id: grant.id',
                    'api.get("/me/leasee-grants")', "The owner keeps oversight and may end any grant.",
                    'e?.response?.status === 403', "waits as pending and activates when that person joins the barn",
                    'data-testid="leasee-grants-panel"', "leasee-grant-revoke-", "leasee-grant-history-"):

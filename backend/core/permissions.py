@@ -51,10 +51,13 @@ CAPABILITIES: Dict[str, Set[str]] = {
     "owner_update:review": {"admin", "barn_manager", "trainer"},
     # Phase 9B-1 — recurring charge (billing template) management. Additive;
     # scoped to the new /recurring-charges routes only.
-    "recurring_charge:manage": {"admin", "barn_manager"},
+    "recurring_charge:manage": {"admin", "barn_owner", "barn_manager"},
     # Codex backlog foundations — generic feature-module capabilities.
-    "operations:read": STAFF_ROLES | OWNER_ROLES,
-    "operations:write": {"admin", "barn_manager", "trainer", "groom"},
+    # FD-2026-10-02-43: facility owners are management for their barn's
+    # operational setup. Keep this correction local to operations capabilities;
+    # it does not expand the shared staff group or platform-admin authority.
+    "operations:read": STAFF_ROLES | OWNER_ROLES | SETUP_ROLES,
+    "operations:write": SETUP_ROLES | {"trainer", "groom"},
     "health:read": STAFF_ROLES | CARE_PARTNER_ROLES,
     "health:write": STAFF_ROLES | CARE_PARTNER_ROLES,
     "financial:read": ADMIN_ROLES,

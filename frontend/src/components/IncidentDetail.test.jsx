@@ -1,5 +1,12 @@
 // G1 WS-E: contacts to call, escalation with managers notified, append-only evidence, seal.
 import React from "react";
+const mockCareExecute = jest.fn();
+jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => ({
+  read: require("../lib/api").api.get, disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {}, capture: () => () => true,
+  guardLeave: action => action(), execute: async (action, data) => { const result = await mockCareExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
+}) }));
+beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); });
+
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -28,10 +35,10 @@ test("a groom sees who to call, escalates, and adds a statement, but cannot reso
   await userEvent.selectOptions(screen.getByTestId("incident-escalate-level"), "vet");
   await userEvent.type(screen.getByTestId("incident-escalate-note"), "Cut on the near fore, bleeding");
   await userEvent.click(screen.getByTestId("incident-escalate-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/incidents/i1/escalate", { level: "vet", note: "Cut on the near fore, bleeding" }));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("escalate", { level: "vet", note: "Cut on the near fore, bleeding" }));
   await userEvent.type(screen.getByTestId("incident-evidence-text"), "Saw him jump the gate at 6:10");
   await userEvent.click(screen.getByTestId("incident-evidence-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/incidents/i1/evidence", { kind: "statement", text: "Saw him jump the gate at 6:10" }));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("evidence", { kind: "statement", text: "Saw him jump the gate at 6:10" }));
 });
 
 test("a manager resolves and preserves; a sealed incident shows the seal and marks later evidence", async () => {
@@ -45,5 +52,5 @@ test("a manager resolves and preserves; a sealed incident shows the seal and mar
   expect(screen.queryByTestId("incident-preserve")).not.toBeInTheDocument();
   await userEvent.type(screen.getByTestId("incident-resolve-text"), "Caught, vet stitched the cut");
   await userEvent.click(screen.getByTestId("incident-resolve-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/incidents/i1/resolve", { resolution: "Caught, vet stitched the cut" }));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("resolve", { resolution: "Caught, vet stitched the cut" }));
 });

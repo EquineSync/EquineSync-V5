@@ -1,0 +1,40 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api } from '../lib/api';
+import useProtectedDraft from './useProtectedDraft';
+import { useOperationalContext, operationError } from './useOperationalRecovery';
+
+// This one command intentionally changes facility. Its actor receipt survives
+// that change; the old private input is retained without a false clear claim.
+export default function useBarnCreation({ form, setForm, enabled, onAccepted }) {
+  const [baseVersion,setBaseVersion]=useState('');
+  const [pending,setPending]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const gate=useRef(false);const baseline=useRef(JSON.stringify(form));
+  const scope=useOperationalContext(()=>{setForm({name:'',kind:'boarding'});setPending(null);setBusy(false);});
+  const value=(attempt=pending)=>({form,baseVersion,pendingCreate:attempt});
+  const recovery=useProtectedDraft({adapter:'care_editor_barn_create',subjectId:scope.user?.id,sourceVersion:'everyday-editor:v1',enabled:enabled&&!scope.locked,value:value(),dirty:!!pending||JSON.stringify(form)!==baseline.current,label:'Create a facility',
+    onRestore:saved=>{setForm(saved.form||{name:'',kind:'boarding'});setBaseVersion(saved.baseVersion||'');setPending(saved.pendingCreate||null);},onLock:scope.lock,
+    onSubmit:async()=>{setError('Review the facility name and use Create barn.');return false;},onDiscard:()=>{setForm({name:'',kind:'boarding'});setPending(null);}});
+  const {capture,requestConfig,user,locked}=scope;
+  const loadSource=useCallback(async()=>{if(!enabled||locked)return false;const current=capture();try{const r=await api.get('/editor-sources/care_editor_barn_create',{...requestConfig,params:{subject_id:user.id}});if(current()){setBaseVersion(r.data.source_version);setError('');return true;}}catch{if(current())setError('Current account could not be checked. Your private input is retained.');}return false;},[enabled,locked,capture,requestConfig,user.id]);
+  useEffect(()=>{if(enabled&&recovery.ready&&!baseVersion)loadSource();},[enabled,recovery.ready,baseVersion,loadSource]);
+  const finish=async(receipt,attempt,current)=>{
+    if(!current())return false;
+    if(receipt?.adapter!=='care_editor_barn_create'||receipt?.action!=='create'||receipt?.request_id!==attempt.request_id||receipt?.state!=='completed'||!receipt.result?.id)throw new Error('The creation outcome is still awaiting confirmation.');
+    // Do not complete/purge an old-facility draft after the account moves.
+    setError('Facility creation is confirmed. The original private input remains retained.');
+    await onAccepted?.(receipt.result);return true;
+  };
+  const check=async()=>{
+    if(gate.current||scope.locked||!pending)return false;gate.current=true;setBusy(true);const current=scope.capture();
+    try{const r=await api.get(`/editor-commands/care_editor_barn_create/create/${pending.request_id}`,scope.requestConfig);return await finish(r.data,pending,current);}catch(e){if(current())setError(operationError(e));return false;}finally{gate.current=false;if(current())setBusy(false);}
+  };
+  const execute=async()=>{
+    if(gate.current||scope.locked||!enabled||!recovery.ready||!baseVersion)return false;if(pending)return check();
+    gate.current=true;setBusy(true);setError('');const current=scope.capture();const attempt={request_id:globalThis.crypto?.randomUUID?.()||`barn-${Date.now()}-${Math.random().toString(36).slice(2)}`,action:'create',state:'unknown'};
+    try{await recovery.preserve(value(attempt));if(!current())return false;setPending(attempt);
+      const response=await api.post('/editor-commands/care_editor_barn_create/create',{request_id:attempt.request_id,base_version:baseVersion,context:{subject_id:scope.user.id,record_id:null,source_version:'everyday-editor:v1'},data:{name:form.name.trim(),facility_type:form.kind}},scope.requestConfig);
+      return await finish(response.data,attempt,current);
+    }catch(e){if(current()){if(e?.response?.data?.detail?.code==='editor_command_rejected'){await recovery.preserve(value(null));if(current())setPending(null);}setError(operationError(e));}return false;}finally{gate.current=false;if(current())setBusy(false);}
+  };
+  return {...scope,recovery,busy,pending,error,execute,check,reviewSource:loadSource,disabled:scope.locked||busy||!!pending||!recovery.ready||!baseVersion};
+}

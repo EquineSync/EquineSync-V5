@@ -122,6 +122,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def download_own_document(document_id: str, request: Request, user=Depends(get_current_user)):
         await _gate(user, request, resource_id=document_id)
         row = await pdocs._own_document(db, user, document_id)
+        from core.provider_access import require_provider_horse_access
+        if is_provider_user(user):await require_provider_horse_access(db,user,row['horse_id'])
+        if row.get('storage_provider')=='protected_recovery':
+            from core.recovery_attachments import raw_file
+            from fastapi.responses import Response
+            from urllib.parse import quote
+            if row.get('status')!='uploaded':raise HTTPException(409,'Document upload is not confirmed')
+            meta,content=await raw_file(db,row['private_draft_id'],row['private_attachment_id'])
+            await audit.record(action='provider.document.read',user=user,request=request,resource_type='provider_document',resource_id=document_id,metadata={'horse_id':row['horse_id'],'viewer': 'provider' if is_provider_user(user) else ('owner' if is_owner_of(user,horse) else 'facility')},_db=db)
+            return Response(content,media_type=meta['type'],headers={'Cache-Control':'no-store, private','Content-Disposition':"attachment; filename*=UTF-8''"+quote(meta['name'])})
         result = pdocs.read_url(row)
         await audit.record(
             action="provider.document.read", user=user, request=request,
@@ -156,6 +166,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                                user=Depends(get_current_user)):
         horse = await _facility_horse(user, horse_id)
         row = await pdocs.facility_document(db, user, horse, document_id)
+        from core.provider_access import require_provider_horse_access
+        if is_provider_user(user):await require_provider_horse_access(db,user,row['horse_id'])
+        if row.get('storage_provider')=='protected_recovery':
+            from core.recovery_attachments import raw_file
+            from fastapi.responses import Response
+            from urllib.parse import quote
+            if row.get('status')!='uploaded':raise HTTPException(409,'Document upload is not confirmed')
+            meta,content=await raw_file(db,row['private_draft_id'],row['private_attachment_id'])
+            await audit.record(action='provider.document.read',user=user,request=request,resource_type='provider_document',resource_id=document_id,metadata={'horse_id':row['horse_id'],'viewer': 'provider' if is_provider_user(user) else ('owner' if is_owner_of(user,horse) else 'facility')},_db=db)
+            return Response(content,media_type=meta['type'],headers={'Cache-Control':'no-store, private','Content-Disposition':"attachment; filename*=UTF-8''"+quote(meta['name'])})
         result = pdocs.read_url(row)
         await audit.record(
             action="provider.document.read", user=user, request=request,
@@ -164,4 +184,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         return result
 
+    from core.provider_editor_commands import register_documents
+    register_documents(router,db,get_current_user)
     return router

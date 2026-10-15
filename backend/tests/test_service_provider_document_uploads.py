@@ -297,7 +297,7 @@ def test_document_uploads_is_verified_with_its_gate_ui_and_proof_recorded():
     ui_src = (ROOT / "frontend" / "src" / "features" / "dashboards" / "ServiceProviderDashboard.jsx").read_text(
         encoding="utf-8")
     for needle in ("capabilities.document_uploads", "provider-documents-locked", "not yet available",
-                   "/service-provider/documents/upload-intent", "/confirm", 'method: target.upload_method || "PUT"',
+                   'usePrivateAttachments({adapter:"provider_document_editor"', 'await files.sync()', 'editor.execute("attach"', 'private_attachment_id:selected.attachment_id',
                    "Archive"):
         assert needle in ui_src, needle
     doc = (ROOT / "docs" / "SERVICE_PROVIDER_PREMIUM_READINESS.md").read_text(encoding="utf-8")

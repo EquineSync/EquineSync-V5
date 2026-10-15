@@ -1,9 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Plus, Dumbbell, RotateCcw, XCircle, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
-import { api, fmtDate } from "../lib/api";
+import { activeBarn, api, fmtDate } from "../lib/api";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
+import { useAuth } from "../context/AuthContext";
 import QuickAddSheet from "../components/QuickAddSheet";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import useFinanceEditor from "../hooks/useFinanceEditor";
+import FinanceRecovery from "../components/FinanceRecovery";
 import SoftWarning from "../components/SoftWarning";
 import { normalizeStaffDirectory, staffOptions } from "../lib/staffDirectory";
 
@@ -12,22 +16,29 @@ function todayISO() {
 }
 
 export default function Training() {
+  const { user } = useAuth();
+  const barn=activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
+  return <TrainingWorkspace key={JSON.stringify([user?.id,barn,user?.role])} />;
+}
+function TrainingWorkspace() {
   const [sessions, setSessions] = useState([]);
   const [horses, setHorses] = useState([]);
   const [staff, setStaff] = useState([]);
   const [addOpen, setAddOpen] = useState(false);
   const [action, setAction] = useState(null);
 
-  const load = useCallback(() => api.get("/training").then((r) => setSessions(r.data)), []);
-  useEffect(() => {
-    load().catch((err) => toast.error(err?.response?.data?.detail || "Could not load training sessions"));
-    api.get("/horses")
-      .then((r) => setHorses(r.data))
-      .catch(() => setHorses([]));
-    api.get("/staff-portal/staff-directory")
-      .then((r) => setStaff(normalizeStaffDirectory(r.data)))
-      .catch(() => setStaff([]));
-  }, [load]);
+  const scope=useOperationalContext(()=>{setSessions([]);setHorses([]);setStaff([]);setAddOpen(false);setAction(null);});
+  const {capture,requestConfig}=scope;
+  const listGeneration=useRef(0), actionGate=useRef(false);
+  const [acting,setActing]=useState(false);
+  const load=useCallback(async()=>{const current=capture(),generation=++listGeneration.current;
+    try{const r=await api.get("/training",requestConfig);if(current()&&generation===listGeneration.current)setSessions(r.data);}
+    catch(err){if(current()&&generation===listGeneration.current)toast.error(err?.response?.data?.detail || "Could not load training sessions");}
+  },[capture,requestConfig]);
+  useEffect(()=>{load();const current=capture();
+    api.get("/horses",requestConfig).then(r=>{if(current())setHorses(r.data);}).catch(()=>{if(current())setHorses([]);});
+    api.get("/staff-portal/staff-directory",requestConfig).then(r=>{if(current())setStaff(normalizeStaffDirectory(r.data));}).catch(()=>{if(current())setStaff([]);});
+  },[load,capture,requestConfig]);
 
   const fields = useMemo(() => [
     {
@@ -49,26 +60,20 @@ export default function Training() {
 
   // FD-2026-09-18-02 (F-2): publish or withdraw one session on the owner's ledger.
   const toggleOwnerShare = async (session) => {
+    if(scope.locked || actionGate.current)return;
+    actionGate.current=true;setActing(true);const current=capture();
     const next = !session.owner_visible;
     try {
-      await api.post(`/training/${session.id}/share`, { owner_visible: next });
+      await api.post(`/training/${session.id}/share`, { owner_visible: next },requestConfig);
+      if(!current())return;
       toast.success(next ? "Shared with the owner" : "No longer shared with the owner");
       load();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not change owner sharing");
-    }
+      if(current())toast.error(err?.response?.data?.detail || "Could not change owner sharing");
+    }finally{if(current()){actionGate.current=false;setActing(false);}}
   };
 
-  const mutateTraining = async (session, type, payload) => {
-    try {
-      await api.post(`/training/${session.id}/${type}`, payload);
-      toast.success(type === "cancel" ? "Training session cancelled" : "Training substitution recorded");
-      setAction(null);
-      load();
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not update training session");
-    }
-  };
+
 
   // Soft per-horse-per-day awareness — informational only.
   const renderWarnings = useCallback((form) => {
@@ -84,6 +89,7 @@ export default function Training() {
     );
   }, [sessions]);
 
+  if(scope.locked)return <p role="status">This workspace is locked. Sign in again to continue.</p>;
   return (
     <div data-testid="training-page">
       <PageHeader
@@ -140,6 +146,7 @@ export default function Training() {
                 <div className="mt-3 flex items-center gap-2">
                   <button
                     type="button"
+                    disabled={acting || scope.locked}
                     onClick={() => toggleOwnerShare(t)}
                     className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
                     data-testid={`training-share-${t.id}`}
@@ -200,12 +207,12 @@ export default function Training() {
         </button>
       )}
       {action && (
-        <TrainingActionSheet
+        <TrainingActionSheet key={`${action.session.id}:${action.type}`}
           action={action}
           horses={horses}
           staff={staff}
           onClose={() => setAction(null)}
-          onSubmit={(payload) => mutateTraining(action.session, action.type, payload)}
+          onSubmit={() => { setAction(null); load(); }}
         />
       )}
     </div>
@@ -218,34 +225,41 @@ const TrainingActionSheet = ({ action, horses, staff, onClose, onSubmit }) => {
   const [substituteHorseId, setSubstituteHorseId] = useState(action.session.horse_id || "");
   const [saving, setSaving] = useState(false);
   const isCancel = action.type === "cancel";
-  const canSubmit = reason.trim().length > 0 && !saving;
+  const privateForm = useMemo(() => ({ reason, substituteTrainerId, substituteHorseId }), [reason, substituteTrainerId, substituteHorseId]);
+  const editor = useFinanceEditor({ adapter: "training_action", subjectId: `${action.session.id}:${action.type}`, recordId: action.session.id, form: privateForm,
+    emptyForm: { reason: "", substituteTrainerId: "", substituteHorseId: action.session.horse_id || "" }, setForm: value => { setReason(value.reason); setSubstituteTrainerId(value.substituteTrainerId); setSubstituteHorseId(value.substituteHorseId); },
+    label: "Training session change", onSuccess: () => onSubmit() });
+  const canSubmit = reason.trim().length > 0 && !saving && !editor.disabled;
   const trainerOptions = staffOptions((staff || []).filter((person) => person.role === "trainer"));
 
   const submit = async (e) => {
     e.preventDefault();
     if (!canSubmit) return;
     setSaving(true);
-    await onSubmit(isCancel ? {
+    await editor.execute(action.type, { target_id: action.session.id, payload: isCancel ? {
       reason: reason.trim(),
       cancelled_at: new Date().toISOString(),
     } : {
       reason: reason.trim(),
       substitute_trainer_id: substituteTrainerId || null,
       substitute_horse_id: substituteHorseId || null,
-    });
+    } });
     setSaving(false);
   };
 
+  if (editor.locked) return <p>Protected change inputs are locked. Reopen after signing in.</p>;
   return (
     <div className="fixed inset-0 z-[60] flex justify-end" data-testid={`training-${action.type}-sheet`}>
-      <div className="absolute inset-0 bg-equine-black/70 backdrop-blur-sm" onClick={onClose} />
+      <div className="absolute inset-0 bg-equine-black/70 backdrop-blur-sm" onClick={() => editor.guardLeave(onClose)} />
       <form onSubmit={submit} className="relative h-full w-full max-w-md bg-equine-card border-l border-equine-hairline shadow-2xl overflow-y-auto px-6 py-6 space-y-4">
+        <FinanceRecovery editor={editor} />
+        <fieldset disabled={editor.disabled}>
         <div className="flex items-start justify-between gap-3">
           <div>
             <div className="label-eyebrow mb-1">Training workflow</div>
             <h2 className="font-display text-2xl text-equine-ivory">{isCancel ? "Cancel session" : "Record substitution"}</h2>
           </div>
-          <button type="button" onClick={onClose} className="text-equine-platinum/60 hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05]" aria-label="Close">×</button>
+          <button type="button" onClick={() => editor.guardLeave(onClose)} className="text-equine-platinum/60 hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05]" aria-label="Close">×</button>
         </div>
 
         {!isCancel && (
@@ -272,11 +286,12 @@ const TrainingActionSheet = ({ action, horses, staff, onClose, onSubmit }) => {
           <textarea rows={4} value={reason} onChange={(e) => setReason(e.target.value)} data-testid={`training-${action.type}-reason`} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] transition-colors resize-y" />
         </label>
         <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="btn-secondary tap-44" data-testid={`training-${action.type}-close`}>Close</button>
+          <button type="button" onClick={() => editor.guardLeave(onClose)} className="btn-secondary tap-44" data-testid={`training-${action.type}-close`}>Close</button>
           <button type="submit" disabled={!canSubmit} className="btn-primary tap-44" data-testid={`training-${action.type}-submit`}>
             {saving ? "Saving..." : isCancel ? "Cancel session" : "Save substitution"}
           </button>
         </div>
+        </fieldset>
       </form>
     </div>
   );

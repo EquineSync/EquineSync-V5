@@ -196,10 +196,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // After a purchase or restore: the backend is the source of truth and learns
 // the purchase through the RevenueCat webhook, usually within seconds. Poll
 // /subscriptions/me until it shows an active store row for the tier.
-export const waitForStoreSubscription = async ({ planCode = null, attempts = 8, delayMs = 1500 } = {}) => {
+export const waitForStoreSubscription = async ({ planCode = null, attempts = 8, delayMs = 1500, isCurrent = () => true, requestConfig } = {}) => {
   for (let i = 0; i < attempts; i += 1) {
+    if (!isCurrent()) return null;
     try {
-      const { data } = await api.get("/subscriptions/me");
+      const { data } = await api.get("/subscriptions/me", requestConfig);
+      if (!isCurrent()) return null;
       const sub = data && data.subscription;
       if (
         sub &&

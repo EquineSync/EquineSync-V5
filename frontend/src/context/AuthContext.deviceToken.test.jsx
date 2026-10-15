@@ -9,8 +9,9 @@ jest.mock("../lib/api", () => ({
   api: { get: jest.fn(), post: jest.fn() },
   tokens: { getAccess: jest.fn(() => null), getRefresh: jest.fn(() => null), set: jest.fn(), clear: jest.fn() },
   activeBarn: { clear: jest.fn() },
+  sessionIdentity: { set: jest.fn(), get: jest.fn(() => null) },
 }));
-jest.mock("../lib/writeQueue", () => ({ clearAll: jest.fn() }));
+jest.mock("../lib/writeQueue", () => ({ setWriteQueueContext: jest.fn() }));
 jest.mock("../native/pushRegistration", () => ({ registerNativePush: jest.fn(), disableNativePush: jest.fn() }));
 jest.mock("../native/storeBilling", () => ({ configureStoreBilling: jest.fn(), logOutStoreBilling: jest.fn() }));
 jest.mock("../lib/analytics", () => ({

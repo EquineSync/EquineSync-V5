@@ -1,6 +1,11 @@
 // FD-2026-10-05-49: moving a horse to a new barn or a new trainer.
+
+const mockTransitionExecute=jest.fn();
+jest.mock("../hooks/useCareEditor",()=>({__esModule:true,default:options=>{const [busy,setBusy]=require("react").useState(false);return {busy,read:require("../lib/api").api.get,disabled:false,locked:false,pending:false,recovery:{status:"inactive"},guardLeave:fn=>fn(),execute:async(action,data)=>{setBusy(true);try{const result=await mockTransitionExecute(action,data);if(result)await options.onSuccess?.(result.data,action);return result;}finally{setBusy(false);}}};}}));
+jest.mock("../hooks/useCareRead",()=>({__esModule:true,default:()=>require("../lib/api").api.get}));
+beforeEach(()=>{mockTransitionExecute.mockReset();mockTransitionExecute.mockResolvedValue({data:{ok:true}});});
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -30,7 +35,7 @@ test("a move to a new barn: pick the horse, find the barn, start", async () => {
   await userEvent.click(screen.getByTestId("horse-moves-search"));
   await userEvent.click(await screen.findByRole("radio"));
   await userEvent.click(screen.getByTestId("horse-moves-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horse-moves/facility", { horse_id: "h1", destination_barn_id: "b2", note: null }));
+  await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("facility", { horse_id: "h1", destination_barn_id: "b2", note: null }));
 });
 
 test("a move to a new trainer offers every trainer but the current one", async () => {
@@ -43,7 +48,7 @@ test("a move to a new trainer offers every trainer but the current one", async (
   expect(screen.queryByRole("option", { name: "Avery" })).not.toBeInTheDocument();
   await userEvent.selectOptions(screen.getByTestId("horse-moves-trainer"), "t2");
   await userEvent.click(screen.getByTestId("horse-moves-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horse-moves/trainer", { horse_id: "h1", new_trainer_user_id: "t2", note: null }));
+  await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("trainer", { horse_id: "h1", new_trainer_user_id: "t2", note: null }));
 });
 
 test("a move waiting on me is shown first; a completed one says what happened to the owner's account", async () => {
@@ -56,9 +61,9 @@ test("a move waiting on me is shown first; a completed one says what happened to
   expect(await screen.findByTestId("horse-moves-waiting")).toHaveTextContent("Bella");
   expect(screen.getByTestId("horse-move-owner-m2")).toHaveTextContent("added to the new barn as well");
   await userEvent.click(screen.getByTestId("horse-move-approve-m1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horse-moves/m1/approve", {}));
+  await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("approve", {confirmed:true}));
   await userEvent.click(screen.getByTestId("horse-move-delete-m2"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horse-moves/m2/delete-retained", {}));
+  await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("delete-retained", {confirmed:true}));
 });
 
 test("a trainer who no longer has the horse can delete their own training records", async () => {
@@ -66,7 +71,25 @@ test("a trainer who no longer has the horse can delete their own training record
   jest.spyOn(window, "confirm").mockReturnValue(true);
   render(<MemoryRouter><HorseMoves /></MemoryRouter>);
   await userEvent.click(await screen.findByTestId("horse-move-delete-training-m3"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horse-moves/m3/delete-my-training", {}));
+  await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("delete-my-training", {confirmed:true}));
   expect(screen.queryByTestId("horse-move-delete-m3")).not.toBeInTheDocument();
 });
 
+
+
+test("move authoring stays frozen while the submitted command is outstanding",async()=>{
+ wire();let finish;mockTransitionExecute.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
+ render(<MemoryRouter><HorseMoves /></MemoryRouter>);await screen.findByRole("option",{name:"Bella"});
+ await userEvent.selectOptions(screen.getByTestId("horse-moves-horse"),"h1");await userEvent.type(screen.getByTestId("horse-moves-query"),"birch");await userEvent.click(screen.getByTestId("horse-moves-search"));await userEvent.click(await screen.findByRole("radio"));
+ await userEvent.type(screen.getByTestId("horse-moves-note"),"Original note");await userEvent.click(screen.getByTestId("horse-moves-submit"));
+ expect(screen.getByTestId("horse-moves-note")).toBeDisabled();expect(screen.getByTestId("horse-moves-horse")).toBeDisabled();await userEvent.type(screen.getByTestId("horse-moves-note"),"changed");expect(screen.getByTestId("horse-moves-note")).toHaveValue("Original note");
+ await act(async()=>finish({data:{id:"move"}}));
+});
+
+test("an old destination search cannot replace a newer query result",async()=>{
+ const answers={};api.get.mockImplementation((url,config)=>url==="/horse-moves/barns"?new Promise(resolve=>{answers[config.params.q]=resolve;}):Promise.resolve({data:url==="/horses"?horses:[]}));
+ render(<MemoryRouter><HorseMoves /></MemoryRouter>);const query=screen.getByTestId("horse-moves-query");await userEvent.type(query,"old");await userEvent.click(screen.getByTestId("horse-moves-search"));
+ await userEvent.clear(query);await userEvent.type(query,"new");await userEvent.click(screen.getByTestId("horse-moves-search"));
+ await act(async()=>answers.new({data:[{id:"new",name:"New result"}]}));await act(async()=>answers.old({data:[{id:"old",name:"Old result"}]}));
+ expect(screen.getByTestId("horse-moves-barn-new")).toBeInTheDocument();expect(screen.queryByTestId("horse-moves-barn-old")).not.toBeInTheDocument();
+});

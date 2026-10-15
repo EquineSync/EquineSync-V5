@@ -16,9 +16,9 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
-from pymongo.errors import CollectionInvalid, OperationFailure, PyMongoError
+from pymongo.errors import CollectionInvalid, DuplicateKeyError, OperationFailure, PyMongoError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
@@ -527,6 +527,9 @@ class UploadConfirmIn(BaseModel):
 
 
 class DraftJobCreateIn(BaseModel):
+    # Optional for older clients; the mounted intake always supplies a durable
+    # key before submission. This is command identity, never provider retry.
+    idempotency_key: Optional[str] = Field(default=None, min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
     source_type: str = Field(..., max_length=64)
     requested_output: str = Field(default="draft_extraction", max_length=80)
     prompt: Optional[str] = Field(default=None, max_length=1200)
@@ -640,6 +643,49 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
     extractor = extractor if extractor is not None else OpenAIDraftExtractor()
     storage_client = storage_client if storage_client is not None else AIStorageClient()
     audit_record = audit_record if audit_record is not None else _default_audit_record
+
+    async def _extraction_audit(**kwargs):
+        # The job is the durable command receipt. An auxiliary audit outage
+        # must not relabel a completed, paid extraction as failed.
+        try:
+            await audit_record(**kwargs)
+        except Exception as exc:
+            logger.warning("AI extraction auxiliary audit unavailable (%s)", type(exc).__name__)
+
+    def _create_receipt_id(user, key):
+        identity = [resolve_barn_id(user), user.get("id"), key]
+        return "ai_create_" + _hash_text(json.dumps(identity, separators=(",", ":")))
+
+    async def _create_receipt(user, key):
+        # The built-in unique _id index arbitrates concurrent requests, without
+        # a second receipt write or a startup-index migration window.
+        return await db[AI_JOB_COLLECTION].find_one({
+            "_id": _create_receipt_id(user, key),
+            "barn_id": resolve_barn_id(user), "user_id": user.get("id"),
+        }, {"_id": 0})
+
+    def _create_replay(job, fingerprint):
+        if job.get("create_request_sha256") != fingerprint:
+            raise HTTPException(409, {
+                "code": "create_request_conflict",
+                "message": "This extraction request already belongs to different input. Check its receipt; do not submit it again.",
+            })
+        # Running and failed attempts remain held. Neither replay nor receipt
+        # lookup may resume an extractor whose outcome could already be paid.
+        return {"job": _job_projection(job), "create_replayed": True}
+
+    @router.get("/create-receipts/{request_id}")
+    async def get_create_receipt(request_id: str, response: Response, user=Depends(get_current_user)):
+        _require_ai_draft_role(user)
+        response.headers["Cache-Control"] = "no-store, private"
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", request_id):
+            raise HTTPException(422, "Invalid extraction request identifier")
+        job = await _create_receipt(user, request_id)
+        if not job:
+            # Absence is not proof that an earlier network request cannot
+            # still arrive. The client must retain its unresolved command.
+            raise HTTPException(404, "Extraction receipt is not available; keep this request for reconciliation")
+        return {"job": _job_projection(job)}
 
     @router.post("/upload-intents", status_code=201)
     async def create_upload_intent(
@@ -772,6 +818,14 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         if bool(body.source_id) == bool(body.source_text):
             raise HTTPException(400, "Provide exactly one of source_id or source_text")
         barn_id = resolve_barn_id(user)
+        fingerprint = _hash_text(json.dumps(
+            body.model_dump(exclude={"idempotency_key"}), sort_keys=True,
+            separators=(",", ":"), ensure_ascii=False,
+        ))
+        if body.idempotency_key:
+            previous = await _create_receipt(user, body.idempotency_key)
+            if previous:
+                return _create_replay(previous, fingerprint)
         now = _now_iso()
         job_id = f"ai_job_{uuid.uuid4()}"
         source_doc = None
@@ -832,6 +886,9 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             "updated_at": now,
             "completed_at": None,
         }
+        if body.idempotency_key:
+            job.update({"_id": _create_receipt_id(user, body.idempotency_key),
+                        "create_request_sha256": fingerprint})
         usage_estimate = _estimate_ai_usage(source_text=source_text, source_doc=source_doc)
         budget_config = _ai_budget_config()
         usage = await _load_ai_usage(db, barn_id=barn_id, date_key=_today_key())
@@ -840,10 +897,18 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             estimate=usage_estimate,
             config=budget_config,
         )
-        if inline_source_doc is not None:
-            await db[AI_SOURCE_COLLECTION].insert_one(inline_source_doc)
-        await db[AI_JOB_COLLECTION].insert_one(job)
         try:
+            await db[AI_JOB_COLLECTION].insert_one(job)
+        except DuplicateKeyError:
+            if not body.idempotency_key:
+                raise
+            previous = await _create_receipt(user, body.idempotency_key)
+            if previous is None:
+                raise HTTPException(503, "Extraction receipt is unavailable. Keep this request for reconciliation.")
+            return _create_replay(previous, fingerprint)
+        try:
+            if inline_source_doc is not None:
+                await db[AI_SOURCE_COLLECTION].insert_one(inline_source_doc)
             if body.source_id:
                 stored = storage_client.read_bytes(
                     key=source_doc["storage_key"],
@@ -890,7 +955,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             }
             await db[AI_JOB_COLLECTION].update_one({"id": job_id}, {"$set": update})
             job.update(update)
-            await audit_record(
+            await _extraction_audit(
                 action="ai.draft_job.extract",
                 user=user,
                 request=request,
@@ -919,7 +984,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             }
             await db[AI_JOB_COLLECTION].update_one({"id": job_id}, {"$set": update})
             job.update(update)
-            await audit_record(
+            await _extraction_audit(
                 action="ai.draft_job.extract",
                 user=user,
                 request=request,

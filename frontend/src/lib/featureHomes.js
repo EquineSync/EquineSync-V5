@@ -1,0 +1,33 @@
+// QR-002: a feature title returns to that feature's own mounted home.
+// This is a route map, not a permission grant. Existing route/API guards still
+// control access. Unknown/public routes deliberately receive no guessed link.
+const HOMES = [
+  "/today", "/my-work", "/community-help", "/horses", "/riders", "/owners",
+  "/lessons", "/training", "/health", "/stall-rest", "/medications", "/turnout",
+  "/stall-map", "/barn-locations", "/arena-schedule", "/waitlist", "/pasture-schedule",
+  "/feed", "/inventory", "/equipment", "/health-reminders", "/health-documents",
+  "/health-care-logs", "/weight-trends", "/billing", "/my-bills", "/billing/responsibilities",
+  "/billing/subscription", "/billing/trainer-agreements", "/review-queue", "/payments", "/recurring-billing",
+  "/expenses", "/financial-dashboard", "/incidents", "/shows", "/staff",
+  "/handoff-reports", "/time-clock", "/messaging", "/forms-signatures",
+  "/emergency-contacts", "/emergency-workflows", "/training-plans", "/ride-gps",
+  "/performance-analytics", "/ai-automation", "/integrations", "/mobile-readiness",
+  "/audit-log", "/reports", "/owner-portal", "/lesson-packages", "/owner-documents",
+  "/profile", "/account", "/settings", "/support", "/barn-access", "/horse-moves",
+  "/add-people", "/service-provider/invoices", "/setup/facility",
+];
+const ALIASES = { "/competitions": "/shows", "/documents": "/health-documents", "/maintenance": "/equipment" };
+
+export const featureHomeForPath = (pathname) => {
+  const path = String(pathname || "").replace(/\/$/, "") || "/";
+  if (ALIASES[path]) return ALIASES[path];
+  if (HOMES.includes(path)) return path;
+  if (path === "/account/private-drafts") return "/account";
+  if (/^\/billing\/(invoices|provider-invoices)\/[^/]+$/.test(path)) return "/my-bills";
+  if (/^\/horses\/[^/]+$/.test(path)) return "/horses";
+  if (/^\/owner\/horses\/[^/]+$/.test(path)) return "/owner-portal";
+  if (path === "/settings/import") return "/settings";
+  if (/^\/dashboard\/(facility|manager|staff|trainer|owner|guardian|rider|service-provider)$/.test(path)) return path;
+  if (/^\/role-(intake|home)\/[^/]+$/.test(path)) return path;
+  return null;
+};

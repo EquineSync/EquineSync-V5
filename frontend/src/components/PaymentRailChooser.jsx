@@ -14,14 +14,36 @@ import React, { useState } from "react";
 
 export const centsToMoney = (c) => `$${(Number(c || 0) / 100).toFixed(2)}`;
 
+const nonnegativeCents = (value) => Number.isSafeInteger(value) && value >= 0;
+export function availablePaymentRails(pricing, rails) {
+  if (!Array.isArray(rails) || pricing?.collectable === false ||
+      ![pricing?.proceeds_cents, pricing?.platform_service_fee_cents, pricing?.buyer_price_cents].every(nonnegativeCents) ||
+      pricing.buyer_price_cents <= 0 || pricing.proceeds_cents + pricing.platform_service_fee_cents !== pricing.buyer_price_cents) return [];
+  // The API supplies the permitted methods. Missing/disabled/unknown methods
+  // and incomplete quotes must never manufacture a default Card option.
+  const seen = new Set();
+  return rails.filter((option) => {
+    if (!option || option.enabled === false || seen.has(option.rail) || !["card", "bank_transfer"].includes(option.rail)) return false;
+    seen.add(option.rail);
+    if (option.rail === "card") return true;
+    return nonnegativeCents(pricing.ach_discount_cents) && nonnegativeCents(pricing.ach_price_cents) &&
+      pricing.ach_price_cents > 0 && pricing.ach_price_cents === pricing.buyer_price_cents - pricing.ach_discount_cents &&
+      Number.isSafeInteger(option.settlement_business_days) && option.settlement_business_days > 0 &&
+      nonnegativeCents(option.returned_payment_fee_cents);
+  });
+}
+
 export default function PaymentRailChooser({ id, pricing, rails, sellerLabel = "Amount invoiced", busy = false, onConfirm, onCancel }) {
-  const bank = (rails || []).find((r) => r.rail === "bank_transfer");
-  const [rail, setRail] = useState("card");
-  const price = pricing?.buyer_price_cents ?? 0;
-  const discount = bank ? (pricing?.ach_discount_cents ?? 0) : 0;
+  const available = availablePaymentRails(pricing, rails);
+  const bank = available.find((r) => r.rail === "bank_transfer");
+  const card = available.find((r) => r.rail === "card");
+  const [choice, setChoice] = useState(() => ({ id, rail: available[0]?.rail }));
+  const rail = choice.id === id && available.some((r) => r.rail === choice.rail) ? choice.rail : null;
+  const price = pricing?.buyer_price_cents;
+  const discount = bank ? pricing.ach_discount_cents : 0;
   const option = (value, label, amount, note, testId) => (
     <label className={`flex items-start gap-3 rounded-lg border px-3 py-2.5 cursor-pointer ${rail === value ? "border-equine-lilac bg-equine-lilac/10" : "border-equine-graphite/60"}`} data-testid={testId}>
-      <input type="radio" name={`rail-${id}`} value={value} checked={rail === value} onChange={() => setRail(value)} className="mt-1" />
+      <input type="radio" name={`rail-${id}`} value={value} checked={rail === value} disabled={busy} onChange={() => setChoice({ id, rail: value })} className="mt-1" />
       <span className="flex-1 min-w-0">
         <span className="flex items-center justify-between gap-3 text-[13.5px] text-equine-ink">
           <span>{label}</span><span className="font-display">{centsToMoney(amount)}</span>
@@ -32,7 +54,7 @@ export default function PaymentRailChooser({ id, pricing, rails, sellerLabel = "
   );
   return (
     <div className="mt-3 space-y-2" data-testid={`rail-chooser-${id}`}>
-      <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 text-[12.5px] rounded-lg border border-equine-hairline px-3 py-2" data-testid={`rail-chooser-breakdown-${id}`}>
+      {available.length > 0 ? <><dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 text-[12.5px] rounded-lg border border-equine-hairline px-3 py-2" data-testid={`rail-chooser-breakdown-${id}`}>
         <dt className="text-equine-inkMuted">{sellerLabel}</dt>
         <dd className="text-right text-equine-ink">{centsToMoney(pricing?.proceeds_cents)}</dd>
         <dt className="text-equine-inkMuted">EquineSync platform service fee</dt>
@@ -40,23 +62,17 @@ export default function PaymentRailChooser({ id, pricing, rails, sellerLabel = "
         <dt className="text-equine-ink">You pay</dt>
         <dd className="text-right text-equine-ink font-display">{centsToMoney(price)}</dd>
       </dl>
-      {bank ? (
-        <>
-          <div className="text-[12.5px] text-equine-inkMuted">How would you like to pay?</div>
-          {option("card", "Card", price, "Paid right away.", `rail-card-${id}`)}
-          {option(
+      <div className="text-[12.5px] text-equine-inkMuted">Choose a payment method.</div>
+      {card && option("card", "Card", price, "Pay securely by card.", `rail-card-${id}`)}
+      {bank && option(
             "bank_transfer",
             discount > 0 ? `Bank transfer — save ${centsToMoney(discount)}` : "Bank transfer — same price",
-            price - discount,
-            `Complete once the transfer settles, usually within ${bank.settlement_business_days || 4} business days. A returned transfer carries a ${centsToMoney(bank.returned_payment_fee_cents || 2500)} returned-payment fee.`,
+            pricing.ach_price_cents,
+            `Complete once the transfer settles, usually within ${bank.settlement_business_days} business days. A returned transfer carries a ${centsToMoney(bank.returned_payment_fee_cents)} returned-payment fee.`,
             `rail-bank-${id}`,
-          )}
-        </>
-      ) : (
-        <div className="text-[12.5px] text-equine-inkMuted">Paid by card.</div>
-      )}
+      )}</> : <p role="status">Payment options are unavailable. Contact the issuer before trying to pay.</p>}
       <div className="flex gap-2">
-        <button type="button" disabled={busy} onClick={() => onConfirm(bank ? rail : "card")} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40" data-testid={`rail-continue-${id}`}>
+        <button type="button" disabled={busy || !rail} onClick={() => { if (!busy && rail) onConfirm(rail); }} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40" data-testid={`rail-continue-${id}`}>
           {busy ? "Opening checkout…" : "Continue to payment"}
         </button>
         {onCancel && <button type="button" onClick={onCancel} className="btn-secondary text-[12px] !py-2 !px-3">Cancel</button>}

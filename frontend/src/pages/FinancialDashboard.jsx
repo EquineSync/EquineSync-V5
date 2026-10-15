@@ -1,218 +1,97 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CreditCard, Landmark, RefreshCw, Receipt, TrendingUp } from "lucide-react";
-import { api, fmtDate, money } from "../lib/api";
-import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { AlertTriangle, RefreshCw } from "lucide-react";
+import { activeBarn, api, fmtDate } from "../lib/api";
+import { Card, PageHeader, StatusPill } from "../components/Primitives";
+import { useAuth } from "../context/AuthContext";
+import { isMinorAccount } from "../lib/billingAccess";
+import { ROLE_GROUPS } from "../lib/permissions";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
-const STATUS_TONE = { paid: "success", open: "info", overdue: "critical", enrolled: "success", invited: "warning", paused: "critical", not_enrolled: "neutral" };
+const MONEY_KEYS = ["issued_service_amount_cents", "remaining_service_amount_cents", "overdue_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "expense_amount_cents"];
+export const reportMoney = (cents, currency) => {
+  if (!Number.isSafeInteger(cents) || !/^[A-Z]{3}$/.test(currency || "")) return "Unavailable";
+  try { return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(cents / 100); }
+  catch { return "Unavailable"; }
+};
+const validReport = (report) => report && ["ready", "review_required", "not_authorized"].includes(report.status)
+  && Array.isArray(report.groups) && (report.status !== "ready" || (report.groups.length > 0
+    && report.groups.every(group => /^[A-Z]{3}$/.test(group.currency || "") && MONEY_KEYS.every(key => Number.isSafeInteger(group[key]) && (key === "expense_amount_cents" || group[key] >= 0)))))
+  && (report.status === "not_authorized" || (Array.isArray(report.invoice_rows) && Array.isArray(report.expense_rows)));
 
 export default function FinancialDashboard() {
-  const [invoices, setInvoices] = useState([]);
-  const [payments, setPayments] = useState([]);
-  const [recurring, setRecurring] = useState([]);
-  const [expenses, setExpenses] = useState([]);
-  const [dashboard, setDashboard] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [invoiceRes, paymentRes, recurringRes, expenseRes, dashboardRes] = await Promise.all([
-        api.get("/invoices"),
-        api.get("/feature-modules/payments"),
-        api.get("/feature-modules/recurring-billing"),
-        api.get("/feature-modules/expenses"),
-        api.get("/reports/backlog-dashboard"),
-      ]);
-      setInvoices(invoiceRes.data || []);
-      setPayments(paymentRes.data.records || []);
-      setRecurring(recurringRes.data.records || []);
-      setExpenses(expenseRes.data.records || []);
-      setDashboard(dashboardRes.data);
-    } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load financial dashboard.");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
-
-  const stats = useMemo(() => {
-    const invoiceTotals = invoices.reduce((out, invoice) => {
-      const status = invoice.status || "open";
-      out[status] = (out[status] || 0) + Number(invoice.total || 0);
-      return out;
-    }, {});
-    const mrr = recurring
-      .filter((record) => ((record.data || {}).status || "active") === "active")
-      .reduce((sum, record) => sum + Number((record.data || {}).amount || 0), 0);
-    const expenseTotal = expenses.reduce((sum, record) => sum + Number((record.data || {}).amount || 0), 0);
-    const autopayEnrolled = payments.filter((record) => ((record.data || {}).autopay_status || "") === "enrolled").length;
-    const autopayInvited = payments.filter((record) => ((record.data || {}).autopay_status || "") === "invited").length;
-    return {
-      open: invoiceTotals.open || 0,
-      overdue: invoiceTotals.overdue || 0,
-      paid: invoiceTotals.paid || 0,
-      mrr,
-      expenseTotal,
-      autopayEnrolled,
-      autopayInvited,
-      profitLoss: dashboard?.financial?.profit_loss ?? (invoiceTotals.paid || 0) - expenseTotal,
-    };
-  }, [dashboard, expenses, invoices, payments, recurring]);
-
-  const recentExpenses = useMemo(() => [...expenses].sort((a, b) => String((b.data || {}).spent_at || b.created_at || "").localeCompare(String((a.data || {}).spent_at || a.created_at || ""))).slice(0, 6), [expenses]);
-  const recentInvoices = useMemo(() => [...invoices].sort((a, b) => String(b.due_date || "").localeCompare(String(a.due_date || ""))).slice(0, 6), [invoices]);
-
-  return (
-    <div data-testid="financial-dashboard-page">
-      <PageHeader
-        eyebrow="Financial"
-        title="Financial Dashboard"
-        subtitle="Revenue, overdue invoices, auto-pay readiness, recurring billing, expense load, and profit/loss signals."
-        action={
-          <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="financial-dashboard-refresh">
-            <RefreshCw className="w-4 h-4" /> Refresh
-          </button>
-        }
-      />
-
-      {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading financial dashboard...</div></Card>
-      ) : error ? (
-        <Card hover={false}>
-          <div className="py-10 text-center">
-            <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
-            <div className="text-equine-ink mb-2">Financial dashboard unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
-          </div>
-        </Card>
-      ) : invoices.length === 0 && payments.length === 0 && recurring.length === 0 && expenses.length === 0 ? (
-        <Empty>
-          <Landmark strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No financial records yet</div>
-          <div className="text-[13px] text-equine-platinum/60">Create invoices, payment profiles, recurring rules, or expenses to populate this dashboard.</div>
-        </Empty>
-      ) : (
-        <>
-          <div className="grid grid-cols-2 xl:grid-cols-5 gap-4 mb-6">
-            <Metric label="Open invoices" value={money(stats.open)} icon={Receipt} />
-            <Metric label="Overdue" value={money(stats.overdue)} icon={AlertTriangle} tone="critical" />
-            <Metric label="Paid" value={money(stats.paid)} icon={TrendingUp} tone="success" />
-            <Metric label="Recurring" value={money(stats.mrr)} icon={CreditCard} />
-            <Metric label="P/L signal" value={money(stats.profitLoss)} icon={Landmark} tone={stats.profitLoss >= 0 ? "success" : "critical"} />
-          </div>
-
-          <div className="grid grid-cols-1 xl:grid-cols-5 gap-6">
-            <Card hover={false} className="xl:col-span-2">
-              <div className="label-eyebrow mb-2">Auto-pay readiness</div>
-              <h2 className="font-display text-3xl text-equine-ink mb-5">Payment profiles</h2>
-              <div className="grid grid-cols-2 gap-3 mb-5">
-                <Compact label="Enrolled" value={stats.autopayEnrolled} tone="success" />
-                <Compact label="Invited" value={stats.autopayInvited} tone="warning" />
-              </div>
-              <div className="space-y-3">
-                {payments.slice(0, 6).map((record) => {
-                  const data = record.data || {};
-                  const status = data.autopay_status || "not_enrolled";
-                  return (
-                    <div key={record.id} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4" data-testid={`finance-payment-${record.id}`}>
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="font-display text-xl text-equine-ink truncate">{data.owner_name}</div>
-                          <div className="text-[12px] text-equine-inkMuted">{data.provider || "manual"} - {data.customer_ref || "no customer ref"}</div>
-                        </div>
-                        <StatusPill tone={STATUS_TONE[status] || "neutral"}>{status.replace(/_/g, " ")}</StatusPill>
-                      </div>
-                    </div>
-                  );
-                })}
-                {payments.length === 0 && <SoftEmpty text="No payment profiles yet." />}
-              </div>
-            </Card>
-
-            <Card hover={false} className="xl:col-span-3">
-              <div className="label-eyebrow mb-2">Revenue pipeline</div>
-              <h2 className="font-display text-3xl text-equine-ink mb-5">Recent invoices</h2>
-              <div className="space-y-3">
-                {recentInvoices.map((invoice) => (
-                  <div key={invoice.id} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4" data-testid={`finance-invoice-${invoice.id}`}>
-                    <div className="flex flex-col lg:flex-row lg:items-center gap-3">
-                      <div className="flex-1 min-w-0">
-                        <div className="font-display text-xl text-equine-ink truncate">{invoice.owner_name || "Owner"} - {invoice.horse_name || "Horse"}</div>
-                        <div className="text-[12px] text-equine-inkMuted">Due {fmtDate(invoice.due_date)}</div>
-                      </div>
-                      <div className="font-display text-2xl text-equine-ink">{money(invoice.total)}</div>
-                      <StatusPill tone={STATUS_TONE[invoice.status] || "info"}>{invoice.status || "open"}</StatusPill>
-                    </div>
-                  </div>
-                ))}
-                {recentInvoices.length === 0 && <SoftEmpty text="No invoices yet." />}
-              </div>
-            </Card>
-          </div>
-
-          <Card hover={false} className="mt-6">
-            <div className="flex items-center justify-between gap-4 mb-5">
-              <div>
-                <div className="label-eyebrow mb-2">Expenses</div>
-                <h2 className="font-display text-3xl text-equine-ink">Recent spend</h2>
-              </div>
-              <StatusPill tone="neutral">{money(stats.expenseTotal)} tracked</StatusPill>
-            </div>
-            <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-3">
-              {recentExpenses.map((record) => {
-                const data = record.data || {};
-                return (
-                  <div key={record.id} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4" data-testid={`finance-expense-${record.id}`}>
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="font-display text-xl text-equine-ink truncate">{data.vendor}</div>
-                        <div className="text-[12px] text-equine-inkMuted capitalize">{data.category || "other"} - {fmtDate(data.spent_at)}</div>
-                      </div>
-                      <div className="font-display text-2xl text-equine-ink">{money(data.amount)}</div>
-                    </div>
-                  </div>
-                );
-              })}
-              {recentExpenses.length === 0 && <SoftEmpty text="No expenses yet." />}
-            </div>
-          </Card>
-        </>
-      )}
-    </div>
-  );
+  const { user } = useAuth() || {};
+  const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || null;
+  return <ScopedFinancialDashboard key={JSON.stringify([user?.id, barn, user?.role, user?.platform_role, user?.minor_status])} />;
 }
 
-const Metric = ({ label, value, icon: Icon, tone }) => {
-  const color = tone === "critical" ? "text-equine-clay" : tone === "success" ? "text-equine-sage" : "text-equine-ink";
-  return (
-    <div className="rounded-lg border border-equine-cloud bg-white/70 p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <div className="label-eyebrow-muted mb-2">{label}</div>
-          <div className={`font-display text-3xl text-equine-ink leading-none ${color}`}>{value}</div>
+function ScopedFinancialDashboard() {
+  const [snapshot, setSnapshot] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const scope = useOperationalContext(() => { setSnapshot(null); setError(""); setLoading(false); });
+  const { user, barnId, requestConfig, capture, locked } = scope;
+  const permitted = Boolean(user?.id && barnId && !isMinorAccount(user) && ROLE_GROUPS.financial.includes(user?.role));
+  const request = useRef(0);
+  const load = useCallback(async () => {
+    if (!permitted || locked) return;
+    const current = capture(); const sequence = ++request.current;
+    const accepts = () => current() && sequence === request.current;
+    setLoading(true); setError(""); setSnapshot(null);
+    try {
+      const today = new Date();
+      const asOf = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+      const [dashboard, payments, recurring] = await Promise.all([
+        api.get("/reports/backlog-dashboard", { ...requestConfig, params: { as_of_date: asOf } }),
+        api.get("/feature-modules/payments", requestConfig),
+        api.get("/feature-modules/recurring-billing", requestConfig),
+      ]);
+      if (!accepts()) return;
+      if (!validReport(dashboard.data?.financial) || !Array.isArray(payments.data?.records) || !Array.isArray(recurring.data?.records)) throw new Error("The financial report could not be verified.");
+      setSnapshot({ report: dashboard.data.financial, payments: payments.data.records, recurring: recurring.data.records });
+    } catch {
+      if (accepts()) setError("Could not load a complete current financial report. Refresh to try again.");
+    } finally { if (accepts()) setLoading(false); }
+  }, [permitted, locked, capture, requestConfig]);
+  useEffect(() => { load(); }, [load]);
+
+  const report = snapshot?.report;
+  const withheld = !permitted || locked || report?.status === "not_authorized";
+  return <div data-testid="financial-dashboard-page">
+    <PageHeader eyebrow="Financial" title="Financial Dashboard" subtitle="Issued service amounts, remaining balances, recorded adjustments and expenses."
+      action={<button onClick={load} disabled={withheld || loading} className="btn-secondary inline-flex items-center gap-2" data-testid="financial-dashboard-refresh"><RefreshCw className="w-4 h-4" /> Refresh</button>} />
+    {withheld ? <Card hover={false}>Financial reports are unavailable in this account or facility context.</Card>
+      : loading ? <Card hover={false}>Loading financial dashboard...</Card>
+      : error ? <Card hover={false}><div role="alert"><AlertTriangle className="w-5 h-5" />Financial dashboard unavailable. {error}</div></Card>
+      : report && <>
+        {report.status === "review_required" ? <Card hover={false}><div role="alert">Totals need review. {report.review_required_count} unresolved or incomplete report source(s); no combined balance is shown.</div></Card>
+          : report.groups.map(group => <Card key={group.currency} hover={false} className="mb-4" data-testid={`finance-currency-${group.currency}`}>
+            <h2 className="font-display text-2xl">{group.currency} · as of {report.as_of_date}</h2>
+            <div className="grid grid-cols-2 xl:grid-cols-4 gap-4 mt-3">
+              {[["Originally issued service", "issued_service_amount_cents"], ["Remaining service balance", "remaining_service_amount_cents"], ["Overdue service balance", "overdue_service_amount_cents"], ["Recorded payments", "recorded_payment_cents"], ["Recorded credits", "recorded_credit_cents"], ["Recorded refunds", "recorded_refund_cents"], ["Recorded returns", "recorded_return_cents"], ["Returned-payment fees due", "returned_payment_fee_due_cents"], ["Recorded expenses", "expense_amount_cents"]].map(([label, key]) =>
+                <div key={key} data-testid={`finance-${group.currency}-${key}`}><div className="label-eyebrow-muted">{label}</div><div className="font-display text-2xl">{reportMoney(group[key], group.currency)}</div></div>)}
+            </div>
+          </Card>)}
+        <p className="text-sm mb-5">Service balances exclude checkout fees. Recorded payments are not a processor settlement report. Profit or loss is unavailable from these records alone.</p>
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+          <Card hover={false}><h2 className="font-display text-2xl">Recent invoices</h2>
+            {report.invoice_rows.slice(0, 6).map(invoice => <div key={invoice.id} className="border-b py-3" data-testid={`finance-invoice-${invoice.id}`}>
+              <div>{invoice.invoice_number || "Invoice"} · {invoice.owner_name || "Assigned payer"}{invoice.horse_name ? ` · ${invoice.horse_name}` : ""}</div>
+              <div>Due {fmtDate(invoice.due_date)} · <StatusPill>{invoice.status}</StatusPill></div>
+              <div>Originally issued service: {reportMoney(invoice.issued_service_amount_cents, invoice.currency)}</div>
+              <div>Remaining service balance: {invoice.collection_hold ? "Needs review" : reportMoney(invoice.remaining_service_amount_cents, invoice.currency)}</div>
+            </div>)}
+            {!report.invoice_rows.length && <p>No invoices in this report.</p>}
+          </Card>
+          <Card hover={false}><h2 className="font-display text-2xl">Recent expenses</h2>
+            {report.expense_rows.slice(0, 6).map(expense => <div key={expense.id} className="border-b py-3" data-testid={`finance-expense-${expense.id}`}><div>{expense.vendor || "Expense"} · {fmtDate(expense.spent_at)}</div><div>{expense.collection_hold ? "Needs review" : reportMoney(expense.amount_cents, expense.currency)}</div></div>)}
+            {!report.expense_rows.length && <p>No expenses in this report.</p>}
+          </Card>
+          <Card hover={false}><h2 className="font-display text-2xl">Recorded payment profiles</h2>
+            <p>{snapshot.payments.filter(row => row.data?.autopay_status === "enrolled").length} loaded profile(s) marked enrolled. This does not verify a live payment provider.</p>
+            {snapshot.payments.slice(0, 6).map(row => <div key={row.id}>{row.data?.owner_name || "Assigned payer"} · {(row.data?.autopay_status || "not_enrolled").replace(/_/g, " ")}</div>)}
+          </Card>
+          <Card hover={false}><h2 className="font-display text-2xl">Recurring rules</h2><p>{snapshot.recurring.filter(row => (row.data?.status || "active") === "active").length} loaded active rule(s). Different billing intervals are not combined into monthly revenue.</p></Card>
         </div>
-        <Icon className="w-4 h-4 text-equine-lilac" />
-      </div>
-    </div>
-  );
-};
-
-const Compact = ({ label, value, tone }) => (
-  <div className="rounded-lg border border-equine-cloud bg-white/70 p-3">
-    <div className="label-eyebrow-muted mb-1">{label}</div>
-    <div className="flex items-end justify-between gap-2">
-      <div className="font-display text-3xl text-equine-ink leading-none">{value}</div>
-      <StatusPill tone={tone}>{label.toLowerCase()}</StatusPill>
-    </div>
-  </div>
-);
-
-const SoftEmpty = ({ text }) => (
-  <div className="rounded-xl border border-dashed border-equine-cloud bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
-    {text}
-  </div>
-);
+      </>}
+  </div>;
+}

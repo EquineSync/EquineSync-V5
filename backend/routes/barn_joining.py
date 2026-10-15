@@ -74,4 +74,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def decline_join_request(request_id: str, body: DeclineIn, request: Request, user=Depends(get_current_user)):
         return await _decided(await bj.decide(db, user, request_id, approve=False, reason=body.reason), user, request)
 
+    from core.transition_editor_commands import register_barn
+    register_barn(router, db, get_current_user, {**globals(), **locals()})
     return router

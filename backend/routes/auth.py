@@ -15,7 +15,7 @@ import bcrypt
 import jwt as pyjwt
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Response, APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr
 
@@ -193,6 +193,14 @@ def user_safe(user: dict) -> dict:
 
 async def user_safe_with_context(db, user: dict) -> dict:
     safe = user_safe(user)
+    from core.billing_responsibility import capabilities
+    try:
+        safe["billing_capabilities"] = await capabilities(db, user)
+    except Exception:
+        # A billing projection outage must not prevent signing in. Its own
+        # endpoints still enforce current authority and the UI offers retry.
+        safe["billing_capabilities"] = {"manage_invoices": False, "manage_responsibilities": False,
+                                        "my_bills": False, "review_responsibility": False, "unavailable": True}
     role = (safe.get("role") or "").strip().lower()
     # The Settings account card shows the barn's name, falling back to its id;
     # the response never carried the name, so production showed the id.
@@ -952,7 +960,12 @@ def build_router(db) -> APIRouter:
         return {"ok": True}
 
     @router.get("/auth/me")
-    async def me(user=Depends(get_current_user)):
+    async def me(response: Response, user=Depends(get_current_user)):
+        # This identity is request-specific even when the URL is unchanged.
+        # Browser Back must not reuse a former account's private cache entry.
+        response.headers["Cache-Control"] = "no-store, private"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Vary"] = "Authorization, X-Active-Barn"
         # Phase Admin-4b (additive): expose a generic `facility_status`
         # so the frontend can render a "Facility unavailable" banner
         # for soft-disabled barns. Other fields unchanged.

@@ -6,6 +6,8 @@ import { useAuth } from "../context/AuthContext";
 import { activeBarn } from "../lib/api";
 import { toast } from "sonner";
 import ProfileMenu from "./ProfileMenu";
+import { InputRecoveryProvider, useInputRecovery } from "../context/InputRecoveryContext";
+import { requestRecoveryLeave } from "../lib/recoveryLifecycle";
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ activeBarn: { get: jest.fn(), set: jest.fn() } }));
@@ -79,6 +81,38 @@ test("failed sign out stays in place and reports error", async () => {
   await interaction.click(screen.getByRole("menuitem", { name: "Sign out" }));
   expect(screen.getByTestId("location")).toHaveTextContent("/horses");
   expect(toast.error).toHaveBeenCalledWith("Could not sign out. Please try again.");
+});
+test.each(["Save draft", "Stay"])("sign-out recovery dialog accepts %s after closing the profile menu", async (choice) => {
+  let unfinished = true;
+  const flush = jest.fn().mockResolvedValue(true);
+  const endSession = jest.fn(async () => { unfinished = false; return true; });
+  auth.logout.mockImplementation(() => requestRecoveryLeave(endSession));
+  function UnfinishedEditor() {
+    const recovery = useInputRecovery();
+    React.useEffect(() => recovery.register("signout-form", {
+      label: "Invoice", dirty: () => unfinished, flush,
+      submit: jest.fn().mockResolvedValue(false), discard: jest.fn(),
+    }), [recovery]);
+    return <input aria-label="Unfinished invoice" defaultValue="Preserve this input" />;
+  }
+  render(<MemoryRouter initialEntries={["/billing"]}><InputRecoveryProvider>
+    <ProfileMenu /><UnfinishedEditor /><Location />
+  </InputRecoveryProvider></MemoryRouter>);
+  const interaction = await openMenu();
+  await interaction.click(screen.getByRole("menuitem", { name: "Sign out" }));
+  expect(await screen.findByRole("alertdialog")).toBeVisible();
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  await interaction.click(screen.getByRole("button", { name: choice, exact: true }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+  expect(screen.getByRole("textbox", { name: "Unfinished invoice" })).toHaveValue("Preserve this input");
+  if (choice === "Save draft") {
+    expect(flush).toHaveBeenCalledTimes(1); expect(endSession).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("location")).toHaveTextContent("/login");
+  } else {
+    expect(flush).not.toHaveBeenCalled(); expect(endSession).not.toHaveBeenCalled();
+    expect(screen.getByTestId("location")).toHaveTextContent("/billing");
+    expect(screen.getByRole("button", { name: "Open profile menu" })).toBeEnabled();
+  }
 });
 async function chooseSecondContext() {
   auth.user = { ...member, barns }; show();

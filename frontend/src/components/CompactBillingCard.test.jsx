@@ -20,7 +20,7 @@ test("compact amount/dates/issuer link to full bills without a viewed or payment
   expect(await screen.findByText("$127.00")).toBeInTheDocument();
   expect(screen.getByText("Overdue: $105.00")).toBeInTheDocument();
   expect(screen.getByText("Next due: 2026-10-12")).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "View bills" })).toHaveAttribute("href", "/owner-portal#billing");
+  expect(screen.getByRole("link", { name: "View bills" })).toHaveAttribute("href", "/my-bills");
   expect(api.get).toHaveBeenCalledTimes(1);
   expect(api.get.mock.calls[0][0]).toBe("/billing/my-summary");
   expect(api.post).not.toHaveBeenCalled();
@@ -77,4 +77,14 @@ test("removing current financial authority clears already displayed content imme
   mockUser = { ...mockUser, minor_status: "unknown" };
   rerender(view());
   expect(screen.queryByText("$127.00")).not.toBeInTheDocument();
+});
+
+
+test("mixed staff with current personal authority uses only the personal summary", async () => {
+  mockUser = { ...mockUser, role: "barn_manager", minor_status: "adult", billing_capabilities: { my_bills: true, manage_invoices: true } };
+  api.get.mockResolvedValue({ data: payload() });
+  render(view());
+  await screen.findByText("$127.00");
+  expect(api.get.mock.calls.map((call) => call[0])).toEqual(["/billing/my-summary"]);
+  expect(screen.getByRole("link", { name: "View bills" })).toHaveAttribute("href", "/my-bills");
 });
