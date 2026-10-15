@@ -10,6 +10,7 @@ import { normalizeInvoiceForDisplay, isPastDue, statusTone } from "../lib/invoic
 import ConnectStatusPanel from "../components/ConnectStatusPanel";
 import BarnCatalogCard from "../components/BarnCatalogCard";
 import BarnRecurringChargesCard from "../components/BarnRecurringChargesCard";
+import { invoiceDraftSubtotal, validateInvoiceDraftLine } from "../lib/invoiceDraftLines";
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
 const isInvoiceDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "") && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
@@ -172,7 +173,7 @@ function QuickAdd({ items, onAdd, onCreate, onDelete }) {
 
 // B4 prep (29 Sep 2026) rewritten to the founder's 30 Sep notes: issue date
 // and due date, quick-add lines, Save draft and Send as separate acts.
-const emptyLine = () => ({ description: "", amount: "" });
+const emptyLine = (placeholder = false) => ({ id: sendRequestId(), description: "", quantity: "1", unit_amount: "", placeholder });
 
 function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
   const [open, setOpen] = useState(false);
@@ -180,7 +181,8 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
   const [horses, setHorses] = useState([]);
   const [quickItems, setQuickItems] = useState([]);
   const [form, setForm] = useState({ owner_id: "", horse_id: "", issue_date: todayIso(), due_date: "", notes: "" });
-  const [lines, setLines] = useState([emptyLine()]);
+  const [lines, setLines] = useState([emptyLine(true)]);
+  const [showLineErrors, setShowLineErrors] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
 
@@ -193,20 +195,31 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
   }, [open, catalogVersion]);
 
   const ownerHorses = horses.filter((h) => !form.owner_id || h.owner_id === form.owner_id || h.primary_owner_id === form.owner_id || (h.owner_user_ids || []).includes(form.owner_id));
-  const subtotal = lines.reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
+  const lineResults = lines.map(validateInvoiceDraftLine);
+  const subtotal = invoiceDraftSubtotal(lineResults);
   const payerName = payers.find((p) => p.id === form.owner_id)?.full_name;
 
   const addQuick = (items) => {
-    const fresh = items.map((i) => ({ description: i.description, amount: String(i.unit_amount), catalog_item_id: i.id }));
-    setLines((prev) => [...prev.filter((l) => l.description.trim() || l.amount), ...fresh]);
+    const fresh = items.map((i) => ({ ...emptyLine(), description: i.description, unit_amount: String(i.unit_amount), catalog_item_id: i.id }));
+    // Replace only the untouched starter row. Incomplete rows the person
+    // actually added or edited remain visible and must be fixed or removed.
+    setLines((prev) => [...prev.filter((l) => !l.placeholder), ...fresh]);
   };
+  const editLine = (id, field, value) => setLines((prev) => prev.map((line) => line.id === id ? { ...line, [field]: value, placeholder: false } : line));
   const createQuick = async (body) => { await api.post("/invoices/quick-items", body); await loadQuick(); };
   const deleteQuick = async (id) => { await api.delete(`/invoices/quick-items/${id}`); await loadQuick(); };
 
-  const reset = () => { setForm({ owner_id: "", horse_id: "", issue_date: todayIso(), due_date: "", notes: "" }); setLines([emptyLine()]); setOpen(false); };
+  const reset = () => { setForm({ owner_id: "", horse_id: "", issue_date: todayIso(), due_date: "", notes: "" }); setLines([emptyLine(true)]); setShowLineErrors(false); setOpen(false); };
 
   const submit = async (mode) => {
-    const items = lines.filter((l) => l.description.trim() && Number(l.amount) > 0).map((l) => ({ description: l.description.trim(), quantity: 1, unit_amount: Number(l.amount), amount: Number(l.amount), ...(l.catalog_item_id ? { catalog_item_id: l.catalog_item_id } : {}) }));
+    setShowLineErrors(true);
+    if (lineResults.some((r) => !r.item) || !lines.length || subtotal === null) {
+      setError("Correct the invoice lines below or remove an unwanted line before saving. No lines have been discarded.");
+      return;
+    }
+    // Quantity and price are the inputs. The server computes each amount and
+    // the saved invoice total; never send a stale client line-total override.
+    const items = lineResults.map((r) => r.item);
     if (!form.owner_id || (mode === "send" && !form.due_date) || items.length === 0) { setError("Choose who to bill and at least one line with an amount. A due date is required before sending."); return; }
     setSaving(true);
     setError(null);
@@ -226,7 +239,8 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
         toast.success(`Draft ${created.invoice_number || ""} saved. It is not sent yet.`.replace(/\s+/g, " "));
       }
     } catch (err) {
-      setError(err?.response?.data?.detail || "Could not save the invoice.");
+      const detail = err?.response?.data?.detail;
+      setError(typeof detail === "string" ? detail : Array.isArray(detail) ? detail.map((e) => e.msg).join(" ") : "Could not save the invoice.");
     } finally { setSaving(false); }
   };
 
@@ -236,7 +250,7 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
     <div className="mb-8" data-testid="new-invoice">
       <button type="button" onClick={() => setOpen((v) => !v)} className="btn-secondary text-[12.5px]" data-testid="new-invoice-toggle">{open ? "Close" : "New invoice"}</button>
       {open && (
-        <form onSubmit={(e) => { e.preventDefault(); submit("send"); }} className="mt-4 grid grid-cols-1 md:grid-cols-4 gap-3 rounded-xl border border-equine-hairline p-4" data-testid="new-invoice-form">
+        <form noValidate onSubmit={(e) => { e.preventDefault(); submit("send"); }} className="mt-4 grid grid-cols-1 md:grid-cols-4 gap-3 rounded-xl border border-equine-hairline p-4" data-testid="new-invoice-form">
           <div className="md:col-span-2">
             <span className={label}>Bill to</span>
             <select value={form.owner_id} onChange={(e) => setForm({ ...form, owner_id: e.target.value, horse_id: "" })} className={input} data-testid="new-invoice-owner">
@@ -262,15 +276,35 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
           <div className="md:col-span-2 flex items-end">
             <QuickAdd items={quickItems} onAdd={addQuick} onCreate={createQuick} onDelete={deleteQuick} />
           </div>
-          {lines.map((l, i) => (
-            <React.Fragment key={i}>
-              <input value={l.description} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, description: e.target.value } : x)))} placeholder="Line item (e.g. Board, October)" className={`${input} md:col-span-3`} data-testid={`new-invoice-line-desc-${i}`} />
-              <input type="number" min="0.01" step="0.01" value={l.amount} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, amount: e.target.value } : x)))} placeholder="Amount (USD)" className={input} data-testid={`new-invoice-line-amount-${i}`} />
-            </React.Fragment>
-          ))}
+          {lines.map((l, i) => {
+            const result = lineResults[i];
+            const errors = showLineErrors ? result.errors : {};
+            return (
+              <fieldset key={l.id} className="md:col-span-4 grid grid-cols-2 md:grid-cols-6 gap-3 border border-equine-hairline rounded-lg p-3" data-testid={`new-invoice-line-${i}`}>
+                <legend className="text-[12px] px-1">Line {i + 1}</legend>
+                <label className="col-span-2 md:col-span-3"><span className={label}>Description</span>
+                  <input aria-label={`Line ${i + 1} description`} aria-invalid={Boolean(errors.description)} aria-describedby={errors.description ? `line-${l.id}-description-error` : undefined} value={l.description} onChange={(e) => editLine(l.id, "description", e.target.value)} placeholder="Board, October" className={input} data-testid={`new-invoice-line-desc-${i}`} />
+                  {errors.description && <span id={`line-${l.id}-description-error`} className="text-equine-clay text-[12px]">{errors.description}</span>}
+                </label>
+                <label><span className={label}>Quantity</span>
+                  <input aria-label={`Line ${i + 1} quantity`} aria-invalid={Boolean(errors.quantity)} aria-describedby={errors.quantity ? `line-${l.id}-quantity-error` : undefined} type="number" min="0" step="any" value={l.quantity} onChange={(e) => editLine(l.id, "quantity", e.target.value)} className={input} data-testid={`new-invoice-line-quantity-${i}`} />
+                  {errors.quantity && <span id={`line-${l.id}-quantity-error`} className="text-equine-clay text-[12px]">{errors.quantity}</span>}
+                </label>
+                <label><span className={label}>Unit price (USD)</span>
+                  <input aria-label={`Line ${i + 1} unit price in USD`} aria-invalid={Boolean(errors.unit_amount)} aria-describedby={errors.unit_amount ? `line-${l.id}-price-error` : undefined} type="number" min="0" step="0.01" value={l.unit_amount} onChange={(e) => editLine(l.id, "unit_amount", e.target.value)} className={input} data-testid={`new-invoice-line-amount-${i}`} />
+                  {errors.unit_amount && <span id={`line-${l.id}-price-error`} className="text-equine-clay text-[12px]">{errors.unit_amount}</span>}
+                </label>
+                <div className="col-span-2 md:col-span-1"><span className={label}>Line total</span>
+                  <output aria-label={`Line ${i + 1} total`} className="block py-2.5" data-testid={`new-invoice-line-total-${i}`}>{result.cents === null ? "—" : money(result.cents / 100)}</output>
+                  <button type="button" onClick={() => setLines((prev) => prev.filter((line) => line.id !== l.id))} className="text-[12px] underline min-h-[44px]" aria-label={`Remove line ${i + 1}`} data-testid={`new-invoice-remove-line-${i}`}>Remove line</button>
+                </div>
+                {errors.amount && <p className="col-span-2 md:col-span-6 text-equine-clay text-[12px]">{errors.amount}</p>}
+              </fieldset>
+            );
+          })}
           <div className="md:col-span-4 flex items-center justify-between gap-3 flex-wrap">
             <button type="button" onClick={() => setLines([...lines, emptyLine()])} className="text-[12.5px] text-equine-inkMuted underline" data-testid="new-invoice-add-line">Add a line</button>
-            <div className="text-[13px] text-equine-inkMuted">Subtotal {money(subtotal)} · the owner pays this plus the platform service fee</div>
+            <div className="text-[13px] text-equine-inkMuted" data-testid="new-invoice-subtotal">Subtotal {subtotal === null ? "—" : money(subtotal)} · the owner pays this plus the platform service fee</div>
           </div>
           <textarea value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Notes to the owner (optional)" rows={2} className={`${input} md:col-span-4`} data-testid="new-invoice-notes" />
           {error && <div className="md:col-span-4 text-[12.5px] text-equine-clay" role="alert" data-testid="new-invoice-error">{error}</div>}

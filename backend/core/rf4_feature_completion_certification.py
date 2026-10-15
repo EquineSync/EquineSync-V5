@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import Dict, Iterable, List
 
 
@@ -117,6 +118,46 @@ def _contains_all(source: str, needles: Iterable[str]) -> bool:
     return all(needle in source for needle in needles)
 
 
+def _bounded_ai_draft_navigation(role_navigation: str, app_routes: str, ai_automation: str) -> bool:
+    """Recognize the implemented review workflow, not the old module shell.
+
+    The accepted intuitive-reachability requirement makes this workflow
+    discoverable for its existing route-authorized roles. These are source
+    checks, supplemented by roleNavigation/AiAutomation component tests; they
+    neither promote RF4's readiness classification nor authorize providers.
+    """
+    permitted_menus = {
+        "FACILITY_ADMIN_NAVIGATION", "MANAGER_NAVIGATION", "TRAINER_NAVIGATION",
+        "BARN_OWNER_NAVIGATION", "OWNER_NAVIGATION", "INDIVIDUAL_OWNER_NAVIGATION",
+    }
+    menus = re.findall(r"export const (\w+_NAVIGATION) = \[(.*?)^\];", role_navigation, re.M | re.S)
+    ai_menus = {name for name, body in menus if '"/ai-automation"' in body}
+    entry = 'item("/ai-automation", "AI Drafts", "sparkles")'
+    if ai_menus != permitted_menus or role_navigation.count('"/ai-automation"') != len(permitted_menus):
+        return False
+    if any(body.count(entry) != 1 for name, body in menus if name in permitted_menus):
+        return False
+    role_group = re.search(r"aiDraftWorkflow:\s*\[([^\]]+)\]", app_routes)
+    if not role_group or set(re.findall(r'"([a-z_]+)"', role_group[1])) != {
+        "admin", "barn_owner", "barn_manager", "trainer", "horse_owner",
+    }:
+        return False
+    return (
+        'import AiAutomation from "./pages/AiAutomation";' in app_routes
+        and '<Route path="/ai-automation" element={permit(<AiAutomation />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)} />' in app_routes
+        and _contains_all(ai_automation, [
+            'api.get("/ai/draft-jobs?limit=',
+            'api.post(`/ai/draft-jobs/${job.id}/review`',
+            'api.post(`/ai/draft-jobs/${job.id}/official-save`',
+            "expected_output_version: job.output_version",
+            "before anything is approved", "review-first automation item",
+            "ai-draft-official-save-checkbox-",
+        ])
+        and "FeatureWorkspace" not in ai_automation
+        and "auto_apply" not in ai_automation
+    )
+
+
 def _module_keys_from_backlog(root: Path) -> List[str]:
     backend_path = root / "backend"
     import sys
@@ -174,12 +215,12 @@ def build_rf4_certification(root: Path = ROOT) -> Dict[str, object]:
             if "FeatureWorkspace" not in role_navigation
             and "/mobile-readiness" not in role_navigation
             and "/group-messaging" not in role_navigation
-            and "/ai-automation" not in role_navigation
             and "/staff-tasks" not in role_navigation
+            and _bounded_ai_draft_navigation(role_navigation, app_routes, ai_automation)
             else "blocked",
             classification="live",
-            evidence="Role navigation uses curated role-home/core workflow links rather than the old generic feature-module menu.",
-            next_action="RF17 should decide whether direct readiness URLs stay reachable or move under Admin Setup.",
+            evidence="Role navigation suppresses generic feature shells. AI Drafts links only existing route-authorized roles to the concrete, version-bound review workflow; its readiness classification and provider gates are unchanged.",
+            next_action="Retain role and review-boundary tests; other readiness URLs remain subject to RF17 visibility rules. This source check is not deployment or provider-readiness proof.",
         ),
         CertificationRow(
             key="direct_route_inventory_classified",

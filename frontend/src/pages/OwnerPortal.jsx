@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { api, fmtDate } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Logo } from "../components/Logo";
@@ -63,6 +64,14 @@ const ownerLedgerMessage = (payload) => {
 
 export default function OwnerPortal() {
   const { user } = useAuth();
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash === "#billing") {
+      const target = document.getElementById("billing");
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.({ block: "start" });
+    }
+  }, [hash, user?.id, user?.barn_id]);
   const isOwner = user?.role === "horse_owner";
   const isPayer = isBillingPayer(user);  // FD-2026-10-02-41: owners and parents; never a minor account
   const usesOwnerSafeHorseList = OWNER_PORTAL_HORSE_ROLES.has(user?.role);
@@ -214,7 +223,7 @@ export default function OwnerPortal() {
       {isOwner && <OwnerCareRemindersCard className="mb-8" />}
 
       {/* ───── Billing (owner only) — Phase 7D-1 ────────────────────────── */}
-      {isPayer && <OwnerBillingCard />}
+      {isPayer && <section id="billing" aria-label="Your bills" tabIndex={-1}><OwnerBillingCard key={`${user.id}:${user.barn_id || "primary"}`} /></section>}
 
       {/* ───── Provider invoices (FD-2026-09-28-39): pay vets and farriers ── */}
       {isOwner && <OwnerProviderInvoicesCard className="mb-8" />}

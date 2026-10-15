@@ -38,8 +38,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any, Dict, List, Literal, Optional
 
 import stripe
@@ -97,9 +99,9 @@ class LineItem(BaseModel):
     model_config = ConfigDict(extra="allow")
     description: Optional[str] = None
     label: Optional[str] = None        # legacy alias for description
-    quantity: Optional[float] = None
-    unit_amount: Optional[float] = None
-    amount: Optional[float] = None
+    quantity: Optional[Decimal] = None
+    unit_amount: Optional[Decimal] = None
+    amount: Optional[Decimal] = None
 
 
 class InvoiceActionBody(BaseModel):
@@ -139,8 +141,8 @@ class InvoiceIn(BaseModel):
     issue_date: Optional[str] = None
     status: str = "open"  # open, paid, overdue, draft
     notes: Optional[str] = None
-    discount: float = 0.0   # absolute amount, clamped to 0..subtotal
-    tax_rate: float = 0.0   # percentage applied to (subtotal - discount)
+    discount: float = Field(0.0, allow_inf_nan=False)   # absolute amount, clamped to 0..subtotal
+    tax_rate: float = Field(0.0, allow_inf_nan=False)   # percentage applied to (subtotal - discount)
 
     @field_validator("due_date")
     @classmethod
@@ -365,10 +367,12 @@ async def resolve_catalog_lines(db, user, items: List[Dict[str, Any]]) -> List[D
         if not item or not item["active"]:
             out.append(li)
             continue
-        qty = float(li.get("quantity") or 1)
-        unit = _money(item["unit_amount"])
-        out.append({**li, "description": item["description"], "quantity": qty, "unit_amount": unit,
-                    "amount": _money(qty * unit)})
+        # Re-price the quantity, never carry a previously computed amount as
+        # an override. The same exact-cent policy applies as manual entry.
+        out.append(_normalize_line(LineItem(**{
+            **li, "description": item["description"], "quantity": li.get("quantity") if li.get("quantity") is not None else 1,
+            "unit_amount": item["unit_amount"], "amount": None,
+        })))
     return out
 
 
@@ -501,25 +505,73 @@ def invoice_delivery_state(inv: Dict[str, Any]) -> str:
     return "open"
 
 
+def _finite_decimal(value, label: str) -> Decimal:
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise HTTPException(422, f"{label} must be a valid finite number") from None
+    if not number.is_finite():
+        raise HTTPException(422, f"{label} must be a valid finite number")
+    return number
+
+
+def _exact_usd_amount(value: Decimal, label: str) -> float:
+    """Persist exact cents through the existing numeric response/storage shape.
+
+    DES-10 does not select a universal rounding rule. Quantity-priced lines
+    with fractional cents are held until a governed policy is configured.
+    Existing fixed-amount, tax and discount rounding is not redefined here.
+    """
+    if value.copy_abs() > Decimal("90071992547409.91"):
+        raise HTTPException(422, f"{label} is too large to save accurately")
+    if value != value.quantize(Decimal("0.01")):
+        raise HTTPException(422, f"{label} has fractional cents; adjust the quantity or unit price because no rounding policy is configured")
+    result = float(value)
+    if not math.isfinite(result) or Decimal(str(result)) != value:
+        raise HTTPException(422, f"{label} has more precision than can be saved")
+    return result
+
+
 def _line_amount(li: LineItem) -> float:
-    """Resolve a single line's amount; legacy {amount} wins, else quantity×unit_amount."""
-    for name, val in (("quantity", li.quantity), ("unit_amount", li.unit_amount), ("amount", li.amount)):
-        if val is not None and float(val) < 0:
-            raise HTTPException(422, f"Line item {name} cannot be negative")
-    if li.amount is not None:
-        amt = float(li.amount)
-    elif li.quantity is not None and li.unit_amount is not None:
-        amt = float(li.quantity) * float(li.unit_amount)
-    else:
-        raise HTTPException(422, "Each line item needs 'amount', or both 'quantity' and 'unit_amount'")
-    return _money(amt)
+    values = {name: _finite_decimal(val, f"Line item {name}") for name, val in
+              (("quantity", li.quantity), ("unit_amount", li.unit_amount), ("amount", li.amount)) if val is not None}
+    for name, value in values.items():
+        if value < 0 or (name == "quantity" and value == 0):
+            raise HTTPException(422, f"Line item {name} must be {'greater than zero' if name == 'quantity' else 'nonnegative'}")
+    if li.quantity is not None or li.unit_amount is not None:
+        if li.quantity is None or li.unit_amount is None:
+            raise HTTPException(422, "A quantity-priced line needs both quantity and unit price")
+        quantity = values["quantity"]
+        numeric_quantity = float(quantity)
+        if not math.isfinite(numeric_quantity) or Decimal(str(numeric_quantity)) != quantity:
+            raise HTTPException(422, "Line item quantity has more precision than can be saved")
+        _exact_usd_amount(values["unit_amount"], "Unit price")
+        with localcontext() as context:
+            context.prec = 50
+            amount = quantity * values["unit_amount"]
+            result = _exact_usd_amount(amount, "Line total")
+        if li.amount is not None and values["amount"] != amount:
+            raise HTTPException(422, "Line amount does not match quantity multiplied by unit price")
+        return result
+    if li.amount is None:
+        raise HTTPException(422, "Each line item needs an amount, or both quantity and unit price")
+    # Backward-compatible fixed-amount representation. Existing recorded
+    # fixed amounts are not silently reinterpreted as quantity-priced lines.
+    fixed = float(values["amount"])
+    if not math.isfinite(fixed):
+        raise HTTPException(422, "Line amount is too large to save accurately")
+    return _exact_usd_amount(Decimal(str(_money(fixed))), "Line amount")
 
 
 def _normalize_line(li: LineItem) -> dict:
     d = li.model_dump(exclude_none=True)  # keeps legacy/extra keys
     d["amount"] = _line_amount(li)
-    if d.get("description") is None and d.get("label") is not None:
-        d["description"] = d["label"]  # mirror for clarity; original key preserved
+    description = (li.description or li.label or "").strip()
+    if not description:
+        raise HTTPException(422, "Each line item needs a description")
+    d["description"] = description  # original legacy label is preserved
+    d["quantity"] = float(li.quantity) if li.quantity is not None else 1
+    d["unit_amount"] = float(li.unit_amount) if li.unit_amount is not None else d["amount"]
     return d
 
 
@@ -531,15 +583,20 @@ def compute_money(items, discount, tax_rate):
     carrying a numeric ``amount``. Returns
     ``(subtotal, discount, tax_rate, tax_amount, total)``.
     """
-    if discount is not None and float(discount) < 0:
+    discount_value = _finite_decimal(discount if discount is not None else 0, "Discount")
+    tax_rate_value = _finite_decimal(tax_rate if tax_rate is not None else 0, "Tax rate")
+    if discount_value < 0:
         raise HTTPException(422, "Discount cannot be negative")
-    if tax_rate is not None and float(tax_rate) < 0:
+    if tax_rate_value < 0:
         raise HTTPException(422, "Tax rate cannot be negative")
-    subtotal = _money(sum(float(li["amount"]) for li in items))
-    disc = _money(min(float(discount or 0), subtotal))  # clamp 0..subtotal
-    rate = float(tax_rate or 0)
+    subtotal_value = sum((_finite_decimal(li["amount"], "Line amount") for li in items), Decimal(0))
+    subtotal = _exact_usd_amount(subtotal_value, "Subtotal")
+    disc = _money(min(float(discount_value), subtotal))  # existing legacy clamp/rounding contract
+    rate = float(tax_rate_value)
+    if not math.isfinite(rate):
+        raise HTTPException(422, "Tax rate must be a valid finite number")
     tax_amount = _money((subtotal - disc) * rate / 100.0)
-    total = _money(subtotal - disc + tax_amount)
+    total = _exact_usd_amount(subtotal_value - Decimal(str(disc)) + _finite_decimal(tax_amount, "Tax amount"), "Total")
     return subtotal, disc, rate, tax_amount, total
 
 
@@ -570,6 +627,8 @@ async def ensure_billing_indexes(db) -> None:
 
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
     router = APIRouter(tags=["billing"])
+    from routes.billing_summary import build_router as build_summary_router
+    router.include_router(build_summary_router(db=db, get_current_user=get_current_user))
 
     def _minor_status_from_age(age) -> str:
         try:
