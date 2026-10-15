@@ -18,7 +18,7 @@ Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptanc
 | Access rule | unchanged: a signed-in user without a valid `platform_role` sees `AdminForbidden` here, whatever the redirect says; navigation on success is explicit |
 | Backend, routes, policy | unchanged |
 
-## Acceptance cases → tests (`frontend/src/pages/admin/AdminLogin.test.jsx`, 31 cases)
+## Acceptance cases → tests (`frontend/src/pages/admin/AdminLogin.test.jsx`, 35 page cases, plus 2 integration cases in `frontend/src/context/AuthContext.deviceToken.test.jsx`)
 
 | Case | Result |
 |---|---|
@@ -75,3 +75,13 @@ Founder acceptance of P01-C, ADM-003 completion (part 2 remains), APG-01 closure
 | R-415-01 (P2) Start over enabled during a pending verification left a disabled credentials form while the earlier request could still establish a session and navigate | `startOver()` returns while `submitting`; the button is `disabled={submitting}`; AL-14..AL-17 with deferred responses |
 | R-415-02 (P3) "the server is always asked for the code" and "no trusted-device skip" overstated the change | comment, packet, backlog and handoff now say: no remember-device control and `remember_device=false` when challenged; the unchanged `AuthContext.login` still forwards a saved device token the server may accept; policy is P01-D / D-03. `AuthContext.deviceToken.test.jsx` pins the forwarded token |
 | Pack | `reviews/codex_pr415_rework_0fc1595_2026-10-15/` |
+
+## Review, merge and acceptance (15 Oct 2026)
+
+| Item | Value |
+|---|---|
+| Codex | REWORK R-415-01/02 at `0fc1595`; **APPROVED at `8c3d40d`** (#415). Packs: `reviews/codex_pr415_rework_0fc1595_2026-10-15/`, `reviews/codex_pr415_approval_8c3d40d_2026-10-15/` |
+| Merge | squash auto-merge pinned to `8c3d40d` after the Founder's GitHub approval; merged as `353c200`, single parent `ba6fc64`, `git diff 8c3d40d 353c200` empty |
+| Founder | "Founder accepts P01-C / ADM-003 part 1 at 8c3d40d within the reviewed scope and documented local-test limitations" (15 Oct 2026), recorded as D-19. ADM-003 stays in progress; part 2 is P01-D (D-03) |
+| N-415-01 | the acceptance heading above corrected from "31 cases" to 35 page cases plus 2 integration cases |
+| Not implied | ADM-003 completion, APG-01 closure, D-03, staging verification, production promotion |

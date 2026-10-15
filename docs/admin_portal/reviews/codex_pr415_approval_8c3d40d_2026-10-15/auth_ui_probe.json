@@ -1,0 +1,26 @@
+{
+  "source": "8c3d40de709a8fd76e891c329bde8e508be680d4",
+  "network": "none",
+  "cases": [
+    {
+      "name": "uppercase_login_redirect",
+      "helper_target": "/admin/portal/LOGIN",
+      "final_route": "dashboard",
+      "blocks_login": false
+    },
+    {
+      "name": "start_over_during_pending_verification",
+      "back_enabled": false,
+      "credentials_visible_after_back": false,
+      "mfa_submit_disabled": true,
+      "late_result_creates_session_and_navigates": true
+    },
+    {
+      "name": "start_over_after_retryable_failure",
+      "enabled_before_verification": true,
+      "disabled_during_verification": true,
+      "enabled_after_failure": true,
+      "returns_to_credentials_and_clears_error": true
+    }
+  ]
+}

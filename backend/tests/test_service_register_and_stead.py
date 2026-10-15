@@ -164,6 +164,8 @@ def test_repository_holds_no_stead_component():
                "docs/admin_portal/reviews/codex_pr403_approval_de7124c_2026-10-13/preservation_review.py",
                "docs/admin_portal/reviews/codex_pr403_approval_de7124c_2026-10-13/preservation_review.json",
                "docs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/jest_summary.json",
+               "docs/admin_portal/reviews/codex_pr415_approval_8c3d40d_2026-10-15/jest_summary.json",
+               "docs/admin_portal/reviews/codex_pr415_approval_8c3d40d_2026-10-15/artifact_and_r41502_review.json",
                "docs/admin_portal/reviews/codex_pr403_approval_de7124c_2026-10-13/"
                "EquineSync_PR403_Codex_Approval_de7124c_Evidence_2026-10-13.json",
                # the authorized implementation (FD-2026-09-20-29)

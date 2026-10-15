@@ -4,13 +4,12 @@
 Gate: APG-01 / review checklists RV-02, RV-B, RV-D, RV-H, RV-I, RV-04, RV-05, RV-07, RV-08
 Task: ADM-003 Complete Founder admin MFA login and privileged policy (part 1 of 2)
 Owner: Claude Code builds; Codex reviews. Accountable: Founder.
-Status: BUILT 15 Oct 2026 on the Founder's instruction of 15 Oct ("complete the
-  admin MFA challenge, honor safe internal redirects, and add regression tests
-  for successful and failed sign-in flows. Preserve existing access
-  restrictions. Leave mandatory MFA enrollment and step-up policy to P01-D and
-  decision D-03"); Codex REWORK R-415-01 (Start over during a pending
-  verification) and R-415-02 (trusted-device wording) at 0fc1595 applied; in
-  Codex delta review. Packet row: APG-00_FIXTURES.md §3 (P01-C, small / high).
+Status: COMPLETE for part 1. Built 15 Oct 2026 on the Founder's instruction of 15 Oct;
+  Codex REWORK R-415-01/02 at 0fc1595 applied; Codex APPROVED at 8c3d40d (#415);
+  merged as 353c200 (tree identical to 8c3d40d); Founder accepted 15 Oct 2026
+  within the reviewed scope and documented local-test limitations (D-19).
+  ADM-003 stays in progress: part 2 is P01-D (D-03). Packet row:
+  APG-00_FIXTURES.md §3 (P01-C, small / high).
 
 Problem (APG-00 findings S9 and F-06-12):
   frontend/src/pages/admin/AdminLogin.jsx could not complete an MFA challenge:
