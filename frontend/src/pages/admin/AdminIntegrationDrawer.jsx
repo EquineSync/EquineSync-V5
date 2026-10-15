@@ -86,9 +86,24 @@ export default function AdminIntegrationDrawer({ slug, onClose }) {
                 </div>
                 <dl className="mt-3 grid grid-cols-2 gap-y-2 text-[12.5px]">
                   <dt className="text-equinesync-graphite/55">Configured</dt>
-                  <dd className="text-equinesync-graphite">{detail.configured ? "Yes" : "No"}</dd>
+                  <dd className="text-equinesync-graphite">
+                    {detail.configured === null || detail.configured === undefined ? "unknown" : detail.configured ? "Yes" : "No"}
+                  </dd>
                   <dt className="text-equinesync-graphite/55">Health</dt>
-                  <dd className="text-equinesync-graphite">{detail.status_label}</dd>
+                  <dd className="text-equinesync-graphite" data-testid="integration-detail-health">{detail.status_label}</dd>
+                  {detail.observed && (
+                    <>
+                      <dt className="text-equinesync-graphite/55">Observed</dt>
+                      <dd className="text-equinesync-graphite" data-testid="integration-detail-observed">
+                        {detail.observed.status === "ok"
+                          ? (detail.observed.last_valid_observation_at
+                              ? `last valid ${formatTs(detail.observed.last_valid_observation_at)}`
+                              : "none recorded")
+                          : "unavailable"}
+                        {detail.observed.basis ? ` — ${detail.observed.basis}` : ""}
+                      </dd>
+                    </>
+                  )}
                   {detail.last_successful_event_at !== undefined && (
                     <>
                       <dt className="text-equinesync-graphite/55">Last event</dt>

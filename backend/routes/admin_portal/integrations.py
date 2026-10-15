@@ -25,6 +25,8 @@ from fastapi import Depends, HTTPException, Request
 from core import audit
 from core.permissions import platform_role, require_platform_role
 
+from ._observations import UNAVAILABLE, MetricSet, health_label, observation
+
 
 # ----------------------------------------------------------------------
 # Module-level constants — promoted from build_router closure scope so
@@ -64,29 +66,38 @@ def register(router, ctx) -> None:
     get_current_user = ctx.get_current_user
     logger = ctx.logger
 
+    INTEGRATION_LABELS = {
+        "stripe": "Stripe (Payments)",
+        "resend": "Resend (Transactional Email)",
+        "webhooks": "Inbound Webhooks",
+        "jobs": "Background Jobs",
+    }
+
     async def _integration_status(slug: str) -> Dict[str, Any]:
         """Compute safe derived status for a static integration slug.
         Never returns secrets, raw env values, webhook URLs, or
-        Stripe-shaped IDs."""
+        Stripe-shaped IDs.
+
+        ADM-009 / P01-G: ``configured`` (a key or flag is present) is kept
+        apart from ``observed`` (what the portal could actually read). The
+        label is "healthy" only when the integration is configured, the
+        observation query succeeded, something was in fact observed, and
+        nothing needs attention. A failed query is "unavailable"; a
+        configured integration with no observation is
+        "configured_unobserved"; presence of a key never means healthy."""
         if slug == "stripe":
             configured = stripe_configured()
-            # Last successful billing event (timestamp only; no raw IDs).
-            last_ok = None
-            stale_count = 0
-            recent_summaries: List[Dict[str, Any]] = []
-            try:
+            ms = MetricSet(logger, "admin.portal.integration.stripe")
+
+            async def _last_ok():
                 row = await db.billing_events.find_one(
                     {"processing_status": "processed"},
                     sort=[("event_created_at", -1)],
                     projection={"_id": 0, "event_created_at": 1},
                 )
-                if row:
-                    last_ok = row.get("event_created_at")
-                stale_count = await db.billing_events.count_documents({
-                    "processing_status": {"$in": [
-                        "retry_502", "metadata_missing_retryable",
-                    ]},
-                })
+                return row.get("event_created_at") if row else None
+
+            async def _recent():
                 # Recent sanitized summaries — count + status only.
                 pipeline = [
                     {"$sort": {"event_created_at": -1}},
@@ -94,66 +105,90 @@ def register(router, ctx) -> None:
                     {"$group": {"_id": "$processing_status",
                                  "n": {"$sum": 1}}},
                 ]
+                out: List[Dict[str, Any]] = []
                 async for r in db.billing_events.aggregate(pipeline):
-                    recent_summaries.append({
+                    out.append({
                         "processing_status": str(r.get("_id") or "unknown"),
                         "count": int(r.get("n") or 0),
                     })
-            except Exception:
-                logger.exception("admin.portal.integration.stripe stats failed")
+                return out
+
+            last_ok = await ms.get("last_successful_event_at", _last_ok())
+            stale_count = await ms.get("stale_count", db.billing_events.count_documents({
+                "processing_status": {"$in": [
+                    "retry_502", "metadata_missing_retryable",
+                ]},
+            }))
+            recent_summaries = await ms.get("recent_summaries", _recent())
+            observed_ok = not ms.partial
             return {
                 "slug": "stripe",
-                "label": "Stripe (Payments)",
+                "label": INTEGRATION_LABELS["stripe"],
                 "configured": configured,
-                "status_label": "healthy" if (configured and stale_count == 0)
-                                 else ("attention" if configured else "not_configured"),
+                "observed": observation(ok=observed_ok, last_valid_observation_at=last_ok,
+                                        basis="last processed billing event; retryable events counted",
+                                        unavailable=ms.unavailable),
+                "status_label": health_label(configured=configured, observed_ok=observed_ok,
+                                             has_observation=last_ok is not None,
+                                             attention=bool(stale_count)),
                 "last_successful_event_at": last_ok,
-                "stale_count": int(stale_count),
-                "retry_count": int(stale_count),
+                "stale_count": int(stale_count) if stale_count is not None else None,
+                "retry_count": int(stale_count) if stale_count is not None else None,
                 "recent_summaries": recent_summaries,
             }
 
         if slug == "resend":
             configured = bool(os.environ.get("RESEND_API_KEY"))
-            pending_count = 0
-            try:
-                pending_count = await db.subscriptions.count_documents(
-                    {"pending_emails": {"$exists": True, "$ne": []}}
-                )
-            except Exception:
-                logger.exception("admin.portal.integration.resend stats failed")
+            ms = MetricSet(logger, "admin.portal.integration.resend")
+            pending_count = await ms.get("pending_email_count", db.subscriptions.count_documents(
+                {"pending_emails": {"$exists": True, "$ne": []}}
+            ))
+            observed_ok = not ms.partial
+            # The portal holds no record of a delivered message, so a key alone is
+            # "configured, unobserved", never healthy.
             return {
                 "slug": "resend",
-                "label": "Resend (Transactional Email)",
+                "label": INTEGRATION_LABELS["resend"],
                 "configured": configured,
-                "status_label": "healthy" if configured else "not_configured",
-                "pending_email_count": int(pending_count),
+                "observed": observation(ok=observed_ok, last_valid_observation_at=None,
+                                        basis="no delivery record is kept here; pending queue only",
+                                        unavailable=ms.unavailable),
+                "status_label": health_label(configured=configured, observed_ok=observed_ok,
+                                             has_observation=False, attention=False),
+                "pending_email_count": int(pending_count) if pending_count is not None else None,
             }
 
         if slug == "webhooks":
-            stale_count = 0
-            last_ok = None
-            try:
-                stale_count = await db.billing_events.count_documents({
-                    "processing_status": {"$in": [
-                        "retry_502", "metadata_missing_retryable",
-                    ]},
-                })
+            # Configured means the inbound signing secret is present, not a constant.
+            configured = bool((os.environ.get("STRIPE_WEBHOOK_SECRET") or "").strip())
+            ms = MetricSet(logger, "admin.portal.integration.webhooks")
+
+            async def _last_ok():
                 row = await db.billing_events.find_one(
                     {"processing_status": "processed"},
                     sort=[("event_created_at", -1)],
                     projection={"_id": 0, "event_created_at": 1},
                 )
-                if row:
-                    last_ok = row.get("event_created_at")
-            except Exception:
-                logger.exception("admin.portal.integration.webhooks stats failed")
+                return row.get("event_created_at") if row else None
+
+            stale_count = await ms.get("stale_count", db.billing_events.count_documents({
+                "processing_status": {"$in": [
+                    "retry_502", "metadata_missing_retryable",
+                ]},
+            }))
+            last_ok = await ms.get("last_successful_event_at", _last_ok())
+            observed_ok = not ms.partial
             return {
                 "slug": "webhooks",
-                "label": "Inbound Webhooks",
-                "configured": True,
-                "status_label": "healthy" if stale_count == 0 else "attention",
-                "stale_count": int(stale_count),
+                "label": INTEGRATION_LABELS["webhooks"],
+                "configured": configured,
+                "observed": observation(ok=observed_ok, last_valid_observation_at=last_ok,
+                                        basis="last processed inbound event; retryable events counted",
+                                        unavailable=ms.unavailable),
+                "status_label": health_label(configured=configured, observed_ok=observed_ok,
+                                             has_observation=last_ok is not None,
+                                             attention=bool(stale_count)),
+                "stale_count": int(stale_count) if stale_count is not None else None,
                 "last_successful_event_at": last_ok,
             }
 
@@ -161,11 +196,17 @@ def register(router, ctx) -> None:
             scheduler_enabled = (
                 os.environ.get("SCHEDULER_ENABLED") or "true"
             ).strip().lower() in ("1", "true", "yes", "on")
+            # No job leaves a heartbeat the portal can read, so an enabled scheduler is
+            # "configured, unobserved" until one does (later packet), never healthy.
             return {
                 "slug": "jobs",
-                "label": "Background Jobs",
+                "label": INTEGRATION_LABELS["jobs"],
                 "configured": scheduler_enabled,
-                "status_label": "healthy" if scheduler_enabled else "disabled",
+                "observed": observation(ok=True, last_valid_observation_at=None,
+                                        basis="no job heartbeat is recorded; flag only"),
+                "status_label": health_label(configured=scheduler_enabled, observed_ok=True,
+                                             has_observation=False, attention=False,
+                                             not_configured_label="disabled"),
                 "scheduler_enabled": scheduler_enabled,
             }
 
@@ -181,7 +222,16 @@ def register(router, ctx) -> None:
             try:
                 items.append(await _integration_status(slug))
             except Exception:
+                # The row is shown as unavailable rather than dropped (ADM-009).
                 logger.exception("admin.portal.integrations summary failed for %s", slug)
+                items.append({
+                    "slug": slug,
+                    "label": INTEGRATION_LABELS.get(slug, slug),
+                    "configured": None,
+                    "observed": observation(ok=False, last_valid_observation_at=None,
+                                            basis="status computation failed", unavailable=["status"]),
+                    "status_label": UNAVAILABLE,
+                })
         await audit.record(
             action="admin.portal.read.integrations",
             user=user, request=request,

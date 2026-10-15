@@ -36,6 +36,25 @@ const STATUS_TONE = {
     cls: "bg-equinesync-frost text-equinesync-graphite/60",
     label: "Disabled",
   },
+  // ADM-009 / P01-G: what the portal could not read is unavailable, not healthy;
+  // a key or flag with nothing observed behind it is configured but unobserved.
+  unavailable: {
+    Icon: AlertOctagon,
+    cls: "bg-equinesync-graphite/8 text-equinesync-graphite",
+    label: "Unavailable",
+  },
+  configured_unobserved: {
+    Icon: AlertTriangle,
+    cls: "bg-equinesync-frost text-equinesync-graphite/70",
+    label: "Configured, unobserved",
+  },
+};
+
+const observedText = (row) => {
+  const o = row?.observed;
+  if (!o) return null;
+  if (o.status !== "ok") return `unavailable${o.unavailable?.length ? ` (${o.unavailable.join(", ")})` : ""}`;
+  return o.last_valid_observation_at ? `last valid ${formatTs(o.last_valid_observation_at)}` : "none recorded";
 };
 
 const StatusPill = ({ status }) => {
@@ -85,8 +104,16 @@ const Card = ({ row, onOpen }) => (
         data-testid={`integration-${row.slug}-configured`}
         className="text-equinesync-graphite"
       >
-        {row.configured ? "Yes" : "No"}
+        {row.configured === null || row.configured === undefined ? "unknown" : row.configured ? "Yes" : "No"}
       </dd>
+      {row.observed && (
+        <>
+          <dt className="text-equinesync-graphite/55">Observed</dt>
+          <dd data-testid={`integration-${row.slug}-observed`} className="text-equinesync-graphite">
+            {observedText(row)}
+          </dd>
+        </>
+      )}
       {row.last_successful_event_at !== undefined && (
         <>
           <dt className="text-equinesync-graphite/55">Last event</dt>
