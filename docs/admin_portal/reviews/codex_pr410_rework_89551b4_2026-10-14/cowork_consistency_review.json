@@ -1,0 +1,83 @@
+{
+  "head": "89551b48fb08d366ff493ad315417f1cab6d479a",
+  "base": "907e9af944b867d0488bd186a6d2544d382ae34c",
+  "scope": "Local read-only comparison of newly filed Cowork receipt, three maintained summaries, and existing verifier JSON. No providers, staging, vault, or live database accessed. No repository edits or tests.",
+  "receipt": {
+    "path": "docs/admin_portal/evidence/P01-A/DIRECTIVE_38_COWORK_RECORD_2026-10-14.md",
+    "sha256": "0a3e0506135c26acba021da902a2533c178fb60169c38cdac534c6194c718884",
+    "lines": 71,
+    "reported_source": "Cowork 14 Oct 2026; Render service srv-dac5ttp5efls73flnsgg log read 20:54-20:58 UTC",
+    "provenance_limit": "Original builder-session paste or original Cowork source artifact was not supplied for independent byte comparison. This review verifies the filed receipt and its internal consistency, not the claim that it was filed unchanged."
+  },
+  "verifier_summary": {
+    "path": "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_VERIFY_329a0c37_2026-10-14.json",
+    "unchanged_from_base": true,
+    "checks": 18,
+    "all_pass": true,
+    "run_id": "329a0c37707c4235aac8fdf1fa168154",
+    "started_at": "2026-10-14T13:59:21+00:00",
+    "finished_at": "2026-10-14T13:59:24+00:00"
+  },
+  "consistent_observations": [
+    {
+      "topic": "Target",
+      "detail": "Receipt and verifier identify the same Gate D service/API and operator user ID."
+    },
+    {
+      "topic": "Positive HTTP statuses",
+      "detail": "Receipt reports login 200, the two expected portal GETs 403, and logout 200; these agree with stored verifier checks."
+    },
+    {
+      "topic": "Identity attribution",
+      "detail": "Only the two 403 log rows carry the operator ID. Login and logout rows explicitly have no user ID; their association is temporal corroboration together with the independent verifier summary."
+    },
+    {
+      "topic": "Timestamp precision",
+      "logout_time_in_finished_second": true,
+      "detail": "13:59:24.209 logout is compatible with verifier finished_at 13:59:24: script stores timespec=seconds (line 377)."
+    },
+    {
+      "topic": "Read chronology",
+      "detail": "Initial 09:08-09:10 read precedes 13:59 run; final 20:54-20:58 read follows it. Historical portal 200 rows precede the stated search lower bound."
+    },
+    {
+      "topic": "Accepted limits preserved",
+      "detail": "No browser observation, audit persistence unverified, APG-01/P01-I/ADM-011 and D-03 remain open; logs do not replace verifier DB/session readback."
+    }
+  ],
+  "findings": [
+    {
+      "id": "bounded_negative_claim",
+      "severity": "P2 records wording",
+      "status": "correction_needed",
+      "locations": [
+        {
+          "path": "docs/admin_portal/HANDOFF.md",
+          "line": 5
+        },
+        {
+          "path": "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md",
+          "line": 143
+        }
+      ],
+      "claim": "no post-demotion portal 200 for the user",
+      "evidence_location": {
+        "path": "docs/admin_portal/evidence/P01-A/DIRECTIVE_38_COWORK_RECORD_2026-10-14.md",
+        "line": 47
+      },
+      "evidence_scope": "Cowork reports a full-text user-ID search from 2026-10-13 18:23:38 UTC through 2026-10-14 20:54 UTC returning only two 403 rows. The receipt does not provide an exported query result, pagination/completeness metadata, or evidence beyond that window.",
+      "correction": "Preserve the original received Cowork receipt unchanged. Qualify maintained summaries and add an interpretation note: no matching portal 200 was returned in Cowork's reported user-ID search over the stated service/window. Do not claim exhaustive absence at all times after demotion. No new provider queries are required to make this records correction."
+    }
+  ],
+  "nonblocking_precision_limits": [
+    {
+      "topic": "Part 0 deployed-build coverage",
+      "source_lines": [
+        16,
+        17
+      ],
+      "detail": "Receipt identifies Preview configuration for main and audit/matched-45e-20261013. Production value was unreadable and only its comment was available. This supports no eligible browser target identified during that inspection; it does not independently certify every current or historical deployed build. This does not reopen the accepted browser stop condition or require implementation work."
+    }
+  ],
+  "overall": "Positive corroboration is consistent. One maintained-summary correction is needed to bound the negative log claim; no other material inconsistency found."
+}
