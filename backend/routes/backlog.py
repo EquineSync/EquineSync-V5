@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import re
 from html import escape
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from core import automation_visibility as automation_access
 from core import minor_communication as minor_comms
 from core.permissions import ADMIN_ROLES, STAFF_ROLES, can, require_capability, require_permission
 from core import launch_migrations
@@ -23,6 +25,74 @@ from storage import build_key, get_provider, validate_upload
 
 
 DEFAULT_BARN_ID = "primary"
+
+
+_FINANCIAL_MODULES = frozenset({"payments", "recurring-billing", "expenses"})
+_REPORT_LIMIT = 1000
+_REPORT_MAX_CENTS = 9007199254740991
+
+
+def _require_module_permission(user, mod, action="read"):
+    require_permission(user, mod[action + "_permission"])
+    if mod["key"] in _FINANCIAL_MODULES:
+        from core.financial_report_projection import require_financial_read
+        require_financial_read(user)
+
+
+def _expense_report_rows(records):
+    """Legacy expense input is USD unless an explicit currency is recorded."""
+    rows = []
+    identities = [record.get("id") for record in records]
+    for record in records:
+        data = record.get("data") if isinstance(record.get("data"), dict) else {}
+        row = {"id": record.get("id"), "vendor": data.get("vendor"), "category": data.get("category"),
+               "spent_at": data.get("spent_at") or record.get("created_at"),
+               "memo": data.get("notes") or "", "attachment_url": data.get("receipt_url") or "",
+               "currency": str(data.get("currency") or "USD").upper(), "amount_cents": None, "collection_hold": None}
+        try:
+            if not record.get("id") or identities.count(record["id"]) != 1: raise ValueError()
+            raw = data.get("amount")
+            if raw is None or isinstance(raw, bool): raise ValueError()
+            amount = Decimal(str(raw)) * 100
+            if not amount.is_finite() or amount != amount.to_integral_value() or abs(amount) > _REPORT_MAX_CENTS: raise ValueError()
+            if not re.fullmatch(r"[A-Z]{3}", row["currency"]): raise ValueError()
+            row["amount_cents"] = int(amount)
+        except (InvalidOperation, ValueError, TypeError):
+            row["collection_hold"] = "Expense amount or currency needs review."
+        rows.append(row)
+    return rows
+
+
+def _financial_report_summary(invoices, expenses, *, as_of, truncated=False):
+    keys = ("issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents",
+            "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents")
+    groups = {}; held = int(truncated)
+    def group(currency):
+        return groups.setdefault(currency, {"currency": currency, **{k: 0 for k in keys},
+            "overdue_service_amount_cents": 0, "expense_amount_cents": 0, "invoice_count": 0})
+    for row in invoices:
+        if row.get("status") in {"draft", "void", "credit"}: continue
+        if row.get("collection_hold") or any(type(row.get(k)) is not int or row[k] < 0 or row[k] > _REPORT_MAX_CENTS for k in keys):
+            held += 1; continue
+        g = group(row["currency"]); g["invoice_count"] += 1
+        for k in keys: g[k] += row[k]
+        if row["remaining_service_amount_cents"]:
+            try: overdue = row.get("status") == "overdue" or date.fromisoformat(row.get("due_date") or "") < as_of
+            except ValueError: held += 1; continue
+            if overdue: g["overdue_service_amount_cents"] += row["remaining_service_amount_cents"]
+    for row in expenses:
+        if row.get("collection_hold"): held += 1; continue
+        group(row["currency"])["expense_amount_cents"] += row["amount_cents"]
+    if any(abs(v) > _REPORT_MAX_CENTS for g in groups.values() for k,v in g.items() if k.endswith("_cents")): held += 1
+    if not groups and not held: group("USD")
+    return {"status": "review_required" if held else "ready", "groups": [] if held else list(groups.values()),
+            "review_required_count": held, "as_of_date": as_of.isoformat(), "profit_loss_available": False,
+            "invoice_rows": invoices, "expense_rows": expenses,
+            "message": "Issued service amounts, recorded payments and expenses are separate measures; no profit or processor settlement is inferred."}
+
+
+def _report_decimal(cents):
+    return format(Decimal(cents) / 100, ".2f")
 
 
 def _now_iso() -> str:
@@ -1505,11 +1575,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     async def list_modules(user=Depends(get_current_user)):
         rows = []
         for mod in MODULES.values():
-            if not can(user, mod["read_permission"]):
+            from core.financial_report_projection import financial_read_allowed
+            if not can(user, mod["read_permission"]) or (mod["key"] in _FINANCIAL_MODULES and not financial_read_allowed(user)):
                 continue
-            count = await db[mod["collection"]].count_documents(
-                {"barn_id": user.get("barn_id") or DEFAULT_BARN_ID, "archived_at": {"$exists": False}},
-            )
+            query = {"barn_id": user.get("barn_id") or DEFAULT_BARN_ID, "archived_at": {"$exists": False}}
+            if mod["key"] == automation_access.MODULE:
+                query = automation_access.query(user, query)
+            count = await db[mod["collection"]].count_documents(query)
             rows.append({k: v for k, v in mod.items() if k != "collection"} | {"record_count": count})
         return rows
 
@@ -1531,23 +1603,32 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.get("/feature-modules/{module_key}")
     async def get_module(module_key: str, user=Depends(get_current_user)):
         mod = _module_for(module_key)
-        require_permission(user, mod["read_permission"])
+        _require_module_permission(user, mod)
         # Audit finding 6: this returns the barn's whole collection, so it is
         # the staff surface. Owners and guardians read through /owner-portal/*,
         # care providers through their grants.
         barn_scope.require_barn_staff(user, "Permission denied")
         q = {"barn_id": user.get("barn_id") or DEFAULT_BARN_ID, "archived_at": {"$exists": False}}
-        records = await db[mod["collection"]].find(q, {"_id": 0}).sort("updated_at", -1).to_list(500)
-        return {
+        if module_key == automation_access.MODULE:
+            q = automation_access.query(user, q)
+        records = await db[mod["collection"]].find(q, {"_id": 0}).sort("updated_at", -1).to_list(501 if module_key == "expenses" else 500)
+        if module_key == automation_access.MODULE:
+            records = automation_access.project(user, records)
+        result = {
             "module": {k: v for k, v in mod.items() if k != "collection"},
-            "records": records,
+            "records": records[:500],
         }
+        if module_key == "expenses":
+            result["expense_report"] = _financial_report_summary([], _expense_report_rows(records[:500]),
+                as_of=datetime.now(timezone.utc).date(), truncated=len(records) > 500)
+        return result
 
     @router.post("/feature-modules/{module_key}/records")
     async def create_record(module_key: str, body: FeatureRecordIn, user=Depends(get_current_user)):
         mod = _module_for(module_key)
-        require_permission(user, mod["write_permission"])
+        _require_module_permission(user, mod, "write")
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
+        financial_automation = module_key == automation_access.MODULE and automation_access.require_write(user, body.data)
         data = await _normalize_staff_identity_data(db, user, module_key, body.data, creating=True)
         data = await _normalize_training_plan_identity_data(db, user, module_key, data, creating=True)
         data = _normalize_group_message_data(module_key, data)
@@ -1567,6 +1648,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 raise HTTPException(409, {"code": "calendar_conflict_review_required", **conflict})
             data = {**data, "conflict_state": conflict["state"], "conflict_details": conflict}
         doc = _base_doc(user=user, new_id=new_id, data=data)
+        if financial_automation:doc["financial_context"] = True
         await db[mod["collection"]].insert_one(doc)
         clean = _clean_doc(doc)
         if module_key == "handoff-reports":
@@ -1585,16 +1667,19 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.patch("/feature-modules/{module_key}/records/{record_id}")
     async def update_record(module_key: str, record_id: str, body: FeatureRecordIn, request: Request, user=Depends(get_current_user)):
         mod = _module_for(module_key)
-        require_permission(user, mod["write_permission"])
-        existing = await db[mod["collection"]].find_one(
-            {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID},
-            {"_id": 0},
-        )
+        _require_module_permission(user, mod, "write")
+        source_query = {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID}
+        if module_key == automation_access.MODULE:source_query = automation_access.query(user, source_query)
+        existing = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+        if module_key == automation_access.MODULE and existing and not automation_access.visible(user, existing):
+            existing = None
         if not existing or existing.get("archived_at"):
             raise HTTPException(404, "Current record not found")
         expected = getattr(request.state, "editor_record_version", None)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
+        financial_automation = module_key == automation_access.MODULE and automation_access.require_write(
+            user, {**(existing.get("data") or {}), **body.data}, existing)
         data = await _normalize_staff_identity_data(db, user, module_key, {**(existing.get("data") or {}), **body.data})
         data = await _normalize_training_plan_identity_data(db, user, module_key, data)
         data = _normalize_group_message_data(module_key, data)
@@ -1617,9 +1702,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             if conflict["requires_review"]:
                 raise HTTPException(409, {"code": "calendar_conflict_review_required", **conflict})
             data = {**data, "conflict_state": conflict["state"], "conflict_details": conflict}
-        await commands.cas_fields(db[mod["collection"]], {"id": record_id, "barn_id": existing["barn_id"]}, existing,
-            {"data": data, "updated_at": _now_iso(), "updated_by": user["id"]})
-        updated = await db[mod["collection"]].find_one({"id": record_id}, {"_id": 0})
+        write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
+        if module_key == automation_access.MODULE:
+            write_scope = automation_access.query(user, write_scope)
+        await commands.cas_fields(db[mod["collection"]], write_scope, existing,
+            {"data": data, "updated_at": _now_iso(), "updated_by": user["id"],
+             **({"financial_context": True} if financial_automation else {})})
+        updated = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+        if module_key == automation_access.MODULE and (not updated or not automation_access.visible(user, updated)):
+            raise HTTPException(409, "The record changed while this action was being submitted.")
         if module_key == "handoff-reports":
             await _sync_handoff_links(db, new_id=new_id, user=user, record=updated)
         await write_audit(
@@ -1640,17 +1731,21 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.delete("/feature-modules/{module_key}/records/{record_id}")
     async def archive_record(module_key: str, record_id: str, request: Request, user=Depends(get_current_user)):
         mod = _module_for(module_key)
-        require_permission(user, mod["write_permission"])
-        existing = await db[mod["collection"]].find_one(
-            {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID},
-            {"_id": 0},
-        )
+        _require_module_permission(user, mod, "write")
+        source_query = {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID}
+        if module_key == automation_access.MODULE:source_query = automation_access.query(user, source_query)
+        existing = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+        if module_key == automation_access.MODULE and existing and not automation_access.visible(user, existing):
+            existing = None
         if not existing or existing.get("archived_at"):
             raise HTTPException(404, "Current record not found")
         expected = getattr(request.state, "editor_record_version", None)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
-        await commands.cas_fields(db[mod["collection"]], {"id": record_id, "barn_id": existing["barn_id"]}, existing,
+        write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
+        if module_key == automation_access.MODULE:
+            write_scope = automation_access.query(user, write_scope)
+        await commands.cas_fields(db[mod["collection"]], write_scope, existing,
             {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]})
         archived = await db[mod["collection"]].find_one({"id": record_id}, {"_id": 0})
         await write_audit(
@@ -1933,68 +2028,48 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         dependencies=[Depends(require_capability("financial:read", get_current_user))],
     )
     async def export_quickbooks(body: QuickBooksExportIn, user=Depends(get_current_user)):
-        require_permission(user, "financial:read")
+        from core.financial_report_projection import require_financial_read, invoice_report_rows
+        require_financial_read(user)
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
-        rows: List[Dict[str, Any]] = []
-
+        rows = []; totals = {}
+        def append(row):
+            key = (row["transaction_type"], row["currency"])
+            totals[key] = totals.get(key, 0) + row.pop("_amount_cents")
+            if abs(totals[key]) > _REPORT_MAX_CENTS: raise HTTPException(409, "Export amount exceeds the supported exact range.")
+            rows.append(row)
         if body.include_expenses:
-            expenses = await db.expenses.find(
-                {"barn_id": barn_id, "archived_at": {"$exists": False}},
-                {"_id": 0},
-            ).sort("data.spent_at", -1).to_list(1000)
-            for record in expenses:
-                data = record.get("data") or {}
-                rows.append({
-                    "source": "expense",
-                    "transaction_type": "Expense",
-                    "transaction_id": record.get("id"),
-                    "transaction_date": data.get("spent_at") or record.get("created_at") or "",
-                    "name": data.get("vendor") or "Vendor TBD",
-                    "account": _accounting_label(data.get("category")),
-                    "item": "",
-                    "amount": _accounting_amount(data.get("amount")),
-                    "status": "ready",
-                    "memo": data.get("notes") or "",
-                    "attachment_url": data.get("receipt_url") or "",
-                })
-
+            records = await db.expenses.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).sort("data.spent_at", -1).to_list(_REPORT_LIMIT + 1)
+            if len(records) > _REPORT_LIMIT: raise HTTPException(409, "Expense export exceeds the complete report limit; narrow the source before exporting.")
+            for record in _expense_report_rows(records):
+                if record["collection_hold"]: raise HTTPException(409, "Expense amounts need review before export.")
+                append({"source": "expense", "transaction_type": "Expense", "transaction_id": record["id"],
+                    "transaction_date": record["spent_at"] or "", "name": record["vendor"] or "Vendor TBD",
+                    "account": _accounting_label(record["category"]), "item": "", "currency": record["currency"],
+                    "amount": _report_decimal(record["amount_cents"]), "_amount_cents": record["amount_cents"],
+                    "status": "recorded", "memo": record["memo"], "attachment_url": record["attachment_url"]})
         if body.include_invoices:
-            invoices = await db.invoices.find({"barn_id": barn_id}, {"_id": 0}).sort("due_date", -1).to_list(1000)
-            for invoice in invoices:
-                if invoice.get("status") == "void":
-                    continue
-                rows.append({
-                    "source": "invoice",
-                    "transaction_type": "Invoice",
-                    "transaction_id": invoice.get("id"),
-                    "transaction_date": invoice.get("due_date") or invoice.get("created_at") or "",
-                    "name": invoice.get("owner_name") or "Owner TBD",
-                    "account": "accounts receivable",
-                    "item": invoice.get("horse_name") or "Boarding services",
-                    "amount": _accounting_amount(invoice.get("total")),
-                    "status": invoice.get("status") or "open",
-                    "memo": invoice.get("notes") or "",
-                    "attachment_url": "",
-                })
-
+            raw = await db.invoices.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).sort("due_date", -1).to_list(_REPORT_LIMIT + 1)
+            if len(raw) > _REPORT_LIMIT: raise HTTPException(409, "Invoice export exceeds the complete report limit; narrow the source before exporting.")
+            for invoice in await invoice_report_rows(db, user, raw):
+                if invoice.get("status") in {"draft", "void", "credit"}: continue
+                if invoice.get("collection_hold"): raise HTTPException(409, "Invoice balances need reconciliation before export.")
+                issued = invoice["issued_service_amount_cents"]
+                append({"source": "invoice", "transaction_type": "Invoice", "transaction_id": invoice["id"],
+                    "transaction_date": invoice.get("issue_date") or "", "name": invoice.get("owner_name") or "Assigned payer",
+                    "account": "accounts receivable", "item": invoice.get("horse_name") or invoice.get("rider_name") or "Services",
+                    "currency": invoice["currency"], "amount": _report_decimal(issued), "_amount_cents": issued,
+                    **{key: invoice.get(key) for key in ("issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis")},
+                    "status": invoice.get("status"), "memo": "Original issued service amount; recorded adjustments and remaining balance are separate columns.", "attachment_url": ""})
         rows.sort(key=lambda item: str(item.get("transaction_date") or ""), reverse=True)
         filename = f"equinesync-quickbooks-export-{_now_iso()[:10]}.csv"
-        manifest = {
-            "status": "quickbooks_export_ready",
-            "provider": "quickbooks",
-            "filename": filename,
-            "content_type": "text/csv",
-            "generated_at": _now_iso(),
-            "filters": {
-                "include_expenses": body.include_expenses,
-                "include_invoices": body.include_invoices,
-            },
-            "columns": ["source", "transaction_type", "transaction_id", "transaction_date", "name", "account", "item", "amount", "status", "memo", "attachment_url"],
-            "row_count": len(rows),
-            "total_amount": _accounting_amount(sum(float(row["amount"]) for row in rows)),
-            "rows": rows,
-            "message": "Use this CSV-compatible manifest for review before configuring live QuickBooks sync.",
-        }
+        manifest = {"status": "quickbooks_export_ready", "provider": "quickbooks", "filename": filename,
+            "content_type": "text/csv", "generated_at": _now_iso(),
+            "filters": {"include_expenses": body.include_expenses, "include_invoices": body.include_invoices},
+            "columns": ["source", "transaction_type", "transaction_id", "transaction_date", "name", "account", "item", "currency", "amount", "status", "issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis", "memo", "attachment_url"],
+            "row_count": len(rows), "rows": rows,
+            "totals": [{"transaction_type": kind, "currency": currency, "amount_cents": cents} for (kind,currency),cents in sorted(totals.items())],
+            "message": "Manual review export; Invoice amount is original issued service value. Payments, credits and remaining balances are separate evidence; no QuickBooks sync, profit or processor settlement is implied."}
+
         await write_audit(
             action="quickbooks_export_requested",
             user=user,
@@ -2003,7 +2078,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             metadata={
                 "provider": "quickbooks",
                 "row_count": manifest["row_count"],
-                "total_amount": manifest["total_amount"],
+                "totals": manifest["totals"],
                 "filename": filename,
             },
         )
@@ -2224,12 +2299,19 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "archived_at": {"$exists": False},
             "data.visibility": "owner_only",
         })
-        overdue_invoices = await db.invoices.count_documents({"barn_id": barn_id, "status": "overdue"})
-        autopay_open = await db.payment_profiles.count_documents({
-            "barn_id": barn_id,
-            "archived_at": {"$exists": False},
-            "data.autopay_status": {"$in": ["not_enrolled", "invited"]},
-        })
+        from core.financial_report_projection import financial_read_allowed
+        finance_allowed = financial_read_allowed(user)
+        overdue_invoices = autopay_open = None
+        if finance_allowed:
+            from core.trainer_billing_authority import BINDING_FIELDS
+            overdue_invoices = await db.invoices.count_documents({
+                "barn_id": barn_id, "status": "overdue", "archived_at": {"$exists": False},
+                "issuer_kind": {"$ne": "trainer_program"}, **{field: None for field in BINDING_FIELDS},
+            })
+            autopay_open = await db.payment_profiles.count_documents({
+                "barn_id": barn_id, "archived_at": {"$exists": False},
+                "data.autopay_status": {"$in": ["not_enrolled", "invited"]},
+            })
         active_plans = await db.training_plans.count_documents({
             "barn_id": barn_id,
             "archived_at": {"$exists": False},
@@ -2282,7 +2364,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 confidence=0.61,
                 generated_key=f"{today_key}:owner_update",
             ),
-            _automation_draft(
+        ]
+        if finance_allowed:
+            candidates.append(_automation_draft(
                 suggestion_type="billing_recommendation",
                 subject="Smart billing review",
                 summary=(
@@ -2291,21 +2375,21 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 ),
                 confidence=0.7 if overdue_invoices or autopay_open else 0.52,
                 generated_key=f"{today_key}:billing_recommendation",
-            ),
-        ]
+            ))
 
         created = []
         skipped = []
         for data in candidates:
-            existing = await db.automation_suggestions.find_one({
+            existing = await db.automation_suggestions.find_one(automation_access.query(user, {
                 "barn_id": barn_id,
                 "archived_at": {"$exists": False},
                 "data.generated_key": data["generated_key"],
-            }, {"_id": 0})
+            }), {"_id": 0})
             if existing:
-                skipped.append(existing)
+                if automation_access.visible(user, existing):skipped.append(existing)
                 continue
             doc = _base_doc(user=user, new_id=new_id, data=data)
+            if not automation_access.operational_data(data):doc["financial_context"] = True
             await db.automation_suggestions.insert_one(doc)
             created.append({k: v for k, v in doc.items() if k != "_id"})
         return {
@@ -2812,28 +2896,30 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             {"barn_id": user.get("barn_id") or DEFAULT_BARN_ID},
             {"_id": 0},
         ).sort("created_at", -1).to_list(250)
-        return rows
+        return [row for row in rows if automation_access.audit_visible(user, row)]
 
     @router.get(
         "/reports/backlog-dashboard",
         dependencies=[Depends(require_capability("reporting:read", get_current_user))],
     )
-    async def backlog_dashboard(user=Depends(get_current_user)):
+    async def backlog_dashboard(as_of_date: Optional[str] = None, user=Depends(get_current_user)):
         require_permission(user, "reporting:read")
+        from core.financial_report_projection import financial_read_allowed, invoice_report_rows
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
-        revenue_rows = await db.invoices.find({"barn_id": barn_id}, {"_id": 0, "total": 1, "status": 1}).to_list(1000)
-        expenses = await db.expenses.find({"barn_id": barn_id}, {"_id": 0}).to_list(1000)
+        try: as_of = date.fromisoformat(as_of_date) if as_of_date else datetime.now(timezone.utc).date()
+        except ValueError: raise HTTPException(422, "Use a valid report date.") from None
+        financial = {"status": "not_authorized", "groups": [], "profit_loss_available": False}
+        if financial_read_allowed(user):
+            raw = await db.invoices.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).to_list(_REPORT_LIMIT + 1)
+            expenses = await db.expenses.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).to_list(_REPORT_LIMIT + 1)
+            financial = _financial_report_summary(await invoice_report_rows(db, user, raw[:_REPORT_LIMIT]),
+                _expense_report_rows(expenses[:_REPORT_LIMIT]), as_of=as_of,
+                truncated=len(raw)>_REPORT_LIMIT or len(expenses)>_REPORT_LIMIT)
         stall_rows = await db.stall_assignments.find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
         health_due = await db.health_reminders.count_documents({"barn_id": barn_id, "data.status": {"$in": ["due", "expired"]}})
-        revenue_total = sum(float(r.get("total") or 0) for r in revenue_rows if r.get("status") != "void")
-        expense_total = sum(float((r.get("data") or {}).get("amount") or 0) for r in expenses)
         occupied = sum(1 for s in stall_rows if (s.get("data") or {}).get("status") == "occupied")
-        return {
-            "occupancy": {"occupied": occupied, "total_stalls": len(stall_rows)},
-            "financial": {"revenue": revenue_total, "expenses": expense_total, "profit_loss": revenue_total - expense_total},
-            "health": {"due_or_expired": health_due},
-            "exports": {"excel": "export_ready", "pdf": "export_ready"},
-        }
+        return {"occupancy": {"occupied": occupied, "total_stalls": len(stall_rows)}, "financial": financial,
+                "health": {"due_or_expired": health_due}, "exports": {"excel": "export_ready", "pdf": "export_ready"}}
 
     @router.post(
         "/reports/custom-builder",
@@ -2868,15 +2954,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         selected = []
         for module_key in body.module_keys:
             mod = _module_for(module_key)
-            require_permission(user, mod["read_permission"])
+            _require_module_permission(user, mod)
             selected.append(mod)
 
         rows: List[Dict[str, Any]] = []
         for mod in selected:
-            records = await db[mod["collection"]].find(
-                {"barn_id": barn_id, "archived_at": {"$exists": False}},
-                {"_id": 0},
-            ).sort("updated_at", -1).to_list(250)
+            query = {"barn_id": barn_id, "archived_at": {"$exists": False}}
+            if mod["key"] == automation_access.MODULE:query = automation_access.query(user, query)
+            records = await db[mod["collection"]].find(query, {"_id": 0}).sort("updated_at", -1).to_list(250)
+            if mod["key"] == automation_access.MODULE:records = automation_access.project(user, records)
             for record in records:
                 if not _matches_report_filters(record, body.filters):
                     continue
@@ -2928,7 +3014,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         async def check(body, user, source_version):
             if source_version != "new": raise HTTPException(409, "This create requires a new setup editor.")
             mod = _module_for(module_key)
-            require_permission(user, mod["write_permission"])
+            _require_module_permission(user, mod, "write")
             _validate_record(mod, body.data)
             allowed = {field["key"] for field in mod["fields"]}
             if set(body.data) - allowed: raise HTTPException(422, "This setup editor cannot change those fields.")

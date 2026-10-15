@@ -283,7 +283,7 @@ class InvoiceCheckoutIn(BaseModel):
 
 _BARN_PROJECTION_FOR_FEE = {
     "_id": 0, "id": 1, "name": 1, "stripe_connect_account_id": 1, "stripe_connect_status": 1,
-    barn_fee.POLICY_FIELD: 1,
+    barn_fee.POLICY_FIELD: 1, "payout_eligibility": 1,
 }
 
 # Who may see the fee preview besides the paying owner: the roles that
@@ -333,6 +333,45 @@ def _require_live_barn_invoices_guard() -> bool:
         raise HTTPException(
             503, "Live barn invoice collection requires founder readiness approval before it can be enabled.")
     return True
+
+
+
+def _barn_collection_policy(barn: Dict[str, Any]) -> Dict[str, Any]:
+    """Read-only readiness shared by the invoice quote and final checkout gate.
+
+    Connect's existing active/step-up policy is retained. No provider API is
+    consulted, and private account identifiers or KYC details are not projected.
+    """
+    hold, code = None, 409
+    name = barn.get("name")
+    if not isinstance(name, str) or not name.strip() or not barn.get("id"):
+        hold = "Payment recipient details require review. Contact the issuer."
+    else:
+        try:
+            blocked = kyc.checkout_block_reason(barn)
+        except (TypeError, AttributeError, ValueError):
+            blocked = "unknown"
+        if blocked:
+            hold = "This barn is not currently ready to receive online payments. Contact the issuer."
+    mode = stripe_key_mode(os.environ.get("STRIPE_API_KEY"))
+    if not hold and mode not in {"secret_test", "restricted_test", "secret_live", "restricted_live"}:
+        hold, code = "Online payment configuration is unavailable. Contact the issuer.", 503
+    if not hold:
+        try:
+            _require_live_barn_invoices_guard()
+        except HTTPException as exc:
+            hold, code = exc.detail, exc.status_code
+    options = psf.payment_options(_barn_bank_transfer_available()) if not hold else {"rails": []}
+    return {"status": "unavailable" if hold else "ready", "rails": [{**row, "enabled": True} for row in options["rails"]],
+            "hold": hold, "http_status": code}
+
+
+def _require_barn_collection_policy(barn: Dict[str, Any], rail: str) -> None:
+    policy = _barn_collection_policy(barn)
+    if policy["hold"]:
+        raise HTTPException(policy["http_status"], policy["hold"])
+    if rail not in {row["rail"] for row in policy["rails"] if row.get("enabled") is True}:
+        raise HTTPException(409, "This payment method is not currently available. Review the payment options.")
 
 
 def money_text(x) -> str:
@@ -743,11 +782,35 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def _students_for_payment_subjects(user, invoice_doc: dict) -> list[Dict[str, Any]]:
         students: list[Dict[str, Any]] = []
         seen: set[str] = set()
-        _remember_student(students, seen, await _student_from_profile_id(user, invoice_doc.get("student_profile_id")))
+        explicit_subjects = []
+
+        def current_subject(row):
+            return bool(row and not row.get("deleted_at") and row.get("status") not in {
+                "deleted", "inactive", "archived", "disabled", "suspended",
+            })
+
+        if invoice_doc.get("student_profile_id"):
+            student = await _student_from_profile_id(user, invoice_doc["student_profile_id"])
+            _remember_student(students, seen, student)
+            explicit_subjects.append(student if current_subject(student) else None)
         if invoice_doc.get("rider_id"):
             rider = await db.riders.find_one(barn_filter(user, {"id": invoice_doc["rider_id"]}), {"_id": 0})
-            _remember_student(students, seen, await _student_from_rider(user, rider))
-        _remember_student(students, seen, await _student_from_horse(user, invoice_doc.get("horse_id")))
+            student = await _student_from_rider(user, rider)
+            _remember_student(students, seen, student)
+            explicit_subjects.append(student if current_subject(rider) and current_subject(student) else None)
+        if invoice_doc.get("horse_id"):
+            horse = await db.horses.find_one(barn_filter(user, {"id": invoice_doc["horse_id"]}), {"_id": 0})
+            rider = await db.riders.find_one(barn_filter(user, {"id": horse["rider_id"]}), {"_id": 0}) if horse and horse.get("rider_id") else None
+            student = await _student_from_rider(user, rider)
+            _remember_student(students, seen, student)
+            explicit_subjects.append(student if current_subject(horse) and current_subject(rider) and current_subject(student) else None)
+        # A named, current adult beneficiary does not inherit the payer's
+        # unrelated children's payment-consent requirements. Every supplied
+        # subject must resolve to an adult; missing, mixed, unknown and legacy
+        # unscoped invoices retain the existing guardian expansion below.
+        if explicit_subjects and all(student and minor_status_for_student(student) == MINOR_STATUS_ADULT
+                                     for student in explicit_subjects):
+            return students
         barn_id = user.get("barn_id") or invoice_doc.get("barn_id") or "primary"
         owner_id = str(invoice_doc.get("owner_id") or "").strip()
         if owner_id:
@@ -776,7 +839,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 return scoped
         return f"invoice:{invoice_doc['id']}"
 
-    async def _enforce_payment_guard(*, user, request: Request, invoice_doc: dict, action: str) -> Optional[Dict[str, Any]]:
+    async def _enforce_payment_guard(*, user, request: Optional[Request], invoice_doc: dict, action: str, record_denial: bool = True) -> Optional[Dict[str, Any]]:
         students = await _students_for_payment_subjects(user, invoice_doc)
         if not students:
             return
@@ -811,17 +874,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             invoice_doc["guardian_guard_scope_reference"] = scope_reference
             invoice_doc["guardian_guard_state_token"] = gate.get("state_token")
             return gate
-        await audit.record(
-            action="invoice.guardian_minor_payment_blocked",
-            user=user,
-            request=request,
-            resource_type="invoice",
-            resource_id=invoice_doc.get("id"),
-            outcome="denied",
-            status_code=403,
-            metadata=audit_safe_guardian_minor_metadata(gate),
-            _db=db,
-        )
+        if record_denial:
+            await audit.record(
+                action="invoice.guardian_minor_payment_blocked",
+                user=user,
+                request=request,
+                resource_type="invoice",
+                resource_id=invoice_doc.get("id"),
+                outcome="denied",
+                status_code=403,
+                metadata=audit_safe_guardian_minor_metadata(gate),
+                _db=db,
+            )
         raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(gate))
 
     from routes.financial_reconciliation import build_router as build_reconciliation_router
@@ -1365,17 +1429,30 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "ach_discount_cents": None, "ach_price_cents": None, "net_to_barn_cents": None,
             "pricing_version": psf.PRICING_VERSION,
         }
+        policy = _barn_collection_policy(barn)
+        collection_hold = collection_hold or (
+            None if existing.get("status") in {"open", "overdue"} else "This invoice is not open for payment."
+        ) or policy["hold"]
+        # Use current responsibility and the same scoped guardian rule as
+        # checkout, but a quote must not mutate the invoice or record a denial.
+        try:
+            if is_owner:
+                await br.require_personal(db, user, existing, action="pay_assigned")
+            await _enforce_payment_guard(user=user, request=None, invoice_doc=dict(existing),
+                                         action="invoice.checkout", record_denial=False)
+        except HTTPException:
+            collection_hold = collection_hold or "Payment authorization requires review. Contact the issuer."
+        collectable = bool(financial["collectable"] and not collection_hold and policy["rails"])
+        name = barn.get("name")
         preview.update({
             "invoice_id": invoice_id,
+            "currency": financial.get("currency"),
+            "merchant": {"id": barn.get("id"), "display_name": name.strip() if isinstance(name, str) and name.strip() else None},
+            "payment_options": {"status": "ready" if collectable else "unavailable", "rails": policy["rails"] if collectable else []},
             "invoice_status": existing.get("status"),
             "collection_hold": collection_hold,
             "financial_projection": financial,
-            "collectable": (
-                financial["collectable"] and
-                existing.get("status") in {"open", "overdue"}
-                and bool(barn.get("stripe_connect_account_id"))
-                and barn.get("stripe_connect_status") == "active"
-            ),
+            "collectable": collectable,
             "platform_fee_status": existing.get("platform_fee_status"),
             "platform_fee_collected_cents": existing.get("platform_fee_collected_cents"),
             "platform_fee_refunded_cents": existing.get("platform_fee_refunded_cents"),
@@ -1409,15 +1486,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             _BARN_PROJECTION_FOR_FEE,
         ) or {}
         connect_account_id = barn.get("stripe_connect_account_id")
-        if not connect_account_id or barn.get("stripe_connect_status") != "active":
-            raise HTTPException(409, "This barn has not completed payment onboarding yet.")
+        _require_barn_collection_policy(barn, rail)
 
         # Money collection from/for a possibly-minor subject — the exact case
         # the guardian-consent guard exists for. Same call pay_invoice makes.
         await _enforce_payment_guard(user=user, request=request, invoice_doc=existing, action="invoice.checkout")
-
-        if rail == psf.RAIL_BANK_TRANSFER and not _barn_bank_transfer_available():
-            raise HTTPException(409, "Bank transfer is not available yet; pay by card.")
 
         is_live = _require_live_barn_invoices_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
@@ -1473,6 +1546,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await financial_commands.finish(db, existing, command, state="rejected")
             raise HTTPException(409, check["collection_hold"] or "The invoice changed; review its current payment quote.")
         try:
+            current_barn = await db.barns.find_one({"id": barn["id"]}, _BARN_PROJECTION_FOR_FEE) or {}
+            _require_barn_collection_policy(current_barn, rail)
+            if current_barn.get("stripe_connect_account_id") != connect_account_id or current_barn.get("name") != barn.get("name"):
+                raise HTTPException(409, "The payment recipient changed; review the current payment details.")
             await _enforce_payment_guard(user=user, request=request, invoice_doc=locked, action="invoice.checkout")
             await br.require_personal(db, user, locked, action="pay_assigned", expected_version=body.payer_assignment_version if body else None)
         except HTTPException:

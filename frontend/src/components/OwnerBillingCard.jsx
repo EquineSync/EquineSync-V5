@@ -7,7 +7,7 @@ import { InvoiceBreakdown } from "./InvoiceBreakdown";
 import { normalizeInvoiceForDisplay, isPastDue, statusTone } from "../lib/invoices";
 import { useAuth } from "../context/AuthContext";
 import { invoiceFinancialProjection, invoiceMoney } from "../lib/invoiceFinancialProjection";
-import PaymentRailChooser from "./PaymentRailChooser";
+import PaymentRailChooser, { availablePaymentRails } from "./PaymentRailChooser";
 
 const readableText = (value) => typeof value === "string" ? value.trim() : "";
 const invoiceIssueDate = (value) => {
@@ -24,7 +24,7 @@ const invoiceIssueDate = (value) => {
  * never touches this app. Refusals from the API (barn not onboarded, live
  * flag, guardian guard) are shown as returned; nothing is charged.
  */
-function OwnerInvoiceRow({ inv, rails, requestContext, requested = false }) {
+function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [open, setOpen] = useState(requested);
@@ -48,19 +48,30 @@ function OwnerInvoiceRow({ inv, rails, requestContext, requested = false }) {
 
   const startPay = async () => {
     setNotice(null);
+    setPricing(null);
     setPaying(true);
     try {
       const { data } = await api.get(`/invoices/${inv.id}/fee-preview`, requestContext);
       if (!mounted.current) return;
-      setPricing({ proceeds_cents: data.amount_cents, platform_service_fee_cents: data.fee_cents, buyer_price_cents: data.buyer_price_cents,
-        ach_discount_cents: data.ach_discount_cents, ach_price_cents: data.ach_price_cents, collectable: data.collectable });
-      if (data.collectable === false) setNotice(data.collection_hold || "This barn has not finished setting up payments yet. Nothing was charged.");
+      const quote = { proceeds_cents: data?.amount_cents, platform_service_fee_cents: data?.fee_cents, buyer_price_cents: data?.buyer_price_cents,
+        ach_discount_cents: data?.ach_discount_cents, ach_price_cents: data?.ach_price_cents, collectable: data?.collectable };
+      const rails = availablePaymentRails(quote, data?.payment_options?.rails);
+      if (data?.invoice_id !== inv.id || data?.currency !== "USD" || data?.merchant?.id !== financial?.issuer_id ||
+          !readableText(data?.merchant?.display_name) || data?.collectable !== true || data?.payment_options?.status !== "ready" || !rails.length) {
+        setNotice(data?.collectable === false && readableText(data?.collection_hold)
+          ? data.collection_hold : "Payment options are unavailable. Contact the issuer before trying to pay. Nothing was charged.");
+        setPaying(false);
+        return;
+      }
+      setPricing({ ...quote, rails, merchant: data.merchant.display_name });
     } catch (err) {
+      if (!mounted.current) return;
       setNotice(err?.response?.data?.detail || "Could not price this invoice. Nothing was charged.");
       setPaying(false);
     }
   };
   const confirm = async (rail) => {
+    if (!mounted.current || busy || !pricing || !availablePaymentRails(pricing, pricing.rails).some((r) => r.rail === rail)) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -69,9 +80,9 @@ function OwnerInvoiceRow({ inv, rails, requestContext, requested = false }) {
       if (data?.url) { window.location.assign(data.url); return; }
       setNotice("Checkout status is unavailable. Refresh your bills before trying again.");
     } catch (err) {
-      setNotice(err?.response?.data?.detail || "Payment status is unavailable. Refresh your bills before trying again.");
+      if (mounted.current) setNotice(err?.response?.data?.detail || "Payment status is unavailable. Refresh your bills before trying again.");
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
   return (
@@ -109,7 +120,8 @@ function OwnerInvoiceRow({ inv, rails, requestContext, requested = false }) {
       )}
       {paying && pricing && pricing.collectable !== false && (
         <div className="pb-3 pl-7 pr-1">
-          <PaymentRailChooser id={inv.id} pricing={pricing} rails={rails} sellerLabel="Barn invoice" busy={busy} onConfirm={confirm} onCancel={() => { setPaying(false); setPricing(null); }} />
+          <p className="text-sm" data-testid={`owner-invoice-merchant-${inv.id}`}>Paying {pricing.merchant}</p>
+          <PaymentRailChooser id={inv.id} pricing={pricing} rails={pricing.rails} sellerLabel="Remaining invoice amount" busy={busy} onConfirm={confirm} onCancel={() => { setPaying(false); setPricing(null); }} />
         </div>
       )}
       {notice && (
@@ -151,7 +163,6 @@ export default function OwnerBillingCard({ endpoint = "/billing/my-invoices", re
   const requestContext = { _expectedUser: user?.id, _expectedBarn: user?.id ? barnId : undefined };
   const [billingError, setBillingError] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [rails, setRails] = useState([{ rail: "card", label: "Card", discount_bps: 0 }]);
 
   useEffect(() => {
     let active = true;
@@ -171,7 +182,6 @@ export default function OwnerBillingCard({ endpoint = "/billing/my-invoices", re
         rows.filter((i) => i.sent_at && !i.viewed_at).forEach((i) => { api.post(`/invoices/${i.id}/viewed`).catch(() => {}); });
       })
       .catch(() => { if (active) setBillingError(true); });
-    api.get("/invoices/payment-options").then((r) => { if (active && r.data?.rails?.length) setRails(r.data.rails); }).catch(() => {});
     return () => { active = false; };
   }, [loadAttempt, endpoint, context, user?.id, barnId]);
 
@@ -243,7 +253,7 @@ export default function OwnerBillingCard({ endpoint = "/billing/my-invoices", re
 
           <div className="space-y-1">
             {invoices.map((inv) => (
-              <OwnerInvoiceRow key={`${context}:${inv.id}`} inv={inv} rails={rails} requestContext={requestContext} requested={inv.id === requestedInvoiceId} />
+              <OwnerInvoiceRow key={`${context}:${inv.id}:${JSON.stringify([inv.status, inv.financial_projection, inv.payer_assignment_version])}`} inv={inv} requestContext={requestContext} requested={inv.id === requestedInvoiceId} />
             ))}
           </div>
         </>

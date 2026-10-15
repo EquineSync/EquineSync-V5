@@ -129,6 +129,7 @@ export const BARN_OWNER_NAVIGATION = [
       item("/horse-moves", "Move a Horse", "horse"),
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/today", "Tasks", "tasks"),
+      item("/reports", "Reports", "reports"),
       item("/messaging", "Messages", "messages"),
       item("/community-help", "Community Help", "clipboard"),
       item("/ai-automation", "AI Drafts", "sparkles"),

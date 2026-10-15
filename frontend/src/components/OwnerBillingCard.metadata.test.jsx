@@ -46,7 +46,7 @@ test("payer can identify equal-price bills by their authorized reference, issue 
   expect(within(first).getByRole("button", { name: /Invoice INV-0003/ })).toHaveAttribute("aria-expanded", "false");
   await userEvent.click(within(first).getByRole("button", { name: /Invoice INV-0003/ }));
   expect(screen.getByTestId("owner-invoice-detail-0003")).toHaveTextContent("Board");
-  expect(api.get.mock.calls.map(([url]) => url)).toEqual(["/billing/my-invoices", "/invoices/payment-options"]);
+  expect(api.get.mock.calls.map(([url]) => url)).toEqual(["/billing/my-invoices"]);
   expect(api.post).not.toHaveBeenCalled();
 });
 
