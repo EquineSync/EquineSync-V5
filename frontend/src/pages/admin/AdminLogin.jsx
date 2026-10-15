@@ -1,36 +1,70 @@
 /**
- * AdminLogin — Admin-7B dedicated entry route at /admin/portal/login.
+ * AdminLogin — dedicated entry route at /admin/portal/login.
  *
- * Uses the EXISTING `POST /api/auth/login` (no separate admin auth
- * backend, no admin password store, no MFA in this phase). After a
- * successful login we read the current user; if they have a valid
- * platform_role, they're redirected to /admin/portal/dashboard, else
- * AdminForbidden is rendered.
+ * Uses the EXISTING `POST /api/auth/login` and `POST /api/auth/mfa/verify`
+ * (no separate admin auth backend, no admin password store). P01-C
+ * (ADM-003 part 1): when the account has a second factor the page asks for
+ * the code and completes the challenge; after sign-in it honours a safe
+ * internal `?redirect=` (the path AdminLayout sends when an unauthenticated
+ * visit is bounced here). Whether a platform role must have MFA enrolled,
+ * and any step-up policy, are P01-D / decision D-03, not this page.
+ *
+ * Access rule unchanged: a signed-in user without a valid platform_role
+ * sees AdminForbidden here, whatever the redirect says.
  *
  * Visual: graphite background, lilac accents, minimal — clearly a
  * platform surface, not the customer login.
  */
-import React, { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import React, { useEffect, useMemo, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { ShieldCheck, AlertOctagon } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { isPlatformAdmin } from "../../lib/permissions";
 import AdminForbidden from "./AdminForbidden";
 
+export const ADMIN_HOME = "/admin/portal/dashboard";
+const ADMIN_LOGIN = "/admin/portal/login";
+// A redirect is honoured only when it is a plain path inside the portal:
+// no scheme, no host (so no "//"), no dot segments, no query or fragment,
+// and not the login page itself. Anything else lands on the dashboard.
+const SAFE_REDIRECT = /^\/admin\/portal(?:\/[A-Za-z0-9_-]+)*\/?$/;
+
+export function safeRedirectTarget(raw) {
+  if (typeof raw !== "string" || !raw) return ADMIN_HOME;
+  if (!SAFE_REDIRECT.test(raw) || raw.startsWith("//")) return ADMIN_HOME;
+  const normalised = raw.length > 1 ? raw.replace(/\/+$/, "") : raw;
+  if (normalised === ADMIN_LOGIN || normalised === "/admin/portal") return ADMIN_HOME;
+  return normalised;
+}
+
+function errorMessage(err) {
+  const d = err?.response?.data?.detail;
+  if (typeof d === "string") return d;
+  if (Array.isArray(d)) return d.map((x) => x?.msg).filter(Boolean).join(", ") || "Sign in failed";
+  return "Sign in failed";
+}
+
 export default function AdminLogin() {
-  const { login, user, loading: authLoading } = useAuth();
+  const { login, verifyMfa, user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const target = useMemo(
+    () => safeRedirectTarget(new URLSearchParams(location.search || "").get("redirect")),
+    [location.search],
+  );
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [mfa, setMfa] = useState(null); // { challenge } while the second factor is pending
+  const [code, setCode] = useState("");
   const [err, setErr] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  // If already authenticated and platform_role valid → bounce to dashboard.
+  // Already authenticated with a valid platform_role → go where the visit was headed.
   useEffect(() => {
     if (!authLoading && user && isPlatformAdmin(user)) {
-      navigate("/admin/portal/dashboard", { replace: true });
+      navigate(target, { replace: true });
     }
-  }, [authLoading, user, navigate]);
+  }, [authLoading, user, navigate, target]);
 
   // Authenticated but not platform → show forbidden right here so
   // they understand exactly why this entry point isn't open to them.
@@ -38,33 +72,60 @@ export default function AdminLogin() {
     return <AdminForbidden user={user} />;
   }
 
+  // A session exists now. A platform role goes where the visit was headed;
+  // anyone else stays here, where the forbidden branch above renders.
+  const finish = (u) => {
+    if (isPlatformAdmin(u)) {
+      navigate(target, { replace: true });
+      return;
+    }
+    setSubmitting(false);
+  };
+
+  const startOver = () => {
+    setMfa(null);
+    setCode("");
+    setErr("");
+  };
+
   const submit = async (e) => {
     if (e?.preventDefault) e.preventDefault();
     setErr("");
     setSubmitting(true);
     try {
-      const u = await login(email, password);
-      // The AuthContext refresh happens inline; redirect resolves in
-      // the useEffect above once `user` updates. But if the user we
-      // just got back has no platform_role, render forbidden by
-      // staying here — the useEffect will not fire navigate(...) and
-      // the conditional above will catch it on next render.
-      if (!isPlatformAdmin(u)) {
-        // Force a state update so the forbidden branch renders.
-        setSubmitting(false);
+      if (mfa) {
+        // Second step. No trusted-device offer on the admin surface: whether a
+        // platform role may skip the code is a policy question (D-03), not a
+        // page default, so the server is always asked for the code.
+        const u = await verifyMfa(mfa.challenge, code.trim(), false);
+        finish(u);
+        return;
       }
+      const u = await login(email, password);
+      if (u?.mfa_required) {
+        // The account has a second factor; no session yet.
+        setMfa({ challenge: u.challenge });
+        setCode("");
+        setSubmitting(false);
+        return;
+      }
+      finish(u);
     } catch (err2) {
-      const d = err2?.response?.data?.detail;
-      const msg =
-        typeof d === "string"
-          ? d
-          : Array.isArray(d)
-          ? d.map((x) => x?.msg).filter(Boolean).join(", ")
-          : "Sign in failed";
+      const status = err2?.response?.status;
+      const msg = errorMessage(err2);
+      // An expired or spent challenge (401 "Sign in again") or a locked challenge
+      // (423) cannot be retried with another code: back to the first step.
+      if (mfa && (status === 423 || msg === "Sign in again")) {
+        setMfa(null);
+        setCode("");
+      }
       setErr(msg);
       setSubmitting(false);
     }
   };
+
+  const inputClass =
+    "mt-2 w-full rounded-lg bg-equinesync-graphite/60 border border-white/10 px-3.5 py-2.5 text-[14px] text-equinesync-frost placeholder-equinesync-frost/30 focus:outline-none focus:border-equinesync-lilac/40";
 
   return (
     <div
@@ -96,45 +157,84 @@ export default function AdminLogin() {
           data-testid="admin-login-form"
           className="rounded-2xl bg-equinesync-slate/40 backdrop-blur p-6 border border-white/5 space-y-4"
         >
-          <div>
-            <label
-              htmlFor="admin-login-email"
-              className="text-[11px] tracking-[0.22em] uppercase text-equinesync-frost/60"
-            >
-              Work email
-            </label>
-            <input
-              id="admin-login-email"
-              type="email"
-              required
-              autoFocus
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              data-testid="admin-login-email"
-              className="mt-2 w-full rounded-lg bg-equinesync-graphite/60 border border-white/10 px-3.5 py-2.5 text-[14px] text-equinesync-frost placeholder-equinesync-frost/30 focus:outline-none focus:border-equinesync-lilac/40"
-              placeholder="you@equinesync.app"
-            />
-          </div>
-          <div>
-            <label
-              htmlFor="admin-login-password"
-              className="text-[11px] tracking-[0.22em] uppercase text-equinesync-frost/60"
-            >
-              Password
-            </label>
-            <input
-              id="admin-login-password"
-              type="password"
-              required
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              data-testid="admin-login-password"
-              className="mt-2 w-full rounded-lg bg-equinesync-graphite/60 border border-white/10 px-3.5 py-2.5 text-[14px] text-equinesync-frost placeholder-equinesync-frost/30 focus:outline-none focus:border-equinesync-lilac/40"
-              placeholder="••••••••"
-            />
-          </div>
+          {!mfa && (
+            <>
+              <div>
+                <label
+                  htmlFor="admin-login-email"
+                  className="text-[11px] tracking-[0.22em] uppercase text-equinesync-frost/60"
+                >
+                  Work email
+                </label>
+                <input
+                  id="admin-login-email"
+                  type="email"
+                  required
+                  autoFocus
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  data-testid="admin-login-email"
+                  className={inputClass}
+                  placeholder="you@equinesync.app"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="admin-login-password"
+                  className="text-[11px] tracking-[0.22em] uppercase text-equinesync-frost/60"
+                >
+                  Password
+                </label>
+                <input
+                  id="admin-login-password"
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  data-testid="admin-login-password"
+                  className={inputClass}
+                  placeholder="••••••••"
+                />
+              </div>
+            </>
+          )}
+
+          {mfa && (
+            <div data-testid="admin-login-mfa">
+              <label
+                htmlFor="admin-login-mfa-code"
+                className="text-[11px] tracking-[0.22em] uppercase text-equinesync-frost/60"
+              >
+                Authenticator code
+              </label>
+              <input
+                id="admin-login-mfa-code"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                required
+                autoFocus
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                data-testid="admin-login-mfa-code"
+                className={inputClass}
+                placeholder="6 digits, or a recovery code"
+              />
+              <div className="mt-2 text-[12px] text-equinesync-frost/60">
+                Lost the app? A recovery code works once.{" "}
+                <button
+                  type="button"
+                  onClick={startOver}
+                  data-testid="admin-login-mfa-back"
+                  className="underline text-equinesync-lilac hover:text-equinesync-frost"
+                >
+                  Start over
+                </button>
+              </div>
+            </div>
+          )}
 
           {err && (
             <div
@@ -148,11 +248,11 @@ export default function AdminLogin() {
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || (mfa && !code.trim())}
             data-testid="admin-login-submit"
             className="w-full rounded-lg bg-equinesync-lilac text-equinesync-graphite font-medium px-4 py-2.5 text-[13px] tracking-wide hover:bg-equinesync-lilac/90 disabled:opacity-60"
           >
-            {submitting ? "Signing in…" : "Sign in to Admin Portal"}
+            {submitting ? "Signing in…" : mfa ? "Verify code" : "Sign in to Admin Portal"}
           </button>
         </form>
 

@@ -1,0 +1,183 @@
+{
+  "created_utc": "2026-10-15T06:52:37.077559+00:00",
+  "review_head": "bb4ec312f33f3c3e057bc384daca827bed3d6c28",
+  "actual_head": "bb4ec312f33f3c3e057bc384daca827bed3d6c28",
+  "base": "aa74b00e4e06de8930cacd83487a8b48116ef91d",
+  "working_tree_status": "",
+  "scope": "Read-only local artifact integrity review. No test execution, repository changes, staging, provider or GitHub calls.",
+  "material_findings": [],
+  "new_pack": {
+    "path": "docs/admin_portal/reviews/codex_pr413_approval_9837076_2026-10-15",
+    "files_including_manifest": 15,
+    "manifest_entries": 14,
+    "all_checksums_match": true,
+    "duplicates": 0,
+    "unlisted_payloads": [],
+    "missing_payloads": [],
+    "entries": [
+      {
+        "path": "CLAUDE_FOLLOWUP.md",
+        "expected_sha256": "545d28f96511bb84c09553924d4b2f77e39907ebff5a2769d45b710223959ce3",
+        "actual_sha256": "545d28f96511bb84c09553924d4b2f77e39907ebff5a2769d45b710223959ce3"
+      },
+      {
+        "path": "README.md",
+        "expected_sha256": "742cd5c8e1211ab48a81c7dae5772c535186f1b8d68757be1001577d839b5beb",
+        "actual_sha256": "742cd5c8e1211ab48a81c7dae5772c535186f1b8d68757be1001577d839b5beb"
+      },
+      {
+        "path": "REVIEW.md",
+        "expected_sha256": "b4457cf9faba1c88f4283ce1e101de060ea2bcadac9c3ab853ead35d29188a26",
+        "actual_sha256": "b4457cf9faba1c88f4283ce1e101de060ea2bcadac9c3ab853ead35d29188a26"
+      },
+      {
+        "path": "artifact_integrity.json",
+        "expected_sha256": "64d58c3be7bc9c1fe1c149d1d5a34f05d95f2328c6ff7b3890c0d36c6464efa8",
+        "actual_sha256": "64d58c3be7bc9c1fe1c149d1d5a34f05d95f2328c6ff7b3890c0d36c6464efa8"
+      },
+      {
+        "path": "focused.xml",
+        "expected_sha256": "5fb4c23dcd820c24dbc7c1fdc9439f567a34b6928fc4ebf6c771922c62171c2f",
+        "actual_sha256": "5fb4c23dcd820c24dbc7c1fdc9439f567a34b6928fc4ebf6c771922c62171c2f"
+      },
+      {
+        "path": "focused_metadata.json",
+        "expected_sha256": "4c4e4927014306f532822ca87117857cc7d82eeecd0c141439efabd544f03e32",
+        "actual_sha256": "4c4e4927014306f532822ca87117857cc7d82eeecd0c141439efabd544f03e32"
+      },
+      {
+        "path": "github_snapshot.json",
+        "expected_sha256": "c35321dc73086f0a711b4c2104e1840e624224bfb899e8610e9f86e902e512a0",
+        "actual_sha256": "c35321dc73086f0a711b4c2104e1840e624224bfb899e8610e9f86e902e512a0"
+      },
+      {
+        "path": "pr412_merge_snapshot.json",
+        "expected_sha256": "c8d631e9cb00418f84b20151156395da5b8f65f2575708469e79b44b797d5b9f",
+        "actual_sha256": "c8d631e9cb00418f84b20151156395da5b8f65f2575708469e79b44b797d5b9f"
+      },
+      {
+        "path": "rebase_range_diff.txt",
+        "expected_sha256": "ad6a26e15eaf3988c80a62be7f92c59526b04f8940a22504c1d610d9f75a7663",
+        "actual_sha256": "ad6a26e15eaf3988c80a62be7f92c59526b04f8940a22504c1d610d9f75a7663"
+      },
+      {
+        "path": "records_integration_review.json",
+        "expected_sha256": "bfdf481b7d3469906cda0fbac2330f796c46668d7b532b96404629f56f0c0b20",
+        "actual_sha256": "bfdf481b7d3469906cda0fbac2330f796c46668d7b532b96404629f56f0c0b20"
+      },
+      {
+        "path": "run_checks.py",
+        "expected_sha256": "bd6513388246effc110b24a3cb3321f9ac270cb1c5e2a1ccac02c1931b6bf9a5",
+        "actual_sha256": "bd6513388246effc110b24a3cb3321f9ac270cb1c5e2a1ccac02c1931b6bf9a5"
+      },
+      {
+        "path": "runtime_scope_review.json",
+        "expected_sha256": "86988ec77d06d2db3bdad02b4c733c06274f5ec27b16e2d7b5ca937c1a8d5bcd",
+        "actual_sha256": "86988ec77d06d2db3bdad02b4c733c06274f5ec27b16e2d7b5ca937c1a8d5bcd"
+      },
+      {
+        "path": "source_identity.json",
+        "expected_sha256": "7d9f66c5b9ac7506ab873e7d9c71e68ce0439cb001e2347210acaa4605c8c763",
+        "actual_sha256": "7d9f66c5b9ac7506ab873e7d9c71e68ce0439cb001e2347210acaa4605c8c763"
+      },
+      {
+        "path": "validation_summary.json",
+        "expected_sha256": "0ef00f316615b0278d77cb46a193fb638b42ff43620ac84aee38e93c50f5a994",
+        "actual_sha256": "0ef00f316615b0278d77cb46a193fb638b42ff43620ac84aee38e93c50f5a994"
+      }
+    ]
+  },
+  "preservation": [
+    {
+      "reference": "aa74b00e4e06de8930cacd83487a8b48116ef91d",
+      "prefix": "docs/admin_portal/reviews",
+      "files_compared": 235,
+      "excluded_paths": [],
+      "mismatches": []
+    },
+    {
+      "reference": "aa74b00e4e06de8930cacd83487a8b48116ef91d",
+      "prefix": "docs/admin_portal/evidence",
+      "files_compared": 31,
+      "excluded_paths": [
+        "docs/admin_portal/evidence/P01-B/P01-B_BUILD_RECORD_2026-10-14.md"
+      ],
+      "mismatches": []
+    }
+  ],
+  "build_record": {
+    "path": "docs/admin_portal/evidence/P01-B/P01-B_BUILD_RECORD_2026-10-14.md",
+    "existing_bytes_preserved_as_prefix": true,
+    "old_bytes": 6464,
+    "new_bytes": 7402,
+    "appended_bytes": 938,
+    "scope": "Historical build record preserved; review/merge/Founder acceptance section appended."
+  },
+  "runtime_scope": {
+    "changed_paths_outside_docs": [],
+    "new_archival_runner_only": "docs/admin_portal/reviews/codex_pr413_approval_9837076_2026-10-15/run_checks.py",
+    "archival_runner_matches_prior_recorded_runner": true,
+    "archival_runner_executed": false
+  },
+  "historical_identity": {
+    "head": "98370768e905c5401a14afbb2a77e94c5d3116c2",
+    "recorded_tree": "dcaf4d391547f6d8292f39db8e43fd93d2f2705c",
+    "git_tree": "dcaf4d391547f6d8292f39db8e43fd93d2f2705c",
+    "source_hashes": [
+      {
+        "path": "backend/core/platform_assist.py",
+        "expected_sha256": "33e01e72a20c1c7a433c1c3bec066a97f5356a3a2d3fadfb1200f06901d825bb",
+        "git_object_sha256": "33e01e72a20c1c7a433c1c3bec066a97f5356a3a2d3fadfb1200f06901d825bb"
+      },
+      {
+        "path": "backend/tests/test_assist_ticket_linkage_p01b.py",
+        "expected_sha256": "8ce54a8d58577eab78ef9cd54241d36fd205eb6d1d0a423e50810652ca0f57d6",
+        "git_object_sha256": "8ce54a8d58577eab78ef9cd54241d36fd205eb6d1d0a423e50810652ca0f57d6"
+      },
+      {
+        "path": "docs/admin_portal/HANDOFF.md",
+        "expected_sha256": "ffc6fb8c77afc916db5d6db09ee3ec132809e68b8bd3fa25840ab85885205d19",
+        "git_object_sha256": "ffc6fb8c77afc916db5d6db09ee3ec132809e68b8bd3fa25840ab85885205d19"
+      },
+      {
+        "path": "docs/admin_portal/APG_BACKLOG.csv",
+        "expected_sha256": "ce36d44df1ba7e46e8c56c01e02dac2f90129866893e9ecbd92b026e76d5fd3a",
+        "git_object_sha256": "ce36d44df1ba7e46e8c56c01e02dac2f90129866893e9ecbd92b026e76d5fd3a"
+      },
+      {
+        "path": "docs/admin_portal/APG_DECISION_LOG.md",
+        "expected_sha256": "f9013b0f3646eb60b492b26b64fa87a91b21ea5e3d26c38b733055ccf549fe58",
+        "git_object_sha256": "f9013b0f3646eb60b492b26b64fa87a91b21ea5e3d26c38b733055ccf549fe58"
+      },
+      {
+        "path": "docs/admin_portal/APG_GATE_REGISTER.csv",
+        "expected_sha256": "f6d517359f76d4023515b3558b8077394cd0e641200613dc7ce56edcddc35179",
+        "git_object_sha256": "f6d517359f76d4023515b3558b8077394cd0e641200613dc7ce56edcddc35179"
+      }
+    ],
+    "all_match": true
+  },
+  "historical_junit": {
+    "counts": {
+      "tests": 31,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "metadata_head": "98370768e905c5401a14afbb2a77e94c5d3116c2",
+    "metadata_exit_code": 0,
+    "validation_head": "98370768e905c5401a14afbb2a77e94c5d3116c2",
+    "validation_test_count": 31,
+    "meaning": "31-test receipt for reviewed 9837076, not a new test run at bb4ec31. Separate previous 94-test receipt belongs to 55adc8f; report explicitly distinguishes them."
+  },
+  "external_original_zip": {
+    "path": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR413_Codex_Approval_9837076_2026-10-15.zip",
+    "stat_flags": "compressed,dataless",
+    "stat_size_bytes": 23811,
+    "read_or_hydration_attempted": false,
+    "fresh_byte_comparison_performed": false,
+    "previously_recorded_sha256": "26f8c180b1b792a21b78efa1cc3febdb5c6d7ce2852e57a502fd3e21f1c35fa7",
+    "sha_reverified_current_review": false,
+    "limit": "Verified copied pack internal hashes, membership, contents and historical git identities; no fresh original ZIP byte-equivalence claim."
+  }
+}
