@@ -1,0 +1,24 @@
+{
+  "head": "42e09cb2fc0b472a788a7bcf0fde4e452d8800ce",
+  "command": [
+    "/Users/rianray/EquineSync-V5/.venv/bin/python",
+    "-m",
+    "pytest",
+    "--noconftest",
+    "backend/tests/test_service_register_and_stead.py",
+    "-q",
+    "-rA",
+    "-p",
+    "no:cacheprovider",
+    "--basetemp",
+    "/tmp/equinesync-pr419-42e09cb/static_guards_tmp",
+    "--junitxml",
+    "/tmp/equinesync-pr419-42e09cb/evidence/static_guards.xml"
+  ],
+  "source": "/tmp/equinesync-pr419-42e09cb/source",
+  "started_utc": "2026-10-15T17:04:28.689582+00:00",
+  "finished_utc": "2026-10-15T17:04:29.563377+00:00",
+  "exit_code": 0,
+  "scope": "Existing static documentation checks; --noconftest avoids unrelated automatic application-start fixture. No application test, provider or database evidence.",
+  "harness_note": "Initial run also passed 7 checks but repository conftest attempted application startup against a refused localhost database port; rerun isolates these static checks."
+}

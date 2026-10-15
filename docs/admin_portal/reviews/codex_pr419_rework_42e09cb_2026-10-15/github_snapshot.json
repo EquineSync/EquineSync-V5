@@ -1,0 +1,74 @@
+{
+  "autoMergeRequest": null,
+  "baseRefName": "main",
+  "baseRefOid": "fe19253d159e68c855d6cf4c6bb0ec4a7335109a",
+  "body": "**Records only; no runtime change.** Base `main` `fe19253` (= #418 merged). Codex reviews; auto-merge is **not armed**.\n\n**#418 merge record:** squash auto-merge pinned to `13c874c`, armed after Codex's approval; Founder approved on GitHub 14:08:06Z; merged as `fe19253` at 14:10:44Z (re-armed once to nudge a slow trigger); `git diff 13c874c fe19253` empty; tree `2dccb759` on both; sole parent `bb832a3`.\n\n**D-21 (new decision-log row):** \"Once #418 merges and you verify its tree matches 13c874c, Founder accepts the P01-G subscription-health follow-up within the reviewed scope and documented local-test limitations. Mark ADM-009 complete within that scope.\" \u2014 Founder, 15 Oct 2026; recorded after the condition above was met. **ADM-009 is complete within that scope.** Separately deferred and preserved in every record: a Jobs heartbeat and delivery evidence (Resend/Jobs stay `configured_unobserved`; `SCHEDULER_ENABLED` is stated intent), population exclusion (D-01c), MRR normalisation (ADM-008 / D-06), the pulse route, the CSV export.\n\n**Records touched:** `APG_DECISION_LOG.md` (D-21); `PACKET_P01-G_ADM-009.md` (status COMPLETE); `APG_BACKLOG.csv` ADM-009 (status complete within scope; `founder_acceptance_status` now states D-20 and D-21 explicitly \u2014 **N-418-01**; technical-review field adds the follow-up approval and merge); `APG_GATE_REGISTER.csv` APG-01 (`technical_review_status`, `founder_acceptance_status`: ADM-002, ADM-004 and ADM-009 have nothing outstanding, ADM-003 part 2 / ADM-005 / ADM-008 remain; `evidence_reference`); `HANDOFF.md` (line 5, next actions); `evidence/P01-G/P01-G_BUILD_RECORD_2026-10-15.md` (\"Follow-up review, merge and acceptance\" section; closing \"Not implied\" paragraph scoped to what D-20/D-21 do not establish \u2014 **N-418-02**).\n\n**Pack stored:** `reviews/codex_pr418_approval_13c874c_2026-10-15/` (31 files, 30/30 sums; `REVIEW.md` identical to the delivered markdown). Doc guards 7 passed with no new allowlist entry.\n\n**Gate state unchanged:** APG-01 `IN_PROGRESS`; gate acceptance and release authorization `NOT_RECORDED`; test status `NOT_RUN`.\n\n**Second commit `42e09cb` \u2014 three decisions accepted with amendments (implementation authority only):** `APG_DECISION_LOG.md` gains **D-03**, **D-06** and **D-08 ACCEPTED (amended)** rows with the Founder's words verbatim (15 Oct 2026). D-03: enrolment plus proof the current session completed MFA; remembered devices never substitute, server-side; 30 min idle / 12 h absolute, refresh restarts neither; 10-min step-up bound to user and session; recovery protected via vault-held codes and a runbook; privileged endpoints beyond `/admin/portal` identified. D-06: net of recurring discounts; trials and cancelled out, past-due separate; per-cycle half-up then sum; currencies separate; explicit zero never falls back; catalog fallback by plan and cycle as a separate estimate; missing data stays unknown; fixtures revised; D-01c still required. D-08: fail closed for Assist customer-data reads and identified money, messaging and critical actions; fail open only for an explicit routine-read list with a degraded indication and failure count; intent before external actions with a stable action id; never proof of no charge or email. The section B proposals stay for history. `HANDOFF.md` next actions: build order P01-E \u2192 P01-F \u2192 P01-D, auto-merge off per head; backlog ADM-003/005/008 rows record the decisions. Records only.\n\n**Merge:** squash auto-merge pinned to the reviewed head after Codex review and GitHub approval; not armed now.\n\n**Not implied:** APG-01 closure, staging verification, resolution of outstanding policy decisions (D-01c / D-02 / D-03 / D-06 / D-08), production authorization.\n\n\ud83e\udd16 Generated with [Claude Code](https://claude.com/claude-code)\n\n",
+  "headRefName": "claude/admin-portal-p01g-accept",
+  "headRefOid": "42e09cb2fc0b472a788a7bcf0fde4e452d8800ce",
+  "mergeStateStatus": "BEHIND",
+  "number": 419,
+  "reviewDecision": "APPROVED",
+  "state": "OPEN",
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T15:18:29Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38758975922/job/116504863164",
+      "name": "Backend suite is collectable",
+      "startedAt": "2026-10-15T15:17:17Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T15:24:50Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38758975922/job/116504862664",
+      "name": "Backend known-failure non-regression gate",
+      "startedAt": "2026-10-15T15:17:17Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T15:19:07Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38758975922/job/116504862259",
+      "name": "Frontend component tests",
+      "startedAt": "2026-10-15T15:17:17Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T15:19:56Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38758975922/job/116504862894",
+      "name": "Frontend build",
+      "startedAt": "2026-10-15T15:17:17Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "StatusContext",
+      "context": "Vercel",
+      "startedAt": "2026-10-15T15:18:29Z",
+      "state": "SUCCESS",
+      "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/9qTwqBrQpsETV1EiETUkkYjZ4T5c"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T15:18:30Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://vercel.com/github",
+      "name": "Vercel Preview Comments",
+      "startedAt": "2026-10-15T15:18:30Z",
+      "status": "COMPLETED",
+      "workflowName": ""
+    }
+  ],
+  "title": "APG records: D-21 (P01-G follow-up accepted; ADM-009 complete within scope); D-03 / D-06 / D-08 accepted with amendments; #418 merged as fe19253; N-418-01/02",
+  "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/419",
+  "retrieved_utc": "2026-10-15T17:05:07.261781+00:00"
+}
