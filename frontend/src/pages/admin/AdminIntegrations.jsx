@@ -50,6 +50,14 @@ const STATUS_TONE = {
   },
 };
 
+// A counter the server could not read arrives as null; a genuine zero is 0 (Codex R-417-02).
+const Count = ({ value, testid }) =>
+  value === null || value === undefined ? (
+    <dd data-testid={testid} data-unavailable="true" className="text-equinesync-graphite/60 italic">unavailable</dd>
+  ) : (
+    <dd data-testid={testid} className="text-equinesync-graphite tabular-nums">{value}</dd>
+  );
+
 const observedText = (row) => {
   const o = row?.observed;
   if (!o) return null;
@@ -125,15 +133,13 @@ const Card = ({ row, onOpen }) => (
       {row.stale_count !== undefined && (
         <>
           <dt className="text-equinesync-graphite/55">Stale / retries</dt>
-          <dd className="text-equinesync-graphite tabular-nums">{row.stale_count}</dd>
+          <Count value={row.stale_count} testid={`integration-${row.slug}-stale-count`} />
         </>
       )}
       {row.pending_email_count !== undefined && (
         <>
           <dt className="text-equinesync-graphite/55">Pending emails</dt>
-          <dd className="text-equinesync-graphite tabular-nums">
-            {row.pending_email_count}
-          </dd>
+          <Count value={row.pending_email_count} testid={`integration-${row.slug}-pending-emails`} />
         </>
       )}
       {row.scheduler_enabled !== undefined && (

@@ -9,8 +9,12 @@ or health:
   exception, records the name and returns ``None``. Callers put ``None`` in
   the payload (the UI shows "unavailable"), never a substituted 0.
 * ``MetricSet.meta()`` adds ``_partial`` (kept for existing readers),
-  ``_unavailable`` (the names), ``_coverage`` (observed / expected) and
-  ``_data_through`` (the time the surviving numbers describe).
+  ``_unavailable`` (the names), ``_coverage`` (observed / expected),
+  ``_data_through`` and ``_generated_at``. ``_generated_at`` is when the
+  attempt ran. ``_data_through`` is the time the surviving numbers describe:
+  for live counts that is the same instant **only if at least one read
+  succeeded**; when every read failed there is no valid observation and it is
+  ``None`` (the UI says "unknown"), never the attempt time (Codex R-417-03).
 * ``health_label()`` derives an integration's label from four separate
   facts: whether it is configured, whether the observation query succeeded,
   whether anything was ever observed, and whether attention is needed.
@@ -63,14 +67,24 @@ class MetricSet:
     def partial(self) -> bool:
         return bool(self.unavailable)
 
+    @property
+    def observed(self) -> int:
+        return len(self.attempted) - len(self.unavailable)
+
     def meta(self, data_through: Optional[str] = None) -> Dict[str, Any]:
+        """``data_through`` may name a retained valid observation; otherwise the attempt time
+        stands for the reads that succeeded, and nothing stands for a run in which none did."""
         generated = now_iso()
         expected = len(self.attempted)
+        if self.observed == 0:
+            through = None
+        else:
+            through = data_through or generated
         return {
             "_partial": self.partial,
             "_unavailable": sorted(self.unavailable),
-            "_coverage": {"observed": expected - len(self.unavailable), "expected": expected},
-            "_data_through": data_through or generated,
+            "_coverage": {"observed": self.observed, "expected": expected},
+            "_data_through": through,
             "_generated_at": generated,
         }
 

@@ -23,8 +23,10 @@ const formatMrr = (cents) => {
   return (Number(cents) / 100).toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
 
+// Freshness comes from the response, never from the client's clock. A null
+// data-through means no read succeeded, so there is no valid observation.
 const formatTs = (iso) => {
-  if (!iso) return "unknown";
+  if (!iso) return "unknown (no valid observation)";
   try {
     return new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
   } catch { return String(iso); }
@@ -169,11 +171,9 @@ export default function AdminKpiCards({ kpis, loading, error }) {
         accent
       />
     </div>
-      {!kpis._partial && kpis._data_through && (
-        <div data-testid="admin-kpi-data-through" className="mt-3 text-[11px] text-equinesync-graphite/50">
-          Data through {formatTs(kpis._data_through)}
-        </div>
-      )}
+      <div data-testid="admin-kpi-freshness" className="mt-3 text-[11px] text-equinesync-graphite/50">
+        Coverage {coverage?.observed ?? "?"}/{coverage?.expected ?? "?"} · data through {formatTs(kpis._data_through)}
+      </div>
     </div>
   );
 }

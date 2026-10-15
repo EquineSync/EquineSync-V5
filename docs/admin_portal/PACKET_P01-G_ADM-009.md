@@ -4,11 +4,12 @@
 Gate: APG-01 / review checklists RV-02, RV-B, RV-D, RV-H, RV-I, RV-04, RV-05, RV-07, RV-08
 Task: ADM-009 Replace false zeros and configuration-derived health
 Owner: Claude Code builds; Codex reviews. Accountable: Founder.
-Status: BUILT 15 Oct 2026 on the Founder's instruction of 15 Oct ("proceed with
-  P01-G / ADM-009 on a fresh branch from current main under its existing
-  packet. Keep auto-merge off until Codex reviews the resulting head"); in
-  Codex technical review. Packet row: APG-00_FIXTURES.md §3 (P01-G, medium /
-  medium).
+Status: BUILT 15 Oct 2026 on the Founder's instruction of 15 Oct; Codex REWORK
+  R-417-01..04 at 6af0294 applied (producer status contract; nullable counters;
+  no invented data-through; freshness and coverage on every card) together
+  with N-417-01 (subscription-health on the same footing; jobs flag limit
+  recorded); in Codex delta review. Packet row: APG-00_FIXTURES.md §3 (P01-G,
+  medium / medium).
 
 Problem (APG-00 findings S6 and S8):
   S6  routes/admin_portal/dashboard.py turned a failed KPI query into 0 (a
@@ -30,7 +31,10 @@ Scope:
   routes/admin_portal/_observations.py (new)
     MetricSet: awaits each named read; on failure logs, records the name and
       returns None. meta() adds _partial (kept), _unavailable (names),
-      _coverage {observed, expected}, _data_through, _generated_at.
+      _coverage {observed, expected}, _generated_at (when the attempt ran) and
+      _data_through: the time the surviving numbers describe, present only when
+      at least one read succeeded; null when none did, never the attempt time
+      (R-417-03). A cache hit returns the cached observation's timestamps.
     health_label(configured, observed_ok, has_observation, attention):
       not configured → not_configured (or "disabled" for jobs);
       observation query failed → unavailable; attention → attention;
@@ -44,25 +48,43 @@ Scope:
   reports.py    usage / subscriptions / facilities: the same; a failed
       distribution is null, not {}. The CSV export is unchanged.
   integrations.py  `configured` and `observed` are separate fields:
-      stripe:   configured = key; observed from billing_events (last processed
-                event, retryable count, recent summaries); label per rule.
+      stripe:   configured = key; observed from billing_events using the webhook
+                handler's own contract (routes/subscriptions_webhook_handlers.py):
+                a successful event ends in STATUS_OK ("ok"), the retryable ones
+                are REPLAY_STATUSES; the last valid observation is the handler's
+                processed_at of the latest ok row (last_processed_at), with
+                Stripe's event_created_at kept as last_successful_event_at for
+                readers (R-417-01); label per rule.
       webhooks: configured = STRIPE_WEBHOOK_SECRET present (no longer hard-
-                coded); observed from billing_events; label per rule.
+                coded); observed the same way; label per rule.
       resend:   configured = key; no delivery record is kept here, so the
                 label is configured_unobserved, never healthy.
       jobs:     configured = SCHEDULER_ENABLED; no job heartbeat is recorded,
-                so configured_unobserved, never healthy (heartbeat: later).
+                so configured_unobserved, never healthy (heartbeat: later). That
+                flag is a stated intent only: core/lifespan.py starts each loop
+                unless its own DISABLE_* variable is set, so "configured" here
+                does not establish effective loop configuration (N-417-01).
       A slug whose status computation fails is listed as unavailable with
       configured null, not dropped. Failed counts are null, not 0.
+  dashboard.py  /admin/portal/subscription-health: its twelve counts through
+      MetricSet too (N-417-01): a failed count is null and named; the meta keys
+      are added; response keys unchanged.
   Frontend: AdminKpiCards shows "unavailable" (marked data-unavailable) for a
-      null metric and a partial notice with the names, coverage and data-
-      through; AdminReports shows "unavailable" per stat, "unavailable" for a
-      null distribution, and a per-card partial notice; AdminIntegrations and
-      the drawer render the two new labels and an "Observed" row (last valid
-      observation or unavailable), and "unknown" for a null `configured`.
+      null metric, a partial notice with the names, and a freshness line with
+      coverage and data-through on every result, "unknown (no valid
+      observation)" when data-through is null (R-417-03/04); AdminReports shows
+      "unavailable" per stat, "unavailable" for a null distribution, a per-card
+      freshness line (its own coverage and data-through, complete or partial)
+      and a partial notice; AdminIntegrations and the drawer render the two new
+      labels, an "Observed" row, "unknown" for a null `configured`, and
+      "unavailable" for a null stale / retry / pending-email counter on both
+      surfaces, a genuine 0 staying 0 (R-417-02); AdminSubscriptionHealth shows
+      "unavailable" per null count and a partial notice. No freshness value is
+      generated in the client.
   Out of scope: population exclusion of staff/seed/tombstone rows from the
       counts (E-07-1 counts, D-01c) and MRR normalisation (S6 second half,
-      ADM-008 / D-06); the pulse route (F-06-15); a job heartbeat.
+      ADM-008 / D-06); the pulse route (F-06-15); the CSV export; a job
+      heartbeat or delivery record (so Resend and Jobs stay configured_unobserved).
 
 Acceptance cases (backend/tests/test_admin_portal_observed_vs_zero_p01g.py, 22):
   OZ-1  all KPI reads succeed → _partial false, coverage 11/11, numbers shown.
@@ -82,8 +104,24 @@ Acceptance cases (backend/tests/test_admin_portal_observed_vs_zero_p01g.py, 22):
         unavailable; resend and jobs → configured_unobserved; jobs disabled.
   OZ-13 a slug whose status computation fails is listed as unavailable.
   OZ-14 health_label truth table (8 rows) and the jobs "disabled" label.
-Frontend (Jest): AdminKpiCards.unavailable.test.jsx (3), AdminReports.
-  unavailable.test.jsx (1), AdminIntegrations.observed.test.jsx (1).
+  OZ-15 (R-417-01) a row finalized by the handler's own _finalize(STATUS_OK) is
+        a valid observation for stripe and webhooks (processed_at reported); a
+        "processed" row is not a producer outcome and is not counted.
+  OZ-16 the retry statuses are the producer's REPLAY_STATUSES; STATUS_OK is "ok".
+  OZ-17 (R-417-03) all reads failed: coverage 0/n, _data_through null,
+        _generated_at present, nothing cached (KPIs and the three reports).
+  OZ-18 partial keeps a data-through; genuine zeros with every read succeeding
+        keep 0 and a data-through.
+  OZ-19 a cache hit returns the cached timestamps; MetricSet.meta rules.
+  OZ-20 (N-417-01) subscription-health: failed webhook counts null and named,
+        coverage 10/12; all twelve failed → 0/12 and data-through null.
+Frontend (Jest): AdminKpiCards.unavailable.test.jsx (4: complete coverage,
+  unknown data-through, partial, genuine zero), AdminReports.unavailable.test.jsx
+  (2: per-card freshness with distinct timestamps and complete coverage; an
+  all-failed card with an unknown data-through),
+  AdminIntegrations.observed.test.jsx (1: pills, observed, null vs zero
+  counters), AdminIntegrationDrawer.counts.test.jsx (2), AdminSubscriptionHealth.
+  unavailable.test.jsx (2).
 Regression: test_admin_portal_*.py, test_equinesync_admin_console.py,
   guards; the whole frontend suite; the CI-mode build.
 

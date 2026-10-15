@@ -23,7 +23,6 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict
 
 import pytest
 from fastapi import FastAPI
@@ -43,8 +42,9 @@ from test_owner_sees_everything import _RichDB  # noqa: E402
 from routes.admin_portal import build_router  # noqa: E402
 from routes.admin_portal import dashboard as dashboard_mod  # noqa: E402
 from routes.admin_portal._observations import (  # noqa: E402
-    ATTENTION, CONFIGURED_UNOBSERVED, HEALTHY, NOT_CONFIGURED, UNAVAILABLE, health_label,
+    ATTENTION, CONFIGURED_UNOBSERVED, HEALTHY, NOT_CONFIGURED, UNAVAILABLE, MetricSet, health_label,
 )
+from routes import subscriptions_webhook_handlers as producer  # noqa: E402
 
 PLATFORM = {"id": "es-platform", "role": "horse_owner", "platform_role": "platform_admin", "barn_id": "hq",
             "email": "p@equinesync.test", "full_name": "Platform"}
@@ -148,6 +148,12 @@ def _quiet_audit_and_cache(monkeypatch):
     monkeypatch.setattr("core.audit.record", record)
     monkeypatch.setattr(dashboard_mod, "_KPI_CACHE", {"ts": 0.0, "data": None})
     yield
+
+
+def _ok_event(db, event_id: str, created: str, processed: str) -> None:
+    """A billing event the way the webhook handler leaves it: STATUS_OK with its own processed_at."""
+    db.billing_events.rows.append({"stripe_event_id": event_id, "processing_status": producer.STATUS_OK,
+                                   "event_created_at": created, "processed_at": processed})
 
 
 def _aggregate_ok(rows):
@@ -282,14 +288,16 @@ def test_oz9_stripe_configured_with_nothing_observed_is_configured_unobserved(mo
 def test_oz10_stripe_healthy_needs_an_observation_and_no_attention(monkeypatch):
     _stripe_env(monkeypatch, True)
     db = _db()
-    db.billing_events.rows.append({"id": "e1", "processing_status": "processed",
-                                   "event_created_at": "2026-10-15T01:00:00+00:00"})
-    db.billing_events.aggregate = _aggregate_ok([{"_id": "processed", "n": 1}])
+    _ok_event(db, "evt_1", "2026-10-15T01:00:00+00:00", "2026-10-15T01:00:05+00:00")
+    db.billing_events.aggregate = _aggregate_ok([{"_id": producer.STATUS_OK, "n": 1}])
     body = _client(db).get("/api/admin/portal/integrations/stripe").json()
     assert body["status_label"] == HEALTHY
-    assert body["observed"]["last_valid_observation_at"] == "2026-10-15T01:00:00+00:00"
-    db.billing_events.rows.append({"id": "e2", "processing_status": "retry_502",
-                                   "event_created_at": "2026-10-15T01:01:00+00:00"})
+    assert body["observed"]["last_valid_observation_at"] == "2026-10-15T01:00:05+00:00", "the handler's processed_at"
+    assert body["last_processed_at"] == "2026-10-15T01:00:05+00:00"
+    assert body["last_successful_event_at"] == "2026-10-15T01:00:00+00:00", "Stripe's event time, kept for readers"
+    db.billing_events.rows.append({"stripe_event_id": "evt_2", "processing_status": producer.STATUS_RETRY_502,
+                                   "event_created_at": "2026-10-15T01:01:00+00:00",
+                                   "processed_at": "2026-10-15T01:01:02+00:00"})
     body = _client(db).get("/api/admin/portal/integrations/stripe").json()
     assert body["status_label"] == ATTENTION and body["stale_count"] == 1
 
@@ -297,9 +305,8 @@ def test_oz10_stripe_healthy_needs_an_observation_and_no_attention(monkeypatch):
 def test_oz11_stripe_not_configured_is_not_configured_whatever_was_observed(monkeypatch):
     _stripe_env(monkeypatch, False)
     db = _db()
-    db.billing_events.rows.append({"id": "e1", "processing_status": "processed",
-                                   "event_created_at": "2026-10-15T01:00:00+00:00"})
-    db.billing_events.aggregate = _aggregate_ok([{"_id": "processed", "n": 1}])
+    _ok_event(db, "evt_1", "2026-10-15T01:00:00+00:00", "2026-10-15T01:00:05+00:00")
+    db.billing_events.aggregate = _aggregate_ok([{"_id": producer.STATUS_OK, "n": 1}])
     body = _client(db).get("/api/admin/portal/integrations/stripe").json()
     assert body["configured"] is False and body["status_label"] == NOT_CONFIGURED
 
@@ -370,3 +377,130 @@ def test_oz14_health_label_truth_table(configured, observed_ok, has_obs, attenti
 def test_oz14b_disabled_label_for_jobs():
     assert health_label(configured=False, observed_ok=True, has_observation=False, attention=False,
                         not_configured_label="disabled") == "disabled"
+
+
+# ---------------------------------------------------------------------------
+# R-417-01: the producer's own finalize writes the status the readers look for
+# ---------------------------------------------------------------------------
+
+def test_oz15_a_row_finalized_by_the_webhook_handler_is_seen_as_a_valid_observation(monkeypatch):
+    _stripe_env(monkeypatch, True)
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_fixture")
+    db = _db()
+    # The handler inserts a processing row, then _finalize sets the terminal status and processed_at.
+    db.billing_events.rows.append({"stripe_event_id": "evt_real", "processing_status": producer.STATUS_PROCESSING,
+                                   "event_created_at": "2026-10-15T02:00:00+00:00",
+                                   "processed_at": "2026-10-15T02:00:00+00:00"})
+    import asyncio
+    asyncio.run(producer._finalize(db, "evt_real", producer.STATUS_OK, summary="fixture", barn_id="b1"))
+    row = db.billing_events.rows[-1]
+    assert row["processing_status"] == "ok" and row["processed_at"] >= "2026-10-15T02:00:00+00:00"
+    db.billing_events.aggregate = _aggregate_ok([{"_id": producer.STATUS_OK, "n": 1}])
+    c = _client(db)
+    for slug in ("stripe", "webhooks"):
+        body = c.get(f"/api/admin/portal/integrations/{slug}").json()
+        assert body["status_label"] == HEALTHY, (slug, body["status_label"])
+        assert body["observed"]["last_valid_observation_at"] == row["processed_at"]
+        assert body["last_successful_event_at"] == "2026-10-15T02:00:00+00:00"
+    # A row with the status the old readers looked for is not a producer outcome and is not counted.
+    db2 = _db()
+    db2.billing_events.rows.append({"stripe_event_id": "evt_x", "processing_status": "processed",
+                                    "event_created_at": "2026-10-15T02:00:00+00:00", "processed_at": "2026-10-15T02:00:01+00:00"})
+    db2.billing_events.aggregate = _aggregate_ok([])
+    assert _client(db2).get("/api/admin/portal/integrations/stripe").json()["status_label"] == CONFIGURED_UNOBSERVED
+
+
+def test_oz16_retry_statuses_come_from_the_producer_constants():
+    assert producer.REPLAY_STATUSES == {producer.STATUS_RETRY_502, producer.STATUS_METADATA_MISSING_RETRYABLE}
+    assert producer.STATUS_OK == "ok"
+
+
+# ---------------------------------------------------------------------------
+# R-417-03: no invented data-through
+# ---------------------------------------------------------------------------
+
+def _fail_all(db):
+    for coll in ("users", "barns", "horses", "subscriptions", "audit_log", "support_tickets", "billing_events"):
+        _fail(db, coll, "count_documents", "aggregate", "find_one", "find")
+
+
+def test_oz17_all_reads_failed_has_no_data_through_but_a_generated_at():
+    db = _db()
+    _fail_all(db)
+    c = _client(db)
+    kpis = c.get("/api/admin/portal/kpis").json()
+    assert kpis["_coverage"] == {"observed": 0, "expected": 11}
+    assert kpis["_data_through"] is None and kpis["_generated_at"]
+    assert all(kpis[k] is None for k in ("users_total", "mrr_cents", "approvals_pending"))
+    for path, expected in (("usage", 6), ("subscriptions", 4), ("facilities", 5)):
+        body = c.get(f"/api/admin/portal/reports/{path}?window=30d").json()
+        assert body["_coverage"] == {"observed": 0, "expected": expected}, path
+        assert body["_data_through"] is None and body["_generated_at"], path
+    assert dashboard_mod._KPI_CACHE["data"] is None, "an all-failed result is not cached"
+
+
+def test_oz18_partial_and_empty_but_successful_results_keep_a_data_through():
+    db = _db()
+    db.subscriptions.aggregate = _aggregate_ok([{"_id": None, "total": 1499}])
+    _fail(db, "horses", "count_documents")
+    partial = _client(db).get("/api/admin/portal/kpis").json()
+    assert partial["_coverage"]["observed"] == 9 and partial["_data_through"] == partial["_generated_at"]
+    empty = _RichDB()
+    empty.users.rows.append(dict(PLATFORM))
+    colls = object.__getattribute__(empty, "_colls")
+    colls["billing_events"] = _SortedFindOne(empty["billing_events"])
+    empty.subscriptions.aggregate = _aggregate_ok([])
+    body = _client(empty).get("/api/admin/portal/kpis").json()
+    assert body["horses_total"] == 0 and body["mrr_cents"] == 0, "genuine zeros stay zeros"
+    assert body["_coverage"] == {"observed": 11, "expected": 11} and body["_data_through"] is not None
+
+
+def test_oz19_a_cache_hit_keeps_the_cached_observations_timestamps():
+    db = _db()
+    db.subscriptions.aggregate = _aggregate_ok([{"_id": None, "total": 1499}])
+    c = _client(db)
+    first = c.get("/api/admin/portal/kpis").json()
+    second = c.get("/api/admin/portal/kpis").json()
+    assert second["_generated_at"] == first["_generated_at"] and second["_data_through"] == first["_data_through"]
+
+
+def test_oz19b_metric_set_meta_rules():
+    import asyncio
+    import logging
+
+    async def ok():
+        return 1
+
+    async def boom():
+        raise RuntimeError("down")
+
+    async def run(fns):
+        ms = MetricSet(logging.getLogger("t"), "t")
+        for i, fn in enumerate(fns):
+            await ms.get(f"m{i}", fn())
+        return ms.meta()
+    none = asyncio.run(run([boom, boom]))
+    assert none["_data_through"] is None and none["_coverage"] == {"observed": 0, "expected": 2}
+    some = asyncio.run(run([ok, boom]))
+    assert some["_data_through"] == some["_generated_at"] and some["_coverage"] == {"observed": 1, "expected": 2}
+    assert asyncio.run(run([]))["_data_through"] is None
+
+
+# ---------------------------------------------------------------------------
+# N-417-01: subscription health is on the same footing
+# ---------------------------------------------------------------------------
+
+def test_oz20_subscription_health_failed_counts_are_null_and_named():
+    db = _db()
+    _fail(db, "billing_events", "count_documents")
+    body = _client(db).get("/api/admin/portal/subscription-health").json()
+    assert body["status_counts"]["active"] == 1 and body["provider_counts"]["apple"] == 0
+    assert body["webhook_health"] == {"failed_last_24h": None, "stuck_in_retry": None}
+    assert body["_partial"] is True
+    assert body["_unavailable"] == ["webhook.failed_last_24h", "webhook.stuck_in_retry"]
+    assert body["_coverage"] == {"observed": 10, "expected": 12}
+    assert body["_data_through"] and body["_generated_at"]
+    _fail(db, "subscriptions", "count_documents")
+    body = _client(db).get("/api/admin/portal/subscription-health").json()
+    assert body["_coverage"] == {"observed": 0, "expected": 12} and body["_data_through"] is None
+    assert all(v is None for v in body["status_counts"].values())

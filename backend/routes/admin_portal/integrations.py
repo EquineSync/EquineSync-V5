@@ -27,6 +27,13 @@ from core.permissions import platform_role, require_platform_role
 
 from ._observations import UNAVAILABLE, MetricSet, health_label, observation
 
+# The billing-event ledger is written by routes/subscriptions_webhook_handlers.py.
+# A successfully handled event ends in STATUS_OK ("ok"), not "processed"; the two
+# retryable outcomes are REPLAY_STATUSES (Codex R-417-01). The timestamp reported
+# as the last valid observation is the handler's own `processed_at` (when it
+# finished the event), not Stripe's `event_created_at`.
+from routes.subscriptions_webhook_handlers import REPLAY_STATUSES, STATUS_OK
+
 
 # ----------------------------------------------------------------------
 # Module-level constants — promoted from build_router closure scope so
@@ -91,11 +98,11 @@ def register(router, ctx) -> None:
 
             async def _last_ok():
                 row = await db.billing_events.find_one(
-                    {"processing_status": "processed"},
-                    sort=[("event_created_at", -1)],
-                    projection={"_id": 0, "event_created_at": 1},
+                    {"processing_status": STATUS_OK},
+                    sort=[("processed_at", -1)],
+                    projection={"_id": 0, "processed_at": 1, "event_created_at": 1},
                 )
-                return row.get("event_created_at") if row else None
+                return row if row else None
 
             async def _recent():
                 # Recent sanitized summaries — count + status only.
@@ -113,25 +120,26 @@ def register(router, ctx) -> None:
                     })
                 return out
 
-            last_ok = await ms.get("last_successful_event_at", _last_ok())
+            last_row = await ms.get("last_successful_event_at", _last_ok())
             stale_count = await ms.get("stale_count", db.billing_events.count_documents({
-                "processing_status": {"$in": [
-                    "retry_502", "metadata_missing_retryable",
-                ]},
+                "processing_status": {"$in": sorted(REPLAY_STATUSES)},
             }))
             recent_summaries = await ms.get("recent_summaries", _recent())
             observed_ok = not ms.partial
+            last_processed = (last_row or {}).get("processed_at")
             return {
                 "slug": "stripe",
                 "label": INTEGRATION_LABELS["stripe"],
                 "configured": configured,
-                "observed": observation(ok=observed_ok, last_valid_observation_at=last_ok,
-                                        basis="last processed billing event; retryable events counted",
+                "observed": observation(ok=observed_ok, last_valid_observation_at=last_processed,
+                                        basis="processed_at of the latest billing event the webhook handler "
+                                              "finished with status ok; retryable statuses counted",
                                         unavailable=ms.unavailable),
                 "status_label": health_label(configured=configured, observed_ok=observed_ok,
-                                             has_observation=last_ok is not None,
+                                             has_observation=last_row is not None,
                                              attention=bool(stale_count)),
-                "last_successful_event_at": last_ok,
+                "last_successful_event_at": (last_row or {}).get("event_created_at"),
+                "last_processed_at": last_processed,
                 "stale_count": int(stale_count) if stale_count is not None else None,
                 "retry_count": int(stale_count) if stale_count is not None else None,
                 "recent_summaries": recent_summaries,
@@ -165,31 +173,32 @@ def register(router, ctx) -> None:
 
             async def _last_ok():
                 row = await db.billing_events.find_one(
-                    {"processing_status": "processed"},
-                    sort=[("event_created_at", -1)],
-                    projection={"_id": 0, "event_created_at": 1},
+                    {"processing_status": STATUS_OK},
+                    sort=[("processed_at", -1)],
+                    projection={"_id": 0, "processed_at": 1, "event_created_at": 1},
                 )
-                return row.get("event_created_at") if row else None
+                return row if row else None
 
             stale_count = await ms.get("stale_count", db.billing_events.count_documents({
-                "processing_status": {"$in": [
-                    "retry_502", "metadata_missing_retryable",
-                ]},
+                "processing_status": {"$in": sorted(REPLAY_STATUSES)},
             }))
-            last_ok = await ms.get("last_successful_event_at", _last_ok())
+            last_row = await ms.get("last_successful_event_at", _last_ok())
             observed_ok = not ms.partial
+            last_processed = (last_row or {}).get("processed_at")
             return {
                 "slug": "webhooks",
                 "label": INTEGRATION_LABELS["webhooks"],
                 "configured": configured,
-                "observed": observation(ok=observed_ok, last_valid_observation_at=last_ok,
-                                        basis="last processed inbound event; retryable events counted",
+                "observed": observation(ok=observed_ok, last_valid_observation_at=last_processed,
+                                        basis="processed_at of the latest inbound event the webhook handler "
+                                              "finished with status ok; retryable statuses counted",
                                         unavailable=ms.unavailable),
                 "status_label": health_label(configured=configured, observed_ok=observed_ok,
-                                             has_observation=last_ok is not None,
+                                             has_observation=last_row is not None,
                                              attention=bool(stale_count)),
                 "stale_count": int(stale_count) if stale_count is not None else None,
-                "last_successful_event_at": last_ok,
+                "last_successful_event_at": (last_row or {}).get("event_created_at"),
+                "last_processed_at": last_processed,
             }
 
         if slug == "jobs":
@@ -197,13 +206,17 @@ def register(router, ctx) -> None:
                 os.environ.get("SCHEDULER_ENABLED") or "true"
             ).strip().lower() in ("1", "true", "yes", "on")
             # No job leaves a heartbeat the portal can read, so an enabled scheduler is
-            # "configured, unobserved" until one does (later packet), never healthy.
+            # "configured, unobserved" until one does (later packet), never healthy. The flag
+            # is also not what the loops consult: core/lifespan.py starts each loop unless its
+            # own DISABLE_* variable is set, so "configured" here is a stated intent, not
+            # effective configuration (Codex N-417-01).
             return {
                 "slug": "jobs",
                 "label": INTEGRATION_LABELS["jobs"],
                 "configured": scheduler_enabled,
                 "observed": observation(ok=True, last_valid_observation_at=None,
-                                        basis="no job heartbeat is recorded; flag only"),
+                                        basis="no job heartbeat is recorded; SCHEDULER_ENABLED is a stated "
+                                              "intent, the loops consult their own DISABLE_* flags"),
                 "status_label": health_label(configured=scheduler_enabled, observed_ok=True,
                                              has_observation=False, attention=False,
                                              not_configured_label="disabled"),

@@ -17,6 +17,14 @@ const formatTs = (iso) => {
   } catch { return iso; }
 };
 
+// A counter the server could not read arrives as null; a genuine zero is 0 (Codex R-417-02).
+const Count = ({ value, testid }) =>
+  value === null || value === undefined ? (
+    <dd data-testid={testid} data-unavailable="true" className="text-equinesync-graphite/60 italic">unavailable</dd>
+  ) : (
+    <dd data-testid={testid} className="text-equinesync-graphite tabular-nums">{value}</dd>
+  );
+
 export default function AdminIntegrationDrawer({ slug, onClose }) {
   const [detail, setDetail] = useState(null);
   const [err, setErr] = useState(null);
@@ -115,21 +123,19 @@ export default function AdminIntegrationDrawer({ slug, onClose }) {
                   {detail.stale_count !== undefined && (
                     <>
                       <dt className="text-equinesync-graphite/55">Stale / retries</dt>
-                      <dd className="text-equinesync-graphite tabular-nums">{detail.stale_count}</dd>
+                      <Count value={detail.stale_count} testid="integration-detail-stale-count" />
                     </>
                   )}
                   {detail.retry_count !== undefined && (
                     <>
                       <dt className="text-equinesync-graphite/55">Retry count</dt>
-                      <dd className="text-equinesync-graphite tabular-nums">{detail.retry_count}</dd>
+                      <Count value={detail.retry_count} testid="integration-detail-retry-count" />
                     </>
                   )}
                   {detail.pending_email_count !== undefined && (
                     <>
                       <dt className="text-equinesync-graphite/55">Pending emails</dt>
-                      <dd className="text-equinesync-graphite tabular-nums">
-                        {detail.pending_email_count}
-                      </dd>
+                      <Count value={detail.pending_email_count} testid="integration-detail-pending-emails" />
                     </>
                   )}
                   {detail.scheduler_enabled !== undefined && (

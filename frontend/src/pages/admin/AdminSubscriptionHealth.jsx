@@ -32,7 +32,7 @@ const StatusPill = ({ label, value, tone }) => {
         {label}
       </div>
       <div className="mt-1 font-display text-xl font-light leading-tight">
-        {value ?? "—"}
+        {value === null || value === undefined ? <span data-unavailable="true" className="italic text-[12px] font-light">unavailable</span> : value}
       </div>
     </div>
   );
@@ -72,6 +72,15 @@ export default function AdminSubscriptionHealth({ data, loading, error }) {
       )}
       {data && (
         <>
+          {data._partial && (
+            <div
+              data-testid="admin-subscription-health-partial"
+              role="status"
+              className="mb-3 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost px-3 py-2 text-[12px] text-equinesync-graphite/80"
+            >
+              Partial data: {(data._unavailable || []).join(", ") || "some counts"} unavailable. Coverage {data._coverage?.observed ?? "?"}/{data._coverage?.expected ?? "?"}. Unavailable is not zero.
+            </div>
+          )}
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
             <StatusPill label="Active" value={data.status_counts?.active} />
             <StatusPill label="Trialing" value={data.status_counts?.trialing} />

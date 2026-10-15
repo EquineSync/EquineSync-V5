@@ -230,27 +230,29 @@ def register(router, ctx) -> None:
         """
         require_platform_role(user)
 
-        async def _safe_count(coll, query):
-            try:
-                return int(await coll.count_documents(query))
-            except Exception:
-                logger.exception("admin.portal.subscription-health count failed")
-                return 0
+        # ADM-009 / P01-G (Codex N-417-01): a count that cannot be read is None, named and
+        # counted in the meta keys; it is never shown as a zero.
+        ms = MetricSet(logger, "admin.portal.subscription-health")
+
+        async def _count(name, coll, query):
+            v = await ms.get(name, coll.count_documents(query))
+            return int(v) if v is not None else None
 
         # Subscription status counts.
         statuses = ("active", "trialing", "past_due", "canceled", "incomplete")
         status_counts = {}
         for s in statuses:
-            status_counts[s] = await _safe_count(db.subscriptions, {"status": s})
+            status_counts[s] = await _count(f"status.{s}", db.subscriptions, {"status": s})
 
         # FD-2026-09-11-03: counts by the source that sold the subscription.
         # A Stripe row is one with a Stripe subscription id (legacy rows
         # predate `billing_provider`); store and manual rows carry theirs.
         provider_counts = {
-            "stripe": await _safe_count(db.subscriptions, {"stripe_subscription_id": {"$ne": None}}),
+            "stripe": await _count("provider.stripe", db.subscriptions, {"stripe_subscription_id": {"$ne": None}}),
         }
         for provider in ("apple", "google", "manual", "comped"):
-            provider_counts[provider] = await _safe_count(db.subscriptions, {"billing_provider": provider})
+            provider_counts[provider] = await _count(f"provider.{provider}", db.subscriptions,
+                                                     {"billing_provider": provider})
 
         # Webhook health. `billing_events` rows end in one of the handler's own
         # statuses (routes/subscriptions_webhook_handlers.py); the two that mean
@@ -261,12 +263,12 @@ def register(router, ctx) -> None:
         from routes.subscriptions_webhook_handlers import REPLAY_STATUSES
         unresolved = {"$in": sorted(REPLAY_STATUSES)}
         twenty_four_h = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-        failed_24h = await _safe_count(
-            db.billing_events,
+        failed_24h = await _count(
+            "webhook.failed_last_24h", db.billing_events,
             {"processing_status": unresolved, "updated_at": {"$gte": twenty_four_h}},
         )
-        stuck_in_retry = await _safe_count(
-            db.billing_events,
+        stuck_in_retry = await _count(
+            "webhook.stuck_in_retry", db.billing_events,
             {"retry_count": {"$gte": 3}, "processing_status": unresolved},
         )
 
@@ -283,7 +285,7 @@ def register(router, ctx) -> None:
                 "failed_last_24h": failed_24h,
                 "stuck_in_retry": stuck_in_retry,
             },
-            "_generated_at": datetime.now(timezone.utc).isoformat(),
+            **ms.meta(),
         }
 
     @router.get("/admin/portal/activity")

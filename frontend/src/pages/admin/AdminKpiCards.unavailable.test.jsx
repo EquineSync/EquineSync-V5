@@ -15,7 +15,23 @@ test("a full result shows every number and no partial notice", () => {
   expect(screen.getByTestId("admin-kpi-users-value")).toHaveTextContent("12");
   expect(screen.getByTestId("admin-kpi-mrr-value")).toHaveTextContent("$44.97");
   expect(screen.queryByTestId("admin-kpi-partial")).toBeNull();
-  expect(screen.getByTestId("admin-kpi-data-through")).toHaveTextContent("Data through");
+  // R-417-04: coverage is shown for a complete result too, from the response
+  expect(screen.getByTestId("admin-kpi-freshness")).toHaveTextContent("Coverage 11/11");
+  expect(screen.getByTestId("admin-kpi-freshness")).toHaveTextContent("data through");
+  expect(screen.getByTestId("admin-kpi-freshness")).not.toHaveTextContent("unknown");
+});
+
+test("when no read succeeded, data through is unknown rather than now", () => {
+  const none = { ...FULL, users_total: null, users_new_7d: null, facilities_total: null, facilities_new_7d: null,
+                 horses_total: null, horses_new_7d: null, subs_active: null, subs_trialing: null, subs_past_due: null,
+                 approvals_pending: null, mrr_cents: null, _partial: true,
+                 _unavailable: ["approvals_pending", "facilities_new_7d", "facilities_total", "horses_new_7d", "horses_total", "mrr_cents", "subs_active", "subs_past_due", "subs_trialing", "users_new_7d", "users_total"],
+                 _coverage: { observed: 0, expected: 11 }, _data_through: null };
+  render(<AdminKpiCards kpis={none} loading={false} error={null} />);
+  expect(screen.getByTestId("admin-kpi-freshness")).toHaveTextContent("Coverage 0/11");
+  expect(screen.getByTestId("admin-kpi-freshness")).toHaveTextContent("unknown (no valid observation)");
+  expect(screen.getByTestId("admin-kpi-partial")).toHaveTextContent("11 of 11 metrics unavailable");
+  expect(screen.getByTestId("admin-kpi-partial")).toHaveTextContent("unknown (no valid observation)");
 });
 
 test("a null metric reads unavailable, is marked, and the notice names it with coverage", () => {
@@ -32,7 +48,7 @@ test("a null metric reads unavailable, is marked, and the notice names it with c
   expect(notice).toHaveTextContent("horses_new_7d, horses_total, mrr_cents");
   expect(notice).toHaveTextContent("Coverage 8/11");
   expect(notice).toHaveTextContent("Unavailable is not zero");
-  expect(screen.queryByTestId("admin-kpi-data-through")).toBeNull();
+  expect(screen.getByTestId("admin-kpi-freshness")).toHaveTextContent("Coverage 8/11");
   // the horses card shows no "+unavailable last 7 days" trend line
   expect(screen.getByTestId("admin-kpi-horses")).not.toHaveTextContent("last 7 days");
 });

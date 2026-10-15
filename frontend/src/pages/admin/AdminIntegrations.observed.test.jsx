@@ -36,4 +36,10 @@ test("unavailable and configured-unobserved render as themselves, with the obser
   expect(screen.getByTestId("integration-resend-observed")).toHaveTextContent("none recorded");
   expect(screen.getByTestId("integration-webhooks-observed")).toHaveTextContent("last valid");
   expect(screen.getByTestId("integration-jobs-configured")).toHaveTextContent("unknown");
+  // R-417-02: a null counter reads unavailable on the list; a genuine zero is 0
+  expect(screen.getByTestId("integration-stripe-stale-count")).toHaveTextContent("unavailable");
+  expect(screen.getByTestId("integration-stripe-stale-count")).toHaveAttribute("data-unavailable", "true");
+  expect(screen.getByTestId("integration-webhooks-stale-count")).toHaveTextContent("0");
+  expect(screen.getByTestId("integration-webhooks-stale-count")).not.toHaveAttribute("data-unavailable");
+  expect(screen.getByTestId("integration-resend-pending-emails")).toHaveTextContent("0");
 });

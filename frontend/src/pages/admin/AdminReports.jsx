@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { canExportAdminReports } from "../../lib/permissions";
-import { api, API, tokens } from "../../lib/api";
+import { api, API, tokens, parseDate } from "../../lib/api";
 
 const WINDOWS = [
   { id: "7d", label: "Last 7 days" },
@@ -57,6 +57,23 @@ const Stat = ({ label, value, testid }) => {
       >
         {unavailable ? "unavailable" : value}
       </span>
+    </div>
+  );
+};
+
+// Every card states its own coverage and data-through from its own response (Codex R-417-04);
+// a null data-through means no read in that payload succeeded.
+const formatThrough = (iso) => {
+  if (!iso) return "unknown (no valid observation)";
+  try { return parseDate(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }); } catch { return String(iso); }
+};
+
+const Freshness = ({ data, testid }) => {
+  if (!data) return null;
+  const cov = data._coverage;
+  return (
+    <div data-testid={testid} className="mb-2 text-[11px] text-equinesync-graphite/55">
+      Coverage {cov?.observed ?? "?"}/{cov?.expected ?? "?"} · data through {formatThrough(data._data_through)}
     </div>
   );
 };
@@ -247,6 +264,7 @@ export default function AdminReports() {
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           <Card title="Usage" testid="admin-reports-usage-card">
+            <Freshness data={usage} testid="admin-reports-usage-freshness" />
             <PartialNotice data={usage} testid="admin-reports-usage-partial" />
             <div className="flex items-center gap-2 mb-3">
               <BarChart3 className="w-4 h-4 text-equinesync-slate" />
@@ -263,6 +281,7 @@ export default function AdminReports() {
           </Card>
 
           <Card title="Subscriptions" testid="admin-reports-subs-card">
+            <Freshness data={subs} testid="admin-reports-subs-freshness" />
             <PartialNotice data={subs} testid="admin-reports-subs-partial" />
             <div className="flex items-center gap-2 mb-3">
               <CreditCard className="w-4 h-4 text-equinesync-slate" />
@@ -283,6 +302,7 @@ export default function AdminReports() {
           </Card>
 
           <Card title="Facilities" testid="admin-reports-facilities-card">
+            <Freshness data={facs} testid="admin-reports-facilities-freshness" />
             <PartialNotice data={facs} testid="admin-reports-facilities-partial" />
             <div className="flex items-center gap-2 mb-3">
               <Building2 className="w-4 h-4 text-equinesync-slate" />
