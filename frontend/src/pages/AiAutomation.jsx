@@ -365,6 +365,9 @@ const candidateFieldValue = (candidate, field, fallback = "Needs review") => {
   return String(value);
 };
 
+// Notes and recovery controls belong to the exact suggestions being reviewed.
+// A new output version must not inherit the previous version's private input.
+const reviewKeyFor = (job) => `${job.id}:${job.output_version}`;
 const candidateKeyFor = (job, index) => `${job.id}:${job.output_version}:${index}`;
 
 const saveCandidateKeyFor = (job, lane, index) => `${job.id}:${job.output_version}:${lane}:${index}`;
@@ -423,7 +426,8 @@ function AiJobRecovery({ job, reviewNote, edits, dispositions, pendingSave, onRe
     value, label: "AI draft review", onRestore, onLock,
     onSubmit: () => { toast.error("Review this AI draft and use its explicit confirmation before saving official records."); return false; },
   });
-  useEffect(() => { const current = controls.current; current[job.id] = recovery; return () => { delete current[job.id]; }; }, [controls, job.id, recovery]);
+  const reviewKey = reviewKeyFor(job);
+  useEffect(() => { const current = controls.current; current[reviewKey] = recovery; return () => { delete current[reviewKey]; }; }, [controls, reviewKey, recovery]);
   return <RecoveryStatus recovery={recovery} className="mb-3" />;
 }
 
@@ -511,6 +515,7 @@ function AiWorkspace({ recoveryUser }) {
       }
       if (!current()) return;
       nextJobs.forEach((job) => {
+        setOfficialSaveConfirm((confirmation) => confirmation?.jobId === job.id && confirmation.payload?.expected_output_version !== job.output_version ? null : confirmation);
         const pending = pendingSaves.current[job.id];
         if (!pending) return;
         if (job.save_receipt || job.review_status !== "pending_review" || pending.expected_output_version !== job.output_version) {
@@ -691,11 +696,11 @@ function AiWorkspace({ recoveryUser }) {
     try {
       await api.post(`/ai/draft-jobs/${job.id}/review`, {
         action,
-        note: reviewNotes[job.id] || null,
+        note: reviewNotes[reviewKeyFor(job)] || null,
         expected_output_version: job.output_version,
       });
       if (!current()) return;
-      await reviewRecovery.current[job.id]?.complete();
+      await reviewRecovery.current[reviewKeyFor(job)]?.complete();
       if (!current()) return;
       toast.success(action === "rejected" ? "Draft rejected" : "Draft marked reviewed without saving");
       await loadJobs();
@@ -756,7 +761,7 @@ function AiWorkspace({ recoveryUser }) {
     const payload = pendingSaves.current[job.id] || {
       lane,
       items: buildOfficialSaveItems(job, lane),
-      reviewer_note: reviewNotes[job.id] || `Confirmed ${OFFICIAL_SAVE_LANES[lane].collectionLabel} save from AI draft review.`,
+      reviewer_note: reviewNotes[reviewKeyFor(job)] || `Confirmed ${OFFICIAL_SAVE_LANES[lane].collectionLabel} save from AI draft review.`,
       expected_output_version: job.output_version,
       idempotency_key: globalThis.crypto?.randomUUID?.() || `save-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     };
@@ -795,10 +800,10 @@ function AiWorkspace({ recoveryUser }) {
     setSavingOfficialId(`${job.id}:${lane}`);
     setSaveErrors((current) => ({ ...current, [job.id]: null }));
     try {
-      const existing = reviewRecovery.current[job.id];
+      const existing = reviewRecovery.current[reviewKeyFor(job)];
       const prefix = `${job.id}:${job.output_version}:`;
       if (!existing) throw new Error("Private recovery is not ready. The official save has not been submitted.");
-      await existing.preserve({ reviewNote: reviewNotes[job.id] || "", candidateEdits: Object.fromEntries(Object.entries(candidateEdits).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value])), candidateDisposition: Object.fromEntries(Object.entries(candidateDisposition).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value])), pendingSave: payload });
+      await existing.preserve({ reviewNote: reviewNotes[reviewKeyFor(job)] || "", candidateEdits: Object.fromEntries(Object.entries(candidateEdits).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value])), candidateDisposition: Object.fromEntries(Object.entries(candidateDisposition).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value])), pendingSave: payload });
       if (!current()) return;
       saveStarted = true;
       await api.post(`/ai/draft-jobs/${job.id}/official-save`, payload);
@@ -1069,13 +1074,13 @@ function AiWorkspace({ recoveryUser }) {
             <Card key={job.id} hover={false} data-testid={`ai-draft-job-${job.id}`}>
               {historicalDrafts.filter((draft) => draft.record_id === job.id).map((draft) =>
                 <AiHistoricalDraftReview key={`${draft.draft_id}:${draft.current_source_version}`} draft={draft} />)}
-              <AiJobRecovery job={job} controls={reviewRecovery} reviewNote={reviewNotes[job.id]}
+              <AiJobRecovery job={job} controls={reviewRecovery} reviewNote={reviewNotes[reviewKeyFor(job)]}
                 edits={Object.fromEntries(Object.entries(candidateEdits).filter(([key]) => key.startsWith(`${job.id}:${job.output_version}:`)).map(([key, value]) => [key.slice(`${job.id}:${job.output_version}:`.length), value]))}
                 dispositions={Object.fromEntries(Object.entries(candidateDisposition).filter(([key]) => key.startsWith(`${job.id}:${job.output_version}:`)).map(([key, value]) => [key.slice(`${job.id}:${job.output_version}:`.length), value]))}
                 pendingSave={pendingSaves.current[job.id]}
                 onRestore={(saved) => {
                   setOfficialSaveChecked(false); setOfficialSaveConfirm(null);
-                  setReviewNotes((old) => ({ ...old, [job.id]: saved.reviewNote || "" }));
+                  setReviewNotes((old) => ({ ...old, [reviewKeyFor(job)]: saved.reviewNote || "" }));
                   const prefix = `${job.id}:${job.output_version}:`;
                   setCandidateEdits((old) => ({ ...old, ...Object.fromEntries(Object.entries(saved.candidateEdits || {}).map(([index, value]) => [prefix + index, value])) }));
                   setCandidateDisposition((old) => ({ ...old, ...Object.fromEntries(Object.entries(saved.candidateDisposition || {}).map(([index, value]) => [prefix + index, value])) }));
@@ -1091,7 +1096,7 @@ function AiWorkspace({ recoveryUser }) {
                   const prefix = `${job.id}:`;
                   setCandidateEdits((old) => Object.fromEntries(Object.entries(old).filter(([key]) => !key.startsWith(prefix))));
                   setCandidateDisposition((old) => Object.fromEntries(Object.entries(old).filter(([key]) => !key.startsWith(prefix))));
-                  setReviewNotes((old) => { const next = { ...old }; delete next[job.id]; return next; });
+                  setReviewNotes((old) => Object.fromEntries(Object.entries(old).filter(([key]) => !key.startsWith(prefix))));
                   delete pendingSaves.current[job.id]; setOfficialSaveChecked(false); setOfficialSaveConfirm(null);
                 }} />
               <div className="flex items-start justify-between gap-3 mb-4">
@@ -1563,10 +1568,10 @@ function AiWorkspace({ recoveryUser }) {
                     disabled={reviewLocked(job)}
                     onChange={(event) => {
                       if (officialSaveConfirm?.jobId === job.id) cancelOfficialSaveConfirm();
-                      setReviewNotes((current) => ({ ...current, [job.id]: event.target.value }));
+                      setReviewNotes((current) => ({ ...current, [reviewKeyFor(job)]: event.target.value }));
                     }}
                     placeholder="Optional review note. This marks the draft only; save final records from the correct workflow."
-                    value={reviewNotes[job.id] || ""}
+                    value={reviewNotes[reviewKeyFor(job)] || ""}
                   />
                   <div className="flex flex-wrap gap-2">
                     <button
