@@ -215,12 +215,19 @@ def ticket_requester_id(ticket: Dict[str, Any]) -> Optional[str]:
 async def tickets_for_user(db, user_id: str) -> List[Dict[str, Any]]:
     """Every support ticket this person asked for, each once, whichever intake path wrote it.
 
-    The query matches any requester field; the result keeps a row only if ``ticket_requester_id``
-    resolves to this person, so a row whose canonical field names someone else is not theirs even
-    if a legacy field says otherwise."""
-    rows = await db.support_tickets.find({"$or": [{f: user_id} for f in TICKET_REQUESTER_FIELDS]},
-                                         {"_id": 0}).to_list(TICKET_LIMIT)
-    return [t for t in rows if ticket_requester_id(t) == user_id]
+    The query matches any requester field. The cursor is scanned and a row kept only if
+    ``ticket_requester_id`` resolves to this person, so a row whose canonical field names someone
+    else is not theirs even if a legacy field says otherwise. The scan stops once TICKET_LIMIT
+    eligible tickets are collected or the cursor is exhausted: rows that belong to someone else
+    never consume the limit (Codex R-413-01)."""
+    out: List[Dict[str, Any]] = []
+    async for row in db.support_tickets.find({"$or": [{f: user_id} for f in TICKET_REQUESTER_FIELDS]},
+                                             {"_id": 0}):
+        if ticket_requester_id(row) == user_id:
+            out.append(row)
+            if len(out) >= TICKET_LIMIT:
+                break
+    return out
 
 
 async def account_view(db, user_id: str) -> Optional[Dict[str, Any]]:

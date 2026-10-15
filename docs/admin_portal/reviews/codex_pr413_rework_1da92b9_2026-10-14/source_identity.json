@@ -1,0 +1,17 @@
+{
+  "reviewed_head": "1da92b93ebc9c71fb6d7448fcaa6c65bef3c392e",
+  "base": "4b5af4c31ce9c339e53a7311d0ee16caad987da3",
+  "reviewed_tree": "dbfd833557bebf29d1096053820e45097c85b18f",
+  "changed_file_sha256": {
+    "backend/core/platform_assist.py": "392461936d281b5c3071cccef413dbc89d7495dd0acede4a6c0ff71ef3edb027",
+    "backend/tests/test_assist_ticket_linkage_p01b.py": "3a9eff934d26a0f7eeac34c86b14ebf2e7c343e4287f5304ba7d911b68de8107",
+    "docs/admin_portal/APG_BACKLOG.csv": "c34a7022ebbe1aa5f1b9935aa620ca034074688f1d22f93ade2864a2a8a83d5f",
+    "docs/admin_portal/HANDOFF.md": "253a017f76ca40b68ab54add77ca7e9b912f9c09435b806779f6950ebd9c59a3",
+    "docs/admin_portal/PACKET_P01-B_ADM-004.md": "a6753d34a94ff1c4aaefc506fd6703ea710cfad5e03e4a9429f0f438ff39d800",
+    "docs/admin_portal/evidence/P01-B/P01-B_BUILD_RECORD_2026-10-14.md": "0fa4c76e77c23c529392caf09eec7291fe9ac2b8dcbc2d0c583bc6ea4f5dce0e",
+    "docs/admin_portal/evidence/P01-B/P01-B_REAL_MONGO_TICKET_JOIN_2026-10-14.json": "9a6563126d3b6d45b6d0a72cc545124088a7cc33af9d9be2f37da49ff43f7b88",
+    "docs/admin_portal/evidence/P01-B/SHA256SUMS.txt": "272bd828112ca688965ea3c3e85ec2678e4ae013b82a4dd894e8092083254ea7",
+    "docs/admin_portal/evidence/P01-B/p01b_real_mongo_capture.py": "ed2519723c3acef4b2b45ba06ab9a69d1495686d20049b949b7b912b6908bbe4"
+  },
+  "created_utc": "2026-10-15T04:32:37.450229+00:00"
+}

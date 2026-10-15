@@ -24,6 +24,11 @@ Cases (TL-1..TL-7):
   TL-6 real MongoDB: the same rows through the real query; the command listener
        shows the filter; each expected ticket once, none of the excluded ones.
   TL-7 ticket_requester_id precedence table.
+  TL-8 (Codex R-413-01) 199 / 200 / 201 conflicting rows ahead of one valid
+       canonical and one valid legacy ticket: both still appear.
+  TL-9 the 200-ticket cap counts eligible tickets only: 201 eligible returns the
+       first 200; one conflict plus 200 eligible returns 200; 199 returns 199.
+  TL-10 real MongoDB: the same boundary and cap cases.
 """
 from __future__ import annotations
 
@@ -276,6 +281,83 @@ def test_tl6_real_mongodb_returns_each_ticket_once_and_excludes_the_others(_requ
     assert ids2 == ["t-contradictory", "t-other"]
     assert len(ids1) == len(set(ids1)) and len(ids2) == len(set(ids2))
     ticket_finds = [f for f in finds if f["collection"] == "support_tickets"]
-    assert ticket_finds and all(f["filter"] == {"$or": [{x: uid} for x in assist.TICKET_REQUESTER_FIELDS]}
-                                for f, uid in zip(ticket_finds, ("fx-u-same-1", "fx-u-same-2")))
+    assert len(ticket_finds) == 2, ticket_finds
+    assert [f["filter"] for f in ticket_finds] == [{"$or": [{x: uid} for x in assist.TICKET_REQUESTER_FIELDS]}
+                                                   for uid in ("fx-u-same-1", "fx-u-same-2")]
+    assert all(f["projection"] == {"_id": 0} for f in ticket_finds)
     assert all("_id" not in t for t in v1["support_tickets"] + v2["support_tickets"])
+
+
+# ---------------------------------------------------------------------------
+# TL-8 / TL-9 / TL-10: the returned-ticket limit counts eligible tickets only (Codex R-413-01)
+# ---------------------------------------------------------------------------
+
+def _conflicting(n: int) -> List[Dict[str, Any]]:
+    """Rows a $or on fx-u-same-1 matches (legacy user_id) but whose canonical field names someone else."""
+    return [{"id": f"t-conflict-{i}", "submitter_user_id": "fx-u-same-2", "user_id": "fx-u-same-1",
+             "barn_id": "fx-b-2", "status": "open"} for i in range(n)]
+
+
+def _eligible(n: int, prefix: str = "t-ok") -> List[Dict[str, Any]]:
+    return [{"id": f"{prefix}-{i}", "submitter_user_id": "fx-u-same-1", "barn_id": "fx-b-1", "status": "open"}
+            for i in range(n)]
+
+
+@pytest.mark.parametrize("conflicts", [199, 200, 201], ids=["199", "200", "201"])
+def test_tl8_conflicting_rows_never_consume_the_limit(conflicts, _captured_audit):
+    db, _log = _db()
+    db.support_tickets.rows += _conflicting(conflicts)
+    db.support_tickets.rows += [{"id": "t-valid-canonical", "submitter_user_id": "fx-u-same-1", "barn_id": "fx-b-1"},
+                                {"id": "t-valid-legacy", "created_by_user_id": "fx-u-same-1", "barn_id": "fx-b-1"}]
+    assert _account_ticket_ids(db, "fx-u-same-1") == ["t-valid-canonical", "t-valid-legacy"]
+    ids2 = _account_ticket_ids(db, "fx-u-same-2")
+    assert len(ids2) == min(conflicts, assist.TICKET_LIMIT) and len(set(ids2)) == len(ids2)
+
+
+@pytest.mark.parametrize("conflicts,eligible,expected", [(0, 201, 200), (1, 200, 200), (0, 200, 200), (0, 199, 199)],
+                         ids=["201-eligible", "1-conflict+200", "exactly-200", "199"])
+def test_tl9_the_returned_ticket_cap_counts_eligible_tickets_only(conflicts, eligible, expected, _captured_audit):
+    db, _log = _db()
+    db.support_tickets.rows += _conflicting(conflicts) + _eligible(eligible)
+    ids = _account_ticket_ids(db, "fx-u-same-1")
+    assert len(ids) == expected and len(set(ids)) == expected
+    assert ids == [f"t-ok-{i}" for i in range(expected)], "the first eligible tickets in cursor order"
+
+
+def test_tl10_real_mongodb_boundary(_require_mongo):
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    async def run():
+        client = AsyncIOMotorClient(os.environ.get("MONGO_URL", "mongodb://localhost:27017"),
+                                    serverSelectionTimeoutMS=5000)
+        name = f"equinesync_test_p01b_cap_{uuid.uuid4().hex[:8]}"
+        mdb = client[name]
+        results = {}
+        try:
+            await mdb.users.insert_many([dict(SUPPORT), dict(SAME_1), dict(SAME_2)])
+            await mdb.barns.insert_many([dict(b) for b in BARNS])
+            for conflicts in (199, 200, 201):
+                await mdb.support_tickets.delete_many({})
+                await mdb.support_tickets.insert_many(
+                    _conflicting(conflicts)
+                    + [{"id": "t-valid-canonical", "submitter_user_id": "fx-u-same-1", "barn_id": "fx-b-1"},
+                       {"id": "t-valid-legacy", "created_by_user_id": "fx-u-same-1", "barn_id": "fx-b-1"}])
+                v1 = await assist.account_view(mdb, "fx-u-same-1")
+                v2 = await assist.account_view(mdb, "fx-u-same-2")
+                results[f"conflicts_{conflicts}"] = (sorted(t["id"] for t in v1["support_tickets"]),
+                                                     len(v2["support_tickets"]))
+            await mdb.support_tickets.delete_many({})
+            await mdb.support_tickets.insert_many(_conflicting(1) + _eligible(201))
+            v1 = await assist.account_view(mdb, "fx-u-same-1")
+            results["cap"] = [t["id"] for t in v1["support_tickets"]]
+            return results
+        finally:
+            await client.drop_database(name)
+            client.close()
+
+    r = asyncio.run(run())
+    for conflicts in (199, 200, 201):
+        ids1, n2 = r[f"conflicts_{conflicts}"]
+        assert ids1 == ["t-valid-canonical", "t-valid-legacy"], (conflicts, ids1)
+        assert n2 == min(conflicts, assist.TICKET_LIMIT)
+    assert len(r["cap"]) == assist.TICKET_LIMIT and len(set(r["cap"])) == assist.TICKET_LIMIT

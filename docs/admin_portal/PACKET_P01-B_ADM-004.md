@@ -5,8 +5,9 @@ Gate: APG-01 / review checklists RV-02, RV-B, RV-D, RV-H, RV-I, RV-04, RV-05, RV
 Task: ADM-004 Repair account-to-ticket linkage and canonical identity
 Owner: Claude Code builds; Codex reviews. Accountable: Founder.
 Status: BUILT 14 Oct 2026 on the Founder's instruction of 14 Oct ("proceed with
-  P01-B under its existing packet, with Codex review before merge"); in Codex
-  technical review. Packet row: APG-00_FIXTURES.md §3 (P01-B, small / medium).
+  P01-B under its existing packet, with Codex review before merge"); Codex
+  REWORK R-413-01 at 1da92b9 (the limit counted candidates, not eligible
+  tickets) applied; in Codex delta review. Packet row: APG-00_FIXTURES.md §3 (P01-B, small / medium).
 
 Problem (APG-00 finding S5, entity map E-07-6):
   The one live intake path, POST /api/support/tickets (routes/support.py:122,
@@ -28,10 +29,13 @@ Scope (smallest change):
                                       "requester_user_id")  (read, never written)
     ticket_requester_id(ticket): the canonical field, else the first legacy
       field that is set; None when none is.
-    tickets_for_user(db, user_id): one $or query over the four fields, then
-      keeps a row only if ticket_requester_id(row) == user_id, so a row whose
-      canonical field names someone else is not theirs even when a legacy field
-      says otherwise. Projection {"_id": 0} and the 200-row cap are unchanged.
+    tickets_for_user(db, user_id): one $or query over the four fields; the
+      cursor is scanned and a row kept only if ticket_requester_id(row) ==
+      user_id, so a row whose canonical field names someone else is not theirs
+      even when a legacy field says otherwise; the scan stops once 200 eligible
+      tickets are collected or the cursor is exhausted, so rows that belong to
+      someone else never consume the limit (Codex R-413-01). Projection
+      {"_id": 0} unchanged.
   Nothing else changes: no writer, no admin support route, no response shape.
 
 Legacy field mapping (documented here and in the module):
@@ -56,6 +60,11 @@ Acceptance cases (backend/tests/test_assist_ticket_linkage_p01b.py):
   TL-6 real MongoDB: the same rows, the command listener shows the filter, each
        expected id once, excluded rows absent.
   TL-7 ticket_requester_id precedence table.
+  TL-8 (Codex R-413-01) 199 / 200 / 201 conflicting rows ahead of one valid
+       canonical and one valid legacy ticket: both still appear.
+  TL-9 the 200-ticket cap counts eligible tickets only (201 eligible returns the
+       first 200; one conflict plus 200 eligible returns 200; 199 returns 199).
+  TL-10 real MongoDB: the same boundary and cap cases.
   Regression: test_equinesync_admin_console.py (pins a legacy user_id ticket on
        its account), P01-A tests, admin-portal / assist / support suites.
 
