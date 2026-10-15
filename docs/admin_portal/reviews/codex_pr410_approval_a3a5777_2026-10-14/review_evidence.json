@@ -1,0 +1,130 @@
+{
+  "verdict": "APPROVED",
+  "reviewed_head": "a3a577753a03f73604ab1e614372d7369c6a4ebd",
+  "previous_reviewed_head": "89551b48fb08d366ff493ad315417f1cab6d479a",
+  "pr_base": "907e9af944b867d0488bd186a6d2544d382ae34c",
+  "review_date_local": "2026-10-14",
+  "timezone": "America/Chicago",
+  "github_snapshot_at_utc": "2026-10-15T00:24:30.151962+00:00",
+  "github_snapshot": {
+    "autoMergeRequest": null,
+    "baseRefOid": "907e9af944b867d0488bd186a6d2544d382ae34c",
+    "body": "Records only, from `main` `907e9af`. No code, test or script changes.\n\n**Head `a3a5777`** (delta after Codex's REWORK at `89551b4`, R-410-01): the maintained summaries now carry the bounded search result above instead of an unbounded \"no post-demotion portal 200\"; an interpretation note sits beside Part B in `STAGING_OPERATOR_DEMOTION_2026-10-14.md`; Cowork's received record is byte-identical (sha256 `0a3e0506\u2026`). Codex's pack stored under `reviews/codex_pr410_rework_89551b4_2026-10-14/` (8/8 checksums OK).\n\n| File | Change |\n|---|---|\n| `evidence/P01-A/DIRECTIVE_38_COWORK_RECORD_2026-10-14.md` | Cowork's Directive 38 record, filed **unchanged** as pasted to the builder session by the Founder. Part 0: no Preview or Production web build uses the app-development API (`CORS_ORIGINS` allows only `app.equine-sync.com`; Preview `REACT_APP_BACKEND_URL` points at the financial-assurance staging API). Part A: carried out by the verifier, no browser, no screenshots. Part B: the service's application log for the run window shows one `POST /api/auth/login` 200, `GET /api/admin/portal/me` **403**, `GET /api/admin/portal/assist/search` **403** (both for user `2fc5f52d\u2026`), one `POST /api/auth/logout` 200, and only health checks otherwise; B.3: Cowork reported no matching `/api/admin/portal/...` 200 lines in the user-ID full-text search on service `srv-dac5ttp5efls73flnsgg`, from 13 Oct 2026 18:23:38 UTC through 14 Oct 2026 20:54 UTC; a bounded search result, not proof that no successful portal request occurred at any time after demotion. The 13 Oct pre-demotion capture lines are listed as context. No IPs or request ids |\n| `evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md` | Part B marked received with the four lines summarised; states that HTTP log lines do not show authentication audit-row persistence |\n| `HANDOFF.md`, `evidence/P01-A/P01-A_REVIEW.md` | #409 merged as `907e9af` (`git diff f6bffef 907e9af` empty, parent `a0abf68`); 38B received; next actions |\n| `reviews/codex_pr409_approval_f6bffef_2026-10-14/` | Codex's approval pack, 7/7 checksums OK, `REVIEW.md` identical to the sent `.md` |\n\n**Checks:** doc and role-isolation guards 14 passed; `git diff --check` clean.\n\n**Merge:** auto-merge is **not armed**; squash auto-merge pinned to the reviewed head after Codex review, required checks and GitHub approval.\n\n**Not implied:** audit-row persistence, a browser-flow pass, MFA policy (D-03), any role restoration, APG-01 closure, production promotion.\n\n\ud83e\udd16 Generated with [Claude Code](https://claude.com/claude-code)\n",
+    "headRefOid": "a3a577753a03f73604ab1e614372d7369c6a4ebd",
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-15T00:20:48Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38659372354/job/116176726303",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-15T00:19:37Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "0001-01-01T00:00:00Z",
+        "conclusion": "",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38659372354/job/116176726199",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-15T00:19:37Z",
+        "status": "IN_PROGRESS",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-15T00:21:38Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38659372354/job/116176726248",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-15T00:19:37Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-15T00:22:05Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38659372354/job/116176726092",
+        "name": "Frontend build",
+        "startedAt": "2026-10-15T00:19:36Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-15T00:20:48Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/7u9eSskvYfzf9NTH54zf6xB8g6mt"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-15T00:20:49Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-15T00:20:49Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ],
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/410"
+  },
+  "resolved_findings": [
+    "R-410-01"
+  ],
+  "remaining_findings": [],
+  "changed_paths": [
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md",
+    "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/CLAUDE_FOLLOWUP.md",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/README.md",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/SHA256SUMS",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/artifact_integrity.json",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/cowork_consistency_review.json",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/guards.xml",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/guards_metadata.json",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/review_evidence.json"
+  ],
+  "changed_file_sha256": {
+    "docs/admin_portal/HANDOFF.md": "fd8b2dac41b7ed1dbb8abe919c4afa513c3a03fabb30c74a4672b0f53e19e3d4",
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md": "ef8a56de1052fc2af8b9e7b32e381aadb59097a5587368b6796cbce32f977579",
+    "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md": "06990c68592037280ccee19e683270c2a11e2cab0ce47a1f318324a97f055686",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/CLAUDE_FOLLOWUP.md": "ccdac7b2963496118894733050da127cf1bd17ac84ed681b23d4986d6b61ad49",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/README.md": "b3af88a9427b8246ac5e0d96933014e6db2a635cece33d82d48e0692ccbaa39f",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/REVIEW.md": "85b0b272e0d7a1788cacd51fdaea2d7ae30875e4d03fb786ac7a6cd5c1e5b2c6",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/SHA256SUMS": "5b2d8fc5d14ed295c4daf936064a1060a56c1050dbe82eb20d3255bb99e46cfe",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/artifact_integrity.json": "66dfe6ea3a7becdcf0fbb807bf97ec3fb698ff170ff00efad49cd02de69d1f8b",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/cowork_consistency_review.json": "68fa594d49fe3503a860609c399061f8631957d5454205a4b949d18762fbb7d7",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/guards.xml": "1bbf73e2e0af4d9d3136cd9b2f9bd7ef6c55e1eb69875e7afa41ff47640d1b5f",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/guards_metadata.json": "2047d283a3da57b21de3ce326e2d34c2c7acd6d6dd5015689f4d78b7e42178ba",
+    "docs/admin_portal/reviews/codex_pr410_rework_89551b4_2026-10-14/review_evidence.json": "fcfa23edb854ae1440c3733e2d172c6907dafb6897f8c30b6f3429e9e38fbd1d"
+  },
+  "test_result": {
+    "passed": 14,
+    "warnings": 4,
+    "seconds": 17.1,
+    "exit_code": 0,
+    "temporary_database_cleanup_completed": true
+  },
+  "diff_check": "PASS",
+  "repo_clean": true,
+  "provider_read_performed": false,
+  "staging_run_performed": false,
+  "receipt_unchanged": true,
+  "run_json_unchanged": true,
+  "preserved_boundaries": [
+    "Directive 38B received",
+    "Negative conclusion limited to reported query, service and time window",
+    "Audit persistence unchecked",
+    "No browser-flow pass",
+    "D-03/P01-I/APG-01 open",
+    "P01-A accepted and ADM-002 complete unchanged"
+  ]
+}

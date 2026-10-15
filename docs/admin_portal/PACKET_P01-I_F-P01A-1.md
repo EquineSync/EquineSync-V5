@@ -4,7 +4,12 @@
 Gate: APG-01 / review checklists RV-B, RV-H, RV-04, RV-07, RV-08
 Task: ADM-002 follow-up (Assist sensitive-read correctness) / packet P01-I
 Owner: Claude Code builds; Codex reviews. Accountable: Founder.
-Status: PLANNED (revision 2: Codex R-D01 applied). Not started; not bundled into P01-A (reviewed and merged as #400).
+Status: BUILT 14 Oct 2026 (revision 2: Codex R-D01 applied); in Codex technical review.
+  Change: minor_status added to horse_owner_user's inclusion projection (one
+  field); classification policy untouched. Tests: backend/tests/
+  test_assist_horse_minor_owner_p01i.py (MI-1..MI-6); P01-A QL-5 and the
+  real-server assertion updated to add only minor_status. Evidence:
+  docs/admin_portal/evidence/P01-I/. Not bundled into P01-A (#400).
 
 Dependency (when it must be done):
   Required BEFORE (a) APG-01 closes and (b) ADM-011 (APG-02 unified customer
