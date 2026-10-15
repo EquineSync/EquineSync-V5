@@ -1,0 +1,32 @@
+{
+  "reviewed_head": "55adc8f5777dbb8b5ba7e73cd849f3da79f890a3",
+  "prior_reviewed_head": "1da92b93ebc9c71fb6d7448fcaa6c65bef3c392e",
+  "branch_base": "4b5af4c31ce9c339e53a7311d0ee16caad987da3",
+  "reviewed_tree": "730b1420513470dc9a8778c2d4e3e3516140fb01",
+  "changed_file_sha256": {
+    "backend/core/platform_assist.py": "33e01e72a20c1c7a433c1c3bec066a97f5356a3a2d3fadfb1200f06901d825bb",
+    "backend/tests/test_assist_ticket_linkage_p01b.py": "8ce54a8d58577eab78ef9cd54241d36fd205eb6d1d0a423e50810652ca0f57d6",
+    "docs/admin_portal/APG_BACKLOG.csv": "5f840cb009ebb146a9284488054dd47c3ca9b8d36026629019101a4cd21dacd3",
+    "docs/admin_portal/PACKET_P01-B_ADM-004.md": "59a9657009261a6109571a08a7b97865adf7906347798082e67192f5feb00150",
+    "docs/admin_portal/evidence/P01-B/P01-B_BUILD_RECORD_2026-10-14.md": "772c152aab7d51517a0814510505d7e72d9d935990f77e4e5793a38d71789bba",
+    "docs/admin_portal/evidence/P01-B/P01-B_REAL_MONGO_TICKET_JOIN_2026-10-14.json": "683260a8ffc2c5f2fbf23e891cb3ed26c82c905ecc147c3a656e60bbf149c9fa",
+    "docs/admin_portal/evidence/P01-B/SHA256SUMS.txt": "e4ac01d82ccf267088660817e8fcb473bed67584529de2abfb5b0fcea10e28c0",
+    "docs/admin_portal/evidence/P01-B/codex_ticket_cap_probe_rerun_after_fix_2026-10-14.json": "fba5177c43772401b7b6a8285bddd74bae2aa9f70f62feee07514a80e3ae1c0f",
+    "docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/REVIEW.md": "709402ae99780990517e2fa51569cdb6606fe2874659923a874c23d4fd43f1bf",
+    "docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/SHA256SUMS": "40bc3911b77b1afa1e4b75ba9f300fc54cb9036eadecc08d31c06f488a497c11",
+    "docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/code_review.json": "07b61a82027a5955e840b925ec75a65798e36073f0f323df470bf34c0981d34f",
+    "docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/focused.log": "9b76a1a397748f89f8ffbf18625b7e14e42e3a48ad30aef0d063715fe791d6bb",
+    "docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/focused.xml": "5cdc36fa4242767393378a7e5b0dc6459bae4286072e9b22d4f154c1dd0dd67a",
+    "docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/focused_metadata.json": "7e3afe52bbd103762fa88677f41723b3397aaff591906827628157e6a28a58e9",
+    "docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/github_snapshot.json": "469e4d88442d8fd9023e9b2bcedfdec5f7d459048c3d8c473a36973a9ce6f32f",
+    "docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/source_identity.json": "fc362a43daab1f73c6b8814f52abca9aa874cfb6037a4969df947509d4d3f782",
+    "docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/test_and_evidence_review.json": "bfc33f01d405c153e9044fb801708e5976e03aa7c79533a774368b2a0ab374ce",
+    "docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/ticket_cap_real_mongo.json": "385a07a4c4cae6eda9931a58a89ec1c0d88cb8c47ea945d7a5007397098160ad",
+    "docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/ticket_cap_real_mongo.log": "098968c9e3c347193a22c64a73f4d8fa77d41e770452d1cbce2a119b096f613c",
+    "docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/ticket_cap_real_mongo.py": "255bf55e85e5481e35161266380ce75e0fd48bee506e2f40292adcb92076e546",
+    "docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/ticket_scope_probe.json": "6fdc79bbf218c3f8d2c3ed96a78fef340478eb128b08b0fa3d3983bedb3eeaa6",
+    "docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/ticket_scope_probe.py": "93f71d823353780578e9bb1558b1eb5f607d97f5159c50d50358396140adb726",
+    "docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/validation_summary.json": "5fa135e6629a75bc2530b1f59d81ece809070d595fc00c429fff3119be9043af"
+  },
+  "created_utc": "2026-10-15T05:05:02.272728+00:00"
+}

@@ -1,0 +1,101 @@
+..............                                                           [100%]
+=============================== warnings summary ===============================
+backend/tests/test_service_register_and_stead.py::test_register_records_r2_atlas_and_supabase_as_approved_but_unused
+  /Users/rianray/Documents/Codex/2026-10-13/hel/work/pr412_review_ef921a8/snapshot/backend/core/lifespan.py:161: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+backend/tests/test_service_register_and_stead.py::test_register_records_r2_atlas_and_supabase_as_approved_but_unused
+backend/tests/test_service_register_and_stead.py::test_register_records_r2_atlas_and_supabase_as_approved_but_unused
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+backend/tests/test_service_register_and_stead.py::test_register_records_r2_atlas_and_supabase_as_approved_but_unused
+  /Users/rianray/Documents/Codex/2026-10-13/hel/work/pr412_review_ef921a8/snapshot/backend/core/lifespan.py:827: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+==================================== PASSES ====================================
+______ test_register_records_r2_atlas_and_supabase_as_approved_but_unused ______
+---------------------------- Captured stderr setup -----------------------------
+2026-10-14 23:26:52,951 WARNING core.billing_provisioning STRIPE_API_KEY not set — skipping Stripe provisioning. Local catalog rows still upserted with configured Stripe Price IDs.
+2026-10-14 23:26:57,566 INFO core.lifespan startup complete: env=development db_ok=True indexes_ensured=True index_blocks_failed=none index_blocks_skipped=owner_digest,retention task_materializer=False notifications=False owner_digest=False weekly_recap=False auto_nudges=False subscription_emails=False dunning_tick=False community_help_escalation=False retention_job=False retention_apply=False sms_send=False push_send=False
+__________ test_public_sign_up_ignores_a_platform_role_in_the_request __________
+----------------------------- Captured stderr call -----------------------------
+2026-10-14 23:26:58,665 WARNING equinesync.mailer [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=owner@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title…
+2026-10-14 23:26:58,669 WARNING equinesync.mailer [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=owner@example.com subject=Welcome to EquineSync preview=             <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>               <div style='font-family: Cormorant Ga…
+2026-10-14 23:26:58,671 ERROR core.audit audit.record failed (fail-open) action=auth.marketplace_signup
+Traceback (most recent call last):
+  File "/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr412_review_ef921a8/snapshot/backend/core/audit.py", line 171, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+RuntimeError: Task <Task pending name='anyio.from_thread.BlockingPortal._call_func' coro=<BlockingPortal._call_func() running at /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/anyio/from_thread.py:259> cb=[TaskGroup._spawn.<locals>.task_done() at /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/anyio/_backends/_asyncio.py:821]> got Future <Future pending cb=[_chain_future.<locals>._call_check_cancel() at /opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/asyncio/futures.py:387]> attached to a different loop
+2026-10-14 23:26:58,677 INFO httpx HTTP Request: POST http://testserver/api/auth/signup "HTTP/1.1 200 OK"
+2026-10-14 23:26:59,026 WARNING equinesync.mailer [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=reg@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title…
+2026-10-14 23:26:59,030 INFO httpx HTTP Request: POST http://testserver/api/auth/register "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+WARNING  equinesync.mailer:mailer.py:96 [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=owner@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title…
+WARNING  equinesync.mailer:mailer.py:96 [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=owner@example.com subject=Welcome to EquineSync preview=             <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>               <div style='font-family: Cormorant Ga…
+ERROR    core.audit:audit.py:173 audit.record failed (fail-open) action=auth.marketplace_signup
+Traceback (most recent call last):
+  File "/Users/rianray/Documents/Codex/2026-10-13/hel/work/pr412_review_ef921a8/snapshot/backend/core/audit.py", line 171, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+RuntimeError: Task <Task pending name='anyio.from_thread.BlockingPortal._call_func' coro=<BlockingPortal._call_func() running at /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/anyio/from_thread.py:259> cb=[TaskGroup._spawn.<locals>.task_done() at /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/anyio/_backends/_asyncio.py:821]> got Future <Future pending cb=[_chain_future.<locals>._call_check_cancel() at /opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/asyncio/futures.py:387]> attached to a different loop
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/signup "HTTP/1.1 200 OK"
+WARNING  equinesync.mailer:mailer.py:96 [mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=reg@example.com subject=Confirm your EquineSync email preview=<!DOCTYPE html> <html lang="en"> <head> <meta charset="utf-8" /> <meta name="viewport" content="width=device-width, initial-scale=1" /> <title>EquineSync</title…
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/auth/register "HTTP/1.1 200 OK"
+_ test_a_barn_admin_without_a_platform_role_is_refused_by_the_portal_with_an_audit_denial _
+----------------------------- Captured stderr call -----------------------------
+2026-10-14 23:27:00,400 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+2026-10-14 23:27:00,404 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/users "HTTP/1.1 403 Forbidden"
+2026-10-14 23:27:00,406 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/me "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/users "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/me "HTTP/1.1 403 Forbidden"
+__ test_the_holders_page_lists_platform_roles_for_super_admin_and_the_auditor __
+----------------------------- Captured stderr call -----------------------------
+2026-10-14 23:27:00,589 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 200 OK"
+2026-10-14 23:27:00,645 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 200 OK"
+2026-10-14 23:27:00,720 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+2026-10-14 23:27:00,772 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+2026-10-14 23:27:00,830 INFO httpx HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 200 OK"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+INFO     httpx:_client.py:1025 HTTP Request: GET http://testserver/api/admin/portal/platform-roles "HTTP/1.1 403 Forbidden"
+--------------------------- Captured stderr teardown ---------------------------
+2026-10-14 23:27:01,442 INFO core.lifespan shutting down: closing database client
+---------------------------- Captured log teardown -----------------------------
+INFO     core.lifespan:lifespan.py:829 shutting down: closing database client
+=========================== short test summary info ============================
+PASSED backend/tests/test_service_register_and_stead.py::test_register_records_r2_atlas_and_supabase_as_approved_but_unused
+PASSED backend/tests/test_service_register_and_stead.py::test_register_carries_the_decided_retention_table_and_slas
+PASSED backend/tests/test_service_register_and_stead.py::test_rf14_reads_the_register_and_the_decision_docs_point_to_it
+PASSED backend/tests/test_service_register_and_stead.py::test_stead_note_records_supersession_until_an_accession_exists
+PASSED backend/tests/test_service_register_and_stead.py::test_repository_holds_no_stead_component
+PASSED backend/tests/test_service_register_and_stead.py::test_accession_record_is_byte_exact_and_stable
+PASSED backend/tests/test_service_register_and_stead.py::test_accession_cli_writes_the_record_and_touches_nothing_else
+PASSED backend/tests/test_platform_role_isolation.py::test_public_sign_up_ignores_a_platform_role_in_the_request
+PASSED backend/tests/test_platform_role_isolation.py::test_no_route_sets_accepts_or_copies_platform_role
+PASSED backend/tests/test_platform_role_isolation.py::test_bootstrap_script_refuses_an_unknown_role_before_touching_the_database
+PASSED backend/tests/test_platform_role_isolation.py::test_a_barn_admin_without_a_platform_role_is_refused_by_the_portal_with_an_audit_denial
+PASSED backend/tests/test_platform_role_isolation.py::test_the_holders_page_lists_platform_roles_for_super_admin_and_the_auditor
+PASSED backend/tests/test_platform_role_isolation.py::test_section_maps_and_sidebar_carry_the_page_for_super_admin_and_the_auditor
+PASSED backend/tests/test_platform_role_isolation.py::test_program_admin_is_retired_and_clients_never_see_a_bare_admin
+14 passed, 4 warnings in 22.20s

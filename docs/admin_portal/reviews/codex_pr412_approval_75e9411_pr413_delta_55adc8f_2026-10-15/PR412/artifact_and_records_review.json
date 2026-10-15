@@ -1,0 +1,103 @@
+{
+  "reviewed_head": "75e9411f6b6460a5824c827fabcc5bb46e6d91d7",
+  "base": "ef921a80cdd2ad55d954c1965d98ee37993735c3",
+  "checkout_head_left_untouched": "55adc8f5777dbb8b5ba7e73cd849f3da79f890a3",
+  "working_tree_clean": true,
+  "pack_checksum_count": 8,
+  "pack_checksums": [
+    {
+      "file": "REVIEW.md",
+      "expected_sha256": "b8202da4380eef687bb436b827553d723f5221a7d620a58b76a9edae37b52740",
+      "matches": true
+    },
+    {
+      "file": "artifact_and_records_review.json",
+      "expected_sha256": "5f9267ea9a4b0ae9ff6414dbe186dce716dfe6f10d8a3a85cb1a043816d5c2ea",
+      "matches": true
+    },
+    {
+      "file": "github_snapshot.json",
+      "expected_sha256": "e3cb7075af5d50858fce023af7394c127469e248eaf3697ae7c5fd9b6b55bc0b",
+      "matches": true
+    },
+    {
+      "file": "guards.log",
+      "expected_sha256": "83e9cdf7d2a10d32688a41f716eed8be1374b082ee3960970cfd0fc31401248b",
+      "matches": true
+    },
+    {
+      "file": "guards.xml",
+      "expected_sha256": "bb950fc5f8257be9440c227b2677980797b2f03ea9a8334127d2cb0411869454",
+      "matches": true
+    },
+    {
+      "file": "guards_metadata.json",
+      "expected_sha256": "794dfe582c4eff4bf9374bad887d792d63bd517fbb9858c587adc4488973d6f4",
+      "matches": true
+    },
+    {
+      "file": "source_identity.json",
+      "expected_sha256": "c34d23440bb658c0ed62a9dcf211b2bc627535cd9ea474747d9edea02f484b02",
+      "matches": true
+    },
+    {
+      "file": "validation_summary.json",
+      "expected_sha256": "5a927a803c25295a7b32a9e7a547ca7140128df99bd485180ea72c71d2ac6467",
+      "matches": true
+    }
+  ],
+  "stored_pack_file_count": 9,
+  "external_original_comparison": {
+    "status": "NOT_REPEATED_THIS_DELTA",
+    "original_zip": "outputs/EquineSync_PR412_PR413_Codex_Rework_2026-10-14.zip",
+    "subdirectory": "PR412",
+    "reason": "Original ZIP read stalled in zipfile reading its directory and was interrupted. Original ZIP and extracted PR412 files are compressed,dataless locally; parent confirmed the hydration limitation. No external byte-identity claim made in this delta.",
+    "prior_zip_sha256_reported_by_parent": "b9b85b5d3c3f6ebf5d92cc1f9d95d28a6f37843ef4bfed2ffaa8cae894cf4614",
+    "prior_zip_digest_reverified": false,
+    "stored_review_content_consistent_with_prior_review": true
+  },
+  "csv_changes": {
+    "APG-01": [
+      "technical_review_status",
+      "founder_acceptance_status",
+      "evidence_reference"
+    ]
+  },
+  "only_designated_gate_fields_changed": true,
+  "gate_boundaries": {
+    "gate_status": "IN_PROGRESS",
+    "test_status": "NOT_RUN",
+    "founder_acceptance_status": "NOT_RECORDED for the gate. Packet P01-A (ADM-002 original fix) accepted by the Founder 14 Oct 2026 (D-15); packet P01-I / F-P01A-1 accepted 14 Oct 2026 (D-17) within documented local-test limitations; ADM-002 has nothing outstanding; ADM-003, ADM-004, ADM-005, ADM-008 and ADM-009 remain before the gate closes",
+    "release_authorization_status": "NOT_RECORDED",
+    "post_deployment_verification": "NOT_RUN"
+  },
+  "handoff_changed_lines": [
+    5
+  ],
+  "handoff_obsolete_open_clause_absent": true,
+  "handoff_completion_present": true,
+  "d15_unchanged": true,
+  "d17_unchanged": true,
+  "decision_log_unchanged": true,
+  "historical_review_files": {
+    "count": 188,
+    "changed": []
+  },
+  "historical_evidence_files": {
+    "count": 27,
+    "changed": []
+  },
+  "historical_manifests": {
+    "count": 6,
+    "changed": []
+  },
+  "runtime_and_tests_changed": [],
+  "existing_files_changed": [
+    "docs/admin_portal/APG_GATE_REGISTER.csv",
+    "docs/admin_portal/HANDOFF.md"
+  ],
+  "finding_status": {
+    "R-412-01": "RESOLVED"
+  },
+  "new_blockers": []
+}

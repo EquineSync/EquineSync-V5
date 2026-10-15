@@ -1,0 +1,325 @@
+{
+  "created_utc": "2026-10-15T08:36:23.910484+00:00",
+  "head": "8c3d40de709a8fd76e891c329bde8e508be680d4",
+  "actual_head": "8c3d40de709a8fd76e891c329bde8e508be680d4",
+  "prior_head": "0fc1595df0102c971ff15c6976a4e67334fa4b80",
+  "working_tree_status": "",
+  "scope": "Read-only R-415-02 wording, new AuthContext test fidelity, exact guard exception and archived evidence integrity. No tests, builds, browser or external provider calls performed by this subagent.",
+  "material_findings": [],
+  "R-415-02": {
+    "status": "RESOLVED",
+    "assessment": "Maintained comment, packet, build record, backlog and handoff now distinguish remember_device=false and no new remembered-device enrollment from existing shared AuthContext.login forwarding a saved device token that the server may accept. Mandatory enrollment, step-up and trusted-device policy remain P01-D/D-03.",
+    "files": [
+      {
+        "path": "frontend/src/pages/admin/AdminLogin.jsx",
+        "bounded_behavior_statements": [
+          {
+            "line": 10,
+            "text": "* device token saved by the customer sign-in is still forwarded by the shared"
+          },
+          {
+            "line": 106,
+            "text": "// from forwarding a device token saved by the customer sign-in, which the"
+          }
+        ]
+      },
+      {
+        "path": "docs/admin_portal/PACKET_P01-C_ADM-003.md",
+        "bounded_behavior_statements": [
+          {
+            "line": 31,
+            "text": "device. The existing remembered-device handling in AuthContext.login is"
+          },
+          {
+            "line": 32,
+            "text": "unchanged: a device token saved by the customer sign-in is still"
+          },
+          {
+            "line": 89,
+            "text": "the unchanged AuthContext.login forwards a saved device token with the"
+          }
+        ]
+      },
+      {
+        "path": "docs/admin_portal/HANDOFF.md",
+        "bounded_behavior_statements": [
+          {
+            "line": 5,
+            "text": "**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open. ADM-002 / P01-A: code merged (`b7d39b1`, #400); staging tooling approved and merged (#401 \u2192 `3ae9b7f`); **staging capture complete** (13 Oct 18:23Z on `3ae9b7f`, Render `dep-db770arl550s73avtaa0`; evidence #402 \u2192 `6a5c336`). **Codex reviewed the core specimen evidence: it passes within stated limits.** The sender evidence is bounded: zero matching fixture-domain and sender log lines in the queried service and window, a seven-request positive control, and zero fixture notifications; not proof that no mail was attempted (receipt `evidence/P01-A/P01-A_STAGING_LOG_RECEIPT_2026-10-13.md`). Codex approved the evidence records at `de7124c`; #403 squash-merged as `2614072` (tree identical to the final head `d9ee66e`). **Founder accepted P01-A on 14 Oct 2026** within the reviewed scope and documented evidence limitations (D-15): **ADM-002 is complete for its original Assist secret-exposure fix**, and its follow-up P01-I / F-P01A-1 is **complete** (below), so nothing on ADM-002 is outstanding. The dedicated staging operator `UAT_PLATFORM_LOGIN_GATE_D` was **demoted** on the Gate D database on the Founder's decision (D-16, 13 Oct): role removed through the audited bootstrap, sessions ended; account and vault item kept. **Verified 14 Oct 13:59Z** with the Codex-approved verifier (#408 \u2192 `a0abf68`): no platform role before or after, `/api/admin/portal/me` and Assist search both 403, the run's own session signed out and confirmed revoked, exit 0 (`evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`). Cowork's Directive 38B log read (received 14 Oct) agrees: the server logged exactly those two 403s, one login 200 and one logout 200 for the run; Cowork reported no matching `/api/admin/portal/...` 200 lines in a user-ID full-text search on the service from 13 Oct 18:23:38Z through 14 Oct 20:54Z, a bounded search result (interpretation note in `evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`, Part B). Records merged: #409 \u2192 `907e9af` (tree identical to `f6bffef`); #410 \u2192 `f226afe` (tree identical to `a3a5777`; Codex approval pack stored). **P01-I complete**: Codex approved `97e7f54` (#411), merged as `4b5af4c` (tree identical), Founder accepted 14 Oct (D-17); the ADM-002 follow-up F-P01A-1 is closed. MFA policy (D-03) stays open; no staging-role restoration is authorized. **P01-B (ADM-004) complete**: `submitter_user_id` is the canonical ticket requester, the three legacy names are read-only aliases, the canonical field wins, and the 200-ticket limit counts eligible tickets only; a person's tickets appear once on their Assist account view (`PACKET_P01-B_ADM-004.md`, `evidence/P01-B/`). Codex approved `9837076` (#413), merged as `aa74b00` (tree identical), Founder accepted 15 Oct (D-18). The legacy-requester roster follow-up stays under ADM-014. Records merged: #414 \u2192 `ba6fc64` (tree identical to `bb4ec31`; Codex approval pack stored). **P01-C (ADM-003 part 1) built** 15 Oct: `AdminLogin` completes the MFA challenge through the existing `verifyMfa`, honours a safe internal `?redirect=`, keeps the forbidden rule for non-platform accounts, offers no remember-device control and passes `remember_device=false` when challenged (the shared `AuthContext.login` still forwards a device token saved by the customer sign-in, which the server may accept; policy for platform roles is P01-D / D-03), and holds \"Start over\" while a verification is in flight (`PACKET_P01-C_ADM-003.md`, `evidence/P01-C/`); Codex REWORK R-415-01/02 applied, in delta review. Mandatory enrolment and step-up stay with P01-D / D-03. APG-01 stays open on ADM-003 (part 2), ADM-005, ADM-008 and ADM-009."
+          }
+        ]
+      },
+      {
+        "path": "docs/admin_portal/APG_BACKLOG.csv",
+        "bounded_behavior_statements": [
+          {
+            "line": 4,
+            "text": "ADM-003,0,P0,Authentication,Complete Founder admin MFA login and privileged policy,Founder,ADM-001,AdminLogin.jsx; AuthContext.jsx:45-75; routes/auth.py,\"Founder handles MFA challenge successfully; missing/invalid MFA denied; recovery, session revocation, expiry and step-up tested; customer role never grants portal access.\",\"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)\",\"Codex (assigned reviewer; technical review, not a human approver)\",\"Verify stated behavior, evidence and limits; accept or return for rework\",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,\"In progress: P01-C (part 1) built 15 Oct 2026 (AdminLogin completes the MFA challenge through the existing verifyMfa; safe internal ?redirect= honoured; forbidden rule for non-platform accounts preserved; no remember-device control and remember_device=false when challenged, while the unchanged AuthContext.login still forwards a saved device token the server may accept; Start over held while a verification is in flight), Codex REWORK R-415-01/02 applied, in Codex delta review (PACKET_P01-C_ADM-003.md). Part 2 (P01-D: mandatory enrolment for platform roles, step-up, remembered-device policy) waits on D-03\",Local: AdminLogin.test.jsx AL-1..AL-17 (35 cases incl. deferred-response pending/success/failure) PASS; AuthContext.deviceToken.test.jsx (2) PASS; whole frontend component suite 71 suites / 284 tests PASS; CI-mode production build for lint; browser preview of the branch build with stubbed auth responses. No staging run,Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,\"P01-C: REWORK R-415-01, R-415-02 at 0fc1595 (Codex), corrections applied; PENDING Codex delta review. P01-D: NOT_REVIEWED\",NOT_RECORDED,docs/admin_portal/evidence/P01-C/ (build record); PACKET_P01-C_ADM-003.md,,\"local Jest (CRACO, React Testing Library) and local CI-mode build\",NOT_RECORDED"
+          }
+        ]
+      },
+      {
+        "path": "docs/admin_portal/evidence/P01-C/P01-C_BUILD_RECORD_2026-10-15.md",
+        "bounded_behavior_statements": [
+          {
+            "line": 14,
+            "text": "| No trusted-device offer | the admin surface has no remember-device control and never sends `remember_device: true`, so it never creates a remembered device. **Integration limit (Codex R-415-02):** the unchanged `AuthContext.login` still forwards a device token saved by the customer sign-in, and the unchanged server may accept it in place of a code (`routes/auth.py`, trusted-device branch); the admin page does not suppress that. Whether a platform role may skip the code at all is policy (D-03 / P01-D) |"
+          },
+          {
+            "line": 42,
+            "text": "| Integration limit, `AuthContext.deviceToken.test.jsx` (real `AuthProvider`, mocked `api`): a saved device token is forwarded and an accepted session asks no code; without a token the challenge is returned | PASS (2) |"
+          },
+          {
+            "line": 76,
+            "text": "| R-415-02 (P3) \"the server is always asked for the code\" and \"no trusted-device skip\" overstated the change | comment, packet, backlog and handoff now say: no remember-device control and `remember_device=false` when challenged; the unchanged `AuthContext.login` still forwards a saved device token the server may accept; policy is P01-D / D-03. `AuthContext.deviceToken.test.jsx` pins the forwarded token |"
+          }
+        ]
+      }
+    ]
+  },
+  "new_device_token_tests": {
+    "path": "frontend/src/context/AuthContext.deviceToken.test.jsx",
+    "real_subject": "AuthProvider and useAuth imported from the unchanged AuthContext",
+    "mocked_boundary": "api/tokens storage and unrelated analytics, native push/billing and write-queue side effects",
+    "positive_case": "Lines 43-52 seed actual jsdom localStorage, return a synthetic session from the mocked API and assert exact login body with device_token, one call, no verify call, stored tokens and reactive user update.",
+    "challenge_case": "Lines 55-62 clear saved storage, return an MFA challenge and assert credentials-only body, challenge return and no token storage.",
+    "limitations": "The API acceptance decision is mocked; tests document current client behavior and do not prove real trusted-device server validation or mandatory platform MFA policy. The empty text matcher is redundant/vacuous, but no-token storage and returned challenge assertions provide meaningful checks; no material defect."
+  },
+  "guard_exception": {
+    "path": "backend/tests/test_service_register_and_stead.py",
+    "line": 166,
+    "added_exact_paths": [
+      "docs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15/jest_summary.json"
+    ],
+    "removed_paths": [],
+    "all_other_ast_unchanged": true,
+    "purpose": "Archived Jest summary contains existing Stead component/test names; preserving original record bytes requires this exact-file allowlist entry. No wildcard, directory bypass or product allowance added."
+  },
+  "new_archive": {
+    "path": "docs/admin_portal/reviews/codex_pr415_rework_0fc1595_2026-10-15",
+    "files_including_manifest": 27,
+    "entry_count": 26,
+    "checksums_all_match": true,
+    "duplicate_entries": 0,
+    "unlisted_files": [],
+    "missing_files": [],
+    "entries": [
+      {
+        "path": "CLAUDE_FOLLOWUP.md",
+        "expected_sha256": "94517004cafbaf6dbf7c332680cd0b86e59cd2a26dd2ab3251e14b6ba1979e71",
+        "git_blob_sha256": "94517004cafbaf6dbf7c332680cd0b86e59cd2a26dd2ab3251e14b6ba1979e71",
+        "working_file_sha256": "94517004cafbaf6dbf7c332680cd0b86e59cd2a26dd2ab3251e14b6ba1979e71"
+      },
+      {
+        "path": "README.md",
+        "expected_sha256": "6f0b70476598f9b1fdfeb3074d049664140bd43032db48772e1912053d14c897",
+        "git_blob_sha256": "6f0b70476598f9b1fdfeb3074d049664140bd43032db48772e1912053d14c897",
+        "working_file_sha256": "6f0b70476598f9b1fdfeb3074d049664140bd43032db48772e1912053d14c897"
+      },
+      {
+        "path": "REVIEW.md",
+        "expected_sha256": "e265592d58aeac65bfa869cab14aa9359eec332eed15ea50bf712bfb0be89336",
+        "git_blob_sha256": "e265592d58aeac65bfa869cab14aa9359eec332eed15ea50bf712bfb0be89336",
+        "working_file_sha256": "e265592d58aeac65bfa869cab14aa9359eec332eed15ea50bf712bfb0be89336"
+      },
+      {
+        "path": "artifact_integrity.json",
+        "expected_sha256": "2dacd8ebe3db1a80b65a148a1723579ceb3cf65fe576ab413b2ae3abc575e995",
+        "git_blob_sha256": "2dacd8ebe3db1a80b65a148a1723579ceb3cf65fe576ab413b2ae3abc575e995",
+        "working_file_sha256": "2dacd8ebe3db1a80b65a148a1723579ceb3cf65fe576ab413b2ae3abc575e995"
+      },
+      {
+        "path": "auth_flow_probe.cjs",
+        "expected_sha256": "84b76d8f7f1bf48cefe3b3c23a1100bd930384a77bd81748175d003f2a6869f2",
+        "git_blob_sha256": "84b76d8f7f1bf48cefe3b3c23a1100bd930384a77bd81748175d003f2a6869f2",
+        "working_file_sha256": "84b76d8f7f1bf48cefe3b3c23a1100bd930384a77bd81748175d003f2a6869f2"
+      },
+      {
+        "path": "auth_flow_probe.json",
+        "expected_sha256": "9856f8565793d1901d6194534c6ab99ab3357c648fe0de854162cd29c0adc292",
+        "git_blob_sha256": "9856f8565793d1901d6194534c6ab99ab3357c648fe0de854162cd29c0adc292",
+        "working_file_sha256": "9856f8565793d1901d6194534c6ab99ab3357c648fe0de854162cd29c0adc292"
+      },
+      {
+        "path": "auth_ui_probe.cjs",
+        "expected_sha256": "1af87199407507143a7c8a27177bc84aacf0bf9faa7bdd24530f10d882047e59",
+        "git_blob_sha256": "1af87199407507143a7c8a27177bc84aacf0bf9faa7bdd24530f10d882047e59",
+        "working_file_sha256": "1af87199407507143a7c8a27177bc84aacf0bf9faa7bdd24530f10d882047e59"
+      },
+      {
+        "path": "auth_ui_probe.json",
+        "expected_sha256": "0014d4bf8a76b9fb4dedd5f3d13a7203c81b8e595d55e71902865fd28cf9a33d",
+        "git_blob_sha256": "0014d4bf8a76b9fb4dedd5f3d13a7203c81b8e595d55e71902865fd28cf9a33d",
+        "working_file_sha256": "0014d4bf8a76b9fb4dedd5f3d13a7203c81b8e595d55e71902865fd28cf9a33d"
+      },
+      {
+        "path": "browser_probe.cjs",
+        "expected_sha256": "19b4affd29914ec8ada89e1901104a0eb0a1457f736f136df01a16ed71e0f7db",
+        "git_blob_sha256": "19b4affd29914ec8ada89e1901104a0eb0a1457f736f136df01a16ed71e0f7db",
+        "working_file_sha256": "19b4affd29914ec8ada89e1901104a0eb0a1457f736f136df01a16ed71e0f7db"
+      },
+      {
+        "path": "browser_probe.json",
+        "expected_sha256": "8b3cebb8caabf53c303acc0b025b9a11c47f4788abc0e8b0614341a52cba9639",
+        "git_blob_sha256": "8b3cebb8caabf53c303acc0b025b9a11c47f4788abc0e8b0614341a52cba9639",
+        "working_file_sha256": "8b3cebb8caabf53c303acc0b025b9a11c47f4788abc0e8b0614341a52cba9639"
+      },
+      {
+        "path": "desktop_mfa_wrong_code.png",
+        "expected_sha256": "bf3c5e8370a24da995c06c6864ea598201f4b8ca6caa0f3a22a4b3f89d3e4b2c",
+        "git_blob_sha256": "bf3c5e8370a24da995c06c6864ea598201f4b8ca6caa0f3a22a4b3f89d3e4b2c",
+        "working_file_sha256": "bf3c5e8370a24da995c06c6864ea598201f4b8ca6caa0f3a22a4b3f89d3e4b2c"
+      },
+      {
+        "path": "frontend_build.log",
+        "expected_sha256": "35902ea157c9a8666d78fb954ded361eceea6bee1b72420501f784f04c3f6505",
+        "git_blob_sha256": "35902ea157c9a8666d78fb954ded361eceea6bee1b72420501f784f04c3f6505",
+        "working_file_sha256": "35902ea157c9a8666d78fb954ded361eceea6bee1b72420501f784f04c3f6505"
+      },
+      {
+        "path": "frontend_build_metadata.json",
+        "expected_sha256": "4c3b47eb79bd6de6f1a7e6bd01a282e9a64b9ce749e4467e3390f2a2d181a3cd",
+        "git_blob_sha256": "4c3b47eb79bd6de6f1a7e6bd01a282e9a64b9ce749e4467e3390f2a2d181a3cd",
+        "working_file_sha256": "4c3b47eb79bd6de6f1a7e6bd01a282e9a64b9ce749e4467e3390f2a2d181a3cd"
+      },
+      {
+        "path": "frontend_tests.log",
+        "expected_sha256": "c4a47163534963eb3ad3202c46ce4ca8d61a1ea0b50f73e42459a4fb1ec9c940",
+        "git_blob_sha256": "c4a47163534963eb3ad3202c46ce4ca8d61a1ea0b50f73e42459a4fb1ec9c940",
+        "working_file_sha256": "c4a47163534963eb3ad3202c46ce4ca8d61a1ea0b50f73e42459a4fb1ec9c940"
+      },
+      {
+        "path": "frontend_tests_metadata.json",
+        "expected_sha256": "112e8700a9e658780c503a7bae22f505423f22fcb5d155598e5b478ade48de7b",
+        "git_blob_sha256": "112e8700a9e658780c503a7bae22f505423f22fcb5d155598e5b478ade48de7b",
+        "working_file_sha256": "112e8700a9e658780c503a7bae22f505423f22fcb5d155598e5b478ade48de7b"
+      },
+      {
+        "path": "github_snapshot.json",
+        "expected_sha256": "d6a05e70de1fd19c337c76913ef3f4f990e13827798a327d6ecbbbb1976492a7",
+        "git_blob_sha256": "d6a05e70de1fd19c337c76913ef3f4f990e13827798a327d6ecbbbb1976492a7",
+        "working_file_sha256": "d6a05e70de1fd19c337c76913ef3f4f990e13827798a327d6ecbbbb1976492a7"
+      },
+      {
+        "path": "jest_summary.json",
+        "expected_sha256": "76a35b27b1db7ee0deb3e8576aa46a4cd0301a24b69cbc3bf3c69b25d2c22863",
+        "git_blob_sha256": "76a35b27b1db7ee0deb3e8576aa46a4cd0301a24b69cbc3bf3c69b25d2c22863",
+        "working_file_sha256": "76a35b27b1db7ee0deb3e8576aa46a4cd0301a24b69cbc3bf3c69b25d2c22863"
+      },
+      {
+        "path": "mobile_mfa_step.png",
+        "expected_sha256": "599f3aee02be8384f28fcc9a85620d21231d526b2b561f6a7250e2148d71640d",
+        "git_blob_sha256": "599f3aee02be8384f28fcc9a85620d21231d526b2b561f6a7250e2148d71640d",
+        "working_file_sha256": "599f3aee02be8384f28fcc9a85620d21231d526b2b561f6a7250e2148d71640d"
+      },
+      {
+        "path": "records.xml",
+        "expected_sha256": "4280845db6fc7d6a5dc4cd477a712a12b164edfcb52381d108756ee032424e80",
+        "git_blob_sha256": "4280845db6fc7d6a5dc4cd477a712a12b164edfcb52381d108756ee032424e80",
+        "working_file_sha256": "4280845db6fc7d6a5dc4cd477a712a12b164edfcb52381d108756ee032424e80"
+      },
+      {
+        "path": "records_metadata.json",
+        "expected_sha256": "8dff19f1e34dcb7422343fbc4912695785e87cbb75f8a345df0478e6b9521a7c",
+        "git_blob_sha256": "8dff19f1e34dcb7422343fbc4912695785e87cbb75f8a345df0478e6b9521a7c",
+        "working_file_sha256": "8dff19f1e34dcb7422343fbc4912695785e87cbb75f8a345df0478e6b9521a7c"
+      },
+      {
+        "path": "records_review.json",
+        "expected_sha256": "68a47dfa69cc745563fc91f3a4bf44673affe9dc62dbc05a64636b4317738589",
+        "git_blob_sha256": "68a47dfa69cc745563fc91f3a4bf44673affe9dc62dbc05a64636b4317738589",
+        "working_file_sha256": "68a47dfa69cc745563fc91f3a4bf44673affe9dc62dbc05a64636b4317738589"
+      },
+      {
+        "path": "run_frontend_checks.py",
+        "expected_sha256": "439901af8982a3e5f06708f85fa801b899ae1cea6db690938ee8c2740e34259a",
+        "git_blob_sha256": "439901af8982a3e5f06708f85fa801b899ae1cea6db690938ee8c2740e34259a",
+        "working_file_sha256": "439901af8982a3e5f06708f85fa801b899ae1cea6db690938ee8c2740e34259a"
+      },
+      {
+        "path": "run_guards.py",
+        "expected_sha256": "bd6513388246effc110b24a3cb3321f9ac270cb1c5e2a1ccac02c1931b6bf9a5",
+        "git_blob_sha256": "bd6513388246effc110b24a3cb3321f9ac270cb1c5e2a1ccac02c1931b6bf9a5",
+        "working_file_sha256": "bd6513388246effc110b24a3cb3321f9ac270cb1c5e2a1ccac02c1931b6bf9a5"
+      },
+      {
+        "path": "source_identity.json",
+        "expected_sha256": "3047796d62b476ad733642225be4b5b03c650f6ab81725474cb75e30b1acbb6b",
+        "git_blob_sha256": "3047796d62b476ad733642225be4b5b03c650f6ab81725474cb75e30b1acbb6b",
+        "working_file_sha256": "3047796d62b476ad733642225be4b5b03c650f6ab81725474cb75e30b1acbb6b"
+      },
+      {
+        "path": "start_over_pending_defect.png",
+        "expected_sha256": "d7ea8faaa6aeca22094c4d3919ae26c4a343de421de3f1823af130375d6cf3ae",
+        "git_blob_sha256": "d7ea8faaa6aeca22094c4d3919ae26c4a343de421de3f1823af130375d6cf3ae",
+        "working_file_sha256": "d7ea8faaa6aeca22094c4d3919ae26c4a343de421de3f1823af130375d6cf3ae"
+      },
+      {
+        "path": "validation_summary.json",
+        "expected_sha256": "044ca666b2a701648f3520f7bf0adae1930f07a7e081324ce8d810a7e63a0971",
+        "git_blob_sha256": "044ca666b2a701648f3520f7bf0adae1930f07a7e081324ce8d810a7e63a0971",
+        "working_file_sha256": "044ca666b2a701648f3520f7bf0adae1930f07a7e081324ce8d810a7e63a0971"
+      }
+    ],
+    "historical_source_head": "0fc1595df0102c971ff15c6976a4e67334fa4b80",
+    "historical_tree_matches": true,
+    "historical_source_hashes": [
+      {
+        "path": "frontend/src/pages/admin/AdminLogin.jsx",
+        "expected_sha256": "0bd7fa5d2185bb1a2849818e383181f689328fc03b81d69136436978cc95ee16",
+        "actual_sha256": "0bd7fa5d2185bb1a2849818e383181f689328fc03b81d69136436978cc95ee16"
+      },
+      {
+        "path": "frontend/src/pages/admin/AdminLogin.test.jsx",
+        "expected_sha256": "6e1acebb84a4c041ed4d1a21dfab5d1e6496c287a225635c42707a0f9573b2dc",
+        "actual_sha256": "6e1acebb84a4c041ed4d1a21dfab5d1e6496c287a225635c42707a0f9573b2dc"
+      },
+      {
+        "path": "frontend/src/context/AuthContext.jsx",
+        "expected_sha256": "2991b46f4037cc9bb91d1a745ab42342537c6b27d2fd4bbf8baf56a351c3541d",
+        "actual_sha256": "2991b46f4037cc9bb91d1a745ab42342537c6b27d2fd4bbf8baf56a351c3541d"
+      },
+      {
+        "path": "backend/routes/auth.py",
+        "expected_sha256": "55dc5dd6f56a8d5e984e3f8957e2b822bc49129420896170ff615997392ff54c",
+        "actual_sha256": "55dc5dd6f56a8d5e984e3f8957e2b822bc49129420896170ff615997392ff54c"
+      }
+    ],
+    "historical_jest_summary": {
+      "numPassedTestSuites": 70,
+      "numFailedTestSuites": 0,
+      "numTotalTestSuites": 70,
+      "numPassedTests": 278,
+      "numFailedTests": 0,
+      "numPendingTests": 0,
+      "success": true
+    },
+    "meaning": "Stored original REWORK evidence at 0fc1595; not a result for corrected 8c3d40d."
+  },
+  "preservation": [
+    {
+      "prefix": "docs/admin_portal/reviews",
+      "reference": "0fc1595df0102c971ff15c6976a4e67334fa4b80",
+      "files_compared": 263,
+      "excluded_paths": [],
+      "mismatches": []
+    },
+    {
+      "prefix": "docs/admin_portal/evidence",
+      "reference": "0fc1595df0102c971ff15c6976a4e67334fa4b80",
+      "files_compared": 33,
+      "excluded_paths": [
+        "docs/admin_portal/evidence/P01-C/P01-C_BUILD_RECORD_2026-10-15.md"
+      ],
+      "mismatches": []
+    }
+  ],
+  "external_original_zip": {
+    "path": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR415_Codex_Review_REWORK_0fc1595_2026-10-15.zip",
+    "stat_flags": "compressed,dataless",
+    "stat_size_bytes": 128668,
+    "read_or_hydrated": false,
+    "fresh_external_byte_comparison": false,
+    "limit": "Stored manifest and git blobs verified; no fresh original-output ZIP byte identity claimed."
+  }
+}

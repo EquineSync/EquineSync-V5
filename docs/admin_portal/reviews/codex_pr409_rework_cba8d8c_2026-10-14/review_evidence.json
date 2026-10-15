@@ -1,0 +1,169 @@
+{
+  "verdict": "REWORK",
+  "reviewed_head": "cba8d8c64e0e1b368dc5e9a9563b8d44cc699944",
+  "base": "a0abf682216e2c956e20347930dabd22c6a20e75",
+  "review_date": "2026-10-14",
+  "github_snapshot_at_utc": "2026-10-14T14:17:22.903297+00:00",
+  "github_snapshot": {
+    "autoMergeRequest": null,
+    "baseRefOid": "a0abf682216e2c956e20347930dabd22c6a20e75",
+    "headRefOid": "cba8d8c64e0e1b368dc5e9a9563b8d44cc699944",
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T14:05:21Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38577233273/job/115897444924",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-14T14:04:17Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T14:11:52Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38577233273/job/115897444961",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-14T14:04:18Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T14:06:08Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38577233273/job/115897444530",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-14T14:04:17Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T14:06:47Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38577233273/job/115897445011",
+        "name": "Frontend build",
+        "startedAt": "2026-10-14T14:04:17Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-14T14:05:29Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/CZyfnLHzymFAra7YAHm4T46rhkMG"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T14:05:30Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-14T14:05:30Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ],
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/409"
+  },
+  "changed_paths": [
+    "docs/admin_portal/APG_DECISION_LOG.md",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md",
+    "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md",
+    "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_VERIFY_329a0c37_2026-10-14.json",
+    "docs/admin_portal/evidence/P01-A/session_helpers/SHA256SUMS.txt",
+    "docs/admin_portal/evidence/P01-A/session_helpers/apg_staging_operator_demote.sh",
+    "docs/admin_portal/evidence/P01-A/session_helpers/apg_staging_operator_sessions.py",
+    "docs/admin_portal/evidence/P01-A/session_helpers/apg_staging_operator_verify.sh",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/CLAUDE_FOLLOWUP.md",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/README.md",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/REVIEW.md",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/SHA256SUMS",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/focused.xml",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/focused_metadata.json",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/redaction_probes.json",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/reproduce_redaction_probes.py",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/review_evidence.json",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/review_pack_integrity.json",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/session_probes.json",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/session_probes.py",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/signal_probes.json",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/signal_probes.py"
+  ],
+  "changed_file_sha256": {
+    "docs/admin_portal/APG_DECISION_LOG.md": "075cac2266f4f03a9f1242719d93b95e07c2714f72ace78e7861dae918951417",
+    "docs/admin_portal/HANDOFF.md": "c1c385687ac415b11df49527653e45f45a7ec99a9bc8561db3f7981b64142742",
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md": "bd5f48fed370fd58d59bd06a954f3bb5d2d7a2d9187709008665ffe28f11c9dc",
+    "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md": "99e4bf7e65763fd3de9281812e387820f8b6cf4eba5bf9c28d15d1484a42d9a9",
+    "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_VERIFY_329a0c37_2026-10-14.json": "4f17dc874d49fdc17d68efb0072cd8881ecc9c573accc652e91399b0b77d62f2",
+    "docs/admin_portal/evidence/P01-A/session_helpers/SHA256SUMS.txt": "b337449182699ac12526e33bc3d3083f5ed911398217ebc19c6feff8dae306aa",
+    "docs/admin_portal/evidence/P01-A/session_helpers/apg_staging_operator_demote.sh": "838b56896e9bc35f10357832530698c08ae89fadb5fc650bbdd52590beaaacca",
+    "docs/admin_portal/evidence/P01-A/session_helpers/apg_staging_operator_sessions.py": "6e8d2e6d762d5ccb7ceb8134d9df79c699ddb501c11e8ef93fedbc8018f5a7bd",
+    "docs/admin_portal/evidence/P01-A/session_helpers/apg_staging_operator_verify.sh": "2f8860f08988fb6c068c9561609708aecfa498a9b79acee9c752fd2df60ff3cf",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/CLAUDE_FOLLOWUP.md": "fd95df88a69d730b00ef4631506cef6eb8a06adca83b782ccd818ba316d16706",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/README.md": "047c73aa73a4dd2fc9cd61dbc58b11e444812d4c350bb6eb0d43c1810c898b6f",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/REVIEW.md": "ed1b3dc4b9390e27bbc9b333c4ed25a79aab72096697956b678475704f8adbe3",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/SHA256SUMS": "2934ef4bea11540a78b17cb5abf3df9fb0d21761b8a872a4bdb59fd98b929341",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/focused.xml": "538e214be1556b3b920e6f1ad4be993b681674bface0a68d3873eaf780a34d47",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/focused_metadata.json": "72aa62a7d69a06ce8dd6550943db140416ec286962837721656159d1f9d1d922",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/redaction_probes.json": "b63031e390b90a86a06cd6cf8ab9149c11230aa26adb7b1d7b88fc54e2719d56",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/reproduce_redaction_probes.py": "3f04f58f5c1bd415717f897a004a9864af576031fcf7556fb0fcf158b465c9bf",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/review_evidence.json": "e21311cc9f55278f30e56e512be5e0edfa2474760b2ef799863726004af1c8a4",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/review_pack_integrity.json": "44fd164e8943972876d223d8d36e2c2a800eda55bc3724921b92b55214a3a20b",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/session_probes.json": "51f34f00a7c6892207290a84a6e2afa69ea763ffbb5d64bf24735d9a686fa423",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/session_probes.py": "b193513f4d2936b7c87981680073fd27ca204e6bd72d9311da6fde1d993a5305",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/signal_probes.json": "8e92f5989cb27a2609fc3dc0fec6ae5651d77e2aea62f35b4b2a2e269ddb10e9",
+    "docs/admin_portal/reviews/codex_pr408_approval_c654f05_2026-10-14/signal_probes.py": "bcfa9aaa4b943c59cc3617e4ec88bd9ed7fc0676da0470be547733056a649511"
+  },
+  "scope": "Records-only review, source reads and isolated local guard tests. No staging/vault/provider access, remote mutations, merge-setting changes or GitHub review posting.",
+  "blocking_findings": [
+    {
+      "id": "R-409-01",
+      "priority": 2,
+      "path": "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md",
+      "line": 30,
+      "claim": "each with its audit row",
+      "basis": "The authentication audit writer catches insert failures; the verifier does not inspect persisted authentication audit rows.",
+      "remedy": "Describe attempted audit writes and state persistence was not checked. Records-only; no staging rerun or additional provider query required."
+    }
+  ],
+  "nonblocking_notes": [
+    "Line 44: qualify session cleanup as no new active refresh session; existing access JWT validity is not revoked by logout.",
+    "Retained demotion helper snapshot already contains the newline correction; do not label it as the exact earlier failed-run bytes."
+  ],
+  "guards": {
+    "passed": 14,
+    "warnings": 4,
+    "exit_code": 0,
+    "junit": {
+      "name": "pytest",
+      "errors": "0",
+      "failures": "0",
+      "skipped": "0",
+      "tests": "14",
+      "time": "14.461",
+      "timestamp": "2026-10-14T09:10:42.099004-05:00",
+      "hostname": "Mac.lan"
+    },
+    "temporary_database_cleanup_completed": true
+  },
+  "stored_summary_review": {
+    "checks": 18,
+    "all_pass": true,
+    "approved_passed_function_returns_true": true,
+    "independent_live_rerun": false
+  },
+  "preserved_boundaries": [
+    "Cowork Directive 38B pending",
+    "Two API routes only; no browser-flow pass",
+    "P01-A accepted and ADM-002 complete remain unchanged",
+    "D-03, P01-I and APG-01 remain open",
+    "No production authorization or role-restoration authorization"
+  ]
+}

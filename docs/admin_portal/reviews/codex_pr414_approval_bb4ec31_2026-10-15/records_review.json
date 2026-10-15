@@ -1,0 +1,95 @@
+{
+  "reviewed_at_utc": "2026-10-15T06:53:15.721150+00:00",
+  "head": "bb4ec312f33f3c3e057bc384daca827bed3d6c28",
+  "base": "aa74b00e4e06de8930cacd83487a8b48116ef91d",
+  "current_head": "bb4ec312f33f3c3e057bc384daca827bed3d6c28",
+  "worktree_status": "",
+  "checks": {
+    "exact_six_maintained_records": true,
+    "all_additions_in_413_approval_pack": true,
+    "runtime_tests_and_all_outside_admin_docs_unchanged": true,
+    "merge_tree_equals_approved": true,
+    "merge_has_exact_single_parent": true,
+    "historical_D15_preserved": true,
+    "historical_D17_preserved": true,
+    "other_decision_content_unchanged": true,
+    "ADM004_complete": true,
+    "ADM004_local_test_verification_unchanged": true,
+    "ADM004_release_status_unchanged": true,
+    "ADM014_planned_with_roster_followup": true,
+    "gate_still_IN_PROGRESS": true,
+    "gate_acceptance_not_recorded": true,
+    "gate_release_and_run_status_unchanged": true,
+    "gate_four_remaining_exact": true,
+    "quote_in_D18_backlog_buildrecord": true,
+    "older_review_files_unchanged": true,
+    "other_evidence_files_unchanged": true
+  },
+  "merge_tree": "dcaf4d391547f6d8292f39db8e43fd93d2f2705c",
+  "merge_parents": [
+    "00db9658d86a84fcb6aecadcf643cb08f021df5e"
+  ],
+  "maintained_records": [
+    "docs/admin_portal/APG_BACKLOG.csv",
+    "docs/admin_portal/APG_DECISION_LOG.md",
+    "docs/admin_portal/APG_GATE_REGISTER.csv",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/PACKET_P01-B_ADM-004.md",
+    "docs/admin_portal/evidence/P01-B/P01-B_BUILD_RECORD_2026-10-14.md"
+  ],
+  "added_review_files_count": 15,
+  "historical_review_files_verified": 235,
+  "other_evidence_files_verified": 31,
+  "changed_backlog_fields": {
+    "ADM-004": [
+      "status",
+      "technical_review_status",
+      "founder_acceptance_status",
+      "verified_build_sha"
+    ],
+    "ADM-014": [
+      "status"
+    ]
+  },
+  "changed_gate_fields": {
+    "APG-01": [
+      "technical_review_status",
+      "founder_acceptance_status",
+      "evidence_reference"
+    ]
+  },
+  "D18_quote": "Founder accepts P01-B / ADM-004 at 9837076 within the reviewed scope and documented local-test limitations",
+  "D18_provenance_limit": "Parent reviewer confirmed the D18 quote matches the direct user-supplied handoff wording, with builder-session provenance. This subreview verifies record consistency; it does not claim a separately observed Founder decision. Terminal punctuation is immaterial.",
+  "notes": [
+    {
+      "severity": "nonblocking",
+      "path": "docs/admin_portal/HANDOFF.md",
+      "line": 5,
+      "finding": "Earlier present-tense APG-01 sentence still includes ADM-004 among five remaining tasks; end of same paragraph and authoritative gate register correctly close ADM-004 and list four.",
+      "recommendation": "At the next substantive records touch remove ADM-004 from the redundant earlier current-state list. Preserve the historical D-17 list. Nonblocking; no pre-merge edit or pack-only correction required.",
+      "id": "N-414-01"
+    }
+  ],
+  "material_findings": [],
+  "limits": [
+    "No runtime or DB tests run in this subreview.",
+    "No repository changes or provider/GitHub actions.",
+    "Stored approval pack integrity owned by parent/parallel reviewer.",
+    "Build-record original Not implied paragraph retained as historical build evidence, followed by explicit later acceptance; not treated as contradictory authority."
+  ],
+  "conclusion": "No material records blocker at bb4ec312f33f3c3e057bc384daca827bed3d6c28. D18 quote consistent with parent-confirmed user-supplied handoff; ADM-004 completion and local-test limitations, APG-01 open status, four remaining tasks and ADM-014 follow-up agree. One nonblocking stale redundant HANDOFF list noted for later records maintenance.",
+  "D18_parent_confirmation": "Direct parent message in this review: user handoff supplies D18 quotation and builder-session provenance; source quote matches supplied wording.",
+  "task_counts": {
+    "total": 52,
+    "complete": 6,
+    "remaining": 46,
+    "APG01_remaining": 4,
+    "APG01_remaining_ids": [
+      "ADM-003",
+      "ADM-005",
+      "ADM-008",
+      "ADM-009"
+    ],
+    "ADM014_followup_state": "Planned; legacy requester roster follow-up retained"
+  }
+}

@@ -8,15 +8,28 @@
 import React from "react";
 import { Users, Building2, Heart, TrendingUp, CreditCard, DollarSign } from "lucide-react";
 
+// ADM-009 / P01-G: a metric the server could not read arrives as null and is
+// shown as "unavailable", never as 0 or a bare dash that reads like "none".
+const UNAVAILABLE = "unavailable";
+
 const formatNumber = (n) => {
-  if (n === null || n === undefined) return "—";
+  if (n === null || n === undefined) return UNAVAILABLE;
   return Number(n).toLocaleString("en-US");
 };
 
 const formatMrr = (cents) => {
-  if (cents === null || cents === undefined) return "—";
+  if (cents === null || cents === undefined) return UNAVAILABLE;
   // Cents shown as cents (founder, 25 Sep 2026): one $14.99 subscription is not $14 of MRR.
   return (Number(cents) / 100).toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+};
+
+// Freshness comes from the response, never from the client's clock. A null
+// data-through means no read succeeded, so there is no valid observation.
+const formatTs = (iso) => {
+  if (!iso) return "unknown (no valid observation)";
+  try {
+    return new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
+  } catch { return String(iso); }
 };
 
 const Card = ({ icon: Icon, label, value, trend, accent = false, testid }) => (
@@ -42,7 +55,11 @@ const Card = ({ icon: Icon, label, value, trend, accent = false, testid }) => (
       />
     </div>
     <div
-      className={`mt-3 font-display text-3xl font-light ${accent ? "text-equinesync-frost" : "text-equinesync-graphite"}`}
+      data-testid={testid ? `${testid}-value` : undefined}
+      data-unavailable={value === UNAVAILABLE ? "true" : undefined}
+      className={`mt-3 font-display ${value === UNAVAILABLE ? "text-lg italic" : "text-3xl"} font-light ${
+        accent ? "text-equinesync-frost" : "text-equinesync-graphite"
+      } ${value === UNAVAILABLE ? "opacity-70" : ""}`}
     >
       {value}
     </div>
@@ -85,7 +102,21 @@ export default function AdminKpiCards({ kpis, loading, error }) {
     );
   }
   if (!kpis) return null;
+  const unavailable = Array.isArray(kpis._unavailable) ? kpis._unavailable : [];
+  const coverage = kpis._coverage;
   return (
+    <div data-testid="admin-kpi-section">
+      {kpis._partial && (
+        <div
+          data-testid="admin-kpi-partial"
+          role="status"
+          className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost px-4 py-3 text-[12.5px] text-equinesync-graphite/80"
+        >
+          Partial data: {unavailable.length} of {coverage?.expected ?? "?"} metrics unavailable
+          {unavailable.length > 0 && <> ({unavailable.join(", ")})</>}. Coverage {coverage?.observed ?? "?"}/
+          {coverage?.expected ?? "?"}; data through {formatTs(kpis._data_through)}. Unavailable is not zero.
+        </div>
+      )}
     <div className="grid grid-cols-2 md:grid-cols-4 gap-4" data-testid="admin-kpi-grid">
       <Card
         testid="admin-kpi-users"
@@ -139,6 +170,10 @@ export default function AdminKpiCards({ kpis, loading, error }) {
         value={formatMrr(kpis.mrr_cents)}
         accent
       />
+    </div>
+      <div data-testid="admin-kpi-freshness" className="mt-3 text-[11px] text-equinesync-graphite/50">
+        Coverage {coverage?.observed ?? "?"}/{coverage?.expected ?? "?"} · data through {formatTs(kpis._data_through)}
+      </div>
     </div>
   );
 }

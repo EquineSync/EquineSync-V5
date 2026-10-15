@@ -1,0 +1,300 @@
+{
+  "head": "55df7aaae07fbadb73a48d8cccdeb724f1c26cf9",
+  "scope": "Exact source functions compiled in isolation; actual MetricSet; fake collections reproduce async count failures and deferred aggregate errors. No real app import, DB or network.",
+  "cases": [
+    {
+      "surface": "kpis",
+      "all_reads_fail": true,
+      "body": {
+        "users_total": null,
+        "users_new_7d": null,
+        "facilities_total": null,
+        "facilities_new_7d": null,
+        "horses_total": null,
+        "horses_new_7d": null,
+        "subs_active": null,
+        "subs_trialing": null,
+        "subs_past_due": null,
+        "approvals_pending": null,
+        "mrr_cents": null,
+        "mrr_definition": "booked recurring revenue (status=active only); trialing shown separately",
+        "_partial": true,
+        "_unavailable": [
+          "approvals_pending",
+          "facilities_new_7d",
+          "facilities_total",
+          "horses_new_7d",
+          "horses_total",
+          "mrr_cents",
+          "subs_active",
+          "subs_past_due",
+          "subs_trialing",
+          "users_new_7d",
+          "users_total"
+        ],
+        "_coverage": {
+          "observed": 0,
+          "expected": 11
+        },
+        "_data_through": null,
+        "_generated_at": "2026-10-15T11:01:18.052274+00:00"
+      }
+    },
+    {
+      "surface": "usage",
+      "all_reads_fail": true,
+      "body": {
+        "window": "30d",
+        "window_days": 30,
+        "new_users": null,
+        "new_facilities": null,
+        "new_horses": null,
+        "audit_events": null,
+        "denied_events": null,
+        "new_support_tickets": null,
+        "_partial": true,
+        "_unavailable": [
+          "audit_events",
+          "denied_events",
+          "new_facilities",
+          "new_horses",
+          "new_support_tickets",
+          "new_users"
+        ],
+        "_coverage": {
+          "observed": 0,
+          "expected": 6
+        },
+        "_data_through": null,
+        "_generated_at": "2026-10-15T11:01:18.052393+00:00"
+      }
+    },
+    {
+      "surface": "subscriptions",
+      "all_reads_fail": true,
+      "body": {
+        "window": "30d",
+        "window_days": 30,
+        "total": null,
+        "new_in_window": null,
+        "by_status": null,
+        "by_tier": null,
+        "_partial": true,
+        "_unavailable": [
+          "by_status",
+          "by_tier",
+          "new_in_window",
+          "total"
+        ],
+        "_coverage": {
+          "observed": 0,
+          "expected": 4
+        },
+        "_data_through": null,
+        "_generated_at": "2026-10-15T11:01:18.052419+00:00"
+      }
+    },
+    {
+      "surface": "facilities",
+      "all_reads_fail": true,
+      "body": {
+        "window": "30d",
+        "window_days": 30,
+        "total_facilities": null,
+        "new_facilities_in_window": null,
+        "total_horses": null,
+        "facilities_by_status": null,
+        "horses_summary": null,
+        "_partial": true,
+        "_unavailable": [
+          "facilities_by_status",
+          "horses_summary",
+          "new_facilities_in_window",
+          "total_facilities",
+          "total_horses"
+        ],
+        "_coverage": {
+          "observed": 0,
+          "expected": 5
+        },
+        "_data_through": null,
+        "_generated_at": "2026-10-15T11:01:18.052439+00:00"
+      }
+    },
+    {
+      "surface": "subscription-health",
+      "all_reads_fail": true,
+      "body": {
+        "status_counts": {
+          "active": null,
+          "trialing": null,
+          "past_due": null,
+          "canceled": null,
+          "incomplete": null
+        },
+        "provider_counts": {
+          "stripe": null,
+          "apple": null,
+          "google": null,
+          "manual": null,
+          "comped": null
+        },
+        "webhook_health": {
+          "failed_last_24h": null,
+          "stuck_in_retry": null
+        },
+        "_partial": true,
+        "_unavailable": [
+          "provider.apple",
+          "provider.comped",
+          "provider.google",
+          "provider.manual",
+          "provider.stripe",
+          "status.active",
+          "status.canceled",
+          "status.incomplete",
+          "status.past_due",
+          "status.trialing",
+          "webhook.failed_last_24h",
+          "webhook.stuck_in_retry"
+        ],
+        "_coverage": {
+          "observed": 0,
+          "expected": 12
+        },
+        "_data_through": null,
+        "_generated_at": "2026-10-15T11:01:18.052483+00:00"
+      }
+    },
+    {
+      "surface": "kpis",
+      "all_reads_fail": false,
+      "body": {
+        "users_total": 0,
+        "users_new_7d": 0,
+        "facilities_total": 0,
+        "facilities_new_7d": 0,
+        "horses_total": 0,
+        "horses_new_7d": 0,
+        "subs_active": 0,
+        "subs_trialing": 0,
+        "subs_past_due": 0,
+        "approvals_pending": 0,
+        "mrr_cents": 0,
+        "mrr_definition": "booked recurring revenue (status=active only); trialing shown separately",
+        "_partial": false,
+        "_unavailable": [],
+        "_coverage": {
+          "observed": 11,
+          "expected": 11
+        },
+        "_data_through": "2026-10-15T11:01:18.052617+00:00",
+        "_generated_at": "2026-10-15T11:01:18.052617+00:00"
+      }
+    },
+    {
+      "surface": "usage",
+      "all_reads_fail": false,
+      "body": {
+        "window": "30d",
+        "window_days": 30,
+        "new_users": 0,
+        "new_facilities": 0,
+        "new_horses": 0,
+        "audit_events": 0,
+        "denied_events": 0,
+        "new_support_tickets": 0,
+        "_partial": false,
+        "_unavailable": [],
+        "_coverage": {
+          "observed": 6,
+          "expected": 6
+        },
+        "_data_through": "2026-10-15T11:01:18.052702+00:00",
+        "_generated_at": "2026-10-15T11:01:18.052702+00:00"
+      }
+    },
+    {
+      "surface": "subscriptions",
+      "all_reads_fail": false,
+      "body": {
+        "window": "30d",
+        "window_days": 30,
+        "total": 0,
+        "new_in_window": 0,
+        "by_status": {},
+        "by_tier": {},
+        "_partial": false,
+        "_unavailable": [],
+        "_coverage": {
+          "observed": 4,
+          "expected": 4
+        },
+        "_data_through": "2026-10-15T11:01:18.052721+00:00",
+        "_generated_at": "2026-10-15T11:01:18.052721+00:00"
+      }
+    },
+    {
+      "surface": "facilities",
+      "all_reads_fail": false,
+      "body": {
+        "window": "30d",
+        "window_days": 30,
+        "total_facilities": 0,
+        "new_facilities_in_window": 0,
+        "total_horses": 0,
+        "facilities_by_status": {},
+        "horses_summary": {
+          "facilities_with_horses": 0,
+          "max_horses_at_facility": 0
+        },
+        "_partial": false,
+        "_unavailable": [],
+        "_coverage": {
+          "observed": 5,
+          "expected": 5
+        },
+        "_data_through": "2026-10-15T11:01:18.052737+00:00",
+        "_generated_at": "2026-10-15T11:01:18.052737+00:00"
+      }
+    },
+    {
+      "surface": "subscription-health",
+      "all_reads_fail": false,
+      "body": {
+        "status_counts": {
+          "active": 0,
+          "trialing": 0,
+          "past_due": 0,
+          "canceled": 0,
+          "incomplete": 0
+        },
+        "provider_counts": {
+          "stripe": 0,
+          "apple": 0,
+          "google": 0,
+          "manual": 0,
+          "comped": 0
+        },
+        "webhook_health": {
+          "failed_last_24h": 0,
+          "stuck_in_retry": 0
+        },
+        "_partial": false,
+        "_unavailable": [],
+        "_coverage": {
+          "observed": 12,
+          "expected": 12
+        },
+        "_data_through": "2026-10-15T11:01:18.052762+00:00",
+        "_generated_at": "2026-10-15T11:01:18.052762+00:00"
+      }
+    }
+  ],
+  "cache_probe": {
+    "cache_hit_preserves_original_timestamp": true,
+    "expired_complete_cache_does_not_hide_failed_refresh": true,
+    "partial_refresh_does_not_replace_complete_cache": true,
+    "next_successful_read_recomputes_and_replaces_expired_cache": true
+  }
+}

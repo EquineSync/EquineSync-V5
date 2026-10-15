@@ -1,0 +1,309 @@
+{
+  "captured_at_utc": "2026-10-14T12:32:07.770844+00:00",
+  "verdict": "APPROVED",
+  "head": "c654f054f84d56193026885110ba5ef74646bb45",
+  "previous_reviewed_head": "d37759b5eccf21593235074e68789be7ebe0858b",
+  "findings": {
+    "R-V01": "RESOLVED",
+    "R-V02": "RESOLVED",
+    "R-V03": "RESOLVED",
+    "R-V04": "RESOLVED",
+    "secondary_scrub_note": "RESOLVED",
+    "recovery_signal_note": "RESOLVED"
+  },
+  "source_sha256": {
+    "backend/scripts/apg_staging_operator_verify.py": "01c006939f1c82195cd45041e8fc1ce00cbb2579c357211417a6c1488fed7a00",
+    "backend/tests/test_apg_staging_operator_verify.py": "bb2130ab1716bdbae38acb41283868054a3e4ba017568c6a2299977e6b2763a5",
+    "backend/scripts/apg_p01a_staging_specimens.py": "81204f49e5210b113f4bb053c2920aa401286bd2bc8c9c3fdaa9ca96cc302b4e"
+  },
+  "script_unchanged_from_d6d1d85": true,
+  "capture_helper_unchanged_from_approved_e21aed4": true,
+  "worktree_clean": true,
+  "github_snapshot": {
+    "autoMergeRequest": null,
+    "baseRefOid": "39b4cf02106f9c4c3f9329d0b62382c6678dc679",
+    "files": [
+      {
+        "path": "backend/scripts/apg_staging_operator_verify.py",
+        "additions": 595,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "backend/tests/test_apg_staging_operator_verify.py",
+        "additions": 840,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_delta_rework_d37759b_2026-10-14/CLAUDE_FOLLOWUP.md",
+        "additions": 10,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_delta_rework_d37759b_2026-10-14/README.md",
+        "additions": 19,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_delta_rework_d37759b_2026-10-14/REVIEW.md",
+        "additions": 57,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_delta_rework_d37759b_2026-10-14/SHA256SUMS",
+        "additions": 14,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_delta_rework_d37759b_2026-10-14/focused.xml",
+        "additions": 1,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_delta_rework_d37759b_2026-10-14/focused_metadata.json",
+        "additions": 59,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_delta_rework_d37759b_2026-10-14/late_insert_SIGINT.json",
+        "additions": 143,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_delta_rework_d37759b_2026-10-14/redaction_probes.json",
+        "additions": 129,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_delta_rework_d37759b_2026-10-14/reproduce_redaction_probes.py",
+        "additions": 120,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_delta_rework_d37759b_2026-10-14/review_evidence.json",
+        "additions": 227,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_delta_rework_d37759b_2026-10-14/review_pack_integrity.json",
+        "additions": 133,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_delta_rework_d37759b_2026-10-14/session_probes.json",
+        "additions": 1038,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_delta_rework_d37759b_2026-10-14/session_probes.py",
+        "additions": 66,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_delta_rework_d37759b_2026-10-14/signal_probes.json",
+        "additions": 2087,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_delta_rework_d37759b_2026-10-14/signal_probes.py",
+        "additions": 252,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/CLAUDE_FOLLOWUP.md",
+        "additions": 14,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/README.md",
+        "additions": 19,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/REVIEW.md",
+        "additions": 70,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/SHA256SUMS",
+        "additions": 13,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/focused.xml",
+        "additions": 1,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/focused_metadata.json",
+        "additions": 59,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/reliability_offline_probes.json",
+        "additions": 83,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/reproduce_reliability_probes.py",
+        "additions": 155,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/review_evidence.json",
+        "additions": 139,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/session_counterexamples.json",
+        "additions": 726,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/session_counterexamples.py",
+        "additions": 142,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/signal_probes.json",
+        "additions": 1210,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/signal_probes.py",
+        "additions": 196,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr408_rework_f473cd3_2026-10-14/source_hashes.json",
+        "additions": 5,
+        "deletions": 0,
+        "changeType": "ADDED"
+      }
+    ],
+    "headRefOid": "c654f054f84d56193026885110ba5ef74646bb45",
+    "mergeStateStatus": "CLEAN",
+    "reviewDecision": "APPROVED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T12:24:33Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38563375929/job/115850014924",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-14T12:23:34Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T12:29:14Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38563375929/job/115850015064",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-14T12:23:34Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T12:25:36Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38563375929/job/115850015343",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-14T12:23:34Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T12:26:09Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38563375929/job/115850015030",
+        "name": "Frontend build",
+        "startedAt": "2026-10-14T12:23:34Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-14T12:24:09Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/7VFSbCcEP5ixf2Vpfj5nFCe1pQKY"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T12:24:10Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-14T12:24:10Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ],
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/408"
+  },
+  "ci_successful_count": 6,
+  "ci_pending_names": [],
+  "validation": {
+    "focused_tests_passed": 110,
+    "focused_warnings": 4,
+    "focused_elapsed_seconds": 25.1,
+    "flake8": "PASS with --extend-ignore=E501",
+    "diff_check": "PASS",
+    "session_boundary_scenarios": 12,
+    "targeted_lifecycle_subprocess_scenarios": 6,
+    "lifecycle_harness_timeouts": 0,
+    "diagnostic_exception_scenarios": 9,
+    "raw_and_preescaped_dynamic_field_scenarios": 4,
+    "stored_delta_pack_checksums": 14,
+    "stored_delta_pack_files": 15,
+    "older_review_files_unchanged": 112,
+    "broader_signal_coverage": "Carried forward from d37759b including production 20-second bound; not rerun in full",
+    "builder_signal_and_mutation_counts": "Not independently rerun as reported; separate Codex probes supplied"
+  },
+  "scope": "Read-only repository and GitHub review; offline fakes and isolated local synthetic MongoDB tests. No staging/vault/role/deployment/merge operations.",
+  "merge_conditions": [
+    "Exact approved head",
+    "Required checks pass",
+    "Fresh GitHub approval",
+    "Squash merged tree equals reviewed tree"
+  ],
+  "limitations": [
+    "Technical approval does not establish actual staging demotion or runtime log evidence.",
+    "Recovery covers attributed rows for the expected user/run marker only.",
+    "P01-A/ADM-002 acceptance unchanged; APG-01, D-03 and production authority remain separate."
+  ]
+}

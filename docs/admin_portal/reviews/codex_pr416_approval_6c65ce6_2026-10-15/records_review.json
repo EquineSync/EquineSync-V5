@@ -1,0 +1,66 @@
+{
+  "reviewer": "Codex delegated records reviewer",
+  "pr": 416,
+  "base": "353c20005d5664adb0d462a5310ad194e2ce3951",
+  "head": "6c65ce6216026c1bbc3793a38497c1cae91d0cba",
+  "verdict": "APPROVED",
+  "blocking_findings": [],
+  "nonblocking_notes": [],
+  "checks": [
+    {
+      "check": "D-19 limited acceptance and retained P01-D",
+      "path": "docs/admin_portal/APG_DECISION_LOG.md",
+      "line": 36,
+      "result": "PASS"
+    },
+    {
+      "check": "ADM-003 in progress; part 1 complete only",
+      "path": "docs/admin_portal/APG_BACKLOG.csv",
+      "line": 4,
+      "result": "PASS"
+    },
+    {
+      "check": "APG-01 remains in progress; no gate acceptance/release",
+      "path": "docs/admin_portal/APG_GATE_REGISTER.csv",
+      "line": 3,
+      "result": "PASS"
+    },
+    {
+      "check": "Packet part 1 completion",
+      "path": "docs/admin_portal/PACKET_P01-C_ADM-003.md",
+      "line": 7,
+      "result": "PASS"
+    },
+    {
+      "check": "N-415-01 corrected heading",
+      "path": "docs/admin_portal/evidence/P01-C/P01-C_BUILD_RECORD_2026-10-15.md",
+      "line": 21,
+      "result": "PASS"
+    },
+    {
+      "check": "Merge identity and acceptance recorded",
+      "path": "docs/admin_portal/evidence/P01-C/P01-C_BUILD_RECORD_2026-10-15.md",
+      "line": 84,
+      "result": "PASS"
+    },
+    {
+      "check": "Handoff acceptance preserves scope and open work",
+      "path": "docs/admin_portal/HANDOFF.md",
+      "line": 5,
+      "result": "PASS"
+    }
+  ],
+  "merge_identity": {
+    "merge": "353c20005d5664adb0d462a5310ad194e2ce3951",
+    "single_parent": "ba6fc6482ffecace19a718a4ebc11aa3182531c1",
+    "merge_tree": "4d2cd1d03e60e0431e79a95e5ac8c2d16ae32096",
+    "approved_head": "8c3d40de709a8fd76e891c329bde8e508be680d4",
+    "approved_tree": "4d2cd1d03e60e0431e79a95e5ac8c2d16ae32096",
+    "tree_equal": true
+  },
+  "limits": [
+    "Technical consistency review of records only. The Founder decision is attributed in the repository to the builder session; this review does not create or independently authenticate a new Founder decision.",
+    "Parent verifies archived pack bytes, hashes and document guard checks.",
+    "No source edits, git mutations, GitHub actions or staging/provider calls performed."
+  ]
+}

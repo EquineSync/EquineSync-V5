@@ -1,0 +1,519 @@
+{
+  "reviewed_at_utc": "2026-10-13T18:42:56.350684+00:00",
+  "pr": 402,
+  "reviewed_head": "7d125f6ff0125ed9b95658e88e111ee04fa8082d",
+  "base": "3ae9b7fb6ebce7379b716e457d71d2632d1735d2",
+  "decision": "REWORK_RECORDS_ONLY",
+  "blocking_finding": "R-E01",
+  "functional_staging_evidence": "Accepted within saved specimens and approved-script attestation limits; no new functional defect found.",
+  "repository_status_before_and_after_review": "clean; source and PR settings not modified",
+  "approved_script_sha256_by_ref": {
+    "e21aed4": "81204f49e5210b113f4bb053c2920aa401286bd2bc8c9c3fdaa9ca96cc302b4e",
+    "ce19d32": "81204f49e5210b113f4bb053c2920aa401286bd2bc8c9c3fdaa9ca96cc302b4e",
+    "3ae9b7fb6ebce7379b716e457d71d2632d1735d2": "81204f49e5210b113f4bb053c2920aa401286bd2bc8c9c3fdaa9ca96cc302b4e",
+    "7d125f6ff0125ed9b95658e88e111ee04fa8082d": "81204f49e5210b113f4bb053c2920aa401286bd2bc8c9c3fdaa9ca96cc302b4e"
+  },
+  "ce19d32_tree_equals_merged_main": true,
+  "changed_paths": [
+    "docs/admin_portal/APG_BACKLOG.csv",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/evidence/P01-A/P01-A_REVIEW.md",
+    "docs/admin_portal/evidence/P01-A/P01-A_STAGING_MANIFEST_20261013T181106Z.json",
+    "docs/admin_portal/evidence/P01-A/P01-A_STAGING_MANIFEST_20261013T181716Z.json",
+    "docs/admin_portal/evidence/P01-A/P01-A_STAGING_MANIFEST_20261013T182304Z.json",
+    "docs/admin_portal/evidence/P01-A/P01-A_STAGING_SPECIMENS_2026-10-13.md",
+    "docs/admin_portal/evidence/P01-A/session_helpers/SHA256SUMS.txt",
+    "docs/admin_portal/evidence/P01-A/session_helpers/apg_create_staging_operator.py",
+    "docs/admin_portal/evidence/P01-A/session_helpers/apg_p01a_staging_run.sh",
+    "docs/admin_portal/evidence/P01-A/session_helpers/apg_render_lookup.py",
+    "docs/admin_portal/evidence/P01-A/session_helpers/apg_staging_log_check.sh",
+    "docs/admin_portal/evidence/P01-A/session_helpers/apg_staging_operator_setup.sh"
+  ],
+  "stored_checksums_verified": [
+    {
+      "file": "docs/admin_portal/evidence/P01-A/session_helpers/apg_create_staging_operator.py",
+      "sha256": "d1bde60f0cb46ab77bc4ea6577c7715f6a49f42f20ef9ab0e7e7e53840c18b24"
+    },
+    {
+      "file": "docs/admin_portal/evidence/P01-A/session_helpers/apg_p01a_staging_run.sh",
+      "sha256": "fe31823cf7448b4491cdfeb8bea6b7e50588548b6a97c92d95c7717279506268"
+    },
+    {
+      "file": "docs/admin_portal/evidence/P01-A/session_helpers/apg_render_lookup.py",
+      "sha256": "1f80df371ee4bc5cb1b9ee925cd58de68b0c6779f6621b6996931fa563998530"
+    },
+    {
+      "file": "docs/admin_portal/evidence/P01-A/session_helpers/apg_staging_log_check.sh",
+      "sha256": "c3d4fb67c3e48422346ff20bcce85f07ebbcdf8d5d960f129e5538755ec378fe"
+    },
+    {
+      "file": "docs/admin_portal/evidence/P01-A/session_helpers/apg_staging_operator_setup.sh",
+      "sha256": "09991aaefd23d951e951d0fdfc1467ed4ca34a99b36d044aa7bc482f1604cfc2"
+    },
+    {
+      "file": "docs/admin_portal/pack_2026-10-13/EquineSync_Admin_Portal_Build_Backlog_2026-10-13.csv",
+      "sha256": "bca0463b4f4ccd859533603cc34947e209dd4b4d3041daeab5f99ebe32205846"
+    },
+    {
+      "file": "docs/admin_portal/pack_2026-10-13/EquineSync_Admin_Portal_Build_Plan_2026-10-13.md",
+      "sha256": "7073445f984c625d988a4eb7707d9d70b1df070299b738c6b0dc8ffb78519f45"
+    },
+    {
+      "file": "docs/admin_portal/pack_2026-10-13/EquineSync_Admin_Portal_Gate_Register_2026-10-13.csv",
+      "sha256": "dbc155d792a957cbd6e305ddb0c5d0d71730293d07bc0c56de3820b549fce2c0"
+    },
+    {
+      "file": "docs/admin_portal/pack_2026-10-13/EquineSync_Admin_Portal_Introduction_Prompt_2026-10-13.md",
+      "sha256": "134da575658026d883faa532f9a77eded94c3f89a32ecc9c900ca5429b83e09e"
+    },
+    {
+      "file": "docs/admin_portal/pack_2026-10-13/README_START_HERE.md",
+      "sha256": "f09175f64f41331a5cf779a49a276393599caa64c4d1a0242c265f31bf400913"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_2026-10-13/Claude_Code_APG00_Review_Followup_2026-10-13.md",
+      "sha256": "3be46d16774e317225cddc7c4eff9cd5c585c84671b88dfc284d2fa9788cd9fc"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_2026-10-13.md",
+      "sha256": "4903a7ce26004b2e7cab8ca376cbe35210d150d26dc8dc55fe9498af237f9d48"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_Checks_2026-10-13.txt",
+      "sha256": "ec5e62a0fd16e8cf38f4610274e04189fb4c0e33420f606992733714f6edc920"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_Checks_2026-10-13.xml",
+      "sha256": "df4c3bd8f3e5f19cb32dbce6821be7e5dc1e15a4388f8cdc9b487e875b1771c6"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_2026-10-13/EquineSync_APG00_Codex_Review_Evidence_2026-10-13.json",
+      "sha256": "51685f31b8c98fc68738dea0a77d33befc3822a0e389bd98dac657bcfe643b20"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_Review_fbbed31_2026-10-13.md",
+      "sha256": "698ae5fcc96feb49ee89d5e2bbf1c6e03cf69884521f0ca1abf1cbbc4c8afce5"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/Claude_Code_P01A_Codex_Review_Followup_2026-10-13.md",
+      "sha256": "564c4323dc16d19d9636efd9d955ab69db12a173073221dd9690d8dc8803d8f7"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_regression_fbbed31_2026-10-13.xml",
+      "sha256": "a1360d2b7923e6e6e1d9fbf7af8a12c767cf1a6eb75ce0f029133af8aae3a6f4"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_regression_fbbed31_2026-10-13.log",
+      "sha256": "84bdd424ffeea4c9960ee5faea2f1ef3470dc82f1c61fa137c27f196b7431c30"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_mutation_fbbed31_2026-10-13.xml",
+      "sha256": "bda013eda7ed35639c6fcc0d26c6a16791de6bcacb194b6408d621216c3d4ea4"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_mutation_fbbed31_2026-10-13.log",
+      "sha256": "1876d74053eb4863dbab760d8a37f1ed893a8d4460990c0be5e2c24361fa5c59"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_apg00_fbbed31_2026-10-13.xml",
+      "sha256": "ae83ead54182b5556115d7714ca89ffe9d8de1e9995376339c4699b221d7dc80"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_apg00_fbbed31_2026-10-13.log",
+      "sha256": "0d4fb30da5d2d6033bcb06e8f2d1a31443d596b01b343c694f5febb80cb752c7"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/P01A_Codex_run_checks.py",
+      "sha256": "72711b551c59ffd87472f073bfee776cfcb532d52e6f64676089af668b8adfdf"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/P01A_Codex_mutate_assist.py",
+      "sha256": "6c53eb8cd088422b6da08af183ed8ef196d77e01d7a9e7b3e6dbba89b786d3c0"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_p01a_fbbed31_2026-10-13/EquineSync_P01A_Codex_Review_fbbed31_Evidence_2026-10-13.json",
+      "sha256": "83a1a729dedb9a55aa3d7dbc84d62344a60399e293b0a63fed2d22322799936c"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_approval_e21aed4_2026-10-13/EquineSync_PR401_Codex_Approval_e21aed4_2026-10-13.md",
+      "sha256": "a1768a62e83462082ca46f926a22021558cbf12022ef8152e96c6f9dc20ce1a3"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_approval_e21aed4_2026-10-13/Claude_Code_PR401_Approved_e21aed4_Next_Steps_2026-10-13.md",
+      "sha256": "97f94f3898c87a9d5326252f47f99af69cedc6b30526a57eff5a41fb477df269"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_approval_e21aed4_2026-10-13/EquineSync_PR401_Codex_Approval_e21aed4_Checks_2026-10-13.log",
+      "sha256": "4a3c52dec1037129c0017ab545f65cd47ea3a579c9bd06317219428b0f4c8174"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_approval_e21aed4_2026-10-13/EquineSync_PR401_Codex_Approval_e21aed4_Checks_2026-10-13.xml",
+      "sha256": "778ddb9b242359f5d3402dee9e2943929554bad9e15886b38d24371e1b2560a7"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_approval_e21aed4_2026-10-13/EquineSync_PR401_Codex_Approval_e21aed4_Dry_Run_2026-10-13.txt",
+      "sha256": "6512f8d9a5a9ffe47dd8bb77af9943dfc429206af0b89cfc0af1416af8715d83"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_approval_e21aed4_2026-10-13/EquineSync_PR401_Codex_Approval_e21aed4_Cleanup_Probes.py",
+      "sha256": "473da07eba81a27d7c4cc6e42e6686437099fbc1d274a2789ded067ac2f393e4"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_approval_e21aed4_2026-10-13/EquineSync_PR401_Codex_Approval_e21aed4_Cleanup_Probes_2026-10-13.json",
+      "sha256": "45d40305d4982ed5789fccceabaab0ac9d6098a1b1400e814081a0d6176d387e"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_approval_e21aed4_2026-10-13/EquineSync_PR401_Codex_Approval_e21aed4_Session_Evaluator_Probes.py",
+      "sha256": "9d77a3eb8ac5414e44a3570292d4221bc3ff3c8d4ef6153f1be9c0207884be82"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_approval_e21aed4_2026-10-13/EquineSync_PR401_Codex_Approval_e21aed4_Session_Evaluator_Probes_2026-10-13.json",
+      "sha256": "eaad8fb36764e50252150ea38e76ed49cfc55d055a21dfa0441d05c7cf29f94c"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_approval_e21aed4_2026-10-13/EquineSync_PR401_Codex_Approval_e21aed4_Prior_Probe_Definitions.py",
+      "sha256": "9a64fd7ad2a828a8c6b1dd531e11aaf54a396983f191b6f20ec49ec4c2939ea2"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_approval_e21aed4_2026-10-13/EquineSync_PR401_Codex_Approval_e21aed4_Evidence_2026-10-13.json",
+      "sha256": "145405e690b00bda9148ec7812489eb38b29cc08155f572a3292afa272974fc7"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_approval_e21aed4_2026-10-13/EquineSync_PR401_Codex_Approval_e21aed4_Pack_README.txt",
+      "sha256": "3f8ba7772f4c2e170a4f1a6209ef9bce9996852ca9e86f85a3c8ac08eb7b4825"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/EquineSync_PR401_Codex_Delta_Review_d67a060_2026-10-13.md",
+      "sha256": "68ae7157414d2f95839eb5a3c0862d9e04206bda211b2aee91409395fcf0e633"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/Claude_Code_PR401_Codex_Delta_Followup_2026-10-13.md",
+      "sha256": "7987e4b3809db0b34038e561c49be7a8016ae91a44c806f52a5b7ec802254fb1"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/EquineSync_PR401_Codex_Checks_256b047_2026-10-13.xml",
+      "sha256": "bcba285666498f2e800be8a637e20bddd87c6c986b71f5de880a347212945a8e"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/EquineSync_PR401_Codex_Checks_256b047_2026-10-13.log",
+      "sha256": "cb2420c5b00be150d70398b8591b8af45936179f710aa95611631d668871edcd"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_delta_d67a060_2026-10-13/EquineSync_PR401_Codex_Delta_Evidence_d67a060_2026-10-13.json",
+      "sha256": "5f9b841db7aa2f56e7b770a7d029f835cc4ef654a079abba48e2c7f789351ae8"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_5d7958a_2026-10-13/EquineSync_PR401_Codex_Rereview_5d7958a_2026-10-13.md",
+      "sha256": "586d01cee95c49ccee1acae2adbbee2fba1391b540801349d2b1da5cb2117455"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_5d7958a_2026-10-13/Claude_Code_PR401_Codex_Rereview_5d7958a_Followup_2026-10-13.md",
+      "sha256": "8cf9417c47c94d35ebf64dd92bcdf158c5ea1d4d50db8c8aab2f5e2d46a7dbd6"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_5d7958a_2026-10-13/EquineSync_PR401_Codex_Rereview_5d7958a_Checks_2026-10-13.log",
+      "sha256": "a39f2614208684f136e8ac49e4a819e80c9d6fb08920e160e75d841ccfc54b0a"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_5d7958a_2026-10-13/EquineSync_PR401_Codex_Rereview_5d7958a_Checks_2026-10-13.xml",
+      "sha256": "582d6e65c3841589ddf5ea596ecaca2ce7382a79a4f9ec9cc960df99ed4aa338"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_5d7958a_2026-10-13/EquineSync_PR401_Codex_Rereview_5d7958a_Dry_Run_2026-10-13.txt",
+      "sha256": "c7e3369caa1016e196247e9d3a9ccf154521f49c5399a0fcc29adbae2881de1c"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_5d7958a_2026-10-13/EquineSync_PR401_Codex_Rereview_5d7958a_Security_Probes.py",
+      "sha256": "77c2c0bb7296292b7cd49c2802ee786bd12ef6a3e1da023f9e3de2845b8f805b"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_5d7958a_2026-10-13/EquineSync_PR401_Codex_Rereview_5d7958a_Security_Probes_2026-10-13.json",
+      "sha256": "8ec511a3c341678f3a1ebd7e5422da73c0e6a07225f8b191297f74c5e0498cd9"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_5d7958a_2026-10-13/EquineSync_PR401_Codex_Rereview_5d7958a_Interruption_Probe.py",
+      "sha256": "942cf3b67dc9ac0f4b0e695259d12f9dcb6ce94daa701ddc722bf1c4b32fae5e"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_5d7958a_2026-10-13/EquineSync_PR401_Codex_Rereview_5d7958a_Interruption_Probe_2026-10-13.json",
+      "sha256": "5c55c8df596ccfc9f0ef8af43e46a09e15821444d905ee9f07bd19880c95dc32"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_5d7958a_2026-10-13/EquineSync_PR401_Codex_Rereview_5d7958a_Session_Probes.py",
+      "sha256": "9a64fd7ad2a828a8c6b1dd531e11aaf54a396983f191b6f20ec49ec4c2939ea2"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_5d7958a_2026-10-13/EquineSync_PR401_Codex_Rereview_5d7958a_Session_Probes_2026-10-13.json",
+      "sha256": "215271abfd5ef7a8396dee369548c043a7b173f194c4822666b98f7b3c522d0b"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_5d7958a_2026-10-13/EquineSync_PR401_Codex_Rereview_5d7958a_Evidence_2026-10-13.json",
+      "sha256": "7a8c1e050ac7854702d68e65d3e818927266e7e9666f8028a963945aa77dddfb"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_5d7958a_2026-10-13/EquineSync_PR401_Codex_Rereview_5d7958a_Pack_README.txt",
+      "sha256": "440bf81d47daca396b6df30c7b7ccf73dca7fb3797849f2fcb377108e99598f7"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_2026-10-13.md",
+      "sha256": "ea84d75f160df235140d0c2b0c59cedeffd42e63aec32eea2fa2ea1bdc3819fd"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/Claude_Code_PR401_Codex_Rereview_cf83743_Followup_2026-10-13.md",
+      "sha256": "3767f864a549a8ff6afd16ae8710502ac844c11c3f02bcebecc487f577fec273"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Checks_2026-10-13.log",
+      "sha256": "1879735e9b7f281fc2183077f2bdd7d7d16ec233751813e394881107d12fcdc3"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Checks_2026-10-13.xml",
+      "sha256": "8401b837485d336e0f579c0a3e838bcdce4cee40d0785d828fcaaeadf9e7b508"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Dry_Run_2026-10-13.txt",
+      "sha256": "914fa9f5526c7d3c72ab84e0c0f6a673fd367dc41a719ae7880a12e5f41e03b6"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Security_Probes.py",
+      "sha256": "9dbfb7d9cc4d32c7a6d54d2c3efa170ce4230335a34050714912ded08ad98a25"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Security_Probes_2026-10-13.json",
+      "sha256": "dd32ba72e36cb45564efab28cc424084078fea7096b289ee107134667e10c2ed"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Evaluator_Probes.py",
+      "sha256": "228384233a4b3bdacaf055b76a74b83a3cac69f911af60754e26e3ca5c0db575"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Evaluator_Probes_2026-10-13.json",
+      "sha256": "88743ec8aac364109116eed5a6a69afed6c6f330082ccece08b40c97e413a9c2"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Evidence_2026-10-13.json",
+      "sha256": "a991ffafc8ec670374cb5503501469440d9464a0dc9c5d542a2b2a82a9f32b81"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_pr401_rereview_cf83743_2026-10-13/EquineSync_PR401_Codex_Rereview_cf83743_Pack_README.txt",
+      "sha256": "a09584751a9fa337587e7556cadd6cd869ad66c229583c573659cd5d2f1576f5"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_rereview_efe7ab1_2026-10-13/EquineSync_APG00_Codex_Rereview_efe7ab1_2026-10-13.md",
+      "sha256": "203e45e84d16b23bdebc0576ddc70237c12bd02b3a8bd7ef4ea57b5fb01ef843"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_rereview_efe7ab1_2026-10-13/Claude_Code_APG00_Rereview_Followup_2026-10-13.md",
+      "sha256": "15abac1434bed0c969feb6807ff948665341ff0d11a9fbfabbb6b6425e8c4286"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_rereview_efe7ab1_2026-10-13/EquineSync_APG00_Codex_Rereview_efe7ab1_Evidence_2026-10-13.json",
+      "sha256": "f5bfbc2905fd08017b513d331008cb12e919ad20be8d8de564369ff9bb38ed38"
+    },
+    {
+      "file": "docs/admin_portal/reviews/codex_rereview_efe7ab1_2026-10-13/EquineSync_APG00_Codex_Rereview_efe7ab1_Checks_2026-10-13.xml",
+      "sha256": "acdf8b479a6a4af39c8db4bc74fc630f6c4f5f24e4c5cbe06ff7e7736b5f45db"
+    }
+  ],
+  "historical_pack_review_files_unchanged": 74,
+  "guard_tests": {
+    "passed": 14,
+    "failed": 0,
+    "warnings": 4,
+    "seconds": 14.91,
+    "scope": "Local isolated MongoDB and synthetic checks; no deployed endpoint or provider exercised"
+  },
+  "github_pr_snapshot": {
+    "autoMergeRequest": {
+      "authorEmail": null,
+      "commitBody": null,
+      "commitHeadline": null,
+      "mergeMethod": "SQUASH",
+      "enabledAt": "2026-10-13T18:33:31Z",
+      "enabledBy": {
+        "id": "U_kgDODnoQWQ",
+        "is_bot": false,
+        "login": "rianray2012-coder",
+        "name": ""
+      }
+    },
+    "baseRefOid": "3ae9b7fb6ebce7379b716e457d71d2632d1735d2",
+    "headRefOid": "7d125f6ff0125ed9b95658e88e111ee04fa8082d",
+    "mergeStateStatus": "BLOCKED",
+    "number": 402,
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T18:34:39Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38447709450/job/115470315592",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-13T18:33:30Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T18:40:21Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38447709450/job/115470315381",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-13T18:33:30Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T18:35:32Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38447709450/job/115470315073",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-13T18:33:30Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T18:35:49Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38447709450/job/115470314714",
+        "name": "Frontend build",
+        "startedAt": "2026-10-13T18:33:30Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-13T18:35:11Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/C6NtrhYUBmVrw7o5tT5GJNSTgmnh"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-13T18:35:12Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-13T18:35:12Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ],
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/402"
+  },
+  "github_deployment_workflow_snapshot": {
+    "conclusion": "success",
+    "createdAt": "2026-10-13T17:53:40Z",
+    "headSha": "3ae9b7fb6ebce7379b716e457d71d2632d1735d2",
+    "jobs": [
+      {
+        "completedAt": "2026-10-13T17:55:47Z",
+        "conclusion": "success",
+        "databaseId": 115451806856,
+        "name": "Deploy Gate D app-development",
+        "startedAt": "2026-10-13T17:53:44Z",
+        "status": "completed",
+        "steps": [
+          {
+            "completedAt": "2026-10-13T17:53:45Z",
+            "conclusion": "success",
+            "name": "Set up job",
+            "number": 1,
+            "startedAt": "2026-10-13T17:53:44Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-13T17:53:47Z",
+            "conclusion": "success",
+            "name": "Run actions/checkout@v7",
+            "number": 2,
+            "startedAt": "2026-10-13T17:53:45Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-13T17:53:48Z",
+            "conclusion": "success",
+            "name": "Trigger Render deploy",
+            "number": 3,
+            "startedAt": "2026-10-13T17:53:47Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-13T17:55:34Z",
+            "conclusion": "success",
+            "name": "Wait for Render deploy",
+            "number": 4,
+            "startedAt": "2026-10-13T17:53:48Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-13T17:55:45Z",
+            "conclusion": "success",
+            "name": "Verify Gate D health",
+            "number": 5,
+            "startedAt": "2026-10-13T17:55:34Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-13T17:55:45Z",
+            "conclusion": "success",
+            "name": "Post Run actions/checkout@v7",
+            "number": 10,
+            "startedAt": "2026-10-13T17:55:45Z",
+            "status": "completed"
+          },
+          {
+            "completedAt": "2026-10-13T17:55:45Z",
+            "conclusion": "success",
+            "name": "Complete job",
+            "number": 11,
+            "startedAt": "2026-10-13T17:55:45Z",
+            "status": "completed"
+          }
+        ],
+        "url": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38442330911/job/115451806856"
+      },
+      {
+        "completedAt": "2026-10-13T17:53:41Z",
+        "conclusion": "skipped",
+        "databaseId": 115451809487,
+        "name": "Deploy production",
+        "startedAt": "2026-10-13T17:53:41Z",
+        "status": "completed",
+        "steps": [],
+        "url": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38442330911/job/115451809487"
+      }
+    ],
+    "status": "completed",
+    "updatedAt": "2026-10-13T17:55:48Z",
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38442330911"
+  },
+  "limits": [
+    "No fresh staging/datastore operations by Codex",
+    "Render logs summarized by builder; no connector result receipt available in PR",
+    "No direct Render/Vercel historical deployment verification by Codex beyond saved records and GitHub workflow",
+    "Raw bodies not retained; recomputation uses sanitized specimens",
+    "No durable-audit, MFA, production, gate closure or Founder packet acceptance claim"
+  ],
+  "findings": [
+    {
+      "id": "R-E01",
+      "priority": 2,
+      "file": "docs/admin_portal/evidence/P01-A/P01-A_STAGING_SPECIMENS_2026-10-13.md",
+      "lines": [
+        51,
+        66
+      ],
+      "issue": "Categorical no-mail conclusion exceeds bounded reported log queries.",
+      "resolution": "Use bounded wording and distinguish builder-reported queries from retained connector receipts; attach sanitized receipts if available, otherwise keep that validation unverified."
+    }
+  ],
+  "nonblocking_notes": [
+    "N-E01 current status and deployed-build fields stale",
+    "N-E02 operator 401 does not establish missing account",
+    "N-E03 stored helpers include provisioning mutations; historical evidence, not reusable approval"
+  ]
+}

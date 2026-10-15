@@ -24,12 +24,14 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from core import audit
+
+from ._observations import MetricSet
 from core.permissions import platform_role, require_platform_role
 
 from ._helpers import _scrub_text
@@ -82,11 +84,17 @@ def register(router, ctx) -> None:
     logger = ctx.logger
 
     async def _safe(coro):
+        # Still used by the CSV export, which is unchanged by P01-G.
         try:
             return await coro
         except Exception:  # pragma: no cover - defensive
             logger.exception("admin.portal.report metric failed")
             return None
+
+    # ADM-009 / P01-G: a read that fails is reported as None ("unavailable"), named in
+    # ``_unavailable`` and counted in ``_coverage``; it is never substituted with 0 or {}.
+    def _metrics(scope: str) -> MetricSet:
+        return MetricSet(logger, f"admin.portal.report.{scope}")
 
     # --- Reports — usage ---------------------------------------------
     @router.get("/admin/portal/reports/usage")
@@ -99,18 +107,19 @@ def register(router, ctx) -> None:
         _require_reports_read(user)
         days = _window_days(window)
         since_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        ms = _metrics("usage")
         results = await asyncio.gather(
-            _safe(db.users.count_documents({"created_at": {"$gte": since_iso}})),
-            _safe(db.barns.count_documents({"created_at": {"$gte": since_iso}})),
-            _safe(db.horses.count_documents({"created_at": {"$gte": since_iso}})),
-            _safe(db.audit_log.count_documents({"ts": {"$gte": since_iso}})),
-            _safe(db.audit_log.count_documents({"ts": {"$gte": since_iso}, "outcome": "denied"})),
-            _safe(db.support_tickets.count_documents({"created_at": {"$gte": since_iso}})),
+            ms.get("new_users", db.users.count_documents({"created_at": {"$gte": since_iso}})),
+            ms.get("new_facilities", db.barns.count_documents({"created_at": {"$gte": since_iso}})),
+            ms.get("new_horses", db.horses.count_documents({"created_at": {"$gte": since_iso}})),
+            ms.get("audit_events", db.audit_log.count_documents({"ts": {"$gte": since_iso}})),
+            ms.get("denied_events", db.audit_log.count_documents({"ts": {"$gte": since_iso}, "outcome": "denied"})),
+            ms.get("new_support_tickets", db.support_tickets.count_documents({"created_at": {"$gte": since_iso}})),
         )
-        partial = any(r is None for r in results)
+        partial = ms.partial
 
-        def _v(idx: int) -> int:
-            return int(results[idx]) if results[idx] is not None else 0
+        def _v(idx: int) -> Optional[int]:
+            return int(results[idx]) if results[idx] is not None else None
 
         payload = {
             "window": window,
@@ -121,8 +130,7 @@ def register(router, ctx) -> None:
             "audit_events": _v(3),
             "denied_events": _v(4),
             "new_support_tickets": _v(5),
-            "_partial": partial,
-            "_generated_at": datetime.now(timezone.utc).isoformat(),
+            **ms.meta(),
         }
         await audit.record(
             action="admin.portal.read.reports.usage",
@@ -163,23 +171,23 @@ def register(router, ctx) -> None:
                 out[str(row.get("_id") or "unknown")] = int(row.get("n") or 0)
             return out
 
-        by_status = await _safe(_by_status()) or {}
-        by_tier = await _safe(_by_tier()) or {}
-        new_in_window = await _safe(
-            db.subscriptions.count_documents({"created_at": {"$gte": since_iso}})
+        ms = _metrics("subscriptions")
+        by_status = await ms.get("by_status", _by_status())
+        by_tier = await ms.get("by_tier", _by_tier())
+        new_in_window = await ms.get(
+            "new_in_window", db.subscriptions.count_documents({"created_at": {"$gte": since_iso}})
         )
-        total = await _safe(db.subscriptions.count_documents({}))
-        partial = (new_in_window is None) or (total is None)
+        total = await ms.get("total", db.subscriptions.count_documents({}))
+        partial = ms.partial
 
         payload = {
             "window": window,
             "window_days": days,
-            "total": int(total or 0),
-            "new_in_window": int(new_in_window or 0),
+            "total": int(total) if total is not None else None,
+            "new_in_window": int(new_in_window) if new_in_window is not None else None,
             "by_status": by_status,
             "by_tier": by_tier,
-            "_partial": partial,
-            "_generated_at": datetime.now(timezone.utc).isoformat(),
+            **ms.meta(),
         }
         await audit.record(
             action="admin.portal.read.reports.subscriptions",
@@ -224,25 +232,25 @@ def register(router, ctx) -> None:
                 "max_horses_at_facility": max(counts),
             }
 
-        by_status = await _safe(_facilities_by_status()) or {}
-        horses_summary = await _safe(_horses_per_facility_summary()) or {}
-        total_facilities = await _safe(db.barns.count_documents({}))
-        new_facilities = await _safe(
-            db.barns.count_documents({"created_at": {"$gte": since_iso}})
+        ms = _metrics("facilities")
+        by_status = await ms.get("facilities_by_status", _facilities_by_status())
+        horses_summary = await ms.get("horses_summary", _horses_per_facility_summary())
+        total_facilities = await ms.get("total_facilities", db.barns.count_documents({}))
+        new_facilities = await ms.get(
+            "new_facilities_in_window", db.barns.count_documents({"created_at": {"$gte": since_iso}})
         )
-        total_horses = await _safe(db.horses.count_documents({}))
-        partial = any(v is None for v in (total_facilities, new_facilities, total_horses))
+        total_horses = await ms.get("total_horses", db.horses.count_documents({}))
+        partial = ms.partial
 
         payload = {
             "window": window,
             "window_days": days,
-            "total_facilities": int(total_facilities or 0),
-            "new_facilities_in_window": int(new_facilities or 0),
-            "total_horses": int(total_horses or 0),
+            "total_facilities": int(total_facilities) if total_facilities is not None else None,
+            "new_facilities_in_window": int(new_facilities) if new_facilities is not None else None,
+            "total_horses": int(total_horses) if total_horses is not None else None,
             "facilities_by_status": by_status,
             "horses_summary": horses_summary,
-            "_partial": partial,
-            "_generated_at": datetime.now(timezone.utc).isoformat(),
+            **ms.meta(),
         }
         await audit.record(
             action="admin.portal.read.reports.facilities",

@@ -1,0 +1,139 @@
+{
+  "captured_at_utc": "2026-10-14T09:15:15.340791+00:00",
+  "verdict": "REWORK",
+  "head": "f473cd31ed4118f4595926e958f4c4d75d6ee8a5",
+  "base": "39b4cf02106f9c4c3f9329d0b62382c6678dc679",
+  "findings": [
+    {
+      "id": "R-V01",
+      "priority": 2,
+      "subject": "Validate identity and newly issued session ownership before use or mutation"
+    },
+    {
+      "id": "R-V02",
+      "priority": 2,
+      "subject": "Compare session identities and establish ownership before accepting absence"
+    },
+    {
+      "id": "R-V03",
+      "priority": 2,
+      "subject": "Handle cancellation and uncertain login responses explicitly"
+    },
+    {
+      "id": "R-V04",
+      "priority": 2,
+      "subject": "Prevent exception text from disclosing secrets"
+    }
+  ],
+  "source_sha256": {
+    "backend/scripts/apg_staging_operator_verify.py": "a39bb3f287bcb85958f3ced63b96ae37d3f37f5e7d16d7559dc3894807f7c313",
+    "backend/tests/test_apg_staging_operator_verify.py": "f4f702076b61eca33268b761dc96d829514014c8e6217a824952ae0db1d38ec6",
+    "backend/scripts/apg_p01a_staging_specimens.py": "81204f49e5210b113f4bb053c2920aa401286bd2bc8c9c3fdaa9ca96cc302b4e"
+  },
+  "approved_capture_script_unchanged": true,
+  "worktree_clean": true,
+  "github_snapshot": {
+    "autoMergeRequest": null,
+    "baseRefOid": "39b4cf02106f9c4c3f9329d0b62382c6678dc679",
+    "files": [
+      {
+        "path": "backend/scripts/apg_staging_operator_verify.py",
+        "additions": 295,
+        "deletions": 0,
+        "changeType": "ADDED"
+      },
+      {
+        "path": "backend/tests/test_apg_staging_operator_verify.py",
+        "additions": 374,
+        "deletions": 0,
+        "changeType": "ADDED"
+      }
+    ],
+    "headRefOid": "f473cd31ed4118f4595926e958f4c4d75d6ee8a5",
+    "mergeStateStatus": "CLEAN",
+    "reviewDecision": "APPROVED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T08:56:31Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38538599898/job/115767511404",
+        "name": "Backend suite is collectable",
+        "startedAt": "2026-10-14T08:55:35Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T09:02:45Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38538599898/job/115767511093",
+        "name": "Backend known-failure non-regression gate",
+        "startedAt": "2026-10-14T08:55:35Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T08:57:33Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38538599898/job/115767511291",
+        "name": "Frontend component tests",
+        "startedAt": "2026-10-14T08:55:35Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T08:57:10Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38538599898/job/115767511412",
+        "name": "Frontend build",
+        "startedAt": "2026-10-14T08:55:35Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "StatusContext",
+        "context": "Vercel",
+        "startedAt": "2026-10-14T08:56:32Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/3RAgB41Tx3q49UadoiLxe4cvodo4"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-10-14T08:56:33Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://vercel.com/github",
+        "name": "Vercel Preview Comments",
+        "startedAt": "2026-10-14T08:56:33Z",
+        "status": "COMPLETED",
+        "workflowName": ""
+      }
+    ],
+    "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/408"
+  },
+  "validation": {
+    "focused_tests_passed": 77,
+    "focused_tests_warnings": 4,
+    "real_signal_cases": 12,
+    "offline_session_cases": 7,
+    "offline_reliability_cases": 4,
+    "diff_check": "pass",
+    "ruff": "not available in selected venv or PATH; not independently verified",
+    "builder_mutation_counts": "reported by builder; not independently rerun"
+  },
+  "runtime_scope": "Offline fakes plus isolated local synthetic MongoDB tests; no staging, vault, role, deployment or application-provider operations",
+  "local_launcher": {
+    "path": "/Users/rianray/EquineSync-V5/.claude/session-scripts/apg_staging_operator_verify.sh",
+    "read_only_review": true,
+    "executed": false,
+    "sha256": "2f8860f08988fb6c068c9561609708aecfa498a9b79acee9c752fd2df60ff3cf"
+  },
+  "limitations": [
+    "Fault-injection counterexamples do not establish a live incident.",
+    "The custom signal behavior was verified on local macOS Python 3.11, not every OS/runtime.",
+    "Staging demotion, browser configuration and Directive 38 logs were not verified."
+  ]
+}

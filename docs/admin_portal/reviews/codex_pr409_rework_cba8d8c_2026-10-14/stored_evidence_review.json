@@ -1,0 +1,92 @@
+{
+  "scope": "Read-only local source and stored evidence only; no staging, vault, provider, or live-database operations.",
+  "head": "cba8d8c64e0e1b368dc5e9a9563b8d44cc699944",
+  "evidence_json": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_VERIFY_329a0c37_2026-10-14.json",
+  "evidence_sha256": "4f17dc874d49fdc17d68efb0072cd8881ecc9c573accc652e91399b0b77d62f2",
+  "checks_count": 18,
+  "unique_checks_count": 18,
+  "required_checks_count": 18,
+  "required_names_match": true,
+  "all_checks_pass": true,
+  "approved_verifier_passed_function_accepts_stored_summary": true,
+  "run_id": "329a0c37707c4235aac8fdf1fa168154",
+  "started_at": "2026-10-14T13:59:21+00:00",
+  "finished_at": "2026-10-14T13:59:24+00:00",
+  "binding_matches_constants": true,
+  "expected_identity_before_after": true,
+  "no_platform_role_before_after": true,
+  "session": {
+    "state": "confirmed",
+    "attributed_rows": 1,
+    "logout_http": 200
+  },
+  "before_active_sessions": 0,
+  "after_active_sessions": 0,
+  "after_new_active_sessions": 0,
+  "diagnostics": [],
+  "helper_checksum_checks": [
+    {
+      "path": "apg_create_staging_operator.py",
+      "expected": "d1bde60f0cb46ab77bc4ea6577c7715f6a49f42f20ef9ab0e7e7e53840c18b24",
+      "actual": "d1bde60f0cb46ab77bc4ea6577c7715f6a49f42f20ef9ab0e7e7e53840c18b24",
+      "match": true
+    },
+    {
+      "path": "apg_p01a_staging_run.sh",
+      "expected": "fe31823cf7448b4491cdfeb8bea6b7e50588548b6a97c92d95c7717279506268",
+      "actual": "fe31823cf7448b4491cdfeb8bea6b7e50588548b6a97c92d95c7717279506268",
+      "match": true
+    },
+    {
+      "path": "apg_render_lookup.py",
+      "expected": "1f80df371ee4bc5cb1b9ee925cd58de68b0c6779f6621b6996931fa563998530",
+      "actual": "1f80df371ee4bc5cb1b9ee925cd58de68b0c6779f6621b6996931fa563998530",
+      "match": true
+    },
+    {
+      "path": "apg_staging_log_check.sh",
+      "expected": "c3d4fb67c3e48422346ff20bcce85f07ebbcdf8d5d960f129e5538755ec378fe",
+      "actual": "c3d4fb67c3e48422346ff20bcce85f07ebbcdf8d5d960f129e5538755ec378fe",
+      "match": true
+    },
+    {
+      "path": "apg_staging_operator_setup.sh",
+      "expected": "09991aaefd23d951e951d0fdfc1467ed4ca34a99b36d044aa7bc482f1604cfc2",
+      "actual": "09991aaefd23d951e951d0fdfc1467ed4ca34a99b36d044aa7bc482f1604cfc2",
+      "match": true
+    },
+    {
+      "path": "apg_staging_operator_demote.sh",
+      "expected": "838b56896e9bc35f10357832530698c08ae89fadb5fc650bbdd52590beaaacca",
+      "actual": "838b56896e9bc35f10357832530698c08ae89fadb5fc650bbdd52590beaaacca",
+      "match": true
+    },
+    {
+      "path": "apg_staging_operator_sessions.py",
+      "expected": "6e8d2e6d762d5ccb7ceb8134d9df79c699ddb501c11e8ef93fedbc8018f5a7bd",
+      "actual": "6e8d2e6d762d5ccb7ceb8134d9df79c699ddb501c11e8ef93fedbc8018f5a7bd",
+      "match": true
+    },
+    {
+      "path": "apg_staging_operator_verify.sh",
+      "expected": "2f8860f08988fb6c068c9561609708aecfa498a9b79acee9c752fd2df60ff3cf",
+      "actual": "2f8860f08988fb6c068c9561609708aecfa498a9b79acee9c752fd2df60ff3cf",
+      "match": true
+    }
+  ],
+  "verifier_bytes_equal_c654f05_and_a0abf68": true,
+  "capture_bytes_equal_e21aed4": true,
+  "limits": [
+    "Summary is attributed to Founder paste; raw original terminal transcript not supplied in this record.",
+    "18 PASS checks substantiate stored API/refresh-row snapshot, not current live state, every admin route or browser flow.",
+    "Historical demotion/session-version/audit-write actions are separately reported; verification JSON does not read them back.",
+    "Authentication audit persistence is unverified: core/audit.py record() catches database failures.",
+    "Cowork Directive 38B log read remains pending."
+  ],
+  "suggested_wording_correction": {
+    "path": "docs/admin_portal/evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md",
+    "line": 30,
+    "issue": "each with its audit row may imply verified persistence",
+    "narrow_change": "Describe expected audit attempts and state that audit-row persistence was not checked by this verifier."
+  }
+}

@@ -1,0 +1,315 @@
+{
+  "created_utc": "2026-10-15T05:51:34.519354+00:00",
+  "head": "98370768e905c5401a14afbb2a77e94c5d3116c2",
+  "actual_head": "98370768e905c5401a14afbb2a77e94c5d3116c2",
+  "working_tree_status": "",
+  "scope": "Read-only local artifact integrity and preservation review; no test execution, repository edits, provider or network calls. Original external ZIP intentionally not read or hydrated.",
+  "material_findings": [],
+  "new_pack": {
+    "path": "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15",
+    "payload_files": 23,
+    "manifests": [
+      {
+        "path": "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/SHA256SUMS",
+        "entry_count": 22,
+        "all_match": true,
+        "duplicate_entries": 0,
+        "unlisted_payloads": [],
+        "missing_payloads": [],
+        "entries": [
+          {
+            "path": "CLAUDE_FOLLOWUP.md",
+            "expected_sha256": "5ad69ca814fcde7582a1ad34d20de61fafdfc77d2a25d6a6760b9d3478fcee62",
+            "actual_sha256": "5ad69ca814fcde7582a1ad34d20de61fafdfc77d2a25d6a6760b9d3478fcee62"
+          },
+          {
+            "path": "PR412/REVIEW.md",
+            "expected_sha256": "dd5e87d6476d275b0a96665595329902ab8ba3aee04d20816c8a016da1c68fcf",
+            "actual_sha256": "dd5e87d6476d275b0a96665595329902ab8ba3aee04d20816c8a016da1c68fcf"
+          },
+          {
+            "path": "PR412/SHA256SUMS",
+            "expected_sha256": "09de92006e0bd4bbb4ebfda27912c1e45e0f6bd62fd6bf53768f0ca7b16fa04d",
+            "actual_sha256": "09de92006e0bd4bbb4ebfda27912c1e45e0f6bd62fd6bf53768f0ca7b16fa04d"
+          },
+          {
+            "path": "PR412/artifact_and_records_review.json",
+            "expected_sha256": "6860b77a4671987f11e83efcdc49fb33141a30261d4a647b35b046993591df92",
+            "actual_sha256": "6860b77a4671987f11e83efcdc49fb33141a30261d4a647b35b046993591df92"
+          },
+          {
+            "path": "PR412/github_snapshot.json",
+            "expected_sha256": "8a011e93e5a0f57ee118b09cc01eb4ff9e403aa14032228167a69e9ba3e512f5",
+            "actual_sha256": "8a011e93e5a0f57ee118b09cc01eb4ff9e403aa14032228167a69e9ba3e512f5"
+          },
+          {
+            "path": "PR412/guards.xml",
+            "expected_sha256": "8b46c0b9f696a6a5f6dfe172db1714c812fd3ae6634b2112e68fb991255bf702",
+            "actual_sha256": "8b46c0b9f696a6a5f6dfe172db1714c812fd3ae6634b2112e68fb991255bf702"
+          },
+          {
+            "path": "PR412/guards_metadata.json",
+            "expected_sha256": "3a3365672cf2ab78e4a6aa850fbb58ea52939eb1a8f523e1766dd59bde1c4d43",
+            "actual_sha256": "3a3365672cf2ab78e4a6aa850fbb58ea52939eb1a8f523e1766dd59bde1c4d43"
+          },
+          {
+            "path": "PR412/source_identity.json",
+            "expected_sha256": "680683c0f217bd447a738b0e16ca261884d3e5328d3d1a9835d435e6ad3aa3e9",
+            "actual_sha256": "680683c0f217bd447a738b0e16ca261884d3e5328d3d1a9835d435e6ad3aa3e9"
+          },
+          {
+            "path": "PR412/validation_summary.json",
+            "expected_sha256": "6eec011351e4e0e863dd5b97d4f70bea662bf99bcfdde9365fcb293a52301f95",
+            "actual_sha256": "6eec011351e4e0e863dd5b97d4f70bea662bf99bcfdde9365fcb293a52301f95"
+          },
+          {
+            "path": "PR413/REVIEW.md",
+            "expected_sha256": "b810cf464db233ad1fa845c32e232861f327fbdca02a6e0e266eef59279e1f6b",
+            "actual_sha256": "b810cf464db233ad1fa845c32e232861f327fbdca02a6e0e266eef59279e1f6b"
+          },
+          {
+            "path": "PR413/SHA256SUMS",
+            "expected_sha256": "3a1e03fb50d8bf471e0339a518352c9333c3875b9c209af8dcc3b0eb5c17db51",
+            "actual_sha256": "3a1e03fb50d8bf471e0339a518352c9333c3875b9c209af8dcc3b0eb5c17db51"
+          },
+          {
+            "path": "PR413/code_review.json",
+            "expected_sha256": "d4d18b831b954ae24ae7e25ccc9ae4a177459567b4f61a342ed3604de4cfe2d0",
+            "actual_sha256": "d4d18b831b954ae24ae7e25ccc9ae4a177459567b4f61a342ed3604de4cfe2d0"
+          },
+          {
+            "path": "PR413/focused.xml",
+            "expected_sha256": "d175a3ec20af68b9293ae14a97249c60b22af27b47bcdded979cb64b98a8d5f4",
+            "actual_sha256": "d175a3ec20af68b9293ae14a97249c60b22af27b47bcdded979cb64b98a8d5f4"
+          },
+          {
+            "path": "PR413/focused_metadata.json",
+            "expected_sha256": "6eb26b08fbdbd3cb61a85aa9401169103288ced9b7d8ab51380039fcc22c1d5c",
+            "actual_sha256": "6eb26b08fbdbd3cb61a85aa9401169103288ced9b7d8ab51380039fcc22c1d5c"
+          },
+          {
+            "path": "PR413/github_snapshot.json",
+            "expected_sha256": "c4883b19b6ec0e47f6875d02536279118cfc8aad8962001c5c09c3d036898b8d",
+            "actual_sha256": "c4883b19b6ec0e47f6875d02536279118cfc8aad8962001c5c09c3d036898b8d"
+          },
+          {
+            "path": "PR413/source_identity.json",
+            "expected_sha256": "5a7acc6b095bc8d6089c81d25c1464d9a42f9bacf6c7684c668caf3ae8556e19",
+            "actual_sha256": "5a7acc6b095bc8d6089c81d25c1464d9a42f9bacf6c7684c668caf3ae8556e19"
+          },
+          {
+            "path": "PR413/test_and_evidence_review.json",
+            "expected_sha256": "2aa163c21cdc8035aca9aacad3f65626bd9d9f3fb571cdd5b30d0b896a8d6bcc",
+            "actual_sha256": "2aa163c21cdc8035aca9aacad3f65626bd9d9f3fb571cdd5b30d0b896a8d6bcc"
+          },
+          {
+            "path": "PR413/ticket_scope_probe.json",
+            "expected_sha256": "2143ef31daef06be844268ce0bfdc48d2d1f079fff76ece2cfa1c3edf1c56765",
+            "actual_sha256": "2143ef31daef06be844268ce0bfdc48d2d1f079fff76ece2cfa1c3edf1c56765"
+          },
+          {
+            "path": "PR413/ticket_scope_probe.py",
+            "expected_sha256": "3e68f67f31490ce9c1666f5665fe0afc36b8725f3260ee36c453e664b1aac681",
+            "actual_sha256": "3e68f67f31490ce9c1666f5665fe0afc36b8725f3260ee36c453e664b1aac681"
+          },
+          {
+            "path": "PR413/validation_summary.json",
+            "expected_sha256": "f95c8bb11d6928f2767d457a1364befd9ad2bb6c966da49c1441b32d909b817b",
+            "actual_sha256": "f95c8bb11d6928f2767d457a1364befd9ad2bb6c966da49c1441b32d909b817b"
+          },
+          {
+            "path": "README.md",
+            "expected_sha256": "813de5fef4b22dc5e07972e84e1164da4e435cf15436d86bb982372421856c48",
+            "actual_sha256": "813de5fef4b22dc5e07972e84e1164da4e435cf15436d86bb982372421856c48"
+          },
+          {
+            "path": "run_delta_checks.py",
+            "expected_sha256": "bd6513388246effc110b24a3cb3321f9ac270cb1c5e2a1ccac02c1931b6bf9a5",
+            "actual_sha256": "bd6513388246effc110b24a3cb3321f9ac270cb1c5e2a1ccac02c1931b6bf9a5"
+          }
+        ]
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR412/SHA256SUMS",
+        "entry_count": 7,
+        "all_match": true,
+        "duplicate_entries": 0,
+        "unlisted_payloads": [],
+        "missing_payloads": [],
+        "entries": [
+          {
+            "path": "REVIEW.md",
+            "expected_sha256": "dd5e87d6476d275b0a96665595329902ab8ba3aee04d20816c8a016da1c68fcf",
+            "actual_sha256": "dd5e87d6476d275b0a96665595329902ab8ba3aee04d20816c8a016da1c68fcf"
+          },
+          {
+            "path": "artifact_and_records_review.json",
+            "expected_sha256": "6860b77a4671987f11e83efcdc49fb33141a30261d4a647b35b046993591df92",
+            "actual_sha256": "6860b77a4671987f11e83efcdc49fb33141a30261d4a647b35b046993591df92"
+          },
+          {
+            "path": "github_snapshot.json",
+            "expected_sha256": "8a011e93e5a0f57ee118b09cc01eb4ff9e403aa14032228167a69e9ba3e512f5",
+            "actual_sha256": "8a011e93e5a0f57ee118b09cc01eb4ff9e403aa14032228167a69e9ba3e512f5"
+          },
+          {
+            "path": "guards.xml",
+            "expected_sha256": "8b46c0b9f696a6a5f6dfe172db1714c812fd3ae6634b2112e68fb991255bf702",
+            "actual_sha256": "8b46c0b9f696a6a5f6dfe172db1714c812fd3ae6634b2112e68fb991255bf702"
+          },
+          {
+            "path": "guards_metadata.json",
+            "expected_sha256": "3a3365672cf2ab78e4a6aa850fbb58ea52939eb1a8f523e1766dd59bde1c4d43",
+            "actual_sha256": "3a3365672cf2ab78e4a6aa850fbb58ea52939eb1a8f523e1766dd59bde1c4d43"
+          },
+          {
+            "path": "source_identity.json",
+            "expected_sha256": "680683c0f217bd447a738b0e16ca261884d3e5328d3d1a9835d435e6ad3aa3e9",
+            "actual_sha256": "680683c0f217bd447a738b0e16ca261884d3e5328d3d1a9835d435e6ad3aa3e9"
+          },
+          {
+            "path": "validation_summary.json",
+            "expected_sha256": "6eec011351e4e0e863dd5b97d4f70bea662bf99bcfdde9365fcb293a52301f95",
+            "actual_sha256": "6eec011351e4e0e863dd5b97d4f70bea662bf99bcfdde9365fcb293a52301f95"
+          }
+        ]
+      },
+      {
+        "path": "docs/admin_portal/reviews/codex_pr412_approval_75e9411_pr413_delta_55adc8f_2026-10-15/PR413/SHA256SUMS",
+        "entry_count": 10,
+        "all_match": true,
+        "duplicate_entries": 0,
+        "unlisted_payloads": [],
+        "missing_payloads": [],
+        "entries": [
+          {
+            "path": "REVIEW.md",
+            "expected_sha256": "b810cf464db233ad1fa845c32e232861f327fbdca02a6e0e266eef59279e1f6b",
+            "actual_sha256": "b810cf464db233ad1fa845c32e232861f327fbdca02a6e0e266eef59279e1f6b"
+          },
+          {
+            "path": "code_review.json",
+            "expected_sha256": "d4d18b831b954ae24ae7e25ccc9ae4a177459567b4f61a342ed3604de4cfe2d0",
+            "actual_sha256": "d4d18b831b954ae24ae7e25ccc9ae4a177459567b4f61a342ed3604de4cfe2d0"
+          },
+          {
+            "path": "focused.xml",
+            "expected_sha256": "d175a3ec20af68b9293ae14a97249c60b22af27b47bcdded979cb64b98a8d5f4",
+            "actual_sha256": "d175a3ec20af68b9293ae14a97249c60b22af27b47bcdded979cb64b98a8d5f4"
+          },
+          {
+            "path": "focused_metadata.json",
+            "expected_sha256": "6eb26b08fbdbd3cb61a85aa9401169103288ced9b7d8ab51380039fcc22c1d5c",
+            "actual_sha256": "6eb26b08fbdbd3cb61a85aa9401169103288ced9b7d8ab51380039fcc22c1d5c"
+          },
+          {
+            "path": "github_snapshot.json",
+            "expected_sha256": "c4883b19b6ec0e47f6875d02536279118cfc8aad8962001c5c09c3d036898b8d",
+            "actual_sha256": "c4883b19b6ec0e47f6875d02536279118cfc8aad8962001c5c09c3d036898b8d"
+          },
+          {
+            "path": "source_identity.json",
+            "expected_sha256": "5a7acc6b095bc8d6089c81d25c1464d9a42f9bacf6c7684c668caf3ae8556e19",
+            "actual_sha256": "5a7acc6b095bc8d6089c81d25c1464d9a42f9bacf6c7684c668caf3ae8556e19"
+          },
+          {
+            "path": "test_and_evidence_review.json",
+            "expected_sha256": "2aa163c21cdc8035aca9aacad3f65626bd9d9f3fb571cdd5b30d0b896a8d6bcc",
+            "actual_sha256": "2aa163c21cdc8035aca9aacad3f65626bd9d9f3fb571cdd5b30d0b896a8d6bcc"
+          },
+          {
+            "path": "ticket_scope_probe.json",
+            "expected_sha256": "2143ef31daef06be844268ce0bfdc48d2d1f079fff76ece2cfa1c3edf1c56765",
+            "actual_sha256": "2143ef31daef06be844268ce0bfdc48d2d1f079fff76ece2cfa1c3edf1c56765"
+          },
+          {
+            "path": "ticket_scope_probe.py",
+            "expected_sha256": "3e68f67f31490ce9c1666f5665fe0afc36b8725f3260ee36c453e664b1aac681",
+            "actual_sha256": "3e68f67f31490ce9c1666f5665fe0afc36b8725f3260ee36c453e664b1aac681"
+          },
+          {
+            "path": "validation_summary.json",
+            "expected_sha256": "f95c8bb11d6928f2767d457a1364befd9ad2bb6c966da49c1441b32d909b817b",
+            "actual_sha256": "f95c8bb11d6928f2767d457a1364befd9ad2bb6c966da49c1441b32d909b817b"
+          }
+        ]
+      }
+    ]
+  },
+  "historical_source_identities": [
+    {
+      "pr": "PR412",
+      "recorded_reviewed_head": "75e9411f6b6460a5824c827fabcc5bb46e6d91d7",
+      "recorded_tree": "5accda5288f8e13e250ac7fced8c3cf7dcd7253b",
+      "actual_tree": "5accda5288f8e13e250ac7fced8c3cf7dcd7253b",
+      "historical_changed_file_hashes_checked": 11,
+      "hash_mismatches": []
+    },
+    {
+      "pr": "PR413",
+      "recorded_reviewed_head": "55adc8f5777dbb8b5ba7e73cd849f3da79f890a3",
+      "recorded_tree": "730b1420513470dc9a8778c2d4e3e3516140fb01",
+      "actual_tree": "730b1420513470dc9a8778c2d4e3e3516140fb01",
+      "historical_changed_file_hashes_checked": 23,
+      "hash_mismatches": []
+    }
+  ],
+  "historical_test_receipts": [
+    {
+      "pr": "PR412",
+      "xml": "guards.xml",
+      "tests": 14,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "scope": "stored historical test receipt; not a new execution"
+    },
+    {
+      "pr": "PR413",
+      "xml": "focused.xml",
+      "tests": 94,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "scope": "stored historical test receipt; not a new execution"
+    }
+  ],
+  "preservation": [
+    {
+      "reference": "55adc8f5777dbb8b5ba7e73cd849f3da79f890a3",
+      "prefix": "docs/admin_portal/evidence/P01-B",
+      "files_compared": 5,
+      "mismatches": []
+    },
+    {
+      "reference": "55adc8f5777dbb8b5ba7e73cd849f3da79f890a3",
+      "prefix": "docs/admin_portal/reviews",
+      "files_compared": 191,
+      "mismatches": []
+    },
+    {
+      "reference": "00db9658d86a84fcb6aecadcf643cb08f021df5e",
+      "prefix": "docs/admin_portal/reviews",
+      "files_compared": 197,
+      "mismatches": []
+    },
+    {
+      "reference": "00db9658d86a84fcb6aecadcf643cb08f021df5e",
+      "prefix": "docs/admin_portal/evidence",
+      "files_compared": 27,
+      "mismatches": []
+    }
+  ],
+  "payload_interpretation": {
+    "PR412": "Historical technical records approval at 75e9411, fourteen guards passed; no deployment or P01-B acceptance authority.",
+    "PR413": "Historical R-413-01 resolved/code delta passes at 55adc8f; final integration review explicitly pending. Ninety-four focused tests and ten offline cases are historical receipts, not current-head execution.",
+    "scripts": "Stored runner and offline probe are archival payloads; not executed in this review."
+  },
+  "external_original_zip": {
+    "comparison_performed": false,
+    "reason": "Original ZIP and previous extracted outputs reported compressed,dataless; explicit instruction not to read or hydrate.",
+    "previously_recorded_zip_sha256": "8367dbcc69b436ca86f2f4a8da6b6f582d91432f545492c51b1f76fa359f801e",
+    "sha_reverified": false,
+    "claim_limit": "Internal checksum integrity and source preservation are verified; fresh original external ZIP byte-equivalence is not claimed."
+  }
+}

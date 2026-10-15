@@ -49,7 +49,9 @@ from core.helpers import USER_SECRET_FIELDS  # noqa: E402
 from routes.admin_portal import build_router  # noqa: E402
 
 FORBIDDEN = (set(USER_SECRET_FIELDS) | set(assist.SENSITIVE_KEYS)) - {"_id"}
-OWNER_LOOKUP_PROJECTION = {"_id": 0, "id": 1, "role": 1, "barn_id": 1, "email": 1, "full_name": 1}
+# P01-I (F-P01A-1) added exactly one field, minor_status, so horse_view can classify a minor owner's record.
+OWNER_LOOKUP_PROJECTION = {"_id": 0, "id": 1, "role": 1, "barn_id": 1, "email": 1, "full_name": 1,
+                           "minor_status": 1}
 
 SUPPORT = {"id": "fx-p-sup", "role": "horse_owner", "platform_role": "support_admin", "barn_id": "fx-b-hq",
            "email": "support@fixtures.equinesync.invalid", "full_name": "Fixture Support"}
@@ -193,6 +195,7 @@ def test_ql4_facility_view_reads_members_with_the_member_projection():
 
 
 def test_ql5_owner_lookup_projection_is_preserved_unchanged():
+    """The shared owner lookup sends exactly the expected inclusion list (P01-A list plus P01-I's minor_status)."""
     db, log = _db()
     asyncio.run(assist.horse_view(db, "fx-h-1"))
     owner_reads = [proj for coll, _op, q, proj in log if coll == "users" and q == {"id": "fx-u-owner"}]

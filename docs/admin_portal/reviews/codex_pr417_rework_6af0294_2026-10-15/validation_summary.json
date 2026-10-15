@@ -1,0 +1,53 @@
+{
+  "verdict": "REWORK",
+  "head": "6af0294ba1f31c49629b1347c0404abae04a4937",
+  "base": "353c20005d5664adb0d462a5310ad194e2ce3951",
+  "findings": [
+    {
+      "id": "R-417-01",
+      "priority": "P2",
+      "title": "Use actual producer success status"
+    },
+    {
+      "id": "R-417-02",
+      "priority": "P2",
+      "title": "Render null integration counters explicitly"
+    },
+    {
+      "id": "R-417-03",
+      "priority": "P2",
+      "title": "Do not give total observation failure a fresh data-through timestamp"
+    },
+    {
+      "id": "R-417-04",
+      "priority": "P2",
+      "title": "Show per-report freshness and full coverage"
+    }
+  ],
+  "scope_note": "N-417-01: pre-existing subscription-health fallback remains outstanding ADM-009 work unless corrected",
+  "frontend": {
+    "numPassedTestSuites": 74,
+    "numPassedTests": 289,
+    "numFailedTests": 0,
+    "numPendingTests": 0,
+    "success": true
+  },
+  "backend": {
+    "passed": 133,
+    "deselected": 315,
+    "exit_code": 0
+  },
+  "build_exit_code": 0,
+  "browser_scenarios": 4,
+  "browser_page_errors": 0,
+  "browser_console_errors": 0,
+  "github_head": "6af0294ba1f31c49629b1347c0404abae04a4937",
+  "github_auto_merge": null,
+  "source_modified": false,
+  "limits": [
+    "Backend suite uses fake collections; isolated local Mongo config only",
+    "Exact-source probes use in-memory collections and stub unrelated dependencies",
+    "Browser API replies synthetic; no live backend/provider/staging exercise",
+    "No GitHub approval/comment, merge or auto-merge action performed"
+  ]
+}

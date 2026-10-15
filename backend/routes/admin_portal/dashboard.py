@@ -26,6 +26,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core import audit
+
+from ._observations import MetricSet
 from core.permissions import (
     PLATFORM_ROLES,
     platform_role,
@@ -87,70 +89,55 @@ def _matches_activity_allowlist(action: str) -> bool:
 
 
 
+_KPI_NAMES = (
+    "users_total", "users_new_7d", "facilities_total", "facilities_new_7d", "horses_total", "horses_new_7d",
+    "subs_active", "subs_trialing", "subs_past_due", "approvals_pending",
+)
+
+
 async def _compute_kpis(db) -> Dict[str, Any]:
     """Pull the 8 live KPIs + 7-day trend values from local collections.
 
     Each query is independent; we use asyncio.gather to parallelise.
-    Failures on any single metric fall back to 0 + a `_partial=True`
-    flag in the response — never 500 the dashboard over a single missing
-    collection."""
+    A metric that could not be read is reported as ``None`` (the UI shows
+    "unavailable"), never as 0, and is named in ``_unavailable`` with the
+    coverage in ``_coverage`` (ADM-009, P01-G). The dashboard never 500s over
+    a single missing collection."""
     seven_days_ago = _seven_days_ago_iso()
+    ms = MetricSet(logger, "admin.portal.kpi")
 
-    async def _safe(coro):
-        try:
-            return await coro
-        except Exception:  # pragma: no cover - defensive
-            logger.exception("admin.portal.kpi metric failed")
-            return None
-
-    results = await asyncio.gather(
-        _safe(db.users.count_documents({})),
-        _safe(db.users.count_documents({"created_at": {"$gte": seven_days_ago}})),
-        _safe(db.barns.count_documents({})),
-        _safe(db.barns.count_documents({"created_at": {"$gte": seven_days_ago}})),
-        _safe(db.horses.count_documents({})),
-        _safe(db.horses.count_documents({"created_at": {"$gte": seven_days_ago}})),
-        _safe(db.subscriptions.count_documents({"status": "active"})),
-        _safe(db.subscriptions.count_documents({"status": "trialing"})),
-        _safe(db.subscriptions.count_documents({"status": "past_due"})),
-        _safe(db.users.count_documents({"role_status": "pending_review"})),
-    )
-
-    partial = any(r is None for r in results)
-
-    def _v(idx: int) -> int:
-        return int(results[idx]) if results[idx] is not None else 0
-
-    # MRR — sum amount_cents over active subscriptions only.
-    mrr_cents = 0
-    try:
+    async def _mrr() -> int:
+        # MRR — sum amount_cents over active subscriptions only.
         pipeline = [
             {"$match": {"status": {"$in": list(_MRR_STATUSES)}}},
             {"$group": {"_id": None, "total": {"$sum": {"$ifNull": ["$amount_cents", 0]}}}},
         ]
         async for row in db.subscriptions.aggregate(pipeline):
-            mrr_cents = int(row.get("total") or 0)
-            break
-    except Exception:
-        logger.exception("admin.portal.kpi mrr aggregation failed")
-        partial = True
+            return int(row.get("total") or 0)
+        return 0
 
-    return {
-        "users_total":      _v(0),
-        "users_new_7d":     _v(1),
-        "facilities_total": _v(2),
-        "facilities_new_7d": _v(3),
-        "horses_total":     _v(4),
-        "horses_new_7d":    _v(5),
-        "subs_active":      _v(6),
-        "subs_trialing":    _v(7),
-        "subs_past_due":    _v(8),
-        "approvals_pending": _v(9),
-        "mrr_cents":        mrr_cents,
-        "mrr_definition":   "booked recurring revenue (status=active only); trialing shown separately",
-        "_partial":         partial,
-        "_generated_at":    datetime.now(timezone.utc).isoformat(),
-    }
+    results = await asyncio.gather(
+        ms.get("users_total", db.users.count_documents({})),
+        ms.get("users_new_7d", db.users.count_documents({"created_at": {"$gte": seven_days_ago}})),
+        ms.get("facilities_total", db.barns.count_documents({})),
+        ms.get("facilities_new_7d", db.barns.count_documents({"created_at": {"$gte": seven_days_ago}})),
+        ms.get("horses_total", db.horses.count_documents({})),
+        ms.get("horses_new_7d", db.horses.count_documents({"created_at": {"$gte": seven_days_ago}})),
+        ms.get("subs_active", db.subscriptions.count_documents({"status": "active"})),
+        ms.get("subs_trialing", db.subscriptions.count_documents({"status": "trialing"})),
+        ms.get("subs_past_due", db.subscriptions.count_documents({"status": "past_due"})),
+        ms.get("approvals_pending", db.users.count_documents({"role_status": "pending_review"})),
+        ms.get("mrr_cents", _mrr()),
+    )
+
+    def _v(idx: int) -> Optional[int]:
+        return int(results[idx]) if results[idx] is not None else None
+
+    payload: Dict[str, Any] = {name: _v(i) for i, name in enumerate(_KPI_NAMES)}
+    payload["mrr_cents"] = _v(len(_KPI_NAMES))
+    payload["mrr_definition"] = "booked recurring revenue (status=active only); trialing shown separately"
+    payload.update(ms.meta())
+    return payload
 
 
 
@@ -218,9 +205,12 @@ def register(router, ctx) -> None:
                 cache_hit = True
             else:
                 data = await _compute_kpis(db)
-                cache["ts"] = now
-                cache["data"] = data
                 cache_hit = False
+                # A partial result is not cached: the next call re-reads, so a recovered
+                # metric reappears at once and an outage is not shown for 30 s longer than it lasts.
+                if not data.get("_partial"):
+                    cache["ts"] = now
+                    cache["data"] = data
         await audit.record(
             action="admin.portal.read.kpis",
             user=user, request=request,
@@ -240,27 +230,29 @@ def register(router, ctx) -> None:
         """
         require_platform_role(user)
 
-        async def _safe_count(coll, query):
-            try:
-                return int(await coll.count_documents(query))
-            except Exception:
-                logger.exception("admin.portal.subscription-health count failed")
-                return 0
+        # ADM-009 / P01-G (Codex N-417-01): a count that cannot be read is None, named and
+        # counted in the meta keys; it is never shown as a zero.
+        ms = MetricSet(logger, "admin.portal.subscription-health")
+
+        async def _count(name, coll, query):
+            v = await ms.get(name, coll.count_documents(query))
+            return int(v) if v is not None else None
 
         # Subscription status counts.
         statuses = ("active", "trialing", "past_due", "canceled", "incomplete")
         status_counts = {}
         for s in statuses:
-            status_counts[s] = await _safe_count(db.subscriptions, {"status": s})
+            status_counts[s] = await _count(f"status.{s}", db.subscriptions, {"status": s})
 
         # FD-2026-09-11-03: counts by the source that sold the subscription.
         # A Stripe row is one with a Stripe subscription id (legacy rows
         # predate `billing_provider`); store and manual rows carry theirs.
         provider_counts = {
-            "stripe": await _safe_count(db.subscriptions, {"stripe_subscription_id": {"$ne": None}}),
+            "stripe": await _count("provider.stripe", db.subscriptions, {"stripe_subscription_id": {"$ne": None}}),
         }
         for provider in ("apple", "google", "manual", "comped"):
-            provider_counts[provider] = await _safe_count(db.subscriptions, {"billing_provider": provider})
+            provider_counts[provider] = await _count(f"provider.{provider}", db.subscriptions,
+                                                     {"billing_provider": provider})
 
         # Webhook health. `billing_events` rows end in one of the handler's own
         # statuses (routes/subscriptions_webhook_handlers.py); the two that mean
@@ -271,12 +263,12 @@ def register(router, ctx) -> None:
         from routes.subscriptions_webhook_handlers import REPLAY_STATUSES
         unresolved = {"$in": sorted(REPLAY_STATUSES)}
         twenty_four_h = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-        failed_24h = await _safe_count(
-            db.billing_events,
+        failed_24h = await _count(
+            "webhook.failed_last_24h", db.billing_events,
             {"processing_status": unresolved, "updated_at": {"$gte": twenty_four_h}},
         )
-        stuck_in_retry = await _safe_count(
-            db.billing_events,
+        stuck_in_retry = await _count(
+            "webhook.stuck_in_retry", db.billing_events,
             {"retry_count": {"$gte": 3}, "processing_status": unresolved},
         )
 
@@ -293,7 +285,7 @@ def register(router, ctx) -> None:
                 "failed_last_24h": failed_24h,
                 "stuck_in_retry": stuck_in_retry,
             },
-            "_generated_at": datetime.now(timezone.utc).isoformat(),
+            **ms.meta(),
         }
 
     @router.get("/admin/portal/activity")

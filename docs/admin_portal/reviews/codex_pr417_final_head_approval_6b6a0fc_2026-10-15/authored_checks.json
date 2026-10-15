@@ -1,0 +1,23 @@
+{
+  "whitespace_command": [
+    "git",
+    "-c",
+    "core.whitespace=cr-at-eol",
+    "diff",
+    "--check",
+    "3d7b235",
+    "6b6a0fc",
+    "--",
+    ".",
+    ":!docs/admin_portal/reviews"
+  ],
+  "whitespace_exit": 0,
+  "archived_reviews_excluded": true,
+  "authored_text_files_scanned": 21,
+  "binary_files_skipped_for_text_scan": [
+    "docs/admin_portal/evidence/P01-G/P01-G_PREVIEW_INTEGRATIONS_2026-10-15.jpg",
+    "docs/admin_portal/evidence/P01-G/P01-G_PREVIEW_KPI_PARTIAL_2026-10-15.jpg"
+  ],
+  "conflict_markers": [],
+  "harness_note": "Initial text scan attempted to decode an existing screenshot as UTF-8; rerun skips binary files. Not an application failure."
+}
