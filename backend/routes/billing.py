@@ -1437,7 +1437,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # checkout, but a quote must not mutate the invoice or record a denial.
         try:
             if is_owner:
-                await br.require_personal(db, user, existing, action="pay_assigned")
+                await br.require_personal(db, user, existing, action="pay_assigned",
+                                          expected_version=existing.get("payer_assignment_version"))
             await _enforce_payment_guard(user=user, request=None, invoice_doc=dict(existing),
                                          action="invoice.checkout", record_denial=False)
         except HTTPException:

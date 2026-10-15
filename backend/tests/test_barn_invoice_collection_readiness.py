@@ -165,3 +165,56 @@ def test_exact_current_minor_consent_is_rechecked_for_quote_and_payment(monkeypa
         current = await db.invoices.find_one({'id': inv['id']})
         assert calls == [] and not current.get('financial_command') and not current.get('stripe_checkout_session_id')
     asyncio.run(scenario(monkeypatch, run))
+
+
+@pytest.mark.parametrize('later_change', [None, 'revoke', 'amend'])
+def test_accepted_designated_payer_quote_uses_invoice_version_without_relaxing_checkout(monkeypatch, later_change):
+    import asyncio
+    from datetime import date
+    from test_billing_explicit_adult_subject import scenario, invoice
+    from test_barn_invoice_payments import _FakeStripeClient
+    async def run(c, db, holder, actors, audit):
+        monkeypatch.setenv('STRIPE_API_KEY', 'sk_test_local_only')
+        calls = []
+        monkeypatch.setattr('routes.billing.stripe_client', lambda *a, **kw: _FakeStripeClient(calls))
+        await db.barns.update_one({'id': 'barn'}, {'$set': {'stripe_connect_account_id': 'acct_synthetic', 'stripe_connect_status': 'active'}})
+        terms = {'request_id': 'synthetic-preview-assignment', 'payer_user_id': 'guardian', 'rider_id': 'rider_adult',
+                 'source_reference': 'synthetic-adult-service', 'source_version': 'v1',
+                 'reviewed_terms': 'Synthetic adult payer explicitly accepts this adult participant service.',
+                 'effective_from': date.today().isoformat(), 'issuer_review_confirmed': True}
+        proposed = await c.post('/api/billing/responsibilities', json=terms)
+        assert proposed.status_code == 200, proposed.text
+        assignment = proposed.json()
+        holder['user'] = actors['guardian']
+        accepted = await c.post('/api/billing/responsibilities/' + assignment['id'] + '/accept', json={'version': 1, 'accept_responsibility': True})
+        assert accepted.status_code == 200, accepted.text
+        holder['user'] = actors['issuer']
+        created = await c.post('/api/invoices', json=invoice(rider_id='rider_adult', payer_assignment_id=assignment['id'],
+            payer_assignment_version=1, billing_agreement_id=terms['source_reference'], status='open'))
+        assert created.status_code == 200, created.text
+        inv = created.json()
+        holder['user'] = actors['guardian']
+        before = await db.invoices.find_one({'id': inv['id']})
+        count = audit.await_count
+        result = await c.get('/api/invoices/' + inv['id'] + '/fee-preview')
+        assert result.status_code == 200, result.text
+        assert result.json()['collectable'] is True and result.json()['payment_options']['status'] == 'ready'
+        assert result.json()['merchant'] == {'id': 'barn', 'display_name': 'Synthetic barn'}
+        assert await db.invoices.find_one({'id': inv['id']}) == before and audit.await_count == count and calls == []
+        # A preview is not the payer's acceptance of a checkout quote/version.
+        for body in ({}, {'payer_assignment_version': 2}):
+            denied = await c.post('/api/invoices/' + inv['id'] + '/checkout', json=body)
+            assert denied.status_code == 409, denied.text
+        if later_change:
+            await db.billing_responsibilities.update_one({'id': assignment['id']}, {'$set': {
+                'status': 'revoked' if later_change == 'revoke' else 'active',
+                'version': 2, 'accepted_version': None if later_change == 'revoke' else 2}})
+            denied = await c.get('/api/invoices/' + inv['id'] + '/fee-preview')
+            assert denied.status_code == 404 and 'merchant' not in denied.json()
+            denied = await c.post('/api/invoices/' + inv['id'] + '/checkout', json={'payer_assignment_version': 1})
+            assert denied.status_code == 404 and calls == []
+        else:
+            allowed = await c.post('/api/invoices/' + inv['id'] + '/checkout', json={'payer_assignment_version': 1})
+            assert allowed.status_code == 200, allowed.text
+            assert len(calls) == 1 and calls[0]['kind'] == 'checkout_session'
+    asyncio.run(scenario(monkeypatch, run))
