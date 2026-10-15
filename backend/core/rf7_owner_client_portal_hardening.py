@@ -71,6 +71,7 @@ def _status_counts(rows: Iterable[RF7Row]) -> Dict[str, int]:
 def build_rf7_owner_client_portal_hardening(root: Path = ROOT) -> Dict[str, object]:
     owner_portal = _read(root, "frontend/src/pages/OwnerPortal.jsx")
     owner_care_ledger = _read(root, "frontend/src/pages/OwnerCareLedger.jsx")
+    service_commands = _read(root, "backend/core/service_editor_commands.py")
     horse_ledger = _read(root, "backend/routes/horse_ledger.py")
     backlog = _read(root, "backend/routes/backlog.py")
     owner_updates = _read(root, "backend/routes/owner_updates.py")
@@ -104,15 +105,14 @@ def build_rf7_owner_client_portal_hardening(root: Path = ROOT) -> Dict[str, obje
                 owner_portal,
                 [
                     'const usesOwnerCareRequests = OWNER_PORTAL_HORSE_ROLES.has(user?.role)',
-                    "if (usesOwnerCareRequests)",
-                    "`/horse-ledger/${form.horse_id}/owner-service-requests`",
-                    "request_type: ownerLedgerRequestType(form.type)",
-                    "preferred_contact: \"app\"",
+                    '"create_owner_request":"create"',
+                    "editor.execute(action,form)",
                     "`/horse-ledger/${activeHorseId}/owner-service-requests`",
                     "requestType = s.type || s.request_type || \"request\"",
                     "requestDetails = s.details || s.message || \"No additional notes\"",
                 ],
             )
+            and _contains_all(service_commands,["def register_owner", "result=await create_callback(body.horse_id,data(body,request_id),user)", "'preferred_contact':'app'", "await authorize_horse(db,user,body.horse_id)"])
             else "blocked",
             evidence="Horse-owner and guardian submissions now go through the owner-care-ledger request route, which validates owner/guardian horse linkage and rate limits; under FD-2026-09-09-28 the owner reads their own request rows whole, manager note included.",
             next_action="Keep the legacy `/service-requests` approval workflow for staff/admin preview users until RF12 decides concierge billing/payment truth.",
@@ -149,7 +149,7 @@ def build_rf7_owner_client_portal_hardening(root: Path = ROOT) -> Dict[str, obje
                     '@router.get("/horse-ledger/{horse_id}/owner-service-requests")',
                     "_owner_request_projection",
                     "_OWNER_RATE_CAP",
-                    'role not in {"horse_owner", "parent"}',
+                    'role not in {"horse_owner", "parent", "rider"}',
                     "_is_horse_guardian_for",
                     "_can_use_owner_request_contract",
                     'role in {"admin", "barn_manager"}',
@@ -159,7 +159,7 @@ def build_rf7_owner_client_portal_hardening(root: Path = ROOT) -> Dict[str, obje
                 owner_care_ledger,
                 [
                     "api.post(`/horse-ledger/${horseId}/owner-service-requests`",
-                    "api.get(`/horse-ledger/${horseId}/owner-summary`",
+                    "read(`/horse-ledger/${horseId}/owner-summary`)",
                 ],
             )
             else "blocked",

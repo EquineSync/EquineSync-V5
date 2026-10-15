@@ -1,0 +1,83 @@
+"""FD41 guards on subscription reads and commands, without providers or app startup."""
+import asyncio
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from routes.subscriptions import build_router
+
+
+class Collection:
+    def __init__(self, name, calls):
+        self.name, self.calls = name, calls
+
+    async def find_one(self, query, projection=None):
+        self.calls.append((self.name, query))
+        if self.name == "barns":
+            return {"id": "barn-a", "subscription_id": "synthetic-subscription"}
+        if self.name == "subscriptions":
+            assert query == {"id": "synthetic-subscription"}
+            return {"id": "synthetic-subscription", "barn_id": "barn-a", "plan_tier_code": "starter",
+                    "status": "active", "monthly_price_cents": 9900, "billing_provider": "manual",
+                    "stripe_customer_id": "must-not-project", "stripe_price_id": "must-not-project"}
+        raise AssertionError(f"Unexpected collection access: {self.name}")
+
+
+class DB:
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        return Collection(name, self.calls)
+
+
+def request(role, status, method, path, body=None):
+    db = DB()
+    user = {"id": "synthetic-account", "barn_id": "barn-a", "role": role, "minor_status": status}
+
+    async def current_user():
+        return user
+
+    app = FastAPI()
+    app.include_router(build_router(db=db, get_current_user=current_user), prefix="/api")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://isolated") as client:
+            return await client.request(method, "/api" + path, json=body)
+
+    return asyncio.run(run()), db.calls
+
+
+@pytest.mark.parametrize("role", ["admin", "barn_owner", "barn_manager", "horse_owner"])
+@pytest.mark.parametrize("status", ["under_13", "minor_13_to_17", "unknown", " UNKNOWN "])
+@pytest.mark.parametrize("method,path,body", [
+    ("GET", "/subscriptions/me", None),
+    ("GET", "/billing/usage", None),
+    ("POST", "/subscriptions/checkout", {"plan_tier_code": "free", "billing_cycle": "monthly", "origin_url": "http://isolated"}),
+    ("POST", "/subscriptions/customer-portal", {"origin_url": "http://isolated"}),
+])
+def test_minor_and_unknown_accounts_cannot_read_or_change_subscriptions(role, status, method, path, body):
+    response, calls = request(role, status, method, path, body)
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Billing is not available on this account"}
+    assert not any(name != "barns" for name, _ in calls)
+    if method == "POST":
+        assert calls == []  # before free-tier local writes or any provider setup
+
+
+@pytest.mark.parametrize("role", ["admin", "barn_owner", "barn_manager"])
+def test_adult_management_keeps_existing_subscription_read_with_provider_ids_redacted(role):
+    response, calls = request(role, "adult", "GET", "/subscriptions/me")
+    assert response.status_code == 200
+    assert response.json()["subscription"]["monthly_price_cents"] == 9900
+    assert response.json()["subscription"]["manage_through"] == "EquineSync"
+    assert "must-not-project" not in response.text
+    assert [name for name, _ in calls] == ["barns", "subscriptions"]
+
+
+@pytest.mark.parametrize("role", ["parent", "rider", "groom"])
+def test_unrelated_adult_role_does_not_gain_facility_subscription_access(role):
+    response, calls = request(role, "adult", "GET", "/subscriptions/me")
+    assert response.status_code == 403
+    assert [name for name, _ in calls] == ["barns"]

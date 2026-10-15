@@ -1,5 +1,13 @@
+jest.mock("../hooks/useCareRead",()=>({__esModule:true,default:()=>require("../lib/api").api.get}));
 // G1 WS-E: missed care is acknowledged with a reason and an action; stall-rest restrictions are on Today.
 import React from "react";
+const mockCareExecute = jest.fn();
+jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => ({
+  disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {}, capture: () => () => true,
+  guardLeave: action => action(), execute: async (action, data) => { const result = await mockCareExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
+}) }));
+beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); });
+
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -28,7 +36,7 @@ test("a manager acknowledges a miss with reason and action; stall-rest restricti
   await userEvent.type(screen.getByTestId("care-miss-reason-m1"), "Short-staffed");
   await userEvent.type(screen.getByTestId("care-miss-action-m1"), "Given at 21:00");
   await userEvent.click(screen.getByTestId("care-miss-confirm-m1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/care/missed/m1/acknowledge", { reason: "Short-staffed", action_taken: "Given at 21:00" }));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("acknowledge", { reason: "Short-staffed", action_taken: "Given at 21:00" }));
 });
 
 test("a groom sees the miss but has no acknowledge control", async () => {

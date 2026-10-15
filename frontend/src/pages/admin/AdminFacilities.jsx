@@ -1,3 +1,4 @@
+import { useSearchParams } from "react-router-dom";
 /**
  * AdminFacilities — read-only cross-facility roster (Admin-4).
  *
@@ -6,7 +7,9 @@
  * strictly read-only per the locked plan (1a).
  */
 import React, { useEffect, useState } from "react";
-import { api, fmtDate } from "../../lib/api";
+import { api, activeBarn, fmtDate } from "../../lib/api";
+import { useAuth } from "../../context/AuthContext";
+import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { PLAN_ORDER } from "../../lib/subscriptionBilling";
 import UserStatusBadge from "./UserStatusBadge";
 import AdminFacilityDrawer from "./AdminFacilityDrawer";
@@ -26,6 +29,15 @@ const usageLabel = (used, limit) => {
 };
 
 export default function AdminFacilities() {
+  const {user}=useAuth();
+  const [params]=useSearchParams();
+  const key=JSON.stringify([user?.id,activeBarn?.get?.()||user?.barn_id||user?.primary_barn_id,user?.role,user?.platform_role,params.get("facility")]);
+  return user?.id ? <AdminFacilitiesBody key={key}/> : <p>Sign in to review facilities.</p>;
+}
+
+function AdminFacilitiesBody() {
+  const {capture,requestConfig,locked}=useOperationalContext();
+  const [params]=useSearchParams();
   const [items, setItems] = useState(null);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -35,7 +47,7 @@ export default function AdminFacilities() {
   const [tier, setTier] = useState("");
   const [cursor, setCursor] = useState(0);
   const [nextCursor, setNextCursor] = useState(null);
-  const [openBarnId, setOpenBarnId] = useState(null);
+  const [openBarnId, setOpenBarnId] = useState(params.get("facility"));
   // Admin-4b: bump when a mutation happens in the drawer so the
   // list re-renders with the updated status / name / etc.
   const [listTick, setListTick] = useState(0);
@@ -46,15 +58,17 @@ export default function AdminFacilities() {
   // — that satisfies `react-hooks/set-state-in-effect` without
   // changing what users see meaningfully.
   useEffect(() => {
+    if(locked)return;
+    const current=capture();
     let cancelled = false;
     const params = new URLSearchParams();
     if (q) params.set("q", q);
     if (tier) params.set("tier", tier);
     params.set("limit", "25");
     params.set("cursor", String(cursor));
-    api.get(`/admin/portal/facilities?${params.toString()}`)
+    api.get(`/admin/portal/facilities?${params.toString()}`,requestConfig)
       .then((r) => {
-        if (cancelled) return;
+        if (cancelled||!current()) return;
         setItems(r.data.items);
         setTotal(r.data.total);
         setNextCursor(r.data.next_cursor);
@@ -62,13 +76,14 @@ export default function AdminFacilities() {
         setLoading(false);
       })
       .catch((e) => {
-        if (cancelled) return;
+        if (cancelled||!current()) return;
         setErr(e?.response?.data?.detail || "Failed to load facilities.");
         setLoading(false);
       });
-    return () => { cancelled = true; setErr(null); };
-  }, [q, tier, cursor, listTick]);
+    return () => { cancelled = true; };
+  }, [q, tier, cursor, listTick,capture,requestConfig,locked]);
 
+  if(locked)return <p>Facility details are locked. Reopen in your current context.</p>;
   return (
     <div className="max-w-6xl mx-auto" data-testid="admin-facilities-page">
       <div className="mb-6">

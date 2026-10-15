@@ -1,3 +1,4 @@
+from core.trainer_billing_authority import pricing_disclosure
 """Personal dashboard totals and privacy; no external services or effects."""
 from datetime import date
 from types import SimpleNamespace
@@ -28,14 +29,21 @@ class Collection:
         async def to_list(length):
             self.lengths.append(length)
             return rows[:length]
-        return SimpleNamespace(to_list=to_list)
+        cursor = SimpleNamespace(to_list=to_list)
+        cursor.sort = lambda *_: cursor
+        return cursor
 
     async def find_one(self, query, projection):
         return next((r for r in self.rows if all(r.get(k) == v for k, v in query.items())), None)
 
 
 def client(user, rows):
-    db = SimpleNamespace(invoices=Collection(rows), barns=Collection([{"id": "barn", "name": "Test facility"}]), barn=Collection([]),
+    class Store(SimpleNamespace):
+        def __getitem__(self, key):
+            if not hasattr(self, key):
+                setattr(self, key, Collection([]))
+            return getattr(self, key)
+    db = Store(provider_invoices=Collection([]), trainer_package_purchases=Collection([]), invoices=Collection(rows), barns=Collection([{"id": "barn", "name": "Test facility"}]), barn=Collection([]),
                          users=Collection([{"id": "trainer", "barn_id": "barn", "full_name": "Training program"}]))
     app = FastAPI()
     app.include_router(build_router(db=db, get_current_user=lambda: user), prefix="/api")
@@ -60,7 +68,7 @@ def test_totals_use_every_scoped_invoice_and_per_invoice_fee_not_aggregate_fee()
 
 def test_overdue_calendar_day_and_program_groups():
     rows = [invoice(total=100, due_date="2026-10-12"), invoice(total=20, due_date="2026-10-13"),
-            invoice(total=10, created_by_user_id="trainer", created_by_role="trainer", due_date="2026-10-14")]
+            invoice(total=10, created_by_user_id="trainer", created_by_role="trainer", issuer_kind="trainer_program", accepted_pricing_disclosure=pricing_disclosure(1000,"USD"), trainer_program_id="trainer", financial_ledger={"version":"invoice-allocation-ledger-v1","currency":"USD","issued_cents":1000,"entries":[]}, due_date="2026-10-14")]
     result = summarize_invoices(rows, barn_id="barn", as_of=DAY)
     facility, trainer = result["groups"]
     assert facility["amount_due_cents"] == 12700
@@ -99,10 +107,10 @@ def test_denied_identity_never_queries_invoices(role, minor):
 
 def test_parent_only_sees_assigned_bills_and_issuer_name():
     c, _ = client({"id": "payer", "barn_id": "barn", "role": "parent"}, [
-        invoice(created_by_user_id="trainer", created_by_role="trainer"), invoice(owner_id="other-parent")])
+        invoice(), invoice(owner_id="other-parent")])
     result = c.get("/api/billing/my-summary").json()
     assert result["groups"][0]["invoice_count"] == 1
-    assert result["groups"][0]["issuer_name"] == "Training program"
+    assert result["groups"][0]["issuer_name"] == "Test facility"
 
 
 def test_no_bills_and_zero_balance_are_distinct_and_zero_has_no_fee():

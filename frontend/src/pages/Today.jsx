@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState, useCallback } from "react";
+import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { api } from "../lib/api";
 import {
   enqueueComplete, enqueueSkip, enqueueBulkComplete,
@@ -41,14 +42,19 @@ export default function Today() {
   const [optimistic, setOptimistic] = useState({});
   // Sync state map: { [task_id]: 'queued' | 'syncing' | 'failed' }
   const [queueState, setQueueState] = useState({});
+  const submissions = useRef(new Set());
+  const scope = useOperationalContext(() => { setData(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); submissions.current.clear(); });
 
+  const { capture, requestConfig } = scope;
   const reload = useCallback(async () => {
+    const current = capture(); if (!current()) return;
     setLoading(true);
     try {
       const [todayRes, horsesRes] = await Promise.all([
-        api.get("/tasks/today"),
-        api.get("/horses"),
+        api.get("/tasks/today", requestConfig),
+        api.get("/horses", requestConfig),
       ]);
+      if (!current()) return;
       setData(todayRes.data);
       const map = {};
       (horsesRes.data || []).forEach((h) => { map[h.id] = h; });
@@ -57,9 +63,9 @@ export default function Today() {
     } catch (e) {
       console.error(e);
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
-  }, []);
+  }, [capture, requestConfig]);
 
   useEffect(() => { reload(); }, [reload]);
 
@@ -119,16 +125,30 @@ export default function Today() {
     setOptimistic((s) => ({ ...s, [taskId]: status }));
   };
 
-  const onComplete = (task, options = {}) => {
-    applyOptimistic(task.id, "completed");
-    enqueueComplete(task.id, { outcome: "done", ...options });
-    toast.success(`${task.title} marked done`, { duration: 1500 });
+  const onComplete = async (task, options = {}) => {
+    if (scope.locked || submissions.current.has(task.id)) return false;
+    submissions.current.add(task.id); const current = scope.capture();
+    try {
+      await enqueueComplete(task.id, { outcome: "done", ...options });
+      if (!current()) return false;
+      applyOptimistic(task.id, "completed");
+      toast.success(`${task.title}: completion saved for synchronization`, { duration: 2200 });
+      return true;
+    } catch { if (current()) toast.error("The completion could not be saved. Keep this page open and try again."); return false; }
+    finally { submissions.current.delete(task.id); }
   };
 
-  const onSkip = (task) => {
-    applyOptimistic(task.id, "skipped");
-    enqueueSkip(task.id, { refused: false, reason: "Skipped from Today" });
-    toast(`${task.title} skipped`, { duration: 1500 });
+  const onSkip = async task => {
+    if (scope.locked || submissions.current.has(task.id)) return false;
+    submissions.current.add(task.id); const current = scope.capture();
+    try {
+      await enqueueSkip(task.id, { refused: false, reason: "Skipped from Today" });
+      if (!current()) return false;
+      applyOptimistic(task.id, "skipped");
+      toast(`${task.title}: skip saved for synchronization`, { duration: 2200 });
+      return true;
+    } catch { if (current()) toast.error("The skip could not be saved. Keep this page open and try again."); return false; }
+    finally { submissions.current.delete(task.id); }
   };
 
   const toggleSelect = (id) => {
@@ -139,17 +159,20 @@ export default function Today() {
     });
   };
 
-  const doBulkComplete = () => {
-    if (selected.size === 0) return;
-    const ids = Array.from(selected);
-    ids.forEach((id) => applyOptimistic(id, "completed"));
-    enqueueBulkComplete(ids, { shared_note: "Bulk completed via Today view" });
-    toast.success(`${ids.length} tasks marked done`, { duration: 1800 });
-    setSelected(new Set());
-    setBulkMode(false);
+  const doBulkComplete = async () => {
+    if (selected.size === 0 || scope.locked) return;
+    const ids = Array.from(selected); if (ids.some(id => submissions.current.has(id))) return;
+    ids.forEach(id => submissions.current.add(id)); const current = scope.capture();
+    try {
+      await enqueueBulkComplete(ids, { shared_note: "Bulk completed via Today view" });
+      if (!current()) return;
+      ids.forEach(id => applyOptimistic(id, "completed"));
+      toast.success(`${ids.length} completions saved for synchronization`, { duration: 2200 });
+      setSelected(new Set()); setBulkMode(false);
+    } catch { if (current()) toast.error("The selected completions could not be saved. Your selection is still here."); }
+    finally { ids.forEach(id => submissions.current.delete(id)); }
   };
 
-  // ── grouping + filtering with optimistic overlay ──────────────────
   const grouped = useMemo(() => {
     if (!data) return null;
     const out = {};
@@ -248,7 +271,7 @@ export default function Today() {
       {/* G1 WS-E (ES-FEAT-TASKS-013): tasks scheduled over a conflict, with the reason */}
       <ScheduleConflictsCard className="mb-6" />
       {/* G1 WS-E: missed care to acknowledge, horses on stall rest */}
-      <CareWatch />
+      <CareWatch recoveryMissId={new URLSearchParams(window.location.search).get("missId")} />
 
       {loading && !data ? (
         <div className="grid place-items-center py-24 text-equine-inkSoft text-[13px]">

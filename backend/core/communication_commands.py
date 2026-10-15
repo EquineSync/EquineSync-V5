@@ -1,0 +1,75 @@
+"""Stable online communications intents. Receipts contain no message bodies."""
+import hashlib
+import json
+import re
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
+from core.tenancy import resolve_barn_id
+
+
+def require_active(user):
+    if not user.get('id') or user.get('disabled') or any(str(user.get(k) or '').strip().lower() in {'disabled', 'deleted', 'suspended'} for k in ('status', 'account_status')):
+        raise HTTPException(403, 'This communication context is unavailable.')
+
+
+def request_key(user, request_id, action):
+    require_active(user)
+    if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{6,128}", request_id):
+        raise HTTPException(422, "request_id must be a stable identifier of 6 to 128 characters")
+    return hashlib.sha256(json.dumps([resolve_barn_id(user), user['id'], action, request_id]).encode()).hexdigest()
+
+
+def fingerprint(body):
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
+
+
+def receipt(user, request_id, action, body, resource_id, version=None):
+    return {'key': request_key(user, request_id, action), 'request_id': request_id, 'actor_id': user['id'],
+            'action': action, 'source_version': version, 'fingerprint': fingerprint(body), 'resource_id': resource_id}
+
+
+def existing_receipt(row, user, request_id, action, body=None):
+    key = request_key(user, request_id, action)
+    found = next((r for r in row.get('recovery_receipts', []) if r.get('key') == key), None)
+    if found and body is not None and found['fingerprint'] != fingerprint(body):
+        raise HTTPException(409, 'This request identifier belongs to different input')
+    return found
+
+
+async def send_message_once(db, user, body, request, *, new_id, compose):
+    request_id = body.pop('request_id', None)
+    if not request_id:
+        return await compose(db, user, body, request, new_id=new_id)
+    key = request_key(user, request_id, 'message')
+    claim = {'_id': key, 'barn_id': resolve_barn_id(user), 'actor_id': user['id'], 'fingerprint': fingerprint(body), 'state': 'pending'}
+    try:
+        await db.message_send_commands.insert_one(dict(claim))
+    except DuplicateKeyError:
+        existing = await db.message_send_commands.find_one({'_id': key})
+        if not existing or existing.get('fingerprint') != claim['fingerprint']:
+            raise HTTPException(409, 'This request identifier belongs to different input')
+        sent = await db.messages.find_one({'send_command_key': key, 'from_user_id': user['id'], 'barn_id': resolve_barn_id(user)}, {'_id': 0})
+        if sent:
+            from core.minor_communication import message_response_projection
+            return message_response_projection(sent)
+        raise HTTPException(409, {'code': 'command_pending', 'message': 'This send has already been attempted. Check its receipt; it will not be sent again.'})
+    try:
+        # Internal command identity is stamped only after the current guardian
+        # and recipient gates, before insertion. No guardian consent is cached.
+        result = await compose(db, user, {**body, 'send_command_key': key}, request, new_id=new_id)
+        await db.message_send_commands.update_one({'_id': key}, {'$set': {'state': 'completed', 'resource_id': result['id']}})
+        return result
+    except HTTPException as error:
+        await db.message_send_commands.update_one({'_id': key}, {'$set': {'state': 'rejected', 'status_code': error.status_code}})
+        raise
+
+
+async def message_receipt(db, user, request_id):
+    key = request_key(user, request_id, 'message')
+    sent = await db.messages.find_one({'send_command_key': key, 'from_user_id': user['id'], 'barn_id': resolve_barn_id(user)}, {'id': 1})
+    if sent:
+        return {'state': 'completed', 'result': {'id': sent['id']}}
+    claim = await db.message_send_commands.find_one({'_id': key, 'actor_id': user['id'], 'barn_id': resolve_barn_id(user)})
+    if not claim:
+        raise HTTPException(404, 'Receipt not found')
+    return {'state': 'rejected' if claim['state'] == 'rejected' else 'pending', 'message': 'The send was declined. Review the current recipient and guardian requirements before sending again.' if claim['state'] == 'rejected' else 'The send outcome is not yet confirmed.'}

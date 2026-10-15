@@ -36,8 +36,14 @@ OUT OF SCOPE for 1-A (lands in 1-B..1-E):
 """
 from __future__ import annotations
 
+from core import care_editor_commands
+
 from datetime import datetime, timezone
 import uuid
+import hashlib
+import json
+import re
+from pymongo.errors import DuplicateKeyError
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -966,7 +972,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     for section, section_body in updates.items()}
         now_iso = datetime.now(timezone.utc).isoformat()
         import uuid as _uuid
-        await db.horse_care_profiles.update_one(
+        await care_editor_commands.update_one(db, "horse_care_profiles",
             {"horse_id": horse_id},
             {"$set": {**{f"{s}.{k}": v for s, sb in updates.items() for k, v in sb.items()},
                       "updated_at": now_iso, "updated_by": user.get("id"), "barn_id": horse["barn_id"]},
@@ -1000,7 +1006,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             }
             await db.owner_updates.insert_one(update_doc)
             change["owner_update_id"] = update_doc["id"]
-            await db.care_plan_changes.update_one({"id": change["id"]}, {"$set": {"owner_update_id": update_doc["id"]}})
+            await care_editor_commands.update_one(db, "care_plan_changes", {"id": change["id"]}, {"$set": {"owner_update_id": update_doc["id"]}})
         change.pop("_id", None)
         return change
 
@@ -1067,7 +1073,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         now_iso = datetime.now(timezone.utc).isoformat()
         import uuid as _uuid
-        await db.horse_care_profiles.update_one(
+        await care_editor_commands.update_one(db, "horse_care_profiles",
             {"horse_id": horse_id},
             {"$set": {**updates, "updated_at": now_iso,
                       "updated_by": user.get("id"),
@@ -1164,7 +1170,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         sections = _validate_policy_sections((body or {}).get("sections"))
         now_iso = datetime.now(timezone.utc).isoformat()
         import uuid as _uuid
-        await db.horse_owner_visibility_policy.update_one(
+        await care_editor_commands.update_one(db, "horse_owner_visibility_policy",
             {"horse_id": horse_id},
             {"$set": {"sections": sections, "updated_at": now_iso,
                       "updated_by": user.get("id"),
@@ -1208,7 +1214,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not sections:
             raise HTTPException(422, "Template must contain at least one section.")
         now_iso = datetime.now(timezone.utc).isoformat()
-        await db.horse_owner_visibility_templates.update_one(
+        await care_editor_commands.update_one(db, "horse_owner_visibility_templates",
             {"barn_id": barn_id},
             {"$set": {"sections": sections, "updated_at": now_iso,
                       "updated_by": user.get("id")},
@@ -1260,7 +1266,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "One or more horses were not found.")
         now_iso = datetime.now(timezone.utc).isoformat()
         for horse_id in found_ids:
-            await db.horse_owner_visibility_policy.update_one(
+            await care_editor_commands.update_one(db, "horse_owner_visibility_policy",
                 {"horse_id": horse_id},
                 {"$set": {"sections": sections, "updated_at": now_iso,
                           "updated_by": user.get("id"),
@@ -1375,7 +1381,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, f"Field not editable: {bad[0]!r}")
         if body.get("status") and body["status"] not in _EQUIPMENT_STATUS:
             raise HTTPException(422, "status must be active|retired.")
-        r = await db.horse_equipment.update_one(
+        r = await care_editor_commands.update_one(db, "horse_equipment",
             {"id": equipment_id, "horse_id": horse_id,
              "barn_id": horse["barn_id"]},
             {"$set": {**body, "updated_at": datetime.now(timezone.utc).isoformat()}},
@@ -1428,6 +1434,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                           field_paths=sorted(body.keys()),
                           sensitivity="operational")
         return {"ok": True, "id": sp_id}
+
+    @router.get("/horse-ledger/{horse_id}/provider-catalog")
+    async def provider_catalog(horse_id: str, user=Depends(get_current_user)):
+        horse = await _load_horse_or_404(horse_id, user)
+        _require_mutator(user, horse)
+        items = await db.service_providers.find({"barn_id": horse["barn_id"], "status": {"$ne": "archived"}}, {"_id": 0, "id": 1, "name": 1, "category": 1}).sort("name", 1).to_list(1000)
+        return {"items": items}
 
     @router.post("/horse-ledger/{horse_id}/provider-assignments")
     async def add_assignment(horse_id: str, body: Dict[str, Any],
@@ -1484,7 +1497,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, "status must be active|archived.")
         if not await service_provider_user_exists(db, user, body.get("provider_user_id")):
             raise HTTPException(422, "provider_user_id must reference a same-barn provider user.")
-        r = await db.horse_provider_assignments.update_one(
+        r = await care_editor_commands.update_one(db, "horse_provider_assignments",
             {"id": assignment_id, "horse_id": horse_id,
              "barn_id": horse["barn_id"]},
             {"$set": {**body, "updated_at": datetime.now(timezone.utc).isoformat()}},
@@ -2161,7 +2174,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 event_type = "escalation_scheduled"
         if not updates:
             raise HTTPException(422, "No editable changes.")
-        await db.horse_ledger_alerts.update_one(
+        await care_editor_commands.update_one(db, "horse_ledger_alerts",
             {"id": alert_id}, {"$set": updates},
         )
         if event_type:
@@ -2548,18 +2561,42 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # _scrub_strings handles Stripe-shape redaction on every string.
         return _scrub_strings(payload)
 
+    def _owner_request_receipt_key(horse_id, user, request_id):
+        if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{12,128}", request_id):
+            raise HTTPException(422, "A valid owner request id is required.")
+        scope = [resolve_barn_id(user), user["id"], horse_id, request_id]
+        return hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode()).hexdigest()
+
+    async def _owner_request_actor(horse_id, user):
+        if (user.get("role") or "").strip().lower() not in {"horse_owner", "parent"}:
+            raise HTTPException(403, "Owner/guardian-only.")
+        horse = await _load_horse_for_owner_or_404(horse_id, user)
+        if user["id"] in (horse.get("removed_custodian_user_ids") or []):
+            raise HTTPException(404, "Not found.")
+        return horse
+
+    def _owner_request_ack(row, *, replayed=False):
+        # The existing command creates a service request, not a delivery job.
+        return {"ok": True, "id": row["id"], "request_created": True, "receipt_replayed": replayed,
+                "notification": {"status": "not_emitted", "reason": "owner_request_saved_only"}}
+
+    @router.get("/horse-ledger/{horse_id}/owner-service-requests/create-receipts/{request_id}")
+    async def owner_request_receipt(horse_id: str, request_id: str, user=Depends(get_current_user)):
+        horse = await _owner_request_actor(horse_id, user)
+        key = _owner_request_receipt_key(horse_id, user, request_id)
+        row = await db.service_requests.find_one({"_id": key, "horse_id": horse_id, "barn_id": horse["barn_id"], "owner_user_id": user["id"], "source": "owner_care_ledger"}, {"_id": 0, "create_request_hash": 0})
+        if not row:
+            # No row is not proof a previous in-flight request cannot finish.
+            return {"state": "unknown", "request_id": request_id, "request_created": None}
+        return _scrub_strings({"state": "complete", "request": _owner_request_projection(row), **_owner_request_ack(row, replayed=True)})
+
     @router.post("/horse-ledger/{horse_id}/owner-service-requests")
     async def create_owner_request(horse_id: str, body: Dict[str, Any],
                                    user=Depends(get_current_user)):
-        # Owner/guardian create. Staff/admin previewing the owner page
-        # does NOT get write access here.
-        role = (user.get("role") or "").strip().lower()
-        if role not in {"horse_owner", "parent"}:
-            raise HTTPException(403, "Owner/guardian-only.")
-        horse = await _load_horse_for_owner_or_404(horse_id, user)
+        horse = await _owner_request_actor(horse_id, user)
         if not isinstance(body, dict):
             raise HTTPException(422, "Body must be an object.")
-        allowed = {"request_type", "message", "preferred_contact"}
+        allowed = {"request_type", "message", "preferred_contact", "request_id"}
         bad = [k for k in body if k not in allowed]
         if bad:
             raise HTTPException(422, f"Field not editable: {bad[0]!r}")
@@ -2574,18 +2611,30 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, "message is required.")
         if len(msg) > _OWNER_MSG_MAX:
             raise HTTPException(422, f"message too long (max {_OWNER_MSG_MAX}).")
+        request_id = body.get("request_id")
+        receipt_key = _owner_request_receipt_key(horse_id, user, request_id) if request_id is not None else None
+        payload_hash = hashlib.sha256(json.dumps({key: value for key, value in body.items() if key != "request_id"}, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+        receipt_scope = {"_id": receipt_key, "horse_id": horse_id, "barn_id": horse["barn_id"], "owner_user_id": user["id"], "source": "owner_care_ledger"}
+        def existing_receipt(row):
+            if not row or row.get("create_request_hash") != payload_hash:
+                raise HTTPException(409, "This owner request id belongs to different input.")
+            return _owner_request_ack(row, replayed=True)
+        if receipt_key:
+            previous = await db.service_requests.find_one(receipt_scope)
+            if previous:
+                return existing_receipt(previous)
         # Rate-limit: 5 per (owner, horse) per rolling 1h.
         cutoff = datetime.now(timezone.utc).timestamp() - _OWNER_RATE_WINDOW_S
         cutoff_iso = datetime.fromtimestamp(cutoff, tz=timezone.utc).isoformat()
         recent = await db.service_requests.count_documents({
             "source": "owner_care_ledger",
-            "owner_user_id": user["id"], "horse_id": horse_id,
+            "owner_user_id": user["id"], "horse_id": horse_id, "barn_id": horse["barn_id"],
             "created_at": {"$gte": cutoff_iso},
         })
         if recent >= _OWNER_RATE_CAP:
             raise HTTPException(429, "Too many requests. Please try again later.")
         now_iso = datetime.now(timezone.utc).isoformat()
-        rid = f"osr_{uuid.uuid4().hex[:24]}"
+        rid = f"osr_{receipt_key[:32]}" if receipt_key else f"osr_{uuid.uuid4().hex[:24]}"
         doc = {
             "id": rid,
             "source": "owner_care_ledger",
@@ -2599,8 +2648,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "resolved_at": None, "resolved_by_user_id": None,
             "staff_note": None,
         }
-        await db.service_requests.insert_one(doc)
-        return {"ok": True, "id": rid}
+        if receipt_key:
+            doc.update(_id=receipt_key, create_request_hash=payload_hash, request_id=request_id)
+        await _owner_request_actor(horse_id, user)  # current relationship before insert
+        try:
+            await db.service_requests.insert_one(doc)
+        except DuplicateKeyError:
+            if not receipt_key:
+                raise
+            return existing_receipt(await db.service_requests.find_one(receipt_scope))
+        return _owner_request_ack(doc)
 
     @router.get("/horse-ledger/{horse_id}/owner-service-requests")
     async def list_owner_requests(horse_id: str, user=Depends(get_current_user)):
@@ -2684,7 +2741,32 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not updates:
             raise HTTPException(422, "No editable changes.")
         updates["updated_at"] = datetime.now(timezone.utc).isoformat()
-        await db.service_requests.update_one({"id": rid}, {"$set": updates})
+        await care_editor_commands.update_one(db, "service_requests", {"id": rid}, {"$set": updates})
         return {"ok": True}
 
+    # Registered raw editors invoke the same domain validation and writes.
+    from core import care_editor_commands as editors
+    for name in ("plan_change", "profile", "equipment", "provider", "assignment", "visibility", "visibility_template", "alert_close", "owner_status"):
+        editors.register_source(router, db, get_current_user, name)
+    async def validate_profile_editor(body, user, context):
+        _validate_care_profile_body(body.get("sections") if context["adapter"] == "care_editor_plan_change" else body)
+        if context["adapter"] == "care_editor_plan_change" and not str(body.get("reason") or "").strip(): raise HTTPException(422, "A reason is required.")
+        if context["adapter"] == "care_editor_profile" and set(body) != {context["record_id"]}: raise HTTPException(422, "This draft belongs to a different care section.")
+    async def validate_policy_editor(body, user, context):
+        _validate_policy_sections(body.get("sections"))
+    editors.bind(router, db, get_current_user, "plan_change", "save", create_care_plan_change, arguments={"horse_id": "subject_id"}, validator=validate_profile_editor)
+    editors.bind(router, db, get_current_user, "profile", "save", patch_care_profile, arguments={"horse_id": "subject_id"}, validator=validate_profile_editor)
+    editors.bind(router, db, get_current_user, "equipment", "create", add_equipment, arguments={"horse_id": "subject_id"})
+    editors.bind(router, db, get_current_user, "equipment", "update", patch_equipment, arguments={"horse_id": "subject_id", "equipment_id": "record_id"})
+    editors.bind(router, db, get_current_user, "provider", "create", add_provider, arguments={"horse_id": "subject_id"})
+    editors.bind(router, db, get_current_user, "assignment", "create", add_assignment, arguments={"horse_id": "subject_id"})
+    editors.bind(router, db, get_current_user, "assignment", "update", patch_assignment, arguments={"horse_id": "subject_id", "assignment_id": "record_id"})
+    editors.bind(router, db, get_current_user, "visibility", "save", put_visibility_policy, arguments={"horse_id": "subject_id"}, validator=validate_policy_editor)
+    editors.bind(router, db, get_current_user, "visibility_template", "save", put_owner_visibility_template, validator=validate_policy_editor)
+    editors.bind(router, db, get_current_user, "visibility_template", "apply", apply_owner_visibility_template, project_result=lambda row: {"ok": row["ok"], "applied_count": row["applied_count"]})
+    editors.bind(router, db, get_current_user, "alert_close", "close", patch_alert, arguments={"horse_id": "subject_id", "alert_id": "record_id"})
+    editors.bind(router, db, get_current_user, "owner_status", "update", patch_owner_request, arguments={"horse_id": "subject_id", "rid": lambda body, ctx: body.get("request_id")}, body_transform=lambda body, ctx: {"status": body.get("status")})
+
+    from core.service_editor_commands import register_owner as register_owner_portal_editor
+    register_owner_portal_editor(router,db,get_current_user,create_owner_request,owner_request_receipt)
     return router

@@ -1,8 +1,9 @@
 // FD-2026-10-05-50: one sign-in, several barns. Shown only to a person who
 // belongs to more than one. Choosing a barn reloads the app in it; the server
 // checks the membership on every request.
-import React from "react";
+import React, { useState } from "react";
 import { activeBarn } from "../lib/api";
+import { requestRecoveryLeave, sealRecovery } from "../lib/recoveryLifecycle";
 
 const label = (v) => String(v || "").replace(/_/g, " ");
 
@@ -18,22 +19,27 @@ export const eligibleBarnContexts = (user) => {
   });
 };
 
-export const activateBarnContext = (barnId) => {
+export const activateBarnContext = (barnId) => requestRecoveryLeave(async () => {
+  if (!await sealRecovery()) throw new Error("Private recovery needs attention before changing workspaces.");
   activeBarn.set(barnId);
   window.location.assign("/dashboard");
-};
+  return true;
+});
 
 export default function BarnSwitcher({ user }) {
+  const [error, setError] = useState(null);
   const barns = eligibleBarnContexts(user);
   if (barns.length < 2) return null;
   const current = barns.find((b) => b.active) || barns.find((b) => b.home);
-  const choose = (barnId) => {
+  const choose = async (barnId) => {
     const target = barns.find((b) => b.barn_id === barnId);
     if (!target || target.active) return;
     // The home barn is stored too: the server treats it as "no switch", and
     // the stored choice is what lets a platform admin land in the barn's
     // role dashboard instead of the platform one (lib/roleLanding).
-    activateBarnContext(target.barn_id);
+    setError(null);
+    try { await activateBarnContext(target.barn_id); }
+    catch { setError("Your unfinished work needs attention before switching workspaces."); }
   };
   return (
     <label className="block px-3 pb-2" data-testid="barn-switcher">
@@ -46,6 +52,7 @@ export default function BarnSwitcher({ user }) {
           </option>
         ))}
       </select>
+      {error && <div role="alert" className="text-sm text-white mt-2">{error}</div>}
     </label>
   );
 }

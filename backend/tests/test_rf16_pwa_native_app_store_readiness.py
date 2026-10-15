@@ -154,3 +154,16 @@ def test_rf16_proof_code_does_not_mutate_external_state():
     ]
     for token in forbidden_tokens:
         assert token not in joined
+
+def test_rf16_private_journal_does_not_hide_native_background_or_other_storage(tmp_path):
+    from core.rf16_pwa_native_app_store_readiness import ABSENCE_CHECKS, _evaluate_absence_check
+    check = next(row for row in ABSENCE_CHECKS if row.key == "broad_offline_native_absent")
+    journal = tmp_path / "frontend/src/lib/protectedDraftJournal.js"
+    journal.parent.mkdir(parents=True)
+    journal.write_text("indexedDB.open('private-journal'); createObjectStore('ciphertext')")
+    assert _evaluate_absence_check(tmp_path, check)["status"] == "absent"
+    journal.write_text("indexedDB.open('private-journal'); BGTaskScheduler")
+    assert _evaluate_absence_check(tmp_path, check)["status"] == "present"
+    journal.write_text("indexedDB.open('private-journal')")
+    (journal.parent / "unreviewedCache.js").write_text("indexedDB.open('all-horses')")
+    assert _evaluate_absence_check(tmp_path, check)["status"] == "present"

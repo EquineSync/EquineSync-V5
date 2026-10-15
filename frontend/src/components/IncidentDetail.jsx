@@ -2,6 +2,8 @@
 // incident, who to call now, the escalation steps taken, and the evidence
 // (append-only, hashed, sealable). Staff escalate and add evidence; a
 // manager or trainer resolves and preserves.
+import useCareEditor from "../hooks/useCareEditor";
+import CareEditorStatus from "./CareEditorStatus";
 import React, { useCallback, useEffect, useState } from "react";
 import { Phone, ShieldCheck, ArrowUpRight, CheckCircle2, Paperclip } from "lucide-react";
 import { toast } from "sonner";
@@ -27,15 +29,21 @@ export default function IncidentDetail({ incidentId, onChanged }) {
   const [busy, setBusy] = useState("");
   const [authorization, setAuthorization] = useState(null);
 
-  const load = useCallback(() => api.get(`/incidents/${incidentId}`).then((r) => { setData(r.data); setError(null); })
-    .catch((err) => setError(err?.response?.data?.detail || "Could not load the incident.")), [incidentId]);
+  const editor = useCareEditor({ name: "incident", subjectId: incidentId,
+    form: { level, note, resolution, evKind, evText },
+    setForm: saved => { setLevel(saved.level || "manager"); setNote(saved.note || ""); setResolution(saved.resolution || ""); setEvKind(saved.evKind || "statement"); setEvText(saved.evText || ""); },
+    label: "Incident actions and evidence", onSuccess: async () => { await load(); onChanged?.(); }, onLock: () => { setData(null); setAuthorization(null); } });
+  const read = editor.read;
+  const load = useCallback(() => read(`/incidents/${incidentId}`).then((r) => { setData(r.data); setError(null); })
+    .catch((err) => setError(err?.response?.data?.detail || "Could not load the incident.")), [incidentId, read]);
   useEffect(() => { load(); }, [load]);
   // G1 WS-E (HLF-116): the owner's emergency vet authorization, read here where the vet decision is made
-  useEffect(() => { if (data?.horse_id) api.get(`/horses/${data.horse_id}/emergency-authorization`).then((r) => setAuthorization(r.data)).catch(() => setAuthorization(null)); }, [data?.horse_id]);
+  useEffect(() => { if (data?.horse_id) read(`/horses/${data.horse_id}/emergency-authorization`).then((r) => setAuthorization(r.data)).catch(() => setAuthorization(null)); }, [data?.horse_id, read]);
 
   const act = async (key, fn, okText) => {
+    if (editor.disabled) return;
     setBusy(key);
-    try { await fn(); toast.success(okText); await load(); onChanged?.(); }
+    try { if (!await fn()) return; toast.success(okText); await load(); onChanged?.(); }
     catch (err) { toast.error(err?.response?.data?.detail || "That did not go through."); }
     finally { setBusy(""); }
   };
@@ -47,6 +55,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
 
   return (
     <div className="mt-4 grid grid-cols-1 lg:grid-cols-3 gap-4" data-testid={`incident-detail-${incidentId}`}>
+      <div className="lg:col-span-3"><CareEditorStatus editor={editor} /></div>
       <section className="rounded-xl border border-equine-hairline bg-equine-soft/40 p-4" data-testid="incident-emergency-contacts">
         <div className="label-eyebrow mb-2 flex items-center gap-2"><Phone className="w-3.5 h-3.5" /> Who to call</div>
         {data.horse_id && authorization && (
@@ -78,19 +87,19 @@ export default function IncidentDetail({ incidentId, onChanged }) {
           ))}
         {!resolved && (
           <div className="mt-2 space-y-2">
-            <select value={level} onChange={(e) => setLevel(e.target.value)} data-testid="incident-escalate-level" className={input}>
+            <select disabled={editor.busy || editor.pending || editor.locked} value={level} onChange={(e) => setLevel(e.target.value)} data-testid="incident-escalate-level" className={input}>
               {(data.escalation_levels || []).map((l) => <option key={l} value={l}>{humanize(l)}</option>)}
             </select>
-            <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why, and what you need" data-testid="incident-escalate-note" className={input} />
-            <button type="button" disabled={busy === "escalate"} onClick={() => act("escalate", () => api.post(`/incidents/${incidentId}/escalate`, { level, note }).then(() => setNote("")), "Escalated; managers notified")} data-testid="incident-escalate-submit" className="btn-primary text-[12px] !py-2 w-full disabled:opacity-50">Escalate</button>
+            <input disabled={editor.busy || editor.pending || editor.locked} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why, and what you need" data-testid="incident-escalate-note" className={input} />
+            <button type="button" disabled={busy === "escalate" || editor.disabled} onClick={() => act("escalate", () => editor.execute("escalate", { level, note }).then(result => { if (result) setNote(""); return result; }), "Escalated; managers notified")} data-testid="incident-escalate-submit" className="btn-primary text-[12px] !py-2 w-full disabled:opacity-50">Escalate</button>
           </div>
         )}
         {resolved ? (
           <div className="mt-3 text-[13px] text-equine-platinum/70" data-testid="incident-resolution"><CheckCircle2 className="w-3.5 h-3.5 inline mr-1 text-equine-sage" />Resolved {when(data.resolved_at)}{data.resolved_by_name ? ` by ${data.resolved_by_name}` : ""}: {data.resolution}</div>
         ) : canResolve && (
           <div className="mt-3 space-y-2">
-            <input value={resolution} onChange={(e) => setResolution(e.target.value)} placeholder="How it was resolved" data-testid="incident-resolve-text" className={input} />
-            <button type="button" disabled={!resolution.trim() || busy === "resolve"} onClick={() => act("resolve", () => api.post(`/incidents/${incidentId}/resolve`, { resolution: resolution.trim() }), "Incident resolved")} data-testid="incident-resolve-submit" className="btn-secondary text-[12px] !py-2 w-full disabled:opacity-40">Mark resolved</button>
+            <input disabled={editor.busy || editor.pending || editor.locked} value={resolution} onChange={(e) => setResolution(e.target.value)} placeholder="How it was resolved" data-testid="incident-resolve-text" className={input} />
+            <button type="button" disabled={!resolution.trim() || busy === "resolve" || editor.disabled} onClick={() => act("resolve", () => editor.execute("resolve", { resolution: resolution.trim() }), "Incident resolved")} data-testid="incident-resolve-submit" className="btn-secondary text-[12px] !py-2 w-full disabled:opacity-40">Mark resolved</button>
           </div>
         )}
       </section>
@@ -110,14 +119,14 @@ export default function IncidentDetail({ incidentId, onChanged }) {
             </div>
           ))}
         <div className="mt-2 space-y-2">
-          <select value={evKind} onChange={(e) => { setEvKind(e.target.value); setEvText(""); }} data-testid="incident-evidence-kind" className={input}>
+          <select disabled={editor.busy || editor.pending || editor.locked} value={evKind} onChange={(e) => { setEvKind(e.target.value); setEvText(""); }} data-testid="incident-evidence-kind" className={input}>
             <option value="statement">Statement</option><option value="link">Link (photo, video, file)</option>
           </select>
-          <textarea rows={2} value={evText} onChange={(e) => setEvText(e.target.value)} placeholder={evKind === "link" ? "https://…" : "What you saw, in your own words"} data-testid="incident-evidence-text" className={input} />
+          <textarea disabled={editor.busy || editor.pending || editor.locked} rows={2} value={evText} onChange={(e) => setEvText(e.target.value)} placeholder={evKind === "link" ? "https://…" : "What you saw, in your own words"} data-testid="incident-evidence-text" className={input} />
           <div className="flex gap-2">
-            <button type="button" disabled={!evText.trim() || busy === "evidence"} onClick={() => act("evidence", () => api.post(`/incidents/${incidentId}/evidence`, evKind === "link" ? { kind: "link", url: evText.trim() } : { kind: "statement", text: evText.trim() }).then(() => setEvText("")), "Evidence recorded")} data-testid="incident-evidence-submit" className="btn-primary text-[12px] !py-2 flex-1 disabled:opacity-40">Add evidence</button>
+            <button type="button" disabled={!evText.trim() || busy === "evidence" || editor.disabled} onClick={() => act("evidence", () => editor.execute("evidence", evKind === "link" ? { kind: "link", url: evText.trim() } : { kind: "statement", text: evText.trim() }).then(result => { if (result) setEvText(""); return result; }), "Evidence recorded")} data-testid="incident-evidence-submit" className="btn-primary text-[12px] !py-2 flex-1 disabled:opacity-40">Add evidence</button>
             {canResolve && !data.preserved_at && (
-              <button type="button" disabled={busy === "preserve"} onClick={() => act("preserve", () => api.post(`/incidents/${incidentId}/preserve`), "Evidence preserved and sealed")} data-testid="incident-preserve" className="btn-secondary text-[12px] !py-2 disabled:opacity-50" title="Seal the evidence as it stands with a hash">Preserve</button>
+              <button type="button" disabled={busy === "preserve" || editor.disabled} onClick={() => act("preserve", () => editor.execute("preserve", {}), "Evidence preserved and sealed")} data-testid="incident-preserve" className="btn-secondary text-[12px] !py-2 disabled:opacity-50" title="Seal the evidence as it stands with a hash">Preserve</button>
             )}
           </div>
           <div className="text-[11.5px] text-equine-platinum/50">Evidence cannot be edited or deleted. Each entry is hashed with who recorded it and when.</div>

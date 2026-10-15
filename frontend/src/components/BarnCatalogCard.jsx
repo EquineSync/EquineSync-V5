@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { api, money } from "../lib/api";
+import useFinanceEditor from "../hooks/useFinanceEditor";
+import FinanceRecovery from "./FinanceRecovery";
 import { Card, StatusPill } from "./Primitives";
 
 // Barn service catalogue (approved 27 Sep 2026): what the barn sells, by name,
@@ -14,22 +16,29 @@ export default function BarnCatalogCard({ onChange }) {
   const [draft, setDraft] = useState({ description: "", unit_amount: "", billing_kind: "recurring", board: false });
   const [editing, setEditing] = useState({});
   const [busy, setBusy] = useState(false);
+  const privateForm = useMemo(() => ({ draft, editing }), [draft, editing]);
+  const editor = useFinanceEditor({ adapter: "finance_catalog", form: privateForm,
+    emptyForm: { draft: { description: "", unit_amount: "", billing_kind: "recurring", board: false }, editing: {} },
+    setForm: (value) => { setDraft(value.draft); setEditing(value.editing); }, label: "Services and prices", retainOnSuccess: () => true,
+    onLock: () => setItems(null), onSuccess: () => after() });
 
-  const load = () => api.get("/billing/catalog?include_inactive=true")
-    .then((r) => setItems(Array.isArray(r.data) ? r.data : []))
-    .catch(() => setItems([]));
-  useEffect(() => { load(); }, []);
+  const { capture, requestConfig, setError: setRecoveryError } = editor;
+  const load = useCallback(() => { const current = capture(); return api.get("/billing/catalog?include_inactive=true", requestConfig)
+    .then((r) => { if (current()) setItems(Array.isArray(r.data) ? r.data : []); })
+    .catch(() => { if (current()) setRecoveryError("The catalogue could not be loaded."); }); }, [capture, requestConfig, setRecoveryError]);
+  useEffect(() => { load(); }, [load]);
 
   const after = async () => { await load(); onChange?.(); };
   const fail = (err, fallback) => toast.error(err?.response?.data?.detail || fallback);
 
   const add = async (e) => {
     e.preventDefault();
-    if (!draft.description.trim() || !(Number(draft.unit_amount) > 0)) { toast.error("Give the item a name and a price."); return; }
+    if (!draft.description.trim() || !/^\d+(?:\.\d{1,2})?$/.test(draft.unit_amount) || !(Number(draft.unit_amount) > 0)) { toast.error("Give the item a name and a price."); return; }
     setBusy(true);
     try {
       const isBoard = draft.board && draft.billing_kind === "recurring";
-      await api.post("/billing/catalog", { description: draft.description.trim(), unit_amount: Number(draft.unit_amount), billing_kind: draft.billing_kind, ...(isBoard ? { category: "board" } : {}) });
+      const result = await editor.execute("create", { payload: { description: draft.description.trim(), unit_amount: Number(draft.unit_amount), billing_kind: draft.billing_kind, ...(isBoard ? { category: "board" } : {}) } });
+      if (!result) return;
       toast.success(`${draft.description.trim()} added to the catalogue`);
       setDraft({ description: "", unit_amount: "", billing_kind: draft.billing_kind, board: draft.board });
       await after();
@@ -38,9 +47,9 @@ export default function BarnCatalogCard({ onChange }) {
 
   const savePrice = async (item) => {
     const value = Number(editing[item.id]);
-    if (!(value > 0)) { toast.error("Enter a price above zero."); return; }
+    if (!/^\d+(?:\.\d{1,2})?$/.test(editing[item.id]) || !(value > 0)) { toast.error("Enter a price above zero."); return; }
     try {
-      await api.patch(`/billing/catalog/${item.id}`, { unit_amount: value });
+      if (!await editor.execute("update", { target_id: item.id, payload: { unit_amount: value } })) return;
       toast.success(`${item.description} is now ${money(value)}. Invoices generated from now on use the new price.`);
       setEditing((e) => { const n = { ...e }; delete n[item.id]; return n; });
       await after();
@@ -49,16 +58,19 @@ export default function BarnCatalogCard({ onChange }) {
 
   const setActive = async (item, active) => {
     try {
-      await api.patch(`/billing/catalog/${item.id}`, { active });
+      if (!await editor.execute("update", { target_id: item.id, payload: { active } })) return;
       toast.success(active ? `${item.description} restored` : `${item.description} retired. Existing charges keep their stored price.`);
       await after();
     } catch (err) { fail(err, "Could not update the item."); }
   };
 
   const input = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-[13.5px] min-h-[40px]";
+  if (editor.locked) return <p>Protected price inputs are locked. Reopen after signing in.</p>;
   return (
     <Card className="mb-8" data-testid="barn-catalog">
       <h2 className="font-display text-2xl mb-1">Services &amp; prices</h2>
+      <FinanceRecovery editor={editor} />
+      <fieldset disabled={editor.disabled}>
       <div className="text-[12.5px] text-equine-inkMuted mb-4">What this barn bills for. Owners see these names on their invoices.</div>
 
       {items === null && <div className="text-[13px] text-equine-inkSoft py-4">Loading…</div>}
@@ -70,7 +82,7 @@ export default function BarnCatalogCard({ onChange }) {
           {item.category === "board" && <StatusPill tone="success" data-testid={`catalog-board-${item.id}`}>Board level</StatusPill>}
           {editing[item.id] !== undefined ? (
             <>
-              <input type="number" min="0.01" step="0.01" value={editing[item.id]} onChange={(e) => setEditing({ ...editing, [item.id]: e.target.value })} className={`${input} w-28`} aria-label={`New price for ${item.description}`} data-testid={`catalog-price-input-${item.id}`} />
+              <input type="text" inputMode="decimal" value={editing[item.id]} onChange={(e) => setEditing({ ...editing, [item.id]: e.target.value })} className={`${input} w-28`} aria-label={`New price for ${item.description}`} data-testid={`catalog-price-input-${item.id}`} />
               <button type="button" className="btn-primary !py-1.5 !px-3 text-[12.5px]" onClick={() => savePrice(item)} data-testid={`catalog-price-save-${item.id}`}>Save</button>
               <button type="button" className="text-[12.5px] text-equine-inkMuted underline" onClick={() => setEditing((e) => { const n = { ...e }; delete n[item.id]; return n; })}>Cancel</button>
             </>
@@ -86,7 +98,7 @@ export default function BarnCatalogCard({ onChange }) {
 
       <form onSubmit={add} className="mt-4 flex items-center gap-2 flex-wrap" data-testid="catalog-add-form">
         <input value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} placeholder="Name (e.g. Stall board, Blanketing)" className={`${input} flex-1 min-w-[200px]`} data-testid="catalog-add-name" />
-        <input type="number" min="0.01" step="0.01" value={draft.unit_amount} onChange={(e) => setDraft({ ...draft, unit_amount: e.target.value })} placeholder="Price (USD)" className={`${input} w-32`} data-testid="catalog-add-price" />
+        <input type="text" inputMode="decimal" value={draft.unit_amount} onChange={(e) => setDraft({ ...draft, unit_amount: e.target.value })} placeholder="Price (USD)" className={`${input} w-32`} data-testid="catalog-add-price" />
         <select value={draft.billing_kind} onChange={(e) => setDraft({ ...draft, billing_kind: e.target.value })} className={input} aria-label="Billing kind" data-testid="catalog-add-kind">
           <option value="recurring">Monthly</option>
           <option value="per_occurrence">Per occurrence</option>
@@ -99,6 +111,7 @@ export default function BarnCatalogCard({ onChange }) {
         )}
         <button type="submit" disabled={busy} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="catalog-add-submit">Add to catalogue</button>
       </form>
+      </fieldset>
     </Card>
   );
 }

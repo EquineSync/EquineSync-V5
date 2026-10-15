@@ -1,5 +1,15 @@
 // G1 WS-E (ES-FEAT-IDENTITY-012): a manager delegates a capability to a named person for a window with a reason.
 import React from "react";
+const mockAccessExecute = jest.fn();
+const mockAccessForms = {};
+jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => {
+  mockAccessForms[options.name] = options;
+  return { disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, read: require("../lib/api").api.get,
+    guardLeave: action => action(), execute: async (action, data) => { const result = await mockAccessExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
+  };
+} }));
+beforeEach(() => { mockAccessExecute.mockReset(); mockAccessExecute.mockResolvedValue({ data: { ok: true } }); });
+
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
@@ -20,8 +30,8 @@ test("delegates incident resolution to a groom until a date, with a reason", asy
   fireEvent.change(screen.getByTestId("delegation-until"), { target: { value: "2026-10-01T18:00" } });
   fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
   fireEvent.click(screen.getByTestId("delegation-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations", expect.objectContaining({ to_user_id: "g1", capabilities: ["incident:resolve"], reason: "Show weekend" })));
-  expect(api.post.mock.calls[0][1].ends_at).toMatch(/^2026-10-0/);
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("grant", expect.objectContaining({ to_user_id: "g1", capabilities: ["incident:resolve"], reason: "Show weekend" })));
+  expect(mockAccessExecute.mock.calls[0][1].ends_at).toMatch(/^2026-10-0/);
 });
 
 test("a groom sees what was delegated to them and no form", async () => {

@@ -11,10 +11,11 @@ import {
   UserRound,
 } from "lucide-react";
 import HorseshoeIcon from "../components/icons/HorseshoeIcon";
-import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
 import { resolvePostLoginPath } from "../lib/roleLanding";
-import { api } from "../lib/api";
+import { activeBarn, api } from "../lib/api";
+import useRoleProfileRecovery from "../hooks/useRoleProfileRecovery";
+import RoleProfileRecoveryStatus from "../components/RoleProfileRecoveryStatus";
 
 const RIDER_EXPERIENCE_LEVELS = [
   ["", "Select experience"],
@@ -423,19 +424,22 @@ function StaffHome({ user }) {
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
   const pulse = useTodayPulse();
+  const editor = useRoleProfileRecovery({ kind: "staff", endpoint: "/staff-intake/profile", user,
+    empty: emptyStaffProfile, profile, setProfile, setCompletion, loading, error: err, setSaving, onSubmit: () => save() });
 
   useEffect(() => {
     let alive = true;
+    const attempt = editor.generation.current;
     api
-      .get("/staff-intake/profile")
+      .get("/staff-intake/profile", editor.requestConfig)
       .then((r) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         setProfile({ ...emptyStaffProfile, ...r.data });
         setCompletion(r.data?.completion || { percent: 0, missing_fields: [] });
         setErr("");
       })
       .catch((e) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         if (isMissingIntakeProfile(e)) {
           setProfile({ ...emptyStaffProfile });
           setCompletion(emptyCompletion);
@@ -445,10 +449,10 @@ function StaffHome({ user }) {
         setErr(e?.response?.data?.detail || "Could not load staff intake.");
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (alive && attempt === editor.generation.current) setLoading(false);
       });
     return () => { alive = false; };
-  }, []);
+  }, [editor.generation, editor.requestConfig]);
 
   const setField = (field, value) => {
     setProfile((p) => ({ ...p, [field]: value }));
@@ -465,9 +469,7 @@ function StaffHome({ user }) {
   };
 
   const save = async () => {
-    setSaving(true);
-    try {
-      const payload = {
+    const payload = {
         preferred_name: profile.preferred_name || null,
         preferred_contact: profile.preferred_contact || null,
         availability_notes: profile.availability_notes || null,
@@ -477,15 +479,7 @@ function StaffHome({ user }) {
         emergency_contact_preference: profile.emergency_contact_preference || null,
         notes: profile.notes || null,
       };
-      const { data } = await api.patch("/staff-intake/profile", payload);
-      setProfile({ ...emptyStaffProfile, ...data });
-      setCompletion(data?.completion || { percent: 0, missing_fields: [] });
-      toast.success("Staff intake saved");
-    } catch (e) {
-      toast.error(e?.response?.data?.detail || "Could not save staff intake");
-    } finally {
-      setSaving(false);
-    }
+    return editor.save(payload);
   };
 
   return (
@@ -512,12 +506,13 @@ function StaffHome({ user }) {
             </div>
           </div>
 
+          <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
             <div className="text-equine-platinum/60 text-[13px] py-10">Loading staff intake...</div>
           ) : err ? (
             <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
           ) : (
-            <div className="space-y-5">
+            <fieldset className="space-y-5" disabled={saving || Boolean(editor.pendingSave) || editor.locked}>
               <div className="grid md:grid-cols-2 gap-4">
                 <label className="block">
                   <span className="label-eyebrow">Preferred name</span>
@@ -630,14 +625,14 @@ function StaffHome({ user }) {
               <button
                 type="button"
                 onClick={save}
-                disabled={saving}
+                disabled={saving || Boolean(editor.pendingSave) || editor.locked}
                 data-testid="staff-intake-save"
                 className="btn-primary inline-flex items-center gap-2"
               >
                 <Sparkles className="w-4 h-4" />
                 {saving ? "Saving..." : "Save Staff Intake"}
               </button>
-            </div>
+            </fieldset>
           )}
         </section>
 
@@ -671,19 +666,22 @@ function ManagerHome({ user }) {
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
   const pulse = useTodayPulse();
+  const editor = useRoleProfileRecovery({ kind: "manager", endpoint: "/manager-intake/profile", user,
+    empty: emptyManagerProfile, profile, setProfile, setCompletion, loading, error: err, setSaving, onSubmit: () => save() });
 
   useEffect(() => {
     let alive = true;
+    const attempt = editor.generation.current;
     api
-      .get("/manager-intake/profile")
+      .get("/manager-intake/profile", editor.requestConfig)
       .then((r) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         setProfile({ ...emptyManagerProfile, ...r.data });
         setCompletion(r.data?.completion || { percent: 0, missing_fields: [] });
         setErr("");
       })
       .catch((e) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         if (isMissingIntakeProfile(e)) {
           setProfile({ ...emptyManagerProfile });
           setCompletion(emptyCompletion);
@@ -693,10 +691,10 @@ function ManagerHome({ user }) {
         setErr(e?.response?.data?.detail || "Could not load manager intake.");
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (alive && attempt === editor.generation.current) setLoading(false);
       });
     return () => { alive = false; };
-  }, []);
+  }, [editor.generation, editor.requestConfig]);
 
   const setField = (field, value) => {
     setProfile((p) => ({ ...p, [field]: value }));
@@ -713,9 +711,7 @@ function ManagerHome({ user }) {
   };
 
   const save = async () => {
-    setSaving(true);
-    try {
-      const payload = {
+    const payload = {
         preferred_name: profile.preferred_name || null,
         preferred_contact: profile.preferred_contact || null,
         operations_focus: profile.operations_focus || [],
@@ -727,15 +723,7 @@ function ManagerHome({ user }) {
         emergency_operations_notes: profile.emergency_operations_notes || null,
         notes: profile.notes || null,
       };
-      const { data } = await api.patch("/manager-intake/profile", payload);
-      setProfile({ ...emptyManagerProfile, ...data });
-      setCompletion(data?.completion || { percent: 0, missing_fields: [] });
-      toast.success("Manager intake saved");
-    } catch (e) {
-      toast.error(e?.response?.data?.detail || "Could not save manager intake");
-    } finally {
-      setSaving(false);
-    }
+    return editor.save(payload);
   };
 
   return (
@@ -762,12 +750,13 @@ function ManagerHome({ user }) {
             </div>
           </div>
 
+          <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
             <div className="text-equine-platinum/60 text-[13px] py-10">Loading manager intake...</div>
           ) : err ? (
             <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
           ) : (
-            <div className="space-y-5">
+            <fieldset className="space-y-5" disabled={saving || Boolean(editor.pendingSave) || editor.locked}>
               <div className="grid md:grid-cols-2 gap-4">
                 <label className="block">
                   <span className="label-eyebrow">Preferred name</span>
@@ -900,14 +889,14 @@ function ManagerHome({ user }) {
               <button
                 type="button"
                 onClick={save}
-                disabled={saving}
+                disabled={saving || Boolean(editor.pendingSave) || editor.locked}
                 data-testid="manager-intake-save"
                 className="btn-primary inline-flex items-center gap-2"
               >
                 <Sparkles className="w-4 h-4" />
                 {saving ? "Saving..." : "Save Manager Intake"}
               </button>
-            </div>
+            </fieldset>
           )}
         </section>
 
@@ -943,20 +932,23 @@ function TrainerHome({ user }) {
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
   const pulse = useTodayPulse();
+  const editor = useRoleProfileRecovery({ kind: "trainer", endpoint: "/trainer-intake/profile", user,
+    empty: emptyTrainerProfile, profile, setProfile, setCompletion, loading, error: err, setSaving, onSubmit: () => save() });
 
   useEffect(() => {
     let alive = true;
+    const attempt = editor.generation.current;
     const intakeRequest = api
-      .get("/trainer-intake/profile")
+      .get("/trainer-intake/profile", editor.requestConfig)
       .then((r) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         const data = r.data;
         setProfile({ ...emptyTrainerProfile, ...data });
         setCompletion(data?.completion || { percent: 0, missing_fields: [] });
         setErr("");
       })
       .catch((e) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         if (isMissingIntakeProfile(e)) {
           setProfile({ ...emptyTrainerProfile });
           setCompletion(emptyCompletion);
@@ -967,14 +959,14 @@ function TrainerHome({ user }) {
       });
 
     const operatingRequest = api
-      .get("/trainer/operating-center")
+      .get("/trainer/operating-center", editor.requestConfig)
       .then((r) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         setOperatingCenter(r.data || null);
         setOperatingErr("");
       })
       .catch((e) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         setOperatingCenter(null);
         setOperatingErr(
           e?.response?.data?.detail ||
@@ -984,10 +976,10 @@ function TrainerHome({ user }) {
 
     Promise.allSettled([intakeRequest, operatingRequest])
       .finally(() => {
-        if (alive) setLoading(false);
+        if (alive && attempt === editor.generation.current) setLoading(false);
       });
     return () => { alive = false; };
-  }, []);
+  }, [editor.generation, editor.requestConfig]);
 
   const setField = (field, value) => {
     setProfile((p) => ({ ...p, [field]: value }));
@@ -1004,9 +996,7 @@ function TrainerHome({ user }) {
   };
 
   const save = async () => {
-    setSaving(true);
-    try {
-      const payload = {
+    const payload = {
         preferred_name: profile.preferred_name || null,
         preferred_contact: profile.preferred_contact || null,
         disciplines: profile.disciplines || [],
@@ -1018,15 +1008,7 @@ function TrainerHome({ user }) {
         goals: profile.goals || null,
         notes: profile.notes || null,
       };
-      const { data } = await api.patch("/trainer-intake/profile", payload);
-      setProfile({ ...emptyTrainerProfile, ...data });
-      setCompletion(data?.completion || { percent: 0, missing_fields: [] });
-      toast.success("Trainer intake saved");
-    } catch (e) {
-      toast.error(e?.response?.data?.detail || "Could not save trainer intake");
-    } finally {
-      setSaving(false);
-    }
+    return editor.save(payload);
   };
 
   const roleStatus = (user?.role_status || "").toLowerCase();
@@ -1101,12 +1083,13 @@ function TrainerHome({ user }) {
             </div>
           </div>
 
+          <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
             <div className="text-equine-platinum/60 text-[13px] py-10">Loading trainer intake...</div>
           ) : err ? (
             <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
           ) : (
-            <div className="space-y-5">
+            <fieldset className="space-y-5" disabled={saving || Boolean(editor.pendingSave) || editor.locked}>
               <div className="grid md:grid-cols-2 gap-4">
                 <label className="block">
                   <span className="label-eyebrow">Preferred name</span>
@@ -1254,14 +1237,14 @@ function TrainerHome({ user }) {
               <button
                 type="button"
                 onClick={save}
-                disabled={saving}
+                disabled={saving || Boolean(editor.pendingSave) || editor.locked}
                 data-testid="trainer-intake-save"
                 className="btn-primary inline-flex items-center gap-2"
               >
                 <Sparkles className="w-4 h-4" />
                 {saving ? "Saving..." : "Save Trainer Intake"}
               </button>
-            </div>
+            </fieldset>
           )}
         </section>
 
@@ -1330,19 +1313,22 @@ function BarnOwnerHome({ user }) {
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
   const pulse = useTodayPulse();
+  const editor = useRoleProfileRecovery({ kind: "barn_owner", endpoint: "/barn-owner-intake/profile", user,
+    empty: emptyBarnOwnerProfile, profile, setProfile, setCompletion, loading, error: err, setSaving, onSubmit: () => save() });
 
   useEffect(() => {
     let alive = true;
+    const attempt = editor.generation.current;
     api
-      .get("/barn-owner-intake/profile")
+      .get("/barn-owner-intake/profile", editor.requestConfig)
       .then((r) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         setProfile({ ...emptyBarnOwnerProfile, ...r.data });
         setCompletion(r.data?.completion || { percent: 0, missing_fields: [] });
         setErr("");
       })
       .catch((e) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         if (isMissingIntakeProfile(e)) {
           setProfile({ ...emptyBarnOwnerProfile });
           setCompletion(emptyCompletion);
@@ -1352,10 +1338,10 @@ function BarnOwnerHome({ user }) {
         setErr(e?.response?.data?.detail || "Could not load facility founder intake.");
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (alive && attempt === editor.generation.current) setLoading(false);
       });
     return () => { alive = false; };
-  }, []);
+  }, [editor.generation, editor.requestConfig]);
 
   const setField = (field, value) => {
     setProfile((p) => ({ ...p, [field]: value }));
@@ -1372,9 +1358,7 @@ function BarnOwnerHome({ user }) {
   };
 
   const save = async () => {
-    setSaving(true);
-    try {
-      const payload = {
+    const payload = {
         preferred_name: profile.preferred_name || null,
         preferred_contact: profile.preferred_contact || null,
         facility_name: profile.facility_name || null,
@@ -1387,15 +1371,7 @@ function BarnOwnerHome({ user }) {
         timeline: profile.timeline || null,
         notes: profile.notes || null,
       };
-      const { data } = await api.patch("/barn-owner-intake/profile", payload);
-      setProfile({ ...emptyBarnOwnerProfile, ...data });
-      setCompletion(data?.completion || { percent: 0, missing_fields: [] });
-      toast.success("Facility founder intake saved");
-    } catch (e) {
-      toast.error(e?.response?.data?.detail || "Could not save facility founder intake");
-    } finally {
-      setSaving(false);
-    }
+    return editor.save(payload);
   };
 
   return (
@@ -1422,12 +1398,13 @@ function BarnOwnerHome({ user }) {
             </div>
           </div>
 
+          <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
             <div className="text-equine-platinum/60 text-[13px] py-10">Loading facility founder intake...</div>
           ) : err ? (
             <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
           ) : (
-            <div className="space-y-5">
+            <fieldset className="space-y-5" disabled={saving || Boolean(editor.pendingSave) || editor.locked}>
               <div className="grid md:grid-cols-2 gap-4">
                 <label className="block">
                   <span className="label-eyebrow">Preferred name</span>
@@ -1582,14 +1559,14 @@ function BarnOwnerHome({ user }) {
               <button
                 type="button"
                 onClick={save}
-                disabled={saving}
+                disabled={saving || Boolean(editor.pendingSave) || editor.locked}
                 data-testid="barn-owner-intake-save"
                 className="btn-primary inline-flex items-center gap-2"
               >
                 <Sparkles className="w-4 h-4" />
                 {saving ? "Saving..." : "Save Founder Intake"}
               </button>
-            </div>
+            </fieldset>
           )}
         </section>
 
@@ -1622,21 +1599,24 @@ function OwnerHome({ user }) {
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
   const pulse = useTodayPulse();
+  const editor = useRoleProfileRecovery({ kind: "owner", endpoint: "/owner-intake/profile", user,
+    empty: emptyOwnerProfile, profile, setProfile, setCompletion, loading, error: err, setSaving, onSubmit: () => save() });
 
   const facilityLinked = Boolean(user?.barn_id || user?.facility_id);
 
   useEffect(() => {
     let alive = true;
+    const attempt = editor.generation.current;
     api
-      .get("/owner-intake/profile")
+      .get("/owner-intake/profile", editor.requestConfig)
       .then((r) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         setProfile({ ...emptyOwnerProfile, ...r.data });
         setCompletion(r.data?.completion || { percent: 0, missing_fields: [] });
         setErr("");
       })
       .catch((e) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         if (isMissingIntakeProfile(e)) {
           setProfile({ ...emptyOwnerProfile });
           setCompletion(emptyCompletion);
@@ -1646,19 +1626,17 @@ function OwnerHome({ user }) {
         setErr(e?.response?.data?.detail || "Could not load owner intake.");
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (alive && attempt === editor.generation.current) setLoading(false);
       });
     return () => { alive = false; };
-  }, []);
+  }, [editor.generation, editor.requestConfig]);
 
   const setField = (field, value) => {
     setProfile((p) => ({ ...p, [field]: value }));
   };
 
   const save = async () => {
-    setSaving(true);
-    try {
-      const payload = {
+    const payload = {
         preferred_name: profile.preferred_name || null,
         preferred_contact: profile.preferred_contact || null,
         owner_type: profile.owner_type || null,
@@ -1669,15 +1647,7 @@ function OwnerHome({ user }) {
         facility_city_state: profile.facility_city_state || null,
         notes: profile.notes || null,
       };
-      const { data } = await api.patch("/owner-intake/profile", payload);
-      setProfile({ ...emptyOwnerProfile, ...data });
-      setCompletion(data?.completion || { percent: 0, missing_fields: [] });
-      toast.success("Owner intake saved");
-    } catch (e) {
-      toast.error(e?.response?.data?.detail || "Could not save owner intake");
-    } finally {
-      setSaving(false);
-    }
+    return editor.save(payload);
   };
 
   return (
@@ -1704,12 +1674,13 @@ function OwnerHome({ user }) {
             </div>
           </div>
 
+          <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
             <div className="text-equine-platinum/60 text-[13px] py-10">Loading owner intake...</div>
           ) : err ? (
             <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
           ) : (
-            <div className="space-y-5">
+            <fieldset className="space-y-5" disabled={saving || Boolean(editor.pendingSave) || editor.locked}>
               <div className="grid md:grid-cols-2 gap-4">
                 <label className="block">
                   <span className="label-eyebrow">Preferred name</span>
@@ -1823,14 +1794,14 @@ function OwnerHome({ user }) {
               <button
                 type="button"
                 onClick={save}
-                disabled={saving}
+                disabled={saving || Boolean(editor.pendingSave) || editor.locked}
                 data-testid="owner-intake-save"
                 className="btn-primary inline-flex items-center gap-2"
               >
                 <Sparkles className="w-4 h-4" />
                 {saving ? "Saving..." : "Save Owner Intake"}
               </button>
-            </div>
+            </fieldset>
           )}
         </section>
 
@@ -1883,19 +1854,22 @@ function RiderHome({ user }) {
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
   const pulse = useTodayPulse();
+  const editor = useRoleProfileRecovery({ kind: "rider", endpoint: "/rider/profile", user,
+    empty: emptyRiderProfile, profile, setProfile, setCompletion, loading, error: err, setSaving, onSubmit: () => save() });
 
   useEffect(() => {
     let alive = true;
+    const attempt = editor.generation.current;
     api
-      .get("/rider/profile")
+      .get("/rider/profile", editor.requestConfig)
       .then((r) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         setProfile({ ...emptyRiderProfile, ...r.data });
         setCompletion(r.data?.completion || { percent: 0, missing_fields: [] });
         setErr("");
       })
       .catch((e) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         if (isMissingIntakeProfile(e)) {
           setProfile({ ...emptyRiderProfile });
           setCompletion(emptyCompletion);
@@ -1905,10 +1879,10 @@ function RiderHome({ user }) {
         setErr(e?.response?.data?.detail || "Could not load rider profile.");
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (alive && attempt === editor.generation.current) setLoading(false);
       });
     return () => { alive = false; };
-  }, []);
+  }, [editor.generation, editor.requestConfig]);
 
   const setField = (field, value) => {
     setProfile((p) => ({ ...p, [field]: value }));
@@ -1925,9 +1899,7 @@ function RiderHome({ user }) {
   };
 
   const save = async () => {
-    setSaving(true);
-    try {
-      const payload = {
+    const payload = {
         preferred_name: profile.preferred_name || null,
         disciplines: profile.disciplines || [],
         experience_level: profile.experience_level || null,
@@ -1936,15 +1908,7 @@ function RiderHome({ user }) {
         emergency_contact_name: profile.emergency_contact_name || null,
         emergency_contact_phone: profile.emergency_contact_phone || null,
       };
-      const { data } = await api.patch("/rider/profile", payload);
-      setProfile({ ...emptyRiderProfile, ...data });
-      setCompletion(data?.completion || { percent: 0, missing_fields: [] });
-      toast.success("Rider profile saved");
-    } catch (e) {
-      toast.error(e?.response?.data?.detail || "Could not save rider profile");
-    } finally {
-      setSaving(false);
-    }
+    return editor.save(payload);
   };
 
   return (
@@ -1971,12 +1935,13 @@ function RiderHome({ user }) {
             </div>
           </div>
 
+          <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
             <div className="text-equine-platinum/60 text-[13px] py-10">Loading rider profile...</div>
           ) : err ? (
             <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
           ) : (
-            <div className="space-y-5">
+            <fieldset className="space-y-5" disabled={saving || Boolean(editor.pendingSave) || editor.locked}>
               <div className="grid md:grid-cols-2 gap-4">
                 <label className="block">
                   <span className="label-eyebrow">Preferred name</span>
@@ -2075,14 +2040,14 @@ function RiderHome({ user }) {
               <button
                 type="button"
                 onClick={save}
-                disabled={saving}
+                disabled={saving || Boolean(editor.pendingSave) || editor.locked}
                 data-testid="rider-profile-save"
                 className="btn-primary inline-flex items-center gap-2"
               >
                 <Sparkles className="w-4 h-4" />
                 {saving ? "Saving..." : "Save rider profile"}
               </button>
-            </div>
+            </fieldset>
           )}
         </section>
 
@@ -2116,19 +2081,22 @@ function GuardianHome({ user }) {
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
   const pulse = useTodayPulse();
+  const editor = useRoleProfileRecovery({ kind: "guardian", endpoint: "/guardian/minor-rider-profile", user,
+    empty: emptyGuardianProfile, profile, setProfile, setCompletion, loading, error: err, setSaving, onSubmit: () => save() });
 
   useEffect(() => {
     let alive = true;
+    const attempt = editor.generation.current;
     api
-      .get("/guardian/minor-rider-profile")
+      .get("/guardian/minor-rider-profile", editor.requestConfig)
       .then((r) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         setProfile({ ...emptyGuardianProfile, ...r.data });
         setCompletion(r.data?.completion || { percent: 0, missing_fields: [] });
         setErr("");
       })
       .catch((e) => {
-        if (!alive) return;
+        if (!alive || attempt !== editor.generation.current) return;
         if (isMissingIntakeProfile(e)) {
           setProfile({ ...emptyGuardianProfile });
           setCompletion(emptyCompletion);
@@ -2138,10 +2106,10 @@ function GuardianHome({ user }) {
         setErr(e?.response?.data?.detail || "Could not load guardian intake.");
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (alive && attempt === editor.generation.current) setLoading(false);
       });
     return () => { alive = false; };
-  }, []);
+  }, [editor.generation, editor.requestConfig]);
 
   const setField = (field, value) => {
     setProfile((p) => ({ ...p, [field]: value }));
@@ -2158,9 +2126,7 @@ function GuardianHome({ user }) {
   };
 
   const save = async () => {
-    setSaving(true);
-    try {
-      const payload = {
+    const payload = {
         guardian_preferred_contact: profile.guardian_preferred_contact || null,
         minor_display_name: profile.minor_display_name || null,
         minor_age_range: profile.minor_age_range || null,
@@ -2173,15 +2139,7 @@ function GuardianHome({ user }) {
         emergency_contact_phone: profile.emergency_contact_phone || null,
         medical_allergy_notes: profile.medical_allergy_notes || null,
       };
-      const { data } = await api.patch("/guardian/minor-rider-profile", payload);
-      setProfile({ ...emptyGuardianProfile, ...data });
-      setCompletion(data?.completion || { percent: 0, missing_fields: [] });
-      toast.success("Guardian intake saved");
-    } catch (e) {
-      toast.error(e?.response?.data?.detail || "Could not save guardian intake");
-    } finally {
-      setSaving(false);
-    }
+    return editor.save(payload);
   };
 
   return (
@@ -2208,12 +2166,13 @@ function GuardianHome({ user }) {
             </div>
           </div>
 
+          <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
             <div className="text-equine-platinum/60 text-[13px] py-10">Loading guardian intake...</div>
           ) : err ? (
             <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
           ) : (
-            <div className="space-y-5">
+            <fieldset className="space-y-5" disabled={saving || Boolean(editor.pendingSave) || editor.locked}>
               <div className="grid md:grid-cols-2 gap-4">
                 <label className="block">
                   <span className="label-eyebrow">Preferred contact</span>
@@ -2366,14 +2325,14 @@ function GuardianHome({ user }) {
               <button
                 type="button"
                 onClick={save}
-                disabled={saving}
+                disabled={saving || Boolean(editor.pendingSave) || editor.locked}
                 data-testid="guardian-intake-save"
                 className="btn-primary inline-flex items-center gap-2"
               >
                 <Sparkles className="w-4 h-4" />
                 {saving ? "Saving..." : "Save Guardian Intake"}
               </button>
-            </div>
+            </fieldset>
           )}
         </section>
 
@@ -2406,15 +2365,16 @@ export default function RoleIntake({ forcedProfile }) {
   const profile = forcedProfile || routeProfile;
   const { user } = useAuth();
   const config = PROFILES[profile];
+  const identity = JSON.stringify([user?.id, activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id, user?.role, profile]);
 
   if (!config) return <Navigate to={resolvePostLoginPath(user)} replace />;
-  if (profile === "rider") return <RiderHome user={user} />;
-  if (profile === "guardian") return <GuardianHome user={user} />;
-  if (profile === "owner") return <OwnerHome user={user} />;
-  if (profile === "barn-owner") return <BarnOwnerHome user={user} />;
-  if (profile === "trainer") return <TrainerHome user={user} />;
-  if (profile === "manager") return <ManagerHome user={user} />;
-  if (profile === "staff") return <StaffHome user={user} />;
+  if (profile === "rider") return <RiderHome key={identity} user={user} />;
+  if (profile === "guardian") return <GuardianHome key={identity} user={user} />;
+  if (profile === "owner") return <OwnerHome key={identity} user={user} />;
+  if (profile === "barn-owner") return <BarnOwnerHome key={identity} user={user} />;
+  if (profile === "trainer") return <TrainerHome key={identity} user={user} />;
+  if (profile === "manager") return <ManagerHome key={identity} user={user} />;
+  if (profile === "staff") return <StaffHome key={identity} user={user} />;
 
   return (
     <div

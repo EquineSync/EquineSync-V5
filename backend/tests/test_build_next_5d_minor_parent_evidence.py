@@ -206,7 +206,10 @@ def test_bn5d_messages_route_keeps_bn5c_guard_and_response_projection():
     create_section = PROVIDER_MESSAGING_SRC.split("async def compose_message", 1)[1].split("async def recipients_for_horse", 1)[0]
     list_section = OPERATIONS_SRC.split('@router.get("/messages")', 1)[1].split('@router.post("/messages")', 1)[0]
 
-    assert "compose_message(" in route_section and "db.messages.insert_one" not in route_section
+    assert "send_message_once(" in route_section and "compose=compose_message" in route_section
+    commands_src = (ROOT / "backend/core/communication_commands.py").read_text(encoding="utf-8")
+    assert "await compose(db, user," in commands_src
+    assert "db.messages.insert_one" not in route_section and "db.messages.insert_one" not in commands_src
     assert "message_minor_communication_gate" in create_section
     assert create_section.index("message_minor_communication_gate") < create_section.index("db.messages.insert_one")
     assert "minor_communication.blocked" in create_section

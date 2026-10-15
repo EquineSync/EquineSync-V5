@@ -1,0 +1,145 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, activeBarn } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { useInputRecovery } from "../context/InputRecoveryContext";
+import { ProtectedDraftSession, recoveryError } from "../lib/protectedDraftJournal";
+import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
+
+// value contains only the adapter's registered raw fields. onSubmit must
+// return true only after its own validation/confirmation and known outcome.
+export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, resetToken = 0, enabled = true, value, onRestore, onSubmit, label = "This form", dirty: dirtyOverride, onDiscard, onLock }) {
+  const auth = useAuth();
+  const user = auth?.user;
+  const context = useInputRecovery();
+  const registrationId = useRef(null);
+  if (!registrationId.current) registrationId.current = `draft-hook-${Math.random().toString(36).slice(2)}`;
+  const session = useRef(null);
+  const opened = useRef(null);
+  const callbacks = useRef({ value, onRestore, onSubmit, onDiscard, dirtyOverride, onLock });
+  callbacks.current = { value, onRestore, onSubmit, onDiscard, dirtyOverride, onLock };
+  const baseline = useRef(JSON.stringify(value));
+  const lastWritten = useRef(null);
+  const dirty = useRef(false);
+  const [state, setState] = useState({ status: "inactive", error: null, restored: false, ready: false });
+  const [conflicts, setConflicts] = useState(null);
+  const userId = user?.id || null;
+  const barnId = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || null;
+  const identity = JSON.stringify([userId, barnId, adapter, subjectId, recordId, sourceVersion, enabled, resetToken]);
+  const update = useCallback((next) => {
+    if (session.current?.completed) { dirty.current = false; return Promise.resolve(false); }
+    const serialized = JSON.stringify(next);
+    dirty.current = callbacks.current.dirtyOverride === undefined ? serialized !== baseline.current : Boolean(callbacks.current.dirtyOverride);
+    const current = session.current;
+    if (!dirty.current || serialized === lastWritten.current || opened.current !== current || !current?.key || current.locked || current.conflicted) return Promise.resolve(false);
+    lastWritten.current = serialized;
+    return current.write(next).catch((error) => { lastWritten.current = null; throw error; });
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    baseline.current = JSON.stringify(callbacks.current.value);
+    dirty.current = false; lastWritten.current = null; opened.current = null;
+    setConflicts(null);
+    if (!enabled) { setState({ status: "inactive", error: null, restored: false, ready: false }); return undefined; }
+    if (!adapter || !userId) { setState({ status: "unavailable", error: "Private recovery is not available for this form in the current session.", restored: false, ready: false }); return undefined; }
+    const current = new ProtectedDraftSession({ api, onState: (change) => {
+      if (alive && change.status === "locked") { setConflicts(null); callbacks.current.onLock?.(); }
+      if (alive) setState((old) => ({ ...old, ...change, ready: opened.current === current && !["preparing", "unavailable", "error", "conflict", "locked", "completed"].includes(change.status) }));
+    } });
+    session.current = current;
+    setState({ status: "preparing", error: null, restored: false, ready: false });
+    const removeLifecycle = registerRecoveryLifecycle({ seal: async () => {
+      const sealing = current.seal();
+      if (alive) setConflicts(null);
+      callbacks.current.onLock?.();
+      const ok = await sealing;
+      if (alive) setState((old) => ({ ...old, status: "locked", ready: false }));
+      return ok;
+    } });
+    const reconnect = () => {
+      if (alive && opened.current === current && current.key && !current.locked && !current.completed) current.retryMirror().catch(() => {});
+    };
+    window.addEventListener("online", reconnect);
+    current.open({ adapter, subject_id: subjectId, record_id: recordId, source_version: sourceVersion }, userId, barnId).then((result) => {
+      if (!alive || current.locked || current.sealing || !result || result.conflict || result.completed) return;
+      setState((old) => ({ ...old, retainedCopies: Boolean(result.retainedCopies) }));
+      if (result.restored) {
+        if (callbacks.current.dirtyOverride === true || (callbacks.current.dirtyOverride === undefined && JSON.stringify(callbacks.current.value) !== baseline.current)) {
+          current.conflicted = true; current.state("conflict", "New input and an existing private draft both exist. Keep this page open while resolving them."); return;
+        }
+        opened.current = current;
+        callbacks.current.onRestore?.(result.value);
+        lastWritten.current = JSON.stringify(result.value);
+        dirty.current = true;
+        setState((old) => ({ ...old, restored: true, ready: true }));
+        current.mirror();
+      } else {
+        // Key import precedes the existing-copy scan. Do not write during
+        // that scan: it could mistake this mount's new input for an old copy.
+        opened.current = current;
+        setState((old) => ({ ...old, ready: true }));
+        update(callbacks.current.value).catch(() => {});
+      }
+    }).catch((error) => {
+      current.seal();
+      if (alive) setState({ status: error?.response?.status === 409 ? "conflict" : "unavailable", error: recoveryError(error), restored: false, ready: false });
+    });
+    return () => { alive = false; window.removeEventListener("online", reconnect); removeLifecycle(); current.seal(); if (session.current === current) session.current = null; };
+    // Identity is deliberately primitive: callback/options changes cannot
+    // reopen a key or reset a user's draft mid-edit.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [identity]);
+  useEffect(() => { update(value).catch(() => {}); }, [value, update]);
+  const flush = useCallback(async () => {
+    await update(callbacks.current.value);
+    if (!session.current || opened.current !== session.current) throw new Error("Private recovery is still preparing or unavailable. Stay here to keep your input.");
+    return session.current.flush();
+  }, [update]);
+  const preserve = useCallback(async (next) => {
+    const current = session.current;
+    if (opened.current !== current || !current?.key || current.locked || current.sealing || current.conflicted) throw new Error("Private recovery is unavailable. Keep this page open; the action has not been submitted.");
+    dirty.current = true;
+    await current.write(next);
+    await current.flush();
+    lastWritten.current = JSON.stringify(next);
+    return true;
+  }, []);
+  const discard = useCallback(async () => {
+    if (session.current && !session.current.conflicted && opened.current !== session.current) throw new Error("Private recovery is still preparing. Stay here until retained copies have been checked.");
+    if (callbacks.current.value?.pendingApply || callbacks.current.value?.pendingSave || callbacks.current.value?.pendingCreate || callbacks.current.value?.sendAttempt || Object.keys(callbacks.current.value?.attempts || {}).length || callbacks.current.value?.submission?.state === "unknown") throw new Error("A submitted action has an unresolved outcome. Reconcile it before deleting this draft.");
+    if (!session.current?.id) { dirty.current = false; callbacks.current.onDiscard?.(); return true; }
+    await session.current.discard(); dirty.current = false;
+    callbacks.current.onDiscard?.(); return true;
+  }, []);
+  const complete = useCallback(async () => {
+    dirty.current = false;
+    try { return await session.current?.complete(); }
+    catch { setState((old) => ({ ...old, status: "error", error: "The action completed, but private draft cleanup needs attention. Do not submit it again." })); return false; }
+    finally { if (session.current) session.current.completed = true; dirty.current = false; }
+  }, []);
+  useEffect(() => {
+    if (!context || !enabled) return undefined;
+    return context.register(registrationId.current, { label, dirty: () => dirty.current,
+      flush, discard, submit: () => callbacks.current.onSubmit?.() });
+  }, [context, enabled, label, flush, discard]);
+  const guardLeave = useCallback((action) => context?.requestLeave ? context.requestLeave(action) : action(), [context]);
+  const loadConflicts = useCallback(async () => {
+    const current = session.current;
+    const available = () => current && current === session.current && !current.locked && !current.sealing;
+    if (!available()) return;
+    try { const copies = await current.readConflicts(callbacks.current.value); if (available()) setConflicts(copies); }
+    catch (error) { if (available()) setState((old) => ({ ...old, error: error.message || "The retained copies could not be opened." })); }
+  }, []);
+  const chooseConflict = useCallback(async (id) => {
+    const current = session.current;
+    const available = () => current && current === session.current && !current.locked && !current.sealing;
+    if (!available()) return;
+    try {
+      const restored = await current.resolveConflict(id);
+      if (!available()) return;
+      opened.current = current;
+      callbacks.current.onRestore?.(restored); lastWritten.current = JSON.stringify(restored); dirty.current = true;
+      setConflicts(null); setState((old) => ({ ...old, restored: true, ready: true, retainedCopies: true }));
+    } catch (error) { if (available()) setState((old) => ({ ...old, error: error.message || "The retained copy could not be selected." })); }
+  }, []);
+  return { ...state, update, preserve, flush, discard, complete, guardLeave, conflicts, loadConflicts, chooseConflict, dirty: dirty.current };
+}

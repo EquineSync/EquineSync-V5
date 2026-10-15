@@ -29,9 +29,14 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from core import automation_visibility as automation_access
 from core import audit
 from core import report_exports as rx
 from core.permissions import can, require_capability, require_permission
+from core.financial_report_projection import (
+    financial_read_allowed, require_financial_read,
+    invoice_report_rows, provider_invoice_report_rows,
+)
 from routes.backlog import DEFAULT_BARN_ID, MODULES, _matches_report_filters, _module_for
 
 REPORTING_READ = "reporting:read"
@@ -80,11 +85,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await db.barns.find_one({"id": barn_id}, {"_id": 0, "name": 1})
         return (row or {}).get("name") or ""
 
-    async def _records(collection: str, barn_id: str, filters: Dict[str, Any], sort_field: str
-                       ) -> List[Dict[str, Any]]:
-        rows = await db[collection].find(
-            {"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0},
-        ).sort(sort_field, -1).to_list(rx.MAX_ROWS_PER_SOURCE)
+    async def _records(collection: str, barn_id: str, filters: Dict[str, Any], sort_field: str,
+                       user=None) -> List[Dict[str, Any]]:
+        query = {"barn_id": barn_id, "archived_at": {"$exists": False}}
+        if collection == automation_access.COLLECTION:query = automation_access.query(user, query)
+        rows = await db[collection].find(query, {"_id": 0}).sort(sort_field, -1).to_list(rx.MAX_ROWS_PER_SOURCE)
+        if collection == automation_access.COLLECTION:rows = automation_access.project(user, rows)
         return [r for r in rows if _matches_report_filters(r, filters or {})]
 
     async def _family_sheets(fam: rx.Family, user: Dict[str, Any], filters: Dict[str, Any]):
@@ -92,10 +98,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         sheets: List[rx.Sheet] = []
         skipped: List[str] = []
         for source in fam.sources:
-            if not can(user, source.read_capability):
+            if not can(user, source.read_capability) or (
+                source.read_capability == "financial:read" and not financial_read_allowed(user)
+            ):
                 skipped.append(source.key)
                 continue
             records = await _records(source.collection, barn_id, filters, source.sort_field)
+            if source.collection == "invoices":
+                records = await invoice_report_rows(db, user, records)
+            elif source.collection == "provider_invoices":
+                records = provider_invoice_report_rows(user, records)
             sheets.append(rx.sheet_from_records(source.label, records, source.preferred_columns,
                                                 source_key=source.key, collection=source.collection))
         if not sheets:
@@ -122,7 +134,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         for fam in rx.FAMILIES.values():
             view = rx.family_view(fam)
             for src in view["sources"]:
-                src["readable"] = can(user, src["read_capability"])
+                src["readable"] = can(user, src["read_capability"]) and (
+                    src["read_capability"] != "financial:read" or financial_read_allowed(user)
+                )
             view["readable"] = any(src["readable"] for src in view["sources"])
             items.append(view)
         return {"items": items, "count": len(items), "formats": list(rx.FORMATS),
@@ -176,7 +190,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         for key in body.module_keys:
             mod = _module_for(key)
             require_permission(user, mod["read_permission"])
-            records = await _records(mod["collection"], barn_id, body.filters, "updated_at")
+            if mod["read_permission"] == "financial:read":
+                require_financial_read(user)
+            records = await _records(mod["collection"], barn_id, body.filters, "updated_at", user=user)
             field_keys = tuple(f["key"] for f in mod.get("fields") or [])
             preferred = ("id",) + field_keys + ("created_at", "updated_at", "created_by", "updated_by")
             sheets.append(rx.sheet_from_records(mod["label"], records, preferred, source_key=mod["key"],

@@ -68,12 +68,10 @@ export default function AdminApprovals() {
     }
   };
 
-  const confirmMutation = async (note) => {
+  const confirmMutation = async () => {
     if (!pendingAction) return;
     setBusyAction(pendingAction.action);
     try {
-      const body = note ? { review_note: note } : {};
-      await api.post(`/admin/portal/users/${pendingAction.id}/${pendingAction.action}`, body);
       setPendingAction(null);
       setOpenUserId(null);
       await load();
@@ -162,6 +160,8 @@ export default function AdminApprovals() {
       />
 
       <ConfirmActionModal
+        subjectId={pendingAction?.id}
+        action={pendingAction?.action}
         open={!!pendingAction}
         title={pendingAction?.label || ""}
         description={pendingAction?.description}

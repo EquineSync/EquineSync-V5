@@ -89,7 +89,7 @@ def test_role_home_branches_exist_for_every_bn13_profile():
     ]
     for profile, component, testid in expected:
         assert f"function {component}" in src
-        assert f'if (profile === "{profile}") return <{component} user={{user}} />;' in src
+        assert f'if (profile === "{profile}") return <{component} key={{identity}} user={{user}} />;' in src
         assert testid in src
 
 
@@ -146,9 +146,15 @@ def test_role_navigation_keeps_sensitive_surfaces_out_of_client_roles():
     }
     forbidden = ['"/admin', '"/staff"', '"Staff"', '"/billing"', '"/reports"', '"/onboarding"']
     for name, section in sections.items():
-        scoped_forbidden = [item for item in forbidden if not (name == "barn_owner" and item == '"/onboarding"')]
+        # Barn owners are management, not client payers: Item2 now exposes
+        # their existing management Reports route. Client/staff exclusions
+        # and the separately capability-gated billing link remain intact.
+        scoped_forbidden = [item for item in forbidden if not (
+            name == "barn_owner" and item in {'"/onboarding"', '"/reports"'})]
         for needle in scoped_forbidden:
             assert needle not in section, f"{needle} leaked into {name} navigation"
+    assert 'item("/reports", "Reports", "reports")' in sections["barn_owner"]
+    assert '<Route path="/reports" element={permit(<Reports />, ROLE_GROUPS.admin)} />' in _read(FRONTEND / "App.js")
 
 
 def test_role_home_intake_shells_do_not_link_to_forbidden_workflows():

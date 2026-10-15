@@ -11,9 +11,12 @@ Note: invoice/billing routes were extracted to `routes/billing.py` in Phase 3F.
 """
 from __future__ import annotations
 
+from core import care_editor_commands
+
 from datetime import datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from core.finance_editor_commands import proven_update
 from fastapi import APIRouter, Depends, HTTPException, Request
 from core import field_reliability as _fr
 from pydantic import BaseModel, Field
@@ -199,6 +202,7 @@ class TrainingSubstitutionIn(BaseModel):
 
 
 class MessageIn(BaseModel):
+    request_id: Optional[str] = None
     to_role: Optional[str] = None
     to_user_id: Optional[str] = None
     subject: str
@@ -579,7 +583,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc["guardian_guard_scope_reference"] = guard_scope
         doc["guardian_guard_policy_version"] = "lesson-ready-v1"
         doc["guardian_guard_state_token"] = gate.get("state_token")
-        await db.lessons.insert_one(doc)
+        from core.quick_add_commands import insert_record as insert_quick_record
+        await insert_quick_record(db,"lessons",doc)
         return clean(doc)
 
     @router.post("/lessons/{lesson_id}/cancel", dependencies=[Depends(require_capability("training:write", get_current_user))])
@@ -588,6 +593,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.lessons.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Lesson not found")
+        from core.finance_editor_commands import assert_source_record
+        assert_source_record("lessons", existing)
         if existing.get("cancelled") or existing.get("status") == "cancelled":
             raise HTTPException(409, "Lesson is already cancelled")
         now = _iso(_now_utc())
@@ -600,7 +607,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "cancel_reason": body.reason[:500],
             "updated_at": now,
         }
-        await db.lessons.update_one(scope, {"$set": updates})
+        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
+        if changed.matched_count != 1:
+            raise HTTPException(409, "This session changed. Review the current record before another action.")
         await _record_lesson_training_event(
             "lessons",
             lesson_id,
@@ -701,10 +710,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if stop.get("status") not in SAFETY_STOP_ACTIVE:
             raise HTTPException(409, "This safety stop is not active")
         now = _iso(_now_utc())
-        await db.safety_stops.update_one(scope, {"$set": {
+        from core.finance_editor_commands import assert_source_record
+        assert_source_record("safety_stops", stop)
+        changed = await db.safety_stops.update_one({**scope, "status": stop["status"]}, {"$set": {
             "status": "lifted", "lifted_at": now, "lifted_by_user_id": user["id"],
             "lifted_by_name": user.get("full_name"), "lift_reason": reason[:500],
         }})
+        if changed.matched_count != 1:
+            raise HTTPException(409, "This safety stop changed; review its current state")
         await audit.record(
             action="safety_stop.lifted", user=user, request=request,
             resource_type="safety_stop", resource_id=stop_id, outcome="success", status_code=200,
@@ -718,6 +731,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.lessons.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Lesson not found")
+        from core.finance_editor_commands import assert_source_record
+        assert_source_record("lessons", existing)
         if existing.get("cancelled") or existing.get("status") == "cancelled":
             raise HTTPException(409, "Cancelled lessons cannot be substituted")
         substitute_horse = await _require_same_barn_horse(user, body.substitute_horse_id)
@@ -744,7 +759,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if substitute_rider:
             updates["substitute_rider_id"] = substitute_rider["id"]
             updates["substitute_rider_name"] = substitute_rider.get("full_name")
-        await db.lessons.update_one(scope, {"$set": updates})
+        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
+        if changed.matched_count != 1:
+            raise HTTPException(409, "This session changed. Review the current record before another action.")
         await _record_lesson_training_event(
             "lessons",
             lesson_id,
@@ -792,7 +809,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         }
         if body.notes:
             updates["completion_notes"] = body.notes[:2000]
-        await db.lessons.update_one(scope, {"$set": updates})
+        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
+        if changed.matched_count != 1:
+            raise HTTPException(409, "This session changed. Review the current record before another action.")
 
         decrement_metadata: Dict[str, Any] = {}
         trainer_id = existing.get("trainer_id") or existing.get("trainer_user_id")
@@ -817,15 +836,25 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 if remaining <= 0:
                     purchase_updates["status"] = "depleted"
                     purchase_updates["depleted_at"] = now
-                await db.trainer_package_purchases.update_one(
-                    {"id": purchase["id"]}, {"$set": purchase_updates},
+                allocation_id = f"{lesson_id}:{completed_at}"
+                events = list(purchase.get("lesson_credit_events") or [])
+                events.append({"id": allocation_id, "lesson_id": lesson_id, "completed_at": completed_at, "restored": False})
+                purchase_updates["lesson_credit_events"] = events
+                allocated = await db.trainer_package_purchases.update_one(
+                    {"id": purchase["id"], "lesson_credits_remaining": purchase["lesson_credits_remaining"], "status": purchase["status"], "financial_effect": None,
+                     "lesson_credit_events": purchase["lesson_credit_events"] if "lesson_credit_events" in purchase else {"$exists": False}}, {"$set": purchase_updates},
                 )
+                if allocated.matched_count != 1:
+                    await db.lessons.update_one(scope, {"$set": {"package_allocation_state": "held", "package_allocation_reason": "Package credits or a financial action changed. Review the completed lesson's allocation."}})
+                    raise HTTPException(409, "The lesson is marked complete, but its package allocation needs review; do not repeat completion.")
                 decrement_metadata = {
                     "trainer_package_purchase_id": purchase["id"],
                     "lesson_credits_remaining": remaining,
                 }
                 await db.lessons.update_one(scope, {"$set": {
                     "package_credit_purchase_id": purchase["id"],
+                    "package_credit_event_id": allocation_id,
+                    "package_allocation_state": "completed",
                     "lesson_credits_remaining": remaining,
                 }})
 
@@ -852,6 +881,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.lessons.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Lesson not found")
+        from core.finance_editor_commands import assert_source_record
+        assert_source_record("lessons", existing)
         if existing.get("cancelled") or existing.get("status") == "cancelled":
             raise HTTPException(409, "Cancelled lessons cannot be rescheduled")
         if existing.get("completed"):
@@ -875,7 +906,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if body.duration_min <= 0 or body.duration_min > 480:
                 raise HTTPException(422, "duration_min must be between 1 and 480")
             updates["duration_min"] = body.duration_min
-        await db.lessons.update_one(scope, {"$set": updates})
+        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
+        if changed.matched_count != 1:
+            raise HTTPException(409, "This session changed. Review the current record before another action.")
         await _record_lesson_training_event(
             "lessons", lesson_id, "lesson.rescheduled", user,
             {"from": existing.get("start_time"), "to": body.start_time, "reason": entry["reason"]},
@@ -900,24 +933,31 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not existing.get("completed"):
             raise HTTPException(409, "Lesson is not marked complete")
         now = _iso(_now_utc())
+        reopen_id = new_id()
+        claimed = await db.lessons.update_one({**scope, "completed": True, "completed_at": existing.get("completed_at"), "reopen_command": None}, {"$set": {"reopen_command": reopen_id}})
+        if claimed.matched_count != 1: raise HTTPException(409, "This lesson is already changing; review its current state")
         restore: Dict[str, Any] = {}
         purchase_id = existing.get("package_credit_purchase_id")
         if purchase_id:
             purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
             if purchase:
+                event_id = existing.get("package_credit_event_id")
+                events = list(purchase.get("lesson_credit_events") or [])
+                event = next((item for item in events if item.get("id") == event_id and not item.get("restored")), None)
+                if not event:
+                    raise HTTPException(409, "This legacy lesson credit needs exact allocation evidence before it can be restored")
                 restored = int(purchase.get("lesson_credits_remaining") or 0) + 1
-                total = int(purchase.get("lesson_credits_total") or restored)
-                await db.trainer_package_purchases.update_one(
-                    {"id": purchase_id},
-                    {"$set": {
-                        "lesson_credits_remaining": min(restored, total),
-                        "status": "active",
-                        "depleted_at": None,
-                        "updated_at": now,
-                    }},
+                maximum = int(purchase.get("lesson_credits_total") or 0) - int(purchase.get("refunded_credits") or 0)
+                if restored > maximum: raise HTTPException(409, "Restoring this lesson would exceed the purchased credit balance")
+                revised_events = [{**item, "restored": True, "restored_at": now} if item.get("id") == event_id else item for item in events]
+                changed = await db.trainer_package_purchases.update_one(
+                    {"id": purchase_id, "lesson_credits_remaining": purchase["lesson_credits_remaining"], "financial_effect": None, "lesson_credit_events": events},
+                    {"$set": {"lesson_credits_remaining": restored, "lesson_credit_events": revised_events, "status": "active", "depleted_at": None, "updated_at": now}},
                 )
-                restore = {"trainer_package_purchase_id": purchase_id, "lesson_credits_remaining": min(restored, total)}
-        await db.lessons.update_one(scope, {"$set": {
+                if changed.matched_count != 1: raise HTTPException(409, "Package credits are changing; this reopen remains held for review")
+                restore = {"trainer_package_purchase_id": purchase_id, "lesson_credits_remaining": restored}
+        await db.lessons.update_one({**scope, "reopen_command": reopen_id}, {"$set": {
+            "reopen_command": None,
             "completed": False,
             "completed_at": None,
             "completed_by_user_id": None,
@@ -1013,6 +1053,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.training.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Training session not found")
+        from core.finance_editor_commands import assert_source_record
+        assert_source_record("training", existing)
         if existing.get("cancelled") or existing.get("status") == "cancelled":
             raise HTTPException(409, "Training session is already cancelled")
         now = _iso(_now_utc())
@@ -1025,7 +1067,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "cancel_reason": body.reason[:500],
             "updated_at": now,
         }
-        await db.training.update_one(scope, {"$set": updates})
+        changed = await db.training.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
+        if changed.matched_count != 1:
+            raise HTTPException(409, "This session changed. Review the current record before another action.")
         await _record_lesson_training_event(
             "training",
             training_id,
@@ -1062,7 +1106,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         else:
             updates["owner_unshared_at"] = now
             updates["owner_unshared_by_user_id"] = user["id"]
-        await db.training.update_one(scope, {"$set": updates})
+        changed = await db.training.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
+        if changed.matched_count != 1:
+            raise HTTPException(409, "This session changed. Review the current record before another action.")
         await _record_lesson_training_event(
             "training", training_id,
             "training.shared_with_owner" if body.owner_visible else "training.unshared_from_owner",
@@ -1076,6 +1122,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.training.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Training session not found")
+        from core.finance_editor_commands import assert_source_record
+        assert_source_record("training", existing)
         if existing.get("cancelled") or existing.get("status") == "cancelled":
             raise HTTPException(409, "Cancelled training sessions cannot be substituted")
         substitute_horse = await _require_same_barn_horse(user, body.substitute_horse_id)
@@ -1098,7 +1146,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if substitute_horse:
             updates["substitute_horse_id"] = substitute_horse["id"]
             updates["substitute_horse_name"] = substitute_horse.get("name")
-        await db.training.update_one(scope, {"$set": updates})
+        changed = await db.training.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
+        if changed.matched_count != 1:
+            raise HTTPException(409, "This session changed. Review the current record before another action.")
         await _record_lesson_training_event(
             "training",
             training_id,
@@ -1125,7 +1175,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # The gates, the recipient rules, the delivery record and the insert
         # live in core/provider_messaging.compose_message since G1 A8, so the
         # provider send path and this one cannot drift apart.
-        return await compose_message(db, user, body.model_dump(), request, new_id=new_id)
+        from core.communication_commands import send_message_once
+        return await send_message_once(db, user, body.model_dump(), request, new_id=new_id, compose=compose_message)
+
+    @router.get("/messages/send-receipts/{request_id}")
+    async def message_send_receipt(request_id: str, user=Depends(get_current_user)):
+        from core.communication_commands import message_receipt
+        from fastapi.responses import JSONResponse
+        return JSONResponse(await message_receipt(db, user, request_id), headers={"Cache-Control": "no-store, private"})
 
     # ---- G1 WS-E communications (ES-FEAT-COMMUNICATIONS-009 read acknowledgment, -010 attachments) ----
 
@@ -1172,6 +1229,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         row = await db.message_attachments.find_one({"id": attachment_id, "message_id": message_id, "status": "uploaded"}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Attachment not found")
+        if row.get("storage_provider") == "protected_recovery":
+            from core.recovery_attachments import raw_file
+            from fastapi.responses import Response
+            from urllib.parse import quote
+            metadata, content = await raw_file(db, row["private_draft_id"], row["private_attachment_id"])
+            return Response(content, media_type=metadata["type"], headers={"Cache-Control": "no-store, private", "Content-Disposition": "attachment; filename*=UTF-8''" + quote(metadata["name"])})
         url = get_provider().prepare_read(key=row["storage_key"], ttl_minutes=15)
         await audit.record(action="message.attachment.read", user=user, request=request, resource_type="message", resource_id=message_id,
                            outcome="success", status_code=200, metadata={"attachment_id": attachment_id, "mime_type": row["mime_type"]}, _db=db)
@@ -1269,6 +1332,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             doc["guardian_guard_scope_reference"] = guard_scope
             doc["guardian_guard_policy_version"] = body.event_policy_version or "event-signup-v1"
             doc["guardian_guard_state_token"] = gate.get("state_token")
+        from core.service_editor_commands import active_command
+        command=active_command.get()
+        if command:doc.update({'_id':command['id'],'id':command['id'],'recovery_request_id':command['request_id']})
         await db.service_requests.insert_one(doc)
         return clean(doc)
 
@@ -1334,22 +1400,24 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 scope,
                 {"$set": {"guardian_guard_state_token": gate.get("state_token")}},
             )
-        await db.service_requests.update_one(
-            scope,
-            {"$set": {"status": "approved",
-                      "approved_at": now,
-                      "approved_by_user_id": user["id"]}},
-        )
+        from core.service_editor_commands import active_command
+        command=active_command.get()
+        from core.service_editor_commands import version as service_version,repair_arena_projection
+        projection=None
         if arena_data:
-            await db.arena_schedule_blocks.insert_one({
-                "id": new_id(),
-                "barn_id": existing.get("barn_id") or user.get("barn_id") or "primary",
-                "data": arena_data,
-                "created_at": now,
-                "updated_at": now,
-                "created_by": user["id"],
-                "updated_by": user["id"],
-            })
+            block_id=service_version([existing.get('barn_id'),sr_id,'approved-arena-reservation'])
+            projection={'state':'pending','block':{'_id':block_id,'id':block_id,'barn_id':existing.get('barn_id') or resolve_barn_id(user),'data':arena_data,'created_at':now,'updated_at':now,'created_by':user['id'],'updated_by':user['id']}}
+        changed = await db.service_requests.update_one(
+            {**scope,"status":"pending"},
+            {"$set": {**({"recovery_decision":command} if command else {}),"status": "approved",
+                      "approved_at": now,
+                      "approved_by_user_id": user["id"],**({"arena_projection":projection} if projection else {})}},
+        )
+        if not changed.matched_count:raise HTTPException(409,"The request changed before approval")
+        if projection:
+            persisted=await db.service_requests.find_one(scope)
+            outcome=await repair_arena_projection(db,user,persisted)
+            if outcome=='reservation_review_required':return {'id':sr_id,'status':outcome}
         await audit.record(
             action="service_request.approved", user=user, request=request,
             resource_type="service_request", resource_id=sr_id,
@@ -1371,15 +1439,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if existing.get("status") != "pending":
             raise HTTPException(409, f"Request is already {existing.get('status')}")
         reason = (body.reason if body else None) or "Request declined."
-        await db.service_requests.update_one(
-            scope,
+        from core.service_editor_commands import active_command
+        command=active_command.get()
+        changed = await db.service_requests.update_one(
+            {**scope,"status":"pending"},
             {"$set": {
-                "status": "declined",
+                **({"recovery_decision":command} if command else {}),"status": "declined",
                 "declined_at": _iso(_now_utc()),
                 "declined_by_user_id": user["id"],
                 "decline_reason": reason[:500],
             }},
         )
+        if not changed.matched_count:raise HTTPException(409,"The request changed before decline")
         await audit.record(
             action="service_request.declined", user=user, request=request,
             resource_type="service_request", resource_id=sr_id,
@@ -1474,7 +1545,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         now = _iso(_now_utc())
         step = {"id": new_id(), "level": body.level, "note": (body.note or "").strip()[:1000], "by_user_id": user["id"],
                 "by_name": user.get("full_name"), "at": now}
-        await db.incidents.update_one(barn_filter(user, {"id": incident_id}), {
+        await care_editor_commands.update_one(db, "incidents", barn_filter(user, {"id": incident_id}), {
             "$push": {"escalations": step},
             "$set": {"status": "escalated", "escalation_level": body.level, "escalated_at": now, "updated_at": now},
         })
@@ -1501,7 +1572,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if row.get("status") == "resolved":
             raise HTTPException(409, "Incident is already resolved")
         now = _iso(_now_utc())
-        await db.incidents.update_one(barn_filter(user, {"id": incident_id}), {"$set": {
+        await care_editor_commands.update_one(db, "incidents", barn_filter(user, {"id": incident_id}), {"$set": {
             "status": "resolved", "resolution": body.resolution.strip()[:2000], "resolved_at": now,
             "resolved_by_user_id": user["id"], "resolved_by_name": user.get("full_name"), "updated_at": now}})
         await audit.record(action="incident.resolved", user=user, request=request, resource_type="incident", resource_id=incident_id,
@@ -1532,7 +1603,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         entry["sha256"] = _evidence_hash(entry)
         stamp_barn(user, entry)
         await db.incident_evidence.insert_one(entry)
-        await db.incidents.update_one(barn_filter(user, {"id": incident_id}), {"$inc": {"evidence_count": 1}, "$set": {"updated_at": now}})
+        await care_editor_commands.update_one(db, "incidents", barn_filter(user, {"id": incident_id}), {"$inc": {"evidence_count": 1}, "$set": {"updated_at": now}})
         await audit.record(action="incident.evidence_added", user=user, request=request, resource_type="incident", resource_id=incident_id,
                            outcome="success", status_code=200, metadata={"kind": body.kind, "sha256": entry["sha256"]}, _db=db)
         return clean(entry)
@@ -1554,7 +1625,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         now = _iso(_now_utc())
         seal = {"preserved_at": now, "preserved_by_user_id": user["id"], "preserved_by_name": user.get("full_name"),
                 "preserved_evidence_count": len(entries), "preserved_evidence_ids": [e["id"] for e in entries], "preserved_chain_sha256": chain}
-        await db.incidents.update_one(barn_filter(user, {"id": incident_id}), {"$set": {**seal, "updated_at": now}})
+        await care_editor_commands.update_one(db, "incidents", barn_filter(user, {"id": incident_id}), {"$set": {**seal, "updated_at": now}})
         await audit.record(action="incident.evidence_preserved", user=user, request=request, resource_type="incident", resource_id=incident_id,
                            outcome="success", status_code=200, metadata={"count": len(entries), "chain_sha256": chain}, _db=db)
         return clean(await _incident_or_404(incident_id, user))
@@ -1607,4 +1678,20 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             out["possible_duplicate_conflict_id"] = held["id"]
         return out
 
+    from core.finance_editor_commands import register as register_finance_editors
+    register_finance_editors(router, db, get_current_user, "operations")
+
+    from core import care_editor_commands as care_editors
+    care_editors.register_source(router, db, get_current_user, "incident")
+    async def incident_resolve_authority(body, user, context):
+        from core.permissions import require as require_cap
+        require_cap(user, "incident:resolve")
+    care_editors.bind(router, db, get_current_user, "incident", "escalate", escalate_incident, model=IncidentEscalateIn, arguments={"incident_id": "subject_id"})
+    care_editors.bind(router, db, get_current_user, "incident", "resolve", resolve_incident, model=IncidentResolveIn, arguments={"incident_id": "subject_id"}, validator=incident_resolve_authority)
+    care_editors.bind(router, db, get_current_user, "incident", "evidence", add_incident_evidence, model=IncidentEvidenceIn, arguments={"incident_id": "subject_id"})
+    care_editors.bind(router, db, get_current_user, "incident", "preserve", preserve_incident_evidence, arguments={"incident_id": "subject_id"}, validator=incident_resolve_authority,
+                      project_result=lambda row: {"ok": True, "id": row["id"], "preserved_evidence_count": row.get("preserved_evidence_count", 0)})
+
+    from core.service_editor_commands import register as register_service_editors
+    register_service_editors(router,db,get_current_user,create_sr,approve_sr,decline_sr,ServiceRequestIn,DeclineSRBody,_validate_service_request)
     return router

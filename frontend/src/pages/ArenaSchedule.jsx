@@ -1,6 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CalendarDays, CheckCircle2, Copy, Plus, RefreshCw, Share2 } from "lucide-react";
 import { toast } from "sonner";
+import useOperationalRecovery from "../hooks/useOperationalRecovery";
+import OperationalRecoveryStatus from "../components/onboarding/OperationalRecoveryStatus";
+import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
+import CareEditorStatus from "../components/CareEditorStatus";
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { ADMIN_ROLES } from "../lib/permissions";
@@ -51,31 +55,47 @@ export default function ArenaSchedule() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
-  const [savingId, setSavingId] = useState(null);
-  const [sharing, setSharing] = useState(false);
+  const [actionForm,setActionForm] = useState({target_id:"",data:{}});
+  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"arena-schedule",form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
+  const savingId = actionEditor.busy ? "pending" : null;
+
   const [note, setNote] = useState("");
+  const [baseVersion, setBaseVersion] = useState("");
+  const editor = useOperationalRecovery({adapter:"onboarding_operations",subjectId:"arena-share",action:"arena-share",form:{note,title:board?.share?.title || "Arena Schedule"},setForm:value=>setNote(value.note || ""),emptyForm:{note:"",title:"Arena Schedule"},baseVersion,setBaseVersion,enabled:canPublish,label:"Arena Schedule sharing note",
+    onLock:()=>{setBoard(null);setNote("");},onSuccess:async result=>{setBaseVersion(result.source_version || "");toast.success("Sharing settings saved");await load();} });
+  const sharing = editor.busy;
+  const editorRef=useRef(editor);editorRef.current=editor;
+  const {capture,requestConfig}=editor;
+
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    const current = capture();
     try {
       const [shareRes, moduleRes] = await Promise.all([
-        api.get("/arena-schedule-share"),
+        api.get("/arena-schedule-share", requestConfig),
         canManage
-          ? api.get("/feature-modules/arena-schedule")
+          ? api.get("/feature-modules/arena-schedule", requestConfig)
           : Promise.resolve({ data: { records: [] } }),
       ]);
+      if (!current()) return;
       setBoard(shareRes.data);
-      setNote(shareRes.data?.share?.note || "");
       setRecords(canManage ? (moduleRes.data.records || []) : (shareRes.data.blocks || []).map((row) => ({ id: row.id, data: row })));
     } catch (err) {
-      setError(err?.response?.data?.detail || "Arena schedule is not available.");
+      if (current()) setError(err?.response?.data?.detail || "Arena schedule is not available.");
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
-  }, [canManage]);
+  }, [canManage, capture, requestConfig]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!canPublish || !editor.recovery.ready || baseVersion) return;
+    const active=editorRef.current,current=active.capture();
+    api.get("/onboarding/sources/arena-share",active.requestConfig).then(r=>{if(current()){setBaseVersion(r.data.source_version);if(!editorRef.current.recovery.restored && !editorRef.current.recovery.dirty)setNote(r.data.data?.note || "");}}).catch(()=>{if(current())active.setError("The current sharing source is unavailable. Retain your note and refresh before publishing.");});
+  },[canPublish,editor.recovery.ready,baseVersion]);
+
 
   const rows = useMemo(() => {
     const source = canManage ? records.map((record) => ({ id: record.id, ...(record.data || {}) })) : (board?.blocks || []);
@@ -89,21 +109,17 @@ export default function ArenaSchedule() {
     maintenance: rows.filter((row) => row.status === "maintenance").length,
   }), [rows]);
 
-  const publish = async (enabled) => {
-    setSharing(true);
+  const reviewSource = async () => {
+    const current=editor.capture();
     try {
-      await api.post("/arena-schedule-share", {
-        enabled,
-        title: board?.share?.title || "Arena Schedule",
-        note,
-      });
-      toast.success(enabled ? "Arena schedule shared" : "Arena schedule sharing paused");
-      load();
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not update sharing");
-    } finally {
-      setSharing(false);
-    }
+      const r=await api.get("/onboarding/sources/arena-share",editor.requestConfig);
+      if(current()){setBaseVersion(r.data.source_version);editor.setError("");await load();}
+    } catch {if(current())editor.setError("The current source is unavailable. Your note is retained.");}
+  };
+
+  const publish = async enabled => {
+    if (!baseVersion || editor.disabled) return;
+    await editor.submit({enabled,title:board?.share?.title || "Arena Schedule",note},baseVersion);
   };
 
   const copyLink = async () => {
@@ -118,21 +134,20 @@ export default function ArenaSchedule() {
 
   const setStatus = async (row, status) => {
     if (!canManage) return;
-    setSavingId(row.id);
     try {
-      await api.patch(`/feature-modules/arena-schedule/records/${row.id}`, { data: { status } });
+      const response = await actionEditor.execute("update",{target_id:row.id,data:{status}});
+      if(!response)return;
       toast.success("Arena block updated");
       load();
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Could not update arena block");
-    } finally {
-      setSavingId(null);
     }
   };
 
   const archiveRecord = async (row) => {
     try {
-      await api.delete(`/feature-modules/arena-schedule/records/${row.id}`);
+      const response = await actionEditor.execute("archive",{target_id:row.id,data:{}});
+      if(!response)return;
       toast.success("Archived");
       load();
     } catch (err) {
@@ -142,6 +157,7 @@ export default function ArenaSchedule() {
 
   return (
     <div data-testid="arena-schedule-page">
+      {canManage && <CareEditorStatus editor={actionEditor} />}
       <PageHeader
         eyebrow="Operations"
         title={board?.share?.title || "Arena Schedule"}
@@ -163,12 +179,14 @@ export default function ArenaSchedule() {
         }
       />
 
+      {canPublish && <><OperationalRecoveryStatus editor={editor} />{editor.error && !editor.pending && <button type="button" className="btn-secondary" disabled={editor.busy || editor.locked} onClick={reviewSource}>I reviewed the board; check current sharing settings</button>}</>}
       {canPublish && (
         <Card hover={false} className="mb-6 border-equine-lilac/30 bg-equine-lilac/5" data-testid="arena-share-controls">
           <div className="flex flex-col xl:flex-row xl:items-end gap-4">
             <div className="flex-1">
               <div className="label-eyebrow-muted mb-1.5">Owner note</div>
               <textarea
+                disabled={editor.disabled}
                 value={note}
                 onChange={(event) => setNote(event.target.value)}
                 rows={2}
@@ -178,10 +196,10 @@ export default function ArenaSchedule() {
               />
             </div>
             <div className="flex items-center gap-2">
-              <button type="button" onClick={() => publish(true)} disabled={sharing} className="btn-primary inline-flex items-center gap-2 disabled:opacity-60" data-testid="arena-publish">
+              <button type="button" onClick={() => publish(true)} disabled={sharing || editor.disabled || !baseVersion} className="btn-primary inline-flex items-center gap-2 disabled:opacity-60" data-testid="arena-publish">
                 <Share2 className="w-4 h-4" /> Publish
               </button>
-              <button type="button" onClick={() => publish(false)} disabled={sharing} className="btn-secondary disabled:opacity-60" data-testid="arena-pause">
+              <button type="button" onClick={() => publish(false)} disabled={sharing || editor.disabled || !baseVersion} className="btn-secondary disabled:opacity-60" data-testid="arena-pause">
                 Pause sharing
               </button>
             </div>

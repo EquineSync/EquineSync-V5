@@ -1,0 +1,177 @@
+"""Reviewed trainer agreement binding, separate from issuing or charging."""
+from datetime import date
+from typing import Literal, Optional
+import hashlib
+from pymongo.errors import DuplicateKeyError
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from core import trainer_billing_authority as tba
+from core.tenancy import barn_filter, resolve_barn_id
+from core import barn_scope
+from core.trainer_program_commands import authority_lock
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+
+
+class Beneficiary(Strict):
+    kind: Literal['horse', 'rider', 'student']
+    id: str = Field(min_length=1, max_length=100)
+
+
+class BindingIn(Strict):
+    request_id: str = Field(min_length=12, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
+    program_id: Optional[str] = Field(None, max_length=100)
+    program_name: str = Field(min_length=2, max_length=150)
+    agreement_id: Optional[str] = Field(None, max_length=100)
+    payer_user_id: str = Field(min_length=1, max_length=100)
+    beneficiary: Beneficiary
+    source_reference: str = Field(min_length=3, max_length=500)
+    source_version: str = Field(min_length=1, max_length=100)
+    reviewed_terms: str = Field(min_length=20, max_length=6000)
+    price_cents: int = Field(ge=0, le=1000000000, strict=True)
+    currency: str = Field(pattern=r'^[A-Z]{3}$')
+    cadence: Literal['one_off', 'weekly', 'monthly', 'contract_term']
+    allowance_count: int = Field(ge=0, le=10000, strict=True)
+    allowance_unit: str = Field(min_length=1, max_length=100)
+    allowance_period: Literal['not_included', 'weekly', 'monthly', 'contract_term']
+    effective_from: date
+    effective_through: Optional[date] = None
+    issuer_review_confirmed: bool
+
+    @model_validator(mode='after')
+    def coherent(self):
+        if not self.issuer_review_confirmed:
+            raise ValueError('Explicit source review is required')
+        if self.effective_through and self.effective_through < self.effective_from:
+            raise ValueError('The end date cannot precede the start')
+        if self.agreement_id and not self.program_id:
+            raise ValueError('Amendments require their existing program')
+        if (self.allowance_period == 'not_included') != (self.allowance_count == 0):
+            raise ValueError('Specify the allowance or explicitly record none')
+        return self
+
+
+class RespondIn(Strict):
+    version: int = Field(gt=0)
+    accept: bool
+    confirmed: bool
+
+
+class RevokeIn(Strict):
+    request_id: Optional[str] = Field(None, min_length=8, max_length=128)
+    revision: int = Field(gt=0)
+    reason: str = Field(min_length=3, max_length=500)
+    confirmed: bool
+
+
+class GrantIn(Strict):
+    request_id: Optional[str] = Field(None, min_length=8, max_length=128)
+    expected_revision: Optional[int] = Field(None, gt=0)
+    grantee_user_id: str = Field(min_length=1, max_length=100)
+    actions: list[str] = Field(min_length=1, max_length=8)
+    effective_from: date
+    effective_through: Optional[date] = None
+    source_reference: str = Field(min_length=3, max_length=500)
+    confirmed: bool
+
+    @model_validator(mode='after')
+    def valid(self):
+        if not self.confirmed or set(self.actions) - tba.ACTIONS or len(self.actions) != len(set(self.actions)):
+            raise ValueError('Confirm specific supported actions without duplicates')
+        if self.effective_through and self.effective_through < self.effective_from:
+            raise ValueError('Invalid authority period')
+        return self
+
+
+def build_router(*, db, get_current_user):
+    router = APIRouter(prefix='/billing/trainer-bindings')
+
+    @router.get('')
+    async def workspace(response: Response, user=Depends(get_current_user)):
+        response.headers['Cache-Control'] = 'no-store'
+        return await tba.workspace(db, user)
+
+    @router.post('')
+    async def create(body: BindingIn, user=Depends(get_current_user)):
+        return await tba.create_binding(db, user, body.model_dump(mode='json'))
+
+    @router.get('/receipts/{request_id}')
+    async def receipt(request_id: str, response: Response, user=Depends(get_current_user)):
+        response.headers['Cache-Control'] = 'no-store'
+        return await tba.receipt(db, user, request_id)
+
+    @router.get('/legacy-review')
+    async def legacy(response: Response, after: str = '', limit: int = Query(50, ge=1, le=200), user=Depends(get_current_user)):
+        response.headers['Cache-Control'] = 'no-store'
+        return await tba.legacy_review(db, user, after=after, limit=limit)
+
+    @router.post('/agreements/{agreement_id}/respond')
+    async def respond(agreement_id: str, body: RespondIn, user=Depends(get_current_user)):
+        if not body.confirmed:
+            raise HTTPException(422, 'Review this exact version and explicitly confirm your response')
+        return await tba.respond(db, user, agreement_id, body.version, body.accept)
+
+    @router.post('/agreements/{agreement_id}/revoke')
+    async def revoke(agreement_id: str, body: RevokeIn, user=Depends(get_current_user)):
+        if not body.confirmed:
+            raise HTTPException(422, 'Confirm ending this agreement authority')
+        row = await db[tba.AGREEMENTS].find_one(barn_filter(user, {'id': agreement_id}), {'_id': 0})
+        if not row:
+            raise HTTPException(404, 'Agreement unavailable')
+        await tba.require_program_owner(db, user, row['program_id'])
+        async with authority_lock(db, user, row['program_id'], action='revoke_authority', request_id=body.request_id):
+            result = await db[tba.AGREEMENTS].update_one({'_id': agreement_id, 'revision': body.revision, 'status': 'active'},
+                {'$set': {'status': 'revoked', 'revoked_by': user['id'], 'revoked_at': tba.now(), 'revocation_reason': body.reason}, '$inc': {'revision': 1}})
+            if not result.matched_count:
+                raise HTTPException(409, 'Agreement changed; reload before ending authority')
+            return {'status': 'revoked', 'issued_history_changed': False}
+
+    @router.get('/programs/{program_id}/grants')
+    async def grants(program_id: str, user=Depends(get_current_user)):
+        await tba.require_program_owner(db, user, program_id)
+        return await db[tba.GRANTS].find(barn_filter(user, {'program_id': program_id}), {'_id': 0}).to_list(length=500)
+
+    @router.post('/programs/{program_id}/grants')
+    async def grant(program_id: str, body: GrantIn, user=Depends(get_current_user)):
+        prog = await tba.require_program_owner(db, user, program_id)
+        target = await tba.current_actor(db, {**(await tba.br.member_in_context(db, user, body.grantee_user_id)), 'barn_id': resolve_barn_id(user)})
+        if not barn_scope.is_barn_staff(target) or target['id'] == user['id']:
+            raise HTTPException(409, 'Choose another current staff member for delegated program actions')
+        row = body.model_dump(mode='json', exclude={'confirmed', 'expected_revision'})
+        row.update(id='tbg_' + hashlib.sha256(f'{program_id}:{body.grantee_user_id}'.encode()).hexdigest(), barn_id=resolve_barn_id(user), program_id=program_id, program_version=prog['version'],
+            grantor_user_id=user['id'], source_reviewed_by=user['id'], source_reviewed_at=tba.now(), status='active', version=1, created_at=tba.now())
+        row['_id'] = row['id']
+        async with authority_lock(db, user, program_id, action='grant_authority', request_id=body.request_id):
+            previous = await db[tba.GRANTS].find_one({'_id': row['id']})
+            if previous:
+                if body.expected_revision != previous['version']:
+                    raise HTTPException(409, 'Review the current delegation version before replacing or regranting authority')
+                prior = {k: v for k, v in previous.items() if k not in {'_id', 'history'}}
+                row['version'] = previous['version'] + 1
+                values = {k: v for k, v in row.items() if k != '_id'}
+                changed = await db[tba.GRANTS].update_one({'_id': row['id'], 'version': previous['version'], 'status': previous['status']}, {'$set': values, '$push': {'history': prior}})
+                if changed.matched_count != 1: raise HTTPException(409, 'Delegation changed before this grant was recorded')
+            else:
+                if body.expected_revision is not None: raise HTTPException(409, 'The prior delegation no longer matches')
+                try: await db[tba.GRANTS].insert_one(row)
+                except DuplicateKeyError: raise HTTPException(409, 'Delegation changed; review its current status') from None
+            return {k: v for k, v in row.items() if k != '_id'}
+
+    @router.post('/grants/{grant_id}/revoke')
+    async def revoke_grant(grant_id: str, body: RevokeIn, user=Depends(get_current_user)):
+        if not body.confirmed:
+            raise HTTPException(422, 'Confirm ending these delegated actions')
+        row = await db[tba.GRANTS].find_one(barn_filter(user, {'id': grant_id}), {'_id': 0})
+        if not row:
+            raise HTTPException(404, 'Program delegation unavailable')
+        await tba.require_program_owner(db, user, row['program_id'])
+        async with authority_lock(db, user, row['program_id'], action='revoke_authority', request_id=body.request_id):
+            changed = await db[tba.GRANTS].update_one({'_id': grant_id, 'version': body.revision, 'status': 'active'},
+                {'$set': {'status': 'revoked', 'revoked_by': user['id'], 'revoked_at': tba.now(), 'revocation_reason': body.reason, 'revoke_request_id': body.request_id}, '$inc': {'version': 1}})
+            if not changed.matched_count:
+                raise HTTPException(409, 'Delegation changed; reload before ending authority')
+            return {'status': 'revoked'}
+
+    return router

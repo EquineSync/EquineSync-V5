@@ -1,0 +1,83 @@
+import React, { StrictMode, useState } from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import useRegisteredEditor from "./useRegisteredEditor";
+import useProtectedDraft from "./useProtectedDraft";
+import { api } from "../lib/api";
+import { sealRecovery } from "../lib/recoveryLifecycle";
+let mockUser = { id: "manager", barn_id: "barn-a" };
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
+jest.mock("../lib/api", () => ({ activeBarn: { get: () => null }, api: { get: jest.fn(), post: jest.fn() } }));
+jest.mock("./useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
+let recovery, options, done;
+const receipt = id => ({ state: "completed", request_id: id, adapter: "care_editor_profile", action: "save", result: { id: "owner-1" } });
+function Harness({subject = "horse-a", record = "feeding"}) {
+  const [form, setForm] = useState({ name: "unfinished" });
+  const editor = useRegisteredEditor({ adapter: "care_editor_profile", subjectId: subject, recordId: record, form, setForm, emptyForm: {}, label: "Record", onSuccess: done });
+  return <><output data-testid="raw">{JSON.stringify(form)}</output><p>{editor.error}</p><p>{editor.pending ? "pending" : "clear"}</p><p>{editor.locked ? "locked" : "open"}</p><button onClick={() => editor.execute("save", form)}>Submit</button><button onClick={editor.check}>Check</button></>;
+}
+beforeEach(() => {
+  mockUser = { id: "manager", barn_id: "barn-a" }; done = jest.fn(); api.get.mockReset(); api.post.mockReset();
+  recovery = { preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true), ready: true };
+  useProtectedDraft.mockImplementation(value => { options = value; return recovery; });
+});
+test("StrictMode synchronous guard preserves input before one scoped command", async () => {
+  api.post.mockImplementation((url, body) => Promise.resolve({ data: receipt(body.request_id) })); render(<StrictMode><Harness /></StrictMode>);
+  fireEvent.click(screen.getByText("Submit")); fireEvent.click(screen.getByText("Submit")); await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(api.post).toHaveBeenCalledTimes(1); expect(api.post).toHaveBeenCalledWith("/editor-commands/care_editor_profile/save", expect.objectContaining({ base_version: "new", data: { name: "unfinished" } }), { _expectedUser: "manager", _expectedBarn: "barn-a" });
+  expect(recovery.preserve.mock.invocationCallOrder[0]).toBeLessThan(api.post.mock.invocationCallOrder[0]);
+});
+test("lost response is reconciled by original scoped GET, never another POST", async () => {
+  api.post.mockRejectedValue(new Error("Lost response")); api.get.mockImplementation(() => Promise.resolve({ data: receipt(api.post.mock.calls[0][1].request_id) })); render(<Harness />);
+  fireEvent.click(screen.getByText("Submit")); await screen.findByText("pending"); const id = api.post.mock.calls[0][1].request_id;
+  fireEvent.click(screen.getByText("Submit")); await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(api.post).toHaveBeenCalledTimes(1); expect(api.get).toHaveBeenCalledWith(`/editor-commands/care_editor_profile/save/${id}`, { _expectedUser: "manager", _expectedBarn: "barn-a" });
+});
+test("restoring an uncertain command keeps input and never replays the action", async () => {
+  render(<Harness />); act(() => options.onRestore({ form: { name: "retained invalid text" }, baseVersion: "new", pendingCreate: { request_id: "prior-command", action: "save", state: "unknown" } }));
+  expect(screen.getByTestId("raw")).toHaveTextContent("retained invalid text"); expect(api.post).not.toHaveBeenCalled();
+  api.get.mockResolvedValue({ data: { state: "pending" } }); fireEvent.click(screen.getByText("Submit")); await screen.findByText(/still awaiting a verified receipt/);
+  expect(api.post).not.toHaveBeenCalled(); expect(recovery.complete).not.toHaveBeenCalled();
+});
+test("only explicit guaranteed no-effect rejection clears pending input", async () => {
+  api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: { code: "editor_command_rejected", message: "Fix the input" } } } }).mockRejectedValue(new Error("Unknown write"));
+  render(<Harness />); fireEvent.click(screen.getByText("Submit")); await screen.findByText("Fix the input"); expect(screen.getByText("clear")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("Submit")); await screen.findByText("Unknown write"); expect(screen.getByText("pending")).toBeInTheDocument();
+});
+test("private preservation failure prevents official mutation", async () => {
+  recovery.preserve.mockRejectedValue(new Error("Storage full")); render(<Harness />); fireEvent.click(screen.getByText("Submit")); await screen.findByText("Storage full"); expect(api.post).not.toHaveBeenCalled();
+});
+test("late command cannot repaint after privacy lock", async () => {
+  let resolve; api.post.mockReturnValue(new Promise(r => { resolve = r; })); render(<Harness />); fireEvent.click(screen.getByText("Submit")); await waitFor(() => expect(api.post).toHaveBeenCalled());
+  await act(async () => sealRecovery()); await act(async () => resolve({ data: { state: "completed", result: { id: "owner-1" } } }));
+  expect(screen.getByText("locked")).toBeInTheDocument(); expect(screen.getByTestId("raw")).not.toHaveTextContent("unfinished"); expect(done).not.toHaveBeenCalled(); expect(recovery.complete).not.toHaveBeenCalled();
+});
+test("identity change prevents previous actor response from applying", async () => {
+  let resolve; api.post.mockReturnValue(new Promise(r => { resolve = r; })); const view = render(<Harness />); fireEvent.click(screen.getByText("Submit")); await waitFor(() => expect(api.post).toHaveBeenCalled());
+  mockUser = { id: "other", barn_id: "barn-b" }; view.rerender(<Harness />); await act(async () => resolve({ data: { state: "completed", result: { id: "owner-1" } } }));
+  expect(screen.getByText("locked")).toBeInTheDocument(); expect(done).not.toHaveBeenCalled();
+});
+test("malformed completed receipt cannot clear private input", async () => {
+  api.post.mockResolvedValue({ data: { state: "completed", result: {} } }); render(<Harness />); fireEvent.click(screen.getByText("Submit")); await screen.findByText(/still awaiting a verified receipt/); expect(recovery.complete).not.toHaveBeenCalled();
+});
+
+test.each(["subject", "record"])("late action cannot repaint after %s change", async kind => {
+  let resolve; api.post.mockReturnValue(new Promise(r => { resolve = r; })); const view = render(<Harness />); fireEvent.click(screen.getByText("Submit")); await waitFor(() => expect(api.post).toHaveBeenCalled());
+  view.rerender(<Harness subject={kind === "subject" ? "horse-b" : "horse-a"} record={kind === "record" ? "turnout" : "feeding"} />);
+  await act(async () => resolve({ data: receipt(api.post.mock.calls[0][1].request_id) }));
+  expect(screen.getByText("locked")).toBeInTheDocument(); expect(screen.getByTestId("raw")).not.toHaveTextContent("unfinished"); expect(done).not.toHaveBeenCalled(); expect(recovery.complete).not.toHaveBeenCalled();
+});
+test.each(["request_id", "adapter", "action"])("mismatched %s receipt cannot clear input", async field => {
+  api.post.mockImplementation((url, body) => Promise.resolve({ data: { ...receipt(body.request_id), [field]: "wrong" } })); render(<Harness />);
+  fireEvent.click(screen.getByText("Submit")); await screen.findByText(/still awaiting a verified receipt/); expect(recovery.complete).not.toHaveBeenCalled(); expect(done).not.toHaveBeenCalled();
+});
+
+test('a failed display refresh after acceptance cannot lead to a repeated exact command',async()=>{
+  done.mockRejectedValue(new Error('display refresh failed'));
+  api.post.mockImplementation((url,body)=>Promise.resolve({data:receipt(body.request_id)}));
+  render(<Harness/>);fireEvent.click(screen.getByText('Submit'));
+  await screen.findByText(/This action was recorded/);
+  // Restore the identical raw input, mimicking an interrupted parent refresh.
+  act(()=>options.onRestore({form:{name:'unfinished'},baseVersion:'new'}));
+  fireEvent.click(screen.getByText('Submit'));await screen.findByText(/exact action was already recorded/);
+  expect(api.post).toHaveBeenCalledTimes(1);
+});

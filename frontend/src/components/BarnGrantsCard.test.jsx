@@ -1,5 +1,15 @@
 // FD-2026-10-02-43 items 6, 7 and 8: the privileges card and the horse sharing card.
 import React from "react";
+const mockAccessExecute = jest.fn();
+const mockAccessForms = {};
+jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => {
+  mockAccessForms[options.name] = options;
+  return { disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, read: require("../lib/api").api.get,
+    guardLeave: action => action(), execute: async (action, data) => { const result = await mockAccessExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
+  };
+} }));
+beforeEach(() => { mockAccessExecute.mockReset(); mockAccessExecute.mockResolvedValue({ data: { ok: true } }); });
+
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -27,7 +37,7 @@ test("the trainer asked to cover accepts or declines; they are not shown End on 
   expect(screen.queryByTestId("barn-grants-invoice-grant")).not.toBeInTheDocument();
   expect(screen.queryByTestId("barn-grant-revoke-g1")).not.toBeInTheDocument();
   await userEvent.click(screen.getByTestId("barn-grant-accept-g1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/barn-grants/g1/accept", {}));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("accept", { grant_id: "g1" }));
 });
 
 test("management grants invoice authority to a trainer", async () => {
@@ -36,7 +46,7 @@ test("management grants invoice authority to a trainer", async () => {
   render(<BarnGrantsCard user={{ id: "mgr", role: "barn_manager" }} />);
   await userEvent.selectOptions(await screen.findByTestId("barn-grants-invoice-trainer"), "tr-a");
   await userEvent.click(screen.getByTestId("barn-grants-invoice-grant"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/barn-grants/invoice-authority", { trainer_user_id: "tr-a" }));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("invoice", { trainer_user_id: "tr-a" }));
   expect(screen.queryByTestId("barn-grants-cover-offer")).not.toBeInTheDocument();
 });
 
@@ -47,7 +57,8 @@ test("an owner turns a sharing group on; an account with no horses sees no card"
   const box = await screen.findByTestId("horse-sharing-h1-health");
   expect(box).not.toBeChecked();
   await userEvent.click(box);
-  await waitFor(() => expect(api.put).toHaveBeenCalledWith("/horses/h1/member-sharing", { health: true }));
+  await userEvent.click(screen.getByText("Save sharing choices"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("save", { health: true }));
   await waitFor(() => expect(screen.getByTestId("horse-sharing-h1-health")).toBeChecked());
   unmount();
   api.get.mockResolvedValue({ data: [] });

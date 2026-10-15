@@ -12,6 +12,7 @@ jest.mock("../lib/api", () => ({
   track: jest.fn(),
 }));
 
+jest.mock("../context/AuthContext",()=>({useAuth:()=>({user:{id:"trainer",barn_id:"barn",role:"trainer"}})}));
 import { api } from "../lib/api";
 import Training from "./Training";
 
@@ -43,7 +44,7 @@ test("sharing a session posts owner_visible=true and the badge appears after rel
 
   await userEvent.click(share);
 
-  expect(api.post).toHaveBeenCalledWith("/training/t1/share", { owner_visible: true });
+  expect(api.post).toHaveBeenCalledWith("/training/t1/share", { owner_visible: true },expect.objectContaining({_expectedUser:"trainer",_expectedBarn:"barn"}));
   await waitFor(() => expect(screen.getByTestId("training-share-t1")).toHaveTextContent("Unshare from owner"));
   expect(screen.getByText("shared with owner")).toBeInTheDocument();
 });
@@ -53,7 +54,7 @@ test("unsharing posts owner_visible=false", async () => {
   api.post.mockResolvedValue({ data: session() });
   render(<MemoryRouter><Training /></MemoryRouter>);
   await userEvent.click(await screen.findByTestId("training-share-t1"));
-  expect(api.post).toHaveBeenCalledWith("/training/t1/share", { owner_visible: false });
+  expect(api.post).toHaveBeenCalledWith("/training/t1/share", { owner_visible: false },expect.objectContaining({_expectedUser:"trainer",_expectedBarn:"barn"}));
 });
 
 test("a cancelled session offers no share control", async () => {

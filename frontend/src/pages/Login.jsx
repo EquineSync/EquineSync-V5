@@ -1,18 +1,21 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useAuth } from "../context/AuthContext";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Logo } from "../components/Logo";
 import { api } from "../lib/api";
-import { resolvePostLoginPath } from "../lib/roleLanding";
+import { resolveLoginReturnPath } from "../lib/roleLanding";
 
 export default function Login() {
   const { login, verifyMfa, user } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const requestedPath = location.state?.returnTo;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(false);
+  const signingIn = useRef(false);
   // G1 WS-E (ES-FEAT-IDENTITY-004): second-factor step
   const [mfa, setMfa] = useState(null);
   const [rememberDevice, setRememberDevice] = useState(true);
@@ -36,22 +39,28 @@ export default function Login() {
   };
 
   useEffect(() => {
-    if (user) navigate(resolvePostLoginPath(user), { replace: true });
+    // Back may revisit an older login history entry with a retained returnTo.
+    // Only this page's fresh password/MFA completion may consume that target.
+    // An existing session uses its normal role/setup landing instead.
+    if (user && !signingIn.current) navigate(resolveLoginReturnPath(user, null), { replace: true });
   }, [user, navigate]);
 
   const submit = async (e) => {
     if (e?.preventDefault) e.preventDefault();
+    if (signingIn.current) return;
+    signingIn.current = true;
     setErr(""); setLoading(true);
     try {
       if (mfa) {
         const u = await verifyMfa(mfa.challenge, code, rememberDevice);
-        navigate(resolvePostLoginPath(u), { replace: true });
+        navigate(resolveLoginReturnPath(u, requestedPath), { replace: true });
         return;
       }
       const u = await login(email, password);
-      if (u?.mfa_required) { setMfa({ challenge: u.challenge }); setCode(""); return; }
-      navigate(resolvePostLoginPath(u), { replace: true });
+      if (u?.mfa_required) { signingIn.current = false; setMfa({ challenge: u.challenge }); setCode(""); return; }
+      navigate(resolveLoginReturnPath(u, requestedPath), { replace: true });
     } catch (err2) {
+      signingIn.current = false;
       const d = err2?.response?.data?.detail;
       const msg =
         typeof d === "string"

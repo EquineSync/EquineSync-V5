@@ -28,6 +28,7 @@ from core import barn_scope
 from core.account_context import standalone_owner_membership_from_user
 from core.account_memberships import backfill_account_memberships_from_users
 from core.tenancy import write_barn_profile
+from core import transition_editor_commands as te
 
 COLLECTION = "barn_join_requests"
 WORKSPACE_PRIVATE = "private"
@@ -109,8 +110,11 @@ async def create_own_barn(db, user: Dict[str, Any], *, name: str, facility_type:
     kind = (facility_type or "boarding").strip().lower()
     if kind not in FACILITY_TYPES:
         raise HTTPException(422, "Unknown facility type")
+    if user.get("pending_barn_create_id"): raise HTTPException(409, "A previous facility creation requires a verified outcome.")
     barn_id = f"barn_{uuid.uuid4().hex[:10]}"
     now = _now()
+    if te.CURRENT.get():
+        await te.update_one(db, 'users', {'id': user['id'], 'workspace': WORKSPACE_PRIVATE}, {'$set': {'pending_barn_create_id': te.CURRENT.get(), 'barn_creation_intent': {'command_id': next(iter(te.canonical_marker({}))), 'barn_id': barn_id}}})
     await write_barn_profile(db, barn_id, {
         "name": name, "facility_type": kind, "disciplines": [], "address": "",
         "timezone": (timezone_name or "America/New_York").strip() or "America/New_York",
@@ -119,10 +123,11 @@ async def create_own_barn(db, user: Dict[str, Any], *, name: str, facility_type:
     })
     update = {"barn_id": barn_id, "role": "barn_manager", "workspace": WORKSPACE_BARN,
               "previous_workspace_id": user.get("barn_id"), "created_barn_as_role": role, "joined_barn_at": now}
-    await db.users.update_one({"id": user["id"]}, {"$set": update})
+    await te.update_one(db, "users", {"id": user["id"], **({"workspace": WORKSPACE_PRIVATE, "pending_barn_create_id": te.CURRENT.get()} if te.CURRENT.get() else {})}, {"$set": update, "$unset": {"pending_barn_create_id": ""}})
     await db[COLLECTION].update_many({"user_id": user["id"], "status": "pending"},
                                      {"$set": {"status": "withdrawn", "decided_at": now}})
     await backfill_account_memberships_from_users(db, users=[{**user, **update}])
+    await te.record_proof(db,user,{"id":barn_id,"role":"barn_manager","status":"created"})
     return {"barn": {"id": barn_id, "name": name, "facility_type": kind}, "role": "barn_manager"}
 
 
@@ -142,7 +147,10 @@ async def request_to_join(db, user: Dict[str, Any], *, barn_id: str, message: Op
         "requester_email": user.get("email"), "role": role, "message": (message or "").strip()[:500] or None,
         "status": "pending", "created_at": _now(),
     }
-    await db[COLLECTION].insert_one(dict(row))
+    await te.reserve_creation(db, 'barn_join_destination_claims', user['id'] + ':' + barn_id, row['id'], COLLECTION, {'withdrawn','approved','declined'})
+    if te.CURRENT.get():await te.update_one(db, 'users', {'id':user['id'],'workspace':WORKSPACE_PRIVATE}, {'$set': {'last_join_request_id':row['id']}})
+    await db[COLLECTION].insert_one(te.proven_row(dict(row), {"id":row["id"],"status":row["status"]}))
+    await te.record_proof(db,user,{"id":row["id"],"status":row["status"]})
     return row
 
 
@@ -152,7 +160,9 @@ async def withdraw(db, user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
         raise HTTPException(404, "Request not found")
     if row.get("status") != "pending":
         raise HTTPException(409, "This request has already been answered")
-    await db[COLLECTION].update_one({"id": request_id}, {"$set": {"status": "withdrawn", "decided_at": _now()}})
+    await te.claim_join(db, row)
+    await te.update_one(db, COLLECTION, {"id": request_id}, te.proven_update({"$set": {"status": "withdrawn", "decided_at": _now()}, "$unset": {"editor_effect_request_id": ""}}, {"id":request_id,"status":"withdrawn"}))
+    await te.record_proof(db,user,{"id":row["id"],"status":"withdrawn"})
     return {**row, "status": "withdrawn"}
 
 
@@ -185,10 +195,12 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, approve: bool, re
         raise HTTPException(404, "Request not found")
     if row.get("status") != "pending":
         raise HTTPException(409, "This request has already been answered")
+    await te.claim_join(db, row)
     now = _now()
     decision = {"decided_at": now, "decided_by_user_id": user.get("id"), "decided_by_name": user.get("full_name") or user.get("email")}
     if not approve:
-        await db[COLLECTION].update_one({"id": request_id}, {"$set": {**decision, "status": "declined", "decline_reason": (reason or "").strip()[:500] or None}})
+        await te.update_one(db, COLLECTION, {"id": request_id}, te.proven_update({"$set": {**decision, "status": "declined", "decline_reason": (reason or "").strip()[:500] or None}, "$unset": {"editor_effect_request_id": ""}}, {"id":request_id,"status":"declined"}))
+        await te.record_proof(db,user,{"id":request_id,"status":"declined"})
         return await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
     requester = await db.users.find_one({"id": row["user_id"]}, {"_id": 0, "password_hash": 0})
     if not requester or (requester.get("account_status") or "").lower() == "suspended":
@@ -197,7 +209,7 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, approve: bool, re
         raise HTTPException(409, "That account has joined a barn since it asked")
     update = {"barn_id": row["barn_id"], "workspace": WORKSPACE_BARN, "previous_workspace_id": requester.get("barn_id"),
               "joined_barn_at": now, "joined_via_request_id": request_id}
-    await db.users.update_one({"id": requester["id"]}, {"$set": update})
+    await te.update_one(db, "users", {"id": requester["id"], "workspace": WORKSPACE_PRIVATE}, {"$set": update})
     moved = {**requester, **update}
     await backfill_account_memberships_from_users(db, users=[moved])
     # As an accepted invite does: grants issued to this person on the barn's
@@ -205,8 +217,9 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, approve: bool, re
     from core import horse_ledger_grants, leasee_grants
     await leasee_grants.activate_pending_grants(db, moved)
     await horse_ledger_grants.activate_pending_grants(db, moved)
-    await db[COLLECTION].update_one({"id": request_id}, {"$set": {**decision, "status": "approved"}})
-    await db[COLLECTION].update_many({"user_id": requester["id"], "status": "pending"}, {"$set": {"status": "withdrawn", "decided_at": now}})
+    await db[COLLECTION].update_many({"id": {"$ne": request_id}, "user_id": requester["id"], "status": "pending"}, {"$set": {"status": "withdrawn", "decided_at": now}})
+    await te.update_one(db, COLLECTION, {"id": request_id}, te.proven_update({"$set": {**decision, "status": "approved"}, "$unset": {"editor_effect_request_id": ""}}, {"id":request_id,"status":"approved"}))
+    await te.record_proof(db,user,{"id":request_id,"status":"approved"})
     return await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
 
 

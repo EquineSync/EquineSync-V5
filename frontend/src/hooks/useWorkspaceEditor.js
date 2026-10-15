@@ -1,0 +1,28 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api } from '../lib/api';
+import useRegisteredEditor from './useRegisteredEditor';
+
+export default function useWorkspaceEditor(options) {
+  const [baseVersion,setBaseVersion] = useState('');
+  const [sourceError,setSourceError] = useState('');
+  const [sourceReview,setSourceReview] = useState(null);
+  const editor = useRegisteredEditor({...options, baseVersion, setBaseVersion, onSuccess: async (...args) => { await options.onSuccess?.(...args); await loadSource(); }});
+  const live = useRef(editor); live.current = editor;
+  const loadSource = useCallback(async (review = false) => {
+    const currentEditor = live.current;
+    if (currentEditor.locked) return false;
+    const current = currentEditor.capture();
+    try {
+      const response = await api.get(`${options.routePrefix || ''}/editor-sources/${options.adapter}`, {...currentEditor.requestConfig, params:{...(review === true ? {review:true} : {}),subject_id:options.subjectId || currentEditor.barnId, ...(options.recordId ? {record_id:options.recordId} : {})}});
+      if (!current()) return false;
+      if (!response.data?.source_version) throw new Error('No source version');
+      if(review===true) {if(!Array.isArray(response.data.review))throw new Error('Current values unavailable');setSourceReview(response.data);}
+      else {setBaseVersion(response.data.source_version);setSourceReview(null);}
+      setSourceError(''); return true;
+    } catch { if(current()) setSourceError('The current record could not be checked. Keep this input and review the source before submitting.');return false; }
+  }, [options.adapter,options.subjectId,options.recordId,options.routePrefix]);
+  useEffect(() => { if (options.enabled !== false && editor.recovery.ready && !baseVersion) loadSource(); },[options.enabled,editor.recovery.ready,baseVersion,loadSource]);
+  return {...editor,sourceError,sourceReview,refreshSource:loadSource,
+    reviewSource:()=>loadSource(true),
+    acceptReviewedSource:()=>{if(editor.locked || editor.pending || !sourceReview?.source_version)return;setBaseVersion(sourceReview.source_version);setSourceReview(null);setSourceError('');editor.setError('');},disabled:editor.disabled || !baseVersion || Boolean(sourceError), execute:async(...args)=>!baseVersion||sourceError?null:editor.execute(...args)};
+}

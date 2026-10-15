@@ -96,13 +96,13 @@ def test_empty_state_copy_is_conservative_and_not_coming_soon_scaffold():
 def test_role_codes_routes_and_test_ids_remain_unchanged():
     text = _role_home_source()
     for phrase in [
-        '.get("/staff-intake/profile")',
-        '.get("/manager-intake/profile")',
-        '.get("/trainer-intake/profile")',
-        '.get("/barn-owner-intake/profile")',
-        '.get("/owner-intake/profile")',
-        '.get("/rider/profile")',
-        '.get("/guardian/minor-rider-profile")',
+        '.get("/staff-intake/profile", editor.requestConfig)',
+        '.get("/manager-intake/profile", editor.requestConfig)',
+        '.get("/trainer-intake/profile", editor.requestConfig)',
+        '.get("/barn-owner-intake/profile", editor.requestConfig)',
+        '.get("/owner-intake/profile", editor.requestConfig)',
+        '.get("/rider/profile", editor.requestConfig)',
+        '.get("/guardian/minor-rider-profile", editor.requestConfig)',
         'data-testid="role-home-staff"',
         'data-testid="role-home-manager"',
         'data-testid="role-home-trainer"',
@@ -110,13 +110,13 @@ def test_role_codes_routes_and_test_ids_remain_unchanged():
         'data-testid="role-home-owner"',
         'data-testid="role-home-rider"',
         'data-testid="role-home-guardian"',
-        'if (profile === "rider") return <RiderHome user={user} />;',
-        'if (profile === "guardian") return <GuardianHome user={user} />;',
-        'if (profile === "owner") return <OwnerHome user={user} />;',
-        'if (profile === "barn-owner") return <BarnOwnerHome user={user} />;',
-        'if (profile === "trainer") return <TrainerHome user={user} />;',
-        'if (profile === "manager") return <ManagerHome user={user} />;',
-        'if (profile === "staff") return <StaffHome user={user} />;',
+        'if (profile === "rider") return <RiderHome key={identity} user={user} />;',
+        'if (profile === "guardian") return <GuardianHome key={identity} user={user} />;',
+        'if (profile === "owner") return <OwnerHome key={identity} user={user} />;',
+        'if (profile === "barn-owner") return <BarnOwnerHome key={identity} user={user} />;',
+        'if (profile === "trainer") return <TrainerHome key={identity} user={user} />;',
+        'if (profile === "manager") return <ManagerHome key={identity} user={user} />;',
+        'if (profile === "staff") return <StaffHome key={identity} user={user} />;',
     ]:
         assert phrase in text
 

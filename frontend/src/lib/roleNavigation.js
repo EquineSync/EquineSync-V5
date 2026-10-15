@@ -1,3 +1,4 @@
+import { isBillingPayer, isMinorAccount } from "./billingAccess";
 import { isPlatformAdmin } from "./permissions";
 import { DASHBOARD_PATHS, SERVICE_PROVIDER_ROLES, SETUP_ROUTE } from "./roleLanding";
 import { platformDashboardFirst } from "./roleLanding";
@@ -128,6 +129,7 @@ export const BARN_OWNER_NAVIGATION = [
       item("/horse-moves", "Move a Horse", "horse"),
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/today", "Tasks", "tasks"),
+      item("/reports", "Reports", "reports"),
       item("/messaging", "Messages", "messages"),
       item("/community-help", "Community Help", "clipboard"),
       item("/ai-automation", "AI Drafts", "sparkles"),
@@ -161,6 +163,7 @@ export const OWNER_NAVIGATION = [
       item(dashboardFor("owner"), "My Horse", "heart", { end: true }),
       item(dashboardFor("owner"), "Daily Care", "health"),
       item("/arena-schedule", "Barn Schedule", "calendar"),
+      item("/my-lessons", "My Lessons", "training"),
       item(dashboardFor("owner"), "Training Notes", "training"),
       item(dashboardFor("owner"), "Health", "health"),
       item(dashboardFor("owner"), "Requests", "requests"),
@@ -187,6 +190,7 @@ export const INDIVIDUAL_OWNER_NAVIGATION = [
       item(dashboardFor("owner"), "Training Notes", "training"),
       item(dashboardFor("owner"), "Health", "health"),
       item(dashboardFor("owner"), "Schedule", "calendar"),
+      item("/my-lessons", "My Lessons", "training"),
       item(dashboardFor("owner"), "Requests", "requests"),
       item("/billing/subscription", "Membership", "billing"),
       item("/community-help", "Community Help", "clipboard"),
@@ -202,8 +206,8 @@ export const GUARDIAN_NAVIGATION = [
   {
     label: "Guardian",
     items: [
-      item(dashboardFor("guardian"), "Rider Overview", "profile", { end: true }),
-      item(dashboardFor("guardian"), "Schedule", "calendar"),
+      item("/my-lessons", "Rider Overview", "profile", { end: true }),
+      item("/my-lessons", "Schedule", "calendar"),
       item(dashboardFor("guardian"), "Progress Notes", "documents"),
       // FD-2026-10-02-41: a parent is a payer; their invoices and Pay flow are
       // on the Owner Portal.
@@ -224,8 +228,8 @@ export const RIDER_NAVIGATION = [
     label: "Rider",
     items: [
       item(dashboardFor("rider"), "Home", "dashboard", { end: true }),
-      item(dashboardFor("rider"), "Schedule", "calendar"),
-      item(dashboardFor("rider"), "Lessons", "training"),
+      item("/my-lessons", "Schedule", "calendar"),
+      item("/my-lessons", "Lessons", "training"),
       item(dashboardFor("rider"), "Progress Notes", "documents"),
       item(dashboardFor("rider"), "Goals", "sparkles"),
       item(dashboardFor("rider"), "Requests", "requests"),
@@ -305,8 +309,46 @@ export const PLATFORM_RETURN_SECTION = {
   items: [item("/admin/portal/dashboard", "Admin Portal", "shield")],
 };
 
+const withoutFinancialNavigation = (nav) => nav.map((section) => ({ ...section, items: section.items.filter((entry) =>
+  entry.icon !== "billing" && entry.to !== "/lesson-packages" && !entry.to.startsWith("/billing"))
+})).filter((section) => section.items.length);
+
 export const getRoleNavigation = (user) => {
-  if (platformDashboardFirst(user)) return PLATFORM_NAVIGATION;
-  const nav = barnNavigation(user);
+  if (platformDashboardFirst(user)) return isMinorAccount(user) ? withoutFinancialNavigation(PLATFORM_NAVIGATION) : PLATFORM_NAVIGATION;
+  let nav = barnNavigation(user);
+  // Minor status wins over a role's static menu, including manager/owner
+  // roles. Skipping adult additions alone still leaves their Billing links.
+  if (isMinorAccount(user)) {
+    return withoutFinancialNavigation(nav);
+  }
+  // A Barn Owner's ordinary facility menu must expose the invoice authority
+  // returned for this context; the role itself does not grant that authority.
+  if (user?.role === "barn_owner" && user?.billing_capabilities?.manage_invoices === true) {
+    nav = [...nav, { label: "Business", items: [item("/billing", "Billing", "billing")] }];
+  }
+  if (!isMinorAccount(user)) {
+    if (user?.billing_capabilities?.trainer_agreements) {
+      const sectionLabel = user?.role === "trainer" ? "Program" : "Personal";
+      const agreementEntry = item("/billing/trainer-agreements", "Trainer agreements", "documents");
+      nav = nav.some((section) => section.label === sectionLabel)
+        ? nav.map((section) => section.label === sectionLabel ? { ...section, items: [...section.items, agreementEntry] } : section)
+        : [...nav, { label: sectionLabel, items: [agreementEntry] }];
+    }
+    const personal = isBillingPayer(user) || user?.billing_capabilities?.review_responsibility || user?.billing_capabilities?.historical_bills;
+    if (personal) {
+      nav = nav.map((section) => ({ ...section, items: section.items.map((entry) =>
+        ["horse_owner", "parent"].includes(user?.role) && entry.label === "Billing" ? { ...entry, to: "/my-bills" }
+          : user?.billing_capabilities?.manage_invoices && entry.to === "/billing" ? { ...entry, label: "Manage invoices" } : entry) }));
+      if (!nav.some((section) => section.items.some((entry) => entry.to === "/my-bills"))) {
+        const billsEntry = item("/my-bills", "My bills", "billing");
+        nav = nav.some((section) => section.label === "Personal")
+          ? nav.map((section) => section.label === "Personal" ? { ...section, items: [...section.items, billsEntry] } : section)
+          : [...nav, { label: "Personal", items: [billsEntry] }];
+      }
+    }
+    if (user?.billing_capabilities?.manage_responsibilities) {
+      nav = [...nav, { label: "Billing setup", items: [item("/billing/responsibilities", "Billing responsibilities", "billing")] }];
+    }
+  }
   return isPlatformAdmin(user) ? [...nav, PLATFORM_RETURN_SECTION] : nav;
 };

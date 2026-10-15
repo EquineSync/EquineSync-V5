@@ -157,19 +157,19 @@ def test_bn13o_role_home_missing_intake_profiles_fall_back_to_empty_setup_state(
     assert "const isMissingIntakeProfile = (error) => error?.response?.status === 404;" in text
 
     expected_fallbacks = [
-        'api\n      .get("/staff-intake/profile")',
+        'api\n      .get("/staff-intake/profile", editor.requestConfig)',
         'setProfile({ ...emptyStaffProfile });',
-        'api\n      .get("/manager-intake/profile")',
+        'api\n      .get("/manager-intake/profile", editor.requestConfig)',
         'setProfile({ ...emptyManagerProfile });',
-        'api\n      .get("/trainer-intake/profile")',
+        'api\n      .get("/trainer-intake/profile", editor.requestConfig)',
         'setProfile({ ...emptyTrainerProfile });',
-        'api\n      .get("/barn-owner-intake/profile")',
+        'api\n      .get("/barn-owner-intake/profile", editor.requestConfig)',
         'setProfile({ ...emptyBarnOwnerProfile });',
-        'api\n      .get("/owner-intake/profile")',
+        'api\n      .get("/owner-intake/profile", editor.requestConfig)',
         'setProfile({ ...emptyOwnerProfile });',
-        'api\n      .get("/rider/profile")',
+        'api\n      .get("/rider/profile", editor.requestConfig)',
         'setProfile({ ...emptyRiderProfile });',
-        'api\n      .get("/guardian/minor-rider-profile")',
+        'api\n      .get("/guardian/minor-rider-profile", editor.requestConfig)',
         'setProfile({ ...emptyGuardianProfile });',
     ]
     for phrase in expected_fallbacks:

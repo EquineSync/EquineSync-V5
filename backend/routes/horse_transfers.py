@@ -492,4 +492,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         updated = await db[TRANSFER_REQUEST_COLLECTION].find_one({"id": transfer_id}, {"_id": 0})
         return _transfer_projection(updated)
 
+    from core import care_editor_commands as editors
+    editors.register_source(router, db, get_current_user, "transfer")
+    async def transfer_subject(body, user, context):
+        if body.horse_id != context['subject_id']: raise HTTPException(422, "Transfer belongs to another horse.")
+    editors.bind(router, db, get_current_user, "transfer", "create", create_transfer, model=TransferCreate, validator=transfer_subject,
+                 project_result=lambda row: {"id": row["id"], "status": row["status"]})
+    async def cancel_subject(body, user, context):
+        transfer = await _load_transfer(body.get('transfer_id'))
+        if transfer.get('horse_id') != context['subject_id']: raise HTTPException(404, "Transfer unavailable.")
+    editors.bind(router, db, get_current_user, "transfer", "cancel", cancel_transfer, arguments={"transfer_id": lambda body, ctx: body.get('transfer_id')}, body_transform=lambda body, ctx: TransferStatusPatch(), validator=cancel_subject)
+
     return router

@@ -1,0 +1,177 @@
+"""Explicit transition commands with exact current records and held outcomes."""
+from contextvars import ContextVar
+from fastapi import Depends,HTTPException,Response
+from core import care_editor_commands as ce, barn_joining as bj, horse_moves as hm
+from core import recovery_transition_editors as recovery
+from core.editor_commands import identity,receipt_view,validate_projection
+
+CURRENT=ContextVar('transition_editor_request',default=None)
+COMMAND_CONTEXT=ContextVar('transition_command_context',default=None)
+
+async def update_one(db,collection,query,updates,**kwargs):
+    if ce._guard.get() is None:return await db[collection].update_one(query,updates,**kwargs)
+    result=await ce.update_one(db,collection,query,updates,**kwargs)
+    if not result.matched_count and not getattr(result,'upserted_id',None):raise HTTPException(409,'The transition source changed.')
+    return result
+
+async def claim_move(db,row):
+    request=CURRENT.get()
+    if not request:return
+    if row.get('editor_effect_request_id') and row['editor_effect_request_id']!=request:
+        raise HTTPException(409,'An earlier move action requires a verified outcome.')
+    await update_one(db,hm.COLLECTION,{'id':row['id']},{'$set':{'editor_effect_request_id':request}})
+
+async def reserve_creation(db,collection,identity_key,row_id,terminal_collection,terminal_states):
+    if not CURRENT.get():return
+    from pymongo.errors import DuplicateKeyError
+    key={'_id':identity_key,'record_id':row_id,'request_id':CURRENT.get()}
+    try:await db[collection].insert_one(key);return
+    except DuplicateKeyError:prior=await db[collection].find_one({'_id':identity_key})
+    record=await db[terminal_collection].find_one({'id':prior['record_id']})
+    if not record or record.get('status') not in terminal_states:raise HTTPException(409,'A previous transition is pending or needs review.')
+    result=await db[collection].update_one(prior,{'$set':{'record_id':row_id,'request_id':CURRENT.get()}})
+    if not result.matched_count:raise HTTPException(409,'Another transition is being prepared.')
+
+async def delete_many(db,collection,query):
+    if not CURRENT.get():return await db[collection].delete_many(query)
+    # Bind deletions to the exact records selected now; changed/new rows cannot
+    # be swept up by a previously prepared deletion operation.
+    rows=await db[collection].find(query).to_list(5001)
+    if len(rows)>5000:raise HTTPException(409,'This removal requires a bounded review.')
+    if not rows:
+        from pymongo.results import DeleteResult
+        return DeleteResult({'n':0},True)
+    result=await db[collection].delete_many({'$and':[query,{'$expr': {'$in': ['$$ROOT', {'$literal': rows}]}}]})
+    if result.deleted_count!=len(rows):raise HTTPException(409,'A retained record changed. Check the held action.')
+    return result
+
+
+def register_barn(router,db,get_current_user,namespace):
+    async def actor_user(user=Depends(get_current_user)):
+        return {**user,'barn_id':bj.private_workspace_id(user)}
+    for name in ('barn_create','barn_join','barn_join_review'):ce.register_source(router,db,get_current_user,name)
+    actions=[('barn_create','create','create_barn','CreateBarnIn'),('barn_join','request','request_to_join','JoinRequestIn'),('barn_join','withdraw','withdraw_request',None),('barn_join_review','approve','approve_join_request',None),('barn_join_review','decline','decline_join_request','DeclineIn')]
+    for name,action,handler,model_name in actions:
+        callback=namespace[handler];model=namespace[model_name] if model_name else None
+        async def validate(body,user,context,name=name,action=action,model=model):
+            actual=await db.users.find_one({'id':user['id']},{'_id':0}) or user
+            if name in {'barn_create','barn_join'} and action!='withdraw':bj._require_private(actual)
+            if action=='create' and (barn_scope_role(actual) not in bj.CREATOR_ROLES or bj._is_minor(actual)):raise HTTPException(403,'Only an eligible adult account can create a facility.')
+            payload={k:v for k,v in body.items() if k not in {'request_id','confirmed'}}
+            if model:
+                try:model(**payload)
+                except Exception as exc:raise HTTPException(422,'Review the required transition fields.') from exc
+            if action=='withdraw' and not await db.barn_join_requests.find_one({'id':body.get('request_id'),'user_id':actual['id'],'status':'pending'}):raise HTTPException(404,'Pending request unavailable.')
+            if name=='barn_join_review' and body.get('confirmed') is not True:raise HTTPException(422,'Confirm this current decision.')
+        async def execute(body,request,user,context,base,request_id,callback=callback,model=model,name=name,action=action):
+            actual=await db.users.find_one({'id':user['id']},{'_id':0}) or user
+            token=CURRENT.set(request_id)
+            context_token=COMMAND_CONTEXT.set({'adapter':context['adapter'],'action':action,'identity_user':user})
+            try:
+                kwargs={'user':actual}
+                if action=='withdraw':kwargs['request_id']=body['request_id']
+                else:
+                    kwargs['request']=request
+                    if name=='barn_join_review':kwargs['request_id']=context['subject_id']
+                    if model:kwargs['body']=model(**{k:v for k,v in body.items() if k not in {'request_id','confirmed'}})
+                result=await callback(**kwargs)
+                if name=='barn_create':return {'id':result['barn']['id'],'role':result['role'],'status':'created'}
+                return {'id':result['id'],'status':result['status']}
+            finally:CURRENT.reset(token);COMMAND_CONTEXT.reset(context_token)
+        ce.register(router,db,actor_user if name=='barn_create' else get_current_user,name,action,execute,validator=validate,project_result=lambda row:row,reconcile=lambda user,context,claim: reconcile(db,user,context,claim))
+    # The original actor can find the exact creation receipt after changing
+    # facility. This exposes acknowledgements only, never the old private draft.
+    @router.get('/barn-access/creation-receipts')
+    async def actor_receipts(response:Response,user=Depends(get_current_user)):
+        response.headers['Cache-Control']='no-store'
+        rows=await db.registered_editor_command_receipts.find({'actor_id':user['id'],'barn_id':bj.private_workspace_id(user),'adapter':'care_editor_barn_create','action':'create'}).sort('started_at',-1).to_list(20)
+        for row in rows:
+            if row['state']=='pending':
+                proof=await reconcile(db,user,row['context'],row)
+                if proof:
+                    result=validate_projection(proof['result'])
+                    await db.registered_editor_command_receipts.update_one({'_id':row['_id'],'state':'pending'},{'$set':{'state':'completed','result':result,'reconciled_from_domain_proof':True}})
+                    row.update(state='completed',result=result)
+        return {'receipts':[receipt_view(row) for row in rows]}
+
+
+def barn_scope_role(user):
+    from core.barn_scope import role_of
+    return role_of(user)
+
+
+def register_moves(router,db,get_current_user,namespace):
+    for name in ('horse_move','horse_move_action'):ce.register_source(router,db,get_current_user,name)
+    for action,handler,model_name in [('facility','start_facility_move','FacilityMoveIn'),('trainer','start_trainer_move','TrainerMoveIn'),('approve','approve_move',None),('decline','decline_move','DeclineIn'),('cancel','cancel_move',None),('delete-retained','delete_retained_records',None),('delete-my-training','delete_my_training_records',None)]:
+        name='horse_move' if action in {'facility','trainer'} else 'horse_move_action';callback=namespace[handler];model=namespace[model_name] if model_name else None
+        async def validate(body,user,context,action=action,name=name,model=model):
+            if name=='horse_move_action':
+                row=await hm._load(db,user,context['subject_id']);view=hm.view(user,row)
+                allowed=view['can_answer'] if action in {'approve','decline'} else view['can_cancel'] if action=='cancel' else view['can_delete_retained'] if action=='delete-retained' else view['can_delete_own_training']
+                if not allowed:raise HTTPException(403,'This transition is not awaiting your decision.')
+                if action in {'approve','delete-retained','delete-my-training'} and body.get('confirmed') is not True:raise HTTPException(422,'Confirm this current transition decision.')
+            if model:
+                try:model(**{k:v for k,v in body.items() if k!='confirmed'})
+                except Exception as exc:raise HTTPException(422,'Review the required move fields.') from exc
+        async def execute(body,request,user,context,base,request_id,name=name,callback=callback,model=model,action=action):
+            token=CURRENT.set(request_id)
+            context_token=COMMAND_CONTEXT.set({'adapter':context['adapter'],'action':action,'identity_user':user})
+            try:
+                kwargs={'user':user,'request':request}
+                if model:kwargs['body']=model(**{k:v for k,v in body.items() if k!='confirmed'})
+                if name=='horse_move_action':kwargs['move_id']=context['subject_id']
+                result=await callback(**kwargs)
+                return {'id':result['id'],'status':result['status']}
+            finally:CURRENT.reset(token);COMMAND_CONTEXT.reset(context_token)
+        ce.register(router,db,get_current_user,name,action,execute,validator=validate,project_result=lambda row:row,reconcile=lambda user,context,claim: reconcile(db,user,context,claim))
+
+async def claim_join(db,row):
+    request=CURRENT.get()
+    if row.get('editor_effect_request_id') and row['editor_effect_request_id']!=request:raise HTTPException(409,'A previous decision needs a verified outcome.')
+    if request:await update_one(db,bj.COLLECTION,{'id':row['id']},{'$set':{'editor_effect_request_id':request}})
+
+def canonical_marker(result):
+    context=COMMAND_CONTEXT.get()
+    if not context:return {}
+    key=identity(context['identity_user'],context['adapter'],context['action'],CURRENT.get())
+    return {key['_id']:{'actor_id':key['actor_id'],'result':result}}
+
+
+def proven_row(row,result):
+    marker=canonical_marker(result)
+    return {**row, **({'editor_command_proofs':marker} if marker else {})}
+
+
+def proven_update(update,result):
+    marker=canonical_marker(result)
+    return {**update, '$set':{**update.get('$set',{}), **{'editor_command_proofs.'+key:value for key,value in marker.items()}}}
+
+async def record_proof(db,user,result):
+    context=COMMAND_CONTEXT.get()
+    if not context:return result
+    key=identity(context['identity_user'],context['adapter'],context['action'],CURRENT.get())
+    await db.transition_effect_proofs.update_one({'_id':key['_id']},{'$setOnInsert':{**key,'result':result}},upsert=True)
+    return result
+
+async def reconcile(db,user,context,claim):
+    row=await db.transition_effect_proofs.find_one({'_id':claim['_id'],'actor_id':user['id']})
+    if row:return {'state':'completed','result':row['result']}
+    # The final authoritative insert/update stores its safe acknowledgement in
+    # the same Mongo operation. A separate receipt/proof-write failure cannot
+    # hide an already completed move or membership decision.
+    marker_path='editor_command_proofs.'+claim['_id']
+    for collection in (bj.COLLECTION,hm.COLLECTION):
+        row=await db[collection].find_one({marker_path+'.actor_id':user['id']})
+        if row:return {'state':'completed','result':row['editor_command_proofs'][claim['_id']]['result']}
+    if claim['adapter']=='care_editor_barn_create':
+        # Creation changes actor scope before its final membership mirror. Only
+        # this exact creation intent plus every required persisted final state
+        # proves success; partial phases stay held, without replaying mutations.
+        actor=await db.users.find_one({'id':user['id'],'barn_creation_intent.command_id':claim['_id']})
+        intent=(actor or {}).get('barn_creation_intent') or {};barn_id=intent.get('barn_id')
+        if not barn_id or actor.get('barn_id')!=barn_id or actor.get('workspace')!='barn' or actor.get('role')!='barn_manager':return None
+        barn=await db.barns.find_one({'id':barn_id,'created_by':user['id'],'source':'self_serve_signup'})
+        membership=await db.account_memberships.find_one({'user_id':user['id'],'barn_id':barn_id,'role':'barn_manager','membership_status':'active','source':'users_mirror'})
+        pending=await db[bj.COLLECTION].count_documents({'user_id':user['id'],'status':'pending'})
+        if barn and membership and not pending:return {'state':'completed','result':{'id':barn_id,'role':'barn_manager','status':'created'}}
+    return None

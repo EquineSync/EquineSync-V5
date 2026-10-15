@@ -10,6 +10,8 @@ horse-profile CRUD.
 """
 from __future__ import annotations
 
+from core import care_editor_commands
+
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -170,7 +172,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         except ValueError as exc:
             raise HTTPException(422, str(exc))
         merged = {**horse_sharing.settings_for(horse), **changes}
-        await db.horses.update_one(horse_read_filter(user, {"id": horse_id}), {"$set": {horse_sharing.FIELD: merged}})
+        from core.access_editor_commands import update_one as access_update
+        await access_update(db, "horses", horse_read_filter(user, {"id": horse_id}), {"$set": {horse_sharing.FIELD: merged}}, final_result={"horse_id":horse_id})
         await audit.record(action="horse.member_sharing.changed", user=user, resource_type="horse", resource_id=horse_id,
                            outcome="success", status_code=200, metadata={"shared": sorted(k for k, v in merged.items() if v)}, _db=db)
         return horse_sharing.describe({**horse, horse_sharing.FIELD: merged})
@@ -212,7 +215,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         # Phase 4B-1: stamp the caller's barn at write time.
         stamp_barn(user, doc)
-        await db.horses.insert_one(doc)
+        from core.quick_add_commands import insert_record as insert_quick_record
+        await insert_quick_record(db,"horses",doc)
         return clean(doc)
 
     @router.get("/horses/{horse_id}")
@@ -275,7 +279,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "updated_by_user_id": user.get("id"),
             "lifecycle_state": "passport_recorded",
         }
-        await db.horse_passports.update_one(
+        await care_editor_commands.update_one(db, "horse_passports",
             barn_filter(user, {"horse_id": horse_id}),
             {"$set": passport, "$setOnInsert": {"id": new_id(), "created_at": now}},
             upsert=True,
@@ -319,7 +323,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         }
         await db.horse_corrections.insert_one(correction)
         if updates:
-            await db.horses.update_one(horse_read_filter(user, {"id": horse_id}), {"$set": {**updates, "updated_at": correction["created_at"]}})
+            await care_editor_commands.update_one(db, "horses", horse_read_filter(user, {"id": horse_id}), {"$set": {**updates, "updated_at": correction["created_at"]}})
         await _record_lifecycle_event(user, {
             "horse_id": horse_id,
             "event_type": "horse.correction_applied" if updates else "horse.correction_recorded",
@@ -364,7 +368,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "created_by_user_id": user.get("id"),
         }
         await db.horse_merges.insert_one(merge)
-        await db.horses.update_one(
+        await care_editor_commands.update_one(db, "horses",
             horse_read_filter(user, {"id": source["id"]}),
             {"$set": {"lifecycle_state": "merged", "merged_into_horse_id": target["id"], "updated_at": now}},
         )
@@ -454,5 +458,29 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "payload": transfer,
         })
         return clean(transfer)
+
+    from core import onboarding_commands as commands
+
+    async def horse_setup_preflight(body, user, source_version):
+        if source_version != "new": raise HTTPException(409, "This create requires a new horse editor.")
+        await limited_trial.require_horse_capacity(db, user)
+        if barn_scope.is_barn_lead(user):
+            owner_id = (body.owner_id or "").strip()
+            known = await db.users.find_one(barn_filter(user, {"id": owner_id}), {"id": 1}) or await db.owners.find_one(barn_filter(user, {"id": owner_id}), {"id": 1})
+            if not owner_id or not known: raise HTTPException(422, "Choose an owner in this facility.")
+
+    commands.register_command(router, db=db, get_current_user=get_current_user, action="horses", model=HorseIn,
+                              execute=commands.legacy_execute(create_horse), preflight=horse_setup_preflight,
+                              data_fields={"name", "owner_id", "barn_name", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "feed_plan"},
+                              dependencies=[Depends(enforce_active_facility)])
+    from core import care_editor_commands as editors
+    for name in ("passport", "correction", "reconcile"):
+        editors.register_source(router, db, get_current_user, name)
+    editors.bind(router, db, get_current_user, "passport", "save", upsert_horse_passport, model=HorsePassportIn, arguments={"horse_id": "subject_id"}, dependencies=[Depends(enforce_active_facility)])
+    editors.bind(router, db, get_current_user, "correction", "save", create_horse_correction, model=HorseCorrectionIn, arguments={"horse_id": "subject_id"}, dependencies=[Depends(enforce_active_facility)])
+    editors.bind(router, db, get_current_user, "reconcile", "merge", merge_horse, model=HorseMergeIn, arguments={"horse_id": "subject_id"}, dependencies=[Depends(enforce_active_facility)])
+
+    from core.access_editor_commands import register as register_access_editors
+    register_access_editors(router, db, get_current_user, "horses", locals())
 
     return router

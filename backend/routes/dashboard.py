@@ -7,23 +7,65 @@ headers — new callers should use /api/tasks/today directly.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, Response
 
-from core import barn_scope
+from core import barn_scope, billing_access
 from core.account_route_context import resolve_read_facility_barn_id
+from core.billing_projection import MAX_CENTS, enrich_invoices
+from core.trainer_billing_authority import program_bound
 
 
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+async def _billing_summary(db, barn_id, *, as_of):
+    """Project current facility service balances; never infer from issued totals.
+
+    This helper runs only after the existing financial age/role check. The
+    same linked-credit/duplicate/journal rules as Billing control the balance.
+    A bounded read or unresolved row withholds totals rather than showing an
+    incomplete amount as the facility's whole balance.
+    """
+    rows = await db.invoices.find(
+        {"barn_id": barn_id, "status": {"$in": ["open", "overdue"]}}, {"_id": 0},
+    ).to_list(1001)
+    truncated = len(rows) > 1000
+    rows = [row for row in rows[:1000] if not program_bound(row)]
+    outstanding, overdue, count, overdue_count, held = 0, 0, 0, 0, 0
+    for row in await enrich_invoices(db, rows):
+        projection = row["financial_projection"]
+        amount = projection["remaining_service_amount_cents"]
+        if (projection["collection_hold"] or projection["currency"] != "USD"
+                or isinstance(amount, bool) or not isinstance(amount, int)
+                or not 0 <= amount <= MAX_CENTS):
+            held += 1
+            continue
+        if not amount:
+            continue
+        outstanding += amount
+        count += 1
+        if row["status"] == "overdue" or date.fromisoformat(row["due_date"]) < as_of:
+            overdue += amount
+            overdue_count += 1
+    review = bool(held or truncated or outstanding > MAX_CENTS or overdue > MAX_CENTS)
+    return {
+        "status": "review_required" if review else "ready", "currency": "USD",
+        "as_of_date": as_of.isoformat(), "review_required_count": held,
+        "outstanding_cents": None if review else outstanding,
+        "outstanding_invoice_count": None if review else count,
+        "overdue_cents": None if review else overdue,
+        "overdue_invoice_count": None if review else overdue_count,
+    }
+
+
 def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
     router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
     @router.get("/summary")
-    async def dashboard(account_id: Optional[str] = None, user=Depends(get_current_user)):
+    async def dashboard(account_id: Optional[str] = None, as_of_date: Optional[date] = None, user=Depends(get_current_user)):
         """Engine-derived dashboard counts. Feed/meds/lesson counts come from
         the unified Task Engine (Phase-A migration, Feb 19 2026).
         """
@@ -55,15 +97,19 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         open_incidents = await db.incidents.count_documents({"barn_id": barn_id, "status": {"$ne": "closed"}})
         lessons_today = await db.lessons.count_documents({"barn_id": barn_id, "start_time": {"$regex": f"^{_now_utc().date().isoformat()}"}})
 
-        overdue_list = await db.invoices.find(
-            {"barn_id": barn_id, "status": {"$in": ["open", "overdue"]}}, {"_id": 0, "total": 1},
-        ).to_list(1000)
-        overdue_invoices = len(overdue_list)
-        overdue_amount = sum(i.get("total", 0) for i in overdue_list)
         # FD-2026-10-02-41: billing figures are for the barn's staff. Every other
-        # account, a rider's or a minor's included, reads zero here.
-        if user.get("role") not in ("admin", "barn_owner", "barn_manager"):
-            overdue_invoices, overdue_amount = 0, 0
+        # account, a rider's or a minor's included, reads zero here. Resolve the
+        # account-holder age boundary before even loading financial records;
+        # an operational role never overrides the minor/unknown-age denial.
+        billing = {"status": "not_authorized", "currency": "USD", "outstanding_cents": 0,
+                   "outstanding_invoice_count": 0, "overdue_cents": 0,
+                   "overdue_invoice_count": 0, "review_required_count": 0}
+        if not billing_access.is_minor_account(user) and user.get("role") in ("admin", "barn_owner", "barn_manager"):
+            billing = await _billing_summary(db, barn_id, as_of=as_of_date or _now_utc().date())
+        # Retain the established response keys for existing callers, with
+        # their literal overdue meaning. A review hold is not a zero balance.
+        overdue_invoices = billing["overdue_invoice_count"]
+        overdue_amount = None if billing["overdue_cents"] is None else billing["overdue_cents"] / 100
 
         wellness_list = await db.horses.find({"barn_id": barn_id}, {"_id": 0, "wellness_score": 1}).to_list(1000)
         avg_wellness = round(sum(h.get("wellness_score", 0) for h in wellness_list) / max(1, len(wellness_list))) if wellness_list else 0
@@ -76,6 +122,7 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
             "meds_missed": meds_missed,
             "stall_rest": stall_rest,
             "active_injuries": active_injuries,
+            "billing_summary": billing,
             "overdue_invoices": overdue_invoices,
             "overdue_amount": overdue_amount,
             "pending_service_requests": pending_sr,

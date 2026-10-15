@@ -25,6 +25,8 @@ def test_bn18d_source_evidence_is_present():
         "today_filter_recovery": "present",
         "quick_add_drafts": "present",
         "horseops_drafts": "present",
+        "protected_private_journal": "present",
+        "protected_recovery_authority": "present",
         "mobile_readiness_scaffold": "present",
         "offline_sync_backlog": "present",
     }
@@ -121,3 +123,16 @@ def test_bn18d_proof_code_is_read_only():
     ]
     for token in forbidden_tokens:
         assert token not in joined
+
+def test_bn18d_private_journal_exception_does_not_allow_another_outbox(tmp_path):
+    from core.field_reliability_proof import CAPABILITY_PROBES, _evaluate_capability_probe
+    probe = next(row for row in CAPABILITY_PROBES if row.key == "indexeddb_outbox")
+    journal = tmp_path / "frontend/src/lib/protectedDraftJournal.js"
+    journal.parent.mkdir(parents=True)
+    journal.write_text("indexedDB.open('private-journal')")
+    assert _evaluate_capability_probe(tmp_path, probe)["status"] == "absent"
+    other = journal.parent / "newUniversalOutbox.js"
+    other.write_text("indexedDB.open('unreviewed-outbox')")
+    report = _evaluate_capability_probe(tmp_path, probe)
+    assert report["status"] == "unexpected_present"
+    assert report["matches"] == ["frontend/src/lib/newUniversalOutbox.js"]

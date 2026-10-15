@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, money } from "../lib/api";
+import { api } from "../lib/api";
+import { facilityBillingDisplay } from "../lib/facilityBillingSummary";
 import { PageHeader, Stat, SectionEyebrow } from "../components/Primitives";
 import {
   Pill, GraduationCap, Heart, UtensilsCrossed,
@@ -48,7 +49,7 @@ export default function Dashboard() {
       const today = new Date();
       const in7 = new Date(today.getTime() + 7 * 24 * 3600 * 1000);
       const [summaryRes, progressRes, stepsRes, tasksRes] = await Promise.allSettled([
-        api.get("/dashboard/summary"),
+        api.get("/dashboard/summary", { params: { as_of_date: `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}` } }),
         api.get("/onboarding/progress"),
         api.get("/onboarding/steps"),
         api.get("/tasks", { params: { start: today.toISOString(), end: in7.toISOString(), limit: 200 } }),
@@ -86,6 +87,7 @@ export default function Dashboard() {
     setWalkthroughOpen(true);
   }, [user, progress]);
 
+  const billing = facilityBillingDisplay(summary, summaryFailed);
   const firstName = user?.full_name?.split(" ")[0] || "there";
   const hour = new Date().getHours();
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
@@ -207,7 +209,7 @@ export default function Dashboard() {
 
       {/* SECTION 3 · Attention */}
       <SectionEyebrow>Attention · Alerts</SectionEyebrow>
-      <AlertsCard summary={summary} />
+      <AlertsCard summary={summary} summaryFailed={summaryFailed} />
 
       {/* SECTION 4 · Operational analytics (secondary) */}
       <SectionEyebrow>Operations · Analytics</SectionEyebrow>
@@ -216,7 +218,7 @@ export default function Dashboard() {
         <Stat testid="stat-wellness" label="Avg Wellness"     value={summary?.avg_wellness ?? "—"}    accent="sage"   caption="0–100 score" icon={Heart} />
         <Stat testid="stat-meds-due" label="Meds Due"         value={summary?.meds_due ?? 0}          accent="amber"  caption={`${summary?.meds_missed ?? 0} missed today`} icon={Pill} />
         <Stat testid="stat-injuries" label="Active Injuries"  value={summary?.active_injuries ?? 0}   accent="clay"   caption={`${summary?.stall_rest ?? 0} on stall rest`} icon={Stethoscope} />
-        <Stat testid="stat-revenue"  label="Outstanding"      value={money(summary?.overdue_amount ?? 0)} accent="lilac" caption={`${summary?.overdue_invoices ?? 0} invoice(s)`} icon={Receipt} />
+        {billing.visible && <Stat testid="stat-revenue" label="Outstanding service balance" value={billing.value} accent="lilac" caption={billing.caption} icon={Receipt} />}
       </div>
 
       {/* Mobile FAB → Today */}

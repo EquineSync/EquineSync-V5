@@ -1,0 +1,41 @@
+"""Registered communications recovery contexts; no send or approval authority."""
+from fastapi import HTTPException
+from core.permissions import require
+from core.tenancy import barn_filter
+
+FIELDS = {
+    "message_composer": {"form", "pendingCreate"},
+    "owner_update_create": {"form", "pendingCreate"},
+    "owner_update_edit": {"form", "pendingCreate"},
+    "owner_update_review": {"form", "pendingCreate"},
+}
+FORM_FIELDS = {
+    "message_composer": {"subject", "body", "visibility"},
+    "owner_update_create": {"kind", "visibility", "body", "sensitive"},
+    "owner_update_edit": {"kind", "visibility", "body", "sensitive"},
+    "owner_update_review": {"review_note"},
+}
+
+async def authorize(db, user, context):
+    adapter = context["adapter"]
+    if adapter == "message_composer":
+        # Existing /messages accepts any active authenticated author. Recipient
+        # and guardian gates run only at explicit send; restoration grants none.
+        return
+    require(user, "owner_update:review" if adapter == "owner_update_review" else "owner_update:create")
+    horse = await db.horses.find_one(barn_filter(user, {"id": context.get("subject_id")}))
+    if not horse:
+        raise HTTPException(404, "This recovery context is unavailable.")
+    if adapter == "owner_update_create":
+        return
+    row = await db.owner_updates.find_one(barn_filter(user, {"id": context.get("record_id"), "horse_id": context.get("subject_id")}))
+    if not row:
+        raise HTTPException(404, "This recovery context is unavailable.")
+    action = "review" if adapter == "owner_update_review" else "edit"
+    expected = "pending_review" if action == "review" else "draft"
+    version = context.get("source_version")
+    # A completed own command keeps its pending private receipt readable. It
+    # never authorizes another edit or a fresh review of the changed record.
+    own_receipt = any(r.get("actor_id") == user["id"] and r.get("action") == action and r.get("source_version") == version for r in row.get("recovery_receipts", []))
+    if not own_receipt and (row.get("updated_at") != version or row.get("status") != expected):
+        raise HTTPException(409, "The update changed. Review its current version before editing.")

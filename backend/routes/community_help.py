@@ -18,6 +18,8 @@ core/community_help.py's WRITE_COLLECTIONS and the tests that pin it.
 """
 from __future__ import annotations
 
+from core import care_editor_commands
+
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -358,7 +360,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         ts = ch.iso(ch.now_utc())
         update = {"status": ch.ALERT_ACKNOWLEDGED, "acknowledged_at": ts, "acknowledged_by_user_id": user["id"],
                   "acknowledged_by_name": ch._name(user), "updated_at": ts}
-        await db[ch.ALERTS_COLLECTION].update_one({"id": alert_id, "barn_id": barn_id}, {"$set": update})
+        await care_editor_commands.update_one(db, ch.ALERTS_COLLECTION, {"id": alert_id, "barn_id": barn_id}, {"$set": update})
         await ch.notify_users(
             db, [alert.get("reported_by_user_id")], event_type="community_help.alert_acknowledged",
             title=f"Your alert on {alert.get('horse_name') or 'a horse'} was acknowledged",
@@ -437,7 +439,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if user["id"] not in recused:
             recused.append(user["id"])
         recusals = list(report.get("recusals") or []) + [{"user_id": user["id"], "name": user.get("full_name"), "reason": reason[:500], "at": ts}]
-        await db[ch.REPORTS_COLLECTION].update_one({"id": report_id, "barn_id": barn_id}, {"$set": {"recused_reviewer_ids": recused, "recusals": recusals}})
+        await care_editor_commands.update_one(db, ch.REPORTS_COLLECTION, {"id": report_id, "barn_id": barn_id}, {"$set": {"recused_reviewer_ids": recused, "recusals": recusals}})
         await audit.record(action="community_help.report_recused", user=user, request=request, resource_type="community_help_report",
                            resource_id=report_id, outcome="success", metadata={"reason_present": True}, _db=db)
         return {"ok": True, "recused": True}
@@ -465,7 +467,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         recused = list(report.get("recused_reviewer_ids") or [])
         if report.get("reviewed_by_user_id") and report["reviewed_by_user_id"] not in recused:
             recused.append(report["reviewed_by_user_id"])
-        await db[ch.REPORTS_COLLECTION].update_one({"id": report_id, "barn_id": barn_id}, {
+        await care_editor_commands.update_one(db, ch.REPORTS_COLLECTION, {"id": report_id, "barn_id": barn_id}, {
             "$set": {"status": ch.REPORT_PENDING, "appeal": appeal, "reviewed_at": None, "reviewed_by_user_id": None, "review_note": None,
                      "recused_reviewer_ids": recused}})
         await db.tasks.update_one({"id": report.get("task_id"), "barn_id": barn_id}, {"$set": {"community_review_state": "pending", "updated_at": ts}})
@@ -530,7 +532,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
                   "completion_id": completion.get("id"),
                   "superseded_by_staff_completion": bool(result.get("duplicate_note_appended")),
                   "updated_at": ts}
-        await db[ch.REPORTS_COLLECTION].update_one({"id": report_id, "barn_id": barn_id}, {"$set": update})
+        await care_editor_commands.update_one(db, ch.REPORTS_COLLECTION, {"id": report_id, "barn_id": barn_id}, {"$set": update})
         await db.tasks.update_one(
             {"id": report["task_id"], "barn_id": barn_id},
             {"$set": {"community_review_state": "approved", "updated_at": ts}},
@@ -567,7 +569,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         ts = ch.iso(ch.now_utc())
         update = {"status": ch.REPORT_REJECTED, "reviewed_at": ts, "reviewed_by_user_id": user["id"],
                   "reviewed_by_name": ch._name(user), "review_note": note, "updated_at": ts}
-        await db[ch.REPORTS_COLLECTION].update_one({"id": report_id, "barn_id": barn_id}, {"$set": update})
+        await care_editor_commands.update_one(db, ch.REPORTS_COLLECTION, {"id": report_id, "barn_id": barn_id}, {"$set": update})
         # The task goes back to the board untouched: no completion was ever written.
         await db.tasks.update_one(
             {"id": report["task_id"], "barn_id": barn_id},
@@ -599,5 +601,19 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             resource_type="community_help_alert", resource_id="escalation_tick", metadata=result["stats"],
         )
         return result
+
+    from core import care_editor_commands as editors
+    for name in ("community_task", "community_alert", "community_review"):
+        editors.register_source(router, db, get_current_user, name)
+    editors.bind(router, db, get_current_user, "community_task", "report", report_task, model=ReportIn, arguments={"task_id": "subject_id"},
+                 project_result=lambda row: {"id": row["report"]["id"], "status": row["report"]["status"]})
+    editors.bind(router, db, get_current_user, "community_alert", "alert", create_alert, model=AlertIn,
+                 project_result=lambda row: {"id": row["alert"]["id"], "status": row["alert"]["status"], "route": row["alert"].get("route")})
+    for action, handler in (("approve", approve_report), ("reject", reject_report), ("recuse", recuse_from_report)):
+        editors.bind(router, db, get_current_user, "community_review", action, handler, arguments={"report_id": lambda body, ctx: body.get("record_id")},
+                     body_transform=lambda body, ctx: ReviewIn(note=body.get("note")),
+                     project_result=lambda row: {"ok": True, "id": (row.get("report") or row).get("id"), "status": (row.get("report") or row).get("status")})
+    editors.bind(router, db, get_current_user, "community_review", "acknowledge", acknowledge_alert, arguments={"alert_id": lambda body, ctx: body.get("record_id")},
+                 project_result=lambda row: {"ok": True, "id": (row.get("alert") or row).get("id")})
 
     return router

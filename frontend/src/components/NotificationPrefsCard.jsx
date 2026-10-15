@@ -1,5 +1,7 @@
-import React, { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import React from "react";
+import { activeBarn } from "../lib/api";
+import useNotificationSettings from "../hooks/useNotificationSettings";
+import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
 import { Card } from "./Primitives";
 import { Bell, Mail, Inbox, Sunrise } from "lucide-react";
 import { toast } from "sonner";
@@ -33,23 +35,13 @@ const Toggle = ({ checked, onChange, testid }) => (
   </button>
 );
 
-export default function NotificationPrefsCard() {
+export default function NotificationPrefsCard() { const {user}=useAuth();return <NotificationPrefsWorkspace key={JSON.stringify([user?.id,activeBarn.get(),user?.barn_id])}/>; }
+function NotificationPrefsWorkspace() {
   const { user } = useAuth();
   const isOwner = user?.role === "horse_owner";
-  const [prefs, setPrefs] = useState(null);
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    api.get("/notifications/preferences").then((r) => setPrefs(r.data)).catch(() => {});
-  }, []);
-
-  if (!prefs) {
-    return (
-      <Card className="mt-6">
-        <div className="text-equine-inkSoft text-[13px]">Loading notification preferences…</div>
-      </Card>
-    );
-  }
+  const {form:prefs,setForm:setPrefs,loaded,loadError,editor}=useNotificationSettings({adapter:"notification_preferences",url:"/notifications/preferences",label:"Notification preferences",defaults:{inbox_enabled:true,email_enabled:true,push_enabled:false,digest_enabled:true,inbox_rules:{},email_rules:{}}});
+  const saving=editor.busy;
+  if(!loaded)return <Card className="mt-6"><p>{loadError||"Loading notification preferences…"}</p></Card>;
 
   const togglesFor = (channel) => {
     const rules = (channel === "inbox" ? prefs.inbox_rules : prefs.email_rules) || {};
@@ -62,7 +54,7 @@ export default function NotificationPrefsCard() {
     const set = (et, cat, on) => {
       const next = { ...rules };
       const cur = next[et];
-      let arr = Array.isArray(cur) ? [...cur] : (typeof cur === "object" ? Array.from(cur || []) : []);
+      let arr = cur === "*" || (Array.isArray(cur) && cur.includes("*")) ? [...CATEGORIES] : Array.isArray(cur) ? [...cur] : [];
       if (on && !arr.includes(cat)) arr.push(cat);
       if (!on) arr = arr.filter((c) => c !== cat);
       next[et] = arr;
@@ -74,24 +66,7 @@ export default function NotificationPrefsCard() {
     return { get, set };
   };
 
-  const save = async () => {
-    setSaving(true);
-    try {
-      await api.put("/notifications/preferences", {
-        inbox_enabled: prefs.inbox_enabled,
-        email_enabled: prefs.email_enabled,
-        push_enabled: false,
-        digest_enabled: prefs.digest_enabled,
-        inbox_rules: prefs.inbox_rules,
-        email_rules: prefs.email_rules,
-      });
-      toast.success("Preferences saved");
-    } catch {
-      toast.error("Could not save preferences");
-    } finally {
-      setSaving(false);
-    }
-  };
+  const save=async()=>{if(await editor.execute("save",prefs))toast.success("Preferences saved");};
 
   const inboxT = togglesFor("inbox");
   const emailT = togglesFor("email");
@@ -106,7 +81,7 @@ export default function NotificationPrefsCard() {
         Choose how the barn reaches you. Inbox lives in your bell · email arrives in your inbox. Additional delivery channels appear here after they are configured.
       </p>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+      <OperationalRecoveryStatus editor={editor}/>{(loadError||editor.sourceError)&&<p role="alert">{loadError||editor.sourceError}</p>}<fieldset disabled={editor.disabled}><div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
         <div className="flex items-center justify-between bg-equine-soft rounded-xl px-4 py-3">
           <div className="flex items-center gap-2">
             <Inbox className="w-3.5 h-3.5 text-equine-navy" />
@@ -210,12 +185,12 @@ export default function NotificationPrefsCard() {
         <button
           data-testid="save-notification-prefs"
           onClick={save}
-          disabled={saving}
+          disabled={editor.disabled}
           className="btn-primary"
         >
           {saving ? "Saving…" : "Save preferences"}
         </button>
       </div>
-    </Card>
+    </fieldset></Card>
   );
 }

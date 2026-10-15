@@ -13,6 +13,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from core.access_editor_commands import update_one as access_update, final_insert, acknowledge_noop
+
 from fastapi import HTTPException
 
 from core.permissions import has_capability
@@ -98,7 +100,7 @@ async def grant(db, user: Dict[str, Any], *, to_user_id: str, capabilities: List
         "capabilities": caps, "reason": reason.strip()[:1000],
         "starts_at": start.isoformat(), "ends_at": end.isoformat(), "created_at": now,
     }
-    await db[COLLECTION].insert_one(dict(row))
+    await final_insert(db, COLLECTION, row)
     return row
 
 
@@ -114,8 +116,8 @@ async def revoke(db, user: Dict[str, Any], delegation_id: str, *, reason: str) -
     if not (reason or "").strip():
         raise HTTPException(422, "A reason is required")
     now = _now().isoformat()
-    await db[COLLECTION].update_one({"id": delegation_id}, {"$set": {"status": "revoked", "revoked_at": now, "revoked_by_user_id": user.get("id"),
-                                                                     "revoked_by_name": user.get("full_name"), "revoke_reason": reason.strip()[:1000]}})
+    await access_update(db, COLLECTION, {"id": delegation_id}, {"$set": {"status": "revoked", "revoked_at": now, "revoked_by_user_id": user.get("id"),
+                                                                     "revoked_by_name": user.get("full_name"), "revoke_reason": reason.strip()[:1000]}}, final_result={"id":delegation_id,"status":"revoked"})
     return await db[COLLECTION].find_one({"id": delegation_id}, {"_id": 0})
 
 

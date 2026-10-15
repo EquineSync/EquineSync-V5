@@ -29,6 +29,7 @@ class AbsenceCheck:
     paths: tuple[str, ...]
     forbidden_terms: tuple[str, ...]
     evidence: str
+    bounded_paths: tuple[str, ...] = ()
 
 
 SOURCE_CHECKS: tuple[SourceCheck, ...] = (
@@ -179,7 +180,8 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
         "Broad native/offline claims",
         ("frontend/src", "frontend/ios", "frontend/android"),
         ("BGTaskScheduler", "BackgroundFetch", "serviceWorker.register", "indexedDB", "createObjectStore"),
-        "RF16 does not add native background sync, service-worker offline shell, or universal IndexedDB storage.",
+        "RF16 does not add native background sync, service-worker offline shell, or universal IndexedDB storage. The bounded authorized encrypted private-draft journal does not establish native offline readiness.",
+        bounded_paths=("frontend/src/lib/protectedDraftJournal.js", "frontend/src/lib/privateAttachments.js"),
     ),
 )
 
@@ -351,10 +353,15 @@ def _evaluate_absence_check(root: Path, check: AbsenceCheck) -> Dict[str, Any]:
         path = root / relative
         candidates = [path] if path.is_file() else [item for item in path.rglob("*") if item.is_file()] if path.is_dir() else []
         for candidate in candidates:
-            if _should_skip_absence_candidate(candidate):
+            if _should_skip_absence_candidate(candidate) or ".test." in candidate.name:
                 continue
             text = _read_text(candidate)
-            if any(term in text for term in check.forbidden_terms):
+            terms = check.forbidden_terms
+            if str(candidate.relative_to(root)) in check.bounded_paths:
+                # Only the journal storage primitives are excepted. Native
+                # background work or service-worker code here still blocks.
+                terms = tuple(term for term in terms if term not in {"indexedDB", "createObjectStore"})
+            if any(term in text for term in terms):
                 matches.append(str(candidate.relative_to(root)))
     return {
         "key": check.key,

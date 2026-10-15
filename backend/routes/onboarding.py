@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr
 
 from core.onboarding_import_kinds import (
@@ -28,6 +28,8 @@ from core.onboarding_import_kinds import (
 from core.tenancy import barn_filter, resolve_barn_id
 from core.tenancy import BARN_PROFILE_FIELDS, find_barn_doc, write_barn_profile
 from core import audit
+from core import onboarding_commands as commands
+from core import csv_import_receipts as csv_receipts
 
 
 ONBOARDING_STEPS: List[Dict[str, Any]] = [
@@ -142,12 +144,15 @@ class ProgressPatch(BaseModel):
 class CsvPreviewBody(BaseModel):
     kind: str
     csv_text: str
+    retry_batch_id: Optional[str] = None
 
 
 class CsvCommitBody(BaseModel):
     kind: str
     rows: List[Dict[str, Any]]
     reviewed: bool = False
+    retry_batch_id: Optional[str] = None
+    retry_indexes: Optional[List[int]] = None
 
 
 def _now_utc() -> datetime:
@@ -529,7 +534,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         require_setup_role(user)  # audit findings 16 and 23: barn setup is management's
         doc = body.model_dump()
         doc.update({"id": new_id(), "barn_id": resolve_barn_id(user), "created_at": _iso(_now_utc())})
-        await db.inventory.insert_one(doc)
+        from core.quick_add_commands import insert_record as insert_quick_record
+        await insert_quick_record(db,"inventory",doc)
         return clean(doc)
 
     @router.delete("/inventory/{iid}")
@@ -644,6 +650,14 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 "review_summary": {"ready": 0, "warnings": 0, "holds": 0, "errors": 0},
                 "row_reviews": [],
             }
+        retry_indexes = None
+        if body.retry_batch_id:
+            await commands.require_action(db, user, "csv-" + kind)
+            previous = await csv_receipts.view(db, user, kind, body.retry_batch_id, spec.collection)
+            if len(rows) != previous["source_count"]:
+                raise HTTPException(409, "Keep the original row order and count when correcting an import; only failed or untouched rows will be retried.")
+            retry_indexes = [row["index"] for row in previous["rows"] if row["state"] in {"error", "not_started"}]
+            rows = [rows[previous["source_indexes"][index]] for index in retry_indexes]
         # Read-only: the context is lookups and duplicate keys; nothing is written here.
         ctx = await load_import_context(db, user, spec, rows, _import_settings())
         review = review_rows(spec, rows, ctx)
@@ -656,6 +670,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             "note": spec.note,
             "import_kind_status": "active",
             "review_required": True,
+            "source_version": commands.version({"kind": kind, "rows": rows}),
+            "retry_batch_id": body.retry_batch_id, "retry_indexes": retry_indexes,
             **review,
         }
 
@@ -683,27 +699,18 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         # never written.
         rows = [normalize_row(r) for r in body.rows]
         ctx = await load_import_context(db, user, spec, rows, _import_settings())
-        created = skipped = held = errors = 0
-        for row in rows:
-            result = spec.build_row(row, ctx)
-            if result.status == STATUS_ERROR:
-                errors += 1
-                continue
-            if result.status == STATUS_HOLD:
-                held += 1
-                continue
-            if result.is_duplicate or result.doc is None:
-                skipped += 1
-                continue
-            await db[spec.collection].insert_one(result.doc)
-            ctx.remember(result.key)
-            created += 1
+        await commands.require_action(db, user, "csv-" + kind)
+        result = await csv_receipts.run(db, user, kind, rows, spec, ctx,
+            retry_batch_id=body.retry_batch_id, retry_indexes=body.retry_indexes)
+        created, skipped, held, errors = (result[key] for key in ("created", "skipped", "held", "errors"))
         await audit.record(
             action="onboarding.csv_imported", user=user, request=request,
             resource_type="csv_import", resource_id=kind,
             metadata={"kind": kind, "created": created, "skipped": skipped, "held": held, "errors": errors},
         )
         return {
+            "batch_id": result["batch_id"],
+            "pending": result["pending"], "not_started": result["not_started"],
             "created": created,
             "skipped": skipped,
             "held": held,
@@ -712,6 +719,22 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             "review_required": True,
             "kind": kind,
         }
+
+    @router.get("/onboarding/csv-results/{kind}/{batch_id}")
+    async def csv_results(kind: str, batch_id: str, response: Response, user=Depends(get_current_user)):
+        kind = normalize_import_kind(kind)
+        await commands.require_action(db, user, "csv-" + kind)
+        response.headers["Cache-Control"] = "no-store"
+        return await csv_receipts.view(db, user, kind, batch_id, _import_spec(kind).collection)
+
+    @router.get("/onboarding/csv-command-results/{kind}/{request_id}")
+    async def csv_command_results(kind: str, request_id: str, response: Response, user=Depends(get_current_user)):
+        kind = normalize_import_kind(kind)
+        await commands.require_action(db, user, "csv-" + kind)
+        claim = await db[commands.COLLECTION].find_one(commands.scope(user, "csv-" + kind, request_id))
+        if not claim or not claim.get("csv_batch_id"): raise HTTPException(404, "Import row results are not yet available.")
+        response.headers["Cache-Control"] = "no-store"
+        return await csv_receipts.view(db, user, kind, claim["csv_batch_id"], _import_spec(kind).collection)
 
     @router.get("/onboarding/csv-template")
     async def csv_template(kind: str):
@@ -727,5 +750,86 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             raise HTTPException(400, "Unknown template")
         return {"text": ",".join(spec.template) + "\n", "filename": f"equinesync_{kind}_template.csv",
                 "columns": list(spec.template), "note": spec.note}
+
+    # Protected setup saves are separate explicit commands. Legacy endpoints
+    # keep their behavior; these commands never retry a partial effect.
+    async def barn_snapshot(user):
+        barn_id = resolve_barn_id(user)
+        current = await db.barns.find_one({"id": barn_id})
+        legacy = await db.barn.find_one({"id": barn_id}) if not (current or {}).get("profile_in_barns") else None
+        combined = {**(legacy or {}), **(current or {})}
+        if legacy:
+            for field in BARN_PROFILE_FIELDS:
+                if legacy.get(field) not in (None, "", [], {}): combined[field] = legacy[field]
+        data = {"id": barn_id, **_BARN_PROFILE_DEFAULTS}
+        data.update({field: combined[field] for field in BARN_PROFILE_FIELDS if field in combined})
+        return current, data
+
+    async def barn_source(user):
+        return (await barn_snapshot(user))[1]
+
+    @router.get("/onboarding/sources/barn")
+    async def get_barn_source(response: Response, user=Depends(get_current_user)):
+        await commands.require_action(db, user, "barn")
+        response.headers["Cache-Control"] = "no-store"
+        data = await barn_source(user)
+        return {"data": data, "source_version": commands.version(data)}
+
+    async def check_barn(body, user, source_version):
+        require_setup_role(user)
+        if commands.version(await barn_source(user)) != source_version:
+            raise HTTPException(409, "The facility profile changed. Review its current version before saving.")
+        from core.barn_clock import valid_timezone
+        if body.timezone and not valid_timezone(body.timezone):
+            raise HTTPException(422, "timezone must be an IANA zone such as America/Chicago")
+
+    async def save_barn(body, request, user, source_version):
+        barn_id = resolve_barn_id(user)
+        current, source = await barn_snapshot(user)
+        if commands.version(source) != source_version:
+            raise HTTPException(409, "The facility profile changed while saving.")
+        # Preserve quiet hours, banner and subscription/provider settings. Only
+        # fields actually submitted by this editor change.
+        fields = {field: source[field] for field in BARN_PROFILE_FIELDS if field in source}
+        fields.update(body.model_dump(exclude_unset=True))
+        fields.update({"id": barn_id, "profile_in_barns": True, "updated_at": _iso(_now_utc())})
+        await commands.cas_fields(db.barns, {"id": barn_id}, current, fields)
+        await audit.record(action="barn.settings.updated", user=user, request=request, resource_type="barn", resource_id=barn_id,
+                           metadata={"updated_fields": sorted(body.model_fields_set)})
+        return {"id": barn_id, "source_version": commands.version(await barn_source(user))}
+
+    commands.register_command(router, db=db, get_current_user=get_current_user, action="barn", model=BarnSettings,
+                              execute=save_barn, preflight=check_barn,
+                              data_fields={"name", "facility_type", "disciplines", "address", "timezone", "contact_email", "contact_phone", "logo_url"})
+    for action, model, callback in (("locations", LocationIn, create_location), ("feed_templates", FeedTemplateIn, create_feed_template), ("inventory", InventoryIn, create_inventory)):
+        commands.register_command(router, db=db, get_current_user=get_current_user, action=action, model=model,
+                                  execute=commands.legacy_execute(callback))
+
+    def csv_preflight(expected_kind):
+        async def check(body, user, source_version):
+            if normalize_import_kind(body.kind) != expected_kind or not body.reviewed:
+                raise HTTPException(409, "Preview and review this import before committing.")
+            if source_version != commands.version({"kind": expected_kind, "rows": body.rows}):
+                raise HTTPException(409, "The reviewed import changed. Preview it again before committing.")
+            spec = _import_spec(expected_kind)
+            if spec.setup_role_required: require_setup_role(user)
+        return check
+
+    async def csv_reconcile(row, user):
+        kind = row["action"][4:]
+        try: result = await csv_receipts.view(db, user, kind, row["csv_batch_id"], _import_spec(kind).collection)
+        except HTTPException as error:
+            if error.status_code == 404: return None
+            raise
+        # The command outcome is the durable partial batch. Individual pending
+        # rows remain ineligible for retry; this never repeats an effect.
+        return result
+
+    def csv_claim(body, user):
+        return {"csv_batch_id": csv_receipts.batch_identity(user, normalize_import_kind(body.kind), body.rows, body.retry_batch_id, body.retry_indexes)}
+
+    for kind in RF3_ACTIVE_IMPORT_KINDS:
+        commands.register_command(router, db=db, get_current_user=get_current_user, action="csv-" + kind, model=CsvCommitBody,
+                                  execute=commands.legacy_execute(csv_commit, with_request=True), preflight=csv_preflight(kind), reconcile=csv_reconcile, claim_metadata=csv_claim)
 
     return router

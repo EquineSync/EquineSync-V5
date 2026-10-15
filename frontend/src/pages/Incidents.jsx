@@ -1,3 +1,4 @@
+import { useSearchParams } from "react-router-dom";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Plus, AlertTriangle } from "lucide-react";
 import { api, fmtDate, fmtTime } from "../lib/api";
@@ -23,6 +24,7 @@ function defaultOccurredAt() {
 }
 
 export default function Incidents() {
+  const [params] = useSearchParams();
   const [items, setItems] = useState([]);
   const [horses, setHorses] = useState([]);
   const [addOpen, setAddOpen] = useState(false);
@@ -73,7 +75,8 @@ export default function Incidents() {
     medication_error: form.type === "medication_error" ? { medication_name, dose_given, dose_expected, route } : null,
     loose_horse: form.type === "loose_horse" ? { last_seen_location, containment: containment || "unknown" } : null,
   });
-  const [openId, setOpenId] = useState(null);
+  const [openId, setOpenId] = useState(params.get("incidentId"));
+  useEffect(()=>setOpenId(params.get("incidentId")),[params]);
 
   return (
     <div data-testid="incidents-page">
@@ -131,7 +134,7 @@ export default function Incidents() {
               <button type="button" onClick={() => setOpenId(openId === i.id ? null : i.id)} data-testid={`incident-open-${i.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 mt-3">
                 {openId === i.id ? "Close" : "Contacts, escalation and evidence"}
               </button>
-              {openId === i.id && <IncidentDetail incidentId={i.id} onChanged={load} />}
+              {openId === i.id && <IncidentDetail key={i.id} incidentId={i.id} onChanged={load} />}
             </div>
           ))}
         </Card>

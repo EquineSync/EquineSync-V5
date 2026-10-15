@@ -36,7 +36,7 @@ def test_owner_request_rows_stack_and_primary_button_is_tappable():
     assert "min-h-11 w-full sm:w-auto" in src
     assert "flex flex-col sm:flex-row sm:items-center sm:justify-between" in src
     assert "text-equine-silver/85 break-words" in src
-    assert "owner-request-draft-restored" in src
+    assert "<RecoveryStatus recovery={recovery}" in src
 
 
 def test_admin_horse_drawer_wraps_long_values_and_uses_mobile_severity_grid():

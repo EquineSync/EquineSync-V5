@@ -1,5 +1,12 @@
 // G1 WS-E (HLF-116): the owner sets the authorization; staff read the summary.
 import React from "react";
+const mockCareExecute = jest.fn();
+jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => ({
+  read: require("../lib/api").api.get, disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {}, capture: () => () => true,
+  guardLeave: action => action(), execute: async (action, data) => { const result = await mockCareExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
+}) }));
+beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); });
+
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), put: jest.fn() }, fmtDate: (s) => s }));
@@ -14,8 +21,11 @@ test("the owner sets an amount and conditions", async () => {
   fireEvent.click(screen.getByTestId("emergency-authorization-edit"));
   fireEvent.change(screen.getByTestId("emergency-authorization-amount"), { target: { value: "2500" } });
   fireEvent.change(screen.getByTestId("emergency-authorization-conditions"), { target: { value: "Colic" } });
+  expect(screen.getByTestId("emergency-authorization-save")).toBeDisabled();
+  fireEvent.click(screen.getByLabelText("I reviewed this authorization and want to save it."));
+  api.get.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: true, authorized: true, max_amount: 2500, currency: "USD", call_owner_first: true, conditions: "Colic" } });
   fireEvent.click(screen.getByTestId("emergency-authorization-save"));
-  await waitFor(() => expect(api.put).toHaveBeenCalledWith("/horses/h1/emergency-authorization", expect.objectContaining({ authorized: true, max_amount: "2500", conditions: "Colic", call_owner_first: true })));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("save", expect.objectContaining({ authorized: true, max_amount: "2500", conditions: "Colic", call_owner_first: true })));
   expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("Authorized up to USD 2,500, try the owner first · Colic");
 });
 

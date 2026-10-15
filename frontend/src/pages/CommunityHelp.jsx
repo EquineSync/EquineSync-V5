@@ -1,3 +1,6 @@
+import useCareRead from "../hooks/useCareRead";
+import useCareEditor from "../hooks/useCareEditor";
+import CareEditorStatus from "../components/CareEditorStatus";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle, BellRing, Check, ClipboardCheck, HandHelping, RefreshCw, ShieldCheck, Users, X,
@@ -58,18 +61,19 @@ export default function CommunityHelp() {
   const [error, setError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
 
+  const read=useCareRead(()=>{setSettings(null);setBoard(null);setQueue(null);});
   const load = useCallback(async () => {
     setRefreshing(true);
     setError(null);
     try {
-      const s = await api.get("/community-help/settings");
+      const s = await read("/community-help/settings");
       setSettings(s.data);
       if (isMember) {
-        const b = await api.get("/community-help/board");
+        const b = await read("/community-help/board");
         setBoard(b.data);
       }
       if (isReviewer) {
-        const q = await api.get("/community-help/review-queue");
+        const q = await read("/community-help/review-queue");
         setQueue(q.data);
       }
     } catch (err) {
@@ -77,7 +81,7 @@ export default function CommunityHelp() {
     } finally {
       setRefreshing(false);
     }
-  }, [isMember, isReviewer]);
+  }, [isMember, isReviewer,read]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -318,14 +322,18 @@ const MemberBoard = ({ board, settings, onChange }) => {
 const TaskRow = ({ task, horseName, onChange }) => {
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
+  const editor = useCareEditor({ name: "community_task", subjectId: task.id, form: { notes },
+    setForm: saved => setNotes(saved.notes || ""), onSuccess: () => onChange(), label: "Community task report" });
   const pending = task.community_review_state === "pending";
 
   const report = async (outcome) => {
+    if (editor.disabled) return;
     setBusy(true);
     try {
-      await api.post(`/community-help/tasks/${task.id}/report`, {
+      const result = await editor.execute("report", {
         client_report_id: newClientId(), outcome, notes: notes.trim() || null,
       });
+      if (!result) return;
       toast.success("Reported. A trainer or barn manager will review it.");
       setNotes("");
       onChange();
@@ -338,6 +346,7 @@ const TaskRow = ({ task, horseName, onChange }) => {
 
   return (
     <div className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-4" data-testid={`community-help-task-${task.id}`}>
+      <CareEditorStatus editor={editor} />
       <div className="flex items-start justify-between gap-4">
         <div>
           <div className="text-equine-ink font-display text-xl leading-tight">{task.title}</div>
@@ -357,17 +366,17 @@ const TaskRow = ({ task, horseName, onChange }) => {
         </div>
       ) : (
         <div className="mt-3 flex flex-col sm:flex-row gap-2">
-          <input
+          <input disabled={editor.busy || editor.pending || editor.locked}
             className="input-field flex-1"
             placeholder="Optional note (what you did, anything staff should know)"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             maxLength={2000}
           />
-          <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busy} onClick={() => report("done")} data-testid={`community-help-report-${task.id}`}>
+          <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busy || editor.disabled} onClick={() => report("done")} data-testid={`community-help-report-${task.id}`}>
             <Check className="w-4 h-4" /> I did this
           </button>
-          <button className="btn-secondary disabled:opacity-50" disabled={busy} onClick={() => report("partial")}>Partly done</button>
+          <button className="btn-secondary disabled:opacity-50" disabled={busy || editor.disabled} onClick={() => report("partial")}>Partly done</button>
         </div>
       )}
     </div>
@@ -381,19 +390,24 @@ const AlertComposer = ({ board, active, onChange }) => {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const editor = useCareEditor({ name: "community_alert", subjectId: null,
+    form: { horseId, kind, message }, setForm: saved => { setHorseId(saved.horseId || ""); setKind(saved.kind || "issue"); setMessage(saved.message || ""); },
+    enabled: active, onSuccess: () => onChange(), label: "Community care alert" });
   useEffect(() => {
     if (!horseId && horses.length) setHorseId(horses[0].id);
   }, [horses, horseId]);
 
   const send = async () => {
+    if (editor.disabled) return;
     if (!horseId || message.trim().length < 3) {
       toast.error("Pick a horse and describe what you saw.");
       return;
     }
     setBusy(true);
     try {
-      const r = await api.post("/community-help/alerts", { horse_id: horseId, kind, message: message.trim() });
-      const route = r.data?.alert?.route === "trainer" ? "the horse's trainer" : "the barn admin and manager";
+      const r = await editor.execute("alert", { horse_id: horseId, kind, message: message.trim() });
+      if (!r) return;
+      const route = r.data?.route === "trainer" ? "the horse's trainer" : "the barn admin and manager";
       toast.success(`Alert sent to ${route}. They must acknowledge it; it escalates after 24 hours if not.`);
       setMessage("");
       onChange();
@@ -413,18 +427,19 @@ const AlertComposer = ({ board, active, onChange }) => {
       <div className="text-[12.5px] text-equine-inkMuted mb-4">
         Noticed an injury, an issue, or something that needs fixing? This goes to the horse's trainer, or to the barn admin and manager when no trainer is assigned. It is a heads-up for staff, not a health or incident record.
       </div>
+      <CareEditorStatus editor={editor} />
       {!active ? (
         <div className="text-[13px] text-equine-inkSoft">Opt in to send alerts.</div>
       ) : (
         <div className="space-y-2">
-          <select className="input-field w-full" value={horseId} onChange={(e) => setHorseId(e.target.value)} data-testid="community-help-alert-horse">
+          <select disabled={editor.busy || editor.pending || editor.locked} className="input-field w-full" value={horseId} onChange={(e) => setHorseId(e.target.value)} data-testid="community-help-alert-horse">
             {horses.map((h) => <option key={h.id} value={h.id}>{h.name || "Horse"}</option>)}
           </select>
-          <select className="input-field w-full" value={kind} onChange={(e) => setKind(e.target.value)} data-testid="community-help-alert-kind">
+          <select disabled={editor.busy || editor.pending || editor.locked} className="input-field w-full" value={kind} onChange={(e) => setKind(e.target.value)} data-testid="community-help-alert-kind">
             {Object.entries(KIND_LABELS).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
           </select>
-          <textarea className="input-field w-full min-h-[88px]" placeholder="What did you observe?" value={message} onChange={(e) => setMessage(e.target.value)} maxLength={2000} />
-          <button className="btn-primary w-full disabled:opacity-50" disabled={busy} onClick={send} data-testid="community-help-alert-send">Send alert</button>
+          <textarea disabled={editor.busy || editor.pending || editor.locked} className="input-field w-full min-h-[88px]" placeholder="What did you observe?" value={message} onChange={(e) => setMessage(e.target.value)} maxLength={2000} />
+          <button className="btn-primary w-full disabled:opacity-50" disabled={busy || editor.disabled} onClick={send} data-testid="community-help-alert-send">Send alert</button>
         </div>
       )}
     </Card>
@@ -476,12 +491,16 @@ const MyActivity = ({ board, horseName, onChange }) => {
 const ReviewQueue = ({ queue, onChange }) => {
   const [busyId, setBusyId] = useState(null);
   const [notes, setNotes] = useState({});
+  const editor = useCareEditor({ name: "community_review", subjectId: null, form: { notes },
+    setForm: saved => setNotes(saved.notes || {}), onSuccess: () => onChange(), label: "Community review notes" });
   const horseName = (id) => queue.horses?.[id] || "Horse";
 
   const act = async (id, url, okMessage, body) => {
+    if (editor.disabled) return;
     setBusyId(id);
     try {
-      await api.post(url, body || {});
+      const action = url.split("/").pop();
+      if (!await editor.execute(action, { record_id: id, ...(body || {}) })) return;
       toast.success(okMessage);
       setNotes((n) => ({ ...n, [id]: "" }));
       onChange();
@@ -496,6 +515,7 @@ const ReviewQueue = ({ queue, onChange }) => {
 
   return (
     <>
+      <CareEditorStatus editor={editor} />
       <SectionEyebrow>Staff review</SectionEyebrow>
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 mb-10">
         <Card hover={false} data-testid="community-help-review-reports">
@@ -527,14 +547,14 @@ const ReviewQueue = ({ queue, onChange }) => {
                     <div className="mt-3 text-[12.5px] text-equine-inkMuted" data-testid={`community-help-barred-${r.id}`}>Someone else must decide this one: you reported it, recused yourself, or made the first decision.</div>
                   ) : (
                   <div className="mt-3 flex flex-col sm:flex-row gap-2">
-                    <input className="input-field flex-1" placeholder="Optional reviewer note" value={notes[r.id] || ""} onChange={(e) => setNotes((n) => ({ ...n, [r.id]: e.target.value }))} maxLength={2000} />
-                    <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id} onClick={() => act(r.id, `/community-help/reports/${r.id}/approve`, "Approved and written to the official record.", { note: notes[r.id] || null })}>
+                    <input disabled={editor.busy || editor.pending || editor.locked} className="input-field flex-1" placeholder="Optional reviewer note" value={notes[r.id] || ""} onChange={(e) => setNotes((n) => ({ ...n, [r.id]: e.target.value }))} maxLength={2000} />
+                    <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id || editor.disabled} onClick={() => act(r.id, `/community-help/reports/${r.id}/approve`, "Approved and written to the official record.", { note: notes[r.id] || null })}>
                       <Check className="w-4 h-4" /> Approve
                     </button>
-                    <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id} onClick={() => act(r.id, `/community-help/reports/${r.id}/reject`, "Not approved. The task is back on the board.", { note: notes[r.id] || null })}>
+                    <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id || editor.disabled} onClick={() => act(r.id, `/community-help/reports/${r.id}/reject`, "Not approved. The task is back on the board.", { note: notes[r.id] || null })}>
                       <X className="w-4 h-4" /> Not approved
                     </button>
-                    <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id} data-testid={`community-help-recuse-${r.id}`} onClick={() => { const why = window.prompt("Why are you recusing yourself?"); if (why && why.trim()) act(r.id, `/community-help/reports/${r.id}/recuse`, "Recused. Another reviewer will decide.", { note: why.trim() }); }}>
+                    <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id || editor.disabled} data-testid={`community-help-recuse-${r.id}`} onClick={() => { const why = window.prompt("Why are you recusing yourself?"); if (why && why.trim()) act(r.id, `/community-help/reports/${r.id}/recuse`, "Recused. Another reviewer will decide.", { note: why.trim() }); }}>
                       Recuse
                     </button>
                   </div>
@@ -591,7 +611,7 @@ const ReviewQueue = ({ queue, onChange }) => {
                   </div>
                   {a.status === "open" && (
                     <div className="mt-3">
-                      <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === a.id} onClick={() => act(a.id, `/community-help/alerts/${a.id}/acknowledge`, "Acknowledged. The member has been told.")}>
+                      <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === a.id || editor.disabled} onClick={() => act(a.id, `/community-help/alerts/${a.id}/acknowledge`, "Acknowledged. The member has been told.")}>
                         <Check className="w-4 h-4" /> Acknowledge
                       </button>
                     </div>

@@ -5,76 +5,72 @@ authority, not the staff invoice list. Designated non-owner payer capability
 must be implemented separately before it is enabled here.
 """
 from datetime import date
-from decimal import Decimal, InvalidOperation
-
 from fastapi import APIRouter, Depends, HTTPException
 
-from core import billing_access, platform_service_fee as psf
+from core import billing_access, billing_responsibility as br, platform_service_fee as psf
+from core.billing_projection import MAX_CENTS, enrich_invoices, project_invoice, project_rows
 from core.tenancy import barn_filter, find_barn_doc, resolve_barn_id
 
 
-def _cents(value):
-    try:
-        amount = Decimal(str(value)) * 100
-        if not amount.is_finite() or amount < 0 or amount != amount.to_integral_value():
-            raise ValueError
-        return int(amount)
-    except (InvalidOperation, ValueError, TypeError):
-        raise ValueError("Balance requires reconciliation") from None
+def reconciliation_reason(row):
+    """Compatibility helper; use the same financial truth as collection."""
+    return project_invoice(row)["collection_hold"]
 
 
 def summarize_invoices(rows, *, barn_id, as_of):
-    """Aggregate the entire authorized projection, never a paginated page.
+    """Aggregate all authorized invoices using the shared collection projection.
 
-    Quote each eligible whole USD invoice independently (including minimum
-    fees). Credits and partial/pending legacy adjustments require the owning
-    ledger projection; do not guess their allocation or call them zero due.
+    Any unresolved row withholds the aggregate. Provider/package surfaces
+    remain separate; account credits are never silently netted into bills.
     """
     groups = {}
     review_needed = False
     visible_count = 0
-    for row in rows:
-        status = row.get("status")
-        if status == "draft":
+    reconciliation = []
+    # The endpoint supplies projections enriched with linked credit evidence.
+    # Pure callers get the same deterministic row projection.
+    projected = project_rows(rows)
+    for row, computed in zip(rows, projected):
+        p = row.get("financial_projection") or computed["financial_projection"]
+        if row.get("status") == "draft":
             continue
         visible_count += 1
-        if status in {"paid", "void", "refunded", "partially_refunded"}:
-            continue
-        if status not in {"open", "overdue"} or str(row.get("currency", "USD")).upper() != "USD":
+        if p["collection_hold"]:
             review_needed = True
+            reconciliation.append({"invoice_id": row.get("id"), "reason": p["collection_hold"],
+                                   "state": p["state"], "action_owner": "invoice_issuer",
+                                   "next_action": "Ask the issuer to reconcile this bill before another payment."})
             continue
-        # A partial/pending payment cannot be safely priced as a new whole
-        # invoice. The current checkout contract does not allocate credits.
-        if "amount_remaining" in row or any(row.get(key) for key in ("paid_amount", "amount_paid", "payment_pending", "credit_applied", "returned_payment_fee_due_cents")) or row.get("settlement_status") in {"processing", "awaiting_authorization", "returned"}:
-            review_needed = True
+        if p["state"] != "payable":
             continue
-        try:
-            cents = _cents(row.get("total"))
-            raw_day = row.get("due_date")
-            due = date.fromisoformat(raw_day)
-            if due.isoformat() != raw_day:
-                raise ValueError
-        except (ValueError, TypeError):
-            review_needed = True
-            continue
-        if not cents:
-            continue
-        issuer = row.get("created_by_user_id") if row.get("created_by_role") == "trainer" else None
-        group = groups.setdefault(("trainer", issuer) if issuer else ("facility", barn_id), {
-            "issuer_id": issuer, "issuer_kind": "trainer" if issuer else "facility",
-            "currency": "USD", "invoice_count": 0, "amount_due_cents": 0,
+        cents = p["remaining_service_amount_cents"]
+        raw_day = row["due_date"]
+        due = date.fromisoformat(raw_day)
+        issuer = p["issuer_id"] if p["issuer_kind"] in {"trainer", "trainer_program"} else None
+        group = groups.setdefault((p["issuer_kind"], p["issuer_id"], p["currency"]), {
+            "issuer_id": issuer, "issuer_kind": p["issuer_kind"],
+            "currency": p["currency"], "invoice_count": 0, "amount_due_cents": 0,
             "service_amount_cents": 0, "platform_fee_cents": 0,
             "overdue_cents": 0, "next_due_date": None,
         })
-        quote = psf.pricing(psf.SURFACE_BARN_INVOICES, cents)
+        quote = p["quote"]
         group["invoice_count"] += 1
         group["service_amount_cents"] += cents
         group["platform_fee_cents"] += quote["platform_service_fee_cents"]
         group["amount_due_cents"] += quote["buyer_price_cents"]
-        if status == "overdue" or due < as_of:
+        if row.get("status") == "overdue" or due < as_of:
             group["overdue_cents"] += quote["buyer_price_cents"]
         if group["next_due_date"] is None or raw_day < group["next_due_date"]:
             group["next_due_date"] = raw_day
+    for group in groups.values():
+        if any(value > MAX_CENTS for key, value in group.items() if key.endswith("_cents")):
+            review_needed = True
+            reconciliation.append({
+                "invoice_id": None, "issuer_kind": group["issuer_kind"], "issuer_id": group["issuer_id"],
+                "reason": "The combined invoice balance exceeds the supported exact amount and needs issuer reconciliation.",
+                "state": "review_required", "action_owner": "invoice_issuer",
+                "next_action": "Review individual bills with the issuer; a combined exact balance is unavailable.",
+            })
     return {
         "barn_id": barn_id, "as_of_date": as_of.isoformat(),
         "status": "review_required" if review_needed else "ready",
@@ -83,6 +79,8 @@ def summarize_invoices(rows, *, barn_id, as_of):
         # is the full balance. The Billing link remains available.
         "groups": [] if review_needed else list(groups.values()),
         "pricing_version": psf.PRICING_VERSION,
+        "reconciliation": reconciliation,
+        "balance_scope": "facility_and_training_invoices_only",
     }
 
 
@@ -91,24 +89,24 @@ def build_router(*, db, get_current_user):
 
     @router.get("/billing/my-summary")
     async def my_summary(as_of_date: date = None, user=Depends(get_current_user)):
-        if billing_access.billing_access(user) != "payer":
+        if not (await br.capabilities(db, user))["my_bills"]:
             raise HTTPException(403, billing_access.REFUSAL)
         # The display day affects only this read projection, never an invoice
         # state or payment eligibility. The web sends its local calendar day.
         day = as_of_date or date.today()
-        rows = await db.invoices.find(barn_filter(user, {"owner_id": user["id"]}), {
-            "_id": 0, "status": 1, "currency": 1, "total": 1, "due_date": 1,
-            "created_by_user_id": 1, "created_by_role": 1,
-            "paid_amount": 1, "amount_paid": 1, "payment_pending": 1,
-            "credit_applied": 1, "amount_remaining": 1,
-            "settlement_status": 1, "returned_payment_fee_due_cents": 1,
-        }).to_list(length=None)
-        result = summarize_invoices(rows, barn_id=resolve_barn_id(user), as_of=day)
+        rows = await br.personal_invoices(db, user)
+        if user.get('minor_status') == 'adult':
+            from core.trainer_invoice_operations import list_invoices
+            rows += [row for row in await list_invoices(db, user) if row.get('owner_id') == user['id']]
+        result = summarize_invoices(await enrich_invoices(db, rows), barn_id=resolve_barn_id(user), as_of=day)
         barn = await find_barn_doc(db, result["barn_id"], {"_id": 0, "name": 1}) or {}
         result["facility_name"] = barn.get("name") or "Current facility"
         for group in result["groups"]:
             issuer = await db.users.find_one(barn_filter(user, {"id": group["issuer_id"]}),
                                            {"_id": 0, "full_name": 1}) if group["issuer_id"] else None
+            if group["issuer_kind"] == "trainer_program":
+                program = await db.trainer_billing_programs.find_one(barn_filter(user, {'id': group['issuer_id']}), {'_id':0,'name':1})
+                issuer = {'full_name': (program or {}).get('name')}
             group["issuer_name"] = (issuer or {}).get("full_name") or ("Training program" if group["issuer_id"] else result["facility_name"])
         return result
 

@@ -5,6 +5,8 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Send, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
+import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
+import CareEditorStatus from "../components/CareEditorStatus";
 import { useAuth } from "../context/AuthContext";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 
@@ -33,31 +35,25 @@ export default function AddPeople() {
   const blank = { full_name: "", email: "", role: "horse_owner", message: "" };
   const [form, setForm] = useState(blank);
   const [invites, setInvites] = useState([]);
-  const [busy, setBusy] = useState(false);
-  const [devLink, setDevLink] = useState(null);
+  const editor = useWorkspaceEditor({ adapter: "workspace_invite", form, setForm, emptyForm: blank, label: "Invite a person",
+    onLock: () => setInvites([]), onSuccess: async result => { toast.success(`Invitation prepared · email ${result.mail_status || "status unavailable"}`); await load(); } });
+  const [actionForm, setActionForm] = useState({target_id:""});
+  const actionEditor = useWorkspaceEditor({ adapter: "workspace_invite_action", form: actionForm, setForm: setActionForm, emptyForm: {target_id:""}, label: "Invitation action", onSuccess: async () => { await load(); await editor.refreshSource(); } });
+  const busy = editor.busy || actionEditor.busy;
+  const {capture, requestConfig} = editor;
 
-  const load = useCallback(() => api.get("/invites").then((r) => setInvites(Array.isArray(r.data) ? r.data : [])).catch(() => setInvites([])), []);
+  const load = useCallback(async () => { const current = capture(); try { const r = await api.get("/invites", requestConfig); if(current()) setInvites(Array.isArray(r.data) ? r.data : []); } catch { if(current()) setInvites([]); } }, [capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
 
-  const fail = (err, fallback) => toast.error(err?.response?.data?.detail || fallback);
-  const send = async (e) => {
-    e.preventDefault(); setBusy(true);
-    try {
-      const r = await api.post("/invites", { full_name: form.full_name.trim() || null, email: form.email.trim(), role: form.role, message: form.message.trim() || null });
-      toast.success(`Invitation sent to ${form.email.trim()}`);
-      setDevLink(r.data?.dev_accept_url ? { url: r.data.dev_accept_url, email: form.email.trim() } : null);
-      setForm(blank); load();
-    } catch (err) { fail(err, "Could not send the invitation"); }
-    finally { setBusy(false); }
+  const send = async e => {
+    e.preventDefault();
+    await editor.execute("create", {full_name:form.full_name.trim() || null,email:form.email.trim(),role:form.role,message:form.message.trim() || null});
+    await actionEditor.refreshSource();
   };
-  const resend = async (inv) => {
-    try { await api.post(`/invites/${inv.id}/resend`, {}); toast.success("Sent again"); load(); }
-    catch (err) { fail(err, "Could not resend"); }
-  };
-  const revoke = async (inv) => {
+  const resend = async inv => { await actionEditor.execute("resend", {target_id:inv.id}); };
+  const revoke = async inv => {
     if (!window.confirm(`Withdraw the invitation to ${inv.email}?`)) return;
-    try { await api.post(`/invites/${inv.id}/revoke`, {}); toast.success("Invitation withdrawn"); load(); }
-    catch (err) { fail(err, "Could not withdraw"); }
+    await actionEditor.execute("revoke", {target_id:inv.id});
   };
 
   return (
@@ -69,31 +65,29 @@ export default function AddPeople() {
 
       <Card data-testid="add-people-form-card">
         <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><UserPlus className="w-5 h-5 text-equine-lilac" /> Send an invitation</h3>
+        <CareEditorStatus editor={editor} />
+        <CareEditorStatus editor={actionEditor} />
         <form onSubmit={send} className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3">
           <label className="block"><div className="label-eyebrow mb-1.5">Name</div>
-            <input value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} className={input} data-testid="add-people-name" /></label>
+            <input disabled={editor.disabled} value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} className={input} data-testid="add-people-name" /></label>
           <label className="block"><div className="label-eyebrow mb-1.5">Email</div>
-            <input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className={input} data-testid="add-people-email" /></label>
+            <input type="email" required disabled={editor.disabled} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className={input} data-testid="add-people-email" /></label>
           <label className="block"><div className="label-eyebrow mb-1.5">Joins as</div>
-            <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} className={input} data-testid="add-people-role">
+            <select disabled={editor.disabled} value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} className={input} data-testid="add-people-role">
               {roles.map((r) => <option key={r.v} value={r.v}>{r.l}</option>)}
             </select></label>
           <label className="block md:col-span-3"><div className="label-eyebrow mb-1.5">A note to include (optional)</div>
-            <input value={form.message} onChange={(e) => setForm({ ...form, message: e.target.value })} maxLength={500} className={input} data-testid="add-people-message" /></label>
+            <input disabled={editor.disabled} value={form.message} onChange={(e) => setForm({ ...form, message: e.target.value })} maxLength={500} className={input} data-testid="add-people-message" /></label>
           <div className="md:col-span-3 flex items-center justify-between gap-3 flex-wrap">
             <div className="text-[12.5px] text-equine-platinum/60 max-w-xl">
               {isTrainer ? "Staff are invited by barn management." : "A person who already has an account in another barn keeps it; they are added here alongside it."}
             </div>
-            <button type="submit" disabled={!form.email.trim() || busy} className="btn-primary inline-flex items-center gap-2 disabled:opacity-40" data-testid="add-people-send">
+            <button type="submit" disabled={!form.email.trim() || busy || editor.disabled} className="btn-primary inline-flex items-center gap-2 disabled:opacity-40" data-testid="add-people-send">
               <Send className="w-4 h-4" /> {busy ? "Sending…" : "Send invitation"}
             </button>
           </div>
         </form>
-        {devLink && (
-          <div className="mt-3 text-[12.5px] text-equine-platinum/70 break-all" data-testid="add-people-dev-link">
-            No mail service here, so the accept link for {devLink.email} is: {devLink.url}
-          </div>
-        )}
+
       </Card>
 
       <Card className="mt-6" data-testid="add-people-list-card">
@@ -108,8 +102,8 @@ export default function AddPeople() {
               <StatusPill tone={TONE[inv.status] || "neutral"}>{label(inv.status)}</StatusPill>
               {inv.status === "pending" && (
                 <>
-                  <button type="button" onClick={() => resend(inv)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`add-people-resend-${inv.id}`}>Send again</button>
-                  <button type="button" onClick={() => revoke(inv)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`add-people-revoke-${inv.id}`}>Withdraw</button>
+                  <button type="button" disabled={actionEditor.disabled} onClick={() => resend(inv)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`add-people-resend-${inv.id}`}>Send again</button>
+                  <button type="button" disabled={actionEditor.disabled} onClick={() => revoke(inv)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`add-people-revoke-${inv.id}`}>Withdraw</button>
                 </>
               )}
             </div>

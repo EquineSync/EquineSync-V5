@@ -50,6 +50,7 @@ class AbsenceCheck:
     paths: tuple[str, ...]
     forbidden_terms: tuple[str, ...]
     evidence: str
+    bounded_paths: tuple[str, ...] = ()
 
 
 WORKFLOW_REGISTRY: tuple[WorkflowCapability, ...] = (
@@ -93,8 +94,8 @@ WORKFLOW_REGISTRY: tuple[WorkflowCapability, ...] = (
         "quickadd_draft",
         "QuickAdd task or event draft",
         DRAFT_ONLY,
-        "QuickAddSheet uses sessionStorage draft preservation and clears after successful submit.",
-        "May claim local draft preservation, not queued write or offline submit.",
+        "Registered QuickAdd inputs use protected encrypted private recovery, cleared after known submission acknowledgment.",
+        "Source supports private draft recovery only after authorized key loading and explicit configuration; no new offline submit or deployment claim.",
         "facility",
         "Accept draft-only limitation or approve future queue adapter.",
     ),
@@ -102,8 +103,8 @@ WORKFLOW_REGISTRY: tuple[WorkflowCapability, ...] = (
         "horseops_form_draft",
         "HorseOps form draft",
         DRAFT_ONLY,
-        "horseOpsDrafts scopes draft keys by user, horse, and form with best-effort clearing.",
-        "May claim local draft preservation for HorseOps forms, not universal offline submit.",
+        "Daily care and owner request adapters scope encrypted recovery by authorized person, facility, horse, form and source version.",
+        "Source supports private recovery for the named care adapters, not universal form coverage or offline submit.",
         "horse/staff",
         "Accept draft-only limitation or approve future queue adapter.",
     ),
@@ -284,7 +285,7 @@ SOURCE_CHECKS: tuple[SourceCheck, ...] = (
             "retryFailed",
             "localStorage",
         ),
-        "Since WS-D4 taskSync.js is an adapter over writeQueue.js: one localStorage queue (the legacy task key is migrated), one retry ladder, one online drain.",
+        "Since WS-D4 taskSync.js is an adapter over writeQueue.js: a person/facility-bound command journal (legacy unbound copies are retained without automatic migration), one retry ladder, one online drain.",
     ),
     SourceCheck(
         "field_write_idempotency_and_review",
@@ -305,7 +306,7 @@ SOURCE_CHECKS: tuple[SourceCheck, ...] = (
         "One queued-retry engine for task completion and the field writes",
         "frontend/src/lib/writeQueue.js",
         ("client_write_id", "queued_at", "held", "never silently lost, never silently duplicated",
-         "equine_task_completion_queue_v1", 'window.addEventListener("online"'),
+         "equine_write_queue_v1", "setWriteQueueContext", "_expectedUser", 'window.addEventListener("online"'),
         "writeQueue.js stamps the client id and queued-at time, keeps a failed item visible with its reason, and marks a 202 conflict as held for review.",
     ),
     SourceCheck(
@@ -333,27 +334,36 @@ SOURCE_CHECKS: tuple[SourceCheck, ...] = (
         "QuickAdd draft recovery",
         "frontend/src/components/QuickAddSheet.jsx",
         (
-            "equine_draft_",
-            "sessionStorage",
-            "Saved as draft",
-            "try again when you have signal",
-            "sessionStorage.removeItem",
+            "useProtectedDraft",
+            "quickAddRecoveryAdapter",
+            "await recovery.preserve",
+            "await recovery.complete",
         ),
-        "QuickAdd preserves local drafts and clears after successful submit.",
+        "Registered QuickAdd private recovery is distinct from domain submission; unknown outcomes remain held.",
     ),
     SourceCheck(
         "horseops_draft_context",
         "HorseOps draft context",
-        "frontend/src/lib/horseOpsDrafts.js",
+        "frontend/src/pages/CareLedgerTab.jsx",
         (
-            "equinesync:horseops:draft:v1",
-            "userId",
-            "horseId",
-            "form",
-            "saved_at",
-            "clearHorseOpsDraft",
+            "useProtectedDraft",
+            'adapter: "care_daily_check"',
+            "subjectId: horseId",
+            "await recovery.preserve",
         ),
-        "HorseOps draft keys include actor, horse, and form context.",
+        "Daily care input uses private recovery with explicit subject and command handoff.",
+    ),
+    SourceCheck(
+        "protected_private_journal", "Bounded encrypted private journal",
+        "frontend/src/lib/protectedDraftJournal.js",
+        ("AES-GCM", "tx.oncomplete", "validateContext", "_expectedUser", "_expectedBarn", "conflict_archive", "async complete"),
+        "Ciphertext recovery requires authorized ephemeral key loading and does not replay domain commands.",
+    ),
+    SourceCheck(
+        "protected_recovery_authority", "Recovery authorization and explicit activation gate",
+        "backend/core/input_recovery.py",
+        ("INPUT_RECOVERY_ENABLED", "INPUT_RECOVERY_RETENTION_POLICY_ID", "INPUT_RECOVERY_KEYRING_JSON", "async def authorize", "source_version", "expected_revision"),
+        "Source-only evidence; configuration, deployment, retention approval and device acceptance remain separate.",
     ),
     SourceCheck(
         "mobile_readiness_truth",
@@ -395,7 +405,8 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
         "IndexedDB universal outbox",
         ("frontend/src",),
         ("indexedDB", "openDB", "createObjectStore"),
-        "RF15 does not add an IndexedDB-backed universal outbox.",
+        "Private encrypted draft recovery is bounded to its approved journal; no IndexedDB-backed universal domain outbox is claimed.",
+        bounded_paths=("frontend/src/lib/protectedDraftJournal.js", "frontend/src/lib/privateAttachments.js"),
     ),
     AbsenceCheck(
         "broad_conflict_review_ui",
@@ -565,6 +576,8 @@ def _evaluate_absence_check(root: Path, check: AbsenceCheck) -> Dict[str, Any]:
         path = root / relative
         candidates = [path] if path.is_file() else [item for item in path.rglob("*") if item.is_file()] if path.is_dir() else []
         for candidate in candidates:
+            if str(candidate.relative_to(root)) in check.bounded_paths or ".test." in candidate.name:
+                continue
             text = _read_text(candidate)
             if any(term in text for term in check.forbidden_terms):
                 matches.append(str(candidate.relative_to(root)))

@@ -142,6 +142,10 @@ def stripe_live_session_enabled(
         return stripe_env_flag_enabled("STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED", env=source)
     # Trainer billing packages (G1) — Stripe Connect onboarding links and the
     # owner-facing Checkout Session that buys a lesson package.
+    if session_kind == "trainer_agreement_invoices":
+        return stripe_env_flag_enabled("STRIPE_LIVE_TRAINER_AGREEMENT_INVOICES_ENABLED", env=source)
+    if session_kind == "trainer_agreement_ach":
+        return stripe_env_flag_enabled("STRIPE_LIVE_TRAINER_AGREEMENT_ACH_ENABLED", env=source)
     if session_kind == "trainer_packages":
         return stripe_env_flag_enabled("STRIPE_LIVE_TRAINER_PACKAGES_ENABLED", env=source)
     # Bank transfer (ACH Direct Debit) as a second rail for trainer packages

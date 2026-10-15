@@ -1,6 +1,13 @@
 // FD-2026-10-02-44: a public signup creates its own barn or asks to join one.
+
+const mockTransitionExecute=jest.fn();
+jest.mock("../hooks/useCareEditor",()=>({__esModule:true,default:options=>{const [busy,setBusy]=require("react").useState(false);return {busy,read:require("../lib/api").api.get,disabled:false,locked:false,pending:false,recovery:{status:"inactive"},guardLeave:fn=>fn(),execute:async(action,data)=>{setBusy(true);try{const result=await mockTransitionExecute(action,data);if(result)await options.onSuccess?.(result.data,action);return result;}finally{setBusy(false);}}};}}));
+jest.mock("../hooks/useCareRead",()=>({__esModule:true,default:()=>require("../lib/api").api.get}));
+beforeEach(()=>{mockTransitionExecute.mockReset();mockTransitionExecute.mockResolvedValue({data:{ok:true}});});
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+const mockCreate=jest.fn();
+jest.mock("../hooks/useBarnCreation",()=>({__esModule:true,default:options=>({disabled:false,recovery:{status:"inactive"},execute:async()=>{await mockCreate(options.form);await options.onAccepted?.({id:"created"});return true;}})}));
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -27,7 +34,7 @@ test("searching shows barn names and asking sends a request", async () => {
   await userEvent.type(await screen.findByTestId("barn-access-query"), "willow");
   await userEvent.click(screen.getByTestId("barn-access-search"));
   await userEvent.click(await screen.findByTestId("barn-access-ask-b1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/barn-access/requests", { barn_id: "b1", message: null }));
+  await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("request", { barn_id: "b1", message: null }));
 });
 
 test("creating a barn posts the name and refreshes the session", async () => {
@@ -36,7 +43,7 @@ test("creating a barn posts the name and refreshes the session", async () => {
   expect(screen.queryByTestId("barn-access-join")).not.toBeInTheDocument();
   await userEvent.type(await screen.findByTestId("barn-access-name"), "Hollow Oak");
   await userEvent.click(screen.getByTestId("barn-access-create-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/barn-access/create", { name: "Hollow Oak", facility_type: "boarding" }));
+  await waitFor(() => expect(mockCreate).toHaveBeenCalledWith({name:"Hollow Oak",kind:"boarding"}));
   await waitFor(() => expect(mockRefresh).toHaveBeenCalled());
 });
 
@@ -46,7 +53,7 @@ test("a pending request can be withdrawn; an invite-only account is told so", as
   render(<MemoryRouter><BarnAccess /></MemoryRouter>);
   expect(await screen.findByTestId("barn-access-invite-only")).toBeInTheDocument();
   await userEvent.click(screen.getByTestId("barn-access-withdraw-r1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/barn-access/requests/r1/withdraw", {}));
+  await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("withdraw", {request_id:"r1"}));
 });
 
 test("management approves a request after confirming", async () => {
@@ -54,11 +61,48 @@ test("management approves a request after confirming", async () => {
   jest.spyOn(window, "confirm").mockReturnValue(true);
   render(<BarnJoinRequestsCard />);
   await userEvent.click(await screen.findByTestId("barn-join-approve-r1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/barn-join-requests/r1/approve", {}));
+  await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("approve", {confirmed:true}));
 });
 
 test("a barn owner with no barn lands on the create-or-join page; an owner on their own does not", () => {
   expect(resolvePostLoginPath({ id: "u", role: "barn_owner", workspace: "private", email_verified: true })).toBe("/barn-access");
   expect(resolvePostLoginPath({ id: "u", role: "horse_owner", workspace: "private" })).not.toBe("/barn-access");
   expect(resolvePostLoginPath({ id: "u", role: "barn_manager", workspace: "barn" })).not.toBe("/barn-access");
+});
+
+
+test("join authoring is frozen until the submitted action is acknowledged", async()=>{
+  let finish; mockTransitionExecute.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
+  api.get.mockImplementation(url=>Promise.resolve({data:url==="/barn-access"?access():[{id:"b1",name:"Willow"}]}));
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  await userEvent.type(await screen.findByTestId("barn-access-query"),"willow");
+  await userEvent.click(screen.getByTestId("barn-access-search"));
+  await userEvent.type(await screen.findByTestId("barn-access-message"),"Original note");
+  await userEvent.click(screen.getByTestId("barn-access-ask-b1"));
+  expect(screen.getByTestId("barn-access-message")).toBeDisabled();
+  await userEvent.type(screen.getByTestId("barn-access-message")," new edit");
+  expect(screen.getByTestId("barn-access-message")).toHaveValue("Original note");
+  await act(async()=>finish({data:{id:"request"}}));
+});
+
+test("creation authoring is frozen until the submitted creation completes", async()=>{
+ let finish;mockCreate.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
+ api.get.mockResolvedValue({data:access({can_request_to_join:false})});
+ render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+ await userEvent.type(await screen.findByTestId("barn-access-name"),"Original Barn");
+ await userEvent.click(screen.getByTestId("barn-access-create-submit"));
+ expect(screen.getByTestId("barn-access-name")).toBeDisabled();
+ await userEvent.type(screen.getByTestId("barn-access-name")," changed");
+ expect(screen.getByTestId("barn-access-name")).toHaveValue("Original Barn");
+ await act(async()=>finish(true));mockCreate.mockReset();
+});
+
+test("an old barn search cannot replace a newer query result",async()=>{
+ const answers={};api.get.mockImplementation((url,config)=>url==="/barn-access"?Promise.resolve({data:access()}):url==="/barn-access/barns"?new Promise(resolve=>{answers[config.params.q]=resolve;}):Promise.resolve({data:{receipts:[]}}));
+ render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+ const query=await screen.findByTestId("barn-access-query");await userEvent.type(query,"old");await userEvent.click(screen.getByTestId("barn-access-search"));
+ await userEvent.clear(query);await userEvent.type(query,"new");await userEvent.click(screen.getByTestId("barn-access-search"));
+ await act(async()=>answers.new({data:[{id:"new",name:"New result"}]}));
+ await act(async()=>answers.old({data:[{id:"old",name:"Old result"}]}));
+ expect(screen.getByTestId("barn-access-result-new")).toBeInTheDocument();expect(screen.queryByTestId("barn-access-result-old")).not.toBeInTheDocument();
 });

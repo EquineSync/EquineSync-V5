@@ -1,3 +1,5 @@
+const mockExecute = jest.fn();
+jest.mock("../hooks/useFinanceEditor", () => ({ __esModule:true, default:()=>({disabled:false,locked:false,busy:false,pending:null,recovery:{status:"inactive"},capture:()=>()=>true,requestConfig:{},execute:mockExecute}) }));
 // F-25-1: a rider record carries an age; older records are flagged for staff.
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -20,7 +22,7 @@ beforeEach(() => {
     if (url === "/invoices/payers") return Promise.resolve({ data: [{ id: "owner-1", full_name: "Olive Owner", role: "horse_owner" }] });
     return Promise.resolve({ data: [] });
   });
-  api.put.mockReset(); api.put.mockResolvedValue({ data: {} });
+  api.put.mockReset(); api.put.mockResolvedValue({ data: {} }); mockExecute.mockReset(); mockExecute.mockResolvedValue({data:{ok:true}});
 });
 
 test("a rider with no age is flagged and staff record it", async () => {
@@ -29,7 +31,7 @@ test("a rider with no age is flagged and staff record it", async () => {
   expect(screen.queryByTestId("rider-needs-age-r2")).not.toBeInTheDocument();
   await userEvent.type(screen.getByTestId("rider-age-input-r1"), "16");
   await userEvent.click(screen.getByTestId("rider-age-save-r1"));
-  await waitFor(() => expect(api.put).toHaveBeenCalledWith("/riders/r1/age", { age: 16 }));
+  await waitFor(() => expect(mockExecute).toHaveBeenCalledWith("age", { target_id:"r1", payload:{ age: 16 } }));
 });
 
 test("the paying account control shows only on an adult rider", async () => {

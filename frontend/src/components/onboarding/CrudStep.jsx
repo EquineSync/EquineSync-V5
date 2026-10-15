@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { toast } from "sonner";
 import { Plus, Trash2 } from "lucide-react";
 import { Field, Select } from "./FormPrimitives";
 import { CsvImportPanel } from "./RecordsStep";
+import useOperationalRecovery from "../../hooks/useOperationalRecovery";
+import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
 
 /**
  * Generic CRUD step (Locations / Feed templates / Inventory / Schedules).
@@ -74,48 +76,54 @@ const CRUD_CONFIG = {
 const CrudStep = ({ kind, onAnyChange }) => {
   const cfg = CRUD_CONFIG[kind];
   const [items, setItems] = useState([]);
+  const [loaded, setLoaded] = useState(false);
   const [form, setForm] = useState({});
-  const [saving, setSaving] = useState(false);
-
-  const load = useCallback(() => api.get(cfg.endpoint).then((r) => setItems(r.data)), [cfg.endpoint]);
+  const loadRef = useRef(null);
+  const deleteGate = useRef(false);
+  const editor = useOperationalRecovery({ adapter: "onboarding_crud", subjectId: kind, action: kind,
+    form, setForm, emptyForm: {}, label: cfg.desc, enabled: kind !== "schedules",
+    onLock: () => { setItems([]); setLoaded(false); }, onSuccess: async () => { await loadRef.current?.(); toast.success("Added"); },
+  });
+  const { capture, requestConfig } = editor;
+  const load = useCallback(async () => {
+    const current = capture();
+    try { const r = await api.get(cfg.endpoint, requestConfig); if (current()) { setItems(r.data); setLoaded(true); } }
+    catch { if (current()) { setLoaded(false); editor.setError("The current list could not be loaded."); } }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cfg.endpoint, capture, requestConfig]);
+  loadRef.current = load;
   useEffect(() => { load(); }, [load]);
-
-  const updateForm = (k, v) => { setForm({ ...form, [k]: v }); onAnyChange(); };
-
+  const updateForm = (k, v) => { setForm(current => ({ ...current, [k]: v })); onAnyChange?.(); };
   const submit = async (e) => {
     e.preventDefault();
-    const required = cfg.fields.filter((f) => f.required).map((f) => f.key);
-    for (const k of required) {
-      if (!form[k]) { toast.error(`${k} is required`); return; }
+    const payload = {};
+    for (const f of cfg.fields) {
+      const value = form[f.key];
+      if (f.required && !value?.trim?.()) { editor.setError(`${f.label} is required`); return; }
+      if (value === undefined || value === "") continue;
+      if (f.type === "number") {
+        if (!Number.isFinite(Number(value))) { editor.setError(`${f.label} must be a number`); return; }
+        payload[f.key] = Number(value);
+      } else payload[f.key] = f.kind === "csv" ? value.split(",").map(s => s.trim()).filter(Boolean) : value;
     }
-    setSaving(true);
-    try {
-      const payload = { ...form };
-      cfg.fields.forEach((f) => {
-        if (f.kind === "csv" && typeof payload[f.key] === "string") {
-          payload[f.key] = payload[f.key].split(",").map((s) => s.trim()).filter(Boolean);
-        }
-        if (f.type === "number" && payload[f.key] !== undefined && payload[f.key] !== "") {
-          payload[f.key] = Number(payload[f.key]);
-        }
-      });
-      await api.post(cfg.endpoint, payload);
-      setForm({}); load();
-      toast.success("Added");
-    } catch {
-      toast.error("Failed to add");
-    } finally {
-      setSaving(false);
-    }
+    await editor.submit(payload);
   };
-
-  const remove = async (id) => { await api.delete(`${cfg.endpoint}/${id}`); load(); };
+  const remove = async (id) => {
+    if (deleteGate.current || editor.disabled || !window.confirm("Delete this saved record? This does not delete your unfinished form.")) return;
+    deleteGate.current = true; const current = capture();
+    try { await api.delete(`${cfg.endpoint}/${id}`, requestConfig); if (current()) await load(); }
+    catch { if (current()) editor.setError("Deletion could not be confirmed. Refresh the list before trying again."); }
+    finally { if (current()) deleteGate.current = false; }
+  };
+  if (kind === "schedules") return <p>Recurring schedule setup is not available in this release.</p>;
 
   return (
     <div data-testid={`step-${kind}`}>
       <p className="text-equine-silver/70 text-[14px] mb-5">{cfg.desc}</p>
       {cfg.csvKind && <CsvImportPanel kind={cfg.csvKind} onImported={load} onAnyChange={onAnyChange} />}
-      <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+      <OperationalRecoveryStatus editor={editor} />
+      <form onSubmit={submit} className="mb-6">
+        <fieldset disabled={editor.disabled} className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {cfg.fields.map((f) => f.kind === "select" ? (
           <Select
             key={f.key}
@@ -129,7 +137,8 @@ const CrudStep = ({ kind, onAnyChange }) => {
           <Field
             key={f.key}
             label={f.label}
-            type={f.type}
+            type={f.type === "number" ? "text" : f.type}
+            inputMode={f.type === "number" ? "decimal" : undefined}
             value={form[f.key] || ""}
             onChange={(v) => updateForm(f.key, v)}
             placeholder={f.placeholder}
@@ -137,21 +146,23 @@ const CrudStep = ({ kind, onAnyChange }) => {
           />
         ))}
         <div className="md:col-span-2">
-          <button disabled={saving} className="btn-primary inline-flex items-center gap-2" data-testid={`${kind}-add`}>
-            <Plus className="w-4 h-4" /> {saving ? "Adding…" : "Add"}
+          <button disabled={editor.disabled} className="btn-primary inline-flex items-center gap-2" data-testid={`${kind}-add`}>
+            <Plus className="w-4 h-4" /> {editor.busy ? "Adding…" : "Add"}
           </button>
         </div>
+        </fieldset>
       </form>
 
-      <div className="label-eyebrow mb-2">Existing · {items.length}</div>
+      <div className="label-eyebrow mb-2">Existing · {loaded ? items.length : "unavailable"}</div>
       <div className="space-y-2">
-        {items.length === 0 && (
+        {loaded && items.length === 0 && (
           <div className="text-equine-platinum/60 text-sm py-4">None yet — add your first above.</div>
         )}
         {items.map((it) => (
           <div key={it.id} className="flex items-center justify-between py-3 px-4 rounded-lg bg-equine-soft border border-equine-graphite/40">
             <div className="text-[13.5px] text-equine-silver capitalize">{cfg.display(it)}</div>
             <button
+              disabled={editor.disabled}
               onClick={() => remove(it.id)}
               data-testid={`${kind}-remove-${it.id}`}
               className="text-equine-platinum/60 hover:text-equine-clay p-1.5 rounded"

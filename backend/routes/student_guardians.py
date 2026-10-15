@@ -6,6 +6,7 @@ enforces the BN5-A lesson-ready gate. It does not implement messaging,
 waivers, payments, document signing, or parent-portal workflows.
 """
 from __future__ import annotations
+from core.access_editor_commands import update_one as access_update
 
 import hashlib
 import os
@@ -208,10 +209,10 @@ def _normalize_authority_scopes(values: Optional[list[str]]) -> list[str]:
     return sorted(scopes)
 
 
-async def _touch_guardian_safeguarding_version(db, barn_id: str, student_id: str) -> None:
-    await db[STUDENT_PROFILE_COLLECTION].update_one(
+async def _touch_guardian_safeguarding_version(db, barn_id: str, student_id: str, *, access_result=None) -> None:
+    await access_update(db, STUDENT_PROFILE_COLLECTION,
         {"id": student_id, "barn_id": barn_id},
-        {"$inc": {"guardian_safeguarding_version": 1}, "$set": {"updated_at": _iso(_now_utc())}},
+        {"$inc": {"guardian_safeguarding_version": 1}, "$set": {"updated_at": _iso(_now_utc())}}, final_result=access_result,
     )
 
 
@@ -802,14 +803,14 @@ def build_router(
         now = _iso(_now_utc())
         restriction = {"reason": body.reason.strip(), "evidence_reference": (body.evidence_reference or "").strip() or None,
                        "set_by_user_id": user.get("id"), "set_by_name": user.get("full_name"), "set_at": now}
-        await db.guardian_links.update_one(
+        await access_update(db, "guardian_links",
             {"id": link_id, "barn_id": barn_id, "student_profile_id": student_id},
             {"$set": {"restricted_scopes": scopes, "restricted_workflows": workflows, "disputed": bool(body.disputed),
                       "restriction": restriction, "updated_at": now},
              "$push": {"restriction_history": {**restriction, "restricted_scopes": scopes, "restricted_workflows": workflows, "disputed": bool(body.disputed), "action": "restricted"}},
              "$inc": {"version": 1}},
         )
-        await _touch_guardian_safeguarding_version(db, barn_id, student_id)
+        await _touch_guardian_safeguarding_version(db, barn_id, student_id, access_result={"id":link_id,"status":existing.get("status")})
         gate = guardian_minor_workflow_gate(
             workflow=WORKFLOW_LESSON_READY, students=[student],
             guardian_links=await _active_guardian_links(db, barn_id, student_id), workflow_consents=[],
@@ -833,13 +834,13 @@ def build_router(
         if not (body.reason or "").strip():
             raise HTTPException(status_code=422, detail="Say why the restriction is lifted")
         now = _iso(_now_utc())
-        await db.guardian_links.update_one(
+        await access_update(db, "guardian_links",
             {"id": link_id, "barn_id": barn_id, "student_profile_id": student_id},
             {"$set": {"restricted_scopes": [], "restricted_workflows": [], "disputed": False, "restriction": None, "updated_at": now},
              "$push": {"restriction_history": {"action": "lifted", "reason": body.reason.strip(), "set_by_user_id": user.get("id"), "set_by_name": user.get("full_name"), "set_at": now}},
              "$inc": {"version": 1}},
         )
-        await _touch_guardian_safeguarding_version(db, barn_id, student_id)
+        await _touch_guardian_safeguarding_version(db, barn_id, student_id, access_result={"id":link_id,"status":existing.get("status")})
         gate = guardian_minor_workflow_gate(
             workflow=WORKFLOW_LESSON_READY, students=[student],
             guardian_links=await _active_guardian_links(db, barn_id, student_id), workflow_consents=[],
@@ -982,5 +983,8 @@ def build_router(
             guardian_links=links,
         )
         return updated
+
+    from core.access_editor_commands import register as register_access_editors
+    register_access_editors(router, db, get_current_user, "student_guardians", locals())
 
     return router

@@ -6,8 +6,8 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
-jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s, track: jest.fn() }));
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "o1", role: "horse_owner", full_name: "Olive" } }) }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s, track: jest.fn(), activeBarn:{get:()=>"barn"} }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "o1", barn_id:"barn", role: "horse_owner", full_name: "Olive" } }) }));
 jest.mock("../components/Logo", () => ({ Logo: () => null }));
 jest.mock("../components/CuratedTimeline", () => () => null);
 jest.mock("../components/OwnerDigestCard", () => () => null);
@@ -18,6 +18,8 @@ jest.mock("../components/OwnerUpcomingCard", () => () => null);
 jest.mock("../components/LeaseeGrantsPanel", () => ({ MyLeaseeAccessCard: () => null }));
 jest.mock("../components/HorseLedgerAccessPanel", () => ({ MyLedgerAccessCard: () => null }));
 
+jest.mock("../hooks/useProtectedDraft",()=>()=>({ready:true,preserve:jest.fn(async()=>true),complete:jest.fn(async()=>true),guardLeave:action=>action()}));
+jest.mock("../components/onboarding/OperationalRecoveryStatus",()=>()=>null);
 import { api } from "../lib/api";
 import OwnerPortal from "./OwnerPortal";
 
@@ -26,13 +28,14 @@ const ledgerRow = { id: "osr1", request_type: "care_follow_up", status: "new", m
 
 beforeEach(() => {
   api.get.mockImplementation((url) => {
+    if (url.startsWith("/editor-sources/"))return Promise.resolve({data:{source_version:"sr-source"}});
     if (url === "/owner-portal/horses") return Promise.resolve({ data: [{ id: "h1", name: "Comet" }] });
     if (url.startsWith("/horse-ledger/")) return Promise.resolve({ data: { items: [ledgerRow] } });
     if (url === "/service-requests") return Promise.resolve({ data: [arenaRow] });
     if (url === "/arena-schedule-share") return Promise.reject({ response: { status: 403 } });
     return Promise.resolve({ data: [] });
   });
-  api.post.mockResolvedValue({ data: { ...arenaRow } });
+  api.post.mockImplementation(async(url,body)=>({data:{request_id:body.request_id,adapter:"service_request_editor",action:"create",state:"completed",result:{id:"sr-created",status:"pending"}}}));
 });
 
 test("the list carries the owner's arena request beside care-ledger requests, newest first", async () => {
@@ -46,6 +49,7 @@ test("the list carries the owner's arena request beside care-ledger requests, ne
 test("an arena request is posted structured to /service-requests, not as a ledger note", async () => {
   render(<MemoryRouter><OwnerPortal /></MemoryRouter>);
   await screen.findByRole("option", { name: "Comet" });
+  await waitFor(()=>expect(screen.getByTestId("sr-horse")).toBeEnabled());
   await userEvent.selectOptions(screen.getByTestId("sr-horse"), "h1");
   await userEvent.selectOptions(screen.getByTestId("sr-type"), "arena_use");
   await userEvent.type(screen.getByTestId("arena-request-name"), "Indoor");
@@ -53,9 +57,9 @@ test("an arena request is posted structured to /service-requests, not as a ledge
   await userEvent.type(screen.getByTestId("arena-request-time"), "09:00");
   await userEvent.selectOptions(screen.getByTestId("arena-request-duration"), "1_hour");
   await userEvent.click(screen.getByTestId("sr-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/service-requests", {
-    horse_id: "h1", type: "arena_use", details: null, arena_name: "Indoor",
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/editor-commands/service_request_editor/create", expect.objectContaining({base_version:"sr-source",data:{
+    horse_id: "h1", type: "arena_use", details: "", arena_name: "Indoor",
     requested_date: "2026-10-04", requested_time: "09:00", rental_duration: "1_hour",
-  }));
+  }}),expect.objectContaining({_expectedUser:"o1",_expectedBarn:"barn"})));
   expect(api.post).not.toHaveBeenCalledWith(expect.stringContaining("/owner-service-requests"), expect.anything());
 });

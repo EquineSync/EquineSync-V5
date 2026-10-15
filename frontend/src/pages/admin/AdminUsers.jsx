@@ -1,11 +1,13 @@
+import { useSearchParams } from "react-router-dom";
 /**
  * AdminUsers — paginated, searchable, filterable user roster with a
  * detail drawer. First Admin Portal MUTATION page (gated by platform
  * role, with confirmation modals for every sensitive action).
  */
-import React, { useCallback, useEffect, useState } from "react";
-import { api, fmtDate } from "../../lib/api";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { api, activeBarn, fmtDate } from "../../lib/api";
 import { useAuth } from "../../context/AuthContext";
+import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import UserStatusBadge from "./UserStatusBadge";
 import UserDetailDrawer from "./UserDetailDrawer";
 import ConfirmActionModal from "./ConfirmActionModal";
@@ -16,7 +18,20 @@ const STATUS_OPTIONS = ["", "active", "pending_review", "rejected"];
 const formatTs = (iso) => fmtDate(iso); // G1 A17: shared, date-only safe
 
 export default function AdminUsers() {
-  const { user: actor } = useAuth();
+  const {user}=useAuth();
+  const [params]=useSearchParams();
+  const key=JSON.stringify([user?.id,activeBarn?.get?.()||user?.barn_id||user?.primary_barn_id,user?.role,user?.platform_role,params.get("user"),params.get("action")]);
+  return user?.id ? <AdminUsersBody key={key}/> : <p>Sign in to review platform users.</p>;
+}
+
+function AdminUsersBody() {
+  const [params]=useSearchParams();
+  const scope=useOperationalContext();
+  const {user:actor,capture,requestConfig,locked}=scope;
+  const generation=useRef(0);
+  // A private-draft URL opens one review for its named target. Drawer refresh
+  // and manual row selection must not replay that navigation intent.
+  const queryActionConsumed=useRef(false);
   const [items, setItems] = useState(null);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -30,11 +45,13 @@ export default function AdminUsers() {
   const [nextCursor, setNextCursor] = useState(null);
 
   // Drawer + modal
-  const [openUserId, setOpenUserId] = useState(null);
+  const [openUserId, setOpenUserId] = useState(params.get("user"));
   const [pendingAction, setPendingAction] = useState(null);     // {id, action, label, note?}
   const [busyAction, setBusyAction] = useState(null);
 
   const load = useCallback(async () => {
+    if(locked)return;
+    const current=capture(), attempt=++generation.current;
     setLoading(true); setErr(null);
     try {
       const params = new URLSearchParams();
@@ -43,21 +60,25 @@ export default function AdminUsers() {
       if (status) params.set("role_status", status);
       params.set("limit", "25");
       params.set("cursor", String(cursor));
-      const { data } = await api.get(`/admin/portal/users?${params.toString()}`);
+      const { data } = await api.get(`/admin/portal/users?${params.toString()}`,requestConfig);
+      if(!current()||attempt!==generation.current)return;
       setItems(data.items);
       setTotal(data.total);
       setNextCursor(data.next_cursor);
     } catch (e) {
+      if(!current()||attempt!==generation.current)return;
       setErr(e?.response?.data?.detail || "Failed to load users.");
     } finally {
-      setLoading(false);
+      if(current()&&attempt===generation.current)setLoading(false);
     }
-  }, [q, role, status, cursor]);
+  }, [q, role, status, cursor,capture,requestConfig,locked]);
 
-  useEffect(() => { load(); }, [load]);
+  const invalidateLoad = useCallback(() => { generation.current++; }, []);
+  useEffect(() => { load(); return invalidateLoad; }, [load, invalidateLoad]);
 
   const handleAction = (action) => {
     if (!openUserId) return;
+    if(openUserId===params.get("user")&&action===params.get("action"))queryActionConsumed.current=true;
     const needsNote = action === "reject" || action === "request-info";
     if (needsNote) {
       setPendingAction({
@@ -94,25 +115,28 @@ export default function AdminUsers() {
     }
   };
 
-  const confirmMutation = async (note) => {
+  const confirmMutation = async () => {
     if (!pendingAction) return;
+    const current=capture();
+    if(!current())return;
     setBusyAction(pendingAction.action);
     try {
-      const body = note ? { review_note: note } : {};
-      await api.post(`/admin/portal/users/${pendingAction.id}/${pendingAction.action}`, body);
       setPendingAction(null);
       // Refresh list and (optionally) refresh drawer by closing+reopening.
       const re = openUserId;
       setOpenUserId(null);
       await load();
+      if(!current())return;
       setOpenUserId(re);
     } catch (e) {
+      if(!current())return;
       setErr(e?.response?.data?.detail || "Action failed.");
     } finally {
-      setBusyAction(null);
+      if(current())setBusyAction(null);
     }
   };
 
+  if(locked)return <p>Platform user details are locked. Reopen in your current context.</p>;
   return (
     <div className="max-w-6xl mx-auto" data-testid="admin-users-page">
       <div className="mb-6">
@@ -134,7 +158,7 @@ export default function AdminUsers() {
           <input
             type="text"
             value={q}
-            onChange={(e) => { setCursor(0); setQ(e.target.value); }}
+            onChange={(e) => { generation.current++;setCursor(0); setQ(e.target.value); }}
             placeholder="Email or full name"
             data-testid="admin-users-search"
             className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost text-[13px] focus:outline-none focus:border-equinesync-slate"
@@ -144,7 +168,7 @@ export default function AdminUsers() {
           <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Role</label>
           <select
             value={role}
-            onChange={(e) => { setCursor(0); setRole(e.target.value); }}
+            onChange={(e) => { generation.current++;setCursor(0); setRole(e.target.value); }}
             data-testid="admin-users-role-filter"
             className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
           >
@@ -155,7 +179,7 @@ export default function AdminUsers() {
           <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Status</label>
           <select
             value={status}
-            onChange={(e) => { setCursor(0); setStatus(e.target.value); }}
+            onChange={(e) => { generation.current++;setCursor(0); setStatus(e.target.value); }}
             data-testid="admin-users-status-filter"
             className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
           >
@@ -266,15 +290,19 @@ export default function AdminUsers() {
       </div>
 
       <UserDetailDrawer
+        key={openUserId||"closed"}
         userId={openUserId}
         actor={actor}
         open={!!openUserId}
         onClose={() => setOpenUserId(null)}
         onAction={handleAction}
         busyAction={busyAction}
+        initialAction={openUserId===params.get("user")&&!queryActionConsumed.current?params.get("action"):null}
       />
 
       <ConfirmActionModal
+        subjectId={pendingAction?.id}
+        action={pendingAction?.action}
         open={!!pendingAction}
         title={pendingAction?.label || ""}
         description={pendingAction?.description}

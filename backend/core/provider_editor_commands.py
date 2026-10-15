@@ -1,0 +1,136 @@
+"""Provider authoring with immutable effect identity and held unknown sends."""
+from contextvars import ContextVar
+from fastapi import Depends,HTTPException,Response
+from pydantic import BaseModel,ConfigDict,Field
+from core import recovery_provider_editors as recovery
+from core.editor_commands import register_editor_command,version
+from core.provider_access import require_provider_horse_access
+from core.input_recovery import now
+from core.recovery_attachments import manifest,decrypt,COLLECTION
+import json
+active_command=ContextVar('provider_editor_command',default=None)
+COLLECTIONS={'provider_client_editor':'provider_client_requests','provider_reminder_editor':'provider_care_schedules','provider_message_editor':'messages','provider_document_editor':'provider_documents'}
+def stamp(row):
+    command=active_command.get()
+    if command:row.update({'_id':command['id'],'id':command['id'],'recovery_request_id':command['request_id']})
+    return row
+async def source_records(db,user,adapter):
+    query={'provider_user_id':user['id']}
+    if adapter=='provider_message_editor':query['provider_message']=True
+    rows=await db[COLLECTIONS[adapter]].find(query,{'_id':0}).sort('id',1).to_list(10001)
+    if len(rows)>10000:raise HTTPException(409,'Provider source inventory requires review before editing')
+    return rows
+async def source(db,user,adapter):return version(await source_records(db,user,adapter))
+async def verify_source(db,user,adapter,base):
+    if await source(db,user,adapter)!=base:raise HTTPException(409,'Provider records changed. Refresh the current source before submitting.')
+
+def source_route(router,db,get_current_user,adapter):
+    async def endpoint(subject_id:str,response:Response,review:bool=False,user=Depends(get_current_user)):
+        await recovery.authorize(db,user,{'adapter':adapter,'subject_id':subject_id,'source_version':'everyday-editor:v1'})
+        rows=await source_records(db,user,adapter);result={'source_version':version(rows)}
+        response.headers['Cache-Control']='no-store'
+        if review:
+            fields={
+                'provider_client_editor':{'id','owner_email','owner_user_id','status','created_at','expires_at'},
+                'provider_reminder_editor':{'id','horse_id','kind','interval_days','last_service_date','next_due_date','active'},
+                'provider_message_editor':{'id','horse_id','to_user_id','subject','created_at'},
+                'provider_document_editor':{'id','horse_id','kind','title','status','created_at'},
+            }[adapter]
+            visible=[]
+            for row in rows:
+                if row.get('horse_id'):
+                    try:await require_provider_horse_access(db,user,row['horse_id'])
+                    except HTTPException as error:
+                        if error.status_code in {403,404}:continue
+                        raise
+                visible.append({'label':row.get('id','current record'),'values':{k:row[k] for k in fields if k in row}})
+            result['review']=visible or [{'label':'current records','values':{'available_records':0}}]
+        return result
+    router.add_api_route('/editor-sources/'+adapter,endpoint,methods=['GET'])
+
+def register_create(router,db,get_current_user,adapter,model,callback):
+    source_route(router,db,get_current_user,adapter)
+    async def preflight(body,user,context,base):
+        await verify_source(db,user,adapter,base)
+        await recovery.validate_references(db,user,{'form':body.model_dump()},adapter)
+        if adapter=='provider_client_editor':
+            from core import provider_client_requests as clients
+            email=body.email.strip().lower()
+            if email==(user.get('email') or '').strip().lower():raise HTTPException(422,'That is your own address.')
+            owner=await db.users.find_one({'email':email},{'id':1})
+            query={'provider_user_id':user['id'],'status':clients.STATUS_PENDING,**({'owner_user_id':owner['id']} if owner else {'owner_email':email,'owner_user_id':None})}
+            duplicate=await db[clients.COLLECTION].find_one(query)
+            if duplicate and not clients.is_expired(duplicate):raise HTTPException(409,'You already have a pending request with this client.')
+        elif adapter=='provider_reminder_editor':
+            from core import provider_care_reminders as care
+            if body.last_service_date and not care.parse_day(body.last_service_date):raise HTTPException(422,'last_service_date must be YYYY-MM-DD')
+            if await db[care.COLLECTION].find_one({'provider_user_id':user['id'],'horse_id':body.horse_id,'kind':body.kind,'active':True}):raise HTTPException(409,'An active schedule already exists for this horse and care type.')
+    async def execute(body,request,user,context,base,request_id):
+        await preflight(body,user,context,base)
+        token=active_command.set({'id':version([user['id'],adapter,request_id]),'request_id':request_id})
+        try:
+            result=await callback(body,request,user)
+            row=await db[COLLECTIONS[adapter]].find_one({'id':result['id']})
+            return {'id':result['id'],'status':result.get('status','saved'),**({'mail_status':(row.get('mail') or {}).get('status','unconfirmed')} if adapter=='provider_client_editor' else {})}
+        finally:active_command.reset(token)
+    async def reconcile(user,context,receipt):
+        row=await db[COLLECTIONS[adapter]].find_one({'id':version([user['id'],adapter,receipt['request_id']]),'provider_user_id':user['id']})
+        if not row:return None
+        await recovery.validate_references(db,user,{'form':row},adapter)
+        return {'state':'completed','result':{'id':row['id'],'status':row.get('status','saved'),**({'mail_status':(row.get('mail') or {}).get('status','unconfirmed')} if adapter=='provider_client_editor' else {})}}
+    register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action='create',model=model,authorize=recovery.authorize,preflight=preflight,execute=execute,reconcile=reconcile)
+
+def register_messages(router,db,get_current_user,model):
+    from core import provider_messaging as pm
+    adapter='provider_message_editor';source_route(router,db,get_current_user,adapter)
+    async def preflight(body,user,context,base):
+        await verify_source(db,user,adapter,base);await recovery.validate_references(db,user,{'form':body.model_dump()},adapter)
+        if not body.subject.strip() or not body.body.strip():raise HTTPException(422,'Subject and message are required')
+    async def send(body,request,user,context,base,request_id):
+        await preflight(body,user,context,base)
+        result=await pm.send_provider_message(db,user,**body.model_dump(),request=request,new_id=lambda:version([user['id'],adapter,request_id]))
+        from core import audit
+        await audit.record(action='provider.message.sent',user=user,request=request,barn_id=result.get('barn_id'),resource_type='message',resource_id=result['id'],metadata={'horse_id':body.horse_id,'to_user_id':body.to_user_id,'capability':pm.CAPABILITY},_db=db)
+        return {'id':result['id'],'status':'in_app_saved'}
+    async def reconcile(user,context,receipt):
+        row=await db.messages.find_one({'id':version([user['id'],adapter,receipt['request_id']]),'from_user_id':user['id'],'provider_message':True})
+        if not row:return None
+        await recovery.validate_references(db,user,{'form':row},adapter)
+        return {'state':'completed','result':{'id':row['id'],'status':'in_app_saved'}}
+    register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action='send',model=model,authorize=recovery.authorize,preflight=preflight,execute=send,reconcile=reconcile)
+
+class Attachment(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    horse_id:str
+    kind:str
+    title:str=''
+    private_draft_id:str
+    private_attachment_id:str
+
+def register_documents(router,db,get_current_user):
+    from core import provider_documents as docs
+    adapter='provider_document_editor';source_route(router,db,get_current_user,adapter)
+    async def checked(body,user,context,base):
+        await verify_source(db,user,adapter,base)
+        horse=await require_provider_horse_access(db,user,body.horse_id)
+        draft,key,item=await manifest(db,user,body.private_draft_id,body.private_attachment_id)
+        if draft['adapter']!=adapter or draft.get('subject_id')!='provider-dashboard' or item['state']!='ready':raise HTTPException(409,'Preserve the complete file in this provider editor first')
+        metadata=json.loads(decrypt(key,draft['draft_id'],item['attachment_id'],'manifest',item['manifest']))
+        docs.validate_upload('document',metadata['type'],metadata['size'])
+        if body.kind not in docs.DOCUMENT_KINDS:raise HTTPException(422,'Unsupported provider document kind')
+        return horse,draft,item,metadata
+    async def preflight(body,user,context,base):await checked(body,user,context,base)
+    async def attach(body,request,user,context,base,request_id):
+        horse,draft,item,meta=await checked(body,user,context,base);identity=version([user['id'],adapter,request_id])
+        await db[COLLECTION].update_one({'_id':item['_id'],'state':'ready'},{'$addToSet':{'dependencies':{'kind':'provider_document','target_id':identity,'state':'accepted','policy':'official_record_controls'}},'$set':{'dependency_inventory':'official_reference'}})
+        row={'_id':identity,'id':identity,'barn_id':horse['barn_id'],'horse_id':horse['id'],'horse_name':horse.get('name'),'provider_user_id':user['id'],'provider_name':user.get('full_name'),'kind':body.kind,'title':body.title.strip()[:160] or meta['name'],'filename':meta['name'],'mime_type':meta['type'],'byte_size':meta['size'],'sha256':meta['sha256'],'storage_provider':'protected_recovery','private_draft_id':draft['draft_id'],'private_attachment_id':item['attachment_id'],'status':'uploaded','created_at':now(),'uploaded_at':now()}
+        await db.provider_documents.update_one({'_id':identity},{'$setOnInsert':row},upsert=True)
+        from core import audit
+        await audit.record(action='provider.document.uploaded',user=user,request=request,barn_id=horse['barn_id'],resource_type='provider_document',resource_id=identity,metadata={'horse_id':body.horse_id,'kind':body.kind,'sha256_present':True},_db=db)
+        return {'id':identity,'status':'uploaded'}
+    async def reconcile(user,context,receipt):
+        row=await db.provider_documents.find_one({'id':version([user['id'],adapter,receipt['request_id']]),'provider_user_id':user['id'],'status':'uploaded'})
+        if not row:return None
+        await require_provider_horse_access(db,user,row['horse_id'])
+        return {'state':'completed','result':{'id':row['id'],'status':'uploaded'}}
+    register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action='attach',model=Attachment,authorize=recovery.authorize,preflight=preflight,execute=attach,reconcile=reconcile)

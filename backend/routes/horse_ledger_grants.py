@@ -23,6 +23,7 @@ The model is core/horse_ledger_grants.py. Surfaces:
 Every write is audited and appended to the row's own history.
 """
 from __future__ import annotations
+from core.access_editor_commands import notify_final, notify_final_batch, acknowledge_noop
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -210,8 +211,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                               grantee=grantee, grantee_email=body.email, redactions=redactions, ends_at=ends_at,
                               note=body.note, request=request)
         if grantee:
-            await kyc.notify_inbox(
-                db, grantee["id"], event_type="ledger_grant.granted", category="ledger_access",
+            await notify_final(
+                db, [grantee["id"]], result=doc, event_type="ledger_grant.granted", category="ledger_access",
                 title=f"Ledger access to {horse.get('name') or 'a horse'}",
                 summary=(f"{user.get('full_name') or 'The horse owner'} granted you "
                          f"{hlg.CATEGORY_LABELS[body.category].lower()} access to the ledger of "
@@ -232,11 +233,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Only the horse's owner, the trainer who issued this grant, or a barn owner "
                                      "or manager may revoke it.")
         if row.get("status") in (hlg.STATUS_REVOKED, hlg.STATUS_EXPIRED):
+            uid=row.get("grantee_user_id")
+            other=await db[hlg.COLLECTION].find_one({"horse_id":horse_id,"grantee_user_id":uid,"status":hlg.STATUS_ACTIVE}) if uid else None
+            if uid and uid in (horse.get(hlg.HORSE_FIELD) or []) and not other:
+                raise HTTPException(409,"A previous revocation has an incomplete horse-access projection; keep the action held for review.")
+            await acknowledge_noop(db, hlg.COLLECTION, row)
             return {"ok": True, "noop": True, "grant": hlg.view(row)}
         updated = await hlg.revoke(db, grant_row=row, actor=user, reason=body.reason, request=request)
         if row.get("grantee_user_id"):
-            await kyc.notify_inbox(
-                db, row["grantee_user_id"], event_type="ledger_grant.revoked", category="ledger_access",
+            await notify_final(
+                db, [row["grantee_user_id"]], result=updated, event_type="ledger_grant.revoked", category="ledger_access",
                 title=f"Ledger access to {horse.get('name') or 'a horse'} ended",
                 summary="Your access to this horse's ledger has ended. Records you authored and any invoices or "
                         "payments made or due stay with you.",
@@ -338,8 +344,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                         successor=successor, request=request)
         owner_id = doc.get("owner_user_id")
         if owner_id and owner_id != user.get("id"):
-            await kyc.notify_inbox(
-                db, owner_id, event_type="custodian_removal.requested", category="ledger_access",
+            await notify_final(
+                db, [owner_id], result=doc, event_type="custodian_removal.requested", category="ledger_access",
                 title=f"Transfer of care requested for {horse.get('name') or 'your horse'}",
                 summary=(f"{user.get('full_name') or 'A custodian'} asked to remove a "
                          f"{target_role.replace('_', ' ')} from this horse. Nothing changes until you approve "
@@ -367,6 +373,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                                 request=request)
         except PermissionError as exc:
             raise HTTPException(409, str(exc)) from None
+        notices=[]
         for uid, title, summary in (
             (row.get("target_user_id"), f"Care of {horse.get('name') or 'a horse'} has been transferred",
              "The horse's owner approved a transfer of care. Records you authored and any invoices or payments "
@@ -375,8 +382,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
              "The horse's owner approved the transfer of care to you."),
         ):
             if uid:
-                await kyc.notify_inbox(db, uid, event_type="custodian_removal.approved", category="ledger_access",
-                                       title=title, summary=summary, resource_id=removal_id, now=_now())
+                stamp=_now().isoformat()
+                notices.append({"user_id":uid,"event_id":removal_id,"event_type":"custodian_removal.approved","category":"ledger_access",
+                                "title":title,"summary":summary,"task_id":None,"subject_horse_ids":[horse_id],"occurred_at":stamp,"created_at":stamp,"read_at":None})
+        await notify_final_batch(db, notices, result=updated)
         return {"ok": True, "removal": hlg.removal_view(updated)}
 
     @router.post("/horses/{horse_id}/custodian-removals/{removal_id}/cancel")
@@ -390,5 +399,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(409, f"This request is {row.get('status')}.")
         updated = await hlg.cancel_removal(db, row=row, actor=user, reason=body.reason, request=request)
         return {"ok": True, "removal": hlg.removal_view(updated)}
+
+    from core.access_editor_commands import register as register_access_editors
+    register_access_editors(router, db, get_current_user, "horse_ledger_grants", locals())
 
     return router

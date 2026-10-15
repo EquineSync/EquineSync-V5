@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { toast } from "sonner";
 import { Card } from "../Primitives";
 import { CheckCircle2, Eye, Package, Plus, Trash2, Wrench } from "lucide-react";
 import { Field, Select } from "./FormPrimitives";
+import useOperationalRecovery from "../../hooks/useOperationalRecovery";
+import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
 
 const QUICK_MODULES = [
   {
@@ -67,212 +69,122 @@ const QUICK_MODULES = [
 const defaultForm = (fields) =>
   fields.reduce((acc, field) => ({ ...acc, [field.key]: field.kind === "select" ? field.opts[0] : "" }), {});
 
-export default function OperationsSetupStep({ onAnyChange }) {
-  const [share, setShare] = useState(null);
-  const [modules, setModules] = useState({});
-  const [forms, setForms] = useState(() =>
-    QUICK_MODULES.reduce((acc, mod) => ({ ...acc, [mod.key]: defaultForm(mod.fields) }), {})
-  );
-  const [saving, setSaving] = useState("");
-
-  const load = () => {
-    Promise.all([
-      api.get("/barn-location-share").catch(() => ({ data: null })),
-      ...QUICK_MODULES.map((mod) => api.get(mod.endpoint).catch(() => ({ data: { records: [] } }))),
-    ]).then(([shareRes, ...moduleRows]) => {
-      setShare(shareRes.data);
-      setModules(
-        QUICK_MODULES.reduce((acc, mod, index) => ({
-          ...acc,
-          [mod.key]: moduleRows[index].data?.records || [],
-        }), {})
-      );
-    });
-  };
-
-  useEffect(() => { load(); }, []);
-
-  const counts = useMemo(
-    () => QUICK_MODULES.reduce((acc, mod) => acc + (modules[mod.key]?.length || 0), 0),
-    [modules]
-  );
-
-  const updateField = (moduleKey, fieldKey, value) => {
-    setForms((current) => ({
-      ...current,
-      [moduleKey]: { ...current[moduleKey], [fieldKey]: value },
-    }));
-    onAnyChange();
-  };
-
-  const createRecord = async (mod) => {
-    const data = { ...forms[mod.key] };
+function QuickModuleEditor({ mod, onAnyChange }) {
+  const [rows, setRows] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+  const [form, setForm] = useState(() => defaultForm(mod.fields));
+  const loadRef = useRef(null);
+  const deleteGate = useRef(false);
+  const editor = useOperationalRecovery({ adapter: "onboarding_operations", subjectId: mod.key, action: mod.key,
+    form, setForm, emptyForm: defaultForm(mod.fields), label: mod.title,
+    onLock: () => { setRows([]); setLoaded(false); }, onSuccess: async () => { await loadRef.current?.(); toast.success("Added"); },
+  });
+  const { capture, requestConfig } = editor;
+  const load = useCallback(async () => {
+    const current = capture();
+    try { const r = await api.get(mod.endpoint, requestConfig); if (current()) { setRows(r.data?.records || []); setLoaded(true); } }
+    catch { if (current()) { setLoaded(false); editor.setError("The saved records could not be loaded."); } }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mod.endpoint, capture, requestConfig]);
+  loadRef.current = load;
+  useEffect(() => { load(); }, [load]);
+  const createRecord = async () => {
+    const data = {};
     for (const field of mod.fields) {
-      if (field.required && !data[field.key]) {
-        toast.error(`${field.label} required`);
-        return;
-      }
-      if (field.type === "number" && data[field.key] !== "") data[field.key] = Number(data[field.key]);
+      const value = form[field.key];
+      if (field.required && !value?.trim?.()) { editor.setError(`${field.label} required`); return; }
+      if (value === undefined || value === "") continue;
+      if (field.type === "number") {
+        if (!Number.isFinite(Number(value))) { editor.setError(`${field.label} must be a number`); return; }
+        data[field.key] = Number(value);
+      } else data[field.key] = value;
     }
-    setSaving(mod.key);
-    try {
-      await api.post(`${mod.endpoint}/records`, { data });
-      setForms((current) => ({ ...current, [mod.key]: defaultForm(mod.fields) }));
-      load();
-      toast.success("Added");
-    } catch (error) {
-      toast.error(error?.response?.data?.detail || "Could not add record");
-    } finally {
-      setSaving("");
-    }
+    await editor.submit({ data });
   };
-
-  const removeRecord = async (mod, id) => {
-    await api.delete(`${mod.endpoint}/records/${id}`);
-    load();
+  const removeRecord = async (id) => {
+    if (deleteGate.current || editor.disabled || !window.confirm("Delete this saved record?")) return;
+    deleteGate.current = true; const current = capture();
+    try { await api.delete(`${mod.endpoint}/records/${id}`, requestConfig); if (current()) await load(); }
+    catch { if (current()) editor.setError("Deletion could not be confirmed. Refresh the list before trying again."); }
+    finally { if (current()) deleteGate.current = false; }
   };
-
-  const saveShare = async (enabled) => {
-    const payload = {
-      enabled,
-      title: share?.title || "Barn Location Board",
-      note: share?.note || "Current stall and pasture locations for the barn team and owners.",
-    };
-    setShare((current) => ({ ...(current || {}), ...payload }));
-    onAnyChange();
-    try {
-      const result = await api.post("/barn-location-share", payload);
-      setShare(result.data);
-      toast.success(enabled ? "Sharing enabled" : "Sharing disabled");
-    } catch {
-      toast.error("Could not update sharing");
-    }
-  };
-
-  return (
-    <div data-testid="step-operations_setup">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5">
-        <p className="text-equine-silver/70 text-[14px] md:max-w-2xl">
-          Set up the operational boards that staff, trainers, and owners will use after launch.
-        </p>
-        <div className="rounded-xl bg-equine-soft border border-equine-graphite/40 px-4 py-3 min-w-[180px]">
-          <div className="label-eyebrow">Operational records</div>
-          <div className="font-display text-3xl text-equine-ivory mt-1">{counts}</div>
-        </div>
+  const Icon = mod.icon;
+  return <Card hover={false} className="!bg-equine-card/80">
+    <div className="flex items-center gap-3 mb-4"><Icon className="w-5 h-5 text-equine-lilac" /><div><div className="font-display text-xl">{mod.title}</div><div className="text-xs">{loaded ? `${rows.length} saved` : "Saved records unavailable"}</div></div></div>
+    <OperationalRecoveryStatus editor={editor} />
+    <fieldset disabled={editor.disabled}>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
+        {mod.fields.map(field => field.kind === "select" ? <Select key={field.key} label={field.label} value={form[field.key] || ""}
+          onChange={value => { setForm(current => ({ ...current, [field.key]: value })); onAnyChange?.(); }}
+          options={field.opts.map(opt => ({ v: opt, l: opt.replace(/_/g, " ") }))} testid={`${mod.key}-${field.key}`} />
+          : <Field key={field.key} label={field.label} type={field.type === "number" ? "text" : field.type} inputMode={field.type === "number" ? "decimal" : undefined}
+            value={form[field.key] || ""} onChange={value => { setForm(current => ({ ...current, [field.key]: value })); onAnyChange?.(); }} placeholder={field.placeholder} testid={`${mod.key}-${field.key}`} />)}
       </div>
+      <button type="button" onClick={createRecord} disabled={editor.disabled} data-testid={`${mod.key}-quick-add`} className="btn-primary inline-flex items-center gap-2 mb-4"><Plus className="w-4 h-4" />{editor.busy ? "Adding…" : "Add"}</button>
+    </fieldset>
+    <div className="space-y-2">{loaded && !rows.length && <p className="text-sm">No records yet.</p>}{rows.slice(0, 4).map(row => <div key={row.id} className="flex items-center justify-between py-2.5 px-3 rounded-lg bg-equine-soft border border-equine-graphite/40">
+      <div className="text-sm truncate">{mod.display(row.data || {})}</div>
+      <button type="button" disabled={editor.disabled} onClick={() => removeRecord(row.id)} data-testid={`${mod.key}-remove-${row.id}`} className="p-1.5" aria-label="Delete saved record"><Trash2 className="w-4 h-4" /></button>
+    </div>)}</div>
+  </Card>;
+}
 
-      <Card hover={false} className="!bg-equine-soft mb-5 border-equine-steel/40">
-        <div className="flex flex-col lg:flex-row gap-4 lg:items-end justify-between">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 flex-1">
-            <Field
-              label="Share title"
-              value={share?.title || "Barn Location Board"}
-              onChange={(v) => { setShare((s) => ({ ...(s || {}), title: v })); onAnyChange(); }}
-              testid="location-share-title"
-            />
-            <Field
-              label="Share note"
-              value={share?.note || ""}
-              onChange={(v) => { setShare((s) => ({ ...(s || {}), note: v })); onAnyChange(); }}
-              placeholder="Visible to staff, trainers, and owners"
-              testid="location-share-note"
-            />
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => saveShare(false)}
-              data-testid="location-share-disable"
-              className={`btn-secondary ${share?.enabled === false ? "!border-equine-lilac/70" : ""}`}
-            >
-              Private
-            </button>
-            <button
-              type="button"
-              onClick={() => saveShare(true)}
-              data-testid="location-share-enable"
-              className="btn-primary"
-            >
-              Share board
-            </button>
-          </div>
-        </div>
-        <div className="text-[12px] text-equine-platinum/60 mt-3">
-          Current status: {share?.enabled ? "shared" : "private"} · {share?.share_path || "/barn-locations"}
-        </div>
-      </Card>
-
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        {QUICK_MODULES.map((mod) => {
-          const Icon = mod.icon;
-          const rows = modules[mod.key] || [];
-          return (
-            <Card key={mod.key} hover={false} className="!bg-equine-card/80">
-              <div className="flex items-center gap-3 mb-4">
-                <div className="w-9 h-9 rounded-xl bg-equine-steel/25 border border-equine-steel/40 flex items-center justify-center">
-                  <Icon className="w-4 h-4 text-equine-lilac" />
-                </div>
-                <div>
-                  <div className="font-display text-xl text-equine-ivory">{mod.title}</div>
-                  <div className="text-[11.5px] text-equine-platinum/55">{rows.length} saved</div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
-                {mod.fields.map((field) => field.kind === "select" ? (
-                  <Select
-                    key={field.key}
-                    label={field.label}
-                    value={forms[mod.key]?.[field.key] || ""}
-                    onChange={(v) => updateField(mod.key, field.key, v)}
-                    options={field.opts.map((opt) => ({ v: opt, l: opt.replace("_", " ") }))}
-                    testid={`${mod.key}-${field.key}`}
-                  />
-                ) : (
-                  <Field
-                    key={field.key}
-                    label={field.label}
-                    type={field.type}
-                    value={forms[mod.key]?.[field.key] || ""}
-                    onChange={(v) => updateField(mod.key, field.key, v)}
-                    placeholder={field.placeholder}
-                    testid={`${mod.key}-${field.key}`}
-                  />
-                ))}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => createRecord(mod)}
-                disabled={saving === mod.key}
-                data-testid={`${mod.key}-quick-add`}
-                className="btn-primary inline-flex items-center gap-2 mb-4"
-              >
-                <Plus className="w-4 h-4" /> {saving === mod.key ? "Adding..." : "Add"}
-              </button>
-
-              <div className="space-y-2">
-                {rows.length === 0 && (
-                  <div className="text-equine-platinum/55 text-sm py-2">No records yet.</div>
-                )}
-                {rows.slice(0, 4).map((row) => (
-                  <div key={row.id} className="flex items-center justify-between py-2.5 px-3 rounded-lg bg-equine-soft border border-equine-graphite/40">
-                    <div className="text-[13px] text-equine-silver truncate">{mod.display(row.data || {})}</div>
-                    <button
-                      type="button"
-                      onClick={() => removeRecord(mod, row.id)}
-                      data-testid={`${mod.key}-remove-${row.id}`}
-                      className="text-equine-platinum/60 hover:text-equine-clay p-1.5 rounded"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </Card>
-          );
-        })}
+function LocationShareEditor({ onAnyChange }) {
+  const [form, setForm] = useState({ title: "", note: "" });
+  const [share, setShare] = useState(null);
+  const [baseVersion, setBaseVersion] = useState(null);
+  const [currentSource, setCurrentSource] = useState(null);
+  const baseline = useRef({ title: "", note: "" });
+  const loadRef = useRef(null);
+  const editor = useOperationalRecovery({ adapter: "onboarding_operations", subjectId: "location-share", action: "location-share",
+    form, setForm, emptyForm: baseline.current, baseVersion, setBaseVersion, enabled: Boolean(baseVersion), label: "Location board sharing details",
+    onRestore: () => setCurrentSource(null),
+    onLock: () => { baseline.current = { title: "", note: "" }; setForm(baseline.current); setShare(null); setBaseVersion(null); setCurrentSource(null); },
+    onSuccess: async () => { await loadRef.current?.(); toast.success("Sharing preference saved"); },
+  });
+  const { capture, requestConfig } = editor;
+  const load = useCallback(async () => {
+    const current = capture();
+    try { const { data } = await api.get("/onboarding/sources/location-share", requestConfig);
+      if (current()) { setShare(data.data); baseline.current = { title: data.data?.title || "Barn Location Board", note: data.data?.note || "" }; setForm(baseline.current); setBaseVersion(data.source_version); }
+    } catch { if (current()) editor.setError("Location board settings could not be loaded."); }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [capture, requestConfig]);
+  loadRef.current = load;
+  useEffect(() => { load(); }, [load]);
+  const saveShare = (enabled) => editor.submit({ ...form, enabled });
+  const reviewSource = async () => {
+    const current = capture();
+    try { const { data } = await api.get("/onboarding/sources/location-share", requestConfig); if (current()) setCurrentSource(data); }
+    catch { if (current()) editor.setError("Current sharing values could not be loaded."); }
+  };
+  return <Card hover={false} className="!bg-equine-soft mb-5 border-equine-steel/40">
+    <OperationalRecoveryStatus editor={editor} />
+    <fieldset disabled={editor.disabled || !baseVersion} className="space-y-3">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <Field label="Share title" value={form.title} onChange={value => { setForm(current => ({ ...current, title: value })); onAnyChange?.(); }} testid="location-share-title" />
+        <Field label="Share note" value={form.note} onChange={value => { setForm(current => ({ ...current, note: value })); onAnyChange?.(); }} testid="location-share-note" />
       </div>
-    </div>
-  );
+      <p className="text-sm">Restoring these details does not share the board. Choose its visibility when you are ready.</p>
+      <div className="flex gap-2"><button type="button" onClick={() => saveShare(false)} data-testid="location-share-disable" className="btn-secondary">Private</button><button type="button" onClick={() => saveShare(true)} data-testid="location-share-enable" className="btn-primary">Share board</button></div>
+      <button type="button" className="btn-secondary" onClick={reviewSource}>Review current sharing values</button>
+    </fieldset>
+    {share && <p className="text-xs mt-3">Current saved status: {share.enabled ? "shared" : "private"} · {share.share_path || "/barn-locations"}</p>}
+    {currentSource && <div className="border rounded p-3 space-y-2"><p>Current saved board: {currentSource.data?.title} · {currentSource.data?.enabled ? "shared" : "private"}</p><p className="whitespace-pre-wrap break-words">{currentSource.data?.note}</p>
+      <button type="button" disabled={editor.disabled} className="btn-secondary" onClick={async () => {
+        const current = capture();
+        try { await editor.recovery.preserve({ form, baseVersion: currentSource.source_version, pendingCreate: null }); if (current()) { setBaseVersion(currentSource.source_version); setCurrentSource(null); } }
+        catch (error) { if (current()) editor.setError(error.message); }
+      }}>Keep my edits against this version</button>
+      <p className="text-xs">Then choose Private or Share board to save. This review does not change visibility.</p>
+    </div>}
+  </Card>;
+}
+
+export default function OperationsSetupStep({ onAnyChange }) {
+  return <div data-testid="step-operations_setup">
+    <p className="text-sm mb-5">Set up the operational boards used by staff, trainers and horse owners.</p>
+    <LocationShareEditor onAnyChange={onAnyChange} />
+    <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">{QUICK_MODULES.map(mod => <QuickModuleEditor key={mod.key} mod={mod} onAnyChange={onAnyChange} />)}</div>
+  </div>;
 }

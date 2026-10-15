@@ -1,4 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import InvoiceFinancialReview from "../components/InvoiceFinancialReview";
+import { Link } from "react-router-dom";
+import useProtectedDraft from "../hooks/useProtectedDraft";
+import { RecoveryStatus } from "../context/InputRecoveryContext";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtDate, money } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Logo } from "../components/Logo";
@@ -11,10 +15,33 @@ import ConnectStatusPanel from "../components/ConnectStatusPanel";
 import BarnCatalogCard from "../components/BarnCatalogCard";
 import BarnRecurringChargesCard from "../components/BarnRecurringChargesCard";
 import { invoiceDraftSubtotal, validateInvoiceDraftLine } from "../lib/invoiceDraftLines";
+import { invoiceFinancialProjection, invoiceMoney } from "../lib/invoiceFinancialProjection";
+import { useAuth } from "../context/AuthContext";
+import InvoiceDraftAttachments from "../components/InvoiceDraftAttachments";
+import InvoiceAttachments, { InvoiceAttachmentReview, invoiceAttachmentList } from "../components/InvoiceAttachments";
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
 const isInvoiceDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "") && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 const sendRequestId = () => globalThis.crypto?.randomUUID?.() || `send-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+// Sum only current server-projected service balances. An issued total or an
+// uncertain allocation is not a fallback for money that remains outstanding.
+const outstandingSummary = (invoices, { requireDueDate = false } = {}) => invoices.reduce((summary, invoice) => {
+  if (!["open", "overdue"].includes(invoice.status)) return summary;
+  const projection = invoiceFinancialProjection(invoice);
+  const remaining = projection?.remaining_service_amount_cents;
+  if ((requireDueDate && !isInvoiceDate(invoice.due_date)) || !projection || projection.collection_hold || !["payable", "zero_balance"].includes(projection.state) ||
+      !Number.isSafeInteger(remaining) || remaining < 0 || !Number.isSafeInteger(summary.cents + remaining)) {
+    return { ...summary, reviewCount: summary.reviewCount + 1 };
+  }
+  return { ...summary, cents: summary.cents + remaining };
+}, { cents: 0, reviewCount: 0 });
+
+function OutstandingBalance({ summary, testId }) {
+  return <div data-testid={testId}>
+    {summary.reviewCount ? <><span>Needs review</span><div className="text-[12px] font-sans text-equine-inkMuted">{summary.reviewCount} invoice{summary.reviewCount === 1 ? "" : "s"} need{summary.reviewCount === 1 ? "s" : ""} review{summary.cents > 0 ? ` · Verified remaining ${invoiceMoney(summary.cents)}` : ""}</div></> : invoiceMoney(summary.cents)}
+  </div>;
+}
 
 export const invoiceNoticeSummary = (delivery) => {
   if (!delivery) return "Notification status unavailable. Check before sending again.";
@@ -58,7 +85,7 @@ const deliveryTone = (inv) => {
   return statusTone(inv.status);
 };
 
-function InvoiceRow({ inv, onPay, onSend, sending }) {
+function InvoiceRow({ inv, onPay, onSend, sending, onChanged }) {
   const [open, setOpen] = useState(false);
   const d = normalizeInvoiceForDisplay(inv);
   const pastDue = isPastDue(inv);
@@ -78,18 +105,19 @@ function InvoiceRow({ inv, onPay, onSend, sending }) {
               {labels || "Invoice"} to {who}{horse ? ` (${horse})` : ""}
             </div>
             <div className={`text-[11.5px] mt-0.5 ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkSoft"}`}>
-              {inv.sent_at ? `Sent ${fmtDate(inv.sent_at)}` : `Dated ${fmtDate(inv.issue_date || inv.created_at)}`} · Due {fmtDate(inv.due_date)}{pastDue ? " · Past due" : ""}
+              <span>{isInvoiceDate(inv.issue_date) ? `Invoice date ${fmtDate(inv.issue_date)}` : "Invoice date unavailable"}</span>
+              {inv.sent_at && <> · <span>Sent {fmtDate(inv.sent_at)}</span></>} · Due {fmtDate(inv.due_date)}{pastDue ? " · Past due" : ""}
             </div>
           </div>
         </button>
-        <div className="font-display text-2xl text-equine-ink w-24 text-right shrink-0">{money(d.total)}</div>
+        <div className="font-display text-2xl text-equine-ink w-36 text-right shrink-0" data-testid={`invoice-original-amount-${inv.id}`}><div className="text-[11.5px] font-sans text-equine-inkSoft">{inv.status === "draft" ? "Draft total" : "Original invoice total"}</div>{money(d.total)}</div>
         <StatusPill tone={deliveryTone(inv)}>{deliveryLabel(inv)}</StatusPill>
         {sendable && (
           <button disabled={sending} onClick={() => onSend(inv)} data-testid={`send-${inv.id}`} className="btn-primary !py-1.5 !px-4 text-[12.5px] shrink-0 disabled:opacity-50">
             {sending ? "Working…" : inv.sent_at ? "Send again" : "Send"}
           </button>
         )}
-        {inv.status !== "paid" && inv.status !== "draft" && (
+        {!inv.financial_ledger && inv.status !== "paid" && inv.status !== "draft" && (
           <button onClick={() => onPay(inv.id)} data-testid={`pay-${inv.id}`} className="btn-secondary !py-1.5 !px-4 text-[12.5px] shrink-0">Mark Paid</button>
         )}
       </div>
@@ -98,7 +126,9 @@ function InvoiceRow({ inv, onPay, onSend, sending }) {
           {inv.last_delivery && <p className="text-[12.5px] mb-2" data-testid={`invoice-notice-${inv.id}`}>{invoiceNoticeSummary(inv.last_delivery)}</p>}
           {inv.notes && <div className="text-[12.5px] text-equine-inkMuted mb-2">{inv.notes}</div>}
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines} />
-          <InvoiceBreakdown invoiceId={inv.id} {...d} />
+          <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel={inv.status === "draft" ? "Draft total" : "Original invoice total"} />
+          <InvoiceAttachments invoiceId={inv.id} attachments={inv.attachments} />
+          {inv.status !== "draft" && <InvoiceFinancialReview invoice={inv} onChanged={onChanged} />}
         </div>
       )}
     </div>
@@ -110,6 +140,11 @@ function InvoiceRow({ inv, onPay, onSend, sending }) {
 // not window.confirm, so it reads the same in tests and in the app.
 function SendDatePrompt({ inv, onChoose, onCancel }) {
   const [dueDate, setDueDate] = useState("");
+  const recovery = useProtectedDraft({ adapter: "invoice_send_date", subjectId: inv.id, recordId: inv.id,
+    sourceVersion: inv.updated_at || inv.sent_at || null, value: { due_date: dueDate },
+    onRestore: (value) => setDueDate(value.due_date || ""), onLock: () => setDueDate(""), label: "Invoice sending details",
+    onSubmit: async () => false, onDiscard: () => setDueDate("") });
+  const choose = async (issue, due) => { const result = await onChoose(issue, due); if (result === true) await recovery.complete(); };
   const needsDueDate = !isInvoiceDate(inv.due_date);
   const oldDraft = inv.status === "draft" && inv.issue_date && inv.issue_date < todayIso();
   return (
@@ -117,53 +152,96 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
       <div className="text-[13px] text-equine-ink flex-1 min-w-[200px]">
         {oldDraft ? `${inv.invoice_number} is dated ${fmtDate(inv.issue_date)}. Change the invoice date to today, the send date?` : `${inv.invoice_number} needs a due date before sending.`}
       </div>
+      <RecoveryStatus recovery={recovery} />
       {needsDueDate && <label>Due date<input type="date" aria-label="Required invoice due date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></label>}
-      {oldDraft && <button disabled={needsDueDate && !isInvoiceDate(dueDate)} type="button" className="btn-primary text-[12.5px]" onClick={() => onChoose(todayIso(), dueDate || null)} data-testid={`send-date-today-${inv.id}`}>Date it today</button>}
-      <button disabled={needsDueDate && !isInvoiceDate(dueDate)} type="button" className="btn-secondary text-[12.5px]" onClick={() => onChoose(null, dueDate || null)} data-testid={`send-date-keep-${inv.id}`}>{oldDraft ? `Keep ${fmtDate(inv.issue_date)}` : "Send invoice"}</button>
-      <button type="button" className="text-[12.5px] text-equine-inkMuted underline" onClick={onCancel}>Cancel</button>
+      {oldDraft && <button disabled={needsDueDate && !isInvoiceDate(dueDate)} type="button" className="btn-primary text-[12.5px]" onClick={() => choose(todayIso(), dueDate || null)} data-testid={`send-date-today-${inv.id}`}>Date it today</button>}
+      <button disabled={needsDueDate && !isInvoiceDate(dueDate)} type="button" className="btn-secondary text-[12.5px]" onClick={() => choose(null, dueDate || null)} data-testid={`send-date-keep-${inv.id}`}>{oldDraft ? `Keep ${fmtDate(inv.issue_date)}` : "Send invoice"}</button>
+      <button type="button" className="text-[12.5px] text-equine-inkMuted underline" onClick={() => recovery.guardLeave(onCancel)}>Cancel</button>
     </div>
   );
 }
 
 // Quick-add: a multi-select of the barn's reusable lines. Several picks land
 // as lines in one go; typed lines stay as they are.
-function QuickAdd({ items, onAdd, onCreate, onDelete }) {
+function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh, parentReady = true }) {
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState([]);
   const [draft, setDraft] = useState({ description: "", unit_amount: "" });
-  const toggle = (id) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
-  const add = () => { onAdd(items.filter((i) => picked.includes(i.id))); setPicked([]); setOpen(false); };
+  const [recoveryEpoch, setRecoveryEpoch] = useState(0);
+  const [pendingCreate, setPendingCreate] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const recovery = useProtectedDraft({ adapter: "invoice_quick_item", enabled: open, resetToken: recoveryEpoch,
+    value: { ...draft, picked, pendingCreate }, onRestore: (value) => { setDraft({ description: value.description || "", unit_amount: value.unit_amount || "" }); setPicked(value.picked || []); setPendingCreate(value.pendingCreate || null); },
+    onLock: () => { setDraft({ description: "", unit_amount: "" }); setPicked([]); setPendingCreate(null); setOpen(false); },
+    label: "Reusable invoice item", onSubmit: () => create(), onDiscard: () => { setDraft({ description: "", unit_amount: "" }); setPicked([]); } });
+  const editable = parentReady && recovery.ready && !busy && !pendingCreate;
+  const toggle = (id) => { if (editable) setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id])); };
+  const add = () => { if (!editable) return; onAdd(items.filter((i) => picked.includes(i.id))); setPicked([]); if (!pendingCreate && !draft.description && !draft.unit_amount) { recovery.complete(); setOpen(false); } };
+  const finish = async () => {
+    await recovery.complete(); await onRefresh?.();
+    setPendingCreate(null); setDraft({ description: "", unit_amount: "" }); setRecoveryEpoch((n) => n + 1);
+    return true;
+  };
   const create = async () => {
-    if (!draft.description.trim() || !(Number(draft.unit_amount) > 0)) return;
-    await onCreate({ description: draft.description.trim(), unit_amount: Number(draft.unit_amount) });
-    setDraft({ description: "", unit_amount: "" });
+    if (busy || (!pendingCreate && (!parentReady || !recovery.ready))) return false;
+    let validatedItem = null;
+    if (!pendingCreate) {
+      const validation = validateInvoiceDraftLine({ description: draft.description, quantity: "1", unit_amount: draft.unit_amount });
+      if (!validation.item || validation.cents <= 0) {
+        setError(validation.errors.description ? "Enter a description for this reusable item." : validation.errors.unit_amount || validation.errors.amount || "Enter a price greater than zero.");
+        return false;
+      }
+      validatedItem = validation.item;
+    }
+    setBusy(true); setError(""); let submitted = false;
+    try {
+      if (pendingCreate) {
+        const { data } = await api.get(`/invoices/quick-items/create-receipts/${encodeURIComponent(pendingCreate.request_id)}`);
+        if (data.state === "complete" && data.item) return await finish();
+        throw new Error("The creation outcome is still unknown. Check the same request again.");
+      }
+      const body = { description: validatedItem.description, unit_amount: validatedItem.unit_amount };
+      const command = { request_id: sendRequestId(), body };
+      await recovery.preserve({ ...draft, picked, pendingCreate: command });
+      setPendingCreate(command); submitted = true;
+      await onCreate({ ...body, request_id: command.request_id });
+      return await finish();
+    } catch (err) {
+      if (submitted && [400, 403, 404, 422].includes(err?.response?.status)) setPendingCreate(null);
+      setError(typeof err?.response?.data?.detail === "string" ? err.response.data.detail : !submitted && !pendingCreate ? (err.message || "Private recovery is unavailable. Nothing was saved.") : "The creation outcome is unknown. Check this request before creating another item.");
+      return false;
+    } finally { setBusy(false); }
   };
   const input = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-[13px]";
   return (
     <div className="relative" data-testid="quick-add">
-      <button type="button" onClick={() => setOpen((v) => !v)} className="btn-secondary text-[12.5px]" aria-expanded={open} data-testid="quick-add-toggle">Quick add{picked.length ? ` (${picked.length})` : ""}</button>
+      <button type="button" onClick={() => open ? recovery.guardLeave(() => setOpen(false)) : setOpen(true)} className="btn-secondary text-[12.5px]" aria-expanded={open} data-testid="quick-add-toggle">Quick add{picked.length ? ` (${picked.length})` : ""}</button>
       {open && (
         <div className="absolute z-20 mt-2 w-[min(92vw,420px)] rounded-xl border border-equine-hairline bg-equine-canvas shadow-lg p-3" data-testid="quick-add-menu">
+          <RecoveryStatus recovery={recovery} />
+          {error && <p role="alert" className="text-sm">{error}</p>}
+          {pendingCreate && <p className="text-sm">Confirm this item’s creation before making another change.</p>}
           {items.length === 0 && <div className="text-[12.5px] text-equine-inkSoft px-1 pb-2">No quick items yet. Add one below.</div>}
           <ul className="max-h-56 overflow-auto" role="listbox" aria-multiselectable="true">
             {items.map((i) => (
               <li key={i.id} className="flex items-center gap-2 px-1 py-1.5">
                 <label className="flex-1 flex items-center gap-2 text-[13px] text-equine-ink cursor-pointer">
-                  <input type="checkbox" checked={picked.includes(i.id)} onChange={() => toggle(i.id)} data-testid={`quick-item-${i.id}`} />
+                  <input type="checkbox" disabled={!editable} checked={picked.includes(i.id)} onChange={() => toggle(i.id)} data-testid={`quick-item-${i.id}`} />
                   <span className="flex-1">{i.description}</span>
                   <span className="text-equine-inkMuted">{money(i.unit_amount)}</span>
                 </label>
-                <button type="button" onClick={() => onDelete(i.id)} className="text-[11.5px] text-equine-inkSoft underline" aria-label={`Remove ${i.description}`}>remove</button>
+                <button type="button" disabled={!editable} onClick={() => onDelete(i.id)} className="text-[11.5px] text-equine-inkSoft underline" aria-label={`Remove ${i.description}`}>remove</button>
               </li>
             ))}
           </ul>
           <div className="flex items-center gap-2 pt-2 border-t border-equine-hairline mt-2">
-            <input value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} placeholder="New quick item" className={`${input} flex-1 min-w-0`} data-testid="quick-item-new-desc" />
-            <input type="number" min="0.01" step="0.01" value={draft.unit_amount} onChange={(e) => setDraft({ ...draft, unit_amount: e.target.value })} placeholder="USD" className={`${input} w-24`} data-testid="quick-item-new-amount" />
-            <button type="button" onClick={create} className="text-[12.5px] text-equine-inkMuted underline" data-testid="quick-item-create">Save</button>
+            <input disabled={!editable} value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} placeholder="New quick item" className={`${input} flex-1 min-w-0`} data-testid="quick-item-new-desc" />
+            <input disabled={!editable} type="text" inputMode="decimal" value={draft.unit_amount} onChange={(e) => setDraft({ ...draft, unit_amount: e.target.value })} placeholder="USD" className={`${input} w-24`} data-testid="quick-item-new-amount" />
+            <button type="button" disabled={busy || (!pendingCreate && (!parentReady || !recovery.ready))} onClick={create} className="text-[12.5px] text-equine-inkMuted underline" data-testid="quick-item-create">{pendingCreate ? "Check saved item" : "Save"}</button>
           </div>
           <div className="pt-3 flex justify-end">
-            <button type="button" onClick={add} disabled={picked.length === 0} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="quick-add-selected">Add {picked.length || ""} selected</button>
+            <button type="button" onClick={add} disabled={!editable || picked.length === 0} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="quick-add-selected">Add {picked.length || ""} selected</button>
           </div>
         </div>
       )}
@@ -176,6 +254,7 @@ function QuickAdd({ items, onAdd, onCreate, onDelete }) {
 const emptyLine = (placeholder = false) => ({ id: sendRequestId(), description: "", quantity: "1", unit_amount: "", placeholder });
 
 function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
+  const user = useAuth()?.user;
   const [open, setOpen] = useState(false);
   const [payers, setPayers] = useState([]);
   const [horses, setHorses] = useState([]);
@@ -185,6 +264,24 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
   const [showLineErrors, setShowLineErrors] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [pendingCreate, setPendingCreate] = useState(null);
+  const [recoveryEpoch, setRecoveryEpoch] = useState(0);
+  const [fileStatus, setFileStatus] = useState({ ready: false, busy: false, files: [] });
+  const attachmentRefs = form.attachment_refs || [];
+  const changeAttachments = useCallback((change) => setForm((previous) => ({ ...previous,
+    attachment_refs: change(previous.attachment_refs || []) })), []);
+  const attachmentsReady = attachmentRefs.length === 0 || (fileStatus.ready && !fileStatus.busy &&
+    attachmentRefs.every((ref) => ref.private_draft_id === fileStatus.draftId && fileStatus.files.some((file) =>
+      file.attachment_id === ref.private_attachment_id && file.state === "ready")));
+  const pendingCreateRef = useRef(null);
+  const recoveryValue = useMemo(() => ({ form, lines, open, pendingCreate }), [form, lines, open, pendingCreate]);
+  const recovery = useProtectedDraft({ adapter: "invoice_composer", value: recoveryValue, resetToken: recoveryEpoch,
+    onRestore: (value) => {
+      if (value.form) setForm(value.form);
+      if (Array.isArray(value.lines)) setLines(value.lines);
+      setPendingCreate(value.pendingCreate || null); pendingCreateRef.current = value.pendingCreate || null;
+      setOpen(true);
+    }, onLock: () => { setForm({ owner_id: "", horse_id: "", issue_date: todayIso(), due_date: "", notes: "" }); setLines([emptyLine(true)]); setPendingCreate(null); pendingCreateRef.current = null; setOpen(false); }, label: "Invoice", onSubmit: () => submit("draft"), onDiscard: () => reset() });
 
   const loadQuick = () => api.get("/invoices/quick-items").then((r) => setQuickItems(Array.isArray(r.data) ? r.data : [])).catch(() => setQuickItems([]));
   useEffect(() => {
@@ -194,10 +291,16 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
     loadQuick();
   }, [open, catalogVersion]);
 
-  const ownerHorses = horses.filter((h) => !form.owner_id || h.owner_id === form.owner_id || h.primary_owner_id === form.owner_id || (h.owner_user_ids || []).includes(form.owner_id));
+  const ownerHorses = horses.filter((h) => form.payer_assignment_id ? h.id === form.horse_id : !form.owner_id || h.owner_id === form.owner_id || h.primary_owner_id === form.owner_id || (h.owner_user_ids || []).includes(form.owner_id));
   const lineResults = lines.map(validateInvoiceDraftLine);
   const subtotal = invoiceDraftSubtotal(lineResults);
   const payerName = payers.find((p) => p.id === form.owner_id)?.full_name;
+  const choosePayer = (key) => {
+    const selected = payers.find((p) => (p.payer_assignment_id || p.id) === key);
+    setForm({ ...form, owner_id: selected?.id || "", horse_id: selected?.horse_id || "",
+      payer_assignment_id: selected?.payer_assignment_id || null, payer_assignment_version: selected?.payer_assignment_version || null,
+      rider_id: selected?.rider_id || null, student_profile_id: selected?.student_profile_id || null, billing_agreement_id: selected?.billing_agreement_id || null });
+  };
 
   const addQuick = (items) => {
     const fresh = items.map((i) => ({ ...emptyLine(), description: i.description, unit_amount: String(i.unit_amount), catalog_item_id: i.id }));
@@ -209,58 +312,100 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
   const createQuick = async (body) => { await api.post("/invoices/quick-items", body); await loadQuick(); };
   const deleteQuick = async (id) => { await api.delete(`/invoices/quick-items/${id}`); await loadQuick(); };
 
-  const reset = () => { setForm({ owner_id: "", horse_id: "", issue_date: todayIso(), due_date: "", notes: "" }); setLines([emptyLine(true)]); setShowLineErrors(false); setOpen(false); };
+  const reset = () => { setPendingCreate(null); pendingCreateRef.current = null; setRecoveryEpoch((n) => n + 1); setForm({ owner_id: "", horse_id: "", issue_date: todayIso(), due_date: "", notes: "" }); setLines([emptyLine(true)]); setShowLineErrors(false); setOpen(false); };
 
+  const finishCreated = async (created, mode) => {
+    await recovery.complete(); reset(); onCreated();
+    if (mode === "send") {
+      if (attachmentRefs.length && !invoiceAttachmentList(created.attachments)?.length) {
+        toast.warning("The draft was saved. Refresh its attachments before reviewing and sending; nothing was sent.");
+        return true;
+      }
+      if (created.attachments?.length) toast.success(`Draft ${created.invoice_number || ""} saved. Review its attachments and recipient before sending.`.replace(/\s+/g, " "));
+      await onSendInvoice({ ...created, owner_name: payerName }, null);
+    }
+    else toast.success(`Draft ${created.invoice_number || ""} saved. It is not sent yet.`.replace(/\s+/g, " "));
+    return true;
+  };
+  const reconcileCreation = async () => {
+    const attempt = pendingCreateRef.current;
+    if (!attempt) return false;
+    setSaving(true); setError(null);
+    try {
+      const { data } = await api.get(`/invoices/create-receipts/${encodeURIComponent(attempt.request_id)}`);
+      if (data.state === "complete" && data.invoice) return await finishCreated(data.invoice, "draft");
+      setError("The creation outcome is still pending. Keep this request for reconciliation; another invoice has not been created.");
+    } catch {
+      setError("The creation outcome cannot yet be confirmed. Check this same request again before creating another invoice.");
+    } finally { setSaving(false); }
+    return false;
+  };
   const submit = async (mode) => {
+    if (pendingCreateRef.current) return reconcileCreation();
+    if (!recovery.ready || saving || fileStatus.busy) return false;
+    if (!attachmentsReady) { setError("Wait for every selected file to be privately saved before saving the invoice."); return false; }
     setShowLineErrors(true);
     if (lineResults.some((r) => !r.item) || !lines.length || subtotal === null) {
       setError("Correct the invoice lines below or remove an unwanted line before saving. No lines have been discarded.");
-      return;
+      return false;
     }
     // Quantity and price are the inputs. The server computes each amount and
     // the saved invoice total; never send a stale client line-total override.
     const items = lineResults.map((r) => r.item);
-    if (!form.owner_id || (mode === "send" && !form.due_date) || items.length === 0) { setError("Choose who to bill and at least one line with an amount. A due date is required before sending."); return; }
+    if (!form.owner_id || (mode === "send" && !form.due_date) || items.length === 0) { setError("Choose who to bill and at least one line with an amount. A due date is required before sending."); return false; }
     setSaving(true);
     setError(null);
+    let submitted = false;
     try {
-      const { data: created } = await api.post("/invoices", {
+      const body = {
         owner_id: form.owner_id, horse_id: form.horse_id || null, items,
         issue_date: form.issue_date || todayIso(), due_date: form.due_date,
         notes: form.notes.trim() || null, status: "draft",
-      });
-      // Once creation succeeds, retries belong to this saved invoice. Do not
-      // leave a new-invoice form that could duplicate it after a send timeout.
-      reset();
-      onCreated();
-      if (mode === "send") {
-        await onSendInvoice({ ...created, owner_name: payerName }, null);
-      } else {
-        toast.success(`Draft ${created.invoice_number || ""} saved. It is not sent yet.`.replace(/\s+/g, " "));
-      }
+        ...(attachmentRefs.length ? { attachment_refs: attachmentRefs } : {}),
+        ...(form.payer_assignment_id ? { payer_assignment_id: form.payer_assignment_id, payer_assignment_version: form.payer_assignment_version,
+          rider_id: form.rider_id || null, student_profile_id: form.student_profile_id || null, billing_agreement_id: form.billing_agreement_id || null } : {}),
+      };
+      const attempt = { request_id: sendRequestId(), body, phase: "submitted" };
+      pendingCreateRef.current = attempt; setPendingCreate(attempt);
+      // Keep the command identity private before the POST. An uncertain result
+      // is only reconciled; recovery never creates or sends an invoice itself.
+      await recovery.preserve({ form, lines, open: true, pendingCreate: attempt });
+      submitted = true;
+      const { data: created } = await api.post("/invoices", { ...body, request_id: attempt.request_id });
+      return await finishCreated(created, mode);
     } catch (err) {
       const detail = err?.response?.data?.detail;
-      setError(typeof detail === "string" ? detail : Array.isArray(detail) ? detail.map((e) => e.msg).join(" ") : "Could not save the invoice.");
+      const status = err?.response?.status;
+      if (!submitted || (status && status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429)) {
+        pendingCreateRef.current = null; setPendingCreate(null);
+      }
+      setError(typeof detail === "string" ? detail : Array.isArray(detail) ? detail.map((e) => e.msg).join(" ") : !submitted ? (err.message || "Private recovery is unavailable. The invoice was not submitted.") : "Could not save the invoice.");
     } finally { setSaving(false); }
+    return false;
   };
 
   const input = "w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none text-[14px] min-h-[44px]";
   const label = "text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft mb-1 block";
   return (
     <div className="mb-8" data-testid="new-invoice">
-      <button type="button" onClick={() => setOpen((v) => !v)} className="btn-secondary text-[12.5px]" data-testid="new-invoice-toggle">{open ? "Close" : "New invoice"}</button>
+      <button type="button" onClick={() => open ? recovery.guardLeave(() => setOpen(false)) : setOpen(true)} className="btn-secondary text-[12.5px]" data-testid="new-invoice-toggle">{open ? "Close" : "New invoice"}</button>
       {open && (
         <form noValidate onSubmit={(e) => { e.preventDefault(); submit("send"); }} className="mt-4 grid grid-cols-1 md:grid-cols-4 gap-3 rounded-xl border border-equine-hairline p-4" data-testid="new-invoice-form">
+          <RecoveryStatus recovery={recovery} className="md:col-span-4" />
+          {pendingCreate && <div role="alert" className="md:col-span-4 rounded-lg border border-equine-hairline p-3 text-sm">This invoice submission needs confirmation. Checking it will not create or send another invoice.
+            <button type="button" disabled={saving} className="btn-secondary ml-2" onClick={reconcileCreation}>Check invoice creation</button>
+          </div>}
+          <fieldset disabled={!recovery.ready || saving || fileStatus.busy || Boolean(pendingCreate)} className="contents">
           <div className="md:col-span-2">
             <span className={label}>Bill to</span>
-            <select value={form.owner_id} onChange={(e) => setForm({ ...form, owner_id: e.target.value, horse_id: "" })} className={input} data-testid="new-invoice-owner">
+            <select value={form.payer_assignment_id || form.owner_id} onChange={(e) => choosePayer(e.target.value)} className={input} data-testid="new-invoice-owner">
               <option value="">Bill to…</option>
-              {payers.map((p) => <option key={p.id} value={p.id}>{p.full_name}{p.email ? ` · ${p.email}` : ""}</option>)}
+              {payers.map((p) => <option key={p.payer_assignment_id || p.id} value={p.payer_assignment_id || p.id}>{p.full_name}{p.payer_assignment_id ? ` · ${p.reviewed_terms || "Designated payer"}` : ""}{p.email ? ` · ${p.email}` : ""}</option>)}
             </select>
           </div>
           <div className="md:col-span-2">
             <span className={label}>Horse (optional)</span>
-            <select value={form.horse_id} onChange={(e) => setForm({ ...form, horse_id: e.target.value })} className={input} data-testid="new-invoice-horse">
+            <select disabled={Boolean(form.payer_assignment_id)} value={form.horse_id} onChange={(e) => setForm({ ...form, horse_id: e.target.value })} className={input} data-testid="new-invoice-horse">
               <option value="">Horse (optional)</option>
               {ownerHorses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </select>
@@ -273,9 +418,11 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
             <span className={label}>Due date</span>
             <input type="date" value={form.due_date} onChange={(e) => setForm({ ...form, due_date: e.target.value })} className={input} aria-label="Due date" data-testid="new-invoice-due" />
           </div>
+          </fieldset>
           <div className="md:col-span-2 flex items-end">
-            <QuickAdd items={quickItems} onAdd={addQuick} onCreate={createQuick} onDelete={deleteQuick} />
+            <QuickAdd items={quickItems} onAdd={addQuick} onCreate={createQuick} onDelete={deleteQuick} onRefresh={loadQuick} parentReady={recovery.ready && !saving && !fileStatus.busy && !pendingCreate} />
           </div>
+          <fieldset disabled={!recovery.ready || saving || fileStatus.busy || Boolean(pendingCreate)} className="contents">
           {lines.map((l, i) => {
             const result = lineResults[i];
             const errors = showLineErrors ? result.errors : {};
@@ -287,11 +434,11 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
                   {errors.description && <span id={`line-${l.id}-description-error`} className="text-equine-clay text-[12px]">{errors.description}</span>}
                 </label>
                 <label><span className={label}>Quantity</span>
-                  <input aria-label={`Line ${i + 1} quantity`} aria-invalid={Boolean(errors.quantity)} aria-describedby={errors.quantity ? `line-${l.id}-quantity-error` : undefined} type="number" min="0" step="any" value={l.quantity} onChange={(e) => editLine(l.id, "quantity", e.target.value)} className={input} data-testid={`new-invoice-line-quantity-${i}`} />
+                  <input aria-label={`Line ${i + 1} quantity`} aria-invalid={Boolean(errors.quantity)} aria-describedby={errors.quantity ? `line-${l.id}-quantity-error` : undefined} type="text" inputMode="decimal" value={l.quantity} onChange={(e) => editLine(l.id, "quantity", e.target.value)} className={input} data-testid={`new-invoice-line-quantity-${i}`} />
                   {errors.quantity && <span id={`line-${l.id}-quantity-error`} className="text-equine-clay text-[12px]">{errors.quantity}</span>}
                 </label>
                 <label><span className={label}>Unit price (USD)</span>
-                  <input aria-label={`Line ${i + 1} unit price in USD`} aria-invalid={Boolean(errors.unit_amount)} aria-describedby={errors.unit_amount ? `line-${l.id}-price-error` : undefined} type="number" min="0" step="0.01" value={l.unit_amount} onChange={(e) => editLine(l.id, "unit_amount", e.target.value)} className={input} data-testid={`new-invoice-line-amount-${i}`} />
+                  <input aria-label={`Line ${i + 1} unit price in USD`} aria-invalid={Boolean(errors.unit_amount)} aria-describedby={errors.unit_amount ? `line-${l.id}-price-error` : undefined} type="text" inputMode="decimal" value={l.unit_amount} onChange={(e) => editLine(l.id, "unit_amount", e.target.value)} className={input} data-testid={`new-invoice-line-amount-${i}`} />
                   {errors.unit_amount && <span id={`line-${l.id}-price-error`} className="text-equine-clay text-[12px]">{errors.unit_amount}</span>}
                 </label>
                 <div className="col-span-2 md:col-span-1"><span className={label}>Line total</span>
@@ -304,14 +451,18 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
           })}
           <div className="md:col-span-4 flex items-center justify-between gap-3 flex-wrap">
             <button type="button" onClick={() => setLines([...lines, emptyLine()])} className="text-[12.5px] text-equine-inkMuted underline" data-testid="new-invoice-add-line">Add a line</button>
-            <div className="text-[13px] text-equine-inkMuted" data-testid="new-invoice-subtotal">Subtotal {subtotal === null ? "—" : money(subtotal)} · the owner pays this plus the platform service fee</div>
+            <div className="text-[13px] text-equine-inkMuted" data-testid="new-invoice-subtotal">Subtotal {subtotal === null ? "—" : money(subtotal)} · the payer pays this plus the platform service fee</div>
           </div>
           <textarea value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Notes to the owner (optional)" rows={2} className={`${input} md:col-span-4`} data-testid="new-invoice-notes" />
+          </fieldset>
+          {user && <InvoiceDraftAttachments selected={attachmentRefs} onChange={changeAttachments} onStatus={setFileStatus}
+            disabled={!recovery.ready || saving || Boolean(pendingCreate)} />}
           {error && <div className="md:col-span-4 text-[12.5px] text-equine-clay" role="alert" data-testid="new-invoice-error">{error}</div>}
-          <div className="md:col-span-4 flex items-center gap-3">
-            <button type="submit" disabled={saving} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-send">{saving ? "Working…" : "Send to owner"}</button>
-            <button type="button" disabled={saving} onClick={() => submit("draft")} className="btn-secondary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-submit">Save draft</button>
-            <span className="text-[12px] text-equine-inkSoft">A draft is not visible to the owner until you send it.</span>
+          <div className="md:col-span-4 flex flex-wrap items-center gap-3">
+            <button type="submit" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate)} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-send">{saving ? "Working…" : "Send invoice"}</button>
+            <button type="button" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate)} onClick={() => submit("draft")} className="btn-secondary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-submit">Save draft</button>
+            {attachmentRefs.length > 0 && <p className="text-sm basis-full">Send saves this draft first, then asks you to review its attachments and recipient. Nothing is shared before you approve.</p>}
+            <span className="text-[12px] text-equine-inkSoft basis-full sm:basis-auto">A draft is not visible to the owner until you send it.</span>
           </div>
         </form>
       )}
@@ -327,8 +478,14 @@ export default function Billing() {
   const [groupBy, setGroupBy] = useState("owner");
   const [expanded, setExpanded] = useState({});
   const [pendingSend, setPendingSend] = useState(null);
+  const [attachmentReview, setAttachmentReview] = useState(null);
   const [catalogVersion, setCatalogVersion] = useState(0);
   const sendAttempts = useRef({});
+  const [sendDraft, setSendDraft] = useState({});
+  const [sendEpoch, setSendEpoch] = useState(0);
+  const sendRecovery = useProtectedDraft({ adapter: "invoice_send_attempts", value: { attempts: sendDraft }, resetToken: sendEpoch,
+    label: "Invoice notification requests", onRestore: (value) => { sendAttempts.current = value.attempts || {}; setSendDraft(value.attempts || {}); },
+    onLock: () => { sendAttempts.current = {}; setSendDraft({}); }, onSubmit: async () => false });
   const activeSends = useRef(new Set());
   const [sending, setSending] = useState({});
   const load = () => api.get("/invoices").then((r) => setInvoices(Array.isArray(r.data) ? r.data : []));
@@ -336,64 +493,87 @@ export default function Billing() {
 
   const pay = async (id) => { await api.post(`/invoices/${id}/pay`); load(); };
 
-  const doSend = async (inv, issueDate, dueDate) => {
-    if (activeSends.current.has(inv.id)) return;
+  const doSend = async (inv, issueDate, dueDate, attachmentReviewHash) => {
+    if (activeSends.current.has(inv.id)) return false;
     activeSends.current.add(inv.id);
     setSending((prev) => ({ ...prev, [inv.id]: true }));
     // Retain the same command after a lost response; a later deliberate
     // Send again starts a new command only once a receipt was obtained.
-    const body = sendAttempts.current[inv.id] || { request_id: sendRequestId(), ...(issueDate ? { issue_date: issueDate } : {}), ...(dueDate ? { due_date: dueDate } : {}) };
+    const previousAttempt = sendAttempts.current[inv.id];
+    let submitted = false;
+    const body = previousAttempt || { request_id: sendRequestId(), ...(issueDate ? { issue_date: issueDate } : {}), ...(dueDate ? { due_date: dueDate } : {}),
+      ...(attachmentReviewHash ? { attachment_review_hash: attachmentReviewHash } : {}) };
     sendAttempts.current[inv.id] = body;
+    setSendDraft({ ...sendAttempts.current });
     try {
+      await sendRecovery.preserve({ attempts: { ...sendAttempts.current } });
+      submitted = true;
       const { data } = await api.post(`/invoices/${inv.id}/send`, body);
       delete sendAttempts.current[inv.id];
       showInvoiceSendOutcome(data, inv.owner_name);
+      return true;
     } catch (err) {
-      if ([400, 403, 404, 422].includes(err?.response?.status)) delete sendAttempts.current[inv.id];
-      toast.error(typeof err?.response?.data?.detail === "string" ? err.response.data.detail : "The invoice is saved, but its notification outcome is unknown. Retry Send on this invoice to check the same request.");
+      const detail = err?.response?.data?.detail;
+      const rejected = err?.response?.status === 409 && detail?.code === "invoice_send_rejected";
+      if ((!submitted && !previousAttempt) || [400, 403, 404, 422].includes(err?.response?.status) || rejected) delete sendAttempts.current[inv.id];
+      toast.error(!submitted ? (err.message || "Private recovery is unavailable. No send was attempted.") :
+        rejected ? "The invoice changed before sending. Review its current details and attachments before starting a new send." :
+        detail?.code === "invoice_attachment_review_required" ? "Review the current attachments and payer before sending this invoice." :
+        typeof detail === "string" ? detail : "The invoice is saved, but its notification outcome is unknown. Retry Send on this invoice to check the same request.");
+      return false;
     } finally {
+      setSendDraft({ ...sendAttempts.current });
+      if (submitted && Object.keys(sendAttempts.current).length === 0) { await sendRecovery.complete(); setSendEpoch((n) => n + 1); }
+      else await sendRecovery.update({ attempts: { ...sendAttempts.current } }).catch(() => {});
       activeSends.current.delete(inv.id);
       setSending((prev) => ({ ...prev, [inv.id]: false }));
       setPendingSend(null);
       load();
     }
   };
-  const send = (inv) => {
-    if (!sendAttempts.current[inv.id] && (!isInvoiceDate(inv.due_date) || (inv.status === "draft" && inv.issue_date && inv.issue_date < todayIso()))) { setPendingSend(inv); return; }
-    doSend(inv, null);
+  const send = (inv, attachmentReviewHash) => {
+    if (!sendAttempts.current[inv.id] && inv.attachments?.length && !attachmentReviewHash) { setAttachmentReview(inv); return; }
+    if (!sendAttempts.current[inv.id] && (!isInvoiceDate(inv.due_date) || (inv.status === "draft" && inv.issue_date && inv.issue_date < todayIso()))) { setPendingSend({ ...inv, attachment_review_hash: attachmentReviewHash }); return; }
+    return doSend(inv, null, null, attachmentReviewHash);
   };
 
   const sum = (s) => invoices.filter((i) => i.status === s).reduce((a, i) => a + (Number(i.total) || 0), 0);
-  const totals = { open: sum("open"), overdue: sum("overdue"), paid: sum("paid"), draft: sum("draft") };
+  // Open includes its past-due subset. Match the row's calendar boundary;
+  // an unknown due date requires review instead of implying no overdue debt.
+  const overdue = invoices.filter((inv) => inv.status === "overdue" || (inv.status === "open" && (!isInvoiceDate(inv.due_date) || isPastDue(inv))));
+  const totals = { open: outstandingSummary(invoices.filter((inv) => inv.status === "open")), overdue: outstandingSummary(overdue, { requireDueDate: true }), paid: sum("paid"), draft: sum("draft") };
 
   const groups = useMemo(() => {
     const map = new Map();
     for (const inv of invoices) {
       const k = groupKey(inv, groupBy);
-      if (!map.has(k)) map.set(k, { key: k, name: groupName(inv, groupBy), rows: [], outstanding: 0 });
+      if (!map.has(k)) map.set(k, { key: k, name: groupName(inv, groupBy), rows: [] });
       const g = map.get(k);
       g.rows.push(inv);
-      if (["open", "overdue"].includes(inv.status)) g.outstanding += Number(inv.total) || 0;
     }
-    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return [...map.values()].map((group) => ({ ...group, outstanding: outstandingSummary(group.rows) })).sort((a, b) => a.name.localeCompare(b.name));
   }, [invoices, groupBy]);
 
   return (
     <div data-testid="billing-page">
       <div className="mb-4"><Logo size={68} /></div>
       <PageHeader eyebrow="Finance" title="Billing & Revenue" subtitle="Invoice status, overdue alerts and revenue per owner and horse." />
+      <Link className="btn-secondary inline-block my-3" to="/billing/trainer-agreements">Trainer agreements</Link>
 
       {/* Barn Connect status (routes/billing.py): hidden for roles the backend refuses. */}
       <ConnectStatusPanel surface="barn" testid="barn-connect-status" className="!mb-8" />
 
-      <NewInvoiceForm onCreated={load} onSendInvoice={doSend} catalogVersion={catalogVersion} />
+      {Object.keys(sendDraft).length > 0 && <div className="mb-4 rounded-lg border border-equine-hairline p-3 text-sm" role="status">An invoice notification outcome needs confirmation. Use Send on that invoice to check its original request.
+        <RecoveryStatus recovery={sendRecovery} />
+      </div>}
+      <NewInvoiceForm onCreated={load} onSendInvoice={(invoice) => invoice.attachments?.length ? send(invoice) : doSend(invoice, null)} catalogVersion={catalogVersion} />
 
       <BarnCatalogCard onChange={() => setCatalogVersion((v) => v + 1)} />
       <BarnRecurringChargesCard catalogVersion={catalogVersion} onGenerated={load} />
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-5 mb-8">
-        <Card><div className="label-eyebrow">Open</div><div className="font-display text-4xl mt-2 text-equine-lilac">{money(totals.open)}</div></Card>
-        <Card><div className="label-eyebrow">Overdue</div><div className="font-display text-4xl mt-2 text-equine-clay">{money(totals.overdue)}</div></Card>
+        <Card><div className="label-eyebrow">Open service balance</div><div className="font-display text-4xl mt-2 text-equine-lilac"><OutstandingBalance summary={totals.open} testId="billing-open-balance" /></div></Card>
+        <Card><div className="label-eyebrow">Overdue service balance</div><div className="font-display text-4xl mt-2 text-equine-clay"><OutstandingBalance summary={totals.overdue} testId="billing-overdue-balance" /></div></Card>
         <Card><div className="label-eyebrow">Paid (lifetime)</div><div className="font-display text-4xl mt-2 text-equine-sage">{money(totals.paid)}</div></Card>
         <Card><div className="label-eyebrow">Drafts</div><div className="font-display text-4xl mt-2 text-equine-inkMuted">{money(totals.draft)}</div></Card>
       </div>
@@ -408,7 +588,12 @@ export default function Billing() {
             ))}
           </div>
         </div>
-        {pendingSend && <SendDatePrompt key={pendingSend.id} inv={pendingSend} onChoose={(d, due) => doSend(pendingSend, d, due)} onCancel={() => setPendingSend(null)} />}
+        {attachmentReview && <InvoiceAttachmentReview key={attachmentReview.id} invoice={attachmentReview}
+          onCancel={() => setAttachmentReview(null)} onConfirm={(review) => {
+            setAttachmentReview(null);
+            return send({ ...attachmentReview, attachments: review.attachments, owner_name: review.payer.display_name }, review.attachment_review_hash);
+          }} />}
+        {pendingSend && <SendDatePrompt key={pendingSend.id} inv={pendingSend} onChoose={(d, due) => doSend(pendingSend, d, due, pendingSend.attachment_review_hash)} onCancel={() => setPendingSend(null)} />}
         {invoices.length === 0 && (
           <div className="py-8 text-center text-equine-inkSoft text-[13px]">No invoices yet.</div>
         )}
@@ -419,10 +604,10 @@ export default function Billing() {
               <button type="button" onClick={() => setExpanded({ ...expanded, [g.key]: !isOpen })} aria-expanded={isOpen} className="w-full py-3 flex items-center gap-3 text-left" data-testid={`invoice-group-toggle-${g.key}`}>
                 <ChevronDown strokeWidth={1.5} className={`w-4 h-4 shrink-0 text-equine-inkSoft transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`} />
                 <div className="flex-1 text-equine-ink">{g.name} <span className="text-[12px] text-equine-inkSoft">· {g.rows.length} invoice{g.rows.length === 1 ? "" : "s"}</span></div>
-                <div className="text-[12.5px] text-equine-inkMuted">Outstanding</div>
-                <div className="font-display text-xl text-equine-ink w-24 text-right">{money(g.outstanding)}</div>
+                <div className="text-[12.5px] text-equine-inkMuted">Outstanding service</div>
+                <div className="font-display text-xl text-equine-ink min-w-24 text-right"><OutstandingBalance summary={g.outstanding} testId={`invoice-group-balance-${g.key}`} /></div>
               </button>
-              {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onPay={pay} onSend={send} sending={sending[inv.id]} />)}</div>}
+              {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onPay={pay} onChanged={load} onSend={send} sending={sending[inv.id]} />)}</div>}
             </div>
           );
         })}

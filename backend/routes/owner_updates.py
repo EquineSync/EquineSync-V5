@@ -28,6 +28,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import audit
+from core import communication_commands as commands
+from pymongo.errors import DuplicateKeyError
+from fastapi.responses import JSONResponse
 from core.permissions import has_capability, require, require_capability
 from core.tenancy import barn_filter, stamp_barn
 
@@ -48,6 +51,7 @@ def _iso(dt: datetime) -> str:
 
 
 class OwnerUpdateIn(BaseModel):
+    request_id: Optional[str] = None
     horse_id: str
     body: str = Field(min_length=1)
     kind: OwnerUpdateKind = "routine"
@@ -57,6 +61,8 @@ class OwnerUpdateIn(BaseModel):
 
 
 class OwnerUpdatePatch(BaseModel):
+    request_id: Optional[str] = None
+    source_version: Optional[str] = None
     body: Optional[str] = Field(default=None, min_length=1)
     kind: Optional[OwnerUpdateKind] = None
     visibility: Optional[Visibility] = None
@@ -64,6 +70,8 @@ class OwnerUpdatePatch(BaseModel):
 
 
 class ReviewChangesIn(BaseModel):
+    request_id: Optional[str] = None
+    source_version: Optional[str] = None
     # Phase 7B: optional reviewer note stored on the update (capped). It is
     # surfaced internally but is NEVER written to the audit trail.
     review_note: Optional[str] = Field(default=None, max_length=500)
@@ -71,6 +79,11 @@ class ReviewChangesIn(BaseModel):
 
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
     router = APIRouter(tags=["owner-updates"])
+
+    async def _write_current(scope, doc, changes):
+        result = await db.owner_updates.update_one({**scope, "status": doc["status"], "updated_at": doc.get("updated_at")}, {"$set": changes})
+        if not result.matched_count:
+            raise HTTPException(409, "The update changed. Review its current version before continuing.")
 
     async def _require_horse(user, horse_id: str) -> None:
         # Reuses the Phase 6A contract: a foreign/absent horse id returns the
@@ -109,7 +122,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         require(user, "owner_update:create")
         await _require_horse(user, body.horse_id)
         now = _iso(_now_utc())
-        doc = body.model_dump()
+        doc = body.model_dump(exclude={"request_id"})
         doc.update({
             "id": new_id(),
             "author_user_id": user["id"],
@@ -124,7 +137,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "archived_by": None,
         })
         stamp_barn(user, doc)
-        await db.owner_updates.insert_one(doc)
+        if body.request_id:
+            command = commands.receipt(user, body.request_id, "create", body.model_dump(exclude={"request_id"}), doc["id"])
+            doc["_id"] = command["key"]
+            doc["recovery_receipts"] = [command]
+        try:
+            await db.owner_updates.insert_one(doc)
+        except DuplicateKeyError:
+            existing = await db.owner_updates.find_one({"_id": doc["_id"]})
+            if not existing or not commands.existing_receipt(existing, user, body.request_id, "create", body.model_dump(exclude={"request_id"})):
+                raise HTTPException(409, "This create needs reconciliation")
+            return clean(existing)
         return clean(doc)
 
     # ---------------- List ----------------
@@ -167,6 +190,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "owner_updates", barn_filter(user, extra), sort_field="created_at",
         )
 
+    @router.get("/owner-updates/command-receipts/{action}/{request_id}")
+    async def command_receipt(action: str, request_id: str, user=Depends(get_current_user)):
+        if action not in {"create", "edit", "review"}:
+            raise HTTPException(404, "Receipt not found")
+        require(user, "owner_update:review" if action == "review" else "owner_update:create")
+        key = commands.request_key(user, request_id, action)
+        doc = await db.owner_updates.find_one(barn_filter(user, {"recovery_receipts.key": key}), {"_id": 0})
+        if not doc:
+            raise HTTPException(404, "Receipt not found")
+        await _require_horse(user, doc["horse_id"])
+        return JSONResponse({"state": "completed", "result": {"id": doc["id"]}}, headers={"Cache-Control": "no-store, private"})
+
     # ---------------- Read one ----------------
 
     @router.get("/owner-updates/{update_id}")
@@ -174,6 +209,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc = await db.owner_updates.find_one(barn_filter(user, {"id": update_id}), {"_id": 0})
         if not doc:
             raise HTTPException(404, "Owner update not found")
+        await _require_horse(user, doc["horse_id"])
         if user.get("role") == "horse_owner":
             owned = await _owner_horse_ids(user)
             if (doc.get("horse_id") not in owned
@@ -198,12 +234,26 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc = await db.owner_updates.find_one(scope, {"_id": 0})
         if not doc:
             raise HTTPException(404, "Owner update not found")
+        await _require_horse(user, doc["horse_id"])
+        payload = body.model_dump(exclude={"request_id"})
+        if body.request_id and commands.existing_receipt(doc, user, body.request_id, "edit", payload):
+            return doc
         if doc["status"] != "draft":
             raise HTTPException(409, "Only draft updates can be edited")
-        changes = {k: v for k, v in body.model_dump().items() if v is not None}
+        if body.request_id and body.source_version != doc.get("updated_at"):
+            raise HTTPException(409, "The update changed. Review its current version before saving.")
+        changes = {k: v for k, v in body.model_dump(exclude={"request_id", "source_version"}).items() if v is not None}
         if changes:
             changes["updated_at"] = _iso(_now_utc())
-            await db.owner_updates.update_one(scope, {"$set": changes})
+            update = {"$set": changes}
+            if body.request_id:
+                update["$push"] = {"recovery_receipts": commands.receipt(user, body.request_id, "edit", payload, update_id, body.source_version)}
+            result = await db.owner_updates.update_one({**scope, "status": "draft", "updated_at": doc.get("updated_at")}, update)
+            if not result.matched_count:
+                current = await db.owner_updates.find_one(scope, {"_id": 0})
+                if body.request_id and current and commands.existing_receipt(current, user, body.request_id, "edit", payload):
+                    return current
+                raise HTTPException(409, "The update changed. Review its current version before saving.")
         return await db.owner_updates.find_one(scope, {"_id": 0})
 
     # ---------------- Publish (draft -> published) ----------------
@@ -218,6 +268,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc = await db.owner_updates.find_one(scope, {"_id": 0})
         if not doc:
             raise HTTPException(404, "Owner update not found")
+        await _require_horse(user, doc["horse_id"])
         if doc["status"] != "draft":
             # 7A only publishes from draft. (Sensitive -> pending_review is 7B.)
             raise HTTPException(409, "Only draft updates can be published")
@@ -226,9 +277,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # review gate exists. Status is unchanged; no publish audit emitted.
             raise HTTPException(409, "Sensitive updates require review")
         now = _iso(_now_utc())
-        await db.owner_updates.update_one(scope, {"$set": {
+        await _write_current(scope, doc, {
             "status": "published", "published_at": now, "published_by": user["id"], "updated_at": now,
-        }})
+        })
         await audit.record(
             action="owner_update.published", user=user, request=request,
             resource_type="owner_update", resource_id=update_id,
@@ -250,12 +301,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc = await db.owner_updates.find_one(scope, {"_id": 0})
         if not doc:
             raise HTTPException(404, "Owner update not found")
+        await _require_horse(user, doc["horse_id"])
         if doc["status"] != "draft":
             raise HTTPException(409, "Only draft updates can be submitted for review")
         now = _iso(_now_utc())
-        await db.owner_updates.update_one(scope, {"$set": {
+        await _write_current(scope, doc, {
             "status": "pending_review", "updated_at": now,
-        }})
+        })
         await audit.record(
             action="owner_update.submitted", user=user, request=request,
             resource_type="owner_update", resource_id=update_id,
@@ -275,15 +327,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc = await db.owner_updates.find_one(scope, {"_id": 0})
         if not doc:
             raise HTTPException(404, "Owner update not found")
+        await _require_horse(user, doc["horse_id"])
         if doc["status"] != "pending_review":
             raise HTTPException(409, "Only updates pending review can be approved")
         if doc.get("sensitive") and doc.get("author_user_id") == user["id"]:
             raise HTTPException(403, "Author cannot approve their own sensitive update")
         now = _iso(_now_utc())
-        await db.owner_updates.update_one(scope, {"$set": {
+        await _write_current(scope, doc, {
             "status": "published", "published_at": now, "published_by": user["id"],
             "reviewed_by": user["id"], "updated_at": now,
-        }})
+        })
         await audit.record(
             action="owner_update.approved", user=user, request=request,
             resource_type="owner_update", resource_id=update_id,
@@ -304,13 +357,25 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc = await db.owner_updates.find_one(scope, {"_id": 0})
         if not doc:
             raise HTTPException(404, "Owner update not found")
+        await _require_horse(user, doc["horse_id"])
+        payload = body.model_dump(exclude={"request_id"})
+        if body.request_id and commands.existing_receipt(doc, user, body.request_id, "review", payload):
+            return doc
         if doc["status"] != "pending_review":
             raise HTTPException(409, "Only updates pending review can be sent back")
+        if body.request_id and body.source_version != doc.get("updated_at"):
+            raise HTTPException(409, "The update changed. Review its current version before sending back.")
         now = _iso(_now_utc())
         note = (body.review_note or "").strip() or None
-        await db.owner_updates.update_one(scope, {"$set": {
-            "status": "draft", "reviewed_by": user["id"], "review_note": note, "updated_at": now,
-        }})
+        update = {"$set": {"status": "draft", "reviewed_by": user["id"], "review_note": note, "updated_at": now}}
+        if body.request_id:
+            update["$push"] = {"recovery_receipts": commands.receipt(user, body.request_id, "review", payload, update_id, body.source_version)}
+        result = await db.owner_updates.update_one({**scope, "status": "pending_review", "updated_at": doc.get("updated_at")}, update)
+        if not result.matched_count:
+            current = await db.owner_updates.find_one(scope, {"_id": 0})
+            if body.request_id and current and commands.existing_receipt(current, user, body.request_id, "review", payload):
+                return current
+            raise HTTPException(409, "The update changed. Review its current version before sending back.")
         await audit.record(
             action="owner_update.changes_requested", user=user, request=request,
             resource_type="owner_update", resource_id=update_id,
@@ -330,12 +395,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc = await db.owner_updates.find_one(scope, {"_id": 0})
         if not doc:
             raise HTTPException(404, "Owner update not found")
+        await _require_horse(user, doc["horse_id"])
         if doc["status"] != "published":
             raise HTTPException(409, "Only published updates can be archived")
         now = _iso(_now_utc())
-        await db.owner_updates.update_one(scope, {"$set": {
+        await _write_current(scope, doc, {
             "status": "archived", "archived_at": now, "archived_by": user["id"], "updated_at": now,
-        }})
+        })
         await audit.record(
             action="owner_update.archived", user=user, request=request,
             resource_type="owner_update", resource_id=update_id,

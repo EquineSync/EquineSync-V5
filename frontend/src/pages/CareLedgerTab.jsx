@@ -1,3 +1,4 @@
+import useCareRead from "../hooks/useCareRead";
 /**
  * CareLedgerTab — Phase HorseOps-1A/1B Care Ledger surface.
  *
@@ -20,7 +21,10 @@
  * role is `admin` or `barn_manager`. Owners never see edit controls;
  * the read view is unchanged from 1-A.
  */
-import React, { useCallback, useEffect, useState } from "react";
+import useCareEditor from "../hooks/useCareEditor";
+import CareEditorStatus from "../components/CareEditorStatus";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { api, fmtDateTime } from "../lib/api";
 import { enqueue as enqueueWrite, subscribe as subscribeWriteQueue } from "../lib/writeQueue";
 import PendingWrites from "../components/PendingWrites";
@@ -29,7 +33,8 @@ import HorseDocumentsSection from "../components/HorseDocumentsSection";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
 import { useAuth } from "../context/AuthContext";
-import { buildHorseOpsDraftKey, clearHorseOpsDraft, loadHorseOpsDraft, saveHorseOpsDraft } from "../lib/horseOpsDrafts";
+import useProtectedDraft from "../hooks/useProtectedDraft";
+import { RecoveryStatus } from "../context/InputRecoveryContext";
 
 const SECTION_LABELS = {
   feeding:           "Feeding",
@@ -225,10 +230,11 @@ const Field = ({ label, name, value, onChange, type = "text", placeholder, testi
   <label className="block">
     <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">{label}</span>
     <input
-      type={type}
+      type={type === "number" ? "text" : type}
+      inputMode={type === "number" ? "decimal" : undefined}
       value={value ?? ""}
       placeholder={placeholder}
-      onChange={(e) => onChange(name, type === "number" ? (e.target.value === "" ? "" : Number(e.target.value)) : e.target.value)}
+      onChange={(e) => onChange(name, e.target.value)}
       data-testid={testid}
       className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none"
     />
@@ -383,10 +389,36 @@ export default function CareLedgerTab({ horseId }) {
   const [err, setErr] = useState(null);
   const [loading, setLoading] = useState(true);
   const [drawer, setDrawer] = useState(null); // {kind: string, ...payload}
+  const read=useCareRead(()=>{setData(null);setDrawer(null);},horseId);
+  const location = useLocation();
+  const openedRecovery = useRef(null);
+  useEffect(() => {
+    if (!data || !canEdit) return;
+    const query = new URLSearchParams(location.search);
+    const name = query.get("careDraft"), record = query.get("record");
+    const target = `${horseId}:${name}:${record}`;
+    if (!name || openedRecovery.current === target) return;
+    const sectionNames = Object.keys(SECTION_LABELS);
+    if (name === "profile" && sectionNames.includes(record)) setDrawer({ kind: record });
+    else if (name === "provider") setDrawer({ kind: "provider_new" });
+    else if (name === "visibility") setDrawer({ kind: "visibility_policy" });
+    else if (name === "visibility_template") setDrawer({ kind: "visibility_template" });
+    else if (name === "equipment") {
+      const equipment = (data.equipment || []).find(item => item.id === record);
+      if (!record || equipment) setDrawer({ kind: equipment ? "equipment_edit" : "equipment_new", equipment });
+    } else if (name === "assignment") {
+      const assignment = (data.service_providers || []).find(item => item.id === record);
+      if (!record || assignment) setDrawer({ kind: assignment ? "assignment_edit" : "assignment_new", assignment });
+    } else if (name === "alert_close") {
+      const alert = (data.alerts_open || []).find(item => item.id === record);
+      if (alert) setDrawer({ kind: "alert_close", alert });
+    }
+    openedRecovery.current = target;
+  }, [data, canEdit, horseId, location.search]);
 
   const refetch = () => {
     setLoading(true);
-    return api.get(`/horse-ledger/${horseId}`)
+    return read(`/horse-ledger/${horseId}`)
       .then((r) => { setData(r.data); setErr(null); })
       .catch((e) => setErr(e?.response?.data?.detail || "Could not load Care Ledger."))
       .finally(() => setLoading(false));
@@ -406,12 +438,12 @@ export default function CareLedgerTab({ horseId }) {
 
   useEffect(() => {
     let cancelled = false;
-    api.get(`/horse-ledger/${horseId}`)
+    read(`/horse-ledger/${horseId}`)
       .then((r) => { if (!cancelled) { setData(r.data); setErr(null); } })
       .catch((e) => { if (!cancelled) setErr(e?.response?.data?.detail || "Could not load Care Ledger."); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [horseId]);
+  }, [horseId,read]);
 
   if (loading) return <div className="text-equine-platinum/60" data-testid="horse-ledger-loading">Loading Care Ledger…</div>;
   if (err) return <div className="text-equine-platinum/70" data-testid="horse-ledger-error">{err}</div>;
@@ -568,11 +600,11 @@ export default function CareLedgerTab({ horseId }) {
             {(data.service_providers || []).map((sp, idx) => (
               <li key={sp.id || idx} className="text-[13px] text-equine-silver/80 flex items-center justify-between">
                 <span>{sp.category}{sp.name ? ` — ${sp.name}` : ""}</span>
-                {canEdit && !isOwner && sp.assignment_id ? (
+                {canEdit && !isOwner && sp.id ? (
                   <button
                     type="button"
                     onClick={() => openDrawer("assignment_edit", { assignment: sp })}
-                    data-testid={`horse-ledger-assignment-edit-${sp.assignment_id}`}
+                    data-testid={`horse-ledger-assignment-edit-${sp.id}`}
                     className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55 hover:text-equine-silver"
                   >
                     Edit
@@ -723,8 +755,9 @@ function ManagerPulse() {
 // All drawers POST/PATCH to backend; on success they refetch the tab.
 // ---------------------------------------------------------------------
 function EditDrawerRouter({ drawer, horseId, data, onClose, onSaved }) {
+  if (drawer.kind === "alert_close") return <AlertCloseDrawer key={`${horseId}-${drawer.alert.id}`} horseId={horseId} alert={drawer.alert} onClose={onClose} onSaved={onSaved} />;
   if (drawer.kind === "feeding")
-    return <CareProfileSectionDrawer section="feeding" title="Feeding" eyebrow="Edit · Care Ledger"
+    return <CareProfileSectionDrawer key={`${horseId}-${drawer.kind}`} section="feeding" title="Feeding" eyebrow="Edit · Care Ledger"
               horseId={horseId} initial={data.feeding?.structured} onClose={onClose} onSaved={onSaved}
               fields={[
                 { name: "grain_feed_type", kind: "text", label: "Grain / feed type" },
@@ -739,7 +772,7 @@ function EditDrawerRouter({ drawer, horseId, data, onClose, onSaved }) {
             />;
 
   if (drawer.kind === "hay_access")
-    return <CareProfileSectionDrawer section="hay_access" title="Hay & Hay Nets" eyebrow="Edit · Care Ledger"
+    return <CareProfileSectionDrawer key={`${horseId}-${drawer.kind}`} section="hay_access" title="Hay & Hay Nets" eyebrow="Edit · Care Ledger"
               horseId={horseId} initial={data.hay_access?.structured} onClose={onClose} onSaved={onSaved}
               fields={[
                 { name: "access_type", kind: "select", label: "Access type", options: ["free_choice", "scheduled", "limited"] },
@@ -755,7 +788,7 @@ function EditDrawerRouter({ drawer, horseId, data, onClose, onSaved }) {
             />;
 
   if (drawer.kind === "stall_bedding")
-    return <CareProfileSectionDrawer section="stall_bedding" title="Stall & Bedding" eyebrow="Edit · Care Ledger"
+    return <CareProfileSectionDrawer key={`${horseId}-${drawer.kind}`} section="stall_bedding" title="Stall & Bedding" eyebrow="Edit · Care Ledger"
               horseId={horseId} initial={data.stall_bedding?.structured} onClose={onClose} onSaved={onSaved}
               fields={[
                 { name: "stall_number", kind: "text", label: "Stall number" },
@@ -771,7 +804,7 @@ function EditDrawerRouter({ drawer, horseId, data, onClose, onSaved }) {
             />;
 
   if (drawer.kind === "turnout")
-    return <CareProfileSectionDrawer section="turnout" title="Turnout" eyebrow="Edit · Care Ledger"
+    return <CareProfileSectionDrawer key={`${horseId}-${drawer.kind}`} section="turnout" title="Turnout" eyebrow="Edit · Care Ledger"
               horseId={horseId} initial={data.turnout?.structured} onClose={onClose} onSaved={onSaved}
               fields={[
                 { name: "schedule", kind: "schedule", label: "Schedule" },
@@ -788,7 +821,7 @@ function EditDrawerRouter({ drawer, horseId, data, onClose, onSaved }) {
             />;
 
   if (drawer.kind === "handling_behavior")
-    return <CareProfileSectionDrawer section="handling_behavior" title="Behavior & Handling" eyebrow="Edit · Care Ledger"
+    return <CareProfileSectionDrawer key={`${horseId}-${drawer.kind}`} section="handling_behavior" title="Behavior & Handling" eyebrow="Edit · Care Ledger"
               horseId={horseId} initial={data.handling_behavior?.structured} onClose={onClose} onSaved={onSaved}
               fields={[
                 { name: "catching_notes", kind: "textarea", label: "Catching notes" },
@@ -805,7 +838,7 @@ function EditDrawerRouter({ drawer, horseId, data, onClose, onSaved }) {
             />;
 
   if (drawer.kind === "riding_training")
-    return <CareProfileSectionDrawer section="riding_training" title="Riding & Training" eyebrow="Edit · Care Ledger"
+    return <CareProfileSectionDrawer key={`${horseId}-${drawer.kind}`} section="riding_training" title="Riding & Training" eyebrow="Edit · Care Ledger"
               horseId={horseId} initial={data.riding_training?.structured} onClose={onClose} onSaved={onSaved}
               fields={[
                 { name: "discipline", kind: "text", label: "Discipline" },
@@ -820,14 +853,14 @@ function EditDrawerRouter({ drawer, horseId, data, onClose, onSaved }) {
             />;
 
   if (drawer.kind === "equipment_new" || drawer.kind === "equipment_edit")
-    return <EquipmentDrawer horseId={horseId} mode={drawer.kind === "equipment_edit" ? "edit" : "new"}
+    return <EquipmentDrawer key={`${horseId}-${drawer.equipment?.id || "new"}`} horseId={horseId} mode={drawer.kind === "equipment_edit" ? "edit" : "new"}
               equipment={drawer.equipment} onClose={onClose} onSaved={onSaved} />;
 
   if (drawer.kind === "provider_new")
     return <ProviderDrawer horseId={horseId} onClose={onClose} onSaved={onSaved} />;
 
   if (drawer.kind === "assignment_new" || drawer.kind === "assignment_edit")
-    return <AssignmentDrawer horseId={horseId} mode={drawer.kind === "assignment_edit" ? "edit" : "new"}
+    return <AssignmentDrawer key={`${horseId}-${drawer.assignment?.id || "new"}`} horseId={horseId} mode={drawer.kind === "assignment_edit" ? "edit" : "new"}
               assignment={drawer.assignment} onClose={onClose} onSaved={onSaved} />;
 
   if (drawer.kind === "daily_check_new")
@@ -864,12 +897,16 @@ function CareProfileSectionDrawer({ section, title, eyebrow, horseId, initial, f
     return init;
   });
   const [saving, setSaving] = useState(false);
+  const editor = useCareEditor({ name: "profile", subjectId: horseId, recordId: section,
+    form: form, setForm: setForm, onSuccess: () => onSaved(), label: "Care Ledger profile" });
+
   const [error, setError] = useState(null);
 
   const setField = (name, value) => setForm((prev) => ({ ...prev, [name]: value }));
   const setSchedulePreset = (rows) => setForm((prev) => ({ ...prev, schedule: rows }));
 
   const save = async () => {
+    if (editor.disabled) return;
     setError(null);
     // Only send non-empty fields, so we don't clobber existing data with blanks.
     const payload = {};
@@ -880,7 +917,8 @@ function CareProfileSectionDrawer({ section, title, eyebrow, horseId, initial, f
         if (initial && typeof initial[f.name] === "boolean") {
           if (v !== initial[f.name]) payload[f.name] = v;
         } else if (v === true) {
-          payload[f.name] = v;
+          if (f.kind === "number" && !Number.isFinite(Number(v))) { setError(`${f.label} must be a number.`); return; }
+        payload[f.name] = f.kind === "number" ? Number(v) : v;
         }
       } else if (v !== "" && v !== null && v !== undefined) {
         payload[f.name] = v;
@@ -892,8 +930,7 @@ function CareProfileSectionDrawer({ section, title, eyebrow, horseId, initial, f
     }
     setSaving(true);
     try {
-      await api.patch(`/horse-ledger/${horseId}/care-profile`, { [section]: payload });
-      onSaved();
+      if (!await editor.execute("save", { [section]: payload })) return;
     } catch (e) {
       setError(e?.response?.data?.detail || "Could not save.");
     } finally {
@@ -902,8 +939,9 @@ function CareProfileSectionDrawer({ section, title, eyebrow, horseId, initial, f
   };
 
   return (
-    <Drawer open={true} title={title} eyebrow={eyebrow} onClose={onClose}
-            onSave={save} saving={saving} error={error}>
+    <Drawer open={true} title={title} eyebrow={eyebrow} onClose={() => editor.guardLeave(onClose)}
+            onSave={save} saving={saving || editor.disabled} error={error}>
+      <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
       {fields.map((f) => {
         const testid = `horse-ledger-${section}-field-${f.name}`;
         if (f.kind === "textarea") return <TextArea key={f.name} label={f.label} name={f.name} value={form[f.name]} onChange={setField} testid={testid} />;
@@ -912,7 +950,7 @@ function CareProfileSectionDrawer({ section, title, eyebrow, horseId, initial, f
         if (f.kind === "schedule") return <SchedulePresetPicker key={f.name} section={section} value={form[f.name]} onPreset={setSchedulePreset} testid={testid} />;
         return <Field key={f.name} label={f.label} name={f.name} value={form[f.name]} onChange={setField} type={f.kind} testid={testid} />;
       })}
-    </Drawer>
+    </fieldset></Drawer>
   );
 }
 
@@ -929,10 +967,14 @@ function EquipmentDrawer({ horseId, mode, equipment, onClose, onSaved }) {
     status:   equipment?.status   || "active",
   }));
   const [saving, setSaving] = useState(false);
+  const editor = useCareEditor({ name: "equipment", subjectId: horseId, recordId: equipment?.id || null,
+    form: form, setForm: setForm, onSuccess: () => onSaved(), label: "Care Ledger equipment" });
+
   const [error, setError] = useState(null);
   const setField = (name, value) => setForm((p) => ({ ...p, [name]: value }));
 
   const save = async () => {
+    if (editor.disabled) return;
     setError(null);
     setSaving(true);
     try {
@@ -941,21 +983,21 @@ function EquipmentDrawer({ horseId, mode, equipment, onClose, onSaved }) {
         ["label", "brand", "size", "fit_notes", "status"].forEach((k) => {
           if (form[k] !== (equipment?.[k] ?? "")) payload[k] = form[k];
         });
+        if (Object.prototype.hasOwnProperty.call(payload, "interval_days")) payload.interval_days = payload.interval_days === "" ? null : Number(payload.interval_days);
         if (Object.keys(payload).length === 0) {
           setError("Make a change first, then save.");
           setSaving(false);
           return;
         }
-        await api.patch(`/horse-ledger/${horseId}/equipment/${equipment.id}`, payload);
+        if (!await editor.execute("update", payload)) return;
       } else {
         if (!form.category) { setError("category is required."); setSaving(false); return; }
         const payload = { category: form.category };
         ["label", "brand", "size", "fit_notes"].forEach((k) => {
           if (form[k]) payload[k] = form[k];
         });
-        await api.post(`/horse-ledger/${horseId}/equipment`, payload);
+        if (!await editor.execute("create", payload)) return;
       }
-      onSaved();
     } catch (e) {
       setError(e?.response?.data?.detail || "Could not save.");
     } finally {
@@ -967,7 +1009,8 @@ function EquipmentDrawer({ horseId, mode, equipment, onClose, onSaved }) {
     <Drawer open={true}
             title={mode === "edit" ? "Edit equipment" : "Add equipment"}
             eyebrow="Equipment · Care Ledger"
-            onClose={onClose} onSave={save} saving={saving} error={error}>
+            onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
+      <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
       <Select label="Category" name="category" value={form.category} onChange={setField}
               options={["saddle", "bridle", "blanket", "boots", "halter", "bit", "girth", "other"]}
               testid="horse-ledger-equipment-field-category" />
@@ -980,7 +1023,7 @@ function EquipmentDrawer({ horseId, mode, equipment, onClose, onSaved }) {
                 options={["active", "retired"]}
                 testid="horse-ledger-equipment-field-status" />
       ) : null}
-    </Drawer>
+    </fieldset></Drawer>
   );
 }
 
@@ -990,9 +1033,13 @@ function EquipmentDrawer({ horseId, mode, equipment, onClose, onSaved }) {
 function ProviderDrawer({ horseId, onClose, onSaved }) {
   const [form, setForm] = useState({ category: "vet", name: "", company: "", phone: "", email: "" });
   const [saving, setSaving] = useState(false);
+  const editor = useCareEditor({ name: "provider", subjectId: horseId,
+    form: form, setForm: setForm, onSuccess: () => onSaved(), label: "Care Ledger provider" });
+
   const [error, setError] = useState(null);
   const setField = (n, v) => setForm((p) => ({ ...p, [n]: v }));
   const save = async () => {
+    if (editor.disabled) return;
     setError(null); setSaving(true);
     try {
       if (!form.category || !form.name) {
@@ -1001,22 +1048,22 @@ function ProviderDrawer({ horseId, onClose, onSaved }) {
       }
       const payload = { category: form.category, name: form.name };
       ["company", "phone", "email"].forEach((k) => { if (form[k]) payload[k] = form[k]; });
-      await api.post(`/horse-ledger/${horseId}/service-providers`, payload);
-      onSaved();
+      if (!await editor.execute("create", payload)) return;
     } catch (e) {
       setError(e?.response?.data?.detail || "Could not save.");
     } finally { setSaving(false); }
   };
   return (
     <Drawer open={true} title="Add service provider" eyebrow="Providers · Care Ledger"
-            onClose={onClose} onSave={save} saving={saving} error={error}>
+            onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
+      <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
       <Select label="Category" name="category" value={form.category} onChange={setField}
               options={PROVIDER_CATEGORIES} testid="horse-ledger-provider-field-category" />
       <Field  label="Name"     name="name"     value={form.name}     onChange={setField} testid="horse-ledger-provider-field-name" />
       <Field  label="Company"  name="company"  value={form.company}  onChange={setField} testid="horse-ledger-provider-field-company" />
       <Field  label="Phone"    name="phone"    value={form.phone}    onChange={setField} testid="horse-ledger-provider-field-phone" />
       <Field  label="Email"    name="email"    value={form.email}    onChange={setField} type="email" testid="horse-ledger-provider-field-email" />
-    </Drawer>
+    </fieldset></Drawer>
   );
 }
 
@@ -1031,6 +1078,9 @@ function AssignmentDrawer({ horseId, mode, assignment, onClose, onSaved }) {
     status:        assignment?.status || "active",
   }));
   const [saving, setSaving] = useState(false);
+  const editor = useCareEditor({ name: "assignment", subjectId: horseId, recordId: assignment?.id || null,
+    form: form, setForm: setForm, onSuccess: () => onSaved(), label: "Care Ledger assignment" });
+
   const [error, setError] = useState(null);
   const setField = (n, v) => setForm((p) => ({ ...p, [n]: v }));
 
@@ -1038,16 +1088,18 @@ function AssignmentDrawer({ horseId, mode, assignment, onClose, onSaved }) {
   // the ledger and use its full provider catalog approximation, falling
   // back to "type the id" if the endpoint isn't there.
   useEffect(() => {
-    let cancelled = false;
-    api.get(`/horse-ledger/${horseId}`).then((r) => {
-      if (cancelled) return;
-      const sp = Array.isArray(r.data?.service_providers) ? r.data.service_providers : [];
+    let cancelled = false; const current = editor.capture();
+    api.get(`/horse-ledger/${horseId}/provider-catalog`, editor.requestConfig).then((r) => {
+      if (cancelled || !current()) return;
+      const sp = Array.isArray(r.data?.items) ? r.data.items : [];
       setProviders(sp.filter((p) => p.id));
     }).catch(() => {});
     return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [horseId]);
 
   const save = async () => {
+    if (editor.disabled) return;
     setError(null); setSaving(true);
     try {
       if (mode === "edit") {
@@ -1058,7 +1110,7 @@ function AssignmentDrawer({ horseId, mode, assignment, onClose, onSaved }) {
         if (Object.keys(payload).length === 0) {
           setError("Make a change first, then save."); setSaving(false); return;
         }
-        await api.patch(`/horse-ledger/${horseId}/provider-assignments/${assignment.id}`, payload);
+        if (!await editor.execute("update", payload)) return;
       } else {
         if (!form.provider_id) { setError("provider_id is required."); setSaving(false); return; }
         const payload = { provider_id: form.provider_id };
@@ -1066,9 +1118,8 @@ function AssignmentDrawer({ horseId, mode, assignment, onClose, onSaved }) {
         if (form.interval_days !== "" && form.interval_days !== null) payload.interval_days = Number(form.interval_days);
         if (form.is_primary_for_horse) payload.is_primary_for_horse = true;
         if (form.notes) payload.notes = form.notes;
-        await api.post(`/horse-ledger/${horseId}/provider-assignments`, payload);
+        if (!await editor.execute("create", payload)) return;
       }
-      onSaved();
     } catch (e) {
       setError(e?.response?.data?.detail || "Could not save.");
     } finally { setSaving(false); }
@@ -1078,7 +1129,8 @@ function AssignmentDrawer({ horseId, mode, assignment, onClose, onSaved }) {
     <Drawer open={true}
             title={mode === "edit" ? "Edit provider assignment" : "Assign provider"}
             eyebrow="Providers · Care Ledger"
-            onClose={onClose} onSave={save} saving={saving} error={error}>
+            onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
+      <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
       {mode === "new" ? (
         providers.length > 0 ? (
           <Select label="Provider" name="provider_id" value={form.provider_id} onChange={setField}
@@ -1103,7 +1155,7 @@ function AssignmentDrawer({ horseId, mode, assignment, onClose, onSaved }) {
                 options={["active", "archived"]}
                 testid="horse-ledger-assignment-field-status" />
       ) : null}
-    </Drawer>
+    </fieldset></Drawer>
   );
 }
 
@@ -1115,6 +1167,9 @@ function AssignmentDrawer({ horseId, mode, assignment, onClose, onSaved }) {
 function VisibilityPolicyDrawer({ horseId, onClose, onSaved }) {
   const [allow, setAllow] = useState({});
   const [saving, setSaving] = useState(false);
+  const editor = useCareEditor({ name: "visibility", subjectId: horseId,
+    form: { allow }, setForm: saved => setAllow(saved.allow || {}), onSuccess: () => onSaved(), label: "Care Ledger visibility" });
+
   const [error, setError] = useState(null);
 
   const toggleKey = (section, key) => setAllow((prev) => {
@@ -1124,6 +1179,7 @@ function VisibilityPolicyDrawer({ horseId, onClose, onSaved }) {
   });
 
   const save = async () => {
+    if (editor.disabled) return;
     setError(null); setSaving(true);
     try {
       const sections = {};
@@ -1133,8 +1189,7 @@ function VisibilityPolicyDrawer({ horseId, onClose, onSaved }) {
       if (Object.keys(sections).length === 0) {
         setError("Pick at least one key to share with the owner."); setSaving(false); return;
       }
-      await api.put(`/horse-ledger/${horseId}/owner-visibility-policy`, { sections });
-      onSaved();
+      if (!await editor.execute("save", { sections })) return;
     } catch (e) {
       setError(e?.response?.data?.detail || "Could not save.");
     } finally { setSaving(false); }
@@ -1143,7 +1198,8 @@ function VisibilityPolicyDrawer({ horseId, onClose, onSaved }) {
   return (
     <Drawer open={true} title="Owner visibility policy"
             eyebrow="Privacy · Care Ledger"
-            onClose={onClose} onSave={save} saving={saving} error={error}>
+            onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
+      <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
       <p className="text-[12px] text-equine-platinum/60 leading-relaxed">
         Since 10 Sep 2026 (FD-2026-09-09-28) the horse&apos;s owner reads the
         full ledger; this policy no longer narrows what the owner sees. It
@@ -1158,7 +1214,7 @@ function VisibilityPolicyDrawer({ horseId, onClose, onSaved }) {
             {keys.map((k) => (
               <label key={k} className="flex items-center justify-between gap-3 text-[13px] py-1 cursor-pointer">
                 <span className="text-equine-silver/85">{k}</span>
-                <input
+                <input disabled={editor.busy || editor.pending || editor.locked}
                   type="checkbox"
                   checked={(allow[section] || []).includes(k)}
                   onChange={() => toggleKey(section, k)}
@@ -1170,20 +1226,25 @@ function VisibilityPolicyDrawer({ horseId, onClose, onSaved }) {
           </div>
         </div>
       ))}
-    </Drawer>
+    </fieldset></Drawer>
   );
 }
 
-function VisibilityTemplateDrawer({ onClose }) {
+export function VisibilityTemplateDrawer({ onClose }) {
   const [allow, setAllow] = useState({});
   const [saving, setSaving] = useState(false);
+  const [templateReady, setTemplateReady] = useState(false);
+  const editor = useCareEditor({ name: "visibility_template", subjectId: null, enabled: templateReady,
+    form: { allow }, setForm: saved => setAllow(saved.allow || {}), onSuccess: (result, action) => setMessage(action === "apply" ? `Applied to ${result.applied_count ?? 0} horses.` : "Barn template saved."), label: "Care Ledger visibility template" });
+
+  const read=editor.read;
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState(null);
   const [message, setMessage] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
-    api.get("/horse-ledger/templates/owner-visibility")
+    read("/horse-ledger/templates/owner-visibility")
       .then((r) => {
         if (cancelled) return;
         const sections = r.data?.sections || {};
@@ -1191,11 +1252,11 @@ function VisibilityTemplateDrawer({ onClose }) {
         Object.entries(sections).forEach(([section, spec]) => {
           next[section] = Array.isArray(spec?.allowlist) ? spec.allowlist : [];
         });
-        setAllow(next);
+        setAllow(next); setTemplateReady(true);
       })
-      .catch(() => {});
+      .catch(() => { if (!cancelled) setError("The existing template could not be loaded. Close and reopen before editing."); });
     return () => { cancelled = true; };
-  }, []);
+  }, [read]);
 
   const toggleKey = (section, key) => setAllow((prev) => {
     const cur = new Set(prev[section] || []);
@@ -1212,6 +1273,7 @@ function VisibilityTemplateDrawer({ onClose }) {
   };
 
   const saveTemplate = async () => {
+    if (editor.disabled) return;
     setError(null); setMessage(null); setSaving(true);
     try {
       const sections = buildSections();
@@ -1219,7 +1281,7 @@ function VisibilityTemplateDrawer({ onClose }) {
         setError("Pick at least one key for the barn template.");
         setSaving(false); return;
       }
-      await api.put("/horse-ledger/templates/owner-visibility", { sections });
+      if (!await editor.execute("save", { sections })) return;
       setMessage("Barn template saved.");
     } catch (e) {
       setError(e?.response?.data?.detail || "Could not save template.");
@@ -1227,9 +1289,11 @@ function VisibilityTemplateDrawer({ onClose }) {
   };
 
   const applyTemplate = async () => {
+    if (editor.disabled) return;
     setError(null); setMessage(null); setApplying(true);
     try {
-      const r = await api.post("/horse-ledger/templates/owner-visibility/apply", {});
+      const r = await editor.execute("apply", {});
+      if (!r) return;
       setMessage(`Applied to ${r.data?.applied_count ?? 0} horses.`);
     } catch (e) {
       setError(e?.response?.data?.detail || "Could not apply template.");
@@ -1239,9 +1303,10 @@ function VisibilityTemplateDrawer({ onClose }) {
   return (
     <Drawer open={true} title="Barn visibility template"
             eyebrow="Privacy · Care Ledger"
-            onClose={onClose} onSave={saveTemplate}
-            saving={saving} error={error}
+            onClose={() => editor.guardLeave(onClose)} onSave={saveTemplate}
+            saving={saving || editor.disabled} error={error}
             saveLabel={saving ? "Saving…" : "Save template"}>
+      <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
       <p className="text-[12px] text-equine-platinum/60 leading-relaxed">
         Set the default owner-visible fields for this barn, then apply it
         across the horse roster. The server still rejects staff-only keys
@@ -1263,7 +1328,7 @@ function VisibilityTemplateDrawer({ onClose }) {
             {keys.map((k) => (
               <label key={k} className="flex items-center justify-between gap-3 text-[13px] py-1 cursor-pointer">
                 <span className="text-equine-silver/85">{k}</span>
-                <input
+                <input disabled={editor.busy || editor.pending || editor.locked}
                   type="checkbox"
                   checked={(allow[section] || []).includes(k)}
                   onChange={() => toggleKey(section, k)}
@@ -1278,13 +1343,13 @@ function VisibilityTemplateDrawer({ onClose }) {
       <button
         type="button"
         onClick={applyTemplate}
-        disabled={applying || saving}
+        disabled={applying || saving || editor.disabled}
         data-testid="horse-ledger-template-apply-all"
         className="w-full text-[11px] tracking-[0.18em] uppercase text-equine-silver border border-equine-silver/25 bg-equine-silver/10 hover:bg-equine-silver/15 px-3 py-2 rounded disabled:opacity-40"
       >
         {applying ? "Applying…" : "Apply saved template to all horses"}
       </button>
-    </Drawer>
+    </fieldset></Drawer>
   );
 }
 
@@ -1441,17 +1506,12 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
 // Drawer: create / amend a daily check.
 // On amend, only `status` / `notes` / `payload` go through.
 // ---------------------------------------------------------------------
-function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved }) {
+export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved }) {
   const { user } = useAuth();
   const isAmend = mode === "amend";
   const seedType = isAmend ? check?.check_type : (initialType || "general");
   const seedStatus = isAmend ? (check?.status || "ok") : "ok";
   const seedNotes = isAmend ? (check?.notes || "") : "";
-  const draftKey = buildHorseOpsDraftKey({
-    userId: user?.id || user?.email,
-    horseId,
-    form: isAmend ? `daily-check-amend-${check?.id || "unknown"}` : `daily-check-new-${seedType}`,
-  });
 
   const [checkType] = useState(seedType);
   const [status,  setStatus]  = useState(seedStatus);
@@ -1469,27 +1529,15 @@ function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved 
   });
   const [saving, setSaving] = useState(false);
   const [error,  setError]  = useState(null);
-  const [draftRestored, setDraftRestored] = useState(false);
-  const [draftReady, setDraftReady] = useState(false);
-
-  useEffect(() => {
-    const draft = loadHorseOpsDraft(draftKey);
-    if (!draft) { setDraftReady(true); return; }
-    if (draft.status) setStatus(draft.status);
-    if (typeof draft.notes === "string") setNotes(draft.notes);
-    if (draft.payload && typeof draft.payload === "object") {
-      setPayload((p) => ({
-        hay_net:    draft.payload.hay_net    || p.hay_net,
-        hay_access: draft.payload.hay_access || p.hay_access,
-        water:      draft.payload.water      || p.water,
-        feed:       draft.payload.feed       || p.feed,
-        bedding:    draft.payload.bedding    || p.bedding,
-        general:    draft.payload.general    || p.general,
-      }));
-    }
-    setDraftRestored(true);
-    setDraftReady(true);
-  }, [draftKey]);
+  const [submissionId, setSubmissionId] = useState(null);
+  const [submission, setSubmission] = useState(null);
+  const recovery = useProtectedDraft({ adapter: "care_daily_check", subjectId: horseId,
+    recordId: isAmend ? check?.id : null, sourceVersion: isAmend ? (check?.amended_at || "original") : `check_type:${seedType}`,
+    value: { check_type: checkType, status, notes, payload, submission_id: submissionId, submission },
+    onLock: () => { setNotes(""); setPayload({ hay_net: {}, hay_access: {}, water: {}, feed: {}, bedding: {}, general: {} }); onClose(); },
+    label: "Daily care check", onSubmit: () => save(),
+    onRestore: (draft) => { setStatus(draft.status || seedStatus); setNotes(draft.notes || ""); if (draft.payload) setPayload(draft.payload); setSubmissionId(draft.submission_id || null); setSubmission(draft.submission || null); },
+    onDiscard: () => { setStatus(seedStatus); setNotes(seedNotes); setPayload({ hay_net: {}, hay_access: {}, water: {}, feed: {}, bedding: {}, general: {} }); setSubmission(null); setSubmissionId(null); } });
 
   const setPL = (section, key, value) =>
     setPayload((p) => ({ ...p, [section]: { ...p[section], [key]: value } }));
@@ -1604,20 +1652,6 @@ function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved 
     return out;
   }, [checkType, payload]);
 
-  useEffect(() => {
-    if (!draftReady) return;
-    const pl = cleanedPayload();
-    const hasDraftValue =
-      status !== seedStatus ||
-      notes !== seedNotes ||
-      Object.keys(pl).length > 0;
-    if (hasDraftValue) {
-      saveHorseOpsDraft(draftKey, { status, notes, payload });
-    } else {
-      clearHorseOpsDraft(draftKey);
-    }
-  }, [cleanedPayload, draftKey, draftReady, status, notes, payload, seedStatus, seedNotes]);
-
   // WS-D4 (FD-2026-09-20-06): the write joins the shared queue. It shows as
   // unsent until the server confirms, retries on its own, is idempotent on
   // its client id, and a same-window duplicate is held for review rather
@@ -1625,23 +1659,29 @@ function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved 
   const save = async () => {
     setError(null); setSaving(true);
     try {
-      const body = { status };
-      if (notes) body.notes = notes;
-      const pl = cleanedPayload();
-      if (Object.keys(pl).length > 0) body.payload = pl;
-      const label = `${CHECK_TYPE_LABELS[checkType] || checkType} check`;
-      if (isAmend) {
-        body.base_amended_at = check?.amended_at || null;
-        enqueueWrite("daily_check_amend", { method: "patch", path: `/horse-ledger/${horseId}/daily-checks/${check.id}`, body, meta: { horse_id: horseId, label: `${label} amendment` } });
-      } else {
-        body.check_type = checkType;
-        body.checked_at = new Date().toISOString();
-        enqueueWrite("daily_check", { path: `/horse-ledger/${horseId}/daily-checks`, body, meta: { horse_id: horseId, label } });
+      let command = submission;
+      if (!command) {
+        const commandId = submissionId || globalThis.crypto?.randomUUID?.() || `care-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const body = { status, client_write_id: commandId };
+        if (notes) body.notes = notes;
+        const pl = cleanedPayload();
+        if (Object.keys(pl).length > 0) body.payload = pl;
+        if (isAmend) body.base_amended_at = check?.amended_at || null;
+        else { body.check_type = checkType; body.checked_at = new Date().toISOString(); }
+        command = { id: commandId, kind: isAmend ? "daily_check_amend" : "daily_check",
+          path: `/horse-ledger/${horseId}/daily-checks${isAmend ? `/${check.id}` : ""}`, body };
       }
-      clearHorseOpsDraft(draftKey);
+      await recovery.preserve({ check_type: checkType, status, notes, payload, submission_id: command.id, submission: command });
+      setSubmissionId(command.id); setSubmission(command);
+      const label = `${CHECK_TYPE_LABELS[checkType] || checkType} check${isAmend ? " amendment" : ""}`;
+      enqueueWrite(command.kind, { id: command.id, method: isAmend ? "patch" : "post", path: command.path,
+        body: command.body, meta: { horse_id: horseId, label } });
+      await recovery.complete();
       onSaved();
+      return true;
     } catch (e) {
       setError(e?.message || "Could not queue the daily check.");
+      return false;
     } finally { setSaving(false); }
   };
 
@@ -1650,17 +1690,12 @@ function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved 
       open={true}
       eyebrow={isAmend ? "Amend · Daily check" : "New · Daily check"}
       title={CHECK_TYPE_LABELS[checkType] || "Daily check"}
-      onClose={onClose} onSave={save} saving={saving} error={error}
+      onClose={() => recovery.guardLeave(onClose)} onSave={save} saving={saving} error={error}
       saveLabel={isAmend ? "Save amendment" : "Record check"}
     >
-      {draftRestored ? (
-        <div
-          data-testid="daily-check-draft-restored"
-          className="text-[12.5px] text-equine-platinum/70 border border-equine-silver/20 bg-equine-silver/5 px-3 py-2 rounded"
-        >
-          Draft restored on this device.
-        </div>
-      ) : null}
+      <RecoveryStatus recovery={recovery} />
+      {submission && <p role="status">This check is awaiting a durable queue handoff. Retry uses the same recorded details.</p>}
+      <fieldset disabled={saving || Boolean(submission)}>
       <Select label="Status" name="status" value={status} onChange={(_, v) => setStatus(v)}
               options={["ok", "needs_attention", "missed", "not_applicable"]}
               testid="daily-check-drawer-status" />
@@ -1668,6 +1703,7 @@ function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved 
       <TextArea label="Notes (the horse's owner sees these)"
                 name="notes" value={notes} onChange={(_, v) => setNotes(v)}
                 testid="daily-check-drawer-notes" rows={3} />
+      </fieldset>
     </Drawer>
   );
 }
@@ -1848,14 +1884,17 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
 function AlertCloseDrawer({ horseId, alert, onClose, onSaved }) {
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
+  const editor = useCareEditor({ name: "alert_close", subjectId: horseId, recordId: alert.id,
+    form: { note }, setForm: saved => setNote(saved.note || ""), onSuccess: () => onSaved(), label: "Care Ledger alert close" });
+
   const [error, setError] = useState(null);
   const save = async () => {
+    if (editor.disabled) return;
     setError(null); setSaving(true);
     try {
       const body = { status: "closed" };
       if (note) body.resolution_note = note;
-      await api.patch(`/horse-ledger/${horseId}/alerts/${alert.id}`, body);
-      onSaved();
+      if (!await editor.execute("close", body)) return;
     } catch (e) {
       setError(e?.response?.data?.detail || "Could not close alert.");
     } finally { setSaving(false); }
@@ -1865,12 +1904,13 @@ function AlertCloseDrawer({ horseId, alert, onClose, onSaved }) {
       open={true}
       eyebrow="Resolve · Alert"
       title={`Close ${ALERT_TYPE_LABELS[alert.alert_type] || alert.alert_type}`}
-      onClose={onClose}
+      onClose={() => editor.guardLeave(onClose)}
       onSave={save}
-      saving={saving}
+      saving={saving || editor.disabled}
       error={error}
       saveLabel="Close alert"
     >
+      <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
       <TextArea
         label="Resolution note (the horse's owner sees this)"
         name="resolution_note"
@@ -1879,7 +1919,7 @@ function AlertCloseDrawer({ horseId, alert, onClose, onSaved }) {
         testid="alert-close-resolution_note"
         rows={4}
       />
-    </Drawer>
+    </fieldset></Drawer>
   );
 }
 
@@ -1949,22 +1989,26 @@ function HistorySection({ horseId }) {
 // =====================================================================
 function OwnerRequestsSection({ horseId }) {
   const [items, setItems] = useState(null);
+  const [form, setForm] = useState({ requestId: "", status: "" });
+  const editor = useCareEditor({ name: "owner_status", subjectId: horseId, form, setForm, label: "Owner request status", onLock: () => setItems(null), onSuccess: () => refetch() });
   const [error, setError] = useState(null);
   const [busy, setBusy]   = useState(null);
 
+  const read=editor.read;
   const refetch = useCallback(() => {
-    return api.get(`/horse-ledger/${horseId}/owner-service-requests`)
+    return read(`/horse-ledger/${horseId}/owner-service-requests`)
       .then((r) => { setItems(r.data.items || []); setError(null); })
       .catch((e) => setError(e?.response?.data?.detail || "Could not load."));
-  }, [horseId]);
+  }, [horseId,read]);
   useEffect(() => { refetch(); }, [refetch]);
 
   const setStatus = async (rid, status) => {
+    if (editor.disabled) return;
     setBusy(rid);
     try {
-      await api.patch(`/horse-ledger/${horseId}/owner-service-requests/${rid}`, { status });
+      if (!await editor.execute("update", { request_id: rid, status })) return;
       await refetch();
-    } finally { setBusy(null); }
+    } catch { setError("The status change could not be confirmed. Check its saved action before retrying."); } finally { setBusy(null); }
   };
 
   return (
@@ -1978,6 +2022,7 @@ function OwnerRequestsSection({ horseId }) {
           Manager + admin
         </span>
       </div>
+      <CareEditorStatus editor={editor} />
       {error ? (
         <div className="text-[12.5px] text-equine-platinum/85" data-testid="owner-requests-error">{error}</div>
       ) : items === null ? (
@@ -2000,9 +2045,9 @@ function OwnerRequestsSection({ horseId }) {
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <select
-                  value={r.status}
-                  disabled={busy === r.id}
-                  onChange={(e) => setStatus(r.id, e.target.value)}
+                  value={form.requestId === r.id ? form.status : r.status}
+                  disabled={Boolean(busy) || editor.busy || editor.locked || Boolean(editor.pending)}
+                  onChange={(e) => setForm({ requestId: r.id, status: e.target.value })}
                   data-testid={`staff-owner-request-status-mutator-${r.id}`}
                   className="bg-equine-black/60 border border-equine-silver/15 rounded px-2 py-1 text-[12px] text-equine-silver"
                 >
@@ -2010,6 +2055,7 @@ function OwnerRequestsSection({ horseId }) {
                   <option value="in_progress">In progress</option>
                   <option value="resolved">Resolved</option>
                 </select>
+                {form.requestId === r.id && <button type="button" className="btn-secondary" disabled={editor.disabled || Boolean(busy)} onClick={() => setStatus(form.requestId, form.status)}>Save status</button>}
               </div>
             </li>
           ))}
