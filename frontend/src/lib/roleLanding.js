@@ -1,5 +1,7 @@
 import { isPlatformAdmin } from "./permissions";
 import { activeBarn } from "./api";
+import { safeLoginReturnPath } from "./loginReturn";
+export { safeLoginReturnPath } from "./loginReturn";
 
 // FD-2026-10-05-50 follow-up (13 Oct 2026): a platform admin lands on the
 // platform dashboard only while no barn has been chosen in the switcher. Once
@@ -161,6 +163,20 @@ export const resolvePostLoginPath = (user) => {
   }
 
   return resolveDashboardPath(user);
+};
+
+export const resolveLoginReturnPath = (user, requestedPath) => {
+  const landing = resolvePostLoginPath(user);
+  const target = safeLoginReturnPath(requestedPath);
+  const roleStatus = String(user?.role_status || "").toLowerCase();
+  const pendingMarketplace = user?.signup_source === "marketplace" && !roleStatus &&
+    ["trainer", "barn_owner", "service_provider"].includes(user?.role);
+  // Existing intake, guardian setup, subscription and facility gates take
+  // precedence. This destination never grants a role, membership or payer right.
+  if (!user || !target || isPlatformAdmin(user) ||
+      (roleStatus && roleStatus !== "active") || pendingMarketplace ||
+      landing !== resolveDashboardPath(user)) return landing;
+  return target;
 };
 
 export const safeRedirectPath = (user, requestedPath) => {

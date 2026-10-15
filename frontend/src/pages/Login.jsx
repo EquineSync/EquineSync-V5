@@ -1,14 +1,16 @@
 import React, { useEffect, useState } from "react";
 import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useAuth } from "../context/AuthContext";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Logo } from "../components/Logo";
 import { api } from "../lib/api";
-import { resolvePostLoginPath } from "../lib/roleLanding";
+import { resolveLoginReturnPath } from "../lib/roleLanding";
 
 export default function Login() {
   const { login, verifyMfa, user } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const requestedPath = location.state?.returnTo;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [err, setErr] = useState("");
@@ -36,8 +38,8 @@ export default function Login() {
   };
 
   useEffect(() => {
-    if (user) navigate(resolvePostLoginPath(user), { replace: true });
-  }, [user, navigate]);
+    if (user) navigate(resolveLoginReturnPath(user, requestedPath), { replace: true });
+  }, [user, navigate, requestedPath]);
 
   const submit = async (e) => {
     if (e?.preventDefault) e.preventDefault();
@@ -45,12 +47,12 @@ export default function Login() {
     try {
       if (mfa) {
         const u = await verifyMfa(mfa.challenge, code, rememberDevice);
-        navigate(resolvePostLoginPath(u), { replace: true });
+        navigate(resolveLoginReturnPath(u, requestedPath), { replace: true });
         return;
       }
       const u = await login(email, password);
       if (u?.mfa_required) { setMfa({ challenge: u.challenge }); setCode(""); return; }
-      navigate(resolvePostLoginPath(u), { replace: true });
+      navigate(resolveLoginReturnPath(u, requestedPath), { replace: true });
     } catch (err2) {
       const d = err2?.response?.data?.detail;
       const msg =

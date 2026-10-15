@@ -45,13 +45,20 @@ function NotificationsWorkspace() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const canDecide = DECIDER_ROLES.includes(user?.role);
-  // A notification is a door: the whole row opens its related page.
-  const openNotification = (n) => {
-    markOne(n.id);
+  const notificationLink = (n) => {
     // Older stored billing notices already identify their invoice. Resolve
     // that opaque id only against the recipient's current authorized list.
-    const link = n.link === "/my-bills" && n.event_type === "barn_invoice.sent" && n.event_id
-      ? `/my-bills?invoice_id=${encodeURIComponent(n.event_id)}` : n.link;
+    const legacyInvoice = ["/my-bills", "/owner-portal"].includes(n.link) &&
+      n.event_type === "barn_invoice.sent" && typeof n.event_id === "string" && n.event_id;
+    const facility = n.barn_id || n.facility_id || activeBarn.get() || user?.barn_id;
+    return legacyInvoice
+      ? `/my-bills?invoice_id=${encodeURIComponent(n.event_id)}${facility ? `&facility_id=${encodeURIComponent(facility)}` : ""}` : n.link;
+  };
+  // Row activation and the real link share the same target, including when
+  // the user opens the link from the keyboard or in another tab.
+  const openNotification = (n) => {
+    markOne(n.id);
+    const link = notificationLink(n);
     if (link) { setOpen(false); navigate(link); }
   };
 
@@ -307,7 +314,7 @@ function NotificationsWorkspace() {
                       </div>
                       {n.link && (
                         <Link
-                          to={n.link}
+                          to={notificationLink(n)}
                           onClick={(e) => { e.stopPropagation(); markOne(n.id); setOpen(false); }}
                           className="inline-block mt-1.5 text-[12px] text-equine-lavenderDeep underline"
                           data-testid={`notification-link-${n.id}`}

@@ -1,5 +1,6 @@
 import axios from "axios";
 import { sealRecovery } from "./recoveryLifecycle";
+import { redirectToLoginAfterExpiry } from "./loginReturn";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 export const API = `${BACKEND_URL}/api`;
@@ -71,12 +72,21 @@ const doRefresh = async () => {
   const refresh_token = tokens.getRefresh();
   const identity = currentSessionIdentity;
   if (!refresh_token) throw new Error("no_refresh_token");
-  const { data } = await axios.post(`${API}/auth/refresh`, { refresh_token });
-  if (tokens.getRefresh() !== refresh_token || currentSessionIdentity !== identity) {
-    const error = new Error("The signed-in session changed during refresh."); error.sessionChanged = true; throw error;
+  const changedSession = () => tokens.getRefresh() !== refresh_token || currentSessionIdentity !== identity;
+  const sessionChangedError = () => {
+    const error = new Error("The signed-in session changed during refresh."); error.sessionChanged = true; return error;
+  };
+  try {
+    const { data } = await axios.post(`${API}/auth/refresh`, { refresh_token });
+    if (changedSession()) throw sessionChangedError();
+    tokens.set({ token: data.token, refresh_token: data.refresh_token });
+    return data;
+  } catch (error) {
+    // A rejection from an older session is no more authoritative than an old
+    // successful response: neither may clear a newly signed-in person's work.
+    if (changedSession()) throw sessionChangedError();
+    throw error;
   }
-  tokens.set({ token: data.token, refresh_token: data.refresh_token });
-  return data;
 };
 
 const requestContextIsCurrent = (config) => (!config?._expectedUser || config._expectedUser === currentSessionIdentity?.userId)
@@ -101,6 +111,9 @@ api.interceptors.response.use(
                        original.url.includes("/auth/register"));
     if (status === 401 && !original._retried && !isAuthEndpoint && tokens.getRefresh()) {
       original._retried = true;
+      const refreshIdentity = currentSessionIdentity;
+      const refreshToken = tokens.getRefresh();
+      const sameRefreshSession = () => currentSessionIdentity === refreshIdentity && tokens.getRefresh() === refreshToken;
       try {
         if (!refreshInFlight) refreshInFlight = doRefresh().finally(() => { refreshInFlight = null; });
         await refreshInFlight;
@@ -108,13 +121,12 @@ api.interceptors.response.use(
         original.headers = { ...(original.headers || {}), Authorization: `Bearer ${token}` };
         return api(original);
       } catch (refreshErr) {
-        if (refreshErr.sessionChanged) return Promise.reject(refreshErr);
+        if (refreshErr.sessionChanged || !sameRefreshSession()) return Promise.reject(refreshErr);
         await sealRecovery();
+        if (!sameRefreshSession()) return Promise.reject(refreshErr);
         sessionIdentity.set(null);
         tokens.clear();
-        if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
-          window.location.assign("/login");
-        }
+        redirectToLoginAfterExpiry();
         return Promise.reject(refreshErr);
       }
     }

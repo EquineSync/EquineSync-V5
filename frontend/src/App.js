@@ -13,6 +13,7 @@ import { ROLE_GROUPS, canAccessRole } from "./lib/permissions";
 
 import AppShell from "./components/AppShell";
 import Login from "./pages/Login";
+import LoginRedirect from "./components/LoginRedirect";
 import Landing from "./pages/Landing";
 import Signup from "./pages/Signup";
 import LegalPage from "./pages/LegalPage";
@@ -133,7 +134,7 @@ import AddPeople from "./pages/AddPeople";
 const Protected = ({ children }) => {
   const { user, loading } = useAuth();
   if (loading) return <div className="min-h-screen flex items-center justify-center text-equine-platinum/60">Loading…</div>;
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) return <LoginRedirect />;
   return children;
 };
 
@@ -164,7 +165,7 @@ const SetupProtected = ({ children }) => {
     return () => { alive = false; };
   }, [user]);
 
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) return <LoginRedirect />;
   if (state.loading) {
     return (
       <div className="min-h-[40vh] flex items-center justify-center text-equine-platinum/60">

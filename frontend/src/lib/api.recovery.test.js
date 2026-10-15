@@ -1,4 +1,6 @@
 import axios from "axios";
+import * as loginReturn from "./loginReturn";
+import { registerRecoveryLifecycle } from "./recoveryLifecycle";
 import { api, activeBarn, sessionIdentity, tokens } from "./api";
 const response = (config) => ({ data: {}, status: 200, statusText: "OK", headers: {}, config });
 beforeEach(() => { localStorage.clear(); sessionIdentity.set({ id: "person-a", barn_id: "barn-a" }); tokens.set({ token: "token-a", refresh_token: "refresh-a" }); });
@@ -52,4 +54,66 @@ test("a response from a prior person is not delivered to the new session", async
   for (let i = 0; i < 10 && !finish; i += 1) await Promise.resolve();
   sessionIdentity.set({ id: "person-b", barn_id: "barn-a" }); tokens.set({ token: "token-b" }); finish();
   expect((await outcome).message).toContain("earlier session");
+});
+
+
+test("failed refresh seals private work, clears expired credentials and preserves the sign-in target without replay", async () => {
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  const failure = new Error("refresh expired");
+  jest.spyOn(axios, "post").mockRejectedValue(failure);
+  let finishSeal;
+  const seal = jest.fn(() => new Promise((resolve) => { finishSeal = resolve; }));
+  const unregister = registerRecoveryLifecycle({ seal });
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  try {
+    const outcome = api.get("/invoices", { adapter }).catch((error) => error);
+    for (let i = 0; i < 20 && !finishSeal; i += 1) await Promise.resolve();
+    expect(seal).toHaveBeenCalledTimes(1);
+    expect(redirect).not.toHaveBeenCalled();
+    expect(tokens.getAccess()).toBe("token-a");
+    finishSeal(true);
+    expect(await outcome).toBe(failure);
+    expect(tokens.getAccess()).toBeNull(); expect(tokens.getRefresh()).toBeNull();
+    expect(sessionIdentity.get()).toBeNull();
+    expect(redirect).toHaveBeenCalledTimes(1);
+    expect(adapter).toHaveBeenCalledTimes(1);
+  } finally { unregister(); }
+});
+
+test("an old failed refresh cannot clear a later sign-in or redirect its page", async () => {
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  let failRefresh;
+  const refreshing = jest.spyOn(axios, "post").mockImplementation(() => new Promise((_, reject) => { failRefresh = reject; }));
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  const outcome = api.get("/invoices", { adapter }).catch((error) => error);
+  for (let i = 0; i < 20 && !refreshing.mock.calls.length; i += 1) await Promise.resolve();
+  expect(refreshing).toHaveBeenCalledTimes(1);
+  sessionIdentity.set({ id: "person-b", barn_id: "barn-a" });
+  tokens.set({ token: "token-b", refresh_token: "refresh-b" });
+  failRefresh(new Error("old refresh expired"));
+  expect((await outcome).message).toContain("session changed");
+  expect(tokens.getAccess()).toBe("token-b"); expect(tokens.getRefresh()).toBe("refresh-b");
+  expect(sessionIdentity.get()?.userId).toBe("person-b");
+  expect(redirect).not.toHaveBeenCalled(); expect(adapter).toHaveBeenCalledTimes(1);
+});
+
+test("a sign-in that arrives while expired private work seals is not cleared or redirected", async () => {
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  const failure = new Error("refresh expired");
+  jest.spyOn(axios, "post").mockRejectedValue(failure);
+  let finishSeal;
+  const unregister = registerRecoveryLifecycle({ seal: () => new Promise((resolve) => { finishSeal = resolve; }) });
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  try {
+    const outcome = api.get("/invoices", { adapter }).catch((error) => error);
+    for (let i = 0; i < 20 && !finishSeal; i += 1) await Promise.resolve();
+    expect(finishSeal).toBeDefined();
+    sessionIdentity.set({ id: "person-b", barn_id: "barn-a" });
+    tokens.set({ token: "token-b", refresh_token: "refresh-b" });
+    finishSeal(true);
+    expect(await outcome).toBe(failure);
+    expect(tokens.getAccess()).toBe("token-b"); expect(tokens.getRefresh()).toBe("refresh-b");
+    expect(sessionIdentity.get()?.userId).toBe("person-b");
+    expect(redirect).not.toHaveBeenCalled(); expect(adapter).toHaveBeenCalledTimes(1);
+  } finally { unregister(); }
 });
