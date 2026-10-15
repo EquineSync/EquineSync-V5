@@ -1,0 +1,20 @@
+{
+  "reviewed_head": "75e9411f6b6460a5824c827fabcc5bb46e6d91d7",
+  "prior_reviewed_head": "ef921a80cdd2ad55d954c1965d98ee37993735c3",
+  "branch_base": "4b5af4c31ce9c339e53a7311d0ee16caad987da3",
+  "reviewed_tree": "5accda5288f8e13e250ac7fced8c3cf7dcd7253b",
+  "changed_file_sha256": {
+    "docs/admin_portal/APG_GATE_REGISTER.csv": "f6d517359f76d4023515b3558b8077394cd0e641200613dc7ce56edcddc35179",
+    "docs/admin_portal/HANDOFF.md": "0f0ac252566973ad49f3d38f9fefb1d765d6ddd6de30912f07e2bb59003dd020",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/REVIEW.md": "b8202da4380eef687bb436b827553d723f5221a7d620a58b76a9edae37b52740",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/SHA256SUMS": "95e1f48eef8650e1d3e9b0d16e816c7196d46446ff844615bb9063f4fded5ce7",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/artifact_and_records_review.json": "5f9267ea9a4b0ae9ff6414dbe186dce716dfe6f10d8a3a85cb1a043816d5c2ea",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/github_snapshot.json": "e3cb7075af5d50858fce023af7394c127469e248eaf3697ae7c5fd9b6b55bc0b",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards.log": "83e9cdf7d2a10d32688a41f716eed8be1374b082ee3960970cfd0fc31401248b",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards.xml": "bb950fc5f8257be9440c227b2677980797b2f03ea9a8334127d2cb0411869454",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/guards_metadata.json": "794dfe582c4eff4bf9374bad887d792d63bd517fbb9858c587adc4488973d6f4",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/source_identity.json": "c34d23440bb658c0ed62a9dcf211b2bc627535cd9ea474747d9edea02f484b02",
+    "docs/admin_portal/reviews/codex_pr412_rework_ef921a8_2026-10-14/validation_summary.json": "5a927a803c25295a7b32a9e7a547ca7140128df99bd485180ea72c71d2ac6467"
+  },
+  "created_utc": "2026-10-15T05:04:51.867312+00:00"
+}

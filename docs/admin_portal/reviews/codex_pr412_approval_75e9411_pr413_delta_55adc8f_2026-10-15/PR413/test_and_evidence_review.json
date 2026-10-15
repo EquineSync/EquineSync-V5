@@ -1,0 +1,249 @@
+{
+  "head": "55adc8f5777dbb8b5ba7e73cd849f3da79f890a3",
+  "base": "1da92b93ebc9c71fb6d7448fcaa6c65bef3c392e",
+  "scope": "Read-only delta review of tests, packet, stored capture and current review pack. No tests/provider/staging/vault calls or repo edits. Parent independently executed current focused suite including real Mongo.",
+  "material_findings": [],
+  "test_review": [
+    {
+      "cases": "TL-8",
+      "path": "backend/tests/test_assist_ticket_linkage_p01b.py",
+      "lines": [
+        306,
+        314
+      ],
+      "result": "199/200/201 canonical-other legacy-target conflicts precede both canonical-valid and legacy-valid target tickets; asserts exact two valid IDs and canonical-other count within 200."
+    },
+    {
+      "cases": "TL-9",
+      "path": "backend/tests/test_assist_ticket_linkage_p01b.py",
+      "lines": [
+        317,
+        324
+      ],
+      "result": "201 eligible, one conflict plus 200 eligible, exactly 200 and 199 cases assert exact first eligible IDs, count and uniqueness."
+    },
+    {
+      "cases": "TL-10",
+      "path": "backend/tests/test_assist_ticket_linkage_p01b.py",
+      "lines": [
+        327,
+        363
+      ],
+      "result": "Real Motor temporary database exercises all three conflict boundaries and one conflict plus 201 eligible; valid canonical/legacy IDs and proper per-account cap are asserted; database dropped in finally."
+    },
+    {
+      "cases": "TL-6 strengthened",
+      "path": "backend/tests/test_assist_ticket_linkage_p01b.py",
+      "lines": [
+        277,
+        288
+      ],
+      "result": "Exact two command count, exact per-user filters and both _id exclusion projections now pinned; prior zip-based weakness resolved."
+    },
+    {
+      "cases": "Fake iteration fidelity",
+      "path": "backend/tests/test_owner_sees_everything.py",
+      "lines": [
+        52,
+        69
+      ],
+      "result": "Async iteration yields deep copies of every matched row in cursor order and terminates with StopAsyncIteration; no internal first-200 cut. Tests exercise changed async-for path, not an unlimited to_list stub."
+    }
+  ],
+  "packet_consistency": "Packet and ADM-004 record now state the cap counts eligible tickets after owner resolution. Review remains pending; Founder acceptance/release not recorded. Existing response shape and four-field precedence remain unchanged. No new scope blocker.",
+  "current_evidence_manifest": [
+    {
+      "path": "P01-B_REAL_MONGO_TICKET_JOIN_2026-10-14.json",
+      "expected": "683260a8ffc2c5f2fbf23e891cb3ed26c82c905ecc147c3a656e60bbf149c9fa",
+      "actual": "683260a8ffc2c5f2fbf23e891cb3ed26c82c905ecc147c3a656e60bbf149c9fa",
+      "match": true
+    },
+    {
+      "path": "p01b_real_mongo_capture.py",
+      "expected": "ed2519723c3acef4b2b45ba06ab9a69d1495686d20049b949b7b912b6908bbe4",
+      "actual": "ed2519723c3acef4b2b45ba06ab9a69d1495686d20049b949b7b912b6908bbe4",
+      "match": true
+    },
+    {
+      "path": "codex_ticket_cap_probe_rerun_after_fix_2026-10-14.json",
+      "expected": "fba5177c43772401b7b6a8285bddd74bae2aa9f70f62feee07514a80e3ae1c0f",
+      "actual": "fba5177c43772401b7b6a8285bddd74bae2aa9f70f62feee07514a80e3ae1c0f",
+      "match": true
+    }
+  ],
+  "stored_prior_review_manifest": [
+    {
+      "path": "REVIEW.md",
+      "expected": "709402ae99780990517e2fa51569cdb6606fe2874659923a874c23d4fd43f1bf",
+      "actual": "709402ae99780990517e2fa51569cdb6606fe2874659923a874c23d4fd43f1bf",
+      "match": true
+    },
+    {
+      "path": "code_review.json",
+      "expected": "07b61a82027a5955e840b925ec75a65798e36073f0f323df470bf34c0981d34f",
+      "actual": "07b61a82027a5955e840b925ec75a65798e36073f0f323df470bf34c0981d34f",
+      "match": true
+    },
+    {
+      "path": "focused.log",
+      "expected": "9b76a1a397748f89f8ffbf18625b7e14e42e3a48ad30aef0d063715fe791d6bb",
+      "actual": "9b76a1a397748f89f8ffbf18625b7e14e42e3a48ad30aef0d063715fe791d6bb",
+      "match": true
+    },
+    {
+      "path": "focused.xml",
+      "expected": "5cdc36fa4242767393378a7e5b0dc6459bae4286072e9b22d4f154c1dd0dd67a",
+      "actual": "5cdc36fa4242767393378a7e5b0dc6459bae4286072e9b22d4f154c1dd0dd67a",
+      "match": true
+    },
+    {
+      "path": "focused_metadata.json",
+      "expected": "7e3afe52bbd103762fa88677f41723b3397aaff591906827628157e6a28a58e9",
+      "actual": "7e3afe52bbd103762fa88677f41723b3397aaff591906827628157e6a28a58e9",
+      "match": true
+    },
+    {
+      "path": "github_snapshot.json",
+      "expected": "469e4d88442d8fd9023e9b2bcedfdec5f7d459048c3d8c473a36973a9ce6f32f",
+      "actual": "469e4d88442d8fd9023e9b2bcedfdec5f7d459048c3d8c473a36973a9ce6f32f",
+      "match": true
+    },
+    {
+      "path": "source_identity.json",
+      "expected": "fc362a43daab1f73c6b8814f52abca9aa874cfb6037a4969df947509d4d3f782",
+      "actual": "fc362a43daab1f73c6b8814f52abca9aa874cfb6037a4969df947509d4d3f782",
+      "match": true
+    },
+    {
+      "path": "test_and_evidence_review.json",
+      "expected": "bfc33f01d405c153e9044fb801708e5976e03aa7c79533a774368b2a0ab374ce",
+      "actual": "bfc33f01d405c153e9044fb801708e5976e03aa7c79533a774368b2a0ab374ce",
+      "match": true
+    },
+    {
+      "path": "ticket_cap_real_mongo.json",
+      "expected": "385a07a4c4cae6eda9931a58a89ec1c0d88cb8c47ea945d7a5007397098160ad",
+      "actual": "385a07a4c4cae6eda9931a58a89ec1c0d88cb8c47ea945d7a5007397098160ad",
+      "match": true
+    },
+    {
+      "path": "ticket_cap_real_mongo.log",
+      "expected": "098968c9e3c347193a22c64a73f4d8fa77d41e770452d1cbce2a119b096f613c",
+      "actual": "098968c9e3c347193a22c64a73f4d8fa77d41e770452d1cbce2a119b096f613c",
+      "match": true
+    },
+    {
+      "path": "ticket_cap_real_mongo.py",
+      "expected": "255bf55e85e5481e35161266380ce75e0fd48bee506e2f40292adcb92076e546",
+      "actual": "255bf55e85e5481e35161266380ce75e0fd48bee506e2f40292adcb92076e546",
+      "match": true
+    },
+    {
+      "path": "ticket_scope_probe.json",
+      "expected": "6fdc79bbf218c3f8d2c3ed96a78fef340478eb128b08b0fa3d3983bedb3eeaa6",
+      "actual": "6fdc79bbf218c3f8d2c3ed96a78fef340478eb128b08b0fa3d3983bedb3eeaa6",
+      "match": true
+    },
+    {
+      "path": "ticket_scope_probe.py",
+      "expected": "93f71d823353780578e9bb1558b1eb5f607d97f5159c50d50358396140adb726",
+      "actual": "93f71d823353780578e9bb1558b1eb5f607d97f5159c50d50358396140adb726",
+      "match": true
+    },
+    {
+      "path": "validation_summary.json",
+      "expected": "5fa135e6629a75bc2530b1f59d81ece809070d595fc00c429fff3119be9043af",
+      "actual": "5fa135e6629a75bc2530b1f59d81ece809070d595fc00c429fff3119be9043af",
+      "match": true
+    }
+  ],
+  "old_failure_proof_preserved": {
+    "path": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/docs/admin_portal/reviews/codex_pr413_rework_1da92b9_2026-10-14/ticket_cap_real_mongo.json",
+    "head": "1da92b93ebc9c71fb6d7448fcaa6c65bef3c392e",
+    "observed_counts": [
+      1,
+      0,
+      0,
+      199,
+      200
+    ],
+    "counterexample_confirmed": true
+  },
+  "new_rerun_proof": {
+    "path": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/docs/admin_portal/evidence/P01-B/codex_ticket_cap_probe_rerun_after_fix_2026-10-14.json",
+    "recorded_head": "1da92b93ebc9c71fb6d7448fcaa6c65bef3c392e",
+    "source_limit": "Recorded HEAD is old commit; build-record line 19 explicitly explains the fix was in the working tree. Stored results are builder rerun evidence, not a fresh independent run by this subagent. Old probe asserts defective counts, so its assertion failure and absence of counterexample_confirmed are explained correctly.",
+    "cases": [
+      {
+        "conflicts": 199,
+        "eligible": 1,
+        "expected": 1,
+        "observed": 1,
+        "unique_ids": true,
+        "ids_are_valid_only": true,
+        "wrong_owner_returned": false,
+        "mongo_ids_excluded": true
+      },
+      {
+        "conflicts": 200,
+        "eligible": 1,
+        "expected": 1,
+        "observed": 1,
+        "unique_ids": true,
+        "ids_are_valid_only": true,
+        "wrong_owner_returned": false,
+        "mongo_ids_excluded": true
+      },
+      {
+        "conflicts": 201,
+        "eligible": 1,
+        "expected": 1,
+        "observed": 1,
+        "unique_ids": true,
+        "ids_are_valid_only": true,
+        "wrong_owner_returned": false,
+        "mongo_ids_excluded": true
+      },
+      {
+        "conflicts": 1,
+        "eligible": 200,
+        "expected": 200,
+        "observed": 200,
+        "unique_ids": true,
+        "ids_are_valid_only": true,
+        "wrong_owner_returned": false,
+        "mongo_ids_excluded": true
+      },
+      {
+        "conflicts": 0,
+        "eligible": 201,
+        "expected": 200,
+        "observed": 200,
+        "unique_ids": true,
+        "ids_are_valid_only": true,
+        "wrong_owner_returned": false,
+        "mongo_ids_excluded": true
+      }
+    ],
+    "all_expected_counts_match": true,
+    "synthetic_database_removed": true
+  },
+  "earlier_small_capture": {
+    "path": "docs/admin_portal/evidence/P01-B/P01-B_REAL_MONGO_TICKET_JOIN_2026-10-14.json",
+    "old_sha256": "9a6563126d3b6d45b6d0a72cc545124088a7cc33af9d9be2f37da49ff43f7b88",
+    "new_sha256": "683260a8ffc2c5f2fbf23e891cb3ed26c82c905ecc147c3a656e60bbf149c9fa",
+    "changed_keys": [
+      "captured_at"
+    ],
+    "old_captured_at": "2026-10-15T04:12:13+00:00",
+    "new_captured_at": "2026-10-15T04:38:38+00:00",
+    "preservation": "Refreshed in place, only timestamp differs; earlier bytes verified retrievable from git at 1da92b9. No separately named old copy in current evidence folder. This is allowed recapture, not a blocker."
+  },
+  "original_zip_comparison": {
+    "path": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR412_PR413_Codex_Rework_2026-10-14.zip",
+    "status": "NOT_REPEATED_IN_THIS_DELTA",
+    "reason": "Original ZIP and extracted original PR413 files have compressed,dataless flags; reads stalled. Stopped only own pending Python/unzip readers and did not wait for hydration. Current stored pack self-checks verified, but this turn does not claim fresh byte identity with external original.",
+    "previously_recorded_zip_sha256_from_parent": "b9b85b5d3c3f6ebf5d92cc1f9d95d28a6f37843ef4bfed2ffaa8cae894cf4614"
+  },
+  "conclusion": "No material test/evidence delta blocker found. Boundary coverage addresses prior starvation defect; current evidence and prior failure record are internally consistent. Parent owns independent execution and final-head/rebase verification."
+}
