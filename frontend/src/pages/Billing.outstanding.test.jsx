@@ -93,3 +93,44 @@ test("a valid server-confirmed zero balance remains zero", async () => {
   expect(screen.getByTestId("invoice-group-balance-owner")).toHaveTextContent("$0.00");
   expect(screen.getByTestId("invoice-group-balance-owner")).not.toHaveTextContent("Needs review");
 });
+
+describe("calendar-overdue service balances", () => {
+  beforeEach(() => { jest.useFakeTimers(); jest.setSystemTime(new Date("2026-10-15T12:00:00Z")); });
+  afterEach(() => jest.useRealTimers());
+
+  test("open past-due invoices count remaining service only; due-today and future invoices stay out", async () => {
+    await show([
+      invoice("past", { due_date: "2026-10-14" }),
+      invoice("today", { due_date: "2026-10-15" }),
+      invoice("future", { due_date: "2026-10-16" }),
+      invoice("paid", { status: "paid", due_date: "2026-10-13", financial_projection: null }),
+      invoice("draft", { status: "draft", due_date: "2026-10-13", financial_projection: null }),
+      invoice("void", { status: "void", due_date: "2026-10-13", financial_projection: null }),
+    ]);
+    expect(screen.getByTestId("billing-overdue-balance")).toHaveTextContent(/^\$595\.00$/);
+    expect(screen.getByTestId("billing-overdue-balance")).not.toHaveTextContent(/695|624\.75/);
+    // Open continues to mean all open balances, including its overdue subset.
+    expect(screen.getByTestId("billing-open-balance")).toHaveTextContent(/^\$1,785\.00$/);
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test("a past-due held balance is review-required, not an issued-total or zero fallback", async () => {
+    const held = invoice("held", { due_date: "2026-10-14", financial_projection: null });
+    await show([invoice("valid", { due_date: "2026-10-14" }), held]);
+    expect(screen.getByTestId("billing-overdue-balance")).toHaveTextContent("Needs review1 invoice needs review · Verified remaining $595.00");
+  });
+
+  test.each([null, "not-a-date", "2026-02-30"])("unknown calendar date %s cannot become a zero overdue total", async due_date => {
+    await show([invoice("unknown-date", { due_date })]);
+    expect(screen.getByTestId("billing-overdue-balance")).toHaveTextContent("Needs review");
+    expect(screen.getByTestId("billing-overdue-balance")).not.toHaveTextContent(/\$0\.00|\$595\.00/);
+  });
+
+  test("a past-due zero balance contributes zero, while explicit overdue status remains supported", async () => {
+    const zero = invoice("zero", { due_date: "2026-10-14" });
+    Object.assign(zero.financial_projection, { state: "zero_balance", collectable: false, quote: null, recorded_payment_cents: 69500, remaining_service_amount_cents: 0 });
+    await show([zero, invoice("explicit", { status: "overdue", due_date: "2026-11-01" })]);
+    expect(screen.getByTestId("billing-overdue-balance")).toHaveTextContent(/^\$595\.00$/);
+    expect(screen.getByTestId("billing-open-balance")).toHaveTextContent(/^\$0\.00$/);
+  });
+});

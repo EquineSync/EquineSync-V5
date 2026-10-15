@@ -26,11 +26,11 @@ const sendRequestId = () => globalThis.crypto?.randomUUID?.() || `send-${Date.no
 
 // Sum only current server-projected service balances. An issued total or an
 // uncertain allocation is not a fallback for money that remains outstanding.
-const outstandingSummary = (invoices) => invoices.reduce((summary, invoice) => {
+const outstandingSummary = (invoices, { requireDueDate = false } = {}) => invoices.reduce((summary, invoice) => {
   if (!["open", "overdue"].includes(invoice.status)) return summary;
   const projection = invoiceFinancialProjection(invoice);
   const remaining = projection?.remaining_service_amount_cents;
-  if (!projection || projection.collection_hold || !["payable", "zero_balance"].includes(projection.state) ||
+  if ((requireDueDate && !isInvoiceDate(invoice.due_date)) || !projection || projection.collection_hold || !["payable", "zero_balance"].includes(projection.state) ||
       !Number.isSafeInteger(remaining) || remaining < 0 || !Number.isSafeInteger(summary.cents + remaining)) {
     return { ...summary, reviewCount: summary.reviewCount + 1 };
   }
@@ -538,7 +538,10 @@ export default function Billing() {
   };
 
   const sum = (s) => invoices.filter((i) => i.status === s).reduce((a, i) => a + (Number(i.total) || 0), 0);
-  const totals = { open: outstandingSummary(invoices.filter((inv) => inv.status === "open")), overdue: outstandingSummary(invoices.filter((inv) => inv.status === "overdue")), paid: sum("paid"), draft: sum("draft") };
+  // Open includes its past-due subset. Match the row's calendar boundary;
+  // an unknown due date requires review instead of implying no overdue debt.
+  const overdue = invoices.filter((inv) => inv.status === "overdue" || (inv.status === "open" && (!isInvoiceDate(inv.due_date) || isPastDue(inv))));
+  const totals = { open: outstandingSummary(invoices.filter((inv) => inv.status === "open")), overdue: outstandingSummary(overdue, { requireDueDate: true }), paid: sum("paid"), draft: sum("draft") };
 
   const groups = useMemo(() => {
     const map = new Map();

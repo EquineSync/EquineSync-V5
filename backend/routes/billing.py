@@ -547,8 +547,20 @@ async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[
     barn = await find_barn_doc(db, actor.get("barn_id") or "primary", {"_id": 0, "name": 1}) or {}
     barn_name = barn.get("name") or "Your barn"
     title = f"Invoice {invoice.get('invoice_number') or ''} from {barn_name}".replace("  ", " ").strip()
-    summary = (f"{money_text(invoice.get('total'))} due {invoice.get('due_date')}. "
-               f"Open My bills to view and pay.")
+    # Match the current payer projection, including linked credits and any
+    # recorded allocation. The issued service total is not the buyer's price.
+    projected = (await enrich_invoices(db, [invoice]))[0]["financial_projection"]
+    pricing = projected.get("quote")
+    if projected.get("collectable") and pricing:
+        buyer = f"${Decimal(pricing['buyer_price_cents']) / 100:,.2f}"
+        fee = f"${Decimal(pricing['platform_service_fee_cents']) / 100:,.2f}"
+        summary = (f"{buyer} due {invoice.get('due_date')} "
+                   f"(regular price including {fee} platform service fee). "
+                   "Open My bills to review current payment options.")
+    elif not projected.get("collection_hold") and projected.get("remaining_service_amount_cents") == 0:
+        summary = "No remaining service balance. Open My bills to view this invoice."
+    else:
+        summary = "Payment amount requires issuer review. Open My bills to view this invoice."
     delivery = await notify_owner_billing(
         db, owner_id=invoice.get("owner_id"), title=title, summary=summary, event_type="barn_invoice.sent",
         event_id=invoice["id"], horse_id=invoice.get("horse_id"), actor=actor, new_id=new_id,
