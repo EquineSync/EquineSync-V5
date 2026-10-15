@@ -84,7 +84,7 @@ Backend (`backend/tests/test_admin_portal_observed_vs_zero_p01g.py`, the real ad
 - Counts still include every row (staff, seeds, tombstones; E-07-1): population exclusion is D-01c, not this packet. MRR is still a plain sum of `amount_cents` (ADM-008 / D-06).
 - "Observed" for Resend and Jobs cannot be more than "nothing recorded here" until a delivery record or a job heartbeat exists (later packets); until then they are never "healthy".
 - `_data_through` for counts is the generation time of the surviving reads (a count has no later observation to report); it is null when no read succeeded, and `_generated_at` always records the attempt (R-417-03).
-- `AdminSubscriptionHealth` shows coverage only in its partial notice and never renders `_data_through`; a complete result shows neither (N-417-D01). The coverage-and-data-through guarantee of this packet is the KPI and report cards.
+- At acceptance (D-20) `AdminSubscriptionHealth` showed coverage only in its partial notice and never rendered `_data_through` (N-417-D01); the follow-up below adds its freshness line, so every KPI, report and subscription-health card states its own coverage and data-through.
 - `configured` for Jobs reflects `SCHEDULER_ENABLED` only; the lifespan loops consult their own `DISABLE_*` variables, so the flag does not establish effective loop configuration or operation (N-417-01). Real job observation is deferred.
 - The pulse route (F-06-15) is untouched.
 - No staging run; the browser preview used stubbed responses.
@@ -97,6 +97,27 @@ Backend (`backend/tests/test_admin_portal_observed_vs_zero_p01g.py`, the real ad
 | #416 | merged as `3d7b235` (sole parent `353c200`; `git diff 6c65ce6 3d7b235` empty). Pack: `reviews/codex_pr416_approval_6c65ce6_2026-10-15/`; N-416-01 applied (the redundant `codex_pr415_approval_8c3d40d_2026-10-15/jest_summary.json` guard entry removed; `artifact_and_r41502_review.json` kept) |
 | Rebase | `6af0294` → `88e4499`, `55df7aa` → `fd7d9d1` on `3d7b235`; both conflicts in `HANDOFF.md` line 5 and the next-actions list only; `git diff 353c200 55df7aa` and `git diff 3d7b235 fd7d9d1` identical outside `HANDOFF.md` (one `index` line differs for the backlog, whose base changed in #416) |
 | Approval carry | none: the rebased head needs Codex's final-head review before auto-merge is armed |
+
+## Review, merge and acceptance (15 Oct 2026)
+
+| Item | Value |
+|---|---|
+| Codex | final-head **APPROVED at `6b6a0fc`** (new approval of the rebased head; N-416-01, N-417-D01/D02 resolved). Pack: `reviews/codex_pr417_final_head_approval_6b6a0fc_2026-10-15/` |
+| Merge | squash auto-merge pinned to `6b6a0fc`, armed after that approval on the Founder's existing GitHub approval (11:40:34Z); merged as `bb832a3` at 11:50:11Z, sole parent `3d7b235`, `git diff 6b6a0fc bb832a3` empty, tree `84d67d8f` on both |
+| Founder | "Founder accepts P01-G at 6b6a0fc, merged as bb832a3, within the reviewed scope and documented limitations" (15 Oct 2026), recorded as D-20. ADM-009 stays in progress for the follow-up below |
+| Not implied | ADM-009 completion, APG-01 closure, staging verification, policy decisions (D-01c / D-03 / D-06), production authorization |
+
+## Follow-up: subscription-health freshness (Founder, 15 Oct 2026, with D-20)
+
+`frontend/src/pages/admin/AdminSubscriptionHealth.jsx` renders `admin-subscription-health-freshness` on every result: "Coverage x/y · data through …" from the response's `_coverage` and `_data_through`, "unknown (no valid observation)" when `_data_through` is null; the partial notice is unchanged; no client-side clock. No backend change: the route has returned the meta keys since N-417-01.
+
+| Case (`AdminSubscriptionHealth.unavailable.test.jsx`) | Result |
+|---|---|
+| SH-1 null webhook counts read unavailable, zeros stay zero, notice names the gap (from #417) | PASS |
+| SH-2 complete result shows no notice (from #417) | PASS |
+| SH-3 complete 12/12: full coverage, the response's timestamp, no "unknown" | PASS |
+| SH-4 partial 10/12: coverage and the surviving reads' timestamp; notice still states coverage | PASS |
+| SH-5 all twelve failed: 0/12, "unknown (no valid observation)", not the `_generated_at` time | PASS |
 
 ## Not implied
 
