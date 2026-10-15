@@ -138,6 +138,38 @@ def test_registered_care_commands_create_once_and_receipts_are_scoped(_require_m
 
 
 @pytest.mark.requires_mongo
+def test_visibility_template_command_reuses_startup_unique_index(_require_mongo):
+    async def check(db):
+        await seed(db)
+        # Production startup creates this named index before any template exists.
+        await db.horse_owner_visibility_templates.create_index(
+            "barn_id", unique=True, name="hovt_barn_unique",
+        )
+        user = {'id': 'manager', 'barn_id': 'barn', 'role': 'barn_manager'}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(db, user)), base_url='http://test') as client:
+            source = await client.get('/editor-sources/care_editor_visibility_template', params={'subject_id': 'barn'})
+            assert source.status_code == 200, source.text
+            body = {
+                'request_id': 'template-startup-index',
+                'context': {'subject_id': 'barn', 'record_id': None, 'source_version': registry.SOURCE_VERSION},
+                'base_version': source.json()['source_version'],
+                'data': {'sections': {'feeding': {'allowlist': ['grain_feed_type']}}},
+            }
+            path = '/editor-commands/care_editor_visibility_template/save'
+            saved = await client.post(path, json=body)
+            assert saved.status_code == 200, saved.text
+            assert saved.json()['state'] == 'completed'
+            assert (await client.post(path, json=body)).json() == saved.json()
+        template = await db.horse_owner_visibility_templates.find_one({'barn_id': 'barn'})
+        assert template['sections']['feeding']['allowlist'] == ['grain_feed_type']
+        assert await db.horse_owner_visibility_templates.count_documents({}) == 1
+        indexes = await db.horse_owner_visibility_templates.index_information()
+        assert indexes['hovt_barn_unique']['unique'] is True
+        assert 'barn_id_1' not in indexes
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
 def test_actual_care_write_cas_holds_race_between_preflight_and_update(_require_mongo):
     async def check(db):
         await seed(db)
