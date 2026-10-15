@@ -6,6 +6,7 @@ OPENAI_API_KEY, the script prints a redacted blocked snapshot and exits 0.
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 import os
 import pathlib
 import sys
@@ -49,22 +50,22 @@ class _Collection:
     def __init__(self):
         self.rows: List[Dict[str, Any]] = []
 
-    async def insert_one(self, doc):
+    async def insert_one(self, doc, **kwargs):
         self.rows.append(dict(doc))
 
-    async def find_one(self, query, projection=None):
+    async def find_one(self, query, projection=None, **kwargs):
         for row in self.rows:
             if all(row.get(k) == v for k, v in query.items()):
                 return _project(row, projection)
         return None
 
-    async def update_one(self, query, update):
+    async def update_one(self, query, update, **kwargs):
         for row in self.rows:
             if all(row.get(k) == v for k, v in query.items()):
                 row.update((update or {}).get("$set", {}))
                 return
 
-    def find(self, query, projection=None):
+    def find(self, query, projection=None, **kwargs):
         return _Cursor([
             _project(row, projection)
             for row in self.rows
@@ -72,7 +73,39 @@ class _Collection:
         ])
 
 
+class _Session:
+    """Ephemeral proof store only; never a production transaction fallback."""
+    def __init__(self, db):
+        self.db = db
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        pass
+
+    async def with_transaction(self, callback, **kwargs):
+        original = deepcopy({name: collection.rows for name, collection in self.db.items()})
+        try:
+            return await callback(self)
+        except BaseException:
+            self.db.clear()
+            for name, rows in original.items():
+                self.db[name].rows = rows
+            raise
+
+
 class _Db(dict):
+    @property
+    def client(self):
+        return self
+
+    async def start_session(self):
+        return _Session(self)
+
+    async def create_collection(self, name, **kwargs):
+        return self[name]
+
     def __getitem__(self, name):
         if name not in self:
             self[name] = _Collection()
@@ -150,6 +183,7 @@ def main() -> int:
             return 1
         job = response.json()["job"]
         review = client.post(f"/api/ai/draft-jobs/{job['id']}/review", json={
+            "expected_output_version": job["output_version"],
             "action": "approved_no_save",
             "note": "Live extraction proof only. No official save authority.",
         })
@@ -164,6 +198,8 @@ def main() -> int:
             return 1
 
     official_collections = [
+        "inventory",
+        "ai_work_repair_tickets",
         "inventory_items",
         "invoices",
         "horse_health_records",

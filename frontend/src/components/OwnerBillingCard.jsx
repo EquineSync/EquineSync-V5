@@ -99,21 +99,30 @@ function OwnerInvoiceRow({ inv, rails }) {
 
 export default function OwnerBillingCard() {
   const [invoices, setInvoices] = useState(null);
+  const [billingError, setBillingError] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [rails, setRails] = useState([{ rail: "card", label: "Card", discount_bps: 0 }]);
 
   useEffect(() => {
+    let active = true;
+    setInvoices(null);
+    setBillingError(false);
     api
       .get("/invoices")
       .then((r) => {
-        const rows = Array.isArray(r.data) ? r.data : [];
+        if (!active) return;
+        // An unavailable or malformed response is not evidence of a zero balance.
+        if (!Array.isArray(r.data)) throw new Error("Invalid invoice response");
+        const rows = r.data;
         setInvoices(rows);
         // Founder notes, 30 Sep 2026: the barn sees "Sent, not viewed" until the
         // owner has had the invoice in front of them. First view wins; never blocks.
         rows.filter((i) => i.sent_at && !i.viewed_at).forEach((i) => { api.post(`/invoices/${i.id}/viewed`).catch(() => {}); });
       })
-      .catch(() => setInvoices([]));
-    api.get("/invoices/payment-options").then((r) => { if (r.data?.rails?.length) setRails(r.data.rails); }).catch(() => {});
-  }, []);
+      .catch(() => { if (active) setBillingError(true); });
+    api.get("/invoices/payment-options").then((r) => { if (active && r.data?.rails?.length) setRails(r.data.rails); }).catch(() => {});
+    return () => { active = false; };
+  }, [loadAttempt]);
 
   const { balance, nextDue } = useMemo(() => {
     // Explicit allow-list of "owing" statuses (the invoice model uses open/paid/overdue).
@@ -139,13 +148,20 @@ export default function OwnerBillingCard() {
         </div>
       </div>
 
-      {invoices === null && (
+      {billingError && (
+        <div className="py-6 text-center text-[13px]" role="alert" data-testid="owner-billing-error">
+          <p className="text-equine-clay">We couldn&apos;t load your invoices. Your balance is unavailable.</p>
+          <button type="button" className="btn-secondary mt-3" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>Try again</button>
+        </div>
+      )}
+
+      {!billingError && invoices === null && (
         <div className="py-8 text-center text-equine-inkSoft text-[13px]">Loading your billing…</div>
       )}
 
       {invoices !== null && invoices.length === 0 && (
         <div className="py-8 text-center text-equine-inkSoft text-[13px]" data-testid="owner-billing-empty">
-          No invoices on file. You&apos;re all settled up.
+          No invoices on file.
         </div>
       )}
 
