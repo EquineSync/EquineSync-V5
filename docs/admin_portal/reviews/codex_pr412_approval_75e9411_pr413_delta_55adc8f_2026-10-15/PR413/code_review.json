@@ -1,0 +1,113 @@
+{
+  "head": "55adc8f5777dbb8b5ba7e73cd849f3da79f890a3",
+  "comparison_base": "1da92b93ebc9c71fb6d7448fcaa6c65bef3c392e",
+  "disposition": "R-413-01_RESOLVED_NO_NEW_RUNTIME_FINDINGS",
+  "findings": [],
+  "mechanism": "Async scan adds only tickets whose resolved requester equals the account, and stops immediately after 200 eligible rows or cursor exhaustion.",
+  "references": {
+    "scan": "backend/core/platform_assist.py:215-230",
+    "precedence": "backend/core/platform_assist.py:200-212",
+    "account_scrub": "backend/core/platform_assist.py:233-271"
+  },
+  "source_invariants": {
+    "TICKET_REQUESTER_FIELD": true,
+    "TICKET_REQUESTER_LEGACY_FIELDS": true,
+    "TICKET_REQUESTER_FIELDS": true,
+    "TICKET_LIMIT": true,
+    "ticket_requester_id": true,
+    "account_view": true,
+    "scrub": true,
+    "ACCOUNT_PROJECTION": true,
+    "SUMMARY_PROJECTION": true,
+    "_is_minor_data": true,
+    "record_access": true
+  },
+  "find_filter_and_projection_ast_unchanged": true,
+  "offline_validation": {
+    "case_count": 10,
+    "all_passed": true,
+    "cases": [
+      {
+        "name": "199_conflicts_then_canonical_and_legacy",
+        "expected": 2,
+        "actual": 2,
+        "visited": 201,
+        "exhausted": true
+      },
+      {
+        "name": "200_conflicts_then_canonical_and_legacy",
+        "expected": 2,
+        "actual": 2,
+        "visited": 202,
+        "exhausted": true
+      },
+      {
+        "name": "201_conflicts_then_canonical_and_legacy",
+        "expected": 2,
+        "actual": 2,
+        "visited": 203,
+        "exhausted": true
+      },
+      {
+        "name": "1_conflicts_200_valid",
+        "expected": 200,
+        "actual": 200,
+        "visited": 201,
+        "exhausted": false
+      },
+      {
+        "name": "0_conflicts_199_valid",
+        "expected": 199,
+        "actual": 199,
+        "visited": 199,
+        "exhausted": true
+      },
+      {
+        "name": "0_conflicts_200_valid",
+        "expected": 200,
+        "actual": 200,
+        "visited": 200,
+        "exhausted": false
+      },
+      {
+        "name": "0_conflicts_201_valid",
+        "expected": 200,
+        "actual": 200,
+        "visited": 200,
+        "exhausted": false
+      },
+      {
+        "name": "precedence_fallback_controls",
+        "expected": 7,
+        "actual": 7,
+        "visited": 9,
+        "exhausted": true
+      },
+      {
+        "name": "only_conflicts",
+        "expected": 0,
+        "actual": 0,
+        "visited": 201,
+        "exhausted": true
+      },
+      {
+        "name": "no_candidates",
+        "expected": 0,
+        "actual": 0,
+        "visited": 0,
+        "exhausted": true
+      }
+    ]
+  },
+  "limits": [
+    "AST-extracted exact functions with an in-memory query/projection-respecting async cursor; no full app imports or external connections.",
+    "Parent runs actual MongoDB suites; this subreview did not rerun them.",
+    "Existing unsorted selection and pagination scope are unchanged.",
+    "Runtime review does not authorize integration: PR413 remains held for rebase onto corrected PR412 and final-head review.",
+    "No repository edits, staging, vault, provider calls or GitHub mutations."
+  ],
+  "probe_files": [
+    "ticket_scope_probe.py",
+    "ticket_scope_probe.json"
+  ]
+}

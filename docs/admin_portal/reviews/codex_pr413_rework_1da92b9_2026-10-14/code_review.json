@@ -1,0 +1,33 @@
+{
+  "head": "1da92b93ebc9c71fb6d7448fcaa6c65bef3c392e",
+  "base": "4b5af4c31ce9c339e53a7311d0ee16caad987da3",
+  "disposition": "REWORK_ONE_RUNTIME_FINDING",
+  "scope": "Requester normalization, canonical precedence, legacy fallback and candidate limits. Source-only trace plus extracted exact functions executed against in-memory fakes. No app imports, pytest, real MongoDB, providers, staging, credentials or repository changes.",
+  "findings": [
+    {
+      "id": "P01B-CAP",
+      "severity": "P2",
+      "title": "Apply the 200-ticket cap after requester precedence is resolved",
+      "file": "backend/core/platform_assist.py",
+      "start_line": 221,
+      "end_line": 223,
+      "evidence": "tickets_for_user fetches up to 200 documents matching any requester field, then excludes documents whose highest-priority requester field names another user. Those excluded documents consume the cap. An exact-function offline probe with 200 canonical-other/legacy-target rows followed by one canonical-target and one legacy-target row returned [], although two eligible tickets exist. With one conflict preceding 200 eligible rows, only 199 eligible rows were returned.",
+      "impact": "Assist can report an empty or underfilled support history for an account, silently omitting legitimate tickets specifically in the historical/conflicting rows the new precedence rule supports.",
+      "fix": "Apply canonical/legacy precedence in the database before limiting, or continue scanning candidates until 200 eligible tickets are collected or the cursor ends. Keep the existing returned-ticket cap and add a regression with conflicting candidates before valid canonical and legacy tickets.",
+      "baseline_boundary": "The broad legacy query and a 200-row fetch cap predate this PR. The new post-query filter turns that fetch cap into a cap on eligible plus rejected rows; this is an incomplete linkage fix/new effective-limit behavior, not evidence that a previously visible canonical-only ticket regressed. No claim about a current production dataset.",
+      "probe": "ticket_scope_probe.py",
+      "results": "ticket_scope_probe.json"
+    }
+  ],
+  "confirmed_behavior": [
+    {"claim": "The live intake writes canonical submitter_user_id from the authenticated user and accepts no requester ID from the request body.", "references": ["backend/routes/support.py:46-53", "backend/routes/support.py:110-134"]},
+    {"claim": "Customer self-service ticket read uses canonical submitter_user_id; the admin support roster/detail project that field. These routes are unchanged.", "references": ["backend/routes/support.py:165-185", "backend/routes/admin_portal/support.py:81-90", "backend/routes/admin_portal/support.py:137-151"]},
+    {"claim": "For valid scalar string IDs below the cap, canonical precedence excludes contradictory legacy matches and retains canonical matches once. Legacy fallback order is user_id, created_by_user_id, requester_user_id; null/empty canonical values fall back.", "references": ["backend/core/platform_assist.py:200-223"], "probe_control": "normal_canonical_legacy_conflicts_controls"},
+    {"claim": "Only account_view switches to the new helper; its response still passes through scrub, and role/reason/audit routing is unchanged.", "references": ["backend/core/platform_assist.py:225-264", "backend/routes/admin_portal/assist.py:44-54"]}
+  ],
+  "bounded_nonfindings": [
+    "Whitespace/non-string/malformed historical requester IDs have no validation/normalization contract in the packet; the current writer supplies authenticated user IDs. No separate malformed-data bug is asserted without a supported input or existing row.",
+    "Existing unsorted result order, pagination limits, admin roster legacy display and durable audit policy are outside this runtime delta.",
+    "One OR query does not inherently duplicate the same document; normal same-requester multi-field controls returned each row once."
+  ]
+}

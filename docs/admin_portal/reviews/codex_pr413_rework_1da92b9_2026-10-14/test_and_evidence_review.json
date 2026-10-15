@@ -1,0 +1,110 @@
+{
+  "head": "1da92b93ebc9c71fb6d7448fcaa6c65bef3c392e",
+  "base": "4b5af4c31ce9c339e53a7311d0ee16caad987da3",
+  "scope": "Read-only source/test/packet/evidence review. No test suite rerun, provider/staging/vault calls or repo edits. Parent independently runs focused tests and the 200-candidate counterexample.",
+  "additional_material_blockers": [],
+  "material_coverage_gap_related_to_parent_runtime_review": {
+    "description": "All supplied cases are small datasets; the largest real-Mongo dataset has seven rows. No test places 200 conflicting legacy candidates before a valid canonical ticket. Source applies to_list(200) before canonical/legacy ownership filtering, so the current tests cannot establish the packet claim across that boundary.",
+    "runtime_reference": "backend/core/platform_assist.py:221-223",
+    "test_reference": "backend/tests/test_assist_ticket_linkage_p01b.py:244-281",
+    "proof_status": "Source/test inspection only here; counterexample execution belongs to parent review. This is not a separate newly reproduced defect."
+  },
+  "test_adequacy": [
+    {
+      "cases": "TL-1 / TL-2",
+      "reference": "backend/tests/test_assist_ticket_linkage_p01b.py:141-160",
+      "result": "Meaningful real support-router writer and admin-router reader checks with authenticated-user dependencies stubbed; tests pin canonical writer field, exact ticket identity, once-only appearance, and exclusion from other same-named/locked-owner accounts."
+    },
+    {
+      "cases": "TL-3 / TL-4 / TL-7",
+      "reference": "backend/tests/test_assist_ticket_linkage_p01b.py:167-217",
+      "result": "All three read-only aliases exercised; same-person multi-field row is counted once; contradictory canonical ownership excludes wrong account; explicit precedence and empty-canonical fallback table pinned."
+    },
+    {
+      "cases": "TL-5",
+      "reference": "backend/tests/test_assist_ticket_linkage_p01b.py:194-203",
+      "result": "Projection-recording wrapper asserts exact four-field OR query and _id exclusion; response remains scrubbed for Stripe-shaped strings."
+    },
+    {
+      "cases": "Fake fidelity",
+      "references": [
+        "backend/tests/test_assist_ticket_linkage_p01b.py:80-104",
+        "backend/tests/test_owner_sees_everything.py:48-69",
+        "backend/tests/test_assist_query_projection_p01a.py:88-119"
+      ],
+      "result": "Insert fake returns ObjectId/inserted_id required by real intake route. Rich cursor honors to_list(length); matching list comprehension emits each row once even when multiple OR clauses match. TL-5 recording wrapper applies projections. Most TL cases use unprojected base fake, with existing scrub as defense; query-level projection proof comes from TL-5 and stored Mongo commands."
+    },
+    {
+      "cases": "TL-6",
+      "reference": "backend/tests/test_assist_ticket_linkage_p01b.py:224-281",
+      "result": "Real Motor temporary DB with seven synthetic rows; exact five/two expected outputs and uniqueness independently asserted, no _id returned; listener requires nonempty support_tickets finds. No staging claims."
+    }
+  ],
+  "bounded_test_note": {
+    "reference": "backend/tests/test_assist_ticket_linkage_p01b.py:278-280",
+    "detail": "The listener assertion zips with two expected users but does not assert exactly two finds, so it could miss an extra command. Exact result sets and TL-5 query assertion make this nonblocking for current implementation."
+  },
+  "stored_capture": {
+    "path": "/Users/rianray/EquineSync-V5/.claude/worktrees/admin-apg00/docs/admin_portal/evidence/P01-B/P01-B_REAL_MONGO_TICKET_JOIN_2026-10-14.json",
+    "sha256": "9a6563126d3b6d45b6d0a72cc545124088a7cc33af9d9be2f37da49ff43f7b88",
+    "capture_time": "2026-10-15T04:12:13+00:00",
+    "row_count": 7,
+    "expected_ids_from_independent_precedence": {
+      "fx-u-same-1": [
+        "t-canonical",
+        "t-user_id",
+        "t-created_by",
+        "t-requester",
+        "t-both"
+      ],
+      "fx-u-same-2": [
+        "t-contradictory",
+        "t-other"
+      ]
+    },
+    "recorded_ids": {
+      "fx-u-same-1": [
+        "t-canonical",
+        "t-user_id",
+        "t-created_by",
+        "t-requester",
+        "t-both"
+      ],
+      "fx-u-same-2": [
+        "t-contradictory",
+        "t-other"
+      ]
+    },
+    "ids_match": true,
+    "unique_within_each": true,
+    "disjoint_between_accounts": true,
+    "find_count": 2,
+    "filters_exact": true,
+    "projections_exact": true,
+    "server_limit_null": true,
+    "checksums": [
+      {
+        "path": "P01-B_REAL_MONGO_TICKET_JOIN_2026-10-14.json",
+        "expected": "9a6563126d3b6d45b6d0a72cc545124088a7cc33af9d9be2f37da49ff43f7b88",
+        "actual": "9a6563126d3b6d45b6d0a72cc545124088a7cc33af9d9be2f37da49ff43f7b88",
+        "match": true
+      },
+      {
+        "path": "p01b_real_mongo_capture.py",
+        "expected": "ed2519723c3acef4b2b45ba06ab9a69d1495686d20049b949b7b912b6908bbe4",
+        "actual": "ed2519723c3acef4b2b45ba06ab9a69d1495686d20049b949b7b912b6908bbe4",
+        "match": true
+      }
+    ],
+    "limit": "Seven-row local source/driver capture only; does not prove boundary behavior, deployed runtime or durable audit persistence."
+  },
+  "records_and_plan": {
+    "ADM004_acceptance_unchanged": true,
+    "ADM004_state": "In progress/built, pending Codex review; Founder acceptance NOT_RECORDED; release authorization NOT_RECORDED.",
+    "plan_scope": "Original P01-B row requires each intake path ticket once on correct account; new packet identifies the single current creation route and documents legacy field precedence. Chronological timeline remains ADM-012.",
+    "preserved_boundaries": "APG-01 open; MFA decision and staging-role restoration remain separate; build record explicitly says no staging run.",
+    "inherited_handoff_note": "P01-I remains described as built/in review in unchanged baseline text; not a new PR413 regression.",
+    "claims_limit": "25/206-test and 6/2/4 mutation totals are builder-reported; subagent did not independently execute them. Parent focused execution supplies separate verification."
+  },
+  "conclusion": "Small-fixture functionality and stored evidence are consistent; no separate material issue beyond the parent-reviewed candidate-cap/filter-order problem. Final acceptance should wait for that boundary fix and regression coverage."
+}

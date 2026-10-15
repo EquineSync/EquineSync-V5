@@ -1,0 +1,125 @@
+{
+  "autoMergeRequest": null,
+  "baseRefOid": "4b5af4c31ce9c339e53a7311d0ee16caad987da3",
+  "files": [
+    {
+      "path": "backend/core/platform_assist.py",
+      "additions": 34,
+      "deletions": 3,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "backend/tests/test_assist_ticket_linkage_p01b.py",
+      "additions": 281,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/APG_BACKLOG.csv",
+      "additions": 1,
+      "deletions": 1,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "docs/admin_portal/HANDOFF.md",
+      "additions": 2,
+      "deletions": 2,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "docs/admin_portal/PACKET_P01-B_ADM-004.md",
+      "additions": 67,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/evidence/P01-B/P01-B_BUILD_RECORD_2026-10-14.md",
+      "additions": 56,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/evidence/P01-B/P01-B_REAL_MONGO_TICKET_JOIN_2026-10-14.json",
+      "additions": 111,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/evidence/P01-B/SHA256SUMS.txt",
+      "additions": 2,
+      "deletions": 0,
+      "changeType": "ADDED"
+    },
+    {
+      "path": "docs/admin_portal/evidence/P01-B/p01b_real_mongo_capture.py",
+      "additions": 54,
+      "deletions": 0,
+      "changeType": "ADDED"
+    }
+  ],
+  "headRefOid": "1da92b93ebc9c71fb6d7448fcaa6c65bef3c392e",
+  "number": 413,
+  "reviewDecision": "REVIEW_REQUIRED",
+  "state": "OPEN",
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T04:15:58Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38680458119/job/116243575133",
+      "name": "Backend suite is collectable",
+      "startedAt": "2026-10-15T04:14:51Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T04:22:02Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38680458119/job/116243575246",
+      "name": "Backend known-failure non-regression gate",
+      "startedAt": "2026-10-15T04:14:52Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T04:16:52Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38680458119/job/116243575000",
+      "name": "Frontend component tests",
+      "startedAt": "2026-10-15T04:14:51Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T04:16:35Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/rianray2012-coder/EquineSync-V5/actions/runs/38680458119/job/116243575212",
+      "name": "Frontend build",
+      "startedAt": "2026-10-15T04:14:51Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "StatusContext",
+      "context": "Vercel",
+      "startedAt": "2026-10-15T04:16:01Z",
+      "state": "SUCCESS",
+      "targetUrl": "https://vercel.com/equine-sync/equine-sync-v5/6roE6MTgUr3fQPJuyqyYmXTipcBf"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T04:16:02Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://vercel.com/github",
+      "name": "Vercel Preview Comments",
+      "startedAt": "2026-10-15T04:16:02Z",
+      "status": "COMPLETED",
+      "workflowName": ""
+    }
+  ],
+  "url": "https://github.com/rianray2012-coder/EquineSync-V5/pull/413",
+  "retrieved_at_utc": "2026-10-15T04:29:46.673124+00:00"
+}

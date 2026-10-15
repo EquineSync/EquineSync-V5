@@ -189,6 +189,46 @@ SUBSCRIPTION_VIEW_FIELDS = ("id", "barn_id", "owner_user_id", "plan_tier_code", 
                             "apple_product_id", "dunning_stage", "created_at", "updated_at")
 SUBSCRIPTION_PROJECTION = _inclusion(SUBSCRIPTION_VIEW_FIELDS)
 
+# --- support tickets: who asked -------------------------------------------------------------------
+#
+# ADM-004 / P01-B (APG-00 finding S5, E-07-6). The one live intake path, ``POST /api/support/tickets``
+# (routes/support.py, the pilot support form), stores the requester as ``submitter_user_id``; the admin
+# support roster and detail read that same field. The account view used to join on three names that
+# no writer sets, so a person's tickets never appeared on their account. Older rows may still carry one
+# of the legacy names below; they are read here, never written. When a row carries more than one of
+# these fields the canonical one decides: a ticket belongs to exactly one requester.
+TICKET_REQUESTER_FIELD = "submitter_user_id"
+TICKET_REQUESTER_LEGACY_FIELDS = ("user_id", "created_by_user_id", "requester_user_id")
+TICKET_REQUESTER_FIELDS = (TICKET_REQUESTER_FIELD,) + TICKET_REQUESTER_LEGACY_FIELDS
+TICKET_LIMIT = 200
+
+
+def ticket_requester_id(ticket: Dict[str, Any]) -> Optional[str]:
+    """The user id a ticket belongs to: the canonical field, else the first legacy field that is set."""
+    for field in TICKET_REQUESTER_FIELDS:
+        value = (ticket or {}).get(field)
+        if value:
+            return str(value)
+    return None
+
+
+async def tickets_for_user(db, user_id: str) -> List[Dict[str, Any]]:
+    """Every support ticket this person asked for, each once, whichever intake path wrote it.
+
+    The query matches any requester field. The cursor is scanned and a row kept only if
+    ``ticket_requester_id`` resolves to this person, so a row whose canonical field names someone
+    else is not theirs even if a legacy field says otherwise. The scan stops once TICKET_LIMIT
+    eligible tickets are collected or the cursor is exhausted: rows that belong to someone else
+    never consume the limit (Codex R-413-01)."""
+    out: List[Dict[str, Any]] = []
+    async for row in db.support_tickets.find({"$or": [{f: user_id} for f in TICKET_REQUESTER_FIELDS]},
+                                             {"_id": 0}):
+        if ticket_requester_id(row) == user_id:
+            out.append(row)
+            if len(out) >= TICKET_LIMIT:
+                break
+    return out
+
 
 async def account_view(db, user_id: str) -> Optional[Dict[str, Any]]:
     user = await db.users.find_one({"id": user_id}, ACCOUNT_PROJECTION)
@@ -205,9 +245,7 @@ async def account_view(db, user_id: str) -> Optional[Dict[str, Any]]:
     invoices = await db.provider_invoices.find(
         {"$or": [{"provider_user_id": user_id}, {"owner_user_id": user_id}, {"billed_user_id": user_id}]},
         {"_id": 0}).to_list(500)
-    tickets = await db.support_tickets.find(
-        {"$or": [{"user_id": user_id}, {"created_by_user_id": user_id}, {"requester_user_id": user_id}]},
-        {"_id": 0}).to_list(200)
+    tickets = await tickets_for_user(db, user_id)
     removals = await db[hlg.REMOVAL_COLLECTION].find(
         {"$or": [{"target_user_id": user_id}, {"initiated_by_user_id": user_id}, {"owner_user_id": user_id}]},
         {"_id": 0}).to_list(200)
