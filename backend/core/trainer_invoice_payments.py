@@ -96,7 +96,10 @@ async def apply_event(db, event):
     if not row: return events.STATUS_FAILED,'trainer_invoice_missing',invoice_id
     command = row.get('financial_command') or {}
     exact_pending = command.get('kind') == 'checkout' and meta.get('financial_command_id') == command.get('id') and row.get('stripe_checkout_session_id') == obj.get('id')
-    if meta.get('trainer_program_id')!=row.get('trainer_program_id') or meta.get('trainer_user_id')!=row.get('issuer_payee_user_id') or not (commands.webhook_matches(row,obj) or exact_pending):
+    # A receipt failure can follow expiry's session clear. Recover only the exact
+    # expired attempt and claim; the matcher also requires expired/unpaid status.
+    expired_retry = event.get('type') == 'checkout.session.expired' and meta.get('financial_command_id') == command.get('id')
+    if meta.get('trainer_program_id')!=row.get('trainer_program_id') or meta.get('trainer_user_id')!=row.get('issuer_payee_user_id') or not (commands.webhook_matches(row,obj,expired=expired_retry) or exact_pending):
         return events.STATUS_FAILED,'trainer_invoice_binding_mismatch',invoice_id
     if obj.get('amount_total') != row.get('amount_charged_cents') or str(obj.get('currency','')).lower()!='usd':
         return events.STATUS_FAILED,'trainer_invoice_amount_mismatch',invoice_id

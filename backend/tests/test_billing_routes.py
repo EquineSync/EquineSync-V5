@@ -69,9 +69,9 @@ def test_invoice_create_list_pay_roundtrip():
     assert lst.status_code == 200
     assert any(x["id"] == iid for x in lst.json())
 
-    # pay flips status -> paid and stamps paid_at
+    # Legacy body-less pay cannot bypass the reviewed evidence workflow.
     paid = requests.post(f"{API}/invoices/{iid}/pay", headers=h, timeout=30)
-    assert paid.status_code == 200, paid.text
-    body = paid.json()
-    assert body["status"] == "paid"
-    assert body.get("paid_at")
+    assert paid.status_code == 409, paid.text
+    rows = requests.get(f"{API}/invoices", headers=h, timeout=30).json()
+    current = next(row for row in rows if row["id"] == iid)
+    assert current["status"] == "open" and not current.get("paid_at")

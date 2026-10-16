@@ -181,7 +181,7 @@ WORK_TICKET_CANDIDATE_TEMPLATE = {
 VOICE_REVIEW_BOUNDARY_TEMPLATE = {
     "candidate_status": "review_required",
     "requires_human_confirmation": True,
-    "hands_free_capture_supported": True,
+    "hands_free_capture_supported": False,
     "official_work_ticket_save_allowed_after_review": True,
     "official_training_note_save_allowed": False,
     "participant_notification_allowed": False,
@@ -369,7 +369,7 @@ def output_schema_hint(source_type: str) -> str:
             "source_category": "voice_transcript",
             **COMMON_REVIEW_FIELDS,
             "voice_capture_context": {
-                "hands_free": True,
+                "hands_free": None,
                 "screen_locked_or_multitasking": None,
                 "source_quality": None,
             },
@@ -595,6 +595,14 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
         if not isinstance(parsed.get("draft_reconciliation_questions"), list):
             parsed["draft_reconciliation_questions"] = []
     if source_type == "voice_transcript":
+        # This intake receives transcript text/documents, not authenticated
+        # microphone or device-state evidence. Model claims cannot prove capture.
+        context = parsed.get("voice_capture_context")
+        parsed["voice_capture_context"] = {
+            "hands_free": None,
+            "screen_locked_or_multitasking": None,
+            "source_quality": context.get("source_quality") if isinstance(context, dict) else None,
+        }
         for key in [
             "draft_tasks",
             "draft_work_ticket_candidates",
@@ -618,7 +626,7 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
         voice_boundary = dict(VOICE_REVIEW_BOUNDARY_TEMPLATE)
         voice_boundary.update(parsed["voice_review_boundary"])
         voice_boundary["requires_human_confirmation"] = True
-        voice_boundary["hands_free_capture_supported"] = True
+        voice_boundary["hands_free_capture_supported"] = False
         voice_boundary["official_work_ticket_save_allowed_after_review"] = True
         voice_boundary["official_training_note_save_allowed"] = False
         voice_boundary["participant_notification_allowed"] = False
@@ -731,6 +739,10 @@ class AIStorageClient:
         return StoredSourceBytes(bytes_value=response["Body"].read(), mime_type=mime_type)
 
 
+class AIProviderResultNotReady(RuntimeError):
+    """A provider refusal or unfinished result must never become a usable draft."""
+
+
 class OpenAIDraftExtractor:
     """OpenAI-backed extractor. Tests should inject a fake extractor."""
 
@@ -789,6 +801,21 @@ class OpenAIDraftExtractor:
             return response.json()
 
     def _parse_output(self, response: Dict[str, Any], *, source_type: str) -> Dict[str, Any]:
+        # Check provider metadata before accepting even syntactically complete JSON.
+        # Metadata-free payloads remain supported for existing local parser callers.
+        if (
+            ("status" in response and response["status"] != "completed")
+            or response.get("error")
+            or response.get("incomplete_details")
+        ):
+            raise AIProviderResultNotReady("AI provider response is not complete")
+        for item in response.get("output") or []:
+            if "status" in item and item["status"] != "completed":
+                raise AIProviderResultNotReady("AI provider output is not complete")
+            for content in item.get("content") or []:
+                if content.get("type") == "refusal":
+                    raise AIProviderResultNotReady("AI provider refused the extraction")
+
         text = response.get("output_text") or ""
         if not text:
             for item in response.get("output") or []:
@@ -870,6 +897,9 @@ class OpenAIDraftExtractor:
                 filename=filename,
             )
             return self._with_fallback_metadata(parsed, attempted_methods)
+        except AIProviderResultNotReady:
+            # A refusal/incomplete response is not a PDF readability failure.
+            raise
         except Exception:
             pass
 
@@ -887,6 +917,8 @@ class OpenAIDraftExtractor:
                     text=text,
                 )
                 return self._with_fallback_metadata(parsed, attempted_methods)
+            except AIProviderResultNotReady:
+                raise
             except Exception:
                 pass
 
@@ -904,6 +936,8 @@ class OpenAIDraftExtractor:
                     page_image_urls=page_images,
                 )
                 return self._with_fallback_metadata(parsed, attempted_methods)
+            except AIProviderResultNotReady:
+                raise
             except Exception:
                 pass
 

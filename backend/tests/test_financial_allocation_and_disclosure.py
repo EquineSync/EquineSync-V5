@@ -60,7 +60,8 @@ def test_legacy_partial_or_processor_evidence_requires_review_before_new_journal
 def body(**extra):
     return {'request_id': 'allocation-one', 'kind': 'external_payment', 'amount_cents': 3000,
             'reason': 'Reviewed bank receipt', 'evidence_reference': 'external-bank-receipt-1',
-            'related_entry_id': None, 'confirmed': True, **extra}
+            'related_entry_id': None, 'confirmed': True,
+            **({'payment_method': 'check', 'received_date': '2026-10-12'} if extra.get('kind', 'external_payment') == 'external_payment' else {}), **extra}
 
 
 def test_standalone_allocation_serializes_and_receipt_does_not_replay(monkeypatch):

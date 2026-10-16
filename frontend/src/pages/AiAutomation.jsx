@@ -184,12 +184,17 @@ const scheduleReviewBoundaryFor = (job) => {
   };
 };
 const isVoiceSource = (sourceType) => sourceType === "voice_transcript";
+const voiceCaptureContextFor = (job) => ({
+  hands_free: "Not verified",
+  screen_locked_or_multitasking: "Not verified",
+  source_quality: draftResultFor(job).voice_capture_context?.source_quality,
+});
 const voiceReviewBoundaryFor = (job) => {
   const boundary = draftResultFor(job).voice_review_boundary;
   return {
     ...(boundary && typeof boundary === "object" && !Array.isArray(boundary) ? boundary : {}),
     candidate_status: boundary?.candidate_status || "review_required",
-    hands_free_capture_supported: true,
+    hands_free_capture_supported: false,
     official_work_ticket_save_allowed_after_review: true,
     official_training_note_save_allowed: false,
     participant_notification_allowed: false,
@@ -312,16 +317,16 @@ const sourceLanePreviewFor = (job) => {
   if (job.source_type === "voice_transcript") {
     return {
       testId: `ai-draft-expanded-voice-capture-${job.id}`,
-      title: "Voice Capture Draft",
+      title: "Voice Transcript Draft",
       items: [
-        ["Capture context", result.voice_capture_context],
+        ["Capture context", voiceCaptureContextFor(job)],
         ["Action summary", result.voice_action_summary],
         ["Work-ticket candidates", result.draft_work_ticket_candidates],
         ["Inventory candidates", result.draft_inventory_candidates],
         ["Invoice candidates", result.draft_invoice_candidates],
         ["Schedule candidates", result.draft_schedule_candidates],
         ["Training notes", result.draft_training_notes],
-        ["Voice boundary", result.voice_review_boundary],
+        ["Voice boundary", voiceReviewBoundaryFor(job)],
       ],
     };
   }
@@ -1262,7 +1267,7 @@ function AiWorkspace({ recoveryUser }) {
                     <div className="min-w-0 flex-1">
                       <div className="label-eyebrow-muted mb-1">Voice Review Boundary</div>
                       <div className="text-[13px] text-equine-inkMuted leading-relaxed" data-testid={`ai-voice-hands-free-copy-${job.id}`}>
-                        Voice-note AI can turn hands-free barn notes into draft work tickets, task notes, inventory notes, training notes, invoice notes, and schedule ideas for human review.
+                        Paste a transcript to create draft work tickets, task notes, inventory notes, training notes, invoice notes, and schedule ideas for human review. Audio recording is not available here.
                       </div>
                       <div className="text-[12.5px] text-equine-inkMuted leading-relaxed mt-2" data-testid={`ai-voice-no-send-mutation-copy-${job.id}`}>
                         Voice drafts cannot send participant messages, change calendars, mark payment status, finalize invoices, or make medical or safety decisions.
@@ -1557,6 +1562,11 @@ function AiWorkspace({ recoveryUser }) {
                   </div>
                 </div>
               </div>
+              {isVoiceSource(job.source_type) && (
+                <p className="mt-4 mb-2 text-[12.5px] text-equine-inkMuted" data-testid={`ai-voice-original-draft-warning-${job.id}`}>
+                  Original AI draft. Capture claims below are unverified; this transcript does not establish that hands-free or screen-locked recording occurred.
+                </p>
+              )}
               <pre className="max-h-[320px] overflow-auto rounded-lg bg-equine-navy text-equine-platinum/85 p-4 text-[12px] leading-relaxed whitespace-pre-wrap" data-testid={`ai-draft-result-${job.id}`}>
                 {jsonPreview(job.draft_result || { error_code: job.error_code || "pending" })}
               </pre>

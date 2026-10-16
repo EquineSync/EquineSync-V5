@@ -81,3 +81,40 @@ test('a failed display refresh after acceptance cannot lead to a repeated exact 
   fireEvent.click(screen.getByText('Submit'));await screen.findByText(/exact action was already recorded/);
   expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+function PaymentHarness() {
+  const [form, setForm] = useState({ evidence_reference: "check-already-recorded", amount_cents: "10000" });
+  const editor = useRegisteredEditor({ adapter: "financial_reconciliation", subjectId: "invoice-1", recordId: "invoice-1", form, setForm, emptyForm: {}, label: "Payment", onSuccess: done });
+  return <><input aria-label="Payment evidence" value={form.evidence_reference || ""} onChange={event => setForm({ ...form, evidence_reference: event.target.value })} /><output>{form.amount_cents}</output><p>{editor.error}</p><p>{editor.pending ? "payment pending" : "payment clear"}</p><button onClick={() => editor.execute("adjust", form)}>Record payment</button><button onClick={editor.check}>Check payment</button></>;
+}
+
+test("duplicate payment rejection retains editable recovery input and corrected reference gets a fresh command", async () => {
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "editor_command_rejected", message: "Payment evidence must identify one unique payment." } } } });
+  api.post.mockImplementationOnce((url, body) => Promise.resolve({ data: { state: "completed", request_id: body.request_id, adapter: "financial_reconciliation", action: "adjust", result: { ok: true } } }));
+  render(<PaymentHarness />); fireEvent.click(screen.getByText("Record payment"));
+  await screen.findByText("Payment evidence must identify one unique payment.");
+  expect(screen.getByText("payment clear")).toBeInTheDocument();
+  expect(screen.getByLabelText("Payment evidence")).toHaveValue("check-already-recorded");
+  expect(recovery.preserve).toHaveBeenLastCalledWith(expect.objectContaining({ form: { evidence_reference: "check-already-recorded", amount_cents: "10000" }, pendingCreate: null }));
+  expect(recovery.complete).not.toHaveBeenCalled();
+  const rejected = api.post.mock.calls[0][1].request_id;
+  fireEvent.change(screen.getByLabelText("Payment evidence"), { target: { value: "different-check" } });
+  fireEvent.click(screen.getByText("Record payment"));
+  await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(api.post).toHaveBeenCalledTimes(2);
+  expect(api.post.mock.calls[1][1].request_id).not.toBe(rejected);
+  expect(api.post.mock.calls[1][1].data).toEqual({ evidence_reference: "different-check", amount_cents: "10000" });
+  expect(api.get).not.toHaveBeenCalled();
+});
+
+test("duplicate rejection cannot clear an interrupted draft if preserving the cleared marker fails", async () => {
+  recovery.preserve.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("Local storage interrupted"));
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "editor_command_rejected", message: "Payment evidence must identify one unique payment." } } } });
+  render(<PaymentHarness />); fireEvent.click(screen.getByText("Record payment"));
+  await screen.findByText("Payment evidence must identify one unique payment.");
+  expect(screen.getByText("payment pending")).toBeInTheDocument();
+  expect(screen.getByLabelText("Payment evidence")).toHaveValue("check-already-recorded");
+  api.get.mockRejectedValue({ response: { status: 404, data: { detail: { code: "editor_receipt_unknown", message: "Keep this input held." } } } });
+  fireEvent.click(screen.getByText("Record payment")); await screen.findByText("Keep this input held.");
+  expect(api.post).toHaveBeenCalledTimes(1); expect(recovery.complete).not.toHaveBeenCalled();
+});
