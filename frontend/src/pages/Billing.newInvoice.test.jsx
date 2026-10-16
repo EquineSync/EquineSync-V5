@@ -17,7 +17,7 @@ import { api } from "../lib/api";
 import { toast } from "sonner";
 import Billing from "./Billing";
 
-const today = new Date().toISOString().slice(0, 10);
+const today = new Intl.DateTimeFormat("sv-SE").format(new Date());
 let invoices = [];
 let quickItems = [];
 
