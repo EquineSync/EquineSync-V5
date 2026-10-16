@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import useRegisteredEditor from "./useRegisteredEditor";
+import useRegisteredEditor, { REVIEW_REQUIRED } from "./useRegisteredEditor";
 
 export default function useFinanceEditor(options) {
   const [baseVersion, setBaseVersion] = useState("loading");
@@ -26,7 +26,14 @@ export default function useFinanceEditor(options) {
     }
   }, [options.adapter, options.subjectId, options.recordId]);
   const editor = useRegisteredEditor({ ...options, retainOnSuccess: typeof options.retainOnSuccess === "boolean" ? () => options.retainOnSuccess : options.retainOnSuccess, baseVersion, setBaseVersion,
-    onRestore: (saved) => { restored.current = true; options.onRestore?.(saved); },
+    onRestore: (saved) => {
+      restored.current = true; options.onRestore?.(saved);
+      if (saved.baseVersion === REVIEW_REQUIRED) editorRef.current?.setError("Review the current saved information before trying again.");
+    },
+    onRejected: () => {
+      restored.current = true; setSourceReview(null);
+      options.onRestore?.({ form: options.form, baseVersion: REVIEW_REQUIRED });
+    },
     onSuccess: async (...args) => {
       await options.onSuccess?.(...args);
       restored.current = false;
