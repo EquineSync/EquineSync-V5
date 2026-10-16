@@ -554,3 +554,28 @@ def test_exact_queued_care_command_is_bound_and_retained_for_handoff_recovery():
     assert put(c, opened, encrypted(opened, {"check_type": "general", "submission": {**command, "path": "/horse-ledger/other/daily-checks"}})).status_code == 422
     assert put(c, opened, encrypted(opened, {"check_type": "general", "submission": command})).status_code == 200
     assert c.delete(f'/api/recovery-drafts/{opened["draft_id"]}', params={"expected_revision": 1}).status_code == 409
+
+
+def test_invoice_aging_review_token_roundtrips_privately_with_exact_pending_body():
+    c, db, _ = client()
+    db.invoices.rows.append({"id": "one", "barn_id": "barn"})
+    opened = open_draft(c, "invoice_send_attempts")
+    payload = {"attempts": {"one": {"request_id": "exact-send", "issue_date": "2026-10-16", "due_date": "2026-11-01", "aging_basis_version": "a" * 64}}}
+    assert put(c, opened, encrypted(opened, payload)).status_code == 200
+    restored = open_draft(c, "invoice_send_attempts")
+    snap = restored["snapshot"]
+    plain = AESGCM(recovery.unb64(restored["key_b64"])).decrypt(recovery.unb64(snap["nonce_b64"]), recovery.unb64(snap["ciphertext_b64"]), recovery.canonical({**restored["binding"], "revision": 1}))
+    assert json.loads(plain) == payload
+    assert "a" * 64 not in json.dumps(db[recovery.COLLECTION].rows)
+    assert c.delete(f'/api/recovery-drafts/{opened["draft_id"]}', params={"expected_revision": 1}).status_code == 409
+    assert db.invoices.rows == [{"id": "one", "barn_id": "barn"}]
+
+
+@pytest.mark.parametrize("token", [None, 123, "a" * 63, "a" * 65, "A" * 64, "g" * 64])
+def test_invoice_aging_recovery_rejects_malformed_review_token(token):
+    c, db, _ = client()
+    db.invoices.rows.append({"id": "one", "barn_id": "barn"})
+    opened = open_draft(c, "invoice_send_attempts")
+    payload = {"attempts": {"one": {"request_id": "exact-send", "aging_basis_version": token}}}
+    assert put(c, opened, encrypted(opened, payload)).status_code == 422
+    assert db[recovery.COLLECTION].rows[0]["snapshot"] is None

@@ -1,4 +1,5 @@
 from core.trainer_billing_authority import pricing_disclosure
+from core.invoice_aging import project, setting_basis
 """Personal dashboard totals and privacy; no external services or effects."""
 from datetime import date
 from types import SimpleNamespace
@@ -69,12 +70,14 @@ def test_totals_use_every_scoped_invoice_and_per_invoice_fee_not_aggregate_fee()
 def test_overdue_calendar_day_and_program_groups():
     rows = [invoice(total=100, due_date="2026-10-12"), invoice(total=20, due_date="2026-10-13"),
             invoice(total=10, created_by_user_id="trainer", created_by_role="trainer", issuer_kind="trainer_program", accepted_pricing_disclosure=pricing_disclosure(1000,"USD"), trainer_program_id="trainer", financial_ledger={"version":"invoice-allocation-ledger-v1","currency":"USD","issued_cents":1000,"entries":[]}, due_date="2026-10-14")]
+    rows = [{**row, "aging_projection": project(row, setting_basis("barn", {"timezone": "America/Chicago"}), report_day=DAY)} for row in rows]
     result = summarize_invoices(rows, barn_id="barn", as_of=DAY)
     facility, trainer = result["groups"]
     assert facility["amount_due_cents"] == 12700
     assert facility["overdue_cents"] == 10500
     assert facility["next_due_date"] == "2026-10-12"
     assert trainer["issuer_id"] == "trainer" and trainer["amount_due_cents"] == 1200
+    assert trainer["overdue_cents"] is None and trainer["aging_status"] == "unavailable"
 
 
 @pytest.mark.parametrize("status", ["paid", "void", "refunded", "partially_refunded"])

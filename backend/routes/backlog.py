@@ -20,7 +20,7 @@ from core import automation_visibility as automation_access
 from core import minor_communication as minor_comms
 from core.permissions import ADMIN_ROLES, STAFF_ROLES, can, require_capability, require_permission
 from core import launch_migrations
-from core import barn_scope, billing_access
+from core import barn_scope, billing_access, invoice_aging
 from storage import build_key, get_provider, validate_upload
 
 
@@ -63,13 +63,17 @@ def _expense_report_rows(records):
     return rows
 
 
-def _financial_report_summary(invoices, expenses, *, as_of, truncated=False):
+def _financial_report_summary(invoices, expenses, *, as_of=None, truncated=False):
+    # Return the same selected calendar projection used by each total; never
+    # mutate persisted rows or label a historical report day as live now.
+    invoices = [{**row, "aging_projection": invoice_aging.for_report(row.get("aging_projection"), as_of)} for row in invoices]
     keys = ("issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents",
             "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents")
     groups = {}; held = int(truncated)
     def group(currency):
         return groups.setdefault(currency, {"currency": currency, **{k: 0 for k in keys},
-            "overdue_service_amount_cents": 0, "expense_amount_cents": 0, "invoice_count": 0})
+            "overdue_service_amount_cents": 0, "expense_amount_cents": 0, "invoice_count": 0,
+            "aging_status": "ready", "aging_review_count": 0, "aging_bases": []})
     for row in invoices:
         if row.get("status") in {"draft", "void", "credit"}: continue
         if row.get("collection_hold") or any(type(row.get(k)) is not int or row[k] < 0 or row[k] > _REPORT_MAX_CENTS for k in keys):
@@ -77,16 +81,25 @@ def _financial_report_summary(invoices, expenses, *, as_of, truncated=False):
         g = group(row["currency"]); g["invoice_count"] += 1
         for k in keys: g[k] += row[k]
         if row["remaining_service_amount_cents"]:
-            try: overdue = row.get("status") == "overdue" or date.fromisoformat(row.get("due_date") or "") < as_of
-            except ValueError: held += 1; continue
-            if overdue: g["overdue_service_amount_cents"] += row["remaining_service_amount_cents"]
+            aging = invoice_aging.for_report(row.get("aging_projection"), as_of)
+            basis = invoice_aging.aging_bases([{"aging_projection": aging}])[0]
+            if basis not in g["aging_bases"]: g["aging_bases"].append(basis)
+            if aging.get("state") not in {"current", "due", "past_due"}:
+                g["aging_status"] = "unavailable"; g["aging_review_count"] += 1
+            elif aging["state"] == "past_due":
+                g["overdue_service_amount_cents"] += row["remaining_service_amount_cents"]
     for row in expenses:
         if row.get("collection_hold"): held += 1; continue
         group(row["currency"])["expense_amount_cents"] += row["amount_cents"]
     if any(abs(v) > _REPORT_MAX_CENTS for g in groups.values() for k,v in g.items() if k.endswith("_cents")): held += 1
     if not groups and not held: group("USD")
+    for g in groups.values():
+        if g["aging_review_count"]: g["overdue_service_amount_cents"] = None
     return {"status": "review_required" if held else "ready", "groups": [] if held else list(groups.values()),
-            "review_required_count": held, "as_of_date": as_of.isoformat(), "profit_loss_available": False,
+            "review_required_count": held, "as_of_date": as_of.isoformat() if as_of else None,
+            "as_of_instant": datetime.now(timezone.utc).isoformat(),
+            "clock_basis": "explicit_report_calendar_date" if as_of is not None else "server_instant",
+            "aging_bases": invoice_aging.aging_bases(invoices), "profit_loss_available": False,
             "invoice_rows": invoices, "expense_rows": expenses,
             "message": "Issued service amounts, recorded payments and expenses are separate measures; no profit or processor settlement is inferred."}
 
@@ -2906,7 +2919,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         require_permission(user, "reporting:read")
         from core.financial_report_projection import financial_read_allowed, invoice_report_rows
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
-        try: as_of = date.fromisoformat(as_of_date) if as_of_date else datetime.now(timezone.utc).date()
+        try: as_of = date.fromisoformat(as_of_date) if as_of_date else None
         except ValueError: raise HTTPException(422, "Use a valid report date.") from None
         financial = {"status": "not_authorized", "groups": [], "profit_loss_available": False}
         if financial_read_allowed(user):

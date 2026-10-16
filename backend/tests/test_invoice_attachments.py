@@ -7,6 +7,7 @@ from copy import deepcopy
 from unittest.mock import AsyncMock
 from uuid import uuid4
 import httpx
+from invoice_aging_client import ReviewedInvoiceAsyncClient
 import pytest
 from fastapi import FastAPI
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -35,7 +36,7 @@ def scenario(monkeypatch, fn):
         app=FastAPI();app.include_router(recovery_router(db=db,get_current_user=lambda:actor),prefix='/api')
         app.include_router(billing_router(db=db,get_current_user=lambda:actor,list_collection=None,clean=lambda d:{k:v for k,v in d.items() if k!='_id'},new_id=lambda:uuid4().hex),prefix='/api')
         try:
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test') as c:await fn(c,db,actor,notices)
+            async with ReviewedInvoiceAsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test') as c:await fn(c,db,actor,notices)
         finally:await mongo.drop_database(db.name);mongo.close()
     asyncio.run(run())
 

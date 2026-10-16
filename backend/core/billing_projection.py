@@ -204,7 +204,7 @@ def project_rows(rows, *, linked_credit_ids=()):
     )} for row in rows]
 
 
-async def enrich_invoices(db, rows):
+async def enrich_invoices(db, rows, *, now=None, report_day=None):
     """Load only linked credit evidence for already-scoped invoices.
 
     Do not return credit parties/amounts; a linked adjustment that no longer
@@ -223,7 +223,8 @@ async def enrich_invoices(db, rows):
             target = next((row for row in rows if row.get('id') == credit['credit_for_invoice_id'] and row.get('barn_id', 'primary') == barn_id), {})
             exact = [entry for entry in (target.get('financial_ledger') or {}).get('entries', []) if entry.get('kind') == 'credit' and entry.get('credit_note_id') == credit.get('id') and entry.get('credit_note_identity') == credit_note_identity(credit)]
             if len(exact) != 1: linked.add((barn_id, credit['credit_for_invoice_id']))
-    return project_rows(rows, linked_credit_ids=linked)
+    from core.invoice_aging import enrich
+    return await enrich(db, project_rows(rows, linked_credit_ids=linked), now=now, report_day=report_day)
 
 
 def project_provider_invoice(row):
