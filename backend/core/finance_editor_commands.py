@@ -174,6 +174,15 @@ def _register_action(router, db, get_current_user, adapter, action, route):
         if adapter == 'financial_disclosure' and action == 'revoke':
             if not await db.financial_disclosure_grants.find_one(barn_filter(user, {'id': parsed.target_id, 'invoice_id': context['record_id']}), {'_id': 0, 'id': 1}): raise HTTPException(409, 'The disclosure does not belong to this invoice')
         elif context.get('record_id') and parsed.target_id != context['record_id']: raise HTTPException(409, 'The action target differs from the editor')
+        if adapter == 'financial_reconciliation':
+            # Reject missing/invalid evidence before a new outer command becomes pending.
+            # Completed historical commands are replayed before this preflight.
+            from core.financial_journal import external_payment_metadata
+            if action == 'adjust':
+                external_payment_metadata(parsed.payload.model_dump(mode='json'), required=parsed.payload.kind == 'external_payment')
+            elif action == 'reconcile_legacy':
+                for entry in parsed.payload.entries:
+                    external_payment_metadata(entry.model_dump(mode='json'))
         expected = await source_records(db, user, context)
         if base_version != version(expected):
             raise HTTPException(409, 'The source changed. Retain your input and review the current record before submitting.')
