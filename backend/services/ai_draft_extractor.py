@@ -181,7 +181,7 @@ WORK_TICKET_CANDIDATE_TEMPLATE = {
 VOICE_REVIEW_BOUNDARY_TEMPLATE = {
     "candidate_status": "review_required",
     "requires_human_confirmation": True,
-    "hands_free_capture_supported": True,
+    "hands_free_capture_supported": False,
     "official_work_ticket_save_allowed_after_review": True,
     "official_training_note_save_allowed": False,
     "participant_notification_allowed": False,
@@ -369,7 +369,7 @@ def output_schema_hint(source_type: str) -> str:
             "source_category": "voice_transcript",
             **COMMON_REVIEW_FIELDS,
             "voice_capture_context": {
-                "hands_free": True,
+                "hands_free": None,
                 "screen_locked_or_multitasking": None,
                 "source_quality": None,
             },
@@ -595,6 +595,14 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
         if not isinstance(parsed.get("draft_reconciliation_questions"), list):
             parsed["draft_reconciliation_questions"] = []
     if source_type == "voice_transcript":
+        # This intake receives transcript text/documents, not authenticated
+        # microphone or device-state evidence. Model claims cannot prove capture.
+        context = parsed.get("voice_capture_context")
+        parsed["voice_capture_context"] = {
+            "hands_free": None,
+            "screen_locked_or_multitasking": None,
+            "source_quality": context.get("source_quality") if isinstance(context, dict) else None,
+        }
         for key in [
             "draft_tasks",
             "draft_work_ticket_candidates",
@@ -618,7 +626,7 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
         voice_boundary = dict(VOICE_REVIEW_BOUNDARY_TEMPLATE)
         voice_boundary.update(parsed["voice_review_boundary"])
         voice_boundary["requires_human_confirmation"] = True
-        voice_boundary["hands_free_capture_supported"] = True
+        voice_boundary["hands_free_capture_supported"] = False
         voice_boundary["official_work_ticket_save_allowed_after_review"] = True
         voice_boundary["official_training_note_save_allowed"] = False
         voice_boundary["participant_notification_allowed"] = False

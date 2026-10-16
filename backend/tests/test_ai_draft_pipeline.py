@@ -969,9 +969,9 @@ def test_pilot_extraction_schemas_cover_busy_barn_draft_lanes_without_new_author
     assert "invoice_finalization" in invoice_schema["blocked_actions"]
 
     voice_schema = json.loads(output_schema_hint("voice_transcript"))
-    assert voice_schema["voice_capture_context"]["hands_free"] is True
+    assert voice_schema["voice_capture_context"]["hands_free"] is None
     assert voice_schema["voice_action_summary"]["requires_follow_up_review"] is True
-    assert voice_schema["voice_review_boundary"]["hands_free_capture_supported"] is True
+    assert voice_schema["voice_review_boundary"]["hands_free_capture_supported"] is False
     assert voice_schema["voice_review_boundary"]["official_work_ticket_save_allowed_after_review"] is True
     assert voice_schema["voice_review_boundary"]["official_training_note_save_allowed"] is False
     assert voice_schema["voice_review_boundary"]["participant_notification_allowed"] is False
@@ -1327,7 +1327,7 @@ def test_voice_transcript_normalization_keeps_hands_free_drafts_review_only():
     voice_boundary = parsed["voice_review_boundary"]
     assert voice_boundary["candidate_status"] == "ready"
     assert voice_boundary["requires_human_confirmation"] is True
-    assert voice_boundary["hands_free_capture_supported"] is True
+    assert voice_boundary["hands_free_capture_supported"] is False
     assert voice_boundary["official_work_ticket_save_allowed_after_review"] is True
     assert voice_boundary["official_training_note_save_allowed"] is False
     assert voice_boundary["participant_notification_allowed"] is False
