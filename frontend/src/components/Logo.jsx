@@ -6,9 +6,9 @@ import horseFrostSquare from "../assets/brand/icon_horse_frost_square.png";
 import horseDarkSquare from "../assets/brand/icon_horse_dark_square.png";
 
 /**
- * Official Equine-Sync brand mark (Phase 8B).
+ * Official EquineSync brand mark (Phase 8B).
  * Running-horse icon (frost-on-transparent for dark surfaces, graphite+lilac for light)
- * paired with a CSS-composed "Equine-Sync" wordmark — "Sync" in Smoky Lilac.
+ * paired with a CSS-composed "EquineSync" wordmark — "Sync" in Smoky Lilac.
  *
  * API preserved from the previous placeholder: `size`, `withText`, `onNavy`.
  * Added (additive, optional): `variant` ('horizontal' | 'icon'), `tone` ('dark' | 'light').
@@ -38,7 +38,7 @@ export const Logo = ({
   const iconEl = (
     <img
       src={iconSrc}
-      alt="Equine-Sync"
+      alt="EquineSync"
       style={{ height: size, width: "auto" }}
       className="object-contain shrink-0 select-none transition-opacity duration-300 group-hover/logo:opacity-80"
       draggable={false}
@@ -70,8 +70,8 @@ export const Logo = ({
     >
       {iconEl}
       <div className="leading-none">
-        <div className="font-display tracking-wide whitespace-nowrap" style={{ fontSize: wordmarkSize }}>
-          <span style={{ color: equineColor }}>Equine-</span>
+        <div className="font-display tracking-wide whitespace-nowrap" style={{ fontSize: wordmarkSize, textTransform: "none" }}>
+          <span style={{ color: equineColor }}>Equine</span>
           <span style={{ color: syncColor }}>Sync</span>
         </div>
         {withTagline && (

@@ -81,7 +81,7 @@ export default function AdminSidebar({ user }) {
       >
         {/* Brand block */}
         <div className="px-6 pt-7 pb-5 border-b border-white/5">
-          <div className="text-[10px] tracking-[0.32em] uppercase text-equinesync-lilac">
+          <div className="text-[10px] tracking-[0.32em] text-equinesync-lilac">
             EquineSync
           </div>
           <div className="font-display text-xl tracking-tight text-equinesync-frost mt-1">

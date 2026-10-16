@@ -771,7 +771,7 @@ async def _provision_dev_catalog(db, client) -> None:
             product = await _find_managed_product(client, tier["tier_code"])
             if not product:
                 product = client.v1.products.create({
-                    "name": f"Equine Sync — {tier['name']}",
+                    "name": f"EquineSync — {tier['name']}",
                     "description": tier["description"],
                     "metadata": {
                         "equinesync_managed": "true",

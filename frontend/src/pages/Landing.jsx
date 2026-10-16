@@ -398,7 +398,7 @@ export default function Landing() {
         <div className="max-w-7xl mx-auto px-6 md:px-12 py-20">
           <div className="max-w-3xl mb-12">
             <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderDeep font-semibold mb-4">
-              What EquineSync Offers
+              What <span className="normal-case">EquineSync</span> Offers
             </div>
             <h2 className="font-display text-4xl md:text-5xl font-light text-equine-ink">
               One platform for the work around every horse.

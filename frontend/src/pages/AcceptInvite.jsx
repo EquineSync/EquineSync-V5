@@ -68,7 +68,7 @@ export default function AcceptInvite() {
               Set your password to join the team. We'll walk you through a brief concierge setup so you can hit the ground running.
             </p>
           </div>
-          <div className="text-[11px] tracking-[0.22em] uppercase text-equine-icyLight/55">© EquineSync · Crafted for elite equestrian operations</div>
+          <div className="text-[11px] tracking-[0.22em] uppercase text-equine-icyLight/55">© <span className="normal-case">EquineSync</span> · Crafted for elite equestrian operations</div>
         </div>
       </div>
 
@@ -88,7 +88,7 @@ export default function AcceptInvite() {
 
           {!error && invite && (
             <>
-              <div className="label-eyebrow mb-4">Welcome to {invite.barn?.name || "EquineSync"}</div>
+              <div className="label-eyebrow mb-4">Welcome to {invite.barn?.name || <span className="normal-case">EquineSync</span>}</div>
               <h1 className="font-display text-4xl text-equine-ivory leading-none">Set your password</h1>
               <p className="mt-3 text-equine-silver/70">
                 You've been invited as <span className="text-equine-lilac capitalize">{invite.role.replace('_', ' ')}</span> by <span className="text-equine-ivory">{invite.invited_by_name}</span>.

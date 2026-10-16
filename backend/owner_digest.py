@@ -323,12 +323,12 @@ def _brand_header_html(app_base_url: str, section_label: str) -> str:
     always followed by the CSS wordmark + tagline (renders even if images are blocked)."""
     base = (app_base_url or "").rstrip("/")
     mark = (
-        f'<img class="brand-mark" src="{base}/icon-192.png" width="48" height="48" alt="Equine-Sync" />'
+        f'<img class="brand-mark" src="{base}/icon-192.png" width="48" height="48" alt="EquineSync" />'
         if base else ""
     )
     return (
         f'<div class="brandhead">{mark}'
-        f'<div class="brand"><span class="eq">Equine-</span><span class="sync">Sync</span></div>'
+        f'<div class="brand"><span class="eq">Equine</span><span class="sync">Sync</span></div>'
         f'<div class="tagline">Every Horse. Every Task. In Sync.</div></div>'
         f'<div class="eyebrow">{section_label}</div>'
     )
@@ -348,7 +348,7 @@ def render_digest_html(payload: dict, app_base_url: str = "") -> str:
     settings_url = (app_base_url.rstrip("/") + "/settings") if app_base_url else "/settings"
     parts.append(
         f'<div class="footer">'
-        f'<div class="signoff">Equine-<span class="sync">Sync</span></div>'
+        f'<div class="signoff">Equine<span class="sync">Sync</span></div>'
         f'You receive this digest because your horse is in care at the barn. '
         f'<a class="prefs" href="{settings_url}">Manage preferences</a>.'
         f'</div></div></body></html>'
@@ -357,7 +357,7 @@ def render_digest_html(payload: dict, app_base_url: str = "") -> str:
 
 
 def render_digest_text(payload: dict) -> str:
-    out = ["Equine-Sync", "Every Horse. Every Task. In Sync.", "",
+    out = ["EquineSync", "Every Horse. Every Task. In Sync.", "",
            "Today at the barn", "=" * 32, ""]
     for sec in payload["sections"]:
         out.append(sec["horse_name"].upper())
@@ -410,7 +410,7 @@ async def send_digest_to_owner(db, mailer, owner_user_id: str,
     text = render_digest_text(payload)
     if dry_run:
         return {"sent": False, "reason": "dry_run", "preview": {"html": html, "text": text, "payload": payload}}
-    subject = f"Equine-Sync · Today's update on {'your horses' if payload['horse_count'] > 1 else payload['sections'][0]['horse_name']}"
+    subject = f"EquineSync · Today's update on {'your horses' if payload['horse_count'] > 1 else payload['sections'][0]['horse_name']}"
     resolution = await _resolve_owner_email(db, owner_user_id, "owner_digest")
     if not resolution["deliveries"]:
         return {"sent": False, "reason": (resolution["held"] or [{"reason": "held_no_address"}])[0]["reason"],
@@ -626,7 +626,7 @@ def render_weekly_recap_html(payload: dict, app_base_url: str = "") -> str:
     settings_url = (app_base_url.rstrip("/") + "/settings") if app_base_url else "/settings"
     parts.append(
         f'<div class="footer">'
-        f'<div class="signoff">Equine-<span class="sync">Sync</span></div>'
+        f'<div class="signoff">Equine<span class="sync">Sync</span></div>'
         f'A short Sunday update from the barn. '
         f'<a class="prefs" href="{settings_url}">Manage preferences</a>.'
         f'</div></div></body></html>'
@@ -635,7 +635,7 @@ def render_weekly_recap_html(payload: dict, app_base_url: str = "") -> str:
 
 
 def render_weekly_recap_text(payload: dict) -> str:
-    out = ["Equine-Sync", "Every Horse. Every Task. In Sync.", "",
+    out = ["EquineSync", "Every Horse. Every Task. In Sync.", "",
            "This week at the barn", "=" * 36, ""]
     for sec in payload["sections"]:
         out.append(sec["horse_name"].upper())
@@ -673,7 +673,7 @@ async def send_weekly_recap_to_owner(db, mailer, owner_user_id: str,
     if dry_run:
         return {"sent": False, "reason": "dry_run",
                 "preview": {"html": html, "text": text, "payload": payload}}
-    subject = "Equine-Sync · This week at the barn"
+    subject = "EquineSync · This week at the barn"
     resolution = await _resolve_owner_email(db, owner_user_id, "owner_weekly_recap")
     if not resolution["deliveries"]:
         return {"sent": False, "reason": (resolution["held"] or [{"reason": "held_no_address"}])[0]["reason"],
