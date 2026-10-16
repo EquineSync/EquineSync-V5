@@ -4,21 +4,29 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { FileText, Download } from "lucide-react";
-import { api, fmtDate } from "../lib/api";
+import { api, fmtDate, activeBarn } from "../lib/api";
+
+import {useAuth} from "../context/AuthContext";
+import {useOperationalContext} from "../hooks/useOperationalRecovery";
+import {openProtectedFile} from "../lib/openProtectedFile";
 
 const KIND_LABEL = { vet_report: "Vet report", farrier_report: "Farrier report", lab_result: "Lab result",
   treatment_plan: "Treatment plan", invoice_attachment: "Invoice attachment", other: "Other" };
 
-export default function ProviderDocumentsList({ horseId, testid = "provider-documents-list", title = "Provider reports" }) {
+export default function ProviderDocumentsList(props) {const {user}=useAuth();return <ProviderDocumentsWorkspace key={JSON.stringify([user?.id,activeBarn.get(),props.horseId])} {...props}/>;}
+function ProviderDocumentsWorkspace({horseId,testid="provider-documents-list",title="Provider reports"}) {
   const [data, setData] = useState(null);
+  const scope=useOperationalContext(()=>setData(null));const {capture,requestConfig}=scope;
   const load = useCallback(() => {
+    const current=capture();
     if (!horseId) return;
-    api.get(`/horses/${horseId}/provider-documents`).then((r) => setData(r.data)).catch(() => setData(null));
-  }, [horseId]);
+    api.get(`/horses/${horseId}/provider-documents`,requestConfig).then((r) => {if(current())setData(r.data);}).catch(() => {if(current())setData(null);});
+  }, [horseId,capture,requestConfig]);
   useEffect(() => { load(); }, [load]);
   const open = async (doc) => {
-    try { const r = await api.get(`/horses/${horseId}/provider-documents/${doc.id}/download`); window.open(r.data.url, "_blank", "noopener"); }
-    catch (err) { toast.error(err?.response?.data?.detail || "Could not open the report."); }
+    const current=capture();
+    try { await openProtectedFile(`/horses/${horseId}/provider-documents/${doc.id}/download`,doc.filename,{requestConfig,current}); }
+    catch (err) { if(current())toast.error(err?.response?.data?.detail || "Could not open the report."); }
   };
   if (!data || (data.items || []).length === 0) return null;
   return (

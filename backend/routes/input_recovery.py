@@ -1,0 +1,158 @@
+"""Authenticated private recovery API; no provider or business effects."""
+from typing import Optional, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query, Response
+from pydantic import BaseModel, ConfigDict, Field
+from pymongo.errors import PyMongoError
+
+from core.input_recovery import MAX_BYTES, RecoveryStore, fail
+
+
+class OpenRecovery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    adapter: str = Field(..., min_length=1, max_length=60)
+    subject_id: Optional[str] = Field(None, max_length=200)
+    record_id: Optional[str] = Field(None, max_length=200)
+    source_version: Optional[str] = Field(None, max_length=200)
+    draft_id: Optional[UUID] = None
+
+
+class SaveRecovery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(..., ge=0, le=2**53 - 2, strict=True)
+    write_id: str = Field(..., min_length=6, max_length=128, pattern=r"^[a-zA-Z0-9_.:-]+$")
+    nonce_b64: str = Field(..., min_length=16, max_length=16)
+    ciphertext_b64: str = Field(..., min_length=24, max_length=((MAX_BYTES + 18) // 3) * 4)
+
+
+class RestoreRecovery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(ge=0, le=2**53-2, strict=True)
+
+
+class AttachmentCipher(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    nonce_b64: str = Field(min_length=16, max_length=16)
+    ciphertext_b64: str = Field(min_length=24, max_length=350000)
+
+
+class AttachmentReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    purpose: Literal["task_evidence", "message", "provider_logo"]
+    target_id: str = Field(min_length=1, max_length=200, pattern=r"^[a-zA-Z0-9_.:-]+$")
+
+
+class DispositionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    draft_ids: list[UUID] = Field(max_length=100)
+
+
+def build_router(*, db, get_current_user):
+    router = APIRouter(prefix="/recovery-drafts", tags=["private-input-recovery"])
+    store = RecoveryStore(db)
+
+    async def respond(response, action):
+        response.headers["Cache-Control"] = "no-store, private"
+        response.headers["Pragma"] = "no-cache"
+        try:
+            return await action
+        except PyMongoError:
+            fail(503, "recovery_storage_unavailable", "Private recovery could not be confirmed. Retain your input and retry the same save.")
+
+    @router.post("/open")
+    async def open_recovery(body: OpenRecovery, response: Response, user=Depends(get_current_user)):
+        return await respond(response, store.open(user, body.model_dump(mode="json")))
+
+    @router.get("")
+    async def discover_recovery(response: Response, adapter: str = Query(...), after: Optional[UUID] = Query(None), user=Depends(get_current_user)):
+        return await respond(response, store.discover(user, adapter, str(after) if after else None))
+
+    @router.get("/catalogue")
+    async def catalogue_recovery(response: Response, state: Literal["active", "discarded"] = "active", after: Optional[UUID] = None, user=Depends(get_current_user)):
+        from core.recovery_custody import catalogue
+        return await respond(response, catalogue(db, user, state=state, after=str(after) if after else None))
+
+    @router.post("/dispositions")
+    async def recovery_dispositions(body: DispositionRequest, response: Response, user=Depends(get_current_user)):
+        from core.recovery_custody import disposition_receipts
+        return await respond(response, disposition_receipts(db, user, [str(v) for v in body.draft_ids]))
+
+    @router.get("/{draft_id}/attachments")
+    async def attachment_list(draft_id: UUID, response: Response, after: UUID | None = None, user=Depends(get_current_user)):
+        from core.recovery_attachments import list_files
+        return await respond(response, list_files(db, user, str(draft_id), str(after) if after else None))
+
+    @router.put("/{draft_id}/attachments/{attachment_id}")
+    async def attachment_manifest(draft_id: UUID, attachment_id: UUID, body: AttachmentCipher, response: Response, user=Depends(get_current_user)):
+        from core.recovery_attachments import put_manifest
+        return await respond(response, put_manifest(db, user, str(draft_id), str(attachment_id), body.model_dump()))
+
+    @router.put("/{draft_id}/attachments/{attachment_id}/chunks/{index}")
+    async def attachment_chunk(draft_id: UUID, attachment_id: UUID, index: int, body: AttachmentCipher, response: Response, user=Depends(get_current_user)):
+        from core.recovery_attachments import put_chunk
+        return await respond(response, put_chunk(db, user, str(draft_id), str(attachment_id), index, body.model_dump()))
+
+    @router.get("/{draft_id}/attachments/{attachment_id}/chunks/{index}")
+    async def attachment_read_chunk(draft_id: UUID, attachment_id: UUID, index: int, response: Response, user=Depends(get_current_user)):
+        from core.recovery_attachments import get_chunk
+        return await respond(response, get_chunk(db, user, str(draft_id), str(attachment_id), index))
+
+    @router.post("/{draft_id}/attachments/{attachment_id}/complete")
+    async def attachment_complete(draft_id: UUID, attachment_id: UUID, response: Response, user=Depends(get_current_user)):
+        from core.recovery_attachments import finish
+        return await respond(response, finish(db, user, str(draft_id), str(attachment_id)))
+
+    @router.delete("/{draft_id}/attachments/{attachment_id}")
+    async def attachment_discard(draft_id: UUID, attachment_id: UUID, response: Response, user=Depends(get_current_user)):
+        from core.recovery_attachments import discard
+        return await respond(response, discard(db, user, str(draft_id), str(attachment_id)))
+
+    @router.post("/{draft_id}/attachments/{attachment_id}/message-attachment")
+    async def message_attachment(draft_id: UUID, attachment_id: UUID, response: Response, user=Depends(get_current_user)):
+        from core.recovery_attachments import prepare_message_attachment
+        return await respond(response, prepare_message_attachment(db,user,str(draft_id),str(attachment_id)))
+
+    @router.post("/{draft_id}/attachments/{attachment_id}/reference")
+    async def attachment_reference(draft_id: UUID, attachment_id: UUID, body: AttachmentReference, response: Response, user=Depends(get_current_user)):
+        from core.recovery_attachments import prepare_reference
+        return await respond(response, prepare_reference(db,user,str(draft_id),str(attachment_id),body.purpose,body.target_id))
+
+    @router.get("/{draft_id}/attachments/{attachment_id}/export")
+    async def attachment_export(draft_id: UUID, attachment_id: UUID, user=Depends(get_current_user)):
+        from core.recovery_attachments import raw_file
+        from core.recovery_custody import exportable_row
+        from urllib.parse import quote
+        await exportable_row(db,user,str(draft_id))
+        metadata,content=await raw_file(db,str(draft_id),str(attachment_id))
+        return Response(content,media_type=metadata['type'] or 'application/octet-stream',headers={"Cache-Control":"no-store, private","Content-Disposition":"attachment; filename*=UTF-8''"+quote(metadata['name'])})
+
+    @router.get("/{draft_id}/export")
+    async def export_recovery(draft_id: UUID, response: Response, user=Depends(get_current_user)):
+        from core.recovery_custody import export_draft
+        response.headers["Content-Disposition"] = f'attachment; filename="private-draft-{draft_id}.json"'
+        return await respond(response, export_draft(db, user, str(draft_id)))
+
+    @router.get("/{draft_id}/ai-history")
+    async def historical_ai_review(draft_id: UUID, response: Response, user=Depends(get_current_user)):
+        from core.ai_historical_recovery import historical_review
+        return await respond(response, historical_review(db, user, str(draft_id)))
+
+    @router.post("/{draft_id}/restore")
+    async def restore_recovery(draft_id: UUID, body: RestoreRecovery, response: Response, user=Depends(get_current_user)):
+        from core.recovery_custody import restore_draft
+        return await respond(response, restore_draft(db, user, str(draft_id), body.expected_revision))
+
+    @router.get("/{draft_id}")
+    async def get_recovery(draft_id: UUID, response: Response, user=Depends(get_current_user)):
+        return await respond(response, store.get(str(draft_id), user))
+
+    @router.put("/{draft_id}")
+    async def save_recovery(draft_id: UUID, body: SaveRecovery, response: Response, user=Depends(get_current_user)):
+        return await respond(response, store.save(str(draft_id), user, body.model_dump()))
+
+    @router.delete("/{draft_id}")
+    async def discard_recovery(draft_id: UUID, response: Response, expected_revision: int = Query(..., ge=0), user=Depends(get_current_user)):
+        return await respond(response, store.discard(str(draft_id), user, expected_revision))
+
+    return router

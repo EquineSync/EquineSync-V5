@@ -28,6 +28,7 @@ def clean(doc):
     if not doc:
         return doc
     doc.pop("_id", None)
+    doc.pop("_editor_command_proofs", None)
     return doc
 
 
@@ -53,6 +54,7 @@ USER_SECRET_FIELDS = frozenset({
     "mfa_recovery_hashes",
     "mfa_trusted_devices",
     "session_version",
+    "_editor_command_proofs",
 })
 
 

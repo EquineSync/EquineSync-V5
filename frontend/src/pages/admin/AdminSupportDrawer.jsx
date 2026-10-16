@@ -1,3 +1,5 @@
+import useWorkspaceEditor from "../../hooks/useWorkspaceEditor";
+import CareEditorStatus from "../../components/CareEditorStatus";
 /**
  * AdminSupportDrawer — read + the 3 gated mutations.
  *
@@ -18,83 +20,53 @@ const formatTs = (iso) => {
   catch { return iso; }
 };
 
-export default function AdminSupportDrawer({ ticketRef, open, onClose, onMutated }) {
+export default function AdminSupportDrawer(props) { return props.open ? <AdminSupportBody key={props.ticketRef} {...props}/> : null; }
+function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
   const [note, setNote] = useState("");
   const [assignee, setAssignee] = useState("");
-  const [busy, setBusy] = useState(false);
+  const afterSave=()=>{reload();onMutated?.();};
+  const editor=useWorkspaceEditor({adapter:"admin_support_editor",subjectId:ticketRef,recordId:"note",form:{note},setForm:v=>setNote(v.note||""),label:"Support ticket note",onLock:()=>setData(null),onSuccess:afterSave});
+  const assignment=useWorkspaceEditor({adapter:"admin_support_editor",subjectId:ticketRef,recordId:"assignment",form:{assignee},setForm:v=>setAssignee(v.assignee||""),label:"Support ticket assignment",onSuccess:afterSave});
+  const statusEditor=useWorkspaceEditor({adapter:"admin_support_editor",subjectId:ticketRef,recordId:"status",form:{},setForm:()=>{},label:"Support ticket status",onSuccess:afterSave});
+  const busy=editor.busy || assignment.busy || statusEditor.busy;
+  const held=busy || editor.pending || assignment.pending || statusEditor.pending || editor.locked;
+  const {capture,requestConfig}=editor;
 
   const reload = () => {
     if (!ticketRef) return;
+    const current=capture();
     setLoading(true);
-    api.get(`/admin/portal/support/${ticketRef}`)
-      .then((r) => { setData(r.data); setErr(null); })
-      .catch((e) => setErr(e?.response?.data?.detail || "Could not load ticket."))
-      .finally(() => setLoading(false));
+    api.get(`/admin/portal/support/${ticketRef}`,requestConfig)
+      .then((r) => { if(current()){setData(r.data); setErr(null);} })
+      .catch((e) => {if(current())setErr(e?.response?.data?.detail || "Could not load ticket.");})
+      .finally(() => {if(current())setLoading(false);});
   };
 
   useEffect(() => {
     if (!open || !ticketRef) return;
-    let cancelled = false;
-    api.get(`/admin/portal/support/${ticketRef}`)
-      .then((r) => { if (!cancelled) { setData(r.data); setErr(null); } })
-      .catch((e) => { if (!cancelled) setErr(e?.response?.data?.detail || "Could not load ticket."); })
-      .finally(() => { if (!cancelled) setLoading(false); });
+    let cancelled = false;const current=capture();
+    api.get(`/admin/portal/support/${ticketRef}`,requestConfig)
+      .then((r) => { if (!cancelled && current()) { setData(r.data); setErr(null); } })
+      .catch((e) => { if (!cancelled && current()) setErr(e?.response?.data?.detail || "Could not load ticket."); })
+      .finally(() => { if (!cancelled && current()) setLoading(false); });
     return () => { cancelled = true; };
-  }, [open, ticketRef]);
+  }, [open, ticketRef, capture, requestConfig]);
 
-  const changeStatus = async (next) => {
-    setBusy(true);
-    try {
-      await api.post(`/admin/portal/support/${ticketRef}/status`, { status: next });
-      reload();
-      onMutated && onMutated();
-    } catch (e) {
-      setErr(e?.response?.data?.detail || "Status change failed.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const assign = async () => {
-    setBusy(true);
-    try {
-      await api.post(`/admin/portal/support/${ticketRef}/assign`, {
-        assignee_user_id: assignee.trim() || null,
-      });
-      reload();
-      onMutated && onMutated();
-    } catch (e) {
-      setErr(e?.response?.data?.detail || "Assign failed.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const addNote = async () => {
-    if (!note.trim()) return;
-    setBusy(true);
-    try {
-      await api.post(`/admin/portal/support/${ticketRef}/notes`, { body: note });
-      setNote("");
-      reload();
-      onMutated && onMutated();
-    } catch (e) {
-      setErr(e?.response?.data?.detail || "Add-note failed.");
-    } finally {
-      setBusy(false);
-    }
-  };
+  const changeStatus = async next => statusEditor.execute("status",{status:next});
+  const assign = async () => assignment.execute("assign",{assignee_user_id:assignee.trim() || null});
+  const addNote = async () => note.trim() && editor.execute("notes",{body:note});
 
   if (!open) return null;
-  const ticket = data?.ticket;
+  const ticket = editor.locked ? null : data?.ticket;
 
   return (
     <div className="fixed inset-0 z-50 flex" data-testid="admin-support-drawer">
-      <div className="flex-1 bg-equinesync-graphite/40" onClick={onClose} />
+      <div className="flex-1 bg-equinesync-graphite/40" onClick={()=>editor.guardLeave(onClose)} />
       <aside className="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto">
+        <CareEditorStatus editor={editor} /><CareEditorStatus editor={assignment} /><CareEditorStatus editor={statusEditor} />
         <header className="sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
             <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
@@ -104,7 +76,7 @@ export default function AdminSupportDrawer({ ticketRef, open, onClose, onMutated
               {ticket?.subject || ticketRef}
             </div>
           </div>
-          <button type="button" onClick={onClose}
+          <button type="button" onClick={()=>editor.guardLeave(onClose)}
                   className="text-equinesync-graphite/40 hover:text-equinesync-graphite"
                   data-testid="admin-support-drawer-close" aria-label="Close">
             <X className="w-4 h-4" />
@@ -145,7 +117,7 @@ export default function AdminSupportDrawer({ ticketRef, open, onClose, onMutated
                 <div className="text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">Change status</div>
                 <div className="flex flex-wrap gap-2">
                   {STATUSES.map((s) => (
-                    <button key={s} type="button" disabled={busy || s === ticket.status}
+                    <button key={s} type="button" disabled={held || statusEditor.disabled || s === ticket.status}
                             onClick={() => changeStatus(s)}
                             data-testid={`admin-support-status-${s}`}
                             className={`px-3 py-1.5 rounded-lg text-[12.5px] border ${
@@ -162,12 +134,12 @@ export default function AdminSupportDrawer({ ticketRef, open, onClose, onMutated
                   <UserPlus className="w-3 h-3" />Assign
                 </div>
                 <div className="flex gap-2">
-                  <input type="text" value={assignee}
+                  <input disabled={held || assignment.disabled} type="text" value={assignee}
                          onChange={(e) => setAssignee(e.target.value)}
                          placeholder="Platform admin user id (blank to clear)"
                          data-testid="admin-support-assign-input"
                          className="flex-1 px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]" />
-                  <button type="button" onClick={assign} disabled={busy}
+                  <button type="button" onClick={assign} disabled={held || assignment.disabled}
                           data-testid="admin-support-assign-btn"
                           className="px-3 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[12.5px] disabled:opacity-40">
                     {busy ? "…" : "Update"}
@@ -193,12 +165,12 @@ export default function AdminSupportDrawer({ ticketRef, open, onClose, onMutated
                 ) : (
                   <div className="text-[12.5px] text-equinesync-graphite/50 mb-3">No internal notes yet.</div>
                 )}
-                <textarea value={note} onChange={(e) => setNote(e.target.value)}
+                <textarea disabled={held || editor.disabled} value={note} onChange={(e) => setNote(e.target.value)}
                           rows={3} placeholder="Add a note (visible to admins only; not logged to audit metadata)…"
                           data-testid="admin-support-note-input"
                           className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px] resize-none" />
                 <div className="mt-2 flex justify-end">
-                  <button type="button" onClick={addNote} disabled={busy || !note.trim()}
+                  <button type="button" onClick={addNote} disabled={held || editor.disabled || !note.trim()}
                           data-testid="admin-support-note-submit"
                           className="px-3 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[12.5px] disabled:opacity-40">
                     {busy ? "…" : "Add note"}

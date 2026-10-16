@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { api, track } from "../../lib/api";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "../../lib/api";
 import { toast } from "sonner";
 import { StatusPill } from "../Primitives";
 import {
@@ -9,7 +9,8 @@ import { Field, Select } from "./FormPrimitives";
 import { UsageMeter } from "../UsageMeter";
 import PrivacyNudge from "../PrivacyNudge";
 import { CsvImportPanel } from "./RecordsStep";
-import { useSubscriptionUsage } from "../../lib/useSubscriptionUsage";
+import useOperationalRecovery from "../../hooks/useOperationalRecovery";
+import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
 
 const ROLE_OPTIONS = [
   { v: "barn_manager",    l: "Barn Manager" },
@@ -23,51 +24,70 @@ const ROLE_OPTIONS = [
   { v: "admin",           l: "Barn Admin" },
 ];
 
+const deliveryDescription = status => status === "sent" ? "Email provider accepted the send; recipient receipt is not confirmed."
+  : status === "error" || status === "failed" ? "Email sending failed. Review the invitation before using Resend."
+    : status === "dev_logged" || status === "sandbox" ? "Email was not sent. Use Resend to request delivery or obtain an available private link."
+      : status === "queued" ? "Email sending is queued." : "Email delivery is not confirmed.";
+
 const StaffStep = ({ onAnyChange }) => {
   const [invites, setInvites] = useState([]);
   const [form, setForm] = useState({ email: "", full_name: "", role: "trainer" });
-  const [sending, setSending] = useState(false);
   const [lastDevLink, setLastDevLink] = useState(null);
-  const { usage, refresh: refreshUsage } = useSubscriptionUsage();
+  const [usage, setUsage] = useState(null);
+  const usageRef = useRef(null);
 
-  const load = () => api.get("/invites").then((r) => setInvites(r.data)).catch(() => setInvites([]));
-  useEffect(() => { load(); }, []);
-
+  const loadRef = useRef(null);
+  const actionGate = useRef(false);
+  const [loaded, setLoaded] = useState(false);
+  const editor = useOperationalRecovery({ adapter: "onboarding_staff", action: "staff-invite", form, setForm,
+    emptyForm: { email: "", full_name: "", role: "trainer" }, label: "Team invitation",
+    onLock: () => { setInvites([]); setLastDevLink(null); setLoaded(false); setUsage(null); },
+    onSuccess: async (result) => {
+      setLastDevLink(null);
+      const status = result.mail_status;
+      const message = `Invitation recorded. ${deliveryDescription(status)}`;
+      if (["failed", "error", "dev_logged", "sandbox"].includes(status)) editor.setError(message); else toast.success(message);
+      await Promise.all([loadRef.current?.(), usageRef.current?.()]);
+    },
+  });
+  const { capture, requestConfig } = editor;
+  const load = useCallback(async () => {
+    const current = capture();
+    try { const r = await api.get("/invites", requestConfig); if (current()) { setInvites(r.data); setLoaded(true); } }
+    catch { if (current()) { setLoaded(false); editor.setError("Invitations could not be loaded. Reopen this step to refresh the list."); } }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [capture, requestConfig]);
+  loadRef.current = load;
+  const loadUsage = useCallback(async () => {
+    const current = capture();
+    try { const r = await api.get("/billing/usage", requestConfig); if (current()) setUsage(r.data && !Array.isArray(r.data) ? r.data : null); }
+    catch { if (current()) setUsage(null); }
+  }, [capture, requestConfig]);
+  usageRef.current = loadUsage;
+  useEffect(() => { load(); loadUsage(); }, [load, loadUsage]);
   const submit = async (e) => {
     e.preventDefault();
-    if (!form.email || !form.role) { toast.error("Email and role required"); return; }
-    setSending(true);
-    try {
-      const r = await api.post("/invites", form);
-      toast.success("Invitation sent");
-      if (r.data.dev_accept_url) setLastDevLink({ url: r.data.dev_accept_url, email: form.email });
-      else setLastDevLink(null);
-      setForm({ email: "", full_name: "", role: "trainer" });
-      load();
-      await refreshUsage();
-      onAnyChange();
-      track("onboarding.invite_sent", { role: r.data.role });
-    } catch (e) {
-      toast.error(e?.response?.data?.detail || "Could not send invitation");
-    } finally {
-      setSending(false);
-    }
+    if (!form.email || !form.role) { editor.setError("Email and role required"); return; }
+    await editor.submit(form);
   };
-
   const resend = async (id) => {
+    if (actionGate.current || editor.disabled || !window.confirm("Send this invitation again?")) return;
+    actionGate.current = true; const current = capture();
     try {
-      const r = await api.post(`/invites/${id}/resend`);
-      toast.success("Reminder sent");
-      if (r.data.dev_accept_url) setLastDevLink({ url: r.data.dev_accept_url, email: r.data.email });
-      load();
-    } catch (e) { toast.error(e?.response?.data?.detail || "Failed"); }
+      const r = await api.post(`/invites/${id}/resend`, {}, requestConfig);
+      if (!current()) return;
+      toast.message(deliveryDescription(r.data.sends?.[r.data.sends.length - 1]?.status));
+      setLastDevLink(r.data.dev_accept_url ? { url: r.data.dev_accept_url, email: r.data.email } : null);
+      await load();
+    } catch { if (current()) editor.setError("Reminder delivery could not be confirmed. Check the recipient before manually trying again."); }
+    finally { if (current()) actionGate.current = false; }
   };
-
   const revoke = async (id) => {
-    if (!window.confirm("Revoke this invitation?")) return;
-    await api.post(`/invites/${id}/revoke`);
-    toast.success("Invitation revoked");
-    load();
+    if (actionGate.current || editor.disabled || !window.confirm("Revoke this invitation?")) return;
+    actionGate.current = true; const current = capture();
+    try { await api.post(`/invites/${id}/revoke`, {}, requestConfig); if (current()) { toast.success("Invitation revoked"); await load(); } }
+    catch { if (current()) editor.setError("Revocation could not be confirmed. Refresh the invitation list before trying again."); }
+    finally { if (current()) actionGate.current = false; }
   };
 
   const copy = (text) => { navigator.clipboard?.writeText(text); toast.success("Link copied"); };
@@ -81,7 +101,7 @@ const StaffStep = ({ onAnyChange }) => {
 
       {/* Phase 15.F — soft-warn staff-seats meter. Hidden for unlimited
           plans and non-`barn:manage` users by the meter itself. */}
-      {usage && (
+      {usage && !editor.locked && (
         <div className="mb-5" data-testid="staff-invite-usage-card-wrap">
           <UsageMeter usage={usage} kind="users" variant="card" />
         </div>
@@ -93,7 +113,9 @@ const StaffStep = ({ onAnyChange }) => {
           anything; each one goes out from the list below with Resend. */}
       <CsvImportPanel kind="staff" label="team invitations" onImported={load} onAnyChange={onAnyChange} />
 
-      <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+      <OperationalRecoveryStatus editor={editor} />
+      <form onSubmit={submit} className="mb-4">
+        <fieldset disabled={editor.disabled} className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Field label="Full name" value={form.full_name}
                onChange={(v) => setForm({ ...form, full_name: v })}
                testid="staff-name" placeholder="Staff name" />
@@ -104,10 +126,11 @@ const StaffStep = ({ onAnyChange }) => {
                 onChange={(v) => setForm({ ...form, role: v })}
                 testid="staff-role" options={ROLE_OPTIONS} />
         <div className="md:col-span-3">
-          <button disabled={sending} className="btn-primary inline-flex items-center gap-2" data-testid="staff-invite">
-            <Send className="w-4 h-4" /> {sending ? "Sending…" : "Send invitation"}
+          <button disabled={editor.disabled} className="btn-primary inline-flex items-center gap-2" data-testid="staff-invite">
+            <Send className="w-4 h-4" /> {editor.busy ? "Sending…" : "Send invitation"}
           </button>
         </div>
+        </fieldset>
       </form>
 
       {lastDevLink && (
@@ -136,9 +159,9 @@ const StaffStep = ({ onAnyChange }) => {
         </div>
       )}
 
-      <div className="label-eyebrow mb-2">Sent invitations · {invites.length}</div>
+      <div className="label-eyebrow mb-2">Invitations · {loaded ? invites.length : "unavailable"}</div>
       <div className="space-y-2">
-        {invites.length === 0 && <div className="text-equine-platinum/60 text-sm py-3">No invitations yet.</div>}
+        {loaded && invites.length === 0 && <div className="text-equine-platinum/60 text-sm py-3">No invitations yet.</div>}
         {invites.map((iv) => {
           const tone = iv.status === "accepted" ? "success"
             : iv.status === "revoked" || iv.status === "expired" ? "neutral"
@@ -150,15 +173,16 @@ const StaffStep = ({ onAnyChange }) => {
                 <div className="text-[11.5px] text-equine-platinum/60 capitalize truncate">
                   {iv.role.replace("_", " ")} · {iv.email}
                 </div>
+                <div className="text-xs text-equine-platinum/70 mt-1">{deliveryDescription(iv.sends?.[iv.sends.length - 1]?.status)}</div>
               </div>
               <StatusPill tone={tone}>{iv.status}</StatusPill>
               {iv.status === "pending" && (
                 <>
-                  <button onClick={() => resend(iv.id)} data-testid={`invite-resend-${iv.id}`}
+                  <button disabled={editor.disabled} onClick={() => resend(iv.id)} data-testid={`invite-resend-${iv.id}`}
                           className="text-equine-platinum/60 hover:text-equine-lilac p-1.5" title="Resend">
                     <Send className="w-4 h-4" />
                   </button>
-                  <button onClick={() => revoke(iv.id)} data-testid={`invite-revoke-${iv.id}`}
+                  <button disabled={editor.disabled} onClick={() => revoke(iv.id)} data-testid={`invite-revoke-${iv.id}`}
                           className="text-equine-platinum/60 hover:text-equine-clay p-1.5" title="Revoke">
                     <Trash2 className="w-4 h-4" />
                   </button>

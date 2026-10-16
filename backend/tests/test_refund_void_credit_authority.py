@@ -52,7 +52,17 @@ def _value(doc: Dict[str, Any], key: str) -> Any:
 def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
     for key, expected in (query or {}).items():
         actual = _value(doc, key)
-        if isinstance(expected, dict) and "$in" in expected:
+        if isinstance(expected, dict) and "$exists" in expected:
+            parent = doc
+            exists = True
+            for part in key.split("."):
+                if not isinstance(parent, dict) or part not in parent:
+                    exists = False
+                    break
+                parent = parent[part]
+            if exists != expected["$exists"]:
+                return False
+        elif isinstance(expected, dict) and "$in" in expected:
             if actual not in expected["$in"]:
                 return False
         elif actual != expected:
@@ -111,6 +121,8 @@ class _Collection:
         for row in self.rows:
             if _matches(row, query or {}):
                 row.update((update or {}).get("$set", {}))
+                for field, increment in (update or {}).get("$inc", {}).items():
+                    row[field] = row.get(field, 0) + increment
                 return type("UpdateResult", (), {"matched_count": 1})()
         return type("UpdateResult", (), {"matched_count": 0})()
 
@@ -124,6 +136,7 @@ class _FakeDB:
         self.payments = _Collection([])
         self.billing_actions = _Collection([])
         self.invoices = _Collection([])
+        self.invoice_financial_commands = _Collection([])
         self.barn_privilege_grants = _Collection([])
 
     def __getitem__(self, name):
@@ -564,21 +577,34 @@ def test_bookkeeping_refund_lost_race_is_revalidated_not_overwritten():
     assert client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "first"}).status_code == 200
     # A second actor read the invoice before the first refund landed.
     db.invoices.stale_reads = [before]
-    over = client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "second, stale"})
-    assert over.status_code == 422, over.text          # re-read saw 40 remaining
+    stale = client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "second, stale"})
+    assert stale.status_code == 409, stale.text  # stale command cannot claim or replay
     assert db.invoices.rows[0]["refunded_amount"] == 60  # first refund not overwritten
-    cas_filters = [c["query"] for c in db.invoices.update_calls]
-    assert cas_filters[0]["refunded_amount"] == {"$in": [None, 0]}
-    assert cas_filters[1]["refunded_amount"] == {"$in": [None, 0]}  # the stale attempt, which matched nothing
+    over = client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "second, refreshed"})
+    assert over.status_code == 422, over.text  # new request sees only 40 remaining
+    claims = [c["query"] for c in db.invoices.update_calls if "$inc" in c["update"]]
+    assert len(claims) == 2
+    assert all(q["refunded_amount"] == {"$exists": False} for q in claims)
+    assert all(q["financial_revision"] == {"$exists": False} for q in claims)
+    assert len(db.invoice_financial_commands.rows) == 1  # rejected requests had no effect
+    assert db.invoice_financial_commands.rows[0]["state"] == "complete"
 
 
-def test_bookkeeping_refund_lost_race_retries_and_applies_when_still_within_balance():
+def test_bookkeeping_refund_lost_race_requires_refresh_before_applying_within_balance():
     db = _race_db()
     client, _ = _billing_client(_owner(role="barn_manager"), db)
     before = dict(db.invoices.rows[0])
     assert client.post("/api/invoices/inv-1/refund", json={"amount": 60, "reason": "first"}).status_code == 200
     db.invoices.stale_reads = [before]
-    ok = client.post("/api/invoices/inv-1/refund", json={"amount": 30, "reason": "second, stale"})
+    stale = client.post("/api/invoices/inv-1/refund", json={"amount": 30, "reason": "second, stale"})
+    assert stale.status_code == 409, stale.text
+    assert db.invoices.rows[0]["refunded_amount"] == 60
+    assert len(db.invoice_financial_commands.rows) == 1
+    ok = client.post("/api/invoices/inv-1/refund", json={"amount": 30, "reason": "second, refreshed"})
     assert ok.status_code == 200, ok.text
     assert ok.json()["refunded_amount"] == 90 and ok.json()["status"] == "paid"
-    assert [c["query"]["refunded_amount"] for c in db.invoices.update_calls] == [{"$in": [None, 0]}, {"$in": [None, 0]}, 60]
+    claims = [c["query"] for c in db.invoices.update_calls if "$inc" in c["update"]]
+    assert [q["refunded_amount"] for q in claims] == [{"$exists": False}, {"$exists": False}, 60]
+    assert db.invoices.rows[0]["financial_revision"] == 2
+    assert len(db.invoice_financial_commands.rows) == 2
+    assert all(command["state"] == "complete" for command in db.invoice_financial_commands.rows)

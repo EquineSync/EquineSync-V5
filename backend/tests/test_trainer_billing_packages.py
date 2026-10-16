@@ -62,7 +62,10 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
                 return False
             continue
         actual = _value(doc, key)
-        if isinstance(expected, dict) and "$in" in expected:
+        if isinstance(expected, dict) and "$exists" in expected:
+            if (actual is not None) != expected["$exists"]:
+                return False
+        elif isinstance(expected, dict) and "$in" in expected:
             if actual not in expected["$in"]:
                 return False
         elif isinstance(expected, dict) and "$gt" in expected:
@@ -123,6 +126,8 @@ class _Collection:
                     row[key] = value
                 for key, value in (update or {}).get("$inc", {}).items():
                     row[key] = (row.get(key) or 0) + value
+                for key, value in (update or {}).get("$push", {}).items():
+                    row.setdefault(key, []).append(value)
                 return type("UpdateResult", (), {"matched_count": 1})()
         if upsert:
             doc = dict(query or {})
@@ -193,15 +198,15 @@ class _FakeStripeClient:
     def transfers(self):
         return type("Transfers", (), {"reversals": type("Reversals", (), {"create": self._reversal_create})()})()
 
-    def _refund_create(self, params):
+    def _refund_create(self, params, options=None):
         self.calls.append({"kind": "refund", "params": params})
-        return _FakeStripeObj({"id": "re_test_1", "amount": params.get("amount")})
+        return _FakeStripeObj({"id": "re_test_1", "status": "succeeded", "amount": params.get("amount")})
 
     def _intent_retrieve(self, intent_id, params=None):
         self.calls.append({"kind": "payment_intent_retrieve", "id": intent_id, "params": params})
         return _FakeStripeObj({"id": intent_id, "status": self.intent_status, "latest_charge": {"id": "ch_1", "transfer": "tr_1"}})
 
-    def _reversal_create(self, transfer_id, params=None):
+    def _reversal_create(self, transfer_id, params=None, options=None):
         self.calls.append({"kind": "transfer_reversal", "transfer": transfer_id, "params": params})
         return _FakeStripeObj({"id": "trr_test_1", "amount": (params or {}).get("amount")})
 

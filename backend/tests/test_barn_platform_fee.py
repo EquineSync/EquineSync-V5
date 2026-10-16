@@ -100,7 +100,7 @@ def _checkout_and_collect(db, monkeypatch, total: float, invoice_id: str = "inv-
     assert r.status_code == 200, r.text
     _webhook_client(db).post("/api/webhook/stripe-barn-invoices", json={
         "id": f"evt_{invoice_id}", "type": "checkout.session.completed",
-        "data": {"object": {"metadata": {"equinesync_invoice_id": invoice_id}, "payment_intent": f"pi_{invoice_id}"}},
+        "data": {"object": {"id": "cs_test_barn_1", "currency": "usd", "payment_status": "paid", "amount_total": _invoice_row(db, invoice_id)["amount_charged_cents"], "metadata": {"equinesync_invoice_id": invoice_id}, "payment_intent": f"pi_{invoice_id}"}},
     })
     return calls
 
@@ -202,7 +202,8 @@ def test_fee_does_not_apply_to_unpaid_draft_voided_failed_or_test_invoices(monke
         db.invoices.rows.append(_invoice(status=status))
         client, _ = _billing_client(_owner(), db)
         r = client.post("/api/invoices/inv-1/checkout")
-        assert r.status_code == 409, (status, r.text)
+        # An issuer's unissued draft is not visible to its eventual payer.
+        assert r.status_code == (404 if status == "draft" else 409), (status, r.text)
         assert calls == []
         assert "platform_fee_cents" not in db.invoices.rows[0]
         assert "platform_fee_status" not in db.invoices.rows[0]
@@ -315,6 +316,8 @@ def test_two_partial_refunds_that_add_up_reverse_exactly_the_whole_fee(monkeypat
     inv = _invoice_row(db)
     assert inv["platform_fee_refunded_cents"] == 500
     assert inv["platform_fee_status"] == "refunded"
+    assert [r["id"] for r in inv["refunds"]] == ["re_barn_1", "re_barn_2"]
+    assert sum(r["amount"] for r in inv["refunds"]) == 105
 def test_refund_of_a_non_connect_invoice_records_no_fee_reversal(monkeypatch):
     _patch_stripe(monkeypatch)
     db = _DB()
@@ -655,5 +658,7 @@ def test_provider_fee_schedule_does_not_affect_barn_collected_invoice_fees(monke
     checkout = billing_src[billing_src.index('@router.post("/invoices/{invoice_id}/checkout")'):
                            billing_src.index("# ---------------- Refund / void / credit")]
     assert "platform_fee_cents(" not in checkout          # the provider function
-    assert "psf.pricing(psf.SURFACE_BARN_INVOICES" in checkout  # the shared schedule, barn surface
+    assert 'pricing = financial["quote"]' in checkout  # same exact-cents quote as list/detail
+    projection_src = (BACKEND / "core" / "billing_projection.py").read_text(encoding="utf-8")
+    assert "psf.pricing(psf.SURFACE_BARN_INVOICES" in projection_src  # shared schedule, barn surface
     assert not re.search(r"BARN_INVOICE_PLATFORM_FEE_BPS", billing_src)  # old knob is gone

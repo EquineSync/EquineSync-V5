@@ -1,3 +1,5 @@
+import useCareEditor from "../hooks/useCareEditor";
+import CareEditorStatus from "./CareEditorStatus";
 import React, { useCallback, useEffect, useState } from "react";
 import PrivacyNudge from "./PrivacyNudge";
 import { toast } from "sonner";
@@ -42,14 +44,20 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   const [approveFor, setApproveFor] = useState(null);
   const [successor, setSuccessor] = useState("");
 
+  const [listing, setListingDraft] = useState("");
+  const editor = useCareEditor({ name: "access_ledger", subjectId: horseId,
+    form: { grant: form, revokeFor, revokeReason, removal, approveFor, successor, listing },
+    setForm: saved => { setForm(saved.grant || { category: "provider", target: "", redactions: [], ends_at: "", note: "" }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
+    label: "Horse ledger access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });
+  const read = editor.read;
   const load = useCallback(() => {
-    return api.get(`/horses/${horseId}/ledger-access`)
+    return read(`/horses/${horseId}/ledger-access`)
       .then((r) => { setData(r.data); setForbidden(false); })
       .catch((e) => {
         if (e?.response?.status === 403 || e?.response?.status === 404) setForbidden(true);
         else toast.error(e?.response?.data?.detail || "Could not load ledger access.");
       });
-  }, [horseId]);
+  }, [horseId, read]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -80,9 +88,10 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   const chosen = categories.find((c) => c.key === form.category);
 
   const run = async (fn, okMessage) => {
+    if (editor.disabled) return false;
     setSaving(true);
     try {
-      await fn();
+      if (!await fn()) return false;
       if (okMessage) toast.success(okMessage);
       await load();
       return true;
@@ -101,28 +110,29 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
     const body = { category: form.category, redactions: form.redactions, note: form.note || null, ends_at: endOfDayIso(form.ends_at) };
     if (target.includes("@")) body.email = target; else body.user_id = target;
     const ok = await run(async () => {
-      const r = await api.post(`/horses/${horseId}/ledger-access`, body);
-      toast.success(r.data?.grant?.status === "pending"
+      const r = await editor.execute("create", body); if (!r) return null;
+      toast.success(r.data?.status === "pending"
         ? "Grant recorded; it activates when that email creates an account."
         : "Ledger access granted.");
+      return r;
     });
     if (ok) { setForm({ category: "provider", target: "", redactions: [], ends_at: "", note: "" }); setShowForm(false); }
   };
 
   const submitRevoke = async (grant) => {
     if (revokeReason.trim().length < 3) { toast.error("Give a short reason."); return; }
-    const ok = await run(() => api.post(`/horses/${horseId}/ledger-access/${grant.id}/revoke`, { reason: revokeReason.trim() }),
+    const ok = await run(() => editor.execute("revoke", { grant_id: grant.id, reason: revokeReason.trim() }),
       "Access ended. Nothing they already hold is removed.");
     if (ok) { setRevokeFor(null); setRevokeReason(""); }
   };
 
-  const setListing = (state) => run(() => api.put(`/horses/${horseId}/listing`, { state }), `Listing: ${LISTING_LABEL[state] || state}.`);
+  const setListing = (state) => run(() => editor.execute("listing", { state }), `Listing: ${LISTING_LABEL[state] || state}.`);
 
   const submitRemoval = async (e) => {
     e.preventDefault();
     if (!removal.target_user_id.trim()) { toast.error("Enter the custodian's user id."); return; }
     if (removal.reason.trim().length < 5) { toast.error("State why this custodian is being removed."); return; }
-    const ok = await run(() => api.post(`/horses/${horseId}/custodian-removals`, {
+    const ok = await run(() => editor.execute("request_removal", {
       target_user_id: removal.target_user_id.trim(),
       reason: removal.reason.trim(),
       successor_user_id: removal.successor_user_id.trim() || null,
@@ -133,12 +143,12 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   const submitApprove = async (row) => {
     const sid = (successor || row.successor_user_id || "").trim();
     if (!sid) { toast.error("Name the new authorized party."); return; }
-    const ok = await run(() => api.post(`/horses/${horseId}/custodian-removals/${row.id}/approve`, { successor_user_id: sid }),
+    const ok = await run(() => editor.execute("approve_removal", { removal_id: row.id, successor_user_id: sid }),
       "Transfer of care approved.");
     if (ok) { setApproveFor(null); setSuccessor(""); }
   };
 
-  const cancelRemoval = (row) => run(() => api.post(`/horses/${horseId}/custodian-removals/${row.id}/cancel`, {}), "Request cancelled.");
+  const cancelRemoval = (row) => run(() => editor.execute("cancel_removal", { removal_id: row.id }), "Request cancelled.");
 
   const toggleRedaction = (key) => setForm((f) => ({
     ...f, redactions: f.redactions.includes(key) ? f.redactions.filter((k) => k !== key) : [...f.redactions, key],
@@ -184,9 +194,9 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
       )}
       {revokeFor === grant.id && (
         <div className="mt-3 flex flex-col sm:flex-row gap-2">
-          <input value={revokeReason} onChange={(e) => setRevokeReason(e.target.value)} placeholder="Reason for ending this access" className={input} data-testid="ledger-revoke-reason" />
-          <button type="button" disabled={saving} onClick={() => submitRevoke(grant)} className={`${button} ${text}`} data-testid="ledger-revoke-confirm">Confirm</button>
-          <button type="button" onClick={() => setRevokeFor(null)} className={`${button} ${muted}`}>Cancel</button>
+          <input disabled={editor.busy || editor.pending || editor.locked} value={revokeReason} onChange={(e) => setRevokeReason(e.target.value)} placeholder="Reason for ending this access" className={input} data-testid="ledger-revoke-reason" />
+          <button type="button" disabled={saving || editor.disabled} onClick={() => submitRevoke(grant)} className={`${button} ${text}`} data-testid="ledger-revoke-confirm">Confirm</button>
+          <button type="button" onClick={() => editor.guardLeave(() => setRevokeFor(null))} className={`${button} ${muted}`}>Cancel</button>
         </div>
       )}
     </li>
@@ -221,9 +231,9 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
       </div>
       {approveFor === row.id && (
         <div className="mt-3 flex flex-col sm:flex-row gap-2">
-          <input value={successor} onChange={(e) => setSuccessor(e.target.value)} placeholder="New authorized party (trainer, barn owner, or manager user id)" className={input} data-testid="custodian-removal-successor" />
-          <button type="button" disabled={saving} onClick={() => submitApprove(row)} className={`${button} ${text}`} data-testid="custodian-removal-approve-confirm">Approve</button>
-          <button type="button" onClick={() => setApproveFor(null)} className={`${button} ${muted}`}>Back</button>
+          <input disabled={editor.busy || editor.pending || editor.locked} value={successor} onChange={(e) => setSuccessor(e.target.value)} placeholder="New authorized party (trainer, barn owner, or manager user id)" className={input} data-testid="custodian-removal-successor" />
+          <button type="button" disabled={saving || editor.disabled} onClick={() => submitApprove(row)} className={`${button} ${text}`} data-testid="custodian-removal-approve-confirm">Approve</button>
+          <button type="button" onClick={() => editor.guardLeave(() => setApproveFor(null))} className={`${button} ${muted}`}>Back</button>
         </div>
       )}
     </li>
@@ -231,6 +241,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
 
   return (
     <div data-testid="horse-ledger-access-panel" data-viewer-role={viewerRole || ""}>
+      <CareEditorStatus editor={editor} />
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
         <div>
           <div className="label-eyebrow">Ledger access</div>
@@ -239,7 +250,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
           </div>
         </div>
         {viewerRole && (
-          <button type="button" onClick={() => setShowForm((v) => !v)} className={`${button} ${text}`} data-testid="ledger-grant-open">
+          <button type="button" onClick={() => editor.guardLeave(() => setShowForm((v) => !v))} className={`${button} ${text}`} data-testid="ledger-grant-open">
             {showForm ? "Close" : "Grant access"}
           </button>
         )}
@@ -251,9 +262,9 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
           <span className={`block text-[12px] ${muted}`}>Prospective trainers, facilities, buyers, and lessees can be granted access only while the horse is listed.</span>
         </div>
         {canSetListing && (
-          <select value={data.listing?.state || "not_listed"} onChange={(e) => setListing(e.target.value)} disabled={saving} className={`${input} sm:w-56`} data-testid="horse-listing-select">
+          <div><select value={listing || data.listing?.state || "not_listed"} onChange={(e) => setListingDraft(e.target.value)} disabled={(saving || editor.disabled) || editor.busy || editor.pending || editor.locked} className={`${input} sm:w-56`} data-testid="horse-listing-select">
             {(data.listing_states || []).map((s) => <option key={s} value={s}>{LISTING_LABEL[s] || nice(s)}</option>)}
-          </select>
+          </select>{listing && <button type="button" disabled={editor.disabled} onClick={() => setListing(listing)}>Save listing</button>}</div>
         )}
       </div>
 
@@ -262,7 +273,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
           <PrivacyNudge context="ledger" tone={tone} />
           <label className={`text-[12px] ${muted} block`}>
             Who is this for
-            <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className={input} data-testid="ledger-grant-category">
+            <select disabled={editor.busy || editor.pending || editor.locked} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className={input} data-testid="ledger-grant-category">
               {categories.map((c) => (
                 <option key={c.key} value={c.key} disabled={!c.allowed_now}>
                   {c.label}{c.requires && !c.allowed_now ? ` (horse must be ${c.requires})` : ""}
@@ -271,12 +282,12 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
             </select>
           </label>
           {chosen && <div className={`text-[12px] ${muted}`}>Accounts: {chosen.grantee_roles.map(nice).join(", ")}.</div>}
-          <input value={form.target} onChange={(e) => setForm({ ...form, target: e.target.value })} placeholder="Their email or user id" className={input} data-testid="ledger-grant-target" />
+          <input disabled={editor.busy || editor.pending || editor.locked} value={form.target} onChange={(e) => setForm({ ...form, target: e.target.value })} placeholder="Their email or user id" className={input} data-testid="ledger-grant-target" />
           <fieldset className={`text-[12px] ${muted}`} data-testid="ledger-grant-redactions">
             <legend className="mb-1">Redact (optional — identity only)</legend>
             {(data.redactions || []).map((r) => (
               <label key={r.key} className="flex items-center gap-2 py-1">
-                <input type="checkbox" checked={form.redactions.includes(r.key)} onChange={() => toggleRedaction(r.key)} data-testid={`ledger-grant-redact-${r.key}`} />
+                <input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={form.redactions.includes(r.key)} onChange={() => toggleRedaction(r.key)} data-testid={`ledger-grant-redact-${r.key}`} />
                 {r.label}
               </label>
             ))}
@@ -285,14 +296,14 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <label className={`text-[12px] ${muted}`}>
               Ends on (optional)
-              <input type="date" value={form.ends_at} onChange={(e) => setForm({ ...form, ends_at: e.target.value })} className={input} data-testid="ledger-grant-ends" />
+              <input disabled={editor.busy || editor.pending || editor.locked} type="date" value={form.ends_at} onChange={(e) => setForm({ ...form, ends_at: e.target.value })} className={input} data-testid="ledger-grant-ends" />
             </label>
             <label className={`text-[12px] ${muted}`}>
               Note (optional)
-              <input value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} className={input} data-testid="ledger-grant-note" />
+              <input disabled={editor.busy || editor.pending || editor.locked} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} className={input} data-testid="ledger-grant-note" />
             </label>
           </div>
-          <button type="submit" disabled={saving} className={`${button} ${text}`} data-testid="ledger-grant-submit">
+          <button type="submit" disabled={saving || editor.disabled} className={`${button} ${text}`} data-testid="ledger-grant-submit">
             {saving ? "Saving…" : "Grant"}
           </button>
         </form>
@@ -302,11 +313,11 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
         <div className={`text-[13px] ${muted}`} data-testid="ledger-grants-empty">No ledger access granted on this horse.</div>
       ) : (
         <>
-          {live.length > 0 && <ul className="space-y-2">{live.map((g) => <GrantRow key={g.id} grant={g} showActions />)}</ul>}
+          {live.length > 0 && <ul className="space-y-2">{live.map((g) => <React.Fragment key={g.id}>{GrantRow({ grant: g, showActions: true })}</React.Fragment>)}</ul>}
           {past.length > 0 && (
             <details className="mt-3">
               <summary className={`text-[12px] ${muted} cursor-pointer`}>Ended access ({past.length})</summary>
-              <ul className="space-y-2 mt-2">{past.map((g) => <GrantRow key={g.id} grant={g} showActions={false} />)}</ul>
+              <ul className="space-y-2 mt-2">{past.map((g) => <React.Fragment key={g.id}>{GrantRow({ grant: g, showActions: false })}</React.Fragment>)}</ul>
             </details>
           )}
         </>
@@ -327,19 +338,19 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
       </div>
       {showRemoval && (
         <form onSubmit={submitRemoval} className={`${rowFrame} mb-3 space-y-2`} data-testid="custodian-removal-form">
-          <input value={removal.target_user_id} onChange={(e) => setRemoval({ ...removal, target_user_id: e.target.value })} placeholder="Custodian to remove (user id)" className={input} data-testid="custodian-removal-target" />
-          <input value={removal.reason} onChange={(e) => setRemoval({ ...removal, reason: e.target.value })} placeholder="Why (required)" className={input} data-testid="custodian-removal-reason" />
-          <input value={removal.successor_user_id} onChange={(e) => setRemoval({ ...removal, successor_user_id: e.target.value })} placeholder="Proposed new authorized party (user id, optional)" className={input} data-testid="custodian-removal-successor-proposed" />
-          <button type="submit" disabled={saving} className={`${button} ${text}`} data-testid="custodian-removal-submit">
+          <input disabled={editor.busy || editor.pending || editor.locked} value={removal.target_user_id} onChange={(e) => setRemoval({ ...removal, target_user_id: e.target.value })} placeholder="Custodian to remove (user id)" className={input} data-testid="custodian-removal-target" />
+          <input disabled={editor.busy || editor.pending || editor.locked} value={removal.reason} onChange={(e) => setRemoval({ ...removal, reason: e.target.value })} placeholder="Why (required)" className={input} data-testid="custodian-removal-reason" />
+          <input disabled={editor.busy || editor.pending || editor.locked} value={removal.successor_user_id} onChange={(e) => setRemoval({ ...removal, successor_user_id: e.target.value })} placeholder="Proposed new authorized party (user id, optional)" className={input} data-testid="custodian-removal-successor-proposed" />
+          <button type="submit" disabled={saving || editor.disabled} className={`${button} ${text}`} data-testid="custodian-removal-submit">
             {saving ? "Saving…" : "Request"}
           </button>
         </form>
       )}
-      {openRemovals.length > 0 && <ul className="space-y-2">{openRemovals.map((r) => <RemovalRow key={r.id} row={r} />)}</ul>}
+      {openRemovals.length > 0 && <ul className="space-y-2">{openRemovals.map((r) => <React.Fragment key={r.id}>{RemovalRow({ row: r })}</React.Fragment>)}</ul>}
       {closedRemovals.length > 0 && (
         <details className="mt-3">
           <summary className={`text-[12px] ${muted} cursor-pointer`}>Past requests ({closedRemovals.length})</summary>
-          <ul className="space-y-2 mt-2">{closedRemovals.map((r) => <RemovalRow key={r.id} row={r} />)}</ul>
+          <ul className="space-y-2 mt-2">{closedRemovals.map((r) => <React.Fragment key={r.id}>{RemovalRow({ row: r })}</React.Fragment>)}</ul>
         </details>
       )}
     </div>

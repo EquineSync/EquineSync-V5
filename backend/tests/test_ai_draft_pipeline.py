@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import uuid
 from typing import Any, Dict
@@ -30,12 +31,12 @@ class FakeCollection:
     def __init__(self):
         self.rows = []
 
-    async def insert_one(self, doc):
+    async def insert_one(self, doc, **kwargs):
         doc.setdefault("_id", f"fake_object_id_{uuid.uuid4().hex}")
         self.rows.append(dict(doc))
         return InsertResult(len(self.rows))
 
-    async def find_one(self, query, projection=None):
+    async def find_one(self, query, projection=None, **kwargs):
         for row in self.rows:
             if all(row.get(k) == v for k, v in query.items()):
                 out = dict(row)
@@ -46,13 +47,21 @@ class FakeCollection:
                 return out
         return None
 
-    async def update_one(self, query, update):
+    async def update_one(self, query, update, upsert=False, **kwargs):
+        from types import SimpleNamespace
         for row in self.rows:
             if all(row.get(k) == v for k, v in query.items()):
                 row.update(update.get("$set", {}))
-                return
+                for key, increment in update.get("$inc", {}).items():
+                    row[key] = row.get(key, 0) + increment
+                return SimpleNamespace(matched_count=1)
+        if upsert:
+            row = {**query, **update.get("$set", {})}
+            row.update(update.get("$inc", {}))
+            self.rows.append(row)
+        return SimpleNamespace(matched_count=0)
 
-    def find(self, query, projection=None):
+    def find(self, query, projection=None, **kwargs):
         matches = []
         for row in self.rows:
             if all(row.get(k) == v for k, v in query.items()):
@@ -82,7 +91,40 @@ class FakeCursor:
         return self.rows[:length]
 
 
+class FakeSession:
+    def __init__(self, db):
+        self.db = db
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        pass
+
+    async def with_transaction(self, callback, **kwargs):
+        original = copy.deepcopy({key: value.rows for key, value in self.db.items()})
+        try:
+            return await callback(self)
+        except BaseException:
+            for key in list(self.db):
+                if key not in original:
+                    del self.db[key]
+                else:
+                    self.db[key].rows = original[key]
+            raise
+
+
 class FakeDb(dict):
+    @property
+    def client(self):
+        return self
+
+    async def start_session(self):
+        return FakeSession(self)
+
+    async def create_collection(self, name, **kwargs):
+        return self[name]
+
     def __getitem__(self, name):
         if name not in self:
             self[name] = FakeCollection()
@@ -232,6 +274,7 @@ def test_inline_text_job_is_draft_only_and_review_does_not_save_records():
         assert job["draft_result"]["review_required"] is True
 
         reviewed = client.post(f"/api/ai/draft-jobs/{job['id']}/review", json={
+            "expected_output_version": job["output_version"],
             "action": "approved_no_save",
             "note": "Looks useful, but do not save yet.",
         })
@@ -411,6 +454,7 @@ def test_ai_review_note_metadata_is_hashed_not_stored_raw():
         assert created.status_code == 201
         job = created.json()["job"]
         reviewed = client.post(f"/api/ai/draft-jobs/{job['id']}/review", json={
+            "expected_output_version": job["output_version"],
             "action": "approved_no_save",
             "note": private_note,
         })
@@ -464,6 +508,8 @@ def test_official_save_lane_1_creates_inventory_only_after_human_review():
         job = created.json()["job"]
 
         saved = client.post(f"/api/ai/draft-jobs/{job['id']}/official-save", json={
+            "expected_output_version": job["output_version"],
+            "idempotency_key": "test-save-intent",
             "lane": "inventory_supply",
             "items": [{
                 "name": "Senior feed",
@@ -507,6 +553,8 @@ def test_official_save_lane_2_allows_staff_repair_ticket_creation():
         job = created.json()["job"]
 
         saved = client.post(f"/api/ai/draft-jobs/{job['id']}/official-save", json={
+            "expected_output_version": job["output_version"],
+            "idempotency_key": "test-save-intent",
             "lane": "work_task_repair",
             "items": [{
                 "name": "Loose latch on stall three",
@@ -539,6 +587,8 @@ def test_official_save_blocks_low_confidence_uncorrected_and_duplicate_inventory
         })
         job_id = created.json()["job"]["id"]
         blocked = client.post(f"/api/ai/draft-jobs/{job_id}/official-save", json={
+            "expected_output_version": created.json()["job"]["output_version"],
+            "idempotency_key": "test-save-intent",
             "lane": "inventory_supply",
             "items": [{
                 "name": "Senior feed",
@@ -551,6 +601,8 @@ def test_official_save_blocks_low_confidence_uncorrected_and_duplicate_inventory
         assert blocked.status_code == 422
 
         first = client.post(f"/api/ai/draft-jobs/{job_id}/official-save", json={
+            "expected_output_version": created.json()["job"]["output_version"],
+            "idempotency_key": "test-save-intent",
             "lane": "inventory_supply",
             "items": [{
                 "name": "Senior feed",
@@ -570,6 +622,8 @@ def test_official_save_blocks_low_confidence_uncorrected_and_duplicate_inventory
             "requested_output": "photo_to_inventory",
         }).json()["job"]
         duplicate = client.post(f"/api/ai/draft-jobs/{second_job['id']}/official-save", json={
+            "expected_output_version": second_job["output_version"],
+            "idempotency_key": "test-save-intent",
             "lane": "inventory_supply",
             "items": [{
                 "name": "Senior feed",
@@ -665,6 +719,7 @@ def test_list_draft_jobs_returns_only_own_draft_queue():
 
         reviewed_id = first.json()["job"]["id"]
         reviewed = client.post(f"/api/ai/draft-jobs/{reviewed_id}/review", json={
+            "expected_output_version": first.json()["job"]["output_version"],
             "action": "rejected",
             "note": "Needs better source detail.",
         })
@@ -758,6 +813,7 @@ def test_manual_review_pdf_fallback_returns_reviewable_draft_state():
         assert body["draft_result"]["extraction_status"] == "manual_review_required"
 
         reviewed = client.post(f"/api/ai/draft-jobs/{body['id']}/review", json={
+            "expected_output_version": body["output_version"],
             "action": "rejected",
             "note": "Manual review fallback needs a clearer source.",
         })
@@ -1001,6 +1057,8 @@ def test_health_observation_cannot_request_official_health_score_save_lane():
         job = created.json()["job"]
 
         saved = client.post(f"/api/ai/draft-jobs/{job['id']}/official-save", json={
+            "expected_output_version": job["output_version"],
+            "idempotency_key": "test-save-intent",
             "lane": "health_score",
             "items": [{
                 "name": "Draft health score",
@@ -1029,6 +1087,8 @@ def test_health_observation_cannot_use_other_official_save_lanes_directly():
         job = created.json()["job"]
 
         saved = client.post(f"/api/ai/draft-jobs/{job['id']}/official-save", json={
+            "expected_output_version": job["output_version"],
+            "idempotency_key": "test-save-intent",
             "lane": "inventory_supply",
             "items": [{
                 "name": "Do not save from health source",
@@ -1041,8 +1101,8 @@ def test_health_observation_cannot_use_other_official_save_lanes_directly():
 
     assert saved.status_code == 422
     assert "not approved for this official-save lane" in saved.text
-    assert "inventory" not in db
-    assert "ai_work_repair_tickets" not in db
+    assert not db.get("inventory", FakeCollection()).rows
+    assert not db.get("ai_work_repair_tickets", FakeCollection()).rows
     assert "horse_health_records" not in db
 
 

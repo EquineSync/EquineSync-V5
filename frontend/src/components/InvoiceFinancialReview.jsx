@@ -1,0 +1,69 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { api } from "../lib/api";
+import useFinanceEditor from "../hooks/useFinanceEditor";
+import FinanceRecovery from "./FinanceRecovery";
+
+const emptyAdjustment = { kind: "external_payment", amount_cents: "", reason: "", evidence_reference: "", related_entry_id: "", credit_note_id: "", legacy_entries: [] };
+const emptyDisclosure = { invoice_id: "", recipient_id: "", source_reference: "", reason: "", effective_through: "" };
+const amount = value => Number.isSafeInteger(value) ? (value / 100).toFixed(2) : "Needs review";
+
+export default function InvoiceFinancialReview({ invoice, onChanged }) {
+  const [form, setForm] = useState(emptyAdjustment), [confirmed, setConfirmed] = useState(false), [ledger, setLedger] = useState(null), [refundPreview, setRefundPreview] = useState(null);
+  const editor = useFinanceEditor({ adapter: "financial_reconciliation", subjectId: invoice.id, recordId: invoice.id,
+    label: "Invoice allocation review", form, setForm, emptyForm: emptyAdjustment,
+    onRestore: () => { setConfirmed(false); setRefundPreview(null); }, onLock: () => { setConfirmed(false); setLedger(null); setRefundPreview(null); },
+    onSuccess: async () => { setConfirmed(false); setRefundPreview(null); await load(); await onChanged?.(); },
+  });
+  const { capture, requestConfig } = editor;
+  const load = useCallback(async () => { const current = capture(); try { const { data } = await api.get(`/invoices/${invoice.id}/financial-ledger`, requestConfig); if (current()) setLedger(data); } catch { if (current()) setLedger(null); } }, [invoice.id, capture, requestConfig]);
+  useEffect(() => { load(); }, [load]);
+  const change = key => event => { setConfirmed(false); setRefundPreview(null); setForm(value => ({ ...value, [key]: event.target.value })); };
+  const submit = async event => { event.preventDefault(); if (!confirmed || !/^\d+$/.test(form.amount_cents) || !Number.isSafeInteger(Number(form.amount_cents)) || Number(form.amount_cents) <= 0) { editor.setError("Review and confirm an exact positive amount in cents."); return; } if (form.kind === "processor_refund") { if (!refundPreview || refundPreview.payment_entry_id !== form.related_entry_id || refundPreview.payer_refund_cents !== Number(form.amount_cents)) { editor.setError("Preview the exact processor refund before confirming."); return; } await editor.execute("processor_refund", { target_id: invoice.id, payload: { request_id: "replaced-by-command", payment_entry_id: form.related_entry_id, amount_cents: Number(form.amount_cents), reason: form.reason, confirmed: true } }); return; } await editor.execute("adjust", { target_id: invoice.id, payload: { ...Object.fromEntries(Object.entries(form).filter(([key]) => key !== "legacy_entries")), amount_cents: Number(form.amount_cents), related_entry_id: form.related_entry_id || null, credit_note_id: form.credit_note_id || null, request_id: "replaced-by-command", confirmed: true } }); };
+  if (editor.locked) return <p>Financial review is locked. Reopen after signing in.</p>;
+  return <section className="border rounded p-4 mt-4">
+    <h3>Payments, credits and reconciliation</h3>
+    <p>Record reviewed external evidence. External adjustments record evidence. A separately previewed processor refund returns money to the original payment method.</p>
+    {ledger && <><p>Issued: {amount(ledger.projection.issued_amount_cents)} {ledger.projection.currency} · Remaining service amount: {amount(ledger.projection.remaining_service_amount_cents)} · Returned-payment fee due: {amount(ledger.projection.returned_payment_fee_due_cents || 0)}</p>{ledger.projection.collection_hold && <p role="note">{ledger.projection.collection_hold}</p>}<ul>{ledger.entries.map(entry => <li key={entry.id}>{entry.kind.replaceAll("_", " ")} · {amount(entry.amount_cents)} {entry.currency} · {entry.evidence_reference}</li>)}</ul></>}
+    {invoice.financial_command?.kind === "processor_refund" && <button disabled={editor.disabled} onClick={async()=>{const current=capture();try{await api.get(`/invoices/${invoice.id}/legacy-processor-refund-receipt`,requestConfig);if(current()){await load();await onChanged?.();}}catch(error){if(current())editor.setError(typeof error?.response?.data?.detail === "string"?error.response.data.detail:"The saved processor refund is still unconfirmed.");}}}>Check saved processor refund</button>}
+    <FinanceRecovery editor={editor} />
+    <form onSubmit={submit}><fieldset disabled={editor.disabled} className="grid gap-2 my-3">
+      <label>Adjustment<select value={form.kind} onChange={change("kind")}>{["external_payment", "credit", "external_refund", "processor_refund", "payment_returned", "returned_fee", "returned_fee_payment", "waive_returned_fee"].map(kind => <option key={kind} value={kind}>{kind.replaceAll("_", " ")}</option>)}</select></label>
+      <label>{form.kind === "processor_refund" ? "Amount returned to payer, including its proportional fee, in cents" : "Amount in cents"}<input value={form.amount_cents} inputMode="numeric" onChange={change("amount_cents")} required /></label>
+      <label>Original payment allocation<select value={form.related_entry_id} onChange={change("related_entry_id")} required={["external_refund", "processor_refund", "payment_returned"].includes(form.kind)}><option value="">Choose when refunding or returning a payment</option>{[...(ledger?.entries || []), ...form.legacy_entries].filter(entry => ["external_payment", "processor_payment"].includes(entry.kind)).map(entry => <option key={entry.id} value={entry.id}>{entry.evidence_reference} · {amount(entry.amount_cents)}</option>)}</select></label>
+      {form.kind === "credit" && <label>Existing credit note (optional)<select value={form.credit_note_id} onChange={change("credit_note_id")}><option value="">New reviewed credit</option>{(ledger?.credit_notes || []).map(note => <option key={note.id} value={note.id}>{note.id} · {note.total} {note.currency || "USD"}</option>)}</select></label>}
+      {form.kind !== "processor_refund" && <label>Evidence reference<input value={form.evidence_reference} onChange={change("evidence_reference")} minLength={3} required /></label>}
+      <label>Reason<textarea value={form.reason} onChange={change("reason")} minLength={3} required /></label>
+      {form.kind === "processor_refund" && <><button type="button" onClick={async () => { const current = capture(); setConfirmed(false); setRefundPreview(null); try { const { data } = await api.get(`/invoices/${invoice.id}/processor-refund-preview`, { ...requestConfig, params: { payment_entry_id: form.related_entry_id, amount_cents: form.amount_cents } }); if (current()) setRefundPreview(data); } catch (error) { if (current()) editor.setError(typeof error?.response?.data?.detail === "string" ? error.response.data.detail : "Refund preview unavailable."); } }}>Preview processor refund</button>{refundPreview && <p>Payer receives {amount(refundPreview.payer_refund_cents)} {refundPreview.currency}: service {amount(refundPreview.service_refund_cents)}, proportional fee {amount(refundPreview.fee_refund_cents)}.</p>}</>}
+      <label><input type="checkbox" checked={confirmed} disabled={form.kind === "processor_refund" && !refundPreview} onChange={event => setConfirmed(event.target.checked)} /> I reviewed this amount and its exact supporting record.</label>
+      <button className="btn-primary" disabled={!confirmed}>Record adjustment</button>
+    </fieldset></form>
+    {ledger && !ledger.has_ledger && <details><summary>Reconcile historical allocations</summary><p>Enter each historical payment, credit, refund or return using the fields above, then add it to this reviewed history. Amounts must explain the existing records. This cannot resolve an unknown processor payment.</p><fieldset disabled={editor.disabled}>
+      <button type="button" disabled={form.kind === "processor_refund"} onClick={() => { if (form.kind === "processor_refund" || !/^\d+$/.test(form.amount_cents) || Number(form.amount_cents) <= 0 || !Number.isSafeInteger(Number(form.amount_cents)) || form.evidence_reference.trim().length < 3) { editor.setError("Enter an exact amount and evidence reference first."); return; } setConfirmed(false); setForm(value => ({ ...value, legacy_entries: [...value.legacy_entries, { id: globalThis.crypto?.randomUUID?.() || `entry-${Date.now()}`, kind: value.kind, amount_cents: Number(value.amount_cents), evidence_reference: value.evidence_reference, related_entry_id: value.related_entry_id || null, credit_note_id: value.credit_note_id || null }], amount_cents: "", related_entry_id: "" })); }}>Add to historical allocations</button>
+      <ul>{form.legacy_entries.map(entry => <li key={entry.id}>{entry.kind.replaceAll("_", " ")} · {amount(entry.amount_cents)} · {entry.evidence_reference} <button type="button" onClick={() => { setConfirmed(false); setForm(value => ({ ...value, legacy_entries: value.legacy_entries.filter(item => item.id !== entry.id) })); }}>Remove entry</button></li>)}</ul>
+      <p>The reason and evidence reference above apply to this entire reconciliation.</p><button type="button" disabled={!confirmed || form.reason.trim().length < 3 || form.evidence_reference.trim().length < 3} onClick={() => editor.execute("reconcile_legacy", { target_id: invoice.id, payload: { request_id: "replaced-by-command", entries: form.legacy_entries, reason: form.reason, evidence_reference: form.evidence_reference, confirmed: true } })}>Save reviewed historical ledger</button>
+    </fieldset></details>}
+    <HistoricalDisclosure invoice={invoice} />
+  </section>;
+}
+
+function HistoricalDisclosure({ invoice }) {
+  const [form, setForm] = useState({ ...emptyDisclosure, invoice_id: invoice.id, recipient_id: invoice.owner_id || "" }), [confirmed, setConfirmed] = useState(false), [grants, setGrants] = useState([]);
+  const editor = useFinanceEditor({ adapter: "financial_disclosure", subjectId: invoice.id, recordId: invoice.id, form, setForm,
+    emptyForm: { ...emptyDisclosure, invoice_id: invoice.id }, label: "Historical invoice disclosure",
+    onRestore: () => setConfirmed(false), onLock: () => { setConfirmed(false); setGrants([]); }, onSuccess: async () => { setConfirmed(false); await load(); },
+  });
+  const { capture, requestConfig } = editor;
+  const load = useCallback(async () => { const current = capture(); try { const { data } = await api.get(`/invoices/${invoice.id}/historical-disclosures`, requestConfig); if (current()) setGrants(data); } catch { if (current()) setGrants([]); } }, [capture, requestConfig, invoice.id]);
+  useEffect(() => { load(); }, [load]);
+  const change = key => event => { setConfirmed(false); setForm(value => ({ ...value, [key]: event.target.value })); };
+  const submit = async event => { event.preventDefault(); if (!confirmed) return; const { invoice_id, ...raw } = form; await editor.execute("grant", { target_id: invoice.id, payload: { ...raw, effective_through: raw.effective_through || null, request_id: "replaced-by-command", confirmed: true } }); };
+  if (editor.locked) return null;
+  return <details className="mt-4"><summary>Share this historical invoice</summary><p>Grants this exact issued record to the named adult. It grants no payment permission and does not change the payer.</p><FinanceRecovery editor={editor} /><form onSubmit={submit}><fieldset disabled={editor.disabled} className="grid gap-2 my-3">
+    <label>Verified adult account ID<input value={form.recipient_id} onChange={change("recipient_id")} required /></label>
+    <label>Disclosure authority reference<input value={form.source_reference} onChange={change("source_reference")} minLength={3} required /></label>
+    <label>Reason<textarea value={form.reason} onChange={change("reason")} minLength={3} required /></label>
+    <label>Access through (optional)<input type="date" value={form.effective_through} onChange={change("effective_through")} /></label>
+    <label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> I reviewed this adult's authority to read this exact invoice.</label>
+    <button disabled={!confirmed} className="btn-secondary">Grant historical read access</button>
+  </fieldset></form><ul>{grants.map(grant => <li key={grant.id}>{grant.recipient_id} · {grant.status} · Version {grant.revision}{grant.status === "active" && <button type="button" disabled={editor.disabled || !confirmed || form.reason.trim().length < 3} onClick={() => editor.execute("revoke", { target_id: grant.id, payload: { revision: grant.revision, reason: form.reason, confirmed: true } })}>End this access</button>}</li>)}</ul><p>To end access, enter the reason above and confirm the current record.</p></details>;
+}

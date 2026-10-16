@@ -1,6 +1,8 @@
+import AccessStudentSelection from "./AccessStudentSelection";
+import useCareEditor from "../hooks/useCareEditor";
+import CareEditorStatus from "./CareEditorStatus";
 import React, { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 
 /**
@@ -12,14 +14,22 @@ import { Card, StatusPill } from "./Primitives";
  * where an emergency goes instead.
  */
 export default function GuardianContactRestrictions({ className = "" }) {
+  return <AccessStudentSelection name="access_contact_selection">{(studentId, onSelect) => <ContactRestrictionEditor key={studentId || "selection"} className={className} studentId={studentId} onSelect={onSelect} />}</AccessStudentSelection>;
+}
+function ContactRestrictionEditor({ className, studentId, onSelect }) {
   const [data, setData] = useState(null);
   const [hidden, setHidden] = useState(false);
-  const [form, setForm] = useState({ student_profile_id: "", scope: "adult", adult_user_id: "", reason: "" });
+  const [form, setForm] = useState({ student_profile_id: studentId, scope: "adult", adult_user_id: "", reason: "" });
   const [busy, setBusy] = useState(false);
+  const editor = useCareEditor({ name: "access_contact", subjectId: studentId, enabled: Boolean(studentId),
+    form: { scope: form.scope, adult_user_id: form.adult_user_id, reason: form.reason },
+    setForm: saved => setForm({ student_profile_id: studentId, scope: "adult", adult_user_id: "", reason: "", ...saved }),
+    label: "Guardian contact restriction", onSuccess: () => load(), onLock: () => { setData(null); setHidden(true); } });
+  const read = editor.read;
 
-  const load = useCallback(() => api.get("/minor-contact-restrictions")
+  const load = useCallback(() => read("/minor-contact-restrictions")
     .then((r) => { setData(r.data); setHidden(r.data?.role !== "guardian"); })
-    .catch((e) => { if (e?.response?.status === 403 || e?.response?.status === 404) setHidden(true); }), []);
+    .catch((e) => { if (e?.response?.status === 403 || e?.response?.status === 404) setHidden(true); }), [read]);
   useEffect(() => { load(); }, [load]);
 
   if (hidden || !data) return null;
@@ -31,17 +41,17 @@ export default function GuardianContactRestrictions({ className = "" }) {
   const adultName = (id) => adults.find((a) => a.id === id)?.full_name || id;
 
   const submit = async (e) => {
-    e.preventDefault();
+    e.preventDefault(); if (editor.disabled) return;
     if (!form.student_profile_id) { toast.error("Choose the student"); return; }
     if (form.scope === "adult" && !form.adult_user_id) { toast.error("Choose the adult"); return; }
     setBusy(true);
     try {
-      await api.post("/minor-contact-restrictions", {
+      if (!await editor.execute("create", {
         student_profile_id: form.student_profile_id, scope: form.scope,
         adult_user_id: form.scope === "adult" ? form.adult_user_id : null, reason: form.reason || null,
-      });
+      })) return;
       toast.success("Recorded. The platform will refuse their electronic contact until you withdraw this.");
-      setForm({ student_profile_id: "", scope: "adult", adult_user_id: "", reason: "" });
+      setForm({ student_profile_id: studentId, scope: "adult", adult_user_id: "", reason: "" });
       load();
     } catch (err) {
       const d = err?.response?.data?.detail;
@@ -50,8 +60,9 @@ export default function GuardianContactRestrictions({ className = "" }) {
   };
 
   const withdraw = async (id) => {
+    if (editor.disabled) return;
     if (!window.confirm("Withdraw this request? Electronic contact will be allowed again.")) return;
-    try { await api.post(`/minor-contact-restrictions/${id}/withdraw`); toast.success("Withdrawn"); load(); }
+    try { if (!await editor.execute("withdraw", { restriction_id: id })) return; toast.success("Withdrawn"); load(); }
     catch { toast.error("Could not withdraw"); }
   };
 
@@ -59,33 +70,33 @@ export default function GuardianContactRestrictions({ className = "" }) {
 
   return (
     <Card hover={false} className={`mb-10 ${className}`} data-testid="guardian-contact-restrictions">
-      <div className="label-eyebrow mb-1">Stop electronic contact</div>
+      <CareEditorStatus editor={editor} /><div className="label-eyebrow mb-1">Stop electronic contact</div>
       <div className="text-[13px] text-equine-inkMuted mb-4">
         As a guardian you can ask that a named adult, or the whole barn, not contact your minor electronically. EquineSync refuses their messages until you withdraw the request. System notices and your own messages are unaffected. In an emergency, an adult reaches you or the Barn Admin off-platform.
       </div>
       <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-5">
-        <select className={input} value={form.student_profile_id} data-testid="restriction-student"
-                onChange={(e) => setForm({ ...form, student_profile_id: e.target.value })}>
+        <select disabled={editor.busy || editor.pending || editor.locked} className={input} value={form.student_profile_id} data-testid="restriction-student"
+                onChange={(e) => onSelect(e.target.value)}>
           <option value="">Student…</option>
           {students.map((s) => <option key={s.id} value={s.id}>{s.full_name}</option>)}
         </select>
-        <select className={input} value={form.scope} data-testid="restriction-scope"
+        <select disabled={editor.busy || editor.pending || editor.locked} className={input} value={form.scope} data-testid="restriction-scope"
                 onChange={(e) => setForm({ ...form, scope: e.target.value })}>
           <option value="adult">One adult</option>
           <option value="organization">The whole barn</option>
         </select>
         {form.scope === "adult" && (
-          <select className={input} value={form.adult_user_id} data-testid="restriction-adult"
+          <select disabled={editor.busy || editor.pending || editor.locked} className={input} value={form.adult_user_id} data-testid="restriction-adult"
                   onChange={(e) => setForm({ ...form, adult_user_id: e.target.value })}>
             <option value="">Adult…</option>
             {adults.map((a) => <option key={a.id} value={a.id}>{a.full_name} ({(a.role || "").replace("_", " ")})</option>)}
           </select>
         )}
-        <textarea className={`${input} md:col-span-2`} rows={2} placeholder="Reason (optional; only you see it)"
+        <textarea disabled={editor.busy || editor.pending || editor.locked} className={`${input} md:col-span-2`} rows={2} placeholder="Reason (optional; only you see it)"
                   value={form.reason} data-testid="restriction-reason"
                   onChange={(e) => setForm({ ...form, reason: e.target.value })} />
         <div className="md:col-span-2">
-          <button disabled={busy} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="restriction-submit">
+          <button disabled={busy || editor.disabled} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="restriction-submit">
             {busy ? "Recording…" : "Record request"}
           </button>
         </div>
@@ -101,7 +112,7 @@ export default function GuardianContactRestrictions({ className = "" }) {
           </div>
           <div className="flex items-center gap-2">
             <StatusPill tone="warning">active</StatusPill>
-            <button type="button" className="text-[12px] underline" onClick={() => withdraw(r.id)} data-testid={`restriction-withdraw-${r.id}`}>Withdraw</button>
+            <button type="button" className="text-[12px] underline" disabled={editor.disabled || r.student_profile_id !== studentId} onClick={() => withdraw(r.id)} data-testid={`restriction-withdraw-${r.id}`}>Withdraw</button>
           </div>
         </div>
       ))}

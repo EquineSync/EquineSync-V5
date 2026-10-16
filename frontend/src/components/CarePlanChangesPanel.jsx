@@ -1,10 +1,12 @@
 // G1 WS-E (ES-FEAT-CARE-016): a care-plan change with a reason and an
 // effective date; the values it replaced stay on the record. Staff see the
 // values; the owner sees which fields changed, when and why.
+import useCareEditor from "../hooks/useCareEditor";
+import CareEditorStatus from "./CareEditorStatus";
 import React, { useCallback, useEffect, useState } from "react";
 import { ClipboardList } from "lucide-react";
 import { toast } from "sonner";
-import { api, fmtDate } from "../lib/api";
+import { fmtDate } from "../lib/api";
 import { Card } from "./Primitives";
 
 const SECTIONS = { feeding: "Feeding", hay_access: "Hay", turnout: "Turnout", stall_bedding: "Stall & bedding", handling_behavior: "Behavior & handling", riding_training: "Riding & training" };
@@ -30,14 +32,20 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
   const [notify, setNotify] = useState(true);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(() => api.get(`/horse-ledger/${horseId}/care-plan-changes`).then((r) => setData(r.data)).catch(() => setData({ changes: [] })), [horseId]);
+  const editor = useCareEditor({ name: "plan_change", subjectId: horseId,
+    form: { section, field, value, reason, effective, notify },
+    setForm: saved => { setSection(saved.section || "feeding"); setField(saved.field || "grain_feed_type"); setValue(saved.value || ""); setReason(saved.reason || ""); setEffective(saved.effective || ""); setNotify(false); },
+    enabled: canEdit && !ownerView, label: "Care-plan change", onSuccess: () => load(), onLock: () => setData(null) });
+  const read = editor.read;
+  const load = useCallback(() => read(`/horse-ledger/${horseId}/care-plan-changes`).then((r) => setData(r.data)).catch(() => setData({ changes: [] })), [horseId, read]);
   useEffect(() => { load(); }, [load]);
   const fields = FIELDS[section] || [];
 
   const submit = async (e) => {
-    e.preventDefault(); if (!reason.trim()) return; setBusy(true);
+    e.preventDefault(); if (!reason.trim() || editor.disabled) return; setBusy(true);
     try {
-      await api.post(`/horse-ledger/${horseId}/care-plan-changes`, { sections: { [section]: { [field]: value } }, reason: reason.trim(), effective_date: effective || null, notify_owner: notify });
+      const result = await editor.execute("save", { sections: { [section]: { [field]: value } }, reason: reason.trim(), effective_date: effective || null, notify_owner: notify });
+      if (!result) return;
       toast.success(notify ? "Care plan changed; the owner has been told" : "Care plan changed");
       setValue(""); setReason(""); load();
     } catch (err) { toast.error(err?.response?.data?.detail || "Could not record the change"); }
@@ -50,16 +58,17 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
       <div className="label-eyebrow mb-1">Care plan</div>
       <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><ClipboardList className="w-5 h-5 text-equine-lilac" /> Care-plan changes</h3>
       <p className="text-[12.5px] text-equine-platinum/60 mt-1 mb-3">{ownerView ? "Changes the barn made to your horse's routine, with the reason and the date they took effect." : "A change with its reason and effective date; what it replaced stays on the record, and the owner can be told."}</p>
+      <CareEditorStatus editor={editor} />
       {canEdit && !ownerView && (
         <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="care-plan-change-form">
-          <label className="block"><div className="label-eyebrow mb-1.5">Section</div><select value={section} onChange={(e) => { setSection(e.target.value); setField((FIELDS[e.target.value] || [])[0]); }} data-testid="care-plan-section" className={input}>{Object.entries(SECTIONS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
-          <label className="block"><div className="label-eyebrow mb-1.5">Field</div><select value={field} onChange={(e) => setField(e.target.value)} data-testid="care-plan-field" className={input}>{fields.map((f) => <option key={f} value={f}>{humanize(f)}</option>)}</select></label>
-          <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">New value</div><input value={value} onChange={(e) => setValue(e.target.value)} data-testid="care-plan-value" className={input} /></label>
-          <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Reason (required)</div><input value={reason} onChange={(e) => setReason(e.target.value)} data-testid="care-plan-reason" className={input} /></label>
-          <label className="block"><div className="label-eyebrow mb-1.5">Effective from</div><input type="date" value={effective} onChange={(e) => setEffective(e.target.value)} data-testid="care-plan-effective" className={input} /></label>
+          <label className="block"><div className="label-eyebrow mb-1.5">Section</div><select disabled={editor.busy || editor.pending || editor.locked} value={section} onChange={(e) => { setSection(e.target.value); setField((FIELDS[e.target.value] || [])[0]); }} data-testid="care-plan-section" className={input}>{Object.entries(SECTIONS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+          <label className="block"><div className="label-eyebrow mb-1.5">Field</div><select disabled={editor.busy || editor.pending || editor.locked} value={field} onChange={(e) => setField(e.target.value)} data-testid="care-plan-field" className={input}>{fields.map((f) => <option key={f} value={f}>{humanize(f)}</option>)}</select></label>
+          <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">New value</div><input disabled={editor.busy || editor.pending || editor.locked} value={value} onChange={(e) => setValue(e.target.value)} data-testid="care-plan-value" className={input} /></label>
+          <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={(e) => setReason(e.target.value)} data-testid="care-plan-reason" className={input} /></label>
+          <label className="block"><div className="label-eyebrow mb-1.5">Effective from</div><input disabled={editor.busy || editor.pending || editor.locked} type="date" value={effective} onChange={(e) => setEffective(e.target.value)} data-testid="care-plan-effective" className={input} /></label>
           <div className="flex items-end gap-3">
-            <label className="flex items-center gap-2 text-[12.5px] text-equine-platinum/70 pb-2"><input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} data-testid="care-plan-notify" /> Tell the owner</label>
-            <button type="submit" disabled={!reason.trim() || busy} data-testid="care-plan-submit" className="btn-primary flex-1 disabled:opacity-40">Record change</button>
+            <label className="flex items-center gap-2 text-[12.5px] text-equine-platinum/70 pb-2"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} data-testid="care-plan-notify" /> Tell the owner</label>
+            <button type="submit" disabled={!reason.trim() || busy || editor.disabled} data-testid="care-plan-submit" className="btn-primary flex-1 disabled:opacity-40">Record change</button>
           </div>
         </form>
       )}

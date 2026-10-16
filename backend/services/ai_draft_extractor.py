@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import mimetypes
 import os
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import httpx
 
@@ -627,7 +628,42 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
         voice_boundary["automated_send_allowed"] = False
         parsed["voice_review_boundary"] = voice_boundary
 
+    _remove_empty_candidate_templates(parsed)
     return parsed
+
+
+# A template's review/safety metadata is not an extracted item. These fields
+# never supply identity or factual contents on their own; zero/false domain
+# values and substantive uncertainty notes still count as candidate contents.
+_CANDIDATE_METADATA_FIELDS = {
+    "id", "record_type", "review_status", "candidate_status", "source_confidence", "confidence",
+    "payment_status_candidate", "priority", "requires_human_confirmation", "draft_only", "review_required",
+}
+
+
+def _has_candidate_content(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, list):
+        return any(_has_candidate_content(item) for item in value)
+    if isinstance(value, dict):
+        return any(key not in _CANDIDATE_METADATA_FIELDS and _has_candidate_content(item)
+                   for key, item in value.items())
+    return isinstance(value, (int, float, bool)) and math.isfinite(value)
+
+
+def _meaningful_candidates(value: Any) -> List[Any]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, (dict, str)) and _has_candidate_content(item)]
+
+
+def _remove_empty_candidate_templates(parsed: Dict[str, Any]) -> None:
+    for key, value in list(parsed.items()):
+        if (key.startswith("draft_") and key.endswith("_candidates")) or key in {"draft_tasks", "draft_records"}:
+            parsed[key] = _meaningful_candidates(value)
 
 
 def _normalize_inventory_candidates(parsed: Dict[str, Any]) -> None:
@@ -636,7 +672,7 @@ def _normalize_inventory_candidates(parsed: Dict[str, Any]) -> None:
         candidates = []
     normalized = []
     for candidate in candidates:
-        if not isinstance(candidate, dict):
+        if not isinstance(candidate, dict) or not _has_candidate_content(candidate):
             continue
         item = dict(INVENTORY_CANDIDATE_TEMPLATE)
         item.update(candidate)

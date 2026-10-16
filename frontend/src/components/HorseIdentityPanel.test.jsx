@@ -1,5 +1,13 @@
+jest.mock("../hooks/useCareRead",()=>({__esModule:true,default:()=>require("../lib/api").api.get}));
 // G1 A13: passport, reasoned corrections with the prior value, and duplicate reconciliation with a reason.
 import React from "react";
+const mockCareExecute = jest.fn();
+jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => ({
+  disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {}, capture: () => () => true,
+  guardLeave: action => action(), execute: async (action, data) => { const result = await mockCareExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
+}) }));
+beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); });
+
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -42,7 +50,7 @@ test("shows identity, a correction with its prior value, and records a new corre
   expect(screen.getByTestId("horse-correction-submit")).toBeDisabled();
   await userEvent.type(screen.getByTestId("horse-correction-reason"), "Lip tattoo read at the vet check");
   await userEvent.click(screen.getByTestId("horse-correction-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/corrections", { reason: "Lip tattoo read at the vet check", updates: { tattoo_number: "T-77" }, evidence_url: null }));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("save", { reason: "Lip tattoo read at the vet check", updates: { tattoo_number: "T-77" }, evidence_url: null }));
 });
 
 test("records a passport and reconciles a likely duplicate with a reason", async () => {
@@ -52,13 +60,13 @@ test("records a passport and reconciles a likely duplicate with a reason", async
   await userEvent.click(await screen.findByTestId("horse-passport-edit"));
   await userEvent.type(screen.getByTestId("horse-passport-input-passport_number"), "P-123");
   await userEvent.click(screen.getByTestId("horse-passport-save"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/passport", expect.objectContaining({ passport_number: "P-123" })));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("save", expect.objectContaining({ passport_number: "P-123" })));
 
   await userEvent.click(screen.getByTestId("horse-duplicate-candidate-h2"));
   expect(screen.getByTestId("horse-reconcile-submit")).toBeDisabled();
   await userEvent.type(screen.getByTestId("horse-reconcile-reason"), "Entered twice at intake");
   await userEvent.click(screen.getByTestId("horse-reconcile-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/merge", { source_horse_id: "h2", reason: "Entered twice at intake" }));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("merge", { source_horse_id: "h2", reason: "Entered twice at intake" }));
 });
 
 test("a merged profile shows where it went and offers no writes", async () => {

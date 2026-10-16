@@ -1,10 +1,14 @@
+import useCareRead from "../hooks/useCareRead";
 // G1 WS-E care (ES-FEAT-CARE-017 missed care, -007 stall rest) on Today:
 // what was not done and needs a word from a manager, and which horses are
 // on stall rest with their restrictions, so nobody turns one out.
+import useCareEditor from "../hooks/useCareEditor";
+import CareEditorStatus from "./CareEditorStatus";
+import { requestRecoveryLeave } from "../lib/recoveryLifecycle";
 import React, { useCallback, useEffect, useState } from "react";
 import { AlertOctagon, BedDouble } from "lucide-react";
 import { toast } from "sonner";
-import { api, fmtDate, fmtTime } from "../lib/api";
+import { fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Card, StatusPill } from "./Primitives";
 
@@ -16,32 +20,21 @@ export const restrictionText = (r) => {
   return [turnout, r.notes].filter(Boolean).join(" · ");
 };
 
-export default function CareWatch() {
+export default function CareWatch({ recoveryMissId }) {
   const { user } = useAuth();
   const canAck = ["admin", "barn_manager", "trainer"].includes(user?.role);
   const [misses, setMisses] = useState([]);
   const [orders, setOrders] = useState([]);
-  const [ackFor, setAckFor] = useState(null);
-  const [reason, setReason] = useState("");
-  const [action, setAction] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [ackFor, setAckFor] = useState(recoveryMissId || null);
+  useEffect(()=>setAckFor(recoveryMissId || null),[recoveryMissId]);
 
+  const read=useCareRead(()=>{setMisses([]);setOrders([]);setAckFor(null);});
   const load = useCallback(() => Promise.all([
-    api.get("/care/missed").then((r) => r.data?.misses || []).catch(() => []),
-    api.get("/care/stall-rest").then((r) => r.data?.orders || []).catch(() => []),
-  ]).then(([m, o]) => { setMisses(m); setOrders(o); }), []);
-  useEffect(() => { load(); }, [load]);
+    read("/care/missed").then((r) => r.data?.misses || []).catch(() => []),
+    read("/care/stall-rest").then((r) => r.data?.orders || []).catch(() => []),
+  ]).then(([m, o]) => { setMisses(m); setOrders(o); }), [read]);
+  useEffect(() => { load(); }, [load,read]);
 
-  const acknowledge = async (miss) => {
-    if (!reason.trim() || !action.trim()) return;
-    setBusy(true);
-    try {
-      await api.post(`/care/missed/${miss.id}/acknowledge`, { reason: reason.trim(), action_taken: action.trim() });
-      toast.success("Missed care acknowledged");
-      setAckFor(null); setReason(""); setAction(""); load();
-    } catch (err) { toast.error(err?.response?.data?.detail || "Could not acknowledge"); }
-    finally { setBusy(false); }
-  };
 
   if (misses.length === 0 && orders.length === 0) return null;
   return (
@@ -57,17 +50,10 @@ export default function CareWatch() {
                   <div className="text-equine-ivory text-[13.5px] truncate">{m.task_title || humanize(m.category)}{m.horse_names?.length ? ` · ${m.horse_names.join(", ")}` : ""}</div>
                   <div className="text-[12px] text-equine-platinum/55">Due {fmtDate(m.scheduled_at)} {fmtTime(m.scheduled_at)} · missed {fmtDate(m.missed_at)} {fmtTime(m.missed_at)}</div>
                 </div>
-                {canAck && ackFor !== m.id && <button type="button" onClick={() => { setAckFor(m.id); setReason(""); setAction(""); }} data-testid={`care-miss-ack-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 whitespace-nowrap">Acknowledge</button>}
+                {canAck && ackFor !== m.id && <button type="button" onClick={() => requestRecoveryLeave(() => setAckFor(m.id))} data-testid={`care-miss-ack-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 whitespace-nowrap">Acknowledge</button>}
               </div>
               {canAck && ackFor === m.id && (
-                <div className="mt-2 space-y-2">
-                  <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why it was missed" data-testid={`care-miss-reason-${m.id}`} className={input} />
-                  <input value={action} onChange={(e) => setAction(e.target.value)} placeholder="What was done about it" data-testid={`care-miss-action-${m.id}`} className={input} />
-                  <div className="flex gap-2">
-                    <button type="button" disabled={!reason.trim() || !action.trim() || busy} onClick={() => acknowledge(m)} data-testid={`care-miss-confirm-${m.id}`} className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-40">Record</button>
-                    <button type="button" onClick={() => setAckFor(null)} className="btn-secondary text-[12px] !py-1.5 !px-3">Cancel</button>
-                  </div>
-                </div>
+                <MissAcknowledgement key={m.id} miss={m} onDone={() => { setAckFor(null); load(); }} onClose={() => setAckFor(null)} />
               )}
             </div>
           ))}
@@ -90,4 +76,20 @@ export default function CareWatch() {
       )}
     </div>
   );
+}
+
+function MissAcknowledgement({ miss, onDone, onClose }) {
+  const [form, setForm] = useState({ reason: "", action: "" });
+  const editor = useCareEditor({ name: "miss", subjectId: miss.id, form, setForm, label: "Missed-care explanation", onSuccess: () => onDone() });
+  const save = async () => {
+    if (!form.reason.trim() || !form.action.trim() || editor.disabled) return;
+    if (await editor.execute("acknowledge", { reason: form.reason.trim(), action_taken: form.action.trim() })) { toast.success("Missed care acknowledged"); onDone(); }
+  };
+  return <div className="mt-2 space-y-2">
+    <CareEditorStatus editor={editor} />
+    <input disabled={editor.busy || editor.pending || editor.locked} value={form.reason || ""} onChange={e => setForm({ ...form, reason: e.target.value })} placeholder="Why it was missed" data-testid={`care-miss-reason-${miss.id}`} className={input} />
+    <input disabled={editor.busy || editor.pending || editor.locked} value={form.action || ""} onChange={e => setForm({ ...form, action: e.target.value })} placeholder="What was done about it" data-testid={`care-miss-action-${miss.id}`} className={input} />
+    <div className="flex gap-2"><button type="button" disabled={!form.reason.trim() || !form.action.trim() || editor.disabled} onClick={save} data-testid={`care-miss-confirm-${miss.id}`} className="btn-primary">Record</button>
+    <button type="button" onClick={() => editor.guardLeave(onClose)} className="btn-secondary">Cancel</button></div>
+  </div>;
 }

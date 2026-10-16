@@ -4,7 +4,7 @@ import { Card } from "../Primitives";
 import {
   Pill, BedDouble, AlertTriangle, Receipt, ClipboardCheck, ChevronRight,
 } from "lucide-react";
-import { money } from "../../lib/api";
+import { facilityBillingDisplay } from "../../lib/facilityBillingSummary";
 
 const TONES = {
   warning:  "text-equine-amber",
@@ -33,7 +33,9 @@ const AlertRow = ({ icon: Icon, tone, title, desc, to, testid }) => (
   </li>
 );
 
-const AlertsCard = ({ summary }) => (
+const AlertsCard = ({ summary, summaryFailed = false }) => {
+  const billing = facilityBillingDisplay(summary, summaryFailed);
+  return (
   <Card hover={false} className="mb-12 animate-fade-in-delay-2" data-testid="alerts-card">
     <ul className="space-y-1">
       <AlertRow
@@ -60,14 +62,14 @@ const AlertsCard = ({ summary }) => (
         desc="Owner notifications pending sign-off."
         to="/incidents"
       />
-      <AlertRow
+      {billing.visible && <AlertRow
         testid="alert-billing"
         icon={Receipt}
         tone="lilac"
-        title={`${money(summary?.overdue_amount ?? 0)} outstanding`}
-        desc={`${summary?.overdue_invoices ?? 0} owner billing items past due.`}
+        title={billing.alertTitle}
+        desc={billing.alertDescription}
         to="/billing"
-      />
+      />}
       <AlertRow
         testid="alert-owner-approvals"
         icon={ClipboardCheck}
@@ -78,6 +80,7 @@ const AlertsCard = ({ summary }) => (
       />
     </ul>
   </Card>
-);
+  );
+};
 
 export default AlertsCard;

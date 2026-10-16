@@ -65,6 +65,9 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
         if isinstance(expected, dict) and "$in" in expected:
             if actual not in expected["$in"]:
                 return False
+        elif isinstance(expected, dict) and "$exists" in expected:
+            if (actual is not None) != expected["$exists"]:
+                return False
         elif actual != expected:
             return False
     return True
@@ -115,6 +118,8 @@ class _Collection:
             if _matches(row, query or {}):
                 for key, value in (update or {}).get("$set", {}).items():
                     row[key] = value
+                for key, value in (update or {}).get("$push", {}).items():
+                    row.setdefault(key, []).append(value)
                 return type("UpdateResult", (), {"matched_count": 1})()
         if upsert:
             doc = dict(query or {})
@@ -151,9 +156,9 @@ class _FakeStripeClient:
         self.v1 = self
         self.refunds = type("Refunds", (), {"create": self._refund_create})()
 
-    def _refund_create(self, params):
-        self.calls.append({"kind": "refund", "params": params})
-        return _FakeStripeObj({"id": "re_test_provider_1", "amount": params.get("amount")})
+    def _refund_create(self, params, options=None):
+        self.calls.append({"kind": "refund", "params": params, "options": options})
+        return _FakeStripeObj({"id": "re_test_provider_1", "amount": params.get("amount"), "status": "succeeded"})
 
 
 def _provider_client(user: Dict[str, Any], db: _FakeDB):

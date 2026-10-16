@@ -1,8 +1,9 @@
 // FD-2026-09-09-28: the owner's read-only list of provider reports.
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
-jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, fmtDate: (s) => s }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, fmtDate: (s) => s, activeBarn:{get:()=>"barn"} }));
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }));
+jest.mock("../context/AuthContext",()=>({useAuth:()=>({user:{id:"owner",barn_id:"barn"}})}));
 import { api } from "../lib/api";
 import ProviderDocumentsList from "./ProviderDocumentsList";
 

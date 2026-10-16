@@ -15,6 +15,7 @@ without reaching them first, up to what amount, and under what conditions.
 Staff read it on the incident; only the owner writes it.
 """
 from __future__ import annotations
+from core.access_editor_commands import update_one as access_update, final_insert, notify_final, CURRENT
 
 import uuid
 from datetime import datetime, timezone
@@ -89,12 +90,14 @@ async def create_report(db, user: Dict[str, Any], *, details: str, about_user_id
         "reported_by_user_id": user.get("id"), "reported_by_name": user.get("full_name") or user.get("email"), "reported_by_role": user.get("role"),
         "anonymous": bool(anonymous), "created_at": _now_iso(), "closed_at": None,
     }
-    await db[REPORTS_COLLECTION].insert_one(dict(row))
     told = await leads_for(db, barn_id, excluding={about_user_id, user.get("id")} - {None})
-    await notify_users(db, told, event_type="safeguarding.report_opened",
-                       title="A protected safeguarding report was opened",
-                       summary="Open Incident Reports to read it. It is visible to safeguarding leads only.",
-                       resource_id=row["id"])
+    if not told: await final_insert(db, REPORTS_COLLECTION, row)
+    else:
+        await db[REPORTS_COLLECTION].insert_one(dict(row))
+        await notify_final(db, told, result=row, event_type="safeguarding.report_opened",
+                           title="A protected safeguarding report was opened",
+                           summary="Open Incident Reports to read it. It is visible to safeguarding leads only.",
+                           resource_id=row["id"], now=datetime.now(timezone.utc), category="community_help")
     return row
 
 
@@ -128,9 +131,9 @@ async def close_report(db, user: Dict[str, Any], report_id: str, *, outcome: str
     if not (note or "").strip():
         raise HTTPException(422, "A closing note is required")
     now = _now_iso()
-    await db[REPORTS_COLLECTION].update_one({"id": report_id}, {"$set": {
+    await access_update(db, REPORTS_COLLECTION, {"id": report_id}, {"$set": {
         "status": REPORT_CLOSED, "closed_at": now, "closed_by_user_id": user.get("id"), "closed_by_name": user.get("full_name"),
-        "outcome": outcome, "close_note": note.strip()[:2000]}})
+        "outcome": outcome, "close_note": note.strip()[:2000]}}, final_result={"id":report_id,"status":REPORT_CLOSED})
     return safe_report(await db[REPORTS_COLLECTION].find_one({"id": report_id}, {"_id": 0}))
 
 

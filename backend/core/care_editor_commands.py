@@ -1,0 +1,235 @@
+"""Binding of explicit care editor commands to existing domain handlers."""
+import hashlib
+import json
+from fastapi import Depends, HTTPException, Response
+from core import recovery_care_editors as recovery
+from core.tenancy import resolve_barn_id
+
+
+async def source_snapshot(db, user, context):
+    await recovery.authorize(db, user, context)
+    name = context['adapter'].removeprefix('care_editor_')
+    if name in recovery.TRANSITION_FORMS:
+        from core.recovery_transition_editors import snapshot
+        return await snapshot(db, user, context)
+    if name.startswith('access_'):
+        from core.recovery_access_editors import snapshot
+        return await snapshot(db, user, context)
+    subject, record, barn = context.get('subject_id'), context.get('record_id'), resolve_barn_id(user)
+    evidence = {'role': user.get('role'), 'context': context}
+    if name in {'community_task', 'task_evidence'}:
+        evidence['task'] = await db.tasks.find_one({'id': subject, 'barn_id': barn}, {'_id': 0})
+    elif name == 'miss': evidence['miss'] = await db.care_misses.find_one({'id': subject, 'barn_id': barn}, {'_id': 0})
+    elif name == 'incident': evidence['incident'] = await db.incidents.find_one({'id': subject, 'barn_id': barn}, {'_id': 0})
+    elif name == 'visibility_template': evidence['template'] = await db.horse_owner_visibility_templates.find_one({'barn_id': barn}, {'_id': 0})
+    elif name in {'community_alert', 'community_review'}:
+        evidence['settings'] = await db.community_help_settings.find({'barn_id': barn}, {'_id': 0}).sort('id', 1).to_list(1001)
+        if len(evidence['settings']) > 1000: raise HTTPException(409, 'The scope inventory needs paging before this editor can open.')
+        if name == 'community_review':
+            for collection in ('community_help_reports', 'community_help_alerts'):
+                evidence[collection] = await db[collection].find({'barn_id': barn}, {'_id': 0}).sort('id', 1).to_list(1001)
+                if len(evidence[collection]) > 1000: raise HTTPException(409, 'The review source needs paging before this editor can open.')
+    else:
+        evidence['horse'] = await db.horses.find_one({'id': subject, 'barn_id': barn}, {'_id': 0})
+        specs = {
+            'profile': ('horse_care_profiles', {'horse_id': subject}),
+            'plan_change': ('horse_care_profiles', {'horse_id': subject}),
+            'equipment': ('horse_equipment', {'id': record, 'horse_id': subject}),
+            'assignment': ('horse_provider_assignments', {'id': record, 'horse_id': subject}),
+            'alert_close': ('horse_ledger_alerts', {'id': record, 'horse_id': subject}),
+            'passport': ('horse_passports', {'horse_id': subject}),
+            'visibility': ('horse_owner_visibility_policy', {'horse_id': subject}),
+            'stall_start': ('stall_rest_orders', {'horse_id': subject, 'ended_at': None}),
+            'stall_end': ('stall_rest_orders', {'horse_id': subject, 'ended_at': None}),
+        }
+        if name == 'owner_status':
+            evidence['service_requests'] = await db.service_requests.find({'barn_id': barn, 'horse_id': subject, 'source': 'owner_care_ledger'}, {'_id': 0}).sort('id', 1).to_list(1001)
+            if len(evidence['service_requests']) > 1000: raise HTTPException(409, 'The request inventory needs paging before this editor can open.')
+        if name in specs:
+            collection, query = specs[name]
+            evidence['source'] = await db[collection].find_one({**query, 'barn_id': barn}, {'_id': 0})
+    return evidence
+
+
+async def source_version(db, user, context):
+    evidence = await source_snapshot(db, user, context)
+    return hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
+
+
+def register_source(router, db, get_current_user, name):
+    adapter = 'care_editor_' + name
+    async def read_source(subject_id: str, response: Response, record_id: str = None, review: bool = False, user=Depends(get_current_user)):
+        response.headers["Cache-Control"] = "no-store"
+        context = {'adapter': adapter, 'subject_id': subject_id, 'record_id': record_id, 'source_version': recovery.SOURCE_VERSION}
+        snapshot = await source_snapshot(db, user, context)
+        version = hashlib.sha256(json.dumps(snapshot, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
+        result = {'source_version': version}
+        if review:
+            from core.care_editor_review import project
+            result['review'] = project(snapshot, context)
+        return result
+    router.add_api_route('/editor-sources/' + adapter, read_source, methods=['GET'])
+
+
+def register(router, db, get_current_user, name, action, execute, model=dict, project_result=None, validator=None, dependencies=None, reconcile=None):
+    from core.editor_commands import register_editor_command, default_projection
+    adapter = 'care_editor_' + name
+    async def preflight(parsed, user, context, base_version):
+        await validate_registered(db, name, action, parsed, user, context)
+        if validator: await validator(parsed, user, context)
+        snapshot = await source_snapshot(db, user, {**context, 'adapter': adapter})
+        current_version = hashlib.sha256(json.dumps(snapshot, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
+        if base_version != current_version:
+            raise HTTPException(409, {'code': 'editor_source_changed', 'message': 'The source changed. Keep your private input and review the current record before submitting.'})
+    def guarded_rows(snapshot, context):
+        mapping = {'horse': 'horses', 'task': 'tasks', 'incident': 'incidents', 'miss': 'care_misses', 'template': 'horse_owner_visibility_templates'}
+        mapping['source'] = {'profile': 'horse_care_profiles', 'plan_change': 'horse_care_profiles', 'equipment': 'horse_equipment', 'assignment': 'horse_provider_assignments', 'alert_close': 'horse_ledger_alerts', 'passport': 'horse_passports', 'visibility': 'horse_owner_visibility_policy', 'stall_start': 'stall_rest_orders', 'stall_end': 'stall_rest_orders'}.get(name)
+        rows = {}
+        for key, row in snapshot.items():
+            collection = mapping.get(key)
+            if collection and isinstance(row, dict):
+                rows[(collection, identity_value(collection, row))] = row
+        if mapping.get('source') and snapshot.get('source') is None:
+            rows[(mapping['source'], str(context.get('record_id') if name in {'equipment', 'assignment', 'alert_close'} else context.get('subject_id')))] = None
+        if name == 'visibility_template' and snapshot.get('template') is None:
+            rows[('horse_owner_visibility_templates', str(context.get('subject_id')))] = None
+        for collection in ('community_help_reports', 'community_help_alerts', 'service_requests'):
+            for row in snapshot.get(collection, []):
+                rows[(collection, identity_value(collection, row))] = row
+        for collection, docs in snapshot.get("_access_rows", {}).items():
+            for row in docs: rows[(collection, identity_value(collection, row))] = row
+        return rows
+    async def authorize(db, user, context):
+        await recovery.authorize(db, user, {**context, 'adapter': adapter})
+    async def guarded_execute(parsed, request, user, context, base_version, request_id):
+        # Acquire the exact baseline inside execution, after the receipt claim.
+        # Preflight-only or replayed requests never leave ContextVar state behind.
+        snapshot = await source_snapshot(db, user, {**context, 'adapter': adapter})
+        version = hashlib.sha256(json.dumps(snapshot, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
+        if version != base_version:
+            raise HTTPException(409, {'code': 'care_source_conflict', 'message': 'The record changed before this action could be applied. Check its saved action.'})
+        token = _guard.set({'rows': guarded_rows(snapshot, context)})
+        try: return await execute(parsed, request, user, context, base_version, request_id)
+        finally: _guard.reset(token)
+    register_editor_command(router, db=db, get_current_user=get_current_user, adapter=adapter, action=action, model=model,
+                            authorize=authorize, execute=guarded_execute, preflight=preflight,
+                            project_result=project_result or default_projection, dependencies=dependencies, reconcile=reconcile)
+
+# The command carries the exact source projection loaded before mutation. The
+# actual write matches that projection, closing the preflight-to-write race.
+# Legacy routes use the same primitive with a fresh baseline, so they cannot
+# overwrite a concurrent editor command after reading an older record.
+from contextvars import ContextVar
+from pymongo.errors import DuplicateKeyError
+_guard = ContextVar('care_editor_source_guard', default=None)
+
+
+def snapshot_filter(query, before, updates):
+    keys = set(before or {}) - {'_id'}
+    for operation in ('$set', '$unset', '$inc', '$push', '$pull', '$addToSet'):
+        keys.update(key.split('.')[0] for key in updates.get(operation, {}))
+    exact = {key: (before[key] if key in (before or {}) else {'$exists': False}) for key in keys}
+    return {'$and': [query, exact]}
+
+
+def identity_value(collection, row):
+    if collection in {'horse_care_profiles', 'horse_owner_visibility_policy', 'horse_passports'}:
+        return str(row.get('horse_id'))
+    if collection == 'horse_owner_visibility_templates': return str(row.get('barn_id'))
+    return str(row.get('id') or row.get('horse_id') or row.get('barn_id'))
+
+
+async def update_one(db, collection, query, updates, *, upsert=False):
+    rows = (_guard.get() or {}).get('rows', {})
+    before = await db[collection].find_one(query)
+    # Every source document loaded during preflight must still match then;
+    # use its exact fields in the Mongo write rather than relying on the read.
+    key = (collection, identity_value(collection, before or query))
+    if key in rows:
+        expected = rows.pop(key)
+        if expected is None and before is not None:
+            raise HTTPException(409, {'code': 'care_source_conflict', 'message': 'A new record now exists. Check the saved action before continuing.'})
+        before = expected
+    if before is None and upsert:
+        # Identity indexes prevent two absent-row writers from producing two
+        # independent official records. They are existing domain identities.
+        identity = [field for field in ('horse_id', 'barn_id', 'id') if field in query and not isinstance(query[field], dict)]
+        if 'horse_id' in identity: identity = ['horse_id']
+        elif 'id' in identity: identity = ['id']
+        if identity:
+            # Reuse the canonical startup index; Mongo rejects an equivalent
+            # index requested under a different name even before the first row.
+            options = {'name': 'hovt_barn_unique'} if collection == 'horse_owner_visibility_templates' else {}
+            await db[collection].create_index([(field, 1) for field in identity], unique=True, **options)
+    try:
+        result = await db[collection].update_one(snapshot_filter(query, before, updates), updates, upsert=upsert and before is None)
+    except DuplicateKeyError as error:
+        raise HTTPException(409, {'code': 'care_source_conflict', 'message': 'The record changed while saving. Keep this action held and check its receipt.'}) from error
+    if before is not None and result.matched_count == 0:
+        raise HTTPException(409, {'code': 'care_source_conflict', 'message': 'The record changed while saving. Keep this action held and check its receipt.'})
+    return result
+
+
+def bind(router, db, get_current_user, name, action, callback, *, model=dict,
+         arguments=None, body_transform=None, project_result=None, validator=None, dependencies=None):
+    """An explicit callback and explicit parameter map; no URL dispatch."""
+    import inspect
+    params = inspect.signature(callback).parameters
+    async def execute(parsed, request, user, context, base_version, request_id):
+        kwargs = {}
+        if 'body' in params: kwargs['body'] = body_transform(parsed, context) if body_transform else parsed
+        if 'request' in params: kwargs['request'] = request
+        if 'user' in params: kwargs['user'] = user
+        for key, source in (arguments or {}).items():
+            kwargs[key] = context[source] if isinstance(source, str) else source(parsed, context)
+        return await callback(**kwargs)
+    register(router, db, get_current_user, name, action, execute, model=model,
+             project_result=project_result, validator=validator, dependencies=dependencies)
+
+
+async def validate_registered(db, name, action, parsed, user, context):
+    """Reject ordinary validation errors before acquiring an uncertain claim."""
+    data = parsed if isinstance(parsed, dict) else parsed.model_dump()
+    def required(key):
+        if not isinstance(data.get(key), str) or not data[key].strip():
+            raise HTTPException(422, key.replace('_', ' ') + ' is required.')
+    if name in {'miss', 'stall_start', 'stall_end', 'correction', 'reconcile'}: required('reason')
+    if name == 'miss': required('action_taken')
+    if name == 'stall_start':
+        if data.get('turnout') not in {'none', 'hand_walk', 'small_paddock'}: raise HTTPException(422, 'Choose a supported turnout restriction.')
+        if data.get('turnout') == 'hand_walk' and (data.get('hand_walk_minutes') is None or data['hand_walk_minutes'] <= 0): raise HTTPException(422, 'Hand walking requires positive minutes.')
+    if name == 'stall_end' and data.get('outcome') not in {'returned_to_work', 'to_rehab'}: raise HTTPException(422, 'Choose the outcome.')
+    if name == 'reconcile' and data.get('source_horse_id') == context['subject_id']: raise HTTPException(422, 'Choose a different duplicate horse.')
+    if name == 'incident':
+        if action == 'resolve': required('resolution')
+        if action == 'evidence':
+            if data.get('kind') == 'statement': required('text')
+            elif data.get('kind') == 'link':
+                if not str(data.get('url') or '').startswith(('http://', 'https://')): raise HTTPException(422, 'Provide an HTTP or HTTPS evidence link.')
+            elif data.get('kind') == 'document': required('document_id')
+            else: raise HTTPException(422, 'Choose a supported evidence kind.')
+        if action == 'escalate' and data.get('level') not in {'manager', 'owner', 'vet', 'emergency_services'}: raise HTTPException(422, 'Choose an escalation level.')
+    if name == 'provider':
+        from core.onboarding_import_kinds import PROVIDER_CATEGORIES
+        required('name')
+        if data.get('category') not in PROVIDER_CATEGORIES: raise HTTPException(422, 'Choose a provider category.')
+        if set(data) - recovery.FORMS['provider']: raise HTTPException(422, 'Unsupported provider editor field.')
+    if name == 'equipment':
+        if action == 'create' and data.get('category') not in {'saddle', 'bridle', 'blanket', 'boots', 'halter', 'bit', 'girth', 'other'}: raise HTTPException(422, 'Choose an equipment category.')
+        if data.get('status') and data['status'] not in {'active', 'retired'}: raise HTTPException(422, 'Choose an equipment status.')
+        if set(data) - recovery.FORMS['equipment']: raise HTTPException(422, 'Unsupported equipment editor field.')
+    if name == 'assignment':
+        if action == 'create':
+            required('provider_id')
+            if not await db.service_providers.find_one({'id': data['provider_id'], 'barn_id': resolve_barn_id(user)}): raise HTTPException(422, 'Select a current facility provider.')
+        if data.get('interval_days') is not None and (not isinstance(data['interval_days'], (int, float)) or isinstance(data['interval_days'], bool) or data['interval_days'] < 0): raise HTTPException(422, 'The service interval must be a nonnegative number.')
+        if set(data) - recovery.FORMS['assignment']: raise HTTPException(422, 'Unsupported provider assignment field.')
+    if name == 'owner_status':
+        required('request_id')
+        if data.get('status') not in {'new', 'in_progress', 'resolved'}: raise HTTPException(422, 'Choose a request status.')
+        if not await db.service_requests.find_one({'id': data['request_id'], 'horse_id': context['subject_id'], 'barn_id': resolve_barn_id(user), 'source': 'owner_care_ledger'}): raise HTTPException(404, 'Owner request unavailable.')
+    if name == 'community_review':
+        required('record_id')
+        if action == 'recuse': required('note')
+        collection = 'community_help_alerts' if action == 'acknowledge' else 'community_help_reports'
+        if not await db[collection].find_one({'id': data['record_id'], 'barn_id': resolve_barn_id(user)}): raise HTTPException(404, 'Community record unavailable.')

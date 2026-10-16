@@ -8,13 +8,19 @@ messages, schedules, notifications, or access-control records.
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
+import re
 import os
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
+from pymongo.errors import CollectionInvalid, DuplicateKeyError, OperationFailure, PyMongoError
+from pymongo.read_concern import ReadConcern
+from pymongo.write_concern import WriteConcern
 
 from core.tenancy import resolve_barn_id
 from services.ai_draft_extractor import (
@@ -26,6 +32,9 @@ from services.ai_draft_extractor import (
 )
 
 
+logger = logging.getLogger(__name__)
+
+AI_SAVE_LOCK_COLLECTION = "ai_official_save_locks"
 AI_SOURCE_COLLECTION = "ai_draft_sources"
 AI_JOB_COLLECTION = "ai_draft_jobs"
 AI_REVIEW_COLLECTION = "ai_draft_reviews"
@@ -177,9 +186,92 @@ def _require_save_ready_item(item: Dict[str, Any], *, index: int) -> None:
         raise HTTPException(422, f"Item {index + 1} needs correction before official save")
 
 
-def _source_hash(job: Dict[str, Any]) -> Optional[str]:
-    draft = job.get("draft_result") or {}
-    return job.get("source_sha256") or draft.get("source_sha256") or draft.get("sha256")
+def _output_version(job: Dict[str, Any]) -> str:
+    """A content token also works for jobs created before versioned review."""
+    output = {key: job.get(key) for key in (
+        "id", "source_id", "source_type", "source_sha256", "draft_result",
+    )}
+    return _hash_text(json.dumps(output, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+
+
+def _require_output_version(job: Dict[str, Any], expected: str) -> None:
+    if expected != _output_version(job):
+        raise HTTPException(409, {
+            "code": "output_version_conflict",
+            "message": "This draft changed. Reload and review the current output before confirming.",
+        })
+
+
+async def _review_transaction(db, callback, *, collections=(AI_REVIEW_COLLECTION,)):
+    """Never fall back to sequential writes when atomic commits are unavailable.
+
+    MongoDB's transaction retry handles write conflicts and uncertain commit
+    replies. A durable receipt makes a later HTTP retry safe even if the final
+    commit reply could not be obtained. No provider call belongs in callback.
+    """
+    try:
+        # Prepare only empty namespaces outside the transaction. Concurrent
+        # first writes must not race to create a collection at commit time.
+        # All domain rows, lock revisions, reviews, and receipts remain atomic.
+        for name in collections:
+            try:
+                await db.create_collection(name, check_exists=False)
+            except CollectionInvalid:
+                pass  # Motor's already-existing collection path
+            except OperationFailure as exc:
+                if exc.code != 48:  # NamespaceExists
+                    raise
+        async with await db.client.start_session() as session:
+            return await session.with_transaction(
+                callback, read_concern=ReadConcern("snapshot"),
+                write_concern=WriteConcern("majority"), max_commit_time_ms=10000,
+            )
+    except PyMongoError as exc:
+        logger.warning("AI atomic review unavailable (%s)", type(exc).__name__)
+        raise HTTPException(503, {
+            "code": "atomic_review_unavailable",
+            "message": "Save confirmation is unavailable. Reload the draft to check its receipt, then retry the same reviewed request. No new confirmation is needed for an exact retry.",
+        }) from exc
+
+
+async def _legacy_saved_records(db, job, *, session=None):
+    """Detect historical effects without inventing a receipt or backfilling rows."""
+    if job.get("save_receipt"):
+        return []
+    records = []
+    for collection in AI_OFFICIAL_SAVE_COLLECTIONS.values():
+        cursor = db[collection].find(
+            {"barn_id": job["barn_id"], "source_draft_job_id": job["id"], "ai_assisted": True},
+            {"_id": 0, "id": 1, "name": 1, "title": 1, "deleted_at": 1}, session=session,
+        ).limit(100)
+        for row in await cursor.to_list(length=100):
+            records.append({
+                "id": row.get("id"), "collection": collection,
+                "name": row.get("name") or row.get("title"), "deleted": bool(row.get("deleted_at")),
+            })
+    return records
+
+
+def _legacy_reconciliation(records):
+    return {
+        "code": "legacy_save_reconciliation_required",
+        "message": "This draft has existing official records without a complete save receipt. Review those records before any further save or rejection; no automatic repair was performed.",
+        "existing_records": records,
+        "official_records_written": True,
+    }
+
+
+def _save_response(job: Dict[str, Any]) -> Dict[str, Any]:
+    receipt = job["save_receipt"]
+    return {
+        "job": _job_projection(job),
+        "review": receipt["review"],
+        "saved_records": receipt["saved_records"],
+        "duplicates_detected": receipt["duplicates_detected"],
+        "save_receipt": receipt,
+        "official_records_written": receipt["official_records_written"],
+        "autonomous_mutation_enabled": False,
+    }
 
 
 def _estimate_ai_usage(*, source_text: Optional[str], source_doc: Dict[str, Any]) -> Dict[str, int]:
@@ -337,7 +429,7 @@ def _source_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
         ),
         "mime_type": doc.get("mime_type"),
         "byte_size": doc.get("byte_size"),
-        "sha256": doc.get("sha256"),
+        "sha256": doc.get("verified_sha256") or doc.get("sha256"),
         "created_at": doc.get("created_at"),
         "uploaded_at": doc.get("uploaded_at"),
     }
@@ -359,6 +451,9 @@ def _official_record_projection(doc: Dict[str, Any], lane: str) -> Dict[str, Any
             "source_id": doc.get("source_id"),
             "source_type": doc.get("source_type"),
             "source_hash": doc.get("source_hash"),
+            "reviewed_output_version": doc.get("reviewed_output_version"),
+            "reviewed_request_sha256": doc.get("reviewed_request_sha256"),
+            "reviewed_item_index": doc.get("reviewed_item_index"),
             "reviewer_role": doc.get("reviewer_role"),
             "reviewed_at": doc.get("created_at"),
         },
@@ -390,6 +485,8 @@ def _job_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
         "updated_at": doc.get("updated_at"),
         "completed_at": doc.get("completed_at"),
         "error_code": doc.get("error_code"),
+        "output_version": _output_version(doc),
+        "save_receipt": doc.get("save_receipt"),
         "official_save_status": doc.get("official_save_status"),
         "official_records_written": bool(doc.get("official_records_written")),
     }
@@ -425,11 +522,14 @@ class UploadIntentIn(BaseModel):
 
 class UploadConfirmIn(BaseModel):
     source_id: str = Field(..., min_length=8, max_length=80)
-    sha256: Optional[str] = Field(default=None, max_length=64)
+    sha256: Optional[str] = Field(default=None, pattern=r"^[a-fA-F0-9]{64}$")
     byte_size: Optional[int] = Field(default=None, gt=0)
 
 
 class DraftJobCreateIn(BaseModel):
+    # Optional for older clients; the mounted intake always supplies a durable
+    # key before submission. This is command identity, never provider retry.
+    idempotency_key: Optional[str] = Field(default=None, min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
     source_type: str = Field(..., max_length=64)
     requested_output: str = Field(default="draft_extraction", max_length=80)
     prompt: Optional[str] = Field(default=None, max_length=1200)
@@ -452,6 +552,7 @@ class DraftJobCreateIn(BaseModel):
 
 
 class DraftReviewIn(BaseModel):
+    expected_output_version: str = Field(..., pattern=r"^[a-f0-9]{64}$")
     action: str = Field(..., max_length=32)
     note: Optional[str] = Field(default=None, max_length=1000)
 
@@ -476,7 +577,7 @@ class DraftReviewIn(BaseModel):
 class OfficialSaveItemIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=180)
     category: Optional[str] = Field(default=None, max_length=80)
-    quantity: Optional[float] = None
+    quantity: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
     unit: Optional[str] = Field(default=None, max_length=40)
     storage_location: Optional[str] = Field(default=None, max_length=160)
     horse_or_barn_assignment: Optional[str] = Field(default=None, max_length=160)
@@ -521,6 +622,8 @@ class OfficialSaveItemIn(BaseModel):
 
 
 class OfficialSaveIn(BaseModel):
+    expected_output_version: str = Field(..., pattern=r"^[a-f0-9]{64}$")
+    idempotency_key: str = Field(..., min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
     lane: Literal["inventory_supply", "work_task_repair"]
     items: List[OfficialSaveItemIn] = Field(..., min_length=1, max_length=25)
     reviewer_note: Optional[str] = Field(default=None, max_length=1000)
@@ -540,6 +643,49 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
     extractor = extractor if extractor is not None else OpenAIDraftExtractor()
     storage_client = storage_client if storage_client is not None else AIStorageClient()
     audit_record = audit_record if audit_record is not None else _default_audit_record
+
+    async def _extraction_audit(**kwargs):
+        # The job is the durable command receipt. An auxiliary audit outage
+        # must not relabel a completed, paid extraction as failed.
+        try:
+            await audit_record(**kwargs)
+        except Exception as exc:
+            logger.warning("AI extraction auxiliary audit unavailable (%s)", type(exc).__name__)
+
+    def _create_receipt_id(user, key):
+        identity = [resolve_barn_id(user), user.get("id"), key]
+        return "ai_create_" + _hash_text(json.dumps(identity, separators=(",", ":")))
+
+    async def _create_receipt(user, key):
+        # The built-in unique _id index arbitrates concurrent requests, without
+        # a second receipt write or a startup-index migration window.
+        return await db[AI_JOB_COLLECTION].find_one({
+            "_id": _create_receipt_id(user, key),
+            "barn_id": resolve_barn_id(user), "user_id": user.get("id"),
+        }, {"_id": 0})
+
+    def _create_replay(job, fingerprint):
+        if job.get("create_request_sha256") != fingerprint:
+            raise HTTPException(409, {
+                "code": "create_request_conflict",
+                "message": "This extraction request already belongs to different input. Check its receipt; do not submit it again.",
+            })
+        # Running and failed attempts remain held. Neither replay nor receipt
+        # lookup may resume an extractor whose outcome could already be paid.
+        return {"job": _job_projection(job), "create_replayed": True}
+
+    @router.get("/create-receipts/{request_id}")
+    async def get_create_receipt(request_id: str, response: Response, user=Depends(get_current_user)):
+        _require_ai_draft_role(user)
+        response.headers["Cache-Control"] = "no-store, private"
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", request_id):
+            raise HTTPException(422, "Invalid extraction request identifier")
+        job = await _create_receipt(user, request_id)
+        if not job:
+            # Absence is not proof that an earlier network request cannot
+            # still arrive. The client must retain its unresolved command.
+            raise HTTPException(404, "Extraction receipt is not available; keep this request for reconciliation")
+        return {"job": _job_projection(job)}
 
     @router.post("/upload-intents", status_code=201)
     async def create_upload_intent(
@@ -630,6 +776,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         )
         if not source:
             raise HTTPException(404, "AI source not found")
+        if source.get("status") != "upload_pending":
+            if source.get("status") == "uploaded" and (not body.sha256 or source.get("sha256") == body.sha256.lower()) and (not body.byte_size or source.get("confirmed_byte_size") == body.byte_size):
+                return {"source": _source_projection(source)}
+            raise HTTPException(409, "Confirmed or inline source metadata cannot be replaced")
         now = _now_iso()
         update = {
             "status": "uploaded",
@@ -640,7 +790,12 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             update["sha256"] = body.sha256.lower()
         if body.byte_size:
             update["confirmed_byte_size"] = body.byte_size
-        await db[AI_SOURCE_COLLECTION].update_one({"id": source_id}, {"$set": update})
+        result = await db[AI_SOURCE_COLLECTION].update_one(
+            {"id": source_id, "barn_id": resolve_barn_id(user), "user_id": user.get("id"), "status": "upload_pending"},
+            {"$set": update},
+        )
+        if not result.matched_count:
+            raise HTTPException(409, "Source confirmation changed; reload before retrying")
         source.update(update)
         await audit_record(
             action="ai.source.upload.confirm",
@@ -663,6 +818,14 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         if bool(body.source_id) == bool(body.source_text):
             raise HTTPException(400, "Provide exactly one of source_id or source_text")
         barn_id = resolve_barn_id(user)
+        fingerprint = _hash_text(json.dumps(
+            body.model_dump(exclude={"idempotency_key"}), sort_keys=True,
+            separators=(",", ":"), ensure_ascii=False,
+        ))
+        if body.idempotency_key:
+            previous = await _create_receipt(user, body.idempotency_key)
+            if previous:
+                return _create_replay(previous, fingerprint)
         now = _now_iso()
         job_id = f"ai_job_{uuid.uuid4()}"
         source_doc = None
@@ -709,6 +872,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             "barn_id": barn_id,
             "user_id": user.get("id"),
             "source_id": source_doc["id"],
+            "source_sha256": source_doc.get("sha256"),
             "source_type": body.source_type,
             "requested_output": body.requested_output,
             **_private_text_metadata("prompt", body.prompt),
@@ -722,6 +886,9 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             "updated_at": now,
             "completed_at": None,
         }
+        if body.idempotency_key:
+            job.update({"_id": _create_receipt_id(user, body.idempotency_key),
+                        "create_request_sha256": fingerprint})
         usage_estimate = _estimate_ai_usage(source_text=source_text, source_doc=source_doc)
         budget_config = _ai_budget_config()
         usage = await _load_ai_usage(db, barn_id=barn_id, date_key=_today_key())
@@ -730,10 +897,18 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             estimate=usage_estimate,
             config=budget_config,
         )
-        if inline_source_doc is not None:
-            await db[AI_SOURCE_COLLECTION].insert_one(inline_source_doc)
-        await db[AI_JOB_COLLECTION].insert_one(job)
         try:
+            await db[AI_JOB_COLLECTION].insert_one(job)
+        except DuplicateKeyError:
+            if not body.idempotency_key:
+                raise
+            previous = await _create_receipt(user, body.idempotency_key)
+            if previous is None:
+                raise HTTPException(503, "Extraction receipt is unavailable. Keep this request for reconciliation.")
+            return _create_replay(previous, fingerprint)
+        try:
+            if inline_source_doc is not None:
+                await db[AI_SOURCE_COLLECTION].insert_one(inline_source_doc)
             if body.source_id:
                 stored = storage_client.read_bytes(
                     key=source_doc["storage_key"],
@@ -741,6 +916,13 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 )
                 file_bytes = stored.bytes_value
                 mime_type = stored.mime_type
+                # Pin the bytes actually sent to the extractor, independently of
+                # the caller-supplied upload checksum.
+                job["source_sha256"] = hashlib.sha256(file_bytes).hexdigest()
+                await db[AI_SOURCE_COLLECTION].update_one(
+                    {"id": source_doc["id"], "barn_id": barn_id, "user_id": user.get("id")},
+                    {"$set": {"verified_sha256": job["source_sha256"]}},
+                )
             usage_after = await _record_ai_usage(
                 db,
                 barn_id=barn_id,
@@ -767,12 +949,13 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             update = {
                 "status": job_status,
                 "draft_result": draft,
+                "source_sha256": job.get("source_sha256"),
                 "updated_at": completed,
                 "completed_at": completed,
             }
             await db[AI_JOB_COLLECTION].update_one({"id": job_id}, {"$set": update})
             job.update(update)
-            await audit_record(
+            await _extraction_audit(
                 action="ai.draft_job.extract",
                 user=user,
                 request=request,
@@ -801,7 +984,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             }
             await db[AI_JOB_COLLECTION].update_one({"id": job_id}, {"$set": update})
             job.update(update)
-            await audit_record(
+            await _extraction_audit(
                 action="ai.draft_job.extract",
                 user=user,
                 request=request,
@@ -850,8 +1033,14 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         out = _job_projection(job)
         source = None
         if job.get("source_id"):
-            source = await db[AI_SOURCE_COLLECTION].find_one({"id": job["source_id"]}, {"_id": 0})
+            source = await db[AI_SOURCE_COLLECTION].find_one(
+                {"id": job["source_id"], "barn_id": job["barn_id"], "user_id": job["user_id"]}, {"_id": 0},
+            )
         out["source"] = _source_projection(source) if source else None
+        legacy_records = await _legacy_saved_records(db, job)
+        if legacy_records:
+            out["official_records_written"] = True
+            out["save_reconciliation"] = _legacy_reconciliation(legacy_records)
         return out
 
     @router.get("/official-records")
@@ -893,55 +1082,61 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         user=Depends(get_current_user),
     ):
         _require_ai_draft_role(user)
-        job = await db[AI_JOB_COLLECTION].find_one(
-            {"id": job_id, "barn_id": resolve_barn_id(user), "user_id": user.get("id")},
-            {"_id": 0},
-        )
-        if not job:
-            raise HTTPException(404, "AI draft job not found")
-        if job.get("status") not in {"draft_ready", "draft_needs_manual_review"}:
-            raise HTTPException(409, "AI draft job is not ready for review")
-        now = _now_iso()
-        review = {
-            "id": f"ai_review_{uuid.uuid4()}",
-            "job_id": job_id,
-            "barn_id": resolve_barn_id(user),
-            "user_id": user.get("id"),
-            "action": body.action,
-            **_private_text_metadata("note", body.note),
-            "official_records_written": False,
-            "created_at": now,
-        }
-        await db[AI_REVIEW_COLLECTION].insert_one(review)
-        review.pop("_id", None)
-        await db[AI_JOB_COLLECTION].update_one(
-            {"id": job_id},
-            {"$set": {"review_status": body.action, "updated_at": now}},
-        )
-        await audit_record(
-            action="ai.draft_job.review",
-            user=user,
-            request=request,
-            resource_type="ai_draft_job",
-            resource_id=job_id,
-            status_code=200,
-            metadata={
-                "review_action": body.action,
-                **_private_text_metadata("note", body.note),
-                "official_records_written": False,
-                "save_workflow": "not_implemented_in_this_slice",
-            },
-        )
-        job["review_status"] = body.action
-        job["updated_at"] = now
-        return {
-            "job": _job_projection(job),
-            "review": {
-                "id": review["id"],
-                "action": body.action,
-                "official_records_written": False,
-            },
-        }
+        query = {"id": job_id, "barn_id": resolve_barn_id(user), "user_id": user.get("id")}
+
+        async def review_transaction(session):
+            job = await db[AI_JOB_COLLECTION].find_one(query, {"_id": 0}, session=session)
+            if not job:
+                raise HTTPException(404, "AI draft job not found")
+            _require_output_version(job, body.expected_output_version)
+            if job.get("status") not in {"draft_ready", "draft_needs_manual_review"}:
+                raise HTTPException(409, "AI draft job is not ready for review")
+            legacy_records = await _legacy_saved_records(db, job, session=session)
+            if legacy_records:
+                raise HTTPException(409, _legacy_reconciliation(legacy_records))
+            if job.get("official_records_written") or job.get("save_receipt") or job.get("review_status") == "official_saved":
+                raise HTTPException(409, "Officially saved records cannot be rejected or marked unsaved")
+            note_metadata = _private_text_metadata("note", body.note)
+            previous = job.get("review_receipt")
+            if job.get("review_status") in TERMINAL_REVIEW_STATES:
+                if previous and previous["action"] == body.action and all(previous.get(k) == v for k, v in note_metadata.items()):
+                    return job, previous, False
+                raise HTTPException(409, "AI draft job has already been terminally reviewed")
+            now = _now_iso()
+            review = {
+                "id": f"ai_review_{uuid.uuid4()}", "job_id": job_id,
+                "barn_id": query["barn_id"], "user_id": user.get("id"),
+                "action": body.action, **note_metadata,
+                "output_version": body.expected_output_version,
+                "official_records_written": False, "created_at": now,
+            }
+            # Saving and terminal review both write this job in a transaction;
+            # Mongo retries a contender against the winning terminal state.
+            update = {"review_status": body.action, "review_receipt": review, "updated_at": now}
+            await db[AI_JOB_COLLECTION].update_one(query, {"$set": update}, session=session)
+            await db[AI_REVIEW_COLLECTION].insert_one(dict(review), session=session)
+            job.update(update)
+            return job, review, True
+
+        job, review, newly_reviewed = await _review_transaction(db, review_transaction)
+        try:
+            if newly_reviewed:
+                await audit_record(
+                    action="ai.draft_job.review", user=user, request=request,
+                    resource_type="ai_draft_job", resource_id=job_id, status_code=200,
+                    metadata={
+                        "review_action": body.action, "review_id": review["id"],
+                        **_private_text_metadata("note", body.note),
+                        "output_version": body.expected_output_version,
+                        "official_records_written": False,
+                    },
+                )
+        except Exception as exc:
+            logger.warning("AI auxiliary audit unavailable (%s)", type(exc).__name__)
+        return {"job": _job_projection(job), "review": {
+            "id": review["id"], "action": review["action"], "official_records_written": False,
+            "output_version": review["output_version"],
+        }}
 
     @router.post("/{job_id}/official-save")
     async def official_save_draft_job(
@@ -953,158 +1148,166 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         _require_ai_draft_role(user)
         _require_ai_official_save_role(user, body.lane)
         barn_id = resolve_barn_id(user)
-        job = await db[AI_JOB_COLLECTION].find_one(
-            {"id": job_id, "barn_id": barn_id, "user_id": user.get("id")},
-            {"_id": 0},
-        )
-        if not job:
-            raise HTTPException(404, "AI draft job not found")
-        if job.get("status") != "draft_ready":
-            raise HTTPException(409, "AI draft job must be draft_ready before official save")
-        if job.get("review_status") in TERMINAL_REVIEW_STATES:
-            raise HTTPException(409, "AI draft job has already been terminally reviewed")
-        if job.get("source_type") not in AI_OFFICIAL_SAVE_SOURCE_TYPES[body.lane]:
-            raise HTTPException(422, "AI draft source type is not approved for this official-save lane")
-
-        now = _now_iso()
-        source_hash = _source_hash(job)
-        target_collection = AI_OFFICIAL_SAVE_COLLECTIONS[body.lane]
-        saved_records = []
-        duplicate_records = []
-
-        for index, item_model in enumerate(body.items):
-            item = item_model.model_dump()
+        query = {"id": job_id, "barn_id": barn_id, "user_id": user.get("id")}
+        # Validate the entire batch before any official write, including later
+        # items. Pydantic validates field shape; this enforces review readiness.
+        items = [item.model_dump() for item in body.items]
+        for index, item in enumerate(items):
             _require_save_ready_item(item, index=index)
-            duplicate_key = "|".join([
-                body.lane,
-                _normalized_text(item.get("name") or item.get("title")),
-                _normalized_text(item.get("category")),
-                _normalized_text(item.get("storage_location") or item.get("due_date")),
-            ])
-            duplicate = await db[target_collection].find_one(
-                {
-                    "barn_id": barn_id,
-                    "ai_duplicate_key": duplicate_key,
-                    "deleted_at": None,
-                },
-                {"_id": 0, "id": 1, "name": 1, "title": 1},
-            )
-            if duplicate:
-                duplicate_records.append({
-                    "index": index,
-                    "existing_record_id": duplicate.get("id"),
-                    "name": duplicate.get("name") or duplicate.get("title"),
+        request_hash = _hash_text(json.dumps(
+            body.model_dump(exclude={"idempotency_key"}), sort_keys=True,
+            separators=(",", ":"), ensure_ascii=False,
+        ))
+
+        async def save_transaction(session):
+            job = await db[AI_JOB_COLLECTION].find_one(query, {"_id": 0}, session=session)
+            if not job:
+                raise HTTPException(404, "AI draft job not found")
+            receipt = job.get("save_receipt")
+            if receipt:
+                if receipt.get("request_sha256") == request_hash:
+                    return _save_response(job), False
+                raise HTTPException(409, {
+                    "code": "official_save_already_completed",
+                    "message": "This draft was already saved with a different reviewed request.",
+                    "save_receipt": receipt,
                 })
-                continue
+            _require_output_version(job, body.expected_output_version)
+            legacy_records = await _legacy_saved_records(db, job, session=session)
+            if legacy_records:
+                raise HTTPException(409, _legacy_reconciliation(legacy_records))
+            if job.get("status") != "draft_ready":
+                raise HTTPException(409, "AI draft job must be draft_ready before official save")
+            if job.get("review_status") in TERMINAL_REVIEW_STATES or job.get("review_status") == "official_saved" or job.get("official_records_written"):
+                raise HTTPException(409, "AI draft job has already been terminally reviewed")
+            if job.get("source_type") not in AI_OFFICIAL_SAVE_SOURCE_TYPES[body.lane]:
+                raise HTTPException(422, "AI draft source type is not approved for this official-save lane")
+            source = await db[AI_SOURCE_COLLECTION].find_one(
+                {"id": job.get("source_id"), "barn_id": barn_id, "user_id": user.get("id")},
+                {"_id": 0}, session=session,
+            )
+            if not source:
+                raise HTTPException(409, "The draft source is unavailable; official save requires source provenance")
+            # Legacy inline checksums were computed server-side. A legacy
+            # binary upload checksum was only asserted by the uploader; require
+            # a verified extraction digest instead of elevating that assertion.
+            source_hash = job.get("source_sha256") or source.get("verified_sha256")
+            if not source_hash and source.get("status") == "inline_ready":
+                source_hash = source.get("sha256")
+            if not isinstance(source_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", source_hash):
+                raise HTTPException(409, "The draft source checksum is unavailable; official save requires source provenance")
 
-            base = {
-                "id": f"ai_save_{uuid.uuid4()}",
-                "barn_id": barn_id,
-                "ai_assisted": True,
-                "ai_official_save_lane": body.lane,
-                "ai_duplicate_key": duplicate_key,
-                "source_draft_job_id": job_id,
-                "source_id": job.get("source_id"),
-                "source_type": job.get("source_type"),
-                "source_hash": source_hash,
-                "reviewer_user_id": user.get("id"),
-                "reviewer_role": user.get("role"),
-                **_private_text_metadata("reviewer_note", body.reviewer_note),
-                "created_at": now,
-                "updated_at": now,
-                "deleted_at": None,
+            now = _now_iso()
+            target_collection = AI_OFFICIAL_SAVE_COLLECTIONS[body.lane]
+            # All AI writers in the same barn/lane contend on this document.
+            # Snapshot duplicate checks alone would permit concurrent distinct
+            # jobs to insert the same candidate (write skew).
+            await db[AI_SAVE_LOCK_COLLECTION].update_one(
+                {"_id": f"{barn_id}:{body.lane}"},
+                {"$set": {"updated_at": now}, "$inc": {"revision": 1}},
+                upsert=True, session=session,
+            )
+            saved_records, duplicate_records = [], []
+            for index, item in enumerate(items):
+                duplicate_key = "|".join([
+                    body.lane, _normalized_text(item.get("name") or item.get("title")),
+                    _normalized_text(item.get("category")),
+                    _normalized_text(item.get("storage_location") or item.get("due_date")),
+                ])
+                duplicate = await db[target_collection].find_one(
+                    {"barn_id": barn_id, "ai_duplicate_key": duplicate_key, "deleted_at": None},
+                    {"_id": 0, "id": 1, "name": 1, "title": 1}, session=session,
+                )
+                if duplicate:
+                    duplicate_records.append({
+                        "index": index, "existing_record_id": duplicate.get("id"),
+                        "name": duplicate.get("name") or duplicate.get("title"),
+                    })
+                    continue
+                base = {
+                    "id": f"ai_save_{uuid.uuid4()}", "barn_id": barn_id,
+                    "ai_assisted": True, "ai_official_save_lane": body.lane,
+                    "ai_duplicate_key": duplicate_key, "source_draft_job_id": job_id,
+                    "source_id": job.get("source_id"), "source_type": job.get("source_type"),
+                    "source_hash": source_hash, "reviewed_output_version": body.expected_output_version,
+                    "reviewed_request_sha256": request_hash, "reviewed_item_index": index,
+                    "reviewer_user_id": user.get("id"), "reviewer_role": user.get("role"),
+                    **_private_text_metadata("reviewer_note", body.reviewer_note),
+                    "created_at": now, "updated_at": now, "deleted_at": None,
+                    "notes": item.get("notes") or [], "review_status": "official_saved",
+                }
+                if body.lane == "inventory_supply":
+                    record = {
+                        **base, "name": item.get("name"), "category": item.get("category") or "uncategorized",
+                        "quantity": item.get("quantity"), "unit": item.get("unit"),
+                        "location": item.get("storage_location"), "storage_location": item.get("storage_location"),
+                        "horse_or_barn_assignment": item.get("horse_or_barn_assignment"),
+                    }
+                else:
+                    record = {
+                        **base, "title": item.get("title") or item.get("name"), "name": item.get("name"),
+                        "type": item.get("category") or "repair", "details": item.get("details") or item.get("name"),
+                        "priority": item.get("priority") or "standard", "due_date": item.get("due_date"),
+                        "assigned_user_id": item.get("assigned_user_id"), "assigned_role": item.get("assigned_role"),
+                        "status": "open",
+                    }
+                if isinstance(record["notes"], str):
+                    record["notes"] = [record["notes"]]
+                await db[target_collection].insert_one(record, session=session)
+                saved_records.append({
+                    "id": record["id"], "collection": target_collection,
+                    "name": record.get("name") or record.get("title"), "index": index,
+                })
+            if not saved_records:
+                raise HTTPException(409, {
+                    "code": "all_items_duplicate", "message": "No new official records were saved",
+                    "duplicates_detected": duplicate_records, "official_records_written": False,
+                })
+            review = {
+                "id": f"ai_review_{uuid.uuid4()}", "job_id": job_id, "barn_id": barn_id,
+                "user_id": user.get("id"), "action": "official_save", "lane": body.lane,
+                "output_version": body.expected_output_version,
+                "official_records_written": True, "saved_record_count": len(saved_records),
+                "duplicate_record_count": len(duplicate_records), "created_at": now,
             }
-            if body.lane == "inventory_supply":
-                record = {
-                    **base,
-                    "name": item.get("name"),
-                    "category": item.get("category") or "uncategorized",
-                    "quantity": item.get("quantity"),
-                    "unit": item.get("unit"),
-                    "location": item.get("storage_location"),
-                    "storage_location": item.get("storage_location"),
-                    "horse_or_barn_assignment": item.get("horse_or_barn_assignment"),
-                    "notes": item.get("notes") or [],
-                    "review_status": "official_saved",
-                }
-            else:
-                record = {
-                    **base,
-                    "title": item.get("title") or item.get("name"),
-                    "name": item.get("name"),
-                    "type": item.get("category") or "repair",
-                    "details": item.get("details") or item.get("name"),
-                    "priority": item.get("priority") or "standard",
-                    "due_date": item.get("due_date"),
-                    "assigned_user_id": item.get("assigned_user_id"),
-                    "assigned_role": item.get("assigned_role"),
-                    "status": "open",
-                    "notes": item.get("notes") or [],
-                    "review_status": "official_saved",
-                }
-            if isinstance(record.get("notes"), str):
-                record["notes"] = [record["notes"]]
-            await db[target_collection].insert_one(record)
-            saved_records.append({
-                "id": record["id"],
-                "collection": target_collection,
-                "name": record.get("name") or record.get("title"),
-            })
+            receipt = {
+                "id": f"ai_receipt_{uuid.uuid4()}", "idempotency_key": body.idempotency_key,
+                "request_sha256": request_hash, "output_version": body.expected_output_version,
+                "lane": body.lane, "saved_records": saved_records,
+                "duplicates_detected": duplicate_records, "review": review,
+                "official_records_written": True, "completed_at": now,
+            }
+            update = {
+                "review_status": "official_saved", "official_save_status": body.lane,
+                "official_records_written": True, "save_receipt": receipt, "updated_at": now,
+            }
+            await db[AI_REVIEW_COLLECTION].insert_one(dict(review), session=session)
+            await db[AI_JOB_COLLECTION].update_one(query, {"$set": update}, session=session)
+            job.update(update)
+            return _save_response(job), True
 
-        if not saved_records:
-            raise HTTPException(409, "No new official records were saved")
-
-        review = {
-            "id": f"ai_review_{uuid.uuid4()}",
-            "job_id": job_id,
-            "barn_id": barn_id,
-            "user_id": user.get("id"),
-            "action": "official_save",
-            "lane": body.lane,
-            "official_records_written": True,
-            "saved_record_count": len(saved_records),
-            "duplicate_record_count": len(duplicate_records),
-            "created_at": now,
-        }
-        await db[AI_REVIEW_COLLECTION].insert_one(review)
-        review.pop("_id", None)
-        await db[AI_JOB_COLLECTION].update_one(
-            {"id": job_id},
-            {"$set": {
-                "review_status": "official_saved",
-                "official_save_status": body.lane,
-                "official_records_written": True,
-                "updated_at": now,
-            }},
+        result, newly_saved = await _review_transaction(
+            db, save_transaction,
+            collections=(AI_REVIEW_COLLECTION, AI_SAVE_LOCK_COLLECTION, AI_OFFICIAL_SAVE_COLLECTIONS[body.lane]),
         )
-        await audit_record(
-            action=f"ai.official_save.{body.lane}",
-            user=user,
-            request=request,
-            resource_type="ai_draft_job",
-            resource_id=job_id,
-            status_code=200,
-            metadata={
-                "lane": body.lane,
-                "target_collection": target_collection,
-                "saved_record_count": len(saved_records),
-                "duplicate_record_count": len(duplicate_records),
-                "official_records_written": True,
-                "autonomous_mutation_enabled": False,
-                "human_review_required": True,
-            },
-        )
-        job["review_status"] = "official_saved"
-        job["official_save_status"] = body.lane
-        job["official_records_written"] = True
-        job["updated_at"] = now
-        return {
-            "job": _job_projection(job),
-            "review": review,
-            "saved_records": saved_records,
-            "duplicates_detected": duplicate_records,
-            "official_records_written": True,
-            "autonomous_mutation_enabled": False,
-        }
+        if not newly_saved:
+            return result
+        # The durable review is committed with the records. An auxiliary audit
+        # outage must not turn a confirmed save into a misleading HTTP failure.
+        try:
+            await audit_record(
+                action=f"ai.official_save.{body.lane}", user=user, request=request,
+                resource_type="ai_draft_job", resource_id=job_id, status_code=200,
+                metadata={
+                    "lane": body.lane, "receipt_id": result["save_receipt"]["id"],
+                    "saved_record_count": len(result["saved_records"]),
+                    "duplicate_record_count": len(result["duplicates_detected"]),
+                    "official_records_written": True, "autonomous_mutation_enabled": False,
+                    "human_review_required": True,
+                },
+            )
+        except Exception as exc:  # durable review remains the receipt of authority
+            logger.warning("AI auxiliary audit unavailable (%s)", type(exc).__name__)
+        return result
 
     return router

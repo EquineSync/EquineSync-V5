@@ -37,11 +37,11 @@ def test_existing_role_surfaces_opt_into_pulse_without_new_routes():
     src = _role_home_source()
 
     for phrase in [
-        'if (profile === "owner") return <OwnerHome user={user} />;',
-        'if (profile === "barn-owner") return <BarnOwnerHome user={user} />;',
-        'if (profile === "trainer") return <TrainerHome user={user} />;',
-        'if (profile === "manager") return <ManagerHome user={user} />;',
-        'if (profile === "staff") return <StaffHome user={user} />;',
+        'if (profile === "owner") return <OwnerHome key={identity} user={user} />;',
+        'if (profile === "barn-owner") return <BarnOwnerHome key={identity} user={user} />;',
+        'if (profile === "trainer") return <TrainerHome key={identity} user={user} />;',
+        'if (profile === "manager") return <ManagerHome key={identity} user={user} />;',
+        'if (profile === "staff") return <StaffHome key={identity} user={user} />;',
         'pulsePanelText(pulse, "todays_work"',
         'pulsePanelText(pulse, "horse_care"',
         'pulsePanelText(pulse, "owner_requests"',

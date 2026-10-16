@@ -218,7 +218,10 @@ def test_role_home_owner_shell_uses_api_and_does_not_link_to_private_workflows()
     assert "function OwnerHome" in src
     assert '"/owner-intake/profile"' in src
     assert ".get(" in src
-    assert ".patch(" in src
+    assert "useRoleProfileRecovery" in src
+    assert "return editor.save(payload)" in src
+    recovery_src = _read(FRONTEND / "hooks" / "useRoleProfileRecovery.js")
+    assert "api.post(`${endpoint}/save-commands`" in recovery_src
     assert 'data-testid="owner-intake-shell"' in src
     assert 'data-testid="owner-intake-save"' in src
     owner_section = src.split("function OwnerHome", 1)[1].split("function RiderHome", 1)[0]

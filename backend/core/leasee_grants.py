@@ -33,6 +33,8 @@ the sign-up and invite-acceptance paths check through
 """
 from __future__ import annotations
 
+from core.access_editor_commands import update_one as access_update, insert_grant_pending, finalize_grant
+
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -200,7 +202,7 @@ async def _add_to_horse(db, horse_id: str, user_id: str) -> None:
     current = list((horse or {}).get(HORSE_FIELD) or [])
     if user_id not in current:
         current.append(user_id)
-        await db.horses.update_one({"id": horse_id}, {"$set": {HORSE_FIELD: current}})
+        await access_update(db, "horses", {"id": horse_id}, {"$set": {HORSE_FIELD: current}})
 
 
 async def _remove_from_horse(db, horse_id: str, user_id: Optional[str]) -> None:
@@ -213,7 +215,7 @@ async def _remove_from_horse(db, horse_id: str, user_id: Optional[str]) -> None:
         return
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, HORSE_FIELD: 1})
     current = [u for u in ((horse or {}).get(HORSE_FIELD) or []) if u != user_id]
-    await db.horses.update_one({"id": horse_id}, {"$set": {HORSE_FIELD: current}})
+    await access_update(db, "horses", {"id": horse_id}, {"$set": {HORSE_FIELD: current}})
 
 
 async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: str,
@@ -224,9 +226,10 @@ async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_k
                     grantee_user_id=(grantee or {}).get("id"),
                     grantee_email=grantee_email or (grantee or {}).get("email"),
                     ends_at=ends_at, note=note, now=current)
-    await db[COLLECTION].insert_one(dict(doc))
+    staged = await insert_grant_pending(db, COLLECTION, doc)
     if doc["status"] == STATUS_ACTIVE:
         await _add_to_horse(db, horse["id"], doc["grantee_user_id"])
+    if staged: await finalize_grant(db, COLLECTION, doc)
     await audit.record(
         action="leasee_grant.created", user=grantor, request=request, barn_id=horse.get("barn_id"),
         resource_type="horse_access_grant", resource_id=doc["id"],
@@ -242,10 +245,11 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
     current = now or now_utc()
     history = list(grant_row.get("history") or []) + [
         _history("revoked", actor.get("id"), current, reason=reason, previous_status=grant_row.get("status"))]
-    await db[COLLECTION].update_one(
+    await access_update(db, COLLECTION,
         {"id": grant_row["id"]},
         {"$set": {"status": STATUS_REVOKED, "revoked_at": iso(current), "revoked_by_user_id": actor.get("id"),
                   "revoke_reason": reason, "history": history, "updated_at": iso(current)}},
+        final_result={"id":grant_row["id"],"status":STATUS_REVOKED} if not grant_row.get("grantee_user_id") else None,
     )
     await _remove_from_horse(db, grant_row["horse_id"], grant_row.get("grantee_user_id"))
     await audit.record(
@@ -272,7 +276,7 @@ async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[dat
     activated = 0
     for row in rows:
         history = list(row.get("history") or []) + [_history("activated", user.get("id"), current, via="account")]
-        await db[COLLECTION].update_one(
+        await access_update(db, COLLECTION,
             {"id": row["id"]},
             {"$set": {"status": STATUS_ACTIVE, "grantee_user_id": user.get("id"), "activated_at": iso(current),
                       "history": history, "updated_at": iso(current)}},
@@ -300,7 +304,7 @@ async def run_expiry_pass(db, *, barn_id: Optional[str] = None, now: Optional[da
         if effective_status(row, current) != STATUS_EXPIRED:
             continue
         history = list(row.get("history") or []) + [_history("expired", None, current, ends_at=row.get("ends_at"))]
-        await db[COLLECTION].update_one(
+        await access_update(db, COLLECTION,
             {"id": row["id"]}, {"$set": {"status": STATUS_EXPIRED, "history": history, "updated_at": iso(current)}})
         await _remove_from_horse(db, row["horse_id"], row.get("grantee_user_id"))
         await audit.record(

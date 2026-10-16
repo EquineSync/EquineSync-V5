@@ -1,0 +1,283 @@
+import React from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { AuthProvider, useAuth } from "./AuthContext";
+import { api, tokens, sessionIdentity } from "../lib/api";
+import { BrowserRouter, Routes, Route } from "react-router-dom";
+import Login from "../pages/Login";
+import { InputRecoveryProvider, useInputRecovery } from "./InputRecoveryContext";
+import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
+
+jest.mock("../lib/writeQueue", () => ({ setWriteQueueContext: jest.fn() }));
+jest.mock("../native/pushRegistration", () => ({ registerNativePush: jest.fn(), disableNativePush: jest.fn(async () => {}) }));
+jest.mock("../native/storeBilling", () => ({ configureStoreBilling: jest.fn(), logOutStoreBilling: jest.fn(async () => {}) }));
+jest.mock("../lib/analytics", () => ({ EVENTS: {}, resetAnalytics: jest.fn(), setRoleContext: jest.fn(), track: jest.fn() }));
+
+const a = { id: "a", full_name: "Bailey", role: "barn_owner", barn_id: "barn-a" };
+const b = { id: "b", full_name: "Alex", role: "horse_owner", barn_id: "barn-a" };
+let auth;
+function ProtectedProof() {
+  auth = useAuth();
+  if (auth.loading) return <p>Confirming account</p>;
+  if (!auth.user) return <p>Sign in</p>;
+  return <><p>{auth.user.full_name} private page</p><output data-testid="barn">{auth.user.barn_id}</output></>;
+}
+const mount = () => render(<AuthProvider><ProtectedProof /></AuthProvider>);
+const defer = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
+const persisted = type => { const event = new Event(type); Object.defineProperty(event, "persisted", { value: true }); return event; };
+beforeEach(() => {
+  localStorage.clear(); tokens.clear(); sessionIdentity.set(null);
+  tokens.set({ token: "access-a", refresh_token: "refresh-a" });
+  jest.spyOn(api, "get").mockResolvedValue({ data: a });
+});
+afterEach(() => { jest.restoreAllMocks(); document.documentElement.style.visibility = ""; });
+
+test("persisted page restoration removes the former account until fresh authority returns", async () => {
+  const seal = jest.fn(async () => true), remove = registerRecoveryLifecycle({ seal });
+  const pending = defer();
+  try {
+    mount(); await screen.findByText("Bailey private page");
+    api.get.mockImplementationOnce(() => pending.promise);
+    localStorage.setItem("equine_token", "access-b");
+    localStorage.setItem("equine_refresh_token", "refresh-b");
+    act(() => { window.dispatchEvent(persisted("pageshow")); });
+    expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+    expect(screen.getByText("Confirming account")).toBeVisible();
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+    expect(seal).toHaveBeenCalled();
+    await act(async () => pending.resolve({ data: b }));
+    expect(screen.getByText("Alex private page")).toBeVisible();
+    expect(sessionIdentity.get()?.userId).toBe("b");
+    expect(tokens.getAccess()).toBe("access-b");
+  } finally { remove(); }
+});
+
+test("cross-tab auth storage change clears stale UI; unrelated storage does not revalidate", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "unrelated", newValue: "x" })));
+  expect(api.get).toHaveBeenCalledTimes(1);
+  const pending = defer(); api.get.mockImplementationOnce(() => pending.promise);
+  localStorage.setItem("equine_token", "access-b");
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "equine_token", newValue: "access-b" })));
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await act(async () => pending.resolve({ data: b }));
+  expect(screen.getByText("Alex private page")).toBeVisible();
+});
+
+test.each(["resolve", "reject"])("late initial account %s cannot replace or clear a later signed-in session", async kind => {
+  const pending = defer(); api.get.mockImplementationOnce(() => pending.promise);
+  mount();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+  act(() => { tokens.set({ token: "access-b", refresh_token: "refresh-b" }); auth.setSession(b); });
+  await act(async () => { if (kind === "resolve") pending.resolve({ data: a }); else pending.reject(new Error("old failure")); });
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+  expect(screen.getByText("Alex private page")).toBeVisible();
+  expect(tokens.getAccess()).toBe("access-b");
+});
+
+test("restored page with no current credentials does not revive cached account or call logout", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  localStorage.removeItem("equine_token"); localStorage.removeItem("equine_refresh_token");
+  act(() => window.dispatchEvent(persisted("pageshow")));
+  await screen.findByText("Sign in");
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledTimes(1);
+});
+
+test("pagehide blanks the cached document and lets private input enqueue before sealing", async () => {
+  const order = [], seal = jest.fn(async () => { order.push("seal"); return true; });
+  const remove = registerRecoveryLifecycle({ seal });
+  const flush = () => order.push("local encrypted input enqueued");
+  try {
+    mount(); await screen.findByText("Bailey private page");
+    window.addEventListener("pagehide", flush);
+    act(() => window.dispatchEvent(persisted("pagehide")));
+    expect(document.documentElement.style.visibility).toBe("hidden");
+    await act(async () => Promise.resolve());
+    expect(order).toEqual(["local encrypted input enqueued", "seal"]);
+    const adapter = jest.fn();
+    await expect(api.post("/invoices", {}, { adapter })).rejects.toThrow(/Confirm/);
+    expect(adapter).not.toHaveBeenCalled();
+    act(() => window.dispatchEvent(persisted("pageshow")));
+    expect(screen.getByText("Confirming account")).toBeVisible();
+    await screen.findByText("Bailey private page");
+    expect(api.get).toHaveBeenCalledTimes(2);
+    expect(document.documentElement.style.visibility).toBe("");
+  } finally { remove(); window.removeEventListener("pagehide", flush); }
+});
+
+test.each(["resolve", "reject"])("a superseded resume %s cannot replace the newly validated account", async kind => {
+  mount(); await screen.findByText("Bailey private page");
+  const old = defer(), latest = defer();
+  api.get.mockImplementationOnce(() => old.promise).mockImplementationOnce(() => latest.promise);
+  act(() => window.dispatchEvent(persisted("pageshow")));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  localStorage.setItem("equine_token", "access-b"); localStorage.setItem("equine_refresh_token", "refresh-b");
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "equine_token" })));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+  await act(async () => latest.resolve({ data: b }));
+  expect(screen.getByText("Alex private page")).toBeVisible();
+  await act(async () => { if (kind === "resolve") old.resolve({ data: a }); else old.reject(new Error("old failure")); });
+  expect(screen.getByText("Alex private page")).toBeVisible();
+  expect(tokens.getAccess()).toBe("access-b");
+});
+
+test("ordinary same-session credential rotation can finish account validation", async () => {
+  const pending = defer(); api.get.mockImplementationOnce(() => pending.promise);
+  mount(); await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+  await act(async () => {
+    tokens.set({ token: "rotated-a", refresh_token: "rotated-refresh-a" });
+    pending.resolve({ data: a });
+  });
+  expect(screen.getByText("Bailey private page")).toBeVisible();
+  expect(tokens.getAccess()).toBe("rotated-a");
+});
+
+test("an older refreshMe reply cannot overwrite a later account", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  const pending = defer(); api.get.mockImplementationOnce(() => pending.promise);
+  let result;
+  act(() => { result = auth.refreshMe(); });
+  act(() => { tokens.set({ token: "access-b", refresh_token: "refresh-b" }); auth.setSession(b); });
+  await act(async () => pending.resolve({ data: a }));
+  expect(await result).toBeNull();
+  expect(screen.getByText("Alex private page")).toBeVisible();
+});
+
+test("late logout cannot clear another account's already completed sign-in", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  const pending = defer(); jest.spyOn(api, "post").mockImplementationOnce(() => pending.promise);
+  let result;
+  act(() => { result = auth.logout(); });
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  act(() => { tokens.set({ token: "access-b", refresh_token: "refresh-b" }); auth.setSession(b); });
+  await act(async () => pending.resolve({ data: { ok: true } }));
+  expect(await result).toBe(false);
+  expect(tokens.getAccess()).toBe("access-b");
+  expect(screen.getByText("Alex private page")).toBeVisible();
+});
+
+test.each(["login", "verifyMfa"])("a delayed %s cannot replace a newer confirmed session", async method => {
+  mount(); await screen.findByText("Bailey private page");
+  const pending = defer(); jest.spyOn(api, "post").mockImplementationOnce(() => pending.promise);
+  let result;
+  act(() => { result = auth[method]("synthetic", "synthetic").catch(error => error); });
+  act(() => { tokens.set({ token: "access-b", refresh_token: "refresh-b" }); auth.setSession(b); });
+  await act(async () => pending.resolve({ data: { user: a, token: "late-a", refresh_token: "late-refresh-a" } }));
+  expect((await result).message).toContain("session changed");
+  expect(tokens.getAccess()).toBe("access-b");
+  expect(screen.getByText("Alex private page")).toBeVisible();
+});
+
+test("an active-barn storage change validates the new context before restoring the same actor", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  const pending = defer(); api.get.mockImplementationOnce(() => pending.promise);
+  localStorage.setItem("equine_active_barn", "barn-b");
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "equine_active_barn" })));
+  expect(screen.queryByTestId("barn")).not.toBeInTheDocument();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await act(async () => pending.resolve({ data: { ...a, barn_id: "barn-b" } }));
+  expect(screen.getByTestId("barn")).toHaveTextContent("barn-b");
+  expect(sessionIdentity.get()?.barnId).toBe("barn-b");
+});
+
+test("current validation failure removes the old account and its credentials", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(new Error("current session refused"));
+  act(() => window.dispatchEvent(persisted("pageshow")));
+  await screen.findByText("Sign in");
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+  expect(tokens.getAccess()).toBeNull(); expect(tokens.getRefresh()).toBeNull();
+  expect(sessionIdentity.get()).toBeNull();
+});
+
+test("a fresh signed-out page keeps public reads available without an auth request", async () => {
+  tokens.clear(); sessionIdentity.set(null); api.get.mockRestore();
+  const adapter = jest.fn(async config => ({ data: { public: true }, status: 200, statusText: "OK", headers: {}, config }));
+  let result;
+  function PublicProof() {
+    React.useEffect(() => { result = api.get("/billing/plans-public", { adapter }).catch(error => error); }, []);
+    return <ProtectedProof />;
+  }
+  render(<AuthProvider><PublicProof /></AuthProvider>);
+  await screen.findByText("Sign in");
+  expect((await result).data).toEqual({ public: true });
+  expect(adapter).toHaveBeenCalledTimes(1);
+});
+
+test("Back through a login history entry validates the current actor before any cached profile renders", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  const pending = defer(); api.get.mockImplementationOnce(() => pending.promise);
+  // A restored document can retain a former React tree while the API session
+  // has already observed the account used by another current document.
+  tokens.set({ token: "access-b", refresh_token: "refresh-b" });
+  sessionIdentity.set(b);
+  act(() => window.dispatchEvent(new PopStateEvent("popstate", { state: { idx: 1 } })));
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+  expect(screen.getByText("Confirming account")).toBeVisible();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await act(async () => pending.resolve({ data: b }));
+  expect(screen.getByText("Alex private page")).toBeVisible();
+  expect(sessionIdentity.get()?.userId).toBe("b");
+});
+
+test("identity reads after history traversal request an uncached current response", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  const first = api.get.mock.calls[0];
+  act(() => window.dispatchEvent(new PopStateEvent("popstate", { state: { idx: 1 } })));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await screen.findByText("Bailey private page");
+  const second = api.get.mock.calls[1];
+  expect(first[0]).toBe("/auth/me"); expect(second[0]).toBe("/auth/me");
+  expect(first[1]?.headers?.["Cache-Control"]).toBe("no-cache, no-store");
+  expect(second[1]?.params?._session_check).toEqual(expect.any(String));
+  expect(second[1]?.params?._session_check).not.toBe(first[1]?.params?._session_check);
+});
+
+
+test("actual Router Back from an old login entry cannot combine the cached profile with current billing", async () => {
+  window.history.replaceState({ idx: 0 }, "", "/login");
+  function Panel() {
+    const value = useAuth();
+    if (value.loading) return <p>Checking before navigation</p>;
+    return <><p>{value.user?.full_name || "No actor"}</p><Routes>
+      <Route path="/login" element={<Login />} />
+      <Route path="*" element={<p>Current protected route</p>} />
+    </Routes></>;
+  }
+  render(<BrowserRouter><AuthProvider><InputRecoveryProvider><Panel /></InputRecoveryProvider></AuthProvider></BrowserRouter>);
+  await screen.findByText("Bailey");
+  await waitFor(() => expect(window.location.pathname).toBe("/dashboard/facility"));
+  const pending = defer(); api.get.mockImplementationOnce(() => pending.promise);
+  tokens.set({ token: "access-b", refresh_token: "refresh-b" }); sessionIdentity.set(b);
+  // Browser traversal changes the URL and dispatches popstate; it need not
+  // emit persisted pageshow for this document's retained login entry.
+  act(() => { window.history.replaceState({ idx: 0 }, "", "/login"); window.dispatchEvent(new PopStateEvent("popstate", { state: { idx: 0 } })); });
+  expect(screen.queryByText("Bailey")).not.toBeInTheDocument();
+  expect(screen.getByText("Checking before navigation")).toBeVisible();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await act(async () => pending.resolve({ data: { ...b, role_intake_completed: true } }));
+  await waitFor(() => expect(window.location.pathname).toBe("/dashboard/owner"));
+  expect(screen.getByText("Alex")).toBeVisible();
+});
+
+test("a dirty Back Stay decision keeps its actor and input without starting auth revalidation", async () => {
+  window.history.replaceState({ idx: 2 }, "", "/editor");
+  const go = jest.spyOn(window.history, "go").mockImplementation(() => {});
+  const flush = jest.fn(async () => true);
+  function Draft() {
+    const recovery = useInputRecovery();
+    React.useEffect(() => recovery.register("private", { label: "Unsent local text", dirty: () => true, flush, discard: jest.fn(), submit: jest.fn() }), [recovery]);
+    return <input aria-label="Unsent local text" defaultValue="still here" />;
+  }
+  function Guarded() { const value=useAuth(); return value.loading ? <p>Checking identity</p> : <><p>{value.user?.full_name}</p><Draft /></>; }
+  render(<BrowserRouter><AuthProvider><InputRecoveryProvider><Guarded /></InputRecoveryProvider></AuthProvider></BrowserRouter>);
+  await screen.findByText("Bailey");
+  const pop = idx => { window.history.replaceState({ idx }, "", idx===2?"/editor":"/previous"); window.dispatchEvent(new PopStateEvent("popstate", {state:{idx}})); };
+  act(() => pop(1)); expect(go).toHaveBeenCalledWith(1);
+  act(() => pop(2)); expect(screen.getByRole("alertdialog")).toBeVisible();
+  fireEvent.click(screen.getByText("Stay"));
+  expect(screen.getByText("Bailey")).toBeVisible();
+  expect(screen.getByLabelText("Unsent local text")).toHaveValue("still here");
+  expect(api.get).toHaveBeenCalledTimes(1); expect(flush).not.toHaveBeenCalled();
+});

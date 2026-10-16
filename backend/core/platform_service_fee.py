@@ -24,11 +24,15 @@ from __future__ import annotations
 from typing import Dict, Optional
 
 SURFACE_TRAINER_PACKAGES = "trainer_packages"
+# Founder approval, 2026-10-14: separately issued agreement invoices use the
+# same 7% calculation; they are never prepaid lesson packages.
+SURFACE_TRAINER_AGREEMENT_INVOICES = "trainer_agreement_invoices"
 SURFACE_PROVIDER_INVOICES = "provider_invoices"
 SURFACE_BARN_INVOICES = "barn_invoices"
 
 RATE_BPS: Dict[str, int] = {
     SURFACE_TRAINER_PACKAGES: 700,
+    SURFACE_TRAINER_AGREEMENT_INVOICES: 700,
     SURFACE_PROVIDER_INVOICES: 600,
     SURFACE_BARN_INVOICES: 500,
 }

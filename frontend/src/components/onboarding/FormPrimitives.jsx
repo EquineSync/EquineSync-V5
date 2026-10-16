@@ -5,11 +5,12 @@ import {
 } from "../ui/select";
 
 /** Plain text input with eyebrow label. Used by every onboarding step. */
-export const Field = ({ label, value, onChange, placeholder, type = "text", testid }) => (
+export const Field = ({ label, value, onChange, placeholder, type = "text", inputMode, testid }) => (
   <label className="block">
     <div className="label-eyebrow mb-1.5">{label}</div>
     <input
       type={type}
+      inputMode={inputMode}
       value={value || ""}
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}

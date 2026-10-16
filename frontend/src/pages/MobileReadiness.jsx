@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, Download, FileScan, Plus, QrCode, RefreshCw, Smartphone, UploadCloud } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "../lib/api";
+import { api,activeBarn } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import useRegisteredEditor from "../hooks/useRegisteredEditor";
+import usePrivateAttachments from "../hooks/usePrivateAttachments";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import OperationalRecoveryStatus from "../components/onboarding/OperationalRecoveryStatus";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import QualityGatePanel from "../components/QualityGatePanel";
@@ -66,7 +71,8 @@ const saveDraftQueue = (rows) => {
   }
 };
 
-export default function MobileReadiness() {
+export default function MobileReadiness() { const {user}=useAuth();return <MobileWorkspace key={JSON.stringify([user?.id,activeBarn?.get?.()||user?.barn_id,user?.role])} />; }
+function MobileWorkspace() {
   const [offlineRecords, setOfflineRecords] = useState([]);
   const [scanRecords, setScanRecords] = useState([]);
   const [qrRecords, setQrRecords] = useState([]);
@@ -83,26 +89,32 @@ export default function MobileReadiness() {
   const [scanUploadIntent, setScanUploadIntent] = useState(null);
   const [scanFileKey, setScanFileKey] = useState(0);
 
+  const scope=useOperationalContext(()=>{setScanFile(null);setScanUploadIntent(null);setOfflineRecords([]);setScanRecords([]);setQrRecords([]);setSheet(null);setScanUploadSaving(false);});
+  const privateFiles=usePrivateAttachments({adapter:"document_editor_scan",subjectId:scope.barnId,sourceVersion:"everyday-editor:v1"});
+  const scanEditor=useRegisteredEditor({adapter:"document_editor_scan",form:scanUploadForm,setForm:setScanUploadForm,emptyForm:{document_type:"receipt",horse_name:"",linked_module:"document-scans",notes:""},label:"Document scan",onSuccess:()=>{setScanFile(null);privateFiles.clearDisplay();setScanFileKey(n=>n+1);load();}});
+  const {capture: captureScope, requestConfig: scopedRequestConfig}=scope;
   const load = useCallback(async () => {
+    const current=captureScope();
     setLoading(true);
     setError(null);
     try {
       const [offlineRes, scanRes, qrRes, readinessRes] = await Promise.all([
-        api.get("/feature-modules/offline-sync"),
-        api.get("/feature-modules/document-scans"),
-        api.get("/feature-modules/qr-horse-id"),
-        api.get("/integrations/placeholders"),
+        api.get("/feature-modules/offline-sync",scopedRequestConfig),
+        api.get("/feature-modules/document-scans",scopedRequestConfig),
+        api.get("/feature-modules/qr-horse-id",scopedRequestConfig),
+        api.get("/integrations/placeholders",scopedRequestConfig),
       ]);
+      if(!current())return;
       setOfflineRecords(offlineRes.data.records || []);
       setScanRecords(scanRes.data.records || []);
       setQrRecords(qrRes.data.records || []);
       setReadinessItems(readinessRes.data || []);
     } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load mobile readiness.");
+      if(current())setError(err?.response?.data?.detail || "Could not load mobile readiness.");
     } finally {
-      setLoading(false);
+      if(current())setLoading(false);
     }
-  }, []);
+  }, [scopedRequestConfig,captureScope]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -173,43 +185,12 @@ export default function MobileReadiness() {
     }
   };
 
-  const prepareScanUpload = async () => {
-    if (!scanFile) {
-      toast.error("Choose a file first");
-      return;
-    }
-    setScanUploadSaving(true);
-    try {
-      const intentRes = await api.post("/integrations/document-scans/prepare-upload", {
-        filename: scanFile.name,
-        mime_type: scanFile.type || "application/pdf",
-        byte_size: scanFile.size,
-        document_type: scanUploadForm.document_type,
-        horse_name: scanUploadForm.horse_name,
-        linked_module: scanUploadForm.linked_module,
-        notes: scanUploadForm.notes,
-      });
-      const manifest = intentRes.data;
-      if (manifest.upload?.upload_method === "PUT" && manifest.upload?.upload_url) {
-        const uploaded = await fetch(manifest.upload.upload_url, {
-          method: "PUT",
-          headers: { "Content-Type": scanFile.type || "application/octet-stream" },
-          body: scanFile,
-        });
-        if (!uploaded.ok) throw new Error("Storage upload failed");
-      }
-      await api.post("/feature-modules/document-scans/records", { data: manifest.draft_record });
-      setScanUploadIntent(manifest);
-      setScanFile(null);
-      setScanFileKey((current) => current + 1);
-      setScanUploadForm({ document_type: "receipt", horse_name: "", linked_module: "document-scans", notes: "" });
-      toast.success("Document scan saved");
-      load();
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || err?.message || "Could not prepare document upload");
-    } finally {
-      setScanUploadSaving(false);
-    }
+  const prepareScanUpload=async()=>{
+    const selected=scanFile||privateFiles.files[0];if(!selected){toast.error("Choose a file first");return;}
+    const current=scope.capture();setScanUploadSaving(true);
+    try{await privateFiles.sync();if(!current())return;const result=await scanEditor.execute("attach",{...scanUploadForm,private_draft_id:privateFiles.draftId,private_attachment_id:selected.attachment_id});if(result&&current()){setScanUploadIntent({status:"captured",filename:selected.name});toast.success("Document scan saved with its preserved file.");}}
+    catch(error){if(current())toast.error(error.message||"The scan remains private; its record was not confirmed.");}
+    finally{if(current())setScanUploadSaving(false);}
   };
 
   const sheetConfig = {
@@ -244,6 +225,9 @@ export default function MobileReadiness() {
 
   return (
     <div data-testid="mobile-readiness-page">
+      <OperationalRecoveryStatus editor={scanEditor} />
+      {privateFiles.error&&<p role="alert">{privateFiles.error}</p>}
+      {privateFiles.files.map(item=><div key={item.attachment_id}>{item.name} · Privately preserved <button type="button" onClick={()=>setScanFile(item)}>Use file</button></div>)}
       <PageHeader
         eyebrow="Mobile & Integrations"
         title="Mobile Readiness"
@@ -318,7 +302,7 @@ export default function MobileReadiness() {
                   <h2 className="font-display text-3xl text-equine-ink">Scan intake</h2>
                   {scanUploadIntent && (
                     <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="document-upload-intent">
-                      Latest upload: {scanUploadIntent.filename} via {labelFor(scanUploadIntent.provider)}
+                      Latest preserved scan: {scanUploadIntent.filename}
                     </div>
                   )}
                 </div>
@@ -335,7 +319,7 @@ export default function MobileReadiness() {
                       key={scanFileKey}
                       type="file"
                       accept="application/pdf,image/jpeg,image/png"
-                      onChange={(event) => setScanFile(event.target.files?.[0] || null)}
+                      disabled={!privateFiles.ready || privateFiles.busy} onChange={async event=>{const chosen=event.target.files?.[0];event.target.value="";if(chosen){try{setScanFile(await privateFiles.preserve(chosen));}catch(error){toast.error(error.message);}}}}
                       className="w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-[13px] text-equine-ink"
                       data-testid="document-upload-file"
                     />
@@ -386,11 +370,11 @@ export default function MobileReadiness() {
                   <button
                     type="button"
                     onClick={prepareScanUpload}
-                    disabled={scanUploadSaving}
+                    disabled={scanUploadSaving || scanEditor.disabled || privateFiles.busy}
                     className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
                     data-testid="document-upload-save"
                   >
-                    <UploadCloud className="w-3.5 h-3.5" /> {scanUploadSaving ? "Preparing" : "Prepare upload"}
+                    <UploadCloud className="w-3.5 h-3.5" /> {scanUploadSaving ? "Saving" : "Save document scan"}
                   </button>
                 </div>
               </div>
@@ -408,7 +392,7 @@ export default function MobileReadiness() {
                         </div>
                         <StatusPill tone={STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
                       </div>
-                      <a href={data.file_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-lilac break-all">{data.file_url}</a>
+                      {data.file_url?.startsWith("/api/recovery-files/")?<button type="button" className="underline" onClick={async()=>{const current=scope.capture();try{const response=await api.get(data.file_url.replace(/^\/api/,""),{...scope.requestConfig,responseType:"blob"});if(!current())return;const url=URL.createObjectURL(response.data);const link=document.createElement("a");link.href=url;link.download="document-scan";link.click();URL.revokeObjectURL(url);}catch{if(current())toast.error("Could not open this private scan.");}}}>Open document scan</button>:<a href={data.file_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-lilac break-all">{data.file_url}</a>}
                       {data.notes && <div className="text-[13px] text-equine-inkMuted mt-2">{data.notes}</div>}
                       <div className="hairline mt-3 pt-3 flex flex-wrap items-center gap-2">
                         {status !== "reviewed" && <button type="button" onClick={() => updateStatus("document-scans", record, "scan_status", "reviewed")} className="btn-secondary text-[12px] py-2 px-4">Reviewed</button>}

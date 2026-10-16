@@ -1,3 +1,6 @@
+import useCareEditor from "../../hooks/useCareEditor";
+import usePrivateAttachments from "../../hooks/usePrivateAttachments";
+import CareEditorStatus from "../CareEditorStatus";
 import React, { useRef, useState } from "react";
 import { Check, X, AlertTriangle, Clock, CheckCircle2, Paperclip } from "lucide-react";
 import { fmtTime } from "../../lib/api";
@@ -25,22 +28,34 @@ const TaskCard = ({
   const startRef = useRef({ x: 0, t: 0, active: false });
   const completed = task.status === "completed" || task.status === "skipped";
 
-  const evidenceAttachments = evidence.map((file) => ({
-    type: file.type?.startsWith("image/") || file.type?.startsWith("video/") ? "media" : "attachment",
-    label: file.name,
-    metadata: {
-      filename: file.name,
-      byte_size: file.size,
-      mime_type: file.type || "application/octet-stream",
-      source: "today_task_card",
-    },
-  }));
-
-  const completeWithEvidence = () => {
-    onComplete(task, {
-      evidence_attachments: evidenceAttachments,
-      notes: evidence.length ? `Attached ${evidence.length} evidence file(s).` : undefined,
-    });
+  const files = usePrivateAttachments({ adapter: "care_editor_task_evidence", subjectId: task.id, sourceVersion: "everyday-editor:v1", enabled: !completed });
+  const editor = useCareEditor({ name: "task_evidence", subjectId: task.id, form: { files: evidence },
+    setForm: saved => setEvidence(saved.files || []), enabled: !completed, label: `Evidence for ${task.title}` });
+  const [attachmentError, setAttachmentError] = useState("");
+  const selectionGate = useRef(false);
+  const selectEvidence = async selectedFiles => {
+    if (selectionGate.current || !files.ready || editor.locked) return;
+    selectionGate.current = true; setAttachmentError("");
+    const current = editor.capture();
+    try {
+      const retained = [];
+      for (const file of selectedFiles) retained.push(await files.preserve(file));
+      if (current()) setEvidence(previous => [...previous, ...retained]);
+    } catch (error) { if (current()) setAttachmentError(error.message); }
+    finally { selectionGate.current = false; }
+  };
+  const completeWithEvidence = async () => {
+    if (selectionGate.current || files.busy || editor.locked) return;
+    const current = editor.capture();
+    try {
+      const references = [];
+      for (const file of evidence) references.push(await files.reference(file.attachment_id, "task_evidence", task.id));
+      if (!current()) return;
+      if (evidence.length) await editor.recovery.flush();
+      if (!current()) return;
+      const queued = await onComplete(task, { evidence_attachments: references });
+      if (queued && current() && evidence.length) { await editor.recovery.complete(); setEvidence([]); }
+    } catch (error) { if (current()) setAttachmentError(error.message || "Evidence could not be preserved. The task was not submitted."); }
   };
 
   const onTouchStart = (e) => {
@@ -59,7 +74,7 @@ const TaskCard = ({
     startRef.current.active = false;
     if (dx > 90) {
       setDx(180);
-      setTimeout(() => { setDx(0); onComplete(task); }, 180);
+      setTimeout(() => { setDx(0); completeWithEvidence(); }, 180);
     } else if (dx < -70) {
       setDx(-120);
       setTimeout(() => { setDx(0); onSkip(task); }, 180);
@@ -144,7 +159,7 @@ const TaskCard = ({
               <>
                 <label
                   data-testid={`task-evidence-label-${task.id}`}
-                  className="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-xl text-equine-lavender hover:bg-equine-lilac/10 transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center w-11 h-11 rounded-xl text-equine-lavender hover:bg-equine-lilac/10 transition-colors cursor-pointer"
                   aria-label="Attach task evidence"
                   title="Attach task evidence"
                 >
@@ -154,7 +169,8 @@ const TaskCard = ({
                     multiple
                     data-testid={`task-evidence-input-${task.id}`}
                     className="sr-only"
-                    onChange={(e) => setEvidence(Array.from(e.target.files || []))}
+                    disabled={(!files.ready || files.busy || editor.locked) || editor.busy || editor.pending || editor.locked}
+                    onChange={(e) => { selectEvidence(Array.from(e.target.files || [])); e.target.value = ""; }}
                   />
                 </label>
                 <button
@@ -167,6 +183,7 @@ const TaskCard = ({
                 </button>
                 <button
                   onClick={completeWithEvidence}
+                  disabled={files.busy || editor.locked}
                   data-testid={`complete-btn-${task.id}`}
                   className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-equine-navy text-white shadow-sm hover:bg-equine-navyLift active:scale-95 transition-all"
                   aria-label="Complete task"
@@ -177,12 +194,16 @@ const TaskCard = ({
             ) : null}
           </div>
         </div>
+        {!completed && !bulkMode && <div className="mt-2"><CareEditorStatus editor={editor} />
+          {(attachmentError || files.error) && <div role="alert">{attachmentError || files.error}</div>}
+          {files.files.filter(file => !evidence.some(selectedFile => selectedFile.attachment_id === file.attachment_id)).map(file => <button type="button" key={file.attachment_id} className="underline text-sm mr-3" onClick={() => setEvidence(previous => [...previous, file])}>Use retained file: {file.name}</button>)}
+        </div>}
         {!completed && !bulkMode && evidence.length > 0 && (
           <div
             data-testid={`task-evidence-summary-${task.id}`}
             className="mt-3 ml-[54px] rounded-lg border border-equine-lilac/25 bg-equine-lilac/8 px-3 py-2 text-[12px] text-equine-lavender"
           >
-            {evidence.length} evidence file{evidence.length === 1 ? "" : "s"} ready to bind on completion
+            {evidence.length} evidence file{evidence.length === 1 ? "" : "s"} preserved privately; bound to the task only after completion is recorded
           </div>
         )}
       </div>

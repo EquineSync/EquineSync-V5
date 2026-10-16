@@ -44,6 +44,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from core.barn_platform_fee import FEE_STATUS_COLLECTED, FEE_STATUS_PENDING
 from core import connect_webhook_ledger as ledger
+from core import invoice_financial_commands as financial_commands
 from core import provider_kyc as kyc
 from core import provider_payouts as payouts
 from core import platform_service_fee as psf
@@ -67,15 +68,30 @@ def _is_production() -> bool:
     }
 
 
+from core.trainer_billing_authority import program_bound
+
+
 def build_router(*, db) -> APIRouter:
     router = APIRouter(tags=["barn-invoice-payments"])
 
     async def _mark_invoice_paid(invoice_id: str, obj: Dict[str, Any], *, settled: bool = False):
         existing = await db.invoices.find_one(
-            {"id": invoice_id}, {"_id": 0, "platform_fee_cents": 1, "platform_fee_status": 1, "payment_rail": 1},
+            {"id": invoice_id}, {"_id": 0},
         )
         if existing is None:
             return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
+        if program_bound(existing):
+            return ledger.STATUS_FAILED, f"trainer_payee_adapter_required {invoice_id}", invoice_id
+        if not financial_commands.webhook_matches(existing, obj):
+            return ledger.STATUS_FAILED, f"invoice_command_requires_reconciliation {invoice_id}", invoice_id
+        if existing.get("financial_command") and (obj.get("amount_total") != existing.get("amount_charged_cents")
+                or str(obj.get("currency", "")).lower() != "usd" or obj.get("payment_status") != "paid"):
+            return ledger.STATUS_FAILED, f"invoice_payment_evidence_mismatch {invoice_id}", invoice_id
+        if existing.get("status") in {"paid", "refunded", "partially_refunded"}:
+            await financial_commands.finish_webhook(db, existing, obj, state="settled")
+            return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
+        if existing.get("status") not in {"open", "overdue"}:
+            return ledger.STATUS_FAILED, f"invoice_not_collectable {invoice_id}", invoice_id
         paid_at = _iso(_now())
         update = {
             "status": "paid",
@@ -83,6 +99,23 @@ def build_router(*, db) -> APIRouter:
             "paid_via": "stripe_connect",
             "stripe_payment_intent_id": obj.get("payment_intent"),
         }
+        if existing.get('financial_ledger'):
+            from core.financial_journal import position
+            from copy import deepcopy
+            try:
+                balance = position(existing)
+                claim = await db[financial_commands.COLLECTION].find_one({'_id': (existing.get('financial_command') or {}).get('id')})
+                amount = (claim or {}).get('details', {}).get('proceeds_cents')
+                if amount != balance['remaining_service_cents'] or not obj.get('payment_intent'):
+                    raise ValueError('Payment allocation differs from the saved quote')
+                entries = deepcopy(existing['financial_ledger'])
+                entries['entries'].append({'id': 'processor:' + obj['id'], 'kind': 'processor_payment',
+                    'currency': 'USD', 'amount_cents': amount, 'charged_cents': existing.get('amount_charged_cents'), 'destination_account': existing.get('stripe_destination_account_id'), 'evidence_reference': obj['payment_intent'],
+                    'recorded_at': paid_at, 'payment_basis': 'verified_processor_terminal_event'})
+                position({**existing, 'financial_ledger': entries})
+                update['financial_ledger'] = entries
+            except ValueError:
+                return ledger.STATUS_FAILED, f"invoice_allocation_requires_reconciliation {invoice_id}", invoice_id
         # The platform fee is collected only when payment actually collects.
         # Checkout recorded it as pending; this is the moment it becomes collected.
         if existing.get("platform_fee_status") == FEE_STATUS_PENDING:
@@ -94,7 +127,10 @@ def build_router(*, db) -> APIRouter:
         if settled or existing.get("payment_rail") == psf.RAIL_BANK_TRANSFER:
             update["settlement_status"] = "settled"
             update["settled_at"] = paid_at
-        await db.invoices.update_one({"id": invoice_id}, {"$set": update})
+        changed = await db.invoices.update_one(financial_commands.webhook_scope(existing), {"$set": update})
+        if changed.matched_count != 1:
+            return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
+        await financial_commands.finish_webhook(db, existing, obj, state="settled")
         return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
 
     async def _mark_invoice_returned(invoice_id: str, obj: Dict[str, Any]):
@@ -103,16 +139,32 @@ def build_router(*, db) -> APIRouter:
         existing = await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
         if existing is None:
             return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
+        if program_bound(existing):
+            return ledger.STATUS_FAILED, f"trainer_payee_adapter_required {invoice_id}", invoice_id
+        if not financial_commands.webhook_matches(existing, obj):
+            return ledger.STATUS_FAILED, f"invoice_command_requires_reconciliation {invoice_id}", invoice_id
         if existing.get("status") == "paid":
             return ledger.STATUS_FAILED, f"failure_after_paid {invoice_id}", invoice_id
         ts = _iso(_now())
-        await db.invoices.update_one(
-            {"id": invoice_id},
-            {"$set": {"settlement_status": "returned", "payment_returned_at": ts,
-                      "returned_payment_fee_due_cents": psf.RETURNED_PAYMENT_FEE_CENTS,
-                      "returned_payment_fee_status": "uncollected",
-                      "stripe_payment_intent_id": obj.get("payment_intent") or existing.get("stripe_payment_intent_id")}},
-        )
+        update = {"settlement_status": "returned", "payment_returned_at": ts,
+                  "returned_payment_fee_due_cents": psf.RETURNED_PAYMENT_FEE_CENTS,
+                  "returned_payment_fee_status": "uncollected",
+                  "stripe_payment_intent_id": obj.get("payment_intent") or existing.get("stripe_payment_intent_id")}
+        if existing.get('financial_ledger'):
+            from copy import deepcopy
+            from core.financial_journal import position
+            evidence = deepcopy(existing['financial_ledger'])
+            fee_id = 'returned-fee:' + str(obj.get('id'))
+            if not any(entry['id'] == fee_id for entry in evidence['entries']):
+                evidence['entries'].append({'id': fee_id, 'kind': 'returned_fee', 'currency': 'USD', 'amount_cents': psf.RETURNED_PAYMENT_FEE_CENTS,
+                    'evidence_reference': obj.get('id'), 'recorded_at': ts, 'payment_basis': 'verified_processor_terminal_event'})
+            evidence['terminal_attempts'] = [*(evidence.get('terminal_attempts') or []), {'session_id': obj.get('id'), 'state': 'returned', 'verified_at': ts}]
+            balance = position({**existing, 'financial_ledger': evidence})
+            update.update(financial_ledger=evidence, returned_payment_fee_due_cents=balance['returned_fee_due_cents'])
+        changed = await db.invoices.update_one(financial_commands.webhook_scope(existing), {"$set": update})
+        if changed.matched_count != 1:
+            return ledger.STATUS_FAILED, f"invoice_changed_during_return {invoice_id}", invoice_id
+        await financial_commands.finish_webhook(db, existing, obj, state="returned")
         if existing.get("owner_id"):
             await db.notifications.insert_one({
                 "id": str(uuid.uuid4()), "user_id": existing["owner_id"], "event_id": invoice_id,
@@ -175,12 +227,16 @@ def build_router(*, db) -> APIRouter:
                     summary = "checkout_without_invoice_metadata"
                 elif obj.get("payment_status") == "unpaid":
                     # Bank transfer: authorised, not yet settled (terms 3.5).
-                    await db.invoices.update_one(
-                        {"id": invoice_id},
-                        {"$set": {"settlement_status": "processing", "authorized_at": _iso(_now()),
-                                  "stripe_payment_intent_id": obj.get("payment_intent")}},
-                    )
-                    outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_awaiting_settlement {invoice_id}", invoice_id
+                    existing = await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
+                    if not existing or program_bound(existing) or not financial_commands.webhook_matches(existing, obj) or existing.get("status") not in {"open", "overdue"}:
+                        outcome, summary, resource_id = ledger.STATUS_FAILED, f"invoice_command_requires_reconciliation {invoice_id}", invoice_id
+                    else:
+                        changed = await db.invoices.update_one(
+                            financial_commands.webhook_scope(existing),
+                            {"$set": {"settlement_status": "processing", "authorized_at": _iso(_now()),
+                                      "stripe_payment_intent_id": obj.get("payment_intent")}},
+                        )
+                        outcome, summary, resource_id = (ledger.STATUS_OK if changed.matched_count == 1 else ledger.STATUS_FAILED), f"invoice_awaiting_settlement {invoice_id}", invoice_id
                 else:
                     outcome, summary, resource_id = await _mark_invoice_paid(invoice_id, obj)
 
@@ -197,6 +253,25 @@ def build_router(*, db) -> APIRouter:
                     outcome, summary, resource_id = await _mark_invoice_returned(invoice_id, obj)
                 else:
                     summary = "checkout_without_invoice_metadata"
+
+            elif event_type == "checkout.session.expired":
+                invoice_id = (obj.get("metadata") or {}).get("equinesync_invoice_id")
+                existing = await db.invoices.find_one({"id": invoice_id}, {"_id": 0}) if invoice_id else None
+                if (existing and not program_bound(existing) and existing.get("status") in {"open", "overdue"}
+                        and financial_commands.webhook_matches(existing, obj, expired=True)
+                        and obj.get("status") == "expired" and obj.get("payment_status") == "unpaid"):
+                    changed = await db.invoices.update_one(financial_commands.webhook_scope(existing), {"$set": {
+                        "stripe_checkout_session_id": None, "stripe_payment_intent_id": None,
+                        "settlement_status": None, "payment_attempt_status": "expired",
+                        "last_expired_checkout_session_id": obj.get("id"),
+                    }})
+                    if changed.matched_count == 1:
+                        await financial_commands.finish_webhook(db, existing, obj, state="expired")
+                        outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
+                    else:
+                        outcome, summary, resource_id = ledger.STATUS_FAILED, f"invoice_changed_during_expiry {invoice_id}", invoice_id
+                else:
+                    outcome, summary, resource_id = ledger.STATUS_FAILED, f"invoice_expiry_requires_reconciliation {invoice_id}", invoice_id
 
             elif event_type == "account.updated":
                 # F-27-2: the same KYC-1 sync as trainers and providers -- the

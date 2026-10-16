@@ -1,6 +1,8 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { api, tokens, activeBarn } from "../lib/api";
-import { clearAll as clearWriteQueue } from "../lib/writeQueue";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { api, tokens, activeBarn, sessionIdentity, SESSION_INVALIDATED_EVENT } from "../lib/api";
+import { setWriteQueueContext } from "../lib/writeQueue";
+import { requestRecoveryLeave, sealRecovery } from "../lib/recoveryLifecycle";
 import { disableNativePush, registerNativePush } from "../native/pushRegistration";
 import { configureStoreBilling, logOutStoreBilling } from "../native/storeBilling";
 import { EVENTS, resetAnalytics, setRoleContext, track } from "../lib/analytics";
@@ -9,40 +11,113 @@ const AuthContext = createContext(null);
 
 // Trusted-device token for the second factor; the server decides whether it still counts.
 const DEVICE_KEY = "equine_mfa_device";
+let identityReadSequence = 0;
+// A restored document must ask the server for current identity, never reuse a
+// private HTTP-cache entry for the same /auth/me URL from a former account.
+const currentIdentityRequest = () => ({
+  headers: { "Cache-Control": "no-cache, no-store", Pragma: "no-cache" },
+  params: { _session_check: `${Date.now()}-${++identityReadSequence}` },
+});
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const generation = useRef(0);
+  const mounted = useRef(false);
+  const hiddenVisibility = useRef(null);
+  const restoreVisibility = useCallback(() => {
+    if (hiddenVisibility.current !== null) {
+      document.documentElement.style.visibility = hiddenVisibility.current;
+      hiddenVisibility.current = null;
+    }
+  }, []);
 
   // Analytics carries the role type only (never the account id or email).
   useEffect(() => { setRoleContext(user?.role || null); }, [user?.role]);
+  useEffect(() => { setWriteQueueContext(user); }, [user]);
 
   useEffect(() => {
-    const access = tokens.getAccess();
-    if (!access) { setLoading(false); return; }
-    api.get("/auth/me")
-      .then((r) => {
-        setUser(r.data);
-        // FD-2026-09-11-02: the Capacitor shell registers its push token
-        // whenever a session is live; a plain browser is a no-op.
-        registerNativePush();
-        // FD-2026-09-11-03: the shell identifies the user to RevenueCat
-        // (app user id = EquineSync user id) before any purchase.
-        configureStoreBilling(r.data?.id);
-      })
-      .catch(() => tokens.clear())
-      .finally(() => setLoading(false));
-  }, []);
+    mounted.current = true;
+    const validate = async (resume = false) => {
+      const attempt = ++generation.current;
+      const access = tokens.getAccess();
+      // A new signed-out page has no former private context to validate.
+      // Leave its public catalogue and signup reads available immediately.
+      if (!access && !resume) { sessionIdentity.set(null); setLoading(false); return; }
+      const ticket = sessionIdentity.beginValidation?.();
+      const current = () => mounted.current && attempt === generation.current &&
+        (ticket ? sessionIdentity.validationCurrent(ticket) : tokens.getAccess() === access);
+      // Seal starts while the old editor participants still exist. Its local
+      // encrypted-write chain is retained; no draft is submitted or discarded.
+      const sealed = resume ? sealRecovery() : Promise.resolve(true);
+      if (resume) {
+        setWriteQueueContext(null);
+        flushSync(() => { setUser(null); setLoading(true); });
+        restoreVisibility();
+      }
+      await sealed;
+      if (!current()) return;
+      if (!access) { sessionIdentity.set(null); setUser(null); setLoading(false); return; }
+      try {
+        const { data } = await api.get("/auth/me", currentIdentityRequest());
+        if (!current()) return;
+        sessionIdentity.set(data); setUser(data); setLoading(false);
+        registerNativePush(); configureStoreBilling(data?.id);
+      } catch {
+        if (!current()) return;
+        tokens.clear(); sessionIdentity.set(null); setUser(null); setLoading(false);
+      }
+    };
+    const resume = () => { validate(true); };
+    const pageHide = () => {
+      // A cached document must not retain a visible snapshot of its previous
+      // account. Do not unmount editors here: pagehide draft-flush listeners
+      // still need to enqueue their latest local encrypted input.
+      if (hiddenVisibility.current === null) hiddenVisibility.current = document.documentElement.style.visibility;
+      document.documentElement.style.visibility = "hidden";
+      generation.current += 1;
+      sessionIdentity.invalidate?.(false);
+      Promise.resolve().then(() => sealRecovery());
+    };
+    const pageShow = event => { if (event.persisted || hiddenVisibility.current !== null) resume(); };
+    // Back/Forward can restore a same-document login/role route without a
+    // persisted pageshow or storage event. Clear the prior React identity
+    // within the history event before the restored route renders. The
+    // recovery provider's capture listener can first stop dirty Back.
+    const historyResume = () => { if (tokens.getAccess() || sessionIdentity.get()) resume(); };
+    const storage = event => {
+      if (event.key === null || ["equine_token", "equine_refresh_token", "equine_active_barn"].includes(event.key)) resume();
+    };
+    window.addEventListener("popstate", historyResume);
+    window.addEventListener("pagehide", pageHide);
+    window.addEventListener("pageshow", pageShow);
+    window.addEventListener("storage", storage);
+    window.addEventListener(SESSION_INVALIDATED_EVENT || "equine:session-invalidated", resume);
+    validate();
+    return () => {
+      mounted.current = false; generation.current += 1;
+      window.removeEventListener("popstate", historyResume);
+      window.removeEventListener("pagehide", pageHide);
+      window.removeEventListener("pageshow", pageShow);
+      window.removeEventListener("storage", storage);
+      window.removeEventListener(SESSION_INVALIDATED_EVENT || "equine:session-invalidated", resume);
+      restoreVisibility();
+    };
+  }, [restoreVisibility]);
 
   const finishSession = useCallback((data) => {
+    generation.current += 1;
+    sessionIdentity.set(data.user);
     tokens.set({ token: data.token, refresh_token: data.refresh_token });
     setUser(data.user);
+    setLoading(false); restoreVisibility();
     registerNativePush();
     configureStoreBilling(data.user?.id);
     return data.user;
-  }, []);
+  }, [restoreVisibility]);
 
   const login = useCallback(async (email, password) => {
+    const attempt = ++generation.current;
     // A remembered device (see verifyMfa) skips the second factor for 30 days.
     track(EVENTS.LOGIN_STARTED);
     let device_token = null;
@@ -54,6 +129,7 @@ export const AuthProvider = ({ children }) => {
       track(EVENTS.LOGIN_FAILED, { failure_status: err?.response?.status || 0 });
       throw err;
     }
+    if (!mounted.current || attempt !== generation.current) throw new Error("The sign-in session changed. Continue with the current account.");
     // G1 WS-E (ES-FEAT-IDENTITY-004): the account has a second factor; no session yet.
     if (data?.mfa_required) return { mfa_required: true, challenge: data.challenge };
     track(EVENTS.LOGIN_SUCCEEDED);
@@ -61,6 +137,7 @@ export const AuthProvider = ({ children }) => {
   }, [finishSession]);
 
   const verifyMfa = useCallback(async (challenge, code, rememberDevice = false) => {
+    const attempt = ++generation.current;
     let data;
     try {
       ({ data } = await api.post("/auth/mfa/verify", { challenge, code, remember_device: !!rememberDevice }));
@@ -68,6 +145,7 @@ export const AuthProvider = ({ children }) => {
       track(EVENTS.LOGIN_FAILED, { failure_status: err?.response?.status || 0 });
       throw err;
     }
+    if (!mounted.current || attempt !== generation.current) throw new Error("The sign-in session changed. Continue with the current account.");
     track(EVENTS.LOGIN_SUCCEEDED);
     try {
       if (data?.device_token) localStorage.setItem(DEVICE_KEY, data.device_token);
@@ -75,13 +153,22 @@ export const AuthProvider = ({ children }) => {
     return finishSession(data);
   }, [finishSession]);
 
-  const logout = useCallback(async () => {
-    track(EVENTS.LOGOUT_CLICKED);
+  const logout = useCallback(() => requestRecoveryLeave(async () => {
+    const attempt = generation.current;
+    const access = tokens.getAccess();
     const refresh_token = tokens.getRefresh();
+    const current = () => mounted.current && generation.current === attempt && tokens.getAccess() === access && tokens.getRefresh() === refresh_token;
+    if (!await sealRecovery()) throw new Error("Private recovery needs attention before signing out.");
+    if (!current()) return false;
+    sessionIdentity.set(null);
+    setWriteQueueContext(null);
+    track(EVENTS.LOGOUT_CLICKED);
     // Disable this device's push tokens before the session ends (no-op on the web).
     await disableNativePush();
+    if (!current()) return false;
     // Forget the RevenueCat user with the session (no-op on the web).
     await logOutStoreBilling();
+    if (!current()) return false;
     if (refresh_token) {
       try {
         await api.post("/auth/logout", { refresh_token });
@@ -89,16 +176,27 @@ export const AuthProvider = ({ children }) => {
         console.warn("[auth] logout request failed; clearing local session anyway", err);
       }
     }
+    if (!current()) return false;
+    generation.current += 1;
     tokens.clear();
     activeBarn.clear();
-    clearWriteQueue();
+    // Bound queued writes remain private to their original account/barn and
+    // cannot replay until that same authorized context signs in again.
     resetAnalytics();
     setUser(null);
-  }, []);
+    return true;
+  }), []);
 
   const refreshMe = useCallback(async () => {
+    const attempt = generation.current;
+    const version = sessionIdentity.version?.();
+    const actor = sessionIdentity.get()?.userId;
     try {
-      const { data } = await api.get("/auth/me");
+      const { data } = await api.get("/auth/me", currentIdentityRequest());
+      if (!mounted.current || attempt !== generation.current || version !== sessionIdentity.version?.() ||
+          (sessionIdentity.credentialsCurrent && !sessionIdentity.credentialsCurrent()) ||
+          !actor || actor !== data.id || sessionIdentity.get()?.userId !== actor) return null;
+      sessionIdentity.set(data);
       setUser(data);
       return data;
     } catch {
@@ -106,7 +204,9 @@ export const AuthProvider = ({ children }) => {
     }
   }, []);
 
-  const setSession = useCallback((newUser) => setUser(newUser), []);
+  const setSession = useCallback((newUser) => {
+    generation.current += 1; sessionIdentity.set(newUser); setUser(newUser); setLoading(false); restoreVisibility();
+  }, [restoreVisibility]);
 
   const value = useMemo(
     () => ({ user, login, verifyMfa, logout, loading, setSession, refreshMe }),

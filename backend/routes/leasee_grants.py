@@ -22,6 +22,7 @@ core/leasee_grants.py; these are the surfaces:
 Every write is audited and appended to the grant's own history.
 """
 from __future__ import annotations
+from core.access_editor_commands import notify_final, notify_final_batch, acknowledge_noop
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -111,8 +112,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         doc = await grants.grant(db, horse=horse, grantor=user, grantor_kind=kind, grantee=grantee,
                                  grantee_email=body.email, ends_at=ends_at, note=body.note, request=request)
         if grantee:
-            await kyc.notify_inbox(
-                db, grantee["id"], event_type="leasee_grant.granted", category="leasee_access",
+            await notify_final(
+                db, [grantee["id"]], result=doc, event_type="leasee_grant.granted", category="leasee_access",
                 title=f"Leasee access to {horse.get('name') or 'a horse'}",
                 summary=(f"{user.get('full_name') or 'The owner'} granted you leasee access to "
                          f"{horse.get('name') or 'a horse'}. Open your owner portal to see it."),
@@ -150,11 +151,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Only the horse's owner, the trainer who issued this grant, or a barn admin "
                                      "or manager may revoke it.")
         if row.get("status") in (grants.STATUS_REVOKED, grants.STATUS_EXPIRED):
+            uid=row.get("grantee_user_id")
+            other=await db[grants.COLLECTION].find_one({"horse_id":horse_id,"grantee_user_id":uid,"status":grants.STATUS_ACTIVE}) if uid else None
+            if uid and uid in (horse.get(grants.HORSE_FIELD) or []) and not other:
+                raise HTTPException(409,"A previous revocation has an incomplete horse-access projection; keep the action held for review.")
+            await acknowledge_noop(db, grants.COLLECTION, row)
             return {"ok": True, "noop": True, "grant": grants.view(row)}
         updated = await grants.revoke(db, grant_row=row, actor=user, reason=body.reason, request=request)
         if row.get("grantee_user_id"):
-            await kyc.notify_inbox(
-                db, row["grantee_user_id"], event_type="leasee_grant.revoked", category="leasee_access",
+            await notify_final(
+                db, [row["grantee_user_id"]], result=updated, event_type="leasee_grant.revoked", category="leasee_access",
                 title=f"Leasee access to {horse.get('name') or 'a horse'} ended",
                 summary="Your leasee access to this horse has been revoked.",
                 resource_id=grant_id, now=_now(),
@@ -176,5 +182,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Barn admin or manager required")
         result = await grants.run_expiry_pass(db, barn_id=user.get("barn_id"))
         return {"ok": True, **result}
+
+    from core.access_editor_commands import register as register_access_editors
+    register_access_editors(router, db, get_current_user, "leasee_grants", locals())
 
     return router

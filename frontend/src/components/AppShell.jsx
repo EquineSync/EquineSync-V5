@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Outlet, Navigate, useNavigate } from "react-router-dom";
+import { Outlet, useNavigate } from "react-router-dom";
 import Sidebar from "./Sidebar";
+import ProfileMenu from "./ProfileMenu";
 import { AlertTriangle, Loader2, Menu, Search } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import NotificationsBell from "./NotificationsBell";
@@ -8,6 +9,7 @@ import { api } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { isNativeShell } from "../lib/nativeShell";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
+import LoginRedirect from "./LoginRedirect";
 
 const MIN_SEARCH_LENGTH = 2;
 const MAX_ENTITY_RESULTS = 6;
@@ -116,7 +118,7 @@ export default function AppShell() {
       const hasFailure = settled.some((result) => result.status === "rejected");
       setSearchState({
         loading: false,
-        error: hasFailure && availableRecords.length === 0,
+        error: hasFailure,
         records: availableRecords.slice(0, MAX_ENTITY_RESULTS),
       });
     }, 180);
@@ -152,7 +154,7 @@ export default function AppShell() {
     }
   };
 
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) return <LoginRedirect />;
 
   return (
     <div className="flex h-screen bg-equine-black text-equine-ivory">
@@ -160,12 +162,12 @@ export default function AppShell() {
       {open && (
         <div className="fixed inset-0 bg-black/60 z-30 lg:hidden" onClick={() => setOpen(false)} />
       )}
-      <div className={`fixed lg:static inset-y-0 left-0 z-40 transform ${open ? "translate-x-0" : "-translate-x-full"} lg:translate-x-0 transition-transform duration-300`}>
+      <div className={`fixed lg:static inset-y-0 left-0 z-40 transform ${open ? "translate-x-0 visible" : "-translate-x-full invisible"} lg:translate-x-0 lg:visible transition-transform duration-300`}>
         <Sidebar onNavigate={() => setOpen(false)} />
       </div>
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="glass sticky top-0 z-20 px-5 lg:px-10 py-4 flex items-center gap-4" style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}>
+        <header className="glass sticky top-0 z-20 px-5 lg:px-10 py-4 flex items-center gap-2 sm:gap-4" style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}>
           <button
             className="lg:hidden p-2 -ml-2 rounded-lg hover:bg-equine-soft"
             onClick={() => setOpen(true)}
@@ -174,7 +176,7 @@ export default function AppShell() {
           >
             <Menu strokeWidth={1.5} />
           </button>
-          <div className="relative flex items-center gap-3 flex-1 max-w-xl" ref={searchBoxRef}>
+          <div className="relative flex items-center gap-3 flex-1 min-w-0 max-w-xl" ref={searchBoxRef}>
             <Search strokeWidth={1.5} className="w-4 h-4 text-equine-platinum/60" />
             <input
               value={searchValue}
@@ -189,7 +191,7 @@ export default function AppShell() {
               role="combobox"
               aria-expanded={showSearchPanel}
               aria-controls="global-search-results"
-              className="bg-transparent border-none outline-none text-[14px] text-equine-ivory placeholder:text-equine-platinum/40 flex-1 py-1"
+              className="bg-transparent border-none outline-none text-[14px] text-equine-ivory placeholder:text-equine-platinum/40 flex-1 min-w-0 py-1"
             />
             {showSearchPanel && (
               <div
@@ -197,21 +199,22 @@ export default function AppShell() {
                 data-testid="global-search-results"
                 className="absolute left-0 right-0 top-full mt-3 rounded-lg border border-equine-graphite/70 bg-equine-black/95 shadow-2xl overflow-hidden z-50"
               >
+                {searchState.error && (
+                  <div data-testid="global-search-unavailable" role="status" className="flex items-start gap-2 px-4 py-3 text-[13px] text-equine-clay">
+                    <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                    <span>Some records could not be searched. Try again for missing records.</span>
+                  </div>
+                )}
                 {searchState.loading && combinedResults.length === 0 ? (
                   <div data-testid="global-search-loading" className="flex items-center gap-2 px-4 py-3 text-[13px] text-equine-platinum/70">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     Searching…
                   </div>
-                ) : searchState.error ? (
-                  <div data-testid="global-search-unavailable" className="flex items-start gap-2 px-4 py-3 text-[13px] text-equine-clay">
-                    <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-                    <span>Search could not be loaded. Try again in a moment.</span>
-                  </div>
-                ) : combinedResults.length === 0 ? (
+                ) : combinedResults.length === 0 ? (!searchState.error && (
                   <div data-testid="global-search-empty" className="px-4 py-3 text-[13px] text-equine-platinum/65">
                     No matches for “{searchQuery}”.
                   </div>
-                ) : (
+                )) : (
                   <div role="listbox" className="py-1">
                     {combinedResults.map((result) => (
                       <button
@@ -239,6 +242,7 @@ export default function AppShell() {
             )}
           </div>
           <NotificationsBell />
+          <div className="lg:hidden"><ProfileMenu compact /></div>
         </header>
 
         <MembershipBanners user={user} />

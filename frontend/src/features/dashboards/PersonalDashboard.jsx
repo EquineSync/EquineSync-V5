@@ -10,6 +10,7 @@ import {
 import { Link } from "react-router-dom";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import OwnerWellbeingPanel from "../../components/OwnerWellbeingPanel";
+import CompactBillingCard from "../../components/CompactBillingCard";
 import { useAuth } from "../../context/AuthContext";
 import { BARN_ACCESS_ROUTE, needsBarnAccess } from "../../lib/roleLanding";
 
@@ -35,10 +36,10 @@ const DASHBOARDS = {
     subtitle:
       "Track the minor rider experience through barn-approved schedule, notes, documents, requests, and emergency context.",
     testId: "dashboard-guardian",
-    primary: { label: "View Rider Overview", to: null },
+    primary: { label: "View Rider Overview", to: "/my-lessons" },
     cards: [
-      ["Rider Overview", "Minor rider details appear after your barn connects the rider profile.", Heart],
-      ["Schedule", "Lesson and ride times appear here when the barn publishes them.", CalendarDays],
+      ["Rider Overview", "View the riders and lessons currently linked to your account.", Heart],
+      ["Schedule", "View the current lesson schedule for your linked riders.", CalendarDays],
       ["Progress Notes", "Barn-approved progress notes and trainer summaries stay hidden until your facility shares them.", MessageSquare],
       ["Documents", "Waivers, policies, and signed forms stay in the approved document workflow.", FileText],
       ["Requests", "Use requests for barn-approved follow-up and rider support.", ClipboardList],
@@ -50,10 +51,10 @@ const DASHBOARDS = {
     subtitle:
       "A focused space for lessons, schedule, goals, progress notes, documents, and barn announcements as your program comes online.",
     testId: "dashboard-rider",
-    primary: { label: "View Schedule", to: null },
+    primary: { label: "View Schedule", to: "/my-lessons" },
     cards: [
-      ["Schedule", "Lesson and ride times stay pending until your barn or trainer publishes them.", CalendarDays],
-      ["Lessons", "Lesson plans, prep notes, and trainer feedback appear after program setup.", ClipboardList],
+      ["Schedule", "View the lesson times currently linked to your rider profile.", CalendarDays],
+      ["Lessons", "View your scheduled and completed lessons and recorded lesson allowances.", ClipboardList],
       ["Goals", "Track approved goals and next steps without changing formal lesson enrollment.", Sparkles],
       ["Documents", "Waivers, policies, and signed forms stay in the approved document workflow.", FileText],
       ["Messages", "Keep barn-approved conversations close.", MessageSquare],
@@ -85,6 +86,7 @@ export default function PersonalDashboard({ profile }) {
 
       <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
         <div className="md:col-span-2 xl:col-span-3">
+          <div className="mb-4"><CompactBillingCard /></div>
           <TrustWorkflowPanel roleKey={profile} testid={`${config.testId}-north-star`} />
           <OwnerWellbeingPanel profile={profile} testid={`${config.testId}-wellbeing-map`} />
         </div>
@@ -96,7 +98,7 @@ export default function PersonalDashboard({ profile }) {
             <div className="w-11 h-11 rounded-2xl bg-equine-lavender text-equine-navy flex items-center justify-center mb-5">
               <Icon className="w-5 h-5" strokeWidth={1.5} />
             </div>
-            <h2 className="font-display text-2xl text-equine-ink">{title}</h2>
+            <h2 className="font-display text-2xl text-equine-ink">{["guardian", "rider"].includes(profile) && ["Rider Overview", "Schedule", "Lessons"].includes(title) ? <Link to="/my-lessons">{title}</Link> : title}</h2>
             <p className="mt-3 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
           </section>
         ))}

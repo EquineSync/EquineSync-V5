@@ -11,6 +11,7 @@ jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
 jest.mock("../components/TrainerPackagesPanel", () => () => null);
 jest.mock("../components/QuickAddSheet", () => () => null);
 
+jest.mock("../hooks/useProtectedDraft",()=>({__esModule:true,default:()=>({ready:true,status:"ready",preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true),guardLeave:f=>f()})}));
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import Lessons from "./Lessons";
@@ -20,6 +21,7 @@ const done = { ...scheduled, id: "l2", completed: true };
 
 function mockLoads(lessons) {
   api.get.mockImplementation((url) => {
+    if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"reviewed"}});
     if (url === "/lessons") return Promise.resolve({ data: lessons });
     if (url === "/riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Riley", minor_status: "adult" }] });
     if (url === "/horses") return Promise.resolve({ data: [{ id: "h1", name: "Comet" }] });
@@ -33,8 +35,8 @@ test("a trainer marks a scheduled lesson complete in one click and the list relo
   api.post.mockResolvedValue({ data: { ...scheduled, completed: true, lesson_credits_remaining: 0 } });
   render(<MemoryRouter><Lessons /></MemoryRouter>);
   await userEvent.click(await screen.findByTestId("lesson-complete-l1"));
-  expect(api.post).toHaveBeenCalledWith("/lessons/l1/complete", {});
-  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/lessons"));
+  expect(api.post).toHaveBeenCalledWith("/lessons/l1/complete", {}, expect.objectContaining({_expectedBarn:null}));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/lessons",expect.any(Object)));
 });
 
 test("a completed lesson offers no Mark complete button", async () => {
@@ -58,8 +60,8 @@ test("a scheduled lesson offers Reschedule and the sheet posts the new time", as
   await userEvent.clear(start);
   await userEvent.type(start, "2026-10-02T15:30");
   await userEvent.click(screen.getByTestId("lesson-reschedule-submit"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/lessons/l1/reschedule", expect.objectContaining({ duration_min: 60, reason: null })));
-  const body = api.post.mock.calls.find((c) => c[0] === "/lessons/l1/reschedule")[1];
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/editor-commands/lesson_action/reschedule", expect.objectContaining({data:{target_id:"l1",payload:expect.objectContaining({duration_min:60,reason:null})}}),expect.any(Object)));
+  const body = api.post.mock.calls.find((c) => c[0] === "/editor-commands/lesson_action/reschedule")[1].data.payload;
   expect(new Date(body.start_time).getTime()).toBe(new Date("2026-10-02T15:30").getTime());
 });
 
@@ -69,7 +71,7 @@ test("a completed lesson offers Undo, which reopens it", async () => {
   api.post.mockResolvedValue({ data: { ...done, completed: false } });
   render(<MemoryRouter><Lessons /></MemoryRouter>);
   await userEvent.click(await screen.findByTestId("lesson-reopen-l2"));
-  expect(api.post).toHaveBeenCalledWith("/lessons/l2/reopen", {});
+  expect(api.post).toHaveBeenCalledWith("/lessons/l2/reopen", {}, expect.objectContaining({_expectedBarn:null}));
 });
 
 test("Substitute, Cancel and Safety stop live in the More menu, not on the row", async () => {

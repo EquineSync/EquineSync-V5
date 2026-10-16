@@ -202,13 +202,13 @@ class _FakeStripeClient:
         self.calls.append({"kind": "account_link", "params": params})
         return _FakeStripeObj({"url": "https://connect.stripe.com/setup/barn"})
 
-    def _checkout_create(self, params):
-        self.calls.append({"kind": "checkout_session", "params": params})
+    def _checkout_create(self, params, options=None):
+        self.calls.append({"kind": "checkout_session", "params": params, "options": options})
         return _FakeStripeObj({"id": "cs_test_barn_1", "url": "https://checkout.stripe.com/c/test_barn"})
 
     def _refund_create(self, params, options=None):
         self.calls.append({"kind": "refund", "params": params, "options": options})
-        return _FakeStripeObj({"id": "re_barn_1", "status": "succeeded", "currency": "usd"})
+        return _FakeStripeObj({"id": "re_barn_" + str(sum(call["kind"] == "refund" for call in self.calls)), "status": "succeeded", "currency": "usd", "amount": params["amount"], "payment_intent": params.get("payment_intent"), "charge": params.get("charge")})
 
 
 async def _list_collection(coll, query=None, sort_field=None, limit=500):  # unused by these routes
@@ -217,6 +217,12 @@ async def _list_collection(coll, query=None, sort_field=None, limit=500):  # unu
 
 def _billing_client(user: Dict[str, Any], db: _FakeDB | None = None):
     fake_db = db or _FakeDB()
+    # New invoice creation verifies a real, current adult recipient. Legacy
+    # fixtures previously relied on writing an arbitrary owner string.
+    if isinstance(fake_db, _FakeDB) and not any(r.get("id") == "owner-1" for r in fake_db.users.rows):
+        fake_db.users.rows.append(_owner(minor_status="adult"))
+    if isinstance(fake_db, _FakeDB) and not any(r.get("id") == "parent-1" for r in fake_db.users.rows):
+        fake_db.users.rows.append(_owner(id="parent-1", role="parent", minor_status="adult"))
 
     async def get_current_user():
         return dict(user)
@@ -251,7 +257,7 @@ def _admin(**overrides):
 
 
 def _owner(**overrides):
-    row = {"id": "owner-1", "role": "horse_owner", "barn_id": "barn-1", "email": "owner@barn.test"}
+    row = {"id": "owner-1", "role": "horse_owner", "barn_id": "barn-1", "email": "owner@barn.test", "minor_status": "adult"}
     row.update(overrides)
     return row
 
@@ -264,7 +270,7 @@ def _onboarded_barn(**overrides):
 
 
 def _invoice(**overrides):
-    row = {"id": "inv-1", "barn_id": "barn-1", "owner_id": "owner-1", "total": 100.0, "status": "open"}
+    row = {"id": "inv-1", "barn_id": "barn-1", "owner_id": "owner-1", "total": 100.0, "status": "open", "due_date": "2026-10-14"}
     row.update(overrides)
     return row
 
@@ -582,7 +588,7 @@ def test_webhook_checkout_completed_marks_paid_and_records_payment_intent(monkey
 
     r = client.post("/api/webhook/stripe-barn-invoices", json={
         "id": "evt_1", "type": "checkout.session.completed",
-        "data": {"object": {"metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
+        "data": {"object": {"id": "cs_test_barn_1", "metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
     })
 
     assert r.status_code == 200, r.text
@@ -760,7 +766,7 @@ def test_connect_collected_invoice_can_be_stripe_refunded_with_transfer_reversal
     assert owner_client.post("/api/invoices/inv-1/checkout").status_code == 200
     _webhook_client(db).post("/api/webhook/stripe-barn-invoices", json={
         "id": "evt_1", "type": "checkout.session.completed",
-        "data": {"object": {"metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
+        "data": {"object": {"id": db.invoices.rows[0]["stripe_checkout_session_id"], "currency": "usd", "payment_status": "paid", "amount_total": db.invoices.rows[0]["amount_charged_cents"], "metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
     })
     assert db.invoices.rows[0]["status"] == "paid"
 
@@ -884,8 +890,8 @@ def test_create_assigns_a_per_barn_invoice_number_and_issue_date():
 
 def test_owner_list_hides_drafts_and_staff_list_carries_names_and_delivery_state():
     db = _FakeDB()
-    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1"})
-    db.horses.rows.append({"id": "horse-1", "name": "Valencia", "barn_id": "barn-1"})
+    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1", "minor_status": "adult"})
+    db.horses.rows.append({"id": "horse-1", "name": "Valencia", "barn_id": "barn-1", "owner_id": "owner-1"})
     staff, _ = _billing_client(_admin(), db)
     staff.post("/api/invoices", json=_invoice_body(horse_id="horse-1"))
     staff.post("/api/invoices", json=_invoice_body(status="draft"))
@@ -1059,7 +1065,7 @@ def test_a_catalogue_price_change_applies_forward_to_the_recurring_run(monkeypat
 
 def test_a_retired_catalogue_item_leaves_the_recurring_line_as_stored():
     db = _FakeDB()
-    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1"})
+    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1", "minor_status": "adult"})
     staff, _ = _billing_client(_admin(), db)
     recurring = _recurring_client(_admin(), db)
     item = staff.post("/api/billing/catalog", json={"description": "Individual turnout", "unit_amount": 40, "billing_kind": "recurring"}).json()
@@ -1249,7 +1255,7 @@ def test_only_staff_and_payers_can_list_invoices_and_a_minor_account_never_can()
 def test_a_parent_can_be_the_payer_of_a_monthly_charge_and_a_minor_cannot():
     db = _FakeDB()
     db.users.rows.extend([
-        {"id": "parent-1", "full_name": "Pat Parent", "email": "p@example.test", "role": "parent", "barn_id": "barn-1"},
+        {"id": "parent-1", "full_name": "Pat Parent", "email": "p@example.test", "role": "parent", "barn_id": "barn-1", "minor_status": "adult"},
         {"id": "kid-1", "full_name": "Kit Kid", "email": "k@example.test", "role": "horse_owner", "barn_id": "barn-1",
          "minor_status": "minor_13_to_17"},
         {"id": "rider-1", "full_name": "Rae Rider", "email": "r@example.test", "role": "rider", "barn_id": "barn-1"},
@@ -1268,6 +1274,7 @@ def test_a_parent_can_be_the_payer_of_a_monthly_charge_and_a_minor_cannot():
 
 def test_automatic_generation_is_off_by_default_and_only_managers_turn_it_on():
     db = _FakeDB()
+    db.barns.rows.append({'id': _admin().get('barn_id') or 'primary'})
     recurring = _recurring_client(_admin(), db)
     assert recurring.get("/api/billing/settings").json()["auto_generate_monthly"] is False
     owner = _recurring_client(_owner(id="owner-1"), db)
@@ -1286,7 +1293,7 @@ def test_the_daily_pass_generates_only_for_opted_in_barns_and_only_charges_due_b
         return {"ok": True}
     monkeypatch.setattr(billing_module, "mailer_send", fake_send)
     db = _FakeDB()
-    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1"})
+    db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1", "minor_status": "adult"})
     db.barns.rows.append({"id": "barn-1", "name": "Pilot Stable"})
     recurring = _recurring_client(_admin(), db)
     today = _dt.now(timezone.utc).date()
@@ -1314,3 +1321,20 @@ def test_the_daily_pass_generates_only_for_opted_in_barns_and_only_charges_due_b
     later = asyncio.run(rc_module.run_daily_recurring_automation(db, today=date(today.year, today.month, 20)))
     assert (later["generated"], len(db.invoices.rows)) == (1, 2)  # the day-20 charge on its day
 
+
+
+def test_pending_processor_refund_never_records_returned_funds(monkeypatch):
+    from types import SimpleNamespace
+    calls=[]
+    def create(params,options):
+        calls.append(params)
+        return {'id':'re_pending','status':'pending','currency':'usd','amount':params['amount'],'payment_intent':params.get('payment_intent')}
+    monkeypatch.setattr('routes.billing.stripe_client',lambda:SimpleNamespace(v1=SimpleNamespace(refunds=SimpleNamespace(create=create))))
+    db=_FakeDB();db.invoices.rows.append(_invoice(status='paid',stripe_payment_intent_id='pi_exact'))
+    client,_=_billing_client(_admin(),db)
+    response=client.post('/api/invoices/inv-1/stripe-refund',json={'amount':40})
+    assert response.status_code==409
+    assert db.invoices.rows[0]['status']=='paid' and not db.invoices.rows[0].get('refunded_amount')
+    assert db.invoices.rows[0]['financial_command']
+    assert client.post('/api/invoices/inv-1/stripe-refund',json={'amount':40}).status_code==409
+    assert len(calls)==1

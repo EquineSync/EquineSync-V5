@@ -1,3 +1,5 @@
+import useWorkspaceEditor from "../../hooks/useWorkspaceEditor";
+import CareEditorStatus from "../../components/CareEditorStatus";
 /**
  * ConfirmActionModal — generic confirmation/note prompt for any
  * destructive or sensitive admin mutation. Used by Admin-3 for
@@ -13,7 +15,9 @@ import { X } from "lucide-react";
 
 const NOTE_MAX = 500;
 
-export default function ConfirmActionModal({
+export default function ConfirmActionModal(props) {return props.open && props.subjectId ? <ActionBody key={`${props.subjectId}:${props.action}`} {...props}/> : null;}
+function ActionBody({
+  subjectId, action,
   open,
   title,
   description,
@@ -26,13 +30,14 @@ export default function ConfirmActionModal({
   testId,
 }) {
   const [note, setNote] = useState("");
+  const editor=useWorkspaceEditor({adapter:"admin_user_action_editor",subjectId,recordId:action,form:{note},setForm:v=>setNote(v.note||""),label:"Account action reason",onSuccess:()=>onConfirm()});
 
   useEffect(() => { if (!open) setNote(""); }, [open]);
 
   if (!open) return null;
 
   const noteOver = note.length > NOTE_MAX;
-  const canConfirm = !busy && (!noteRequired || note.trim().length > 0) && !noteOver;
+  const canConfirm = !editor.disabled && !busy && (!noteRequired || note.trim().length > 0) && !noteOver;
 
   return (
     <div
@@ -51,7 +56,7 @@ export default function ConfirmActionModal({
           </div>
           <button
             type="button"
-            onClick={onCancel}
+            onClick={()=>editor.guardLeave(onCancel)}
             className="text-equinesync-graphite/40 hover:text-equinesync-graphite"
             data-testid="admin-confirm-close"
             aria-label="Close"
@@ -60,6 +65,7 @@ export default function ConfirmActionModal({
           </button>
         </div>
         <div className="p-5 space-y-4">
+          <CareEditorStatus editor={editor} />
           {description && (
             <p className="text-[13.5px] text-equinesync-graphite/70 leading-relaxed">
               {description}
@@ -70,7 +76,7 @@ export default function ConfirmActionModal({
               <label className="block text-[11px] tracking-[0.22em] uppercase text-equinesync-graphite/60 mb-1.5">
                 {noteLabel}{noteRequired && <span className="text-equinesync-slate"> *</span>}
               </label>
-              <textarea
+              <textarea disabled={editor.disabled || busy}
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 rows={3}
@@ -91,7 +97,7 @@ export default function ConfirmActionModal({
         <div className="p-5 border-t border-equinesync-graphite/10 flex justify-end gap-2">
           <button
             type="button"
-            onClick={onCancel}
+            onClick={()=>editor.guardLeave(onCancel)}
             disabled={busy}
             data-testid="admin-confirm-cancel"
             className="px-4 py-2 rounded-lg border border-equinesync-graphite/15 text-[13px] tracking-wide text-equinesync-graphite hover:bg-equinesync-frost disabled:opacity-50"
@@ -100,7 +106,7 @@ export default function ConfirmActionModal({
           </button>
           <button
             type="button"
-            onClick={() => onConfirm(note.trim() || null)}
+            onClick={() => editor.execute(action,note.trim() ? {review_note:note.trim()} : {})}
             disabled={!canConfirm}
             data-testid="admin-confirm-submit"
             className="px-4 py-2 rounded-lg bg-equinesync-slate text-equinesync-frost text-[13px] tracking-wide hover:bg-equinesync-graphite disabled:opacity-50"

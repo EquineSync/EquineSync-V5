@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from core.rf1_data_fences_capability_gates_proof import build_rf1_proof, render_rf1_report
+import pytest
+
+from core import rf1_data_fences_capability_gates_proof as proof
+from core.rf1_data_fences_capability_gates_proof import build_rf1_proof, financial_source_fences, render_rf1_report
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,8 +25,9 @@ def test_rf1_quickbooks_and_dashboard_invoice_reads_are_barn_scoped():
     backlog = _read("backend/routes/backlog.py")
 
     assert 'db.invoices.find({},' not in backlog
-    assert 'invoices = await db.invoices.find({"barn_id": barn_id}' in backlog
-    assert 'revenue_rows = await db.invoices.find({"barn_id": barn_id}' in backlog
+    fences = financial_source_fences(ROOT)
+    assert fences["quickbooks_invoice_export_scope"]
+    assert fences["reporting_dashboard_revenue_scope"]
 
 
 def test_rf1_owner_portal_access_does_not_use_display_name_fallbacks():
@@ -122,7 +126,7 @@ def test_rf1_sensitive_routes_have_backend_capability_gates():
     backlog = _read("backend/routes/backlog.py")
     permissions = _read("backend/core/permissions.py")
 
-    assert 'require_permission(user, "financial:read")' in backlog
+    assert financial_source_fences(ROOT)["sensitive_route_capability_gates"]
     assert 'require_permission(user, "reporting:read")' in backlog
     assert 'require_permission(user, "reporting:write")' in backlog
     assert "def require_permission" in permissions
@@ -138,3 +142,57 @@ def test_rf1_proof_report_renders_ready_rows():
     assert "RF1 Data Fences And Capability Gates Report" in rendered
     assert "## Founder Decision Rows" in rendered
     assert "legacy name-only records" in rendered
+
+
+@pytest.mark.parametrize("handler,blocked", [
+    ("export_quickbooks", "quickbooks_invoice_export_scope"),
+    ("backlog_dashboard", "reporting_dashboard_revenue_scope"),
+])
+@pytest.mark.parametrize("mutation", ["remove_barn", "extra_unscoped_read"])
+def test_rf1_source_proof_rejects_any_unscoped_invoice_read(monkeypatch, handler, blocked, mutation):
+    source = _read("backend/routes/backlog.py")
+    node = proof._function(source, handler)
+    lines = source.splitlines(keepends=True)
+    section = "".join(lines[node.lineno - 1:node.end_lineno])
+    if mutation == "remove_barn":
+        changed = section.replace('db.invoices.find({"barn_id": barn_id,', 'db.invoices.find({', 1)
+    else:
+        changed = section + '\n        await db.invoices.find({}).to_list(1)\n'
+    assert section != changed
+    changed_source = source.replace(section, changed, 1)
+    original_read = proof._read
+    monkeypatch.setattr(proof, "_read", lambda root, path: changed_source if path == "backend/routes/backlog.py" else original_read(root, path))
+    report = build_rf1_proof(ROOT)
+    rows = {row["key"]: row["status"] for row in report["rows"]}
+    assert report["overall_status"] == "blocked"
+    assert rows[blocked] == "blocked"
+    assert rows["sensitive_route_capability_gates"] == "blocked"
+
+
+@pytest.mark.parametrize("path,old,new", [
+    ("backend/core/financial_report_projection.py", '    require_permission(user, "financial:read")\n', ''),
+    ("backend/core/financial_report_projection.py", '    billing_access.require_not_minor(user)\n', ''),
+    ("backend/core/financial_report_projection.py", '    _current_barn(user)\n', ''),
+    ("backend/core/financial_report_projection.py", 'barn_id = _current_barn(user)', 'barn_id = "foreign"'),
+    ("backend/core/financial_report_projection.py", 'not isinstance(barn_id, str) or not barn_id.strip()', 'False'),
+    ("backend/core/financial_report_projection.py", ' and not billing_access.is_minor_account(user)', ''),
+    ("backend/core/financial_report_projection.py", ' and can(user, "financial:read")', ''),
+    ("backend/core/financial_report_projection.py", 'row.get("barn_id") == barn_id and not program_bound(row)', 'True'),
+    ("backend/core/financial_report_projection.py", 'await enrich_invoices(db, scoped)', 'rows'),
+    ("backend/routes/backlog.py", '        require_financial_read(user)\n', ''),
+    ("backend/routes/backlog.py", 'barn_id = user.get("barn_id") or DEFAULT_BARN_ID', 'barn_id = "foreign"'),
+    ("backend/routes/backlog.py", 'from core.financial_report_projection import financial_read_allowed, invoice_report_rows', 'from unreviewed_helper import financial_read_allowed, invoice_report_rows'),
+    ("backend/routes/backlog.py", '        if financial_read_allowed(user):\n', '        if True:\n'),
+    ("backend/routes/backlog.py", '        require_permission(user, "reporting:read")\n', ''),
+    ("backend/routes/backlog.py", '        require_permission(user, "reporting:write")\n', ''),
+    ("backend/core/permissions.py", '    require(user, capability)\n', ''),
+    ("backend/core/permissions.py", 'raise HTTPException(status_code=403, detail=message)', 'return None'),
+])
+def test_rf1_source_proof_requires_canonical_helper_and_call_site_guards(monkeypatch, path, old, new):
+    source = _read(path)
+    assert old in source
+    changed_source = source.replace(old, new)
+    original_read = proof._read
+    monkeypatch.setattr(proof, "_read", lambda root, name: changed_source if name == path else original_read(root, name))
+    assert not financial_source_fences(ROOT)["sensitive_route_capability_gates"]
+    assert build_rf1_proof(ROOT)["overall_status"] == "blocked"

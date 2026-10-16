@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from core import retention
@@ -36,6 +36,10 @@ _HOLD_LIFT_ROLES = ("super_admin",)
 class RunIn(BaseModel):
     apply: bool = False
     limit: Optional[int] = Field(default=None, ge=1, le=5000)
+
+
+class RecoveryRunIn(RunIn):
+    after: Optional[str] = Field(default=None, min_length=1, max_length=120, pattern=r"^[a-zA-Z0-9_-]+$")
 
 
 class HoldScopeIn(BaseModel):
@@ -77,6 +81,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await retention.run_retention_job(
             db, apply=body.apply, trigger="admin", actor=user, limit=body.limit,
         )
+
+    @router.get("/recovery/inventory")
+    async def recovery_inventory(limit: int = 500, after: Optional[str] = Query(default=None, min_length=1, max_length=120, pattern=r"^[a-zA-Z0-9_-]+$"), user=Depends(get_current_user)):
+        require_platform_role(user, "super_admin")
+        if not 1 <= limit <= 5000:
+            raise HTTPException(422, "limit must be between 1 and 5000")
+        from core.recovery_disposition import inventory
+        return await inventory(db, limit=limit, after=after)
+
+    @router.post("/recovery/rewrap")
+    async def recovery_rewrap(body: RecoveryRunIn, user=Depends(get_current_user)):
+        require_platform_role(user, "super_admin")
+        from core.recovery_disposition import rewrap_batch
+        return await rewrap_batch(db, apply=body.apply, limit=body.limit or 500, after=body.after)
 
     @router.get("/legal-holds")
     async def list_holds(status: Optional[str] = None, user=Depends(get_current_user)):

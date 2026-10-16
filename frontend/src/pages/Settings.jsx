@@ -1,7 +1,5 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import SessionsCard from "../components/SessionsCard";
-import MfaCard from "../components/MfaCard";
 import DelegationCard from "../components/DelegationCard";
 import BarnGrantsCard from "../components/BarnGrantsCard";
 import HorseSharingCard from "../components/HorseSharingCard";
@@ -10,7 +8,7 @@ import GuardianAuthorityPanel from "../components/GuardianAuthorityPanel";
 import QuietHoursCard from "../components/QuietHoursCard";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { api } from "../lib/api";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { Eye, EyeOff, RotateCcw, Trash2, ShieldAlert, Upload } from "lucide-react";
 import NotificationPrefsCard from "../components/NotificationPrefsCard";
@@ -112,13 +110,12 @@ export default function Settings() {
 
   return (
     <div data-testid="settings-page">
-      <PageHeader eyebrow="Account" title="Settings" subtitle="Account, facility, and team preferences." />
+      <PageHeader eyebrow="Your workspace" title="Settings" subtitle="Preferences and authorized facility and team settings." />
       <Card>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div><div className="label-eyebrow">Name</div><div className="text-equine-ivory mt-1">{user?.full_name}</div></div>
-          <div><div className="label-eyebrow">Email</div><div className="text-equine-ivory mt-1">{user?.email}</div></div>
-          <div><div className="label-eyebrow">Role</div><div className="text-equine-ivory mt-1 capitalize">{user?.role?.replace('_', ' ')}</div></div>
-          <div><div className="label-eyebrow">Facility</div><div className="text-equine-ivory mt-1">{user?.barn_name || user?.barn_id || "Not configured"}</div></div>
+        <p className="text-sm text-equine-inkMuted">Looking for your personal details or sign-in security?</p>
+        <div className="flex gap-4 flex-wrap mt-3">
+          <Link to="/profile" className="underline">My Profile</Link>
+          <Link to="/account" className="underline">Account and security</Link>
         </div>
       </Card>
 
@@ -137,10 +134,7 @@ export default function Settings() {
         </div>
       </Card>
 
-      {/* G1 A11 (V5F-014): sign out everywhere */}
-      <SessionsCard />
-      {/* G1 WS-E identity: second factor, delegation */}
-      <MfaCard className="mt-6" />
+      {/* G1 WS-E identity: scoped delegation remains with workspace settings. */}
       {["admin", "barn_manager", "trainer", "groom", "working_student"].includes(user?.role) && <DelegationCard className="mt-6" />}
       {["admin", "barn_owner", "barn_manager", "trainer"].includes(user?.role) && <BarnGrantsCard user={user} className="mt-6" />}
       {["admin", "barn_owner", "barn_manager"].includes(user?.role) && user?.workspace !== "private" && <BarnJoinRequestsCard className="mt-6" />}

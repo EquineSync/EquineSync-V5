@@ -123,7 +123,7 @@ def build_rf6_consolidation(root: Path = ROOT) -> Dict[str, object]:
             duplicate_surface="Supply Inventory feature module (`supply_inventory_items`, `/supply-inventory`)",
             posture="alias_or_migrate",
             status="ready"
-            if _contains_all(onboarding, ['@router.get("/inventory")', '@router.post("/inventory")', "db.inventory.insert_one"])
+            if _contains_all(onboarding, ['@router.get("/inventory")', '@router.post("/inventory")', 'insert_quick_record(db,"inventory",doc)'])
             and _contains_all(backlog, ['"supply-inventory"', '"supply_inventory_items"'])
             and 'path="/inventory"' in app_routes
             and 'path="/supply-inventory"' in app_routes
@@ -210,7 +210,8 @@ def build_rf6_consolidation(root: Path = ROOT) -> Dict[str, object]:
                     '@router.get("/integrations/placeholders")',
                     '@router.post("/integrations/{provider}/prepare")',
                     "Credentials and webhook configuration are required before live sync is enabled.",
-                    "Use this CSV-compatible manifest for review before configuring live QuickBooks sync.",
+                    "Manual review export; Invoice amount is original issued service value.",
+                    "no QuickBooks sync, profit or processor settlement is implied.",
                     "preview_only",
                 ],
             )

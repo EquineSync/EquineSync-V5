@@ -1,0 +1,79 @@
+import React from "react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import QuickAddSheet from "./QuickAddSheet";
+import { api } from "../lib/api";
+const mockPreserve = jest.fn(), mockUpdate = jest.fn(), mockComplete = jest.fn();
+let mockOptions;
+jest.mock("../lib/api", () => ({ api: { post: jest.fn(), get:jest.fn() } }));
+jest.mock("../context/AuthContext",()=>({useAuth:()=>({user:{id:"author",barn_id:"barn"}})}));
+jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn() }));
+jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: (options) => { mockOptions = options; return { status: "ready", ready: true, preserve: mockPreserve, update: mockUpdate, complete: mockComplete, guardLeave: (action) => action() }; } }));
+const props = { open: true, endpoint: "/owners", title: "Add owner", fields: [{ key: "name", label: "Name", required: true }], onClose: jest.fn() };
+beforeEach(() => { jest.clearAllMocks(); sessionStorage.clear(); mockPreserve.mockResolvedValue(true); mockUpdate.mockResolvedValue(true); mockComplete.mockResolvedValue(true); });
+const enter = () => fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Private name" } });
+test("unknown legacy copies are not imported or deleted", () => {
+  sessionStorage.setItem("draft:/owners", "legacy private data"); render(<QuickAddSheet {...props} />);
+  expect(screen.getByLabelText("Name")).toHaveValue("");
+  expect(sessionStorage.getItem("draft:/owners")).toBe("legacy private data");
+});
+test("failed durable handoff prevents the POST and retains inputs", async () => {
+  mockPreserve.mockRejectedValue(new Error("Private storage full")); render(<QuickAddSheet {...props} />); enter();
+  fireEvent.click(screen.getByText("Add"));
+  expect(await screen.findByTestId("owners-add-error")).toHaveTextContent("Private storage full");
+  expect(api.post).not.toHaveBeenCalled(); expect(screen.getByLabelText("Name")).toHaveValue("Private name");
+});
+test("unknown POST outcome retains its durable marker and blocks repeat submission", async () => {
+  api.post.mockRejectedValue(new Error("response lost")); render(<QuickAddSheet {...props} />); enter(); fireEvent.click(screen.getByText("Add"));
+  await screen.findByTestId("owners-add-error");
+  expect(mockPreserve).toHaveBeenCalledWith({ form: { name: "Private name" }, submission: { state: "unknown", request_id:expect.any(String), started_at: expect.any(String) } });
+  expect(screen.getByText("Add")).toBeDisabled(); expect(api.post).toHaveBeenCalledTimes(1); expect(mockComplete).not.toHaveBeenCalled();
+});
+test("successful domain response completes recovery even when list refresh fails", async () => {
+  api.post.mockResolvedValue({ data: { id: "record" } }); render(<QuickAddSheet {...props} onCreated={() => { throw new Error("refresh failed"); }} />); enter(); fireEvent.click(screen.getByText("Add"));
+  await waitFor(() => expect(mockComplete).toHaveBeenCalledTimes(1));
+  expect(await screen.findByTestId("owners-add-error")).toHaveTextContent("record was accepted"); expect(api.post).toHaveBeenCalledTimes(1);
+});
+test("restoring an unresolved submission preserves raw form values and its hold", async () => {
+  render(<QuickAddSheet {...props} />);
+  await import("@testing-library/react").then(({ act }) => act(async () => { mockOptions.onRestore({ form: { name: "restored value", extra: null }, submission: { state: "unknown" } }); }));
+  expect(screen.getByLabelText("Name")).toHaveValue("restored value"); expect(screen.getByText("Add")).toBeDisabled(); expect(api.post).not.toHaveBeenCalled();
+});
+
+test("after reload a saved receipt clears the draft without another POST", async()=>{
+  render(<QuickAddSheet {...props}/>);
+  await import("@testing-library/react").then(({act})=>act(async()=>mockOptions.onRestore({form:{name:"retained"},submission:{state:"unknown",request_id:"original-action"}})));
+  api.get.mockResolvedValue({data:{state:"completed",adapter:"quick_add_owner",request_id:"original-action",result:{id:"created"}}});
+  fireEvent.click(screen.getByRole("button",{name:"Check saved action"}));
+  await waitFor(()=>expect(mockComplete).toHaveBeenCalledTimes(1));
+  expect(api.post).not.toHaveBeenCalled();
+  expect(api.get).toHaveBeenCalledWith("/quick-add-receipts/quick_add_owner/original-action",{_expectedUser:"author",_expectedBarn:"barn"});
+});
+
+test("changing the endpoint isolates input and ignores the old acknowledgement", async()=>{
+  let resolve; api.post.mockImplementation(()=>new Promise(r=>{resolve=r;}));
+  const onCreated=jest.fn(); const view=render(<QuickAddSheet {...props} onCreated={onCreated}/>);
+  enter(); fireEvent.click(screen.getByText("Add")); await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));
+  view.rerender(<QuickAddSheet {...props} endpoint="/riders" title="Add rider" onCreated={onCreated}/>);
+  expect(screen.getByLabelText("Name")).toHaveValue("");
+  await import("@testing-library/react").then(({act})=>act(async()=>resolve({data:{id:"old-owner"}})));
+  expect(mockComplete).not.toHaveBeenCalled(); expect(onCreated).not.toHaveBeenCalled(); expect(props.onClose).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Name")).toHaveValue(""); expect(screen.getByText("Add")).toBeEnabled();
+});
+
+test("partial numeric text is preserved without a submission", async()=>{
+  render(<QuickAddSheet {...props} fields={[{key:"quantity",label:"Quantity",type:"number"}]}/>);
+  fireEvent.change(screen.getByLabelText("Quantity"),{target:{value:"1e-"}});
+  expect(screen.getByLabelText("Quantity")).toHaveValue("1e-");
+  fireEvent.click(screen.getByText("Add"));
+  expect(await screen.findByTestId("owners-add-error")).toHaveTextContent("complete number");
+  expect(mockUpdate).toHaveBeenCalledWith({form:{quantity:"1e-"},submission:null}); expect(api.post).not.toHaveBeenCalled();
+});
+
+test('submitted input is frozen while a response is pending and while its outcome is uncertain',async()=>{
+  let reject;api.post.mockImplementation(()=>new Promise((resolve,r)=>{reject=r;}));
+  render(<QuickAddSheet {...props}/>);enter();fireEvent.click(screen.getByText('Add'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));expect(screen.getByLabelText('Name')).toBeDisabled();
+  await import('@testing-library/react').then(({act})=>act(async()=>reject(new Error('response lost'))));
+  await screen.findByTestId('owners-add-error');expect(screen.getByLabelText('Name')).toBeDisabled();expect(screen.getByLabelText('Name')).toHaveValue('Private name');
+});

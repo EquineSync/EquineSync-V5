@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Copy, Map as MapIcon, RefreshCw, Share2, Trees } from "lucide-react";
 import { toast } from "sonner";
+import useOperationalRecovery from "../hooks/useOperationalRecovery";
+import OperationalRecoveryStatus from "../components/onboarding/OperationalRecoveryStatus";
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { ADMIN_ROLES } from "../lib/permissions";
@@ -25,24 +27,38 @@ export default function BarnLocations() {
   const [board, setBoard] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [saving, setSaving] = useState(false);
+
   const [note, setNote] = useState("");
+  const [baseVersion, setBaseVersion] = useState("");
+  const editor = useOperationalRecovery({adapter:"onboarding_operations",subjectId:"location-share",action:"location-share",form:{note,title:board?.share?.title || "Barn Location Board"},setForm:value=>setNote(value.note || ""),emptyForm:{note:"",title:"Barn Location Board"},baseVersion,setBaseVersion,enabled:canPublish,label:"Barn Location Board sharing note",
+    onLock:()=>{setBoard(null);setNote("");},onSuccess:async result=>{setBaseVersion(result.source_version || "");toast.success("Sharing settings saved");await load();} });
+  const saving = editor.busy;
+  const editorRef=useRef(editor);editorRef.current=editor;
+  const {capture,requestConfig}=editor;
+
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    const current = capture();
     try {
-      const r = await api.get("/barn-location-share");
+      const r = await api.get("/barn-location-share", requestConfig);
+      if (!current()) return;
       setBoard(r.data);
-      setNote(r.data?.share?.note || "");
     } catch (err) {
-      setError(err?.response?.data?.detail || "Barn locations are not available.");
+      if (current()) setError(err?.response?.data?.detail || "Barn locations are not available.");
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
-  }, []);
+  }, [capture, requestConfig]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!canPublish || !editor.recovery.ready || baseVersion) return;
+    const active=editorRef.current,current=active.capture();
+    api.get("/onboarding/sources/location-share",active.requestConfig).then(r=>{if(current()){setBaseVersion(r.data.source_version);if(!editorRef.current.recovery.restored && !editorRef.current.recovery.dirty)setNote(r.data.data?.note || "");}}).catch(()=>{if(current())active.setError("The current sharing source is unavailable. Retain your note and refresh before publishing.");});
+  },[canPublish,editor.recovery.ready,baseVersion]);
+
 
   const pastureByName = useMemo(() => {
     const map = new Map();
@@ -54,21 +70,17 @@ export default function BarnLocations() {
     return Array.from(map.entries());
   }, [board]);
 
-  const publish = async (enabled) => {
-    setSaving(true);
+  const reviewSource = async () => {
+    const current=editor.capture();
     try {
-      await api.post("/barn-location-share", {
-        enabled,
-        title: board?.share?.title || "Barn Location Board",
-        note,
-      });
-      toast.success(enabled ? "Barn locations shared" : "Barn location sharing paused");
-      load();
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not update sharing");
-    } finally {
-      setSaving(false);
-    }
+      const r=await api.get("/onboarding/sources/location-share",editor.requestConfig);
+      if(current()){setBaseVersion(r.data.source_version);editor.setError("");await load();}
+    } catch {if(current())editor.setError("The current source is unavailable. Your note is retained.");}
+  };
+
+  const publish = async enabled => {
+    if (!baseVersion || editor.disabled) return;
+    await editor.submit({enabled,title:board?.share?.title || "Barn Location Board",note},baseVersion);
   };
 
   const copyLink = async () => {
@@ -100,12 +112,14 @@ export default function BarnLocations() {
         }
       />
 
+      {canPublish && <><OperationalRecoveryStatus editor={editor} />{editor.error && !editor.pending && <button type="button" className="btn-secondary" disabled={editor.busy || editor.locked} onClick={reviewSource}>I reviewed the board; check current sharing settings</button>}</>}
       {canPublish && (
         <Card hover={false} className="mb-6 border-equine-lilac/30 bg-equine-lilac/5" data-testid="barn-locations-share-controls">
           <div className="flex flex-col xl:flex-row xl:items-end gap-4">
             <div className="flex-1">
               <div className="label-eyebrow-muted mb-1.5">Owner note</div>
               <textarea
+                disabled={editor.disabled}
                 value={note}
                 onChange={(event) => setNote(event.target.value)}
                 rows={2}
@@ -118,7 +132,7 @@ export default function BarnLocations() {
               <button
                 type="button"
                 onClick={() => publish(true)}
-                disabled={saving}
+                disabled={saving || editor.disabled || !baseVersion}
                 className="btn-primary inline-flex items-center gap-2 disabled:opacity-60"
                 data-testid="barn-locations-publish"
               >
@@ -127,7 +141,7 @@ export default function BarnLocations() {
               <button
                 type="button"
                 onClick={() => publish(false)}
-                disabled={saving}
+                disabled={saving || editor.disabled || !baseVersion}
                 className="btn-secondary disabled:opacity-60"
                 data-testid="barn-locations-pause"
               >

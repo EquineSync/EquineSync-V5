@@ -1,3 +1,5 @@
+import useCareEditor from "../hooks/useCareEditor";
+import CareEditorStatus from "./CareEditorStatus";
 // FD-2026-10-02-43 items 6 and 8: standing privileges between barn members.
 // Invoice authority: the facility's owner or manager lets a trainer void,
 // refund and credit the barn's invoices. Lesson cover: one trainer offers
@@ -6,7 +8,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { KeyRound } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
@@ -42,22 +43,26 @@ export default function BarnGrantsCard({ user, className = "" }) {
   const [data, setData] = useState(null);
   const [invoiceTrainer, setInvoiceTrainer] = useState("");
   const [coverTrainer, setCoverTrainer] = useState("");
-  const load = useCallback(() => api.get("/barn-grants").then((r) => setData(r.data)).catch(() => setData(null)), []);
+  const editor = useCareEditor({ name: "access_barn", subjectId: null, form: { invoiceTrainer, coverTrainer },
+    setForm: saved => { setInvoiceTrainer(saved.invoiceTrainer || ""); setCoverTrainer(saved.coverTrainer || ""); },
+    label: "Barn privileges", onSuccess: () => load(), onLock: () => setData(null) });
+  const read = editor.read;
+  const load = useCallback(() => read("/barn-grants").then((r) => setData(r.data)).catch(() => setData(null)), [read]);
   useEffect(() => { load(); }, [load]);
   if (!data) return null;
 
-  const post = async (path, body, done) => {
-    try { await api.post(path, body); toast.success(done); load(); }
+  const post = async (action, body, done) => {
+    try { if (editor.disabled || !await editor.execute(action, body)) return; toast.success(done); load(); }
     catch (err) { toast.error(err?.response?.data?.detail || "Could not save"); }
   };
-  const act = (grant, verb) => post(`/barn-grants/${grant.id}/${verb}`, {}, verb === "accept" ? "Accepted" : verb === "decline" ? "Declined" : "Ended");
+  const act = (grant, verb) => post(verb, { grant_id: grant.id }, verb === "accept" ? "Accepted" : verb === "decline" ? "Declined" : "Ended");
   const me = user?.id;
   const canEndCover = (g) => data.can_grant_invoice_authority || g.grantor_user_id === me || g.grantee_user_id === me;
   const canEndInvoice = () => data.can_grant_invoice_authority;
 
   return (
     <Card className={className} data-testid="barn-grants-card">
-      <div className="label-eyebrow">Privileges</div>
+      <CareEditorStatus editor={editor} /><div className="label-eyebrow">Privileges</div>
       <h3 className="font-display text-2xl text-equine-ivory mt-1 flex items-center gap-2"><KeyRound className="w-5 h-5 text-equine-lilac" /> Granted privileges</h3>
 
       <div className="mt-4" data-testid="barn-grants-invoice">
@@ -69,11 +74,11 @@ export default function BarnGrantsCard({ user, className = "" }) {
         {data.can_grant_invoice_authority && (
           <div className="mt-3 flex gap-2 flex-wrap items-end">
             <label className="block flex-1 min-w-[220px]"><div className="label-eyebrow mb-1.5">Staff member or trainer</div>
-              <select value={invoiceTrainer} onChange={(e) => setInvoiceTrainer(e.target.value)} className={input} data-testid="barn-grants-invoice-trainer">
+              <select disabled={editor.busy || editor.pending || editor.locked} value={invoiceTrainer} onChange={(e) => setInvoiceTrainer(e.target.value)} className={input} data-testid="barn-grants-invoice-trainer">
                 <option value="">Choose a person…</option>
                 {(data.staff || data.trainers).map((t) => <option key={t.id} value={t.id}>{t.full_name}{t.role ? ` (${String(t.role).replace(/_/g, " ")})` : ""}</option>)}
               </select></label>
-            <button type="button" disabled={!invoiceTrainer} onClick={() => { post("/barn-grants/invoice-authority", { trainer_user_id: invoiceTrainer }, "Granted"); setInvoiceTrainer(""); }} className="btn-primary disabled:opacity-40" data-testid="barn-grants-invoice-grant">Grant</button>
+            <button type="button" disabled={!invoiceTrainer || editor.disabled} onClick={() => { post("invoice", { trainer_user_id: invoiceTrainer }, "Granted"); }} className="btn-primary disabled:opacity-40" data-testid="barn-grants-invoice-grant">Grant</button>
           </div>
         )}
         {data.invoice_authority.map((g) => <GrantRow key={g.id} grant={g} me={me} canEnd={canEndInvoice} onAct={act} />)}
@@ -87,11 +92,11 @@ export default function BarnGrantsCard({ user, className = "" }) {
         {data.can_offer_lesson_cover && (
           <div className="mt-3 flex gap-2 flex-wrap items-end">
             <label className="block flex-1 min-w-[220px]"><div className="label-eyebrow mb-1.5">Trainer who may cover my lessons</div>
-              <select value={coverTrainer} onChange={(e) => setCoverTrainer(e.target.value)} className={input} data-testid="barn-grants-cover-trainer">
+              <select disabled={editor.busy || editor.pending || editor.locked} value={coverTrainer} onChange={(e) => setCoverTrainer(e.target.value)} className={input} data-testid="barn-grants-cover-trainer">
                 <option value="">Choose a trainer…</option>
                 {data.trainers.map((t) => <option key={t.id} value={t.id}>{t.full_name}</option>)}
               </select></label>
-            <button type="button" disabled={!coverTrainer} onClick={() => { post("/barn-grants/lesson-cover", { trainer_user_id: coverTrainer }, "Offer sent"); setCoverTrainer(""); }} className="btn-primary disabled:opacity-40" data-testid="barn-grants-cover-offer">Offer</button>
+            <button type="button" disabled={!coverTrainer || editor.disabled} onClick={() => { post("cover", { trainer_user_id: coverTrainer }, "Offer sent"); }} className="btn-primary disabled:opacity-40" data-testid="barn-grants-cover-offer">Offer</button>
           </div>
         )}
         {data.lesson_cover.map((g) => <GrantRow key={g.id} grant={g} me={me} canEnd={canEndCover} onAct={act} />)}

@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { api, fmtTime, fmtDate } from "../lib/api";
+import { api, fmtTime, fmtDate, activeBarn } from "../lib/api";
 import { Bell, CheckCheck, Inbox, Check, X, MessageSquare } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
+import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
+import {useOperationalContext} from "../hooks/useOperationalRecovery";
+import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
 import { DECISION_STATES, decisionStateForServiceRequest } from "../lib/trustWorkflow";
 
 const DECIDER_ROLES = ["admin", "barn_manager", "trainer"];
@@ -37,14 +40,26 @@ const REQUEST_TYPE_LABEL = {
  *   - Decline reason is optional; submitting without a note still works.
  *   - Success toast: "Approved." or "Declined with a note." — never punitive.
  */
-export default function NotificationsBell() {
+export default function NotificationsBell() {const {user}=useAuth();return <NotificationsWorkspace key={JSON.stringify([user?.id,activeBarn.get(),user?.barn_id,user?.role])}/>;}
+function NotificationsWorkspace() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const canDecide = DECIDER_ROLES.includes(user?.role);
-  // A notification is a door: the whole row opens its related page.
+  const notificationLink = (n) => {
+    // Older stored billing notices already identify their invoice. Resolve
+    // that opaque id only against the recipient's current authorized list.
+    const legacyInvoice = ["/my-bills", "/owner-portal"].includes(n.link) &&
+      n.event_type === "barn_invoice.sent" && typeof n.event_id === "string" && n.event_id;
+    const facility = n.barn_id || n.facility_id || activeBarn.get() || user?.barn_id;
+    return legacyInvoice
+      ? `/my-bills?invoice_id=${encodeURIComponent(n.event_id)}${facility ? `&facility_id=${encodeURIComponent(facility)}` : ""}` : n.link;
+  };
+  // Row activation and the real link share the same target, including when
+  // the user opens the link from the keyboard or in another tab.
   const openNotification = (n) => {
     markOne(n.id);
-    if (n.link) { setOpen(false); navigate(n.link); }
+    const link = notificationLink(n);
+    if (link) { setOpen(false); navigate(link); }
   };
 
   const [open, setOpen] = useState(false);
@@ -53,24 +68,27 @@ export default function NotificationsBell() {
   // declineFor: id of the request whose inline reason composer is expanded.
   const [declineFor, setDeclineFor] = useState(null);
   const [declineReason, setDeclineReason] = useState("");
-  const [busyId, setBusyId] = useState(null);
+  const [declineVisible,setDeclineVisible]=useState(true);
+  const scope=useOperationalContext(()=>{setData({items:[],unread:0});setPending([]);setOpen(false);setDeclineFor(null);setDeclineReason("");});
+  const {capture,requestConfig}=scope;
   const ref = useRef(null);
 
   const refresh = useCallback(() => {
-    api.get("/notifications?limit=25")
-      .then((r) => setData(r.data))
+    const current=capture();
+    api.get("/notifications?limit=25",requestConfig)
+      .then((r) => {if(current())setData(r.data);})
       .catch(() => {});
     if (canDecide) {
-      api.get("/service-requests")
-        .then((r) => setPending(
-          (r.data || []).filter((s) => s.status === "pending"),
-        ))
+      api.get("/service-requests",requestConfig)
+        .then((r) => {if(current())setPending((r.data || []).filter(s=>s.status==="pending"));})
         .catch(() => {});
     } else {
       setPending([]);
     }
-  }, [canDecide]);
+  }, [canDecide,capture,requestConfig]);
 
+  const editor=useWorkspaceEditor({adapter:"service_decision_notice",enabled:canDecide,form:{target_id:declineFor||"",reason:declineReason},setForm:value=>{setDeclineFor(value.target_id||null);setDeclineReason(value.reason||"");},emptyForm:{target_id:"",reason:""},label:"Service request decision",onRestore:()=>setDeclineVisible(true),onSuccess:()=>refresh()});
+  const guardLeave=editor.guardLeave;
   useEffect(() => {
     refresh();
     const id = setInterval(refresh, 30_000);
@@ -82,18 +100,16 @@ export default function NotificationsBell() {
     if (!open) return undefined;
     const onClick = (e) => {
       if (ref.current && !ref.current.contains(e.target)) {
-        setOpen(false);
-        setDeclineFor(null);
-        setDeclineReason("");
+        guardLeave(()=>setOpen(false));
       }
     };
     document.addEventListener("mousedown", onClick);
     return () => document.removeEventListener("mousedown", onClick);
-  }, [open]);
+  }, [open,guardLeave]);
 
   const markAll = async () => {
     try {
-      await api.post("/notifications/read-all");
+      await api.post("/notifications/read-all",{},requestConfig);
       refresh();
     } catch (err) {
       console.warn("[notifications] mark-all failed", err);
@@ -102,53 +118,17 @@ export default function NotificationsBell() {
 
   const markOne = async (id) => {
     try {
-      await api.post(`/notifications/${id}/read`);
+      await api.post(`/notifications/${id}/read`,{},requestConfig);
       refresh();
     } catch (err) {
       console.warn("[notifications] mark-one failed", err);
     }
   };
 
-  const approve = async (id) => {
-    setBusyId(id);
-    try {
-      await api.post(`/service-requests/${id}/approve`);
-      toast.success("Approved.");
-      refresh();
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not approve.");
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const openDecline = (id) => {
-    setDeclineFor(id);
-    setDeclineReason("");
-  };
-
-  const cancelDecline = () => {
-    setDeclineFor(null);
-    setDeclineReason("");
-  };
-
-  const submitDecline = async () => {
-    if (!declineFor) return;
-    setBusyId(declineFor);
-    try {
-      await api.post(`/service-requests/${declineFor}/decline`, {
-        reason: declineReason.trim() || null,
-      });
-      toast.success("Declined with a note.");
-      setDeclineFor(null);
-      setDeclineReason("");
-      refresh();
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not decline.");
-    } finally {
-      setBusyId(null);
-    }
-  };
+  const approve=async id=>{const result=await editor.execute("approve",{target_id:id,reason:""});if(result)toast.success(result.data.status==="reservation_review_required"?"Arena availability changed. Review the pending request again.":"Approved.");};
+  const openDecline=id=>{if(editor.disabled)return;setDeclineFor(id);setDeclineReason("");setDeclineVisible(true);};
+  const cancelDecline=()=>guardLeave(()=>setDeclineVisible(false));
+  const submitDecline=async()=>{if(declineFor&&await editor.execute("decline",{target_id:declineFor,reason:declineReason.trim()}))toast.success("Declined with a note.");};
 
   const totalUnread = data.unread + pending.length;
 
@@ -156,7 +136,7 @@ export default function NotificationsBell() {
     <div className="relative" ref={ref}>
       <button
         data-testid="notifications-btn"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => open?guardLeave(()=>setOpen(false)):setOpen(true)}
         aria-label="Notifications"
         className="p-2 rounded-lg hover:bg-equine-soft relative transition-colors tap-44"
       >
@@ -197,7 +177,7 @@ export default function NotificationsBell() {
           </div>
 
           <div className="max-h-[480px] overflow-y-auto scrollbar-luxe">
-            {/* Pending service requests — admin / manager / trainer only */}
+            {canDecide&&<><OperationalRecoveryStatus editor={editor}/>{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}</>}{/* Pending service requests — admin / manager / trainer only */}
             {canDecide && pending.length > 0 && (
               <div
                 data-testid="pending-requests-section"
@@ -211,8 +191,8 @@ export default function NotificationsBell() {
                   <span className="text-[11px] text-equine-inkSoft">{pending.length}</span>
                 </div>
                 {pending.map((sr) => {
-                  const isExpanded = declineFor === sr.id;
-                  const isBusy = busyId === sr.id;
+                  const isExpanded = declineVisible && declineFor === sr.id;
+                  const isBusy = editor.disabled;
                   const decisionKey = decisionStateForServiceRequest(sr);
                   const decision = DECISION_STATES[decisionKey];
                   return (
@@ -275,6 +255,7 @@ export default function NotificationsBell() {
                         <div className="mt-2.5 space-y-2" data-testid={`pending-decline-composer-${sr.id}`}>
                           <textarea
                             value={declineReason}
+                            disabled={editor.disabled}
                             onChange={(e) => setDeclineReason(e.target.value)}
                             placeholder="Optional note for the owner (e.g. 'farrier already booked Thursday')"
                             data-testid={`pending-decline-reason-${sr.id}`}
@@ -333,7 +314,7 @@ export default function NotificationsBell() {
                       </div>
                       {n.link && (
                         <Link
-                          to={n.link}
+                          to={notificationLink(n)}
                           onClick={(e) => { e.stopPropagation(); markOne(n.id); setOpen(false); }}
                           className="inline-block mt-1.5 text-[12px] text-equine-lavenderDeep underline"
                           data-testid={`notification-link-${n.id}`}

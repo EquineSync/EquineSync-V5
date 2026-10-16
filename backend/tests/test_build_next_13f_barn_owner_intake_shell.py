@@ -261,7 +261,10 @@ def test_role_home_barn_owner_shell_uses_api_and_does_not_link_to_product_workfl
     assert "function BarnOwnerHome" in src
     assert '"/barn-owner-intake/profile"' in src
     assert ".get(" in src
-    assert ".patch(" in src
+    assert "useRoleProfileRecovery" in src
+    assert "return editor.save(payload)" in src
+    recovery_src = _read(FRONTEND / "hooks" / "useRoleProfileRecovery.js")
+    assert "api.post(`${endpoint}/save-commands`" in recovery_src
     assert 'data-testid="barn-owner-intake-shell"' in src
     assert 'data-testid="barn-owner-intake-save"' in src
     barn_owner_section = src.split("function BarnOwnerHome", 1)[1].split("function OwnerHome", 1)[0]

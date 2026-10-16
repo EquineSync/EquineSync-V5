@@ -581,14 +581,14 @@ def test_gms_t_039_alternate_sinks_call_central_guard_before_write():
     billing = _read("backend/routes/billing.py")
     recurring = _read("backend/routes/recurring_charges.py")
     documents = _read("backend/routes/document_signatures.py")
-    assert operations.index("_enforce_guarded_students") < operations.index("db.lessons.insert_one")
+    assert operations.index("_enforce_guarded_students") < operations.index('insert_quick_record(db,"lessons",doc)')
     # G1 A8: the message sink is core/provider_messaging.compose_message; no route inserts on its own.
     messaging = _read("backend/core/provider_messaging.py")
     assert messaging.index("message_guardian_minor_safeguarding_gate") < messaging.index("db.messages.insert_one")
     assert "db.messages.insert_one" not in operations
     assert billing.index("_enforce_payment_guard") < billing.index("db.invoices.insert_one")
     assert recurring.index("_payment_gate") < recurring.index("db.recurring_charges.insert_one")
-    assert recurring.index('action="recurring_charge.update"') < recurring.index("db.recurring_charges.update_one(scope")
+    assert recurring.index('action="recurring_charge.update"') < recurring.index("db.recurring_charges.update_one({**scope")
     assert recurring.index('action="recurring_charge.materialize"') < recurring.index("db.invoices.insert_one(doc)")
     assert documents.index("_enforce_document_guard") < documents.index("database[DOCUMENT_REQUESTS_COLLECTION].insert_one")
 

@@ -1,12 +1,14 @@
+import useCareEditor from "../hooks/useCareEditor";
+import CareEditorStatus from "./CareEditorStatus";
 // G1 WS-E (HLF-115): a protected safeguarding report. Anyone in the barn can
 // raise a concern about an adult; only the barn's safeguarding leads who are
 // not its subject read it; it is never copied to a guardian; and while it is
 // open and names a student, that guardian is not copied on messages to the
 // student. Staff may name the person from the student's guardians.
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
-import { api, fmtDate } from "../lib/api";
+import { fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Card, StatusPill } from "./Primitives";
 
@@ -27,33 +29,31 @@ export default function ProtectedReportCard({ className = "" }) {
   const [students, setStudents] = useState([]);
   const [guardians, setGuardians] = useState([]);
   const [reports, setReports] = useState(null);
-  const [closing, setClosing] = useState(null);
-  const [outcome, setOutcome] = useState("referred_externally");
-  const [note, setNote] = useState("");
+  const [closing, setClosing] = useState(() => new URLSearchParams(window.location.search).get("report") || null);
   const [busy, setBusy] = useState(false);
+  const editor = useCareEditor({ name: "access_report", subjectId: null, form: { details, about, studentId, guardianId, anonymous },
+    setForm: saved => { setDetails(saved.details || ""); setAbout(saved.about || ""); setStudentId(saved.studentId || ""); setGuardianId(saved.guardianId || ""); setAnonymous(!!saved.anonymous); },
+    label: "Private safeguarding concern", onRestore: () => setOpen(true), onSuccess: () => load(), onLock: () => { setReports(null); setStudents([]); setGuardians([]); } });
+  const read = editor.read;
 
-  const load = () => api.get("/safeguarding/reports").then((r) => setReports(r.data)).catch(() => setReports(null));
-  useEffect(() => { load(); if (isStaff) api.get("/student-profiles").then((r) => setStudents(Array.isArray(r.data) ? r.data : [])).catch(() => setStudents([])); }, [isStaff]);
-  useEffect(() => { setGuardianId(""); if (studentId) api.get(`/student-profiles/${studentId}/guardian-links`).then((r) => setGuardians((r.data?.links || []).filter((l) => l.status === "active"))).catch(() => setGuardians([])); else setGuardians([]); }, [studentId]);
+  const load = useCallback(() => read("/safeguarding/reports").then((r) => setReports(r.data)).catch(() => setReports(null)), [read]);
+  useEffect(() => { load(); if (isStaff) read("/student-profiles").then((r) => setStudents(Array.isArray(r.data) ? r.data : [])).catch(() => setStudents([])); }, [isStaff, read, load]);
+  useEffect(() => { let current = true; setGuardians([]); if (studentId) read(`/student-profiles/${studentId}/guardian-links`).then((r) => { if (current) setGuardians((r.data?.links || []).filter((l) => l.status === "active")); }).catch(() => { if (current) setGuardians([]); }); return () => { current = false; }; }, [studentId, read]);
 
   const submit = async (e) => {
-    e.preventDefault(); setBusy(true);
+    e.preventDefault(); if (editor.disabled) return; setBusy(true);
     try {
-      await api.post("/safeguarding/reports", { details: details.trim(), about_user_id: guardianId || undefined, about_description: about.trim() || undefined, student_profile_id: studentId || undefined, anonymous });
+      if (!await editor.execute("create", { details: details.trim(), about_user_id: guardianId || undefined, about_description: about.trim() || undefined, student_profile_id: studentId || undefined, anonymous })) return;
       toast.success("Report opened. Only the barn's safeguarding leads can read it.");
       setDetails(""); setAbout(""); setStudentId(""); setGuardianId(""); setAnonymous(false); setOpen(false); load();
     } catch (err) { toast.error(err?.response?.data?.detail || "Could not open the report."); }
     finally { setBusy(false); }
   };
-  const close = async (r) => {
-    setBusy(true);
-    try { await api.post(`/safeguarding/reports/${r.id}/close`, { outcome, note: note.trim() }); toast.success("Report closed"); setClosing(null); setNote(""); load(); }
-    catch (err) { toast.error(err?.response?.data?.detail || "Could not close the report."); }
-    finally { setBusy(false); }
-  };
+
 
   return (
     <Card hover={false} className={className} data-testid="protected-report-card">
+      <CareEditorStatus editor={editor} />
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
           <div className="label-eyebrow mb-1 flex items-center gap-2"><ShieldAlert className="w-3.5 h-3.5 text-equine-clay" /> Protected reporting</div>
@@ -63,18 +63,18 @@ export default function ProtectedReportCard({ className = "" }) {
       </div>
       {open && (
         <form onSubmit={submit} className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="protected-report-form">
-          <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">What happened (required)</div><textarea rows={3} value={details} onChange={(e) => setDetails(e.target.value)} data-testid="protected-report-details" className={input} /></label>
+          <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">What happened (required)</div><textarea disabled={editor.busy || editor.pending || editor.locked} rows={3} value={details} onChange={(e) => setDetails(e.target.value)} data-testid="protected-report-details" className={input} /></label>
           {isStaff && (
             <label className="block"><div className="label-eyebrow mb-1.5">Student concerned (optional)</div>
-              <select value={studentId} onChange={(e) => setStudentId(e.target.value)} data-testid="protected-report-student" className={input}><option value="">None</option>{students.map((s) => <option key={s.id} value={s.id}>{s.full_name}</option>)}</select></label>
+              <select disabled={editor.busy || editor.pending || editor.locked} value={studentId} onChange={(e) => { setGuardianId(""); setStudentId(e.target.value); }} data-testid="protected-report-student" className={input}><option value="">None</option>{students.map((s) => <option key={s.id} value={s.id}>{s.full_name}</option>)}</select></label>
           )}
           {isStaff && guardians.length > 0 && (
             <label className="block"><div className="label-eyebrow mb-1.5">About this guardian</div>
-              <select value={guardianId} onChange={(e) => setGuardianId(e.target.value)} data-testid="protected-report-guardian" className={input}><option value="">Not a guardian</option>{guardians.map((g) => <option key={g.id} value={g.guardian_user_id}>{g.guardian_name || g.guardian_user_id}</option>)}</select></label>
+              <select disabled={editor.busy || editor.pending || editor.locked} value={guardianId} onChange={(e) => setGuardianId(e.target.value)} data-testid="protected-report-guardian" className={input}><option value="">Not a guardian</option>{guardians.map((g) => <option key={g.id} value={g.guardian_user_id}>{g.guardian_name || g.guardian_user_id}</option>)}</select></label>
           )}
-          <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Who it is about (name or description)</div><input value={about} onChange={(e) => setAbout(e.target.value)} data-testid="protected-report-about" className={input} /></label>
-          <label className="flex items-center gap-2 text-[12.5px] text-equine-platinum/70"><input type="checkbox" checked={anonymous} onChange={(e) => setAnonymous(e.target.checked)} data-testid="protected-report-anonymous" /> Keep my name off the report the leads see</label>
-          <div className="flex justify-end gap-2"><button type="button" onClick={() => setOpen(false)} className="btn-secondary text-[12px]">Cancel</button><button type="submit" disabled={details.trim().length < 10 || busy} data-testid="protected-report-submit" className="btn-primary text-[12px] disabled:opacity-40">Open protected report</button></div>
+          <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Who it is about (name or description)</div><input disabled={editor.busy || editor.pending || editor.locked} value={about} onChange={(e) => setAbout(e.target.value)} data-testid="protected-report-about" className={input} /></label>
+          <label className="flex items-center gap-2 text-[12.5px] text-equine-platinum/70"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={anonymous} onChange={(e) => setAnonymous(e.target.checked)} data-testid="protected-report-anonymous" /> Keep my name off the report the leads see</label>
+          <div className="flex justify-end gap-2"><button type="button" onClick={() => editor.guardLeave(() => setOpen(false))} className="btn-secondary text-[12px]">Cancel</button><button type="submit" disabled={details.trim().length < 10 || busy || editor.disabled} data-testid="protected-report-submit" className="btn-primary text-[12px] disabled:opacity-40">Open protected report</button></div>
         </form>
       )}
       {reports && reports.mine.length > 0 && (
@@ -91,13 +91,9 @@ export default function ProtectedReportCard({ className = "" }) {
               <div className="text-[13px] text-equine-ivory">{r.details}</div>
               <div className="text-[12px] text-equine-platinum/55">{fmtDate(r.created_at)} · {r.anonymous ? "reporter withheld" : `by ${r.reported_by_name}`}{r.about_description ? ` · about ${r.about_description}` : r.about_role ? ` · about a ${String(r.about_role).replace(/_/g, " ")}` : ""}{r.guardian_notice_exception ? " · guardian-notice exception in force" : ""}</div>
               {closing !== r.id ? (
-                <button type="button" onClick={() => { setClosing(r.id); setNote(""); }} data-testid={`protected-report-close-${r.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 mt-2">Close with outcome</button>
+                <button type="button" onClick={() => { setClosing(r.id); }} data-testid={`protected-report-close-${r.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 mt-2">Close with outcome</button>
               ) : (
-                <div className="mt-2 grid grid-cols-1 md:grid-cols-3 gap-2">
-                  <select value={outcome} onChange={(e) => setOutcome(e.target.value)} data-testid={`protected-report-outcome-${r.id}`} className={input}><option value="substantiated">Substantiated</option><option value="unsubstantiated">Unsubstantiated</option><option value="referred_externally">Referred externally</option><option value="withdrawn">Withdrawn</option></select>
-                  <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Closing note (required)" data-testid={`protected-report-note-${r.id}`} className={`${input} md:col-span-2`} />
-                  <div className="md:col-span-3 flex gap-2"><button type="button" disabled={!note.trim() || busy} onClick={() => close(r)} data-testid={`protected-report-confirm-${r.id}`} className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-40">Close report</button><button type="button" onClick={() => setClosing(null)} className="btn-secondary text-[12px] !py-1.5 !px-3">Keep open</button></div>
-                </div>
+                <ProtectedReportCloseForm key={r.id} report={r} onSaved={() => { setClosing(null); load(); }} onClose={() => setClosing(null)} />
               )}
             </div>
           ))}
@@ -105,4 +101,15 @@ export default function ProtectedReportCard({ className = "" }) {
       )}
     </Card>
   );
+}
+
+function ProtectedReportCloseForm({ report, onSaved, onClose }) {
+  const [form, setForm] = useState({ outcome: "referred_externally", note: "" });
+  const editor = useCareEditor({ name: "access_report_close", subjectId: report.id, form, setForm, label: "Protected report outcome", onSuccess: onSaved });
+  const submit = async () => { if (!form.note.trim() || editor.disabled) return; if (await editor.execute("close", { outcome: form.outcome, note: form.note.trim() })) toast.success("Report closed"); };
+  return <div className="mt-2 grid grid-cols-1 md:grid-cols-3 gap-2"><CareEditorStatus editor={editor} />
+    <select disabled={editor.busy || editor.pending || editor.locked} value={form.outcome} onChange={e => setForm({ ...form, outcome: e.target.value })} data-testid={`protected-report-outcome-${report.id}`} className={input}><option value="substantiated">Substantiated</option><option value="unsubstantiated">Unsubstantiated</option><option value="referred_externally">Referred externally</option><option value="withdrawn">Withdrawn</option></select>
+    <input disabled={editor.busy || editor.pending || editor.locked} value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} placeholder="Closing note (required)" data-testid={`protected-report-note-${report.id}`} className={`${input} md:col-span-2`} />
+    <div className="md:col-span-3 flex gap-2"><button type="button" disabled={!form.note.trim() || editor.disabled} onClick={submit} data-testid={`protected-report-confirm-${report.id}`} className="btn-primary">Close report</button><button type="button" onClick={() => editor.guardLeave(onClose)} className="btn-secondary">Keep open</button></div>
+  </div>;
 }

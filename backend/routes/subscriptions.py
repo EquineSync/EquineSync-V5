@@ -222,7 +222,8 @@ def _require_plan_reader(user: dict, barn: dict) -> None:
     """FD-2026-10-02-43 item 5: the barn's plan, period, entitlements and seat
     counts are management's. The one other reader is the person whose own
     standalone subscription it is."""
-    from core import barn_scope
+    from core import barn_scope, billing_access
+    billing_access.require_not_minor(user)
     if barn_scope.is_barn_management(user):
         return
     if barn.get("billing_scope") == "standalone_individual_owner" and barn.get("owner_user_id") == user.get("id"):
@@ -569,6 +570,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # ------------------------------------------------------------------
     @router.post("/subscriptions/checkout")
     async def create_subscription_checkout(body: CheckoutBody, user=Depends(get_current_user)):
+        from core.billing_access import require_not_minor
+        require_not_minor(user)
         tier = normalize_plan_code(body.plan_tier_code)
         cycle = (body.billing_cycle or "").strip().lower()
         if tier in CONTACT_SALES_TIERS:
@@ -745,6 +748,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # ------------------------------------------------------------------
     @router.post("/subscriptions/customer-portal")
     async def create_customer_portal(body: PortalBody, user=Depends(get_current_user)):
+        from core.billing_access import require_not_minor
+        require_not_minor(user)
         # Read-only resolver — portal does NOT need to mint a new barn row.
         # Existing Stripe customer is a prerequisite; if there's no barn or
         # no customer on it, return a clear 400.

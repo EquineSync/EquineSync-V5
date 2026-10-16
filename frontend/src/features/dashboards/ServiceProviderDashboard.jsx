@@ -1,37 +1,48 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState, useRef } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, CalendarDays, Download, FileSpreadsheet, FileText, HeartPulse, RefreshCw, Stethoscope, Users } from "lucide-react";
-import axios from "axios";
 import { toast } from "sonner";
-import { api, fmtDate } from "../../lib/api";
+import { api, fmtDate, activeBarn } from "../../lib/api";
 import { Card, PageHeader, SectionEyebrow, Stat, StatusPill } from "../../components/Primitives";
 import LastSyncedBadge from "../../components/today/LastSyncedBadge";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import ProviderAccessPanel from "../../components/ProviderAccessPanel";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
+import {useInputRecovery} from "../../context/InputRecoveryContext";
+import {useAuth} from "../../context/AuthContext";
+import useWorkspaceEditor from "../../hooks/useWorkspaceEditor";
+import usePrivateAttachments from "../../hooks/usePrivateAttachments";
+import {useOperationalContext} from "../../hooks/useOperationalRecovery";
+import OperationalRecoveryStatus from "../../components/onboarding/OperationalRecoveryStatus";
+import {openProtectedFile} from "../../lib/openProtectedFile";
 import HorseDocumentsSection from "../../components/HorseDocumentsSection";
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
-export default function ServiceProviderDashboard() {
+export default function ServiceProviderDashboard() {const {user}=useAuth();return <ProviderWorkspace key={JSON.stringify([user?.id,activeBarn.get(),user?.barn_id,user?.role])}/>;}
+function ProviderWorkspace() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
 
+  const scope=useOperationalContext(()=>{setData(null);setLastSyncedAt(null);setError(null);});
+  const {capture,requestConfig}=scope;
   const load = useCallback(async () => {
+    const current=capture();
     setRefreshing(true);
     setError(null);
     try {
-      const response = await api.get("/service-provider/operating-center");
+      const response = await api.get("/service-provider/operating-center",requestConfig);
+      if(!current())return;
       setData(response.data);
       setLastSyncedAt(new Date());
     } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load service provider center.");
+      if(current())setError(err?.response?.data?.detail || "Could not load service provider center.");
     } finally {
-      setRefreshing(false);
+      if(current())setRefreshing(false);
     }
-  }, []);
+  }, [capture,requestConfig]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -241,18 +252,22 @@ const ProviderReportsCard = ({ state }) => {
   const [families, setFamilies] = useState([]);
   const [busy, setBusy] = useState(null);
   const granted = state === "granted";
+  const {capture,requestConfig}=useOperationalContext(()=>setFamilies([]));
 
   useEffect(() => {
-    api.get("/service-provider/reports")
-      .then((r) => setFamilies(r.data?.items || []))
-      .catch(() => setFamilies([]));
-  }, []);
+    const current=capture();
+    api.get("/service-provider/reports",requestConfig)
+      .then((r) => {if(current())setFamilies(r.data?.items || []);})
+      .catch(() => {if(current())setFamilies([]);});
+  }, [capture,requestConfig]);
 
   const exportFamily = async (family, format) => {
+    const current=capture();
     const key = `${family.key}:${format}`;
     setBusy(key);
     try {
-      const r = await api.post(`/service-provider/reports/${family.key}/export`, { format }, { responseType: "blob" });
+      const r = await api.post(`/service-provider/reports/${family.key}/export`, { format }, {...requestConfig, responseType: "blob" });
+      if(!current())return;
       const filename = filenameFromDisposition(r.headers, `${family.key}-report.${format}`);
       downloadBlob(r.data, filename, r.headers?.["content-type"] || "application/octet-stream");
       toast.success(`${family.label} ${format.toUpperCase()} downloaded`);
@@ -261,9 +276,9 @@ const ProviderReportsCard = ({ state }) => {
       if (err?.response?.data instanceof Blob) {
         try { detail = JSON.parse(await err.response.data.text())?.detail; } catch (_) { detail = null; }
       }
-      toast.error((detail && (detail.message || detail)) || `Could not export the ${family.label} report`);
+      if(current())toast.error((detail && (detail.message || detail)) || `Could not export the ${family.label} report`);
     } finally {
-      setBusy(null);
+      if(current())setBusy(null);
     }
   };
 
@@ -313,8 +328,8 @@ const ProviderReportsCard = ({ state }) => {
 // 19 Sep 2026 after the Gate D bucket proof. Premium providers are granted,
 // free-plan providers see the locked copy, and the disabled copy remains
 // for any build where the capability is pulled from the verified set. Once
-// granted, the browser PUTs the file to the storage URL the backend minted
-// and then confirms, so no file bytes ever pass through the API.
+// granted, original bytes are retained privately before an explicit,
+// receipt-backed attachment creates the official provider document.
 const DOCUMENTS_COPY = {
   granted: null,
   locked: "Provider document uploads are a Service Provider Premium capability. Upgrade from Billing to attach reports and results to the horses you hold grants for.",
@@ -324,15 +339,6 @@ const DOCUMENTS_COPY = {
 const DOCUMENT_KIND_LABEL = {
   vet_report: "Vet report", farrier_report: "Farrier report", lab_result: "Lab result",
   treatment_plan: "Treatment plan", invoice_attachment: "Invoice attachment", other: "Other",
-};
-
-const sha256Hex = async (file) => {
-  try {
-    const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-    return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
-  } catch (_) {
-    return null;
-  }
 };
 
 // G1 A8 (FD-2026-09-09-17, RF13): Premium messaging, grant- and ID-scoped. A
@@ -353,42 +359,27 @@ const CLIENTS_COPY = {
 };
 const REQUEST_TONE = { pending: "warning", approved: "success", declined: "neutral", cancelled: "neutral", expired: "neutral" };
 
+function useProviderRows(granted,url,select=value=>value){
+ const [items,setItems]=useState([]),scope=useOperationalContext(()=>setItems([]));const {capture,requestConfig}=scope;const selector=useRef(select);selector.current=select;
+ const load=useCallback(async()=>{if(!granted)return;const current=capture();try{const {data}=await api.get(url,requestConfig);if(current())setItems(selector.current(data));}catch{if(current())setItems([]);}},[granted,url,capture,requestConfig]);
+ useEffect(()=>{load();},[load]);return {items,load,scope};
+}
 const ProviderClientsCard = ({ state }) => {
   const granted = state === "granted";
-  const [items, setItems] = useState([]);
+  const {items,load,scope}=useProviderRows(granted,"/service-provider/client-requests",value=>Array.isArray(value)?value:[]);
   const [email, setEmail] = useState("");
   const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState(null);
-
-  const load = useCallback(() => {
-    if (!granted) return;
-    api.get("/service-provider/client-requests").then((r) => setItems(Array.isArray(r.data) ? r.data : [])).catch(() => setItems([]));
-  }, [granted]);
-  useEffect(() => { load(); }, [load]);
-
-  const submit = async (event) => {
-    event.preventDefault();
-    if (!email.trim()) { toast.error("Enter the client's email address."); return; }
-    setBusy(true);
-    setNotice(null);
-    try {
-      await api.post("/service-provider/client-requests", { email: email.trim(), message: message.trim() || null });
-      toast.success("Request sent. Your client will see it in EquineSync and by email; nothing is shared until they approve.");
-      setEmail(""); setMessage("");
-      load();
-    } catch (err) {
-      const detail = err?.response?.data?.detail;
-      setNotice((detail && (detail.message || detail)) || err?.message || "Could not send the request.");
-    } finally { setBusy(false); }
-  };
+  const editor=useWorkspaceEditor({adapter:"provider_client_editor",subjectId:"provider-dashboard",enabled:granted,form:{email,message},setForm:value=>{setEmail(value.email||"");setMessage(value.message||"");},emptyForm:{email:"",message:""},label:"Provider client request",onSuccess:result=>{toast.success(`Request saved. Email status: ${result.mail_status||"unconfirmed"}. Nothing is shared until the client approves.`);load();}});
+  const busy=editor.busy,notice=editor.error;
+  const submit=async event=>{event.preventDefault();await editor.execute("create",{email:email.trim(),message:message.trim()||null});};
 
   const cancel = async (id) => {
+    const current=scope.capture();
     try {
-      await api.post(`/service-provider/client-requests/${id}/cancel`);
-      load();
+      await api.post(`/service-provider/client-requests/${id}/cancel`,{},scope.requestConfig);
+      if(current())load();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not cancel the request.");
+      if(current())toast.error(err?.response?.data?.detail || "Could not cancel the request.");
     }
   };
 
@@ -411,11 +402,11 @@ const ProviderClientsCard = ({ state }) => {
       {granted && (
         <>
           <p className="text-[12.5px] text-equine-inkMuted mb-3">Add a client by the email they use on EquineSync. They choose which horses to share with you; nothing is shared until they approve.</p>
-          <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4" data-testid="provider-client-request-form">
+          <OperationalRecoveryStatus editor={editor}/>{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}<fieldset disabled={editor.disabled}><form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4" data-testid="provider-client-request-form">
             <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Client's email" className="input-luxe" data-testid="provider-client-request-email" />
             <input value={message} onChange={(e) => setMessage(e.target.value)} placeholder="A note they will see (optional)" className="input-luxe" data-testid="provider-client-request-message" />
-            <div><button type="submit" disabled={busy} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-client-request-send">{busy ? "Sending" : "Send request"}</button></div>
-          </form>
+            <div><button type="submit" disabled={editor.disabled} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-client-request-send">{busy ? "Sending" : "Send request"}</button></div>
+          </form></fieldset>
           {notice && <div className="text-[12.5px] text-equine-clay mb-3" role="status" data-testid="provider-client-request-notice">{notice}</div>}
           {items.length === 0 ? (
             <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-clients-empty">No client requests yet.</div>
@@ -455,41 +446,24 @@ const DEFAULT_INTERVAL = { farrier: 42, vaccine: 365, dental: 365, deworming: 90
 
 const ProviderCareRemindersCard = ({ state, horses }) => {
   const granted = state === "granted";
-  const [items, setItems] = useState([]);
+  const {items,load,scope}=useProviderRows(granted,"/service-provider/care-schedules",value=>Array.isArray(value)?value:[]);
   const [horseId, setHorseId] = useState("");
   const [kind, setKind] = useState("farrier");
   const [interval, setInterval] = useState(String(DEFAULT_INTERVAL.farrier));
   const [lastDate, setLastDate] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const load = useCallback(() => {
-    if (!granted) return;
-    api.get("/service-provider/care-schedules").then((r) => setItems(Array.isArray(r.data) ? r.data : [])).catch(() => setItems([]));
-  }, [granted]);
-  useEffect(() => { load(); }, [load]);
-
-  const submit = async (event) => {
-    event.preventDefault();
-    if (!horseId || !(Number(interval) >= 1)) { toast.error("Choose a horse and an interval in days."); return; }
-    setBusy(true);
-    try {
-      await api.post("/service-provider/care-schedules", { horse_id: horseId, kind, interval_days: Math.floor(Number(interval)), last_service_date: lastDate || null });
-      toast.success("Schedule saved. The owner will be reminded under your name seven days before and on the day.");
-      setHorseId(""); setLastDate("");
-      load();
-    } catch (err) {
-      const detail = err?.response?.data?.detail;
-      toast.error((detail && (detail.message || detail)) || err?.message || "Could not save the schedule.");
-    } finally { setBusy(false); }
-  };
+  const editor=useWorkspaceEditor({adapter:"provider_reminder_editor",subjectId:"provider-dashboard",enabled:granted,form:{horse_id:horseId,kind,interval_days:interval,last_service_date:lastDate},setForm:value=>{setHorseId(value.horse_id||"");setKind(value.kind||"farrier");setInterval(String(value.interval_days||""));setLastDate(value.last_service_date||"");},emptyForm:{horse_id:"",kind:"farrier",interval_days:"42",last_service_date:""},label:"Provider care schedule",onSuccess:()=>{toast.success("Care schedule saved.");load();}});
+  const busy=editor.busy;
+  const submit=async event=>{event.preventDefault();await editor.execute("create",{horse_id:horseId,kind,interval_days:Number(interval),last_service_date:lastDate||null});};
 
   const serviced = async (id) => {
-    try { await api.post(`/service-provider/care-schedules/${id}/serviced`, {}); toast.success("Marked serviced today; the next due date has moved on."); load(); }
-    catch (err) { toast.error(err?.response?.data?.detail || "Could not update the schedule."); }
+    const current=scope.capture();
+    try { await api.post(`/service-provider/care-schedules/${id}/serviced`, {},scope.requestConfig); if(!current())return; toast.success("Marked serviced today; the next due date has moved on."); load(); }
+    catch (err) { if(current())toast.error(err?.response?.data?.detail || "Could not update the schedule."); }
   };
   const remove = async (id) => {
-    try { await api.delete(`/service-provider/care-schedules/${id}`); load(); }
-    catch (err) { toast.error(err?.response?.data?.detail || "Could not remove the schedule."); }
+    const current=scope.capture();
+    try { await api.delete(`/service-provider/care-schedules/${id}`,scope.requestConfig); if(current())load(); }
+    catch (err) { if(current())toast.error(err?.response?.data?.detail || "Could not remove the schedule."); }
   };
 
   const active = items.filter((s) => s.active !== false);
@@ -512,7 +486,7 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
       {granted && (
         <>
           <p className="text-[12.5px] text-equine-inkMuted mb-3">Keep a schedule for each horse you look after. The owner is reminded under your name seven days before the due date and on the day; they can mute your reminders, which never changes what you can see.</p>
-          <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="provider-care-schedule-form">
+          <OperationalRecoveryStatus editor={editor}/>{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}<fieldset disabled={editor.disabled}><form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="provider-care-schedule-form">
             <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-care-schedule-horse">
               <option value="">Horse</option>
               {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
@@ -522,8 +496,8 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
             </select>
             <input type="number" min="1" max="730" value={interval} onChange={(e) => setInterval(e.target.value)} placeholder="Every N days" className="input-luxe" data-testid="provider-care-schedule-interval" />
             <input type="date" value={lastDate} onChange={(e) => setLastDate(e.target.value)} className="input-luxe" aria-label="Last service date" data-testid="provider-care-schedule-last" />
-            <div className="md:col-span-4"><button type="submit" disabled={busy} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-care-schedule-save">{busy ? "Saving" : "Save schedule"}</button></div>
-          </form>
+            <div className="md:col-span-4"><button type="submit" disabled={editor.disabled} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-care-schedule-save">{busy ? "Saving" : "Save schedule"}</button></div>
+          </form></fieldset>
           {active.length === 0 ? (
             <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-care-schedules-empty">No schedules yet.</div>
           ) : (
@@ -550,40 +524,19 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
 
 const ProviderMessagesCard = ({ state, horses }) => {
   const granted = state === "granted";
-  const [items, setItems] = useState([]);
+  const {items,load,scope}=useProviderRows(granted,"/service-provider/messages",value=>value?.items||[]);
   const [horseId, setHorseId] = useState("");
   const [recipients, setRecipients] = useState([]);
   const [toUserId, setToUserId] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const load = useCallback(() => {
-    if (!granted) return;
-    api.get("/service-provider/messages").then((r) => setItems(r.data?.items || [])).catch(() => setItems([]));
-  }, [granted]);
-  useEffect(() => { load(); }, [load]);
-  useEffect(() => {
-    if (!granted || !horseId) { setRecipients([]); setToUserId(""); return; }
-    api.get("/service-provider/messages/recipients", { params: { horse_id: horseId } })
-      .then((r) => { const list = r.data?.recipients || []; setRecipients(list); setToUserId(list[0]?.user_id || ""); })
-      .catch(() => { setRecipients([]); setToUserId(""); });
-  }, [granted, horseId]);
-
-  const send = async (event) => {
-    event.preventDefault();
-    if (!horseId || !toUserId || !subject.trim() || !body.trim()) { toast.error("Choose a horse and a person, then write a subject and a message."); return; }
-    setBusy(true);
-    try {
-      await api.post("/service-provider/messages", { horse_id: horseId, to_user_id: toUserId, subject: subject.trim(), body: body.trim() });
-      toast.success("Sent. It is in their EquineSync inbox now.");
-      setSubject(""); setBody("");
-      load();
-    } catch (err) {
-      const detail = err?.response?.data?.detail;
-      toast.error((detail && (detail.message || detail)) || err?.message || "Could not send the message.");
-    } finally { setBusy(false); }
-  };
+  const editor=useWorkspaceEditor({adapter:"provider_message_editor",subjectId:"provider-dashboard",enabled:granted,form:{horse_id:horseId,to_user_id:toUserId,subject,body},setForm:value=>{setHorseId(value.horse_id||"");setToUserId(value.to_user_id||"");setSubject(value.subject||"");setBody(value.body||"");},emptyForm:{horse_id:"",to_user_id:"",subject:"",body:""},label:"Provider message",onSuccess:()=>{toast.success("Message saved in the EquineSync inbox.");load();}});
+  const busy=editor.busy;
+  const {capture,requestConfig}=scope;
+  useEffect(()=>{if(!granted||!horseId){setRecipients([]);return;}let live=true;const current=capture();setRecipients([]);
+    api.get("/service-provider/messages/recipients",{...requestConfig,params:{horse_id:horseId}}).then(({data})=>{if(live&&current()){const list=data?.recipients||[];setRecipients(list);setToUserId(previous=>list.some(p=>p.user_id===previous)?previous:"");}}).catch(()=>{if(live&&current())setRecipients([]);});return()=>{live=false;};
+  },[granted,horseId,capture,requestConfig]);
+  const send=async event=>{event.preventDefault();await editor.execute("send",{horse_id:horseId,to_user_id:toUserId,subject:subject.trim(),body:body.trim()});};
 
   return (
     <Card hover={false} className="mb-10" data-testid="provider-messages" data-messaging-state={state}>
@@ -604,18 +557,18 @@ const ProviderMessagesCard = ({ state, horses }) => {
       {granted && (
         <>
           <p className="text-[12.5px] text-equine-inkMuted mb-3">Write about a horse you hold a grant for, to its owner, trainer or the barn's admin and managers. Messages are delivered in EquineSync; email or text delivery is enabled by EquineSync separately.</p>
-          <form onSubmit={send} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4" data-testid="provider-message-form">
+          <OperationalRecoveryStatus editor={editor}/>{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}<fieldset disabled={editor.disabled}><form onSubmit={send} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4" data-testid="provider-message-form">
             <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-message-horse">
               <option value="">Horse</option>
               {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </select>
             <select value={toUserId} onChange={(e) => setToUserId(e.target.value)} className="input-luxe" data-testid="provider-message-to" disabled={!recipients.length}>
-              {recipients.length === 0 ? <option value="">Choose a horse first</option> : recipients.map((p) => <option key={p.user_id} value={p.user_id}>{p.name} · {labelFor(p.relation)}</option>)}
+              <option value="">{recipients.length?"Choose recipient":"Choose a horse first"}</option>{recipients.map((p) => <option key={p.user_id} value={p.user_id}>{p.name} · {labelFor(p.relation)}</option>)}
             </select>
             <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" className="input-luxe md:col-span-2" data-testid="provider-message-subject" />
             <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Message" rows={3} className="input-luxe md:col-span-2" data-testid="provider-message-body" />
-            <div><button type="submit" disabled={busy} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-message-send">{busy ? "Sending" : "Send"}</button></div>
-          </form>
+            <div><button type="submit" disabled={editor.disabled} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-message-send">{busy ? "Sending" : "Send"}</button></div>
+          </form></fieldset>
           {items.length === 0 ? (
             <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-messages-empty">No messages yet.</div>
           ) : (
@@ -638,6 +591,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
 // G1 A9 (D-V11): certificates a provider files on the owner's behalf into the
 // horse's own documents. Not a Premium capability; grant-scoped by the API.
 const HorseCertificatesCard = ({ horses }) => {
+  const recovery=useInputRecovery();
   const [horseId, setHorseId] = useState(horses[0]?.id || "");
   useEffect(() => { if (!horseId && horses[0]?.id) setHorseId(horses[0].id); }, [horses, horseId]);
   if (horses.length === 0) return null;
@@ -648,7 +602,7 @@ const HorseCertificatesCard = ({ horses }) => {
           <FileText className="w-4 h-4 text-equine-lilac" />
           <h2 className="font-display text-2xl text-equine-ink">Horse certificates</h2>
         </div>
-        <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-horse-certificates-horse">
+        <select value={horseId} onChange={e=>{const next=e.target.value;const change=()=>setHorseId(next);if(recovery)recovery.requestLeave(change).catch(()=>{});else change();}} className="input-luxe" data-testid="provider-horse-certificates-horse">
           {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
         </select>
       </div>
@@ -660,67 +614,27 @@ const HorseCertificatesCard = ({ horses }) => {
 
 const ProviderDocumentsCard = ({ state, horses }) => {
   const granted = state === "granted";
-  const [items, setItems] = useState([]);
-  const [kinds, setKinds] = useState([]);
+  const {items,load,scope}=useProviderRows(granted,"/service-provider/documents",value=>value?.items||[]);
+  const kinds=Object.keys(DOCUMENT_KIND_LABEL);
   const [horseId, setHorseId] = useState("");
   const [kind, setKind] = useState("vet_report");
   const [title, setTitle] = useState("");
   const [file, setFile] = useState(null);
-  const [busy, setBusy] = useState(false);
-
-  const load = useCallback(() => {
-    if (!granted) return;
-    api.get("/service-provider/documents")
-      .then((r) => { setItems(r.data?.items || []); setKinds(r.data?.kinds || []); })
-      .catch(() => setItems([]));
-  }, [granted]);
-
-  useEffect(() => { load(); }, [load]);
-
-  const upload = async (event) => {
-    event.preventDefault();
-    if (!file || !horseId) { toast.error("Choose a horse and a file."); return; }
-    setBusy(true);
-    try {
-      const intent = await api.post("/service-provider/documents/upload-intent", {
-        horse_id: horseId, kind, filename: file.name, mime_type: file.type || "application/pdf",
-        byte_size: file.size, title: title || undefined,
-      });
-      const { upload: target, document: doc } = intent.data;
-      if (target.upload_method !== "STUB") {
-        // A bare axios call, not the api client: the storage URL is presigned
-        // and must not carry the EquineSync bearer token.
-        await axios.request({ url: target.upload_url, method: target.upload_method || "PUT", data: file, headers: { "Content-Type": target.mime_type } });
-      }
-      const sha256 = await sha256Hex(file);
-      await api.post(`/service-provider/documents/${doc.id}/confirm`, { sha256: sha256 || undefined, byte_size: file.size });
-      toast.success(`${file.name} uploaded`);
-      setFile(null); setTitle("");
-      load();
-    } catch (err) {
-      const detail = err?.response?.data?.detail;
-      toast.error((detail && (detail.message || detail)) || err?.message || "Could not upload the document.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const open = async (doc) => {
-    try {
-      const r = await api.get(`/service-provider/documents/${doc.id}/download`);
-      window.open(r.data.url, "_blank", "noopener");
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not open the document.");
-    }
-  };
+  const files=usePrivateAttachments({adapter:"provider_document_editor",subjectId:"provider-dashboard",sourceVersion:"everyday-editor:v1",enabled:granted});
+  const editor=useWorkspaceEditor({adapter:"provider_document_editor",subjectId:"provider-dashboard",enabled:granted,form:{horse_id:horseId,kind,title},setForm:value=>{setHorseId(value.horse_id||"");setKind(value.kind||"vet_report");setTitle(value.title||"");},emptyForm:{horse_id:"",kind:"vet_report",title:""},label:"Provider document",onSuccess:()=>{setFile(null);files.clearDisplay();toast.success("Document attached.");load();}});
+  const busy=editor.busy;
+  const upload=async event=>{event.preventDefault();const selected=file||files.files[0];if(!selected||!horseId)return;const current=scope.capture();try{await files.sync();if(current())await editor.execute("attach",{horse_id:horseId,kind,title,private_draft_id:files.draftId,private_attachment_id:selected.attachment_id});}catch(error){if(current())toast.error(error.message);}};
+  const open=async doc=>{const current=scope.capture();try{await openProtectedFile(`/service-provider/documents/${doc.id}/download`,doc.filename,{requestConfig:scope.requestConfig,current});}catch{if(current())toast.error("Could not open the document.");}};
 
   const archive = async (doc) => {
+    const current=scope.capture();
     try {
-      await api.delete(`/service-provider/documents/${doc.id}`);
+      await api.delete(`/service-provider/documents/${doc.id}`,scope.requestConfig);
+      if(!current())return;
       toast.success("Document archived");
       load();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not archive the document.");
+      if(current())toast.error(err?.response?.data?.detail || "Could not archive the document.");
     }
   };
 
@@ -745,7 +659,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
       )}
       {granted && (
         <>
-          <form onSubmit={upload} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="provider-document-form">
+          <OperationalRecoveryStatus editor={editor}/>{(editor.sourceError||files.error)&&<p role="alert">{editor.sourceError||files.error}</p>}<fieldset disabled={editor.disabled}><form onSubmit={upload} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="provider-document-form">
             <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-document-horse">
               <option value="">Horse</option>
               {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
@@ -755,12 +669,12 @@ const ProviderDocumentsCard = ({ state, horses }) => {
             </select>
             <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title (optional)" className="input-luxe" data-testid="provider-document-title" />
             <div className="flex items-center gap-2">
-              <input type="file" accept="application/pdf,image/jpeg,image/png" onChange={(e) => setFile(e.target.files?.[0] || null)} className="text-[12px]" data-testid="provider-document-file" />
-              <button type="submit" disabled={busy} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-document-upload">
+              <input type="file" accept="application/pdf,image/jpeg,image/png" disabled={!files.ready||files.busy} onChange={async event=>{const chosen=event.target.files?.[0];event.target.value="";if(chosen){const current=scope.capture();try{const saved=await files.preserve(chosen);if(current())setFile(saved);}catch(error){if(current())toast.error(error.message);}}}} className="text-[12px]" data-testid="provider-document-file" />
+              <button type="submit" disabled={editor.disabled || files.busy || !files.ready} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-document-upload">
                 {busy ? "Uploading" : "Upload"}
               </button>
             </div>
-          </form>
+          </form></fieldset>{files.files.map(retained=><div key={retained.attachment_id} className="text-sm">{retained.name} · {retained.state}<button type="button" className="underline ml-2" disabled={editor.disabled} onClick={()=>setFile(retained)}>Use this file</button><button type="button" className="underline ml-2" disabled={editor.disabled||files.busy} onClick={async()=>{const current=scope.capture();try{await files.remove(retained.attachment_id);if(current()&&file?.attachment_id===retained.attachment_id)setFile(null);}catch(error){if(current())toast.error(error.message);}}}>Discard private file</button></div>)}
           {items.length === 0 ? (
             <div className="text-[13px] text-equine-inkSoft">No documents yet. PDF, JPEG, or PNG up to 20 MB, on the horses you hold grants for.</div>
           ) : (

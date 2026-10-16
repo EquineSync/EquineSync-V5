@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../lib/api";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import { Search, Plus } from "lucide-react";
+import { VisibilityTemplateDrawer } from "./CareLedgerTab";
+import { useAuth } from "../context/AuthContext";
 import QuickAddSheet from "../components/QuickAddSheet";
 import { UsageMeter } from "../components/UsageMeter";
 import { useSubscriptionUsage } from "../lib/useSubscriptionUsage";
@@ -22,6 +24,9 @@ const ADD_FIELDS = [
 ];
 
 export default function Horses() {
+  const { user } = useAuth();
+  const [params,setParams] = useSearchParams();
+  const canEditTemplates = ["admin","barn_owner","barn_manager"].includes(user?.role);
   const [horses, setHorses] = useState([]);
   const [q, setQ] = useState("");
   const [addOpen, setAddOpen] = useState(false);
@@ -47,6 +52,7 @@ export default function Horses() {
 
   return (
     <div data-testid="horses-page">
+      {canEditTemplates && params.get("careDraft") === "visibility_template" && <VisibilityTemplateDrawer key={user?.id} onClose={()=>{const next=new URLSearchParams(params);next.delete("careDraft");setParams(next);}} />}
       <PageHeader
         eyebrow="Roster"
         title="Horses"

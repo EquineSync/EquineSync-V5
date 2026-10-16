@@ -79,19 +79,30 @@ def test_barn_owner_navigation_avoids_currently_forbidden_admin_routes():
     src = _read(ROLE_NAV)
     barn_owner = _section(src, "BARN_OWNER_NAVIGATION")
 
-    for text in ['"Setup"', '"Horses"', '"Owners"', '"Riders"', '"Tasks"', '"Messages"', '"Profile"']:
+    for text in ['"Setup"', '"Horses"', '"Owners"', '"Riders"', '"Tasks"', '"Messages"', '"Settings"']:
         assert text in barn_owner
+
+    # QR-001 now gives My Profile its own /profile destination in the shared
+    # profile menu. The existing /settings route must describe preferences.
+    assert 'item("/settings", "Settings", "settings")' in barn_owner
+    assert 'item("/settings", "Profile"' not in barn_owner
+
+    # Item2 exposes the already-authorized management Reports route. It does
+    # not grant the barn owner platform-admin or other staff-only routes.
+    assert 'item("/reports", "Reports", "reports")' in barn_owner
+    app = _read(FRONTEND / "App.js")
+    assert '<Route path="/reports" element={permit(<Reports />, ROLE_GROUPS.admin)} />' in app
+    permissions = _read(FRONTEND / "lib" / "permissions.js")
+    assert 'export const ADMIN_ROLES = ["admin", "barn_owner", "barn_manager"]' in permissions
 
     forbidden = [
         '"/staff"',
         '"/billing"',
-        '"/reports"',
         '"/forms-signatures"',
         '"/arena-schedule"',
         '"/admin',
         '"Staff"',
         '"Billing"',
-        '"Reports"',
         '"Facility Settings"',
     ]
     for text in forbidden:

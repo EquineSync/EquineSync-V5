@@ -253,7 +253,10 @@ def test_role_home_manager_shell_uses_api_and_does_not_link_to_private_workflows
     assert "function ManagerHome" in src
     assert '"/manager-intake/profile"' in src
     assert ".get(" in src
-    assert ".patch(" in src
+    assert "useRoleProfileRecovery" in src
+    assert "return editor.save(payload)" in src
+    recovery_src = _read(FRONTEND / "hooks" / "useRoleProfileRecovery.js")
+    assert "api.post(`${endpoint}/save-commands`" in recovery_src
     assert 'data-testid="manager-intake-shell"' in src
     assert 'data-testid="manager-intake-save"' in src
     manager_section = src.split("function ManagerHome", 1)[1].split("function TrainerHome", 1)[0]

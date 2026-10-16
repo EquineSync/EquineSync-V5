@@ -18,6 +18,8 @@ import copy
 import sys
 from pathlib import Path
 from typing import Any, Dict, List
+from pymongo.results import UpdateResult
+from pymongo.errors import DuplicateKeyError
 
 import pytest
 from fastapi import FastAPI
@@ -30,9 +32,28 @@ if str(BACKEND) not in sys.path:
 if str(BACKEND / "tests") not in sys.path:
     sys.path.insert(0, str(BACKEND / "tests"))
 
-from test_launch_migrations import _Coll, _DB, _get, _matches, _set_path  # noqa: E402
+from test_launch_migrations import _Coll, _DB, _get, _match_value, _set_path  # noqa: E402
 
 from routes.horse_ledger import build_router  # noqa: E402
+
+
+def _matches(doc, query):
+    """Mongo equality, logical filters, and missing-field CAS for this harness."""
+    for key, value in (query or {}).items():
+        if key == '$and':
+            if not all(_matches(doc, part) for part in value): return False
+        elif key == '$or':
+            if not any(_matches(doc, part) for part in value): return False
+        elif isinstance(value, dict) and '$exists' in value:
+            current = doc
+            exists = True
+            for part in key.split('.'):
+                if not isinstance(current, dict) or part not in current: exists = False; break
+                current = current[part]
+            if exists != bool(value['$exists']): return False
+            if not _match_value(_get(doc,key), {k:v for k,v in value.items() if k != '$exists'}) and len(value)>1: return False
+        elif not _match_value(_get(doc,key),value): return False
+    return True
 
 
 class _RichCursor:
@@ -65,6 +86,17 @@ class _RichCursor:
 
 
 class _RichColl(_Coll):
+    async def find_one(self, query, projection=None):
+        return next((copy.deepcopy(row) for row in self.rows if _matches(row, query)), None)
+
+    async def create_index(self, keys, unique=False, **kwargs):
+        if unique:
+            indexes = getattr(self, '_unique_indexes', [])
+            key = tuple(field for field, _ in keys)
+            if key not in indexes: indexes.append(key)
+            self._unique_indexes = indexes
+        return kwargs.get('name', 'synthetic_index')
+
     def find(self, query=None, projection=None):
         return _RichCursor([r for r in self.rows if _matches(r, query or {})])
 
@@ -76,7 +108,7 @@ class _RichColl(_Coll):
                     _set_path(row, k, v)
                 for k, v in (update.get("$inc") or {}).items():
                     row[k] = (row.get(k) or 0) + v
-                return
+                return UpdateResult({'n':1,'nModified':1,'ok':1},True)
         if upsert:
             doc = dict(query or {})
             for k, v in (update.get("$setOnInsert") or {}).items():
@@ -85,9 +117,11 @@ class _RichColl(_Coll):
                 _set_path(doc, k, v)
             for k, v in (update.get("$inc") or {}).items():
                 doc[k] = (doc.get(k) or 0) + v
+            for fields in getattr(self,'_unique_indexes',[]):
+                if any(all(_get(old,k)==_get(doc,k) for k in fields) for old in self.rows): raise DuplicateKeyError('synthetic unique key conflict')
             self.rows.append(doc)
-            return
-        raise AssertionError(f"update_one matched nothing: {query}")
+            return UpdateResult({'n':1,'nModified':0,'upserted':doc.get('id','synthetic'), 'ok':1},True)
+        return UpdateResult({'n':0,'nModified':0,'ok':1},True)
 
 
 class _RichDB(_DB):

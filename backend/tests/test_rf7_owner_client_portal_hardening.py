@@ -50,11 +50,13 @@ def test_rf7_owner_and_guardian_service_submission_uses_owner_care_ledger_contra
 
     assert rows["owner_guardian_requests_use_owner_care_ledger_contract"].status == "ready"
     assert 'const usesOwnerCareRequests = OWNER_PORTAL_HORSE_ROLES.has(user?.role)' in owner_portal
-    assert "if (usesOwnerCareRequests)" in owner_portal
-    assert "await api.post(`/horse-ledger/${form.horse_id}/owner-service-requests`" in owner_portal
-    assert "request_type: ownerLedgerRequestType(form.type)" in owner_portal
-    assert "preferred_contact: \"app\"" in owner_portal
-    assert "api.get(`/horse-ledger/${activeHorseId}/owner-service-requests`)" in owner_portal
+    assert '"create_owner_request":"create"' in owner_portal
+    assert "editor.execute(action,form)" in owner_portal
+    assert "api.get(`/horse-ledger/${activeHorseId}/owner-service-requests`,requestConfig)" in owner_portal
+    commands = _read("backend/core/service_editor_commands.py")
+    assert "result=await create_callback(body.horse_id,data(body,request_id),user)" in commands
+    assert "'preferred_contact':'app'" in commands
+    assert "await authorize_horse(db,user,body.horse_id)" in commands
     assert 'requestType = s.type || s.request_type || "request"' in owner_portal
 
 
@@ -76,7 +78,7 @@ def test_rf7_backend_owner_safe_contracts_remain_present():
     assert "_OWNER_RATE_CAP" in horse_ledger
     assert "_is_horse_guardian_for" in horse_ledger
     assert "_can_use_owner_request_contract" in horse_ledger
-    assert 'role not in {"horse_owner", "parent"}' in horse_ledger
+    assert 'role not in {"horse_owner", "parent", "rider"}' in horse_ledger
     assert 'owner_uid = (user.get("id") if role in {"horse_owner", "parent"}' in horse_ledger
 
     assert rows["owner_portal_backlog_feeds_use_stable_clauses"].status == "ready"

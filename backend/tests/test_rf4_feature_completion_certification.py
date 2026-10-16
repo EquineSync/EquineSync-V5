@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from core import rf4_feature_completion_certification as rf4
 from core.rf4_feature_completion_certification import (
     ALLOWED_CLASSIFICATIONS,
     DIRECT_SURFACE_CLASSIFICATIONS,
@@ -39,8 +42,42 @@ def test_rf4_role_navigation_does_not_expose_generic_feature_shells():
     assert "FeatureWorkspace" not in role_navigation
     assert "/mobile-readiness" not in role_navigation
     assert "/group-messaging" not in role_navigation
-    assert "/ai-automation" not in role_navigation
     assert "/staff-tasks" not in role_navigation
+    assert rf4._bounded_ai_draft_navigation(
+        role_navigation, _read("frontend/src/App.js"), _read("frontend/src/pages/AiAutomation.jsx"),
+    )
+    # Discovery of an implemented draft workflow is not a promotion of the
+    # generic module or the direct surface to live/provider-ready status.
+    assert FEATURE_MODULE_CLASSIFICATIONS["ai-automation"] == "readiness"
+    assert DIRECT_SURFACE_CLASSIFICATIONS["/ai-automation"] == "readiness"
+
+
+@pytest.mark.parametrize("path,old,new", [
+    ("frontend/src/lib/roleNavigation.js", '"AI Drafts"', '"AI Assistant"'),
+    ("frontend/src/lib/roleNavigation.js", 'export const STAFF_NAVIGATION = [',
+     'export const STAFF_NAVIGATION = [item("/ai-automation", "AI Drafts", "sparkles"),'),
+    ("frontend/src/lib/roleNavigation.js", 'item("/ai-automation", "AI Drafts", "sparkles"),', ""),
+    ("frontend/src/App.js", 'aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner"]',
+     'aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom"]'),
+    ("frontend/src/App.js", 'permit(<AiAutomation />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)', '<AiAutomation />'),
+    ("frontend/src/App.js", 'permit(<AiAutomation />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)',
+     'permit(<FeatureWorkspace />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)'),
+    ("frontend/src/pages/AiAutomation.jsx", 'api.get("/ai/draft-jobs?limit=25")', 'api.get("/feature-modules/ai-automation/records")'),
+    ("frontend/src/pages/AiAutomation.jsx", "expected_output_version: job.output_version", "unbound_version: job.output_version"),
+    ("frontend/src/pages/AiAutomation.jsx", "ai-draft-official-save-checkbox-", "unconfirmed-save-"),
+])
+def test_rf4_ai_navigation_regressions_block_certification(monkeypatch, path, old, new):
+    original_read = rf4._read
+    source = _read(path)
+    assert old in source
+    changed = source.replace(old, new)
+    monkeypatch.setattr(rf4, "_read", lambda root, candidate: changed if candidate == path else original_read(root, candidate))
+
+    report = build_rf4_certification(ROOT)
+
+    row = next(row for row in report["rows"] if row["key"] == "daily_navigation_scope")
+    assert row["status"] == "blocked"
+    assert report["overall_status"] == "blocked"
 
 
 def test_rf4_truth_labels_manifest_delivery_signature_and_mobile_readiness():

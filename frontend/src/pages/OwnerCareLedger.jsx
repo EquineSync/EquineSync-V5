@@ -1,3 +1,5 @@
+import useCareRead from "../hooks/useCareRead";
+import FeatureHomeTitle from "../components/FeatureHomeTitle";
 /**
  * OwnerCareLedger — Phase HorseOps-1E.
  *
@@ -8,11 +10,15 @@
  *
  * Route: /owner/horses/:horseId  (mounted in App.js)
  */
-import React, { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import useCareEditor from "../hooks/useCareEditor";
+import CareEditorStatus from "../components/CareEditorStatus";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useParams, useLocation } from "react-router-dom";
 import { api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
-import { buildHorseOpsDraftKey, clearHorseOpsDraft, loadHorseOpsDraft, saveHorseOpsDraft } from "../lib/horseOpsDrafts";
+import useProtectedDraft from "../hooks/useProtectedDraft";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import { RecoveryStatus } from "../context/InputRecoveryContext";
 import LeaseeGrantsPanel from "../components/LeaseeGrantsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
@@ -118,18 +124,22 @@ const TrainingSummarySection = ({ summary }) => {
 
 export default function OwnerCareLedger() {
   const { horseId } = useParams();
+  const location = useLocation();
   const [data, setData] = useState(null);
   const [err, setErr]   = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
+  const [requestNotice, setRequestNotice] = useState("");
 
+  const read=useCareRead(()=>{setData(null);setDrawerOpen(false);setTransferOpen(false);},horseId);
   const refetch = useCallback(() => {
-    return api.get(`/horse-ledger/${horseId}/owner-summary`)
+    return read(`/horse-ledger/${horseId}/owner-summary`)
       .then((r) => { setData(r.data); setErr(null); })
       .catch((e) => setErr(e?.response?.data?.detail || "Could not load."));
-  }, [horseId]);
+  }, [horseId,read]);
 
   useEffect(() => { refetch(); }, [refetch]);
+  useEffect(() => { if (data && new URLSearchParams(location.search).get("careDraft") === "transfer") setTransferOpen(true); }, [data, location.search]);
 
   if (err)   return <div className="p-6 text-equine-platinum/75" data-testid="owner-care-error">{err}</div>;
   if (!data) return <div className="p-6 text-equine-platinum/55" data-testid="owner-care-loading">Loading…</div>;
@@ -138,9 +148,10 @@ export default function OwnerCareLedger() {
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="owner-care-ledger">
+      {requestNotice && <p role="status">{requestNotice}</p>}
       <header className="space-y-2">
         <div className="label-eyebrow">Care ledger</div>
-        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver">Your horse's care</h1>
+        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><FeatureHomeTitle>Your horse's care</FeatureHomeTitle></h1>
       </header>
 
       {/* care_status banner */}
@@ -234,12 +245,12 @@ export default function OwnerCareLedger() {
       ) : null}
 
       {drawerOpen ? (
-        <OwnerRequestDrawer horseId={horseId} onClose={() => setDrawerOpen(false)} onSaved={() => { setDrawerOpen(false); refetch(); }} />
+        <OwnerRequestDrawer horseId={horseId} onClose={() => setDrawerOpen(false)} onSaved={() => { setDrawerOpen(false); setRequestNotice("Your request is recorded in the care ledger. A separate staff notification was not sent."); refetch(); }} />
       ) : null}
 
       {transferOpen ? (
         <PassportTransferDrawer
-          horseId={horseId}
+          key={horseId} horseId={horseId}
           onClose={() => setTransferOpen(false)}
         />
       ) : null}
@@ -291,6 +302,16 @@ function PassportTransferDrawer({ horseId, onClose }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
 
+  const editor = useCareEditor({ name: "transfer", subjectId: horseId,
+    form: { newOwnerUserId, destinationBarnId, categories: Array.from(categories), createdId: created?.id || null },
+    setForm: saved => { setNewOwnerUserId(saved.newOwnerUserId || ""); setDestinationBarnId(saved.destinationBarnId || ""); setCategories(new Set(saved.categories || [])); setCreated(saved.createdId ? { id: saved.createdId } : null); setPreview(null); },
+    label: "Horse passport transfer", onSuccess: async (result, action) => {
+      if (action === "cancel") { onClose(); return; }
+      setCreated(result);
+      const current = editor.capture();
+      try { const response = await api.get(`/horse-transfers/${result.id}/export-preview`, editor.requestConfig); if (current()) setPreview(response.data); }
+      catch { if (current()) setError("The transfer was created. Its current preview could not be loaded; retry the preview below."); }
+    }, onLock: () => { setCreated(null); setPreview(null); } });
   const toggle = (value) => {
     const next = new Set(categories);
     if (next.has(value)) next.delete(value);
@@ -299,6 +320,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
   };
 
   const createTransfer = async () => {
+    if (editor.disabled) return;
     setError(null);
     setPreview(null);
     if (!newOwnerUserId.trim()) {
@@ -307,15 +329,14 @@ function PassportTransferDrawer({ horseId, onClose }) {
     }
     setSaving(true);
     try {
-      const response = await api.post("/horse-transfers", {
+      const response = await editor.execute("create", {
         horse_id: horseId,
         new_owner_user_id: newOwnerUserId.trim(),
         destination_barn_id: destinationBarnId.trim() || null,
         categories: Array.from(categories),
       });
-      setCreated(response.data);
-      const exportResponse = await api.get(`/horse-transfers/${response.data.id}/export-preview`);
-      setPreview(exportResponse.data);
+      if (!response) return;
+
     } catch (e) {
       setError(e?.response?.data?.detail || "Could not start transfer.");
     } finally {
@@ -323,12 +344,18 @@ function PassportTransferDrawer({ horseId, onClose }) {
     }
   };
 
+  const reloadPreview = async () => {
+    if (!created?.id || editor.locked) return;
+    const current = editor.capture();
+    try { const response = await api.get(`/horse-transfers/${created.id}/export-preview`, editor.requestConfig); if (current()) setPreview(response.data); }
+    catch { if (current()) setError("The transfer preview is unavailable in the current context."); }
+  };
   const cancelTransfer = async () => {
-    if (!created?.id) return;
+    if (!created?.id || editor.disabled) return;
     setSaving(true);
     setError(null);
     try {
-      await api.post(`/horse-transfers/${created.id}/cancel`, {});
+      if (!await editor.execute("cancel", { transfer_id: created.id })) return;
       onClose();
     } catch (e) {
       setError(e?.response?.data?.detail || "Could not cancel transfer.");
@@ -339,7 +366,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-stretch justify-end" data-testid="horse-passport-transfer-drawer">
-      <div className="flex-1 bg-equine-black/70 backdrop-blur-sm" onClick={onClose} />
+      <div className="flex-1 bg-equine-black/70 backdrop-blur-sm" onClick={() => editor.guardLeave(onClose)} />
       <div className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 flex flex-col">
         <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 flex items-start justify-between gap-4">
           <div className="min-w-0">
@@ -348,8 +375,8 @@ function PassportTransferDrawer({ horseId, onClose }) {
           </div>
           <button
             type="button"
-            onClick={onClose}
-            disabled={saving}
+            onClick={() => editor.guardLeave(onClose)}
+            disabled={saving || editor.disabled}
             aria-label="Close"
             data-testid="horse-passport-transfer-close"
             className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-platinum/65 hover:text-equine-silver hover:bg-equine-silver/10 disabled:opacity-40"
@@ -358,12 +385,14 @@ function PassportTransferDrawer({ horseId, onClose }) {
           </button>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 pb-6 space-y-4">
+          <CareEditorStatus editor={editor} />
+          {created?.id && !preview && <button type="button" className="btn-secondary" disabled={editor.locked} onClick={reloadPreview}>Load current transfer preview</button>}
           <label className="block">
             <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">New owner user ID</span>
             <input
               value={newOwnerUserId}
               onChange={(e) => setNewOwnerUserId(e.target.value)}
-              disabled={Boolean(created)}
+              disabled={(Boolean(created)) || editor.busy || editor.pending || editor.locked}
               data-testid="horse-passport-transfer-new-owner"
               className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none disabled:opacity-60"
             />
@@ -373,7 +402,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
             <input
               value={destinationBarnId}
               onChange={(e) => setDestinationBarnId(e.target.value)}
-              disabled={Boolean(created)}
+              disabled={(Boolean(created)) || editor.busy || editor.pending || editor.locked}
               data-testid="horse-passport-transfer-destination-barn"
               className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none disabled:opacity-60"
             />
@@ -390,7 +419,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
                     type="checkbox"
                     checked={categories.has(category.value)}
                     onChange={() => toggle(category.value)}
-                    disabled={Boolean(created)}
+                    disabled={(Boolean(created)) || editor.busy || editor.pending || editor.locked}
                     data-testid={`horse-passport-transfer-category-${category.value}`}
                   />
                   <span className="text-[13px] text-equine-silver/85">{category.label}</span>
@@ -440,7 +469,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
             <button
               type="button"
               onClick={cancelTransfer}
-              disabled={saving}
+              disabled={saving || editor.disabled}
               data-testid="horse-passport-transfer-cancel"
               className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-platinum/55 px-4 py-2 hover:text-equine-silver disabled:opacity-40"
             >
@@ -450,7 +479,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
           <button
             type="button"
             onClick={created ? onClose : createTransfer}
-            disabled={saving}
+            disabled={saving || editor.disabled}
             data-testid="horse-passport-transfer-submit"
             className="min-h-11 text-[12px] tracking-[0.18em] uppercase bg-equine-silver/15 hover:bg-equine-silver/25 text-equine-silver border border-equine-silver/25 px-5 py-2 rounded disabled:opacity-40"
           >
@@ -462,60 +491,69 @@ function PassportTransferDrawer({ horseId, onClose }) {
   );
 }
 
-function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
-  const { user } = useAuth();
-  const draftKey = buildHorseOpsDraftKey({
-    userId: user?.id || user?.email,
-    horseId,
-    form: "owner-request",
-  });
+export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
   const [type, setType]       = useState("question");
   const [contact, setContact] = useState("app");
   const [message, setMessage] = useState("");
   const [saving, setSaving]   = useState(false);
   const [error, setError]     = useState(null);
-  const [draftRestored, setDraftRestored] = useState(false);
-  const [draftReady, setDraftReady] = useState(false);
+  const [submission, setSubmission] = useState(null);
+  const gate = useRef(false);
+  const scope = useOperationalContext(() => { setMessage(""); setSubmission(null); setSaving(false); onClose(); });
+  const firstHorse = useRef(horseId), currentHorse = useRef(horseId); currentHorse.current = horseId;
+  const locked = scope.locked || firstHorse.current !== horseId;
+  const lock = scope.lock;
+  useEffect(() => { if (firstHorse.current !== horseId) lock(); }, [horseId, lock]);
+  const capture = () => { const current = scope.capture(), capturedHorse = horseId; return () => current() && currentHorse.current === capturedHorse && firstHorse.current === capturedHorse; };
+  const recovery = useProtectedDraft({ adapter: "owner_request", subjectId: horseId, enabled: !locked,
+    value: { request_type: type, preferred_contact: contact, message, submission }, label: "Owner request",
+    onRestore: (value) => { if (locked) return; setType(value.request_type || "question"); setContact(value.preferred_contact || "app"); setMessage(value.message || ""); setSubmission(value.submission || null); },
+    onLock: scope.lock,
+    onSubmit: () => save(), onDiscard: () => { setType("question"); setContact("app"); setMessage(""); } });
+  const close = () => recovery.guardLeave(onClose);
 
-  useEffect(() => {
-    const draft = loadHorseOpsDraft(draftKey);
-    if (!draft) { setDraftReady(true); return; }
-    if (draft.type) setType(draft.type);
-    if (draft.contact) setContact(draft.contact);
-    if (typeof draft.message === "string") setMessage(draft.message);
-    setDraftRestored(true);
-    setDraftReady(true);
-  }, [draftKey]);
-
-  useEffect(() => {
-    if (!draftReady) return;
-    if (type !== "question" || contact !== "app" || message.trim()) {
-      saveHorseOpsDraft(draftKey, { type, contact, message });
-    } else {
-      clearHorseOpsDraft(draftKey);
-    }
-  }, [draftKey, draftReady, type, contact, message]);
-
+  const finish = async (current) => {
+    if (!current()) return false;
+    await recovery.complete(); if (!current()) return false; setSubmission(null); onSaved(); return true;
+  };
   const save = async () => {
+    if (locked || gate.current || !recovery.ready) return false;
+    const current = capture();
     setError(null);
-    if (!message.trim()) { setError("Please add a short message."); return; }
-    if (message.length > 1000) { setError("Message too long."); return; }
-    setSaving(true);
+    if (!submission && !message.trim()) { setError("Please add a short message."); return false; }
+    if (!submission && message.length > 1000) { setError("Message too long."); return false; }
+    gate.current = true; setSaving(true); let submitted = false;
     try {
-      await api.post(`/horse-ledger/${horseId}/owner-service-requests`, {
-        request_type: type, message, preferred_contact: contact,
-      });
-      clearHorseOpsDraft(draftKey);
-      onSaved();
+      if (submission) {
+        if (!submission.request_id) { setError("This older request has no confirmation reference. Review your request history; it will not be sent again automatically."); return false; }
+        const { data: receipt } = await api.get(`/horse-ledger/${horseId}/owner-service-requests/create-receipts/${encodeURIComponent(submission.request_id)}`, scope.requestConfig);
+        if (!current()) return false;
+        if (receipt.state === "complete" && receipt.request) return await finish(current);
+        setError("The request outcome is still unknown. Keep this reference and check again; another request was not sent."); return false;
+      }
+      const body = { request_type: type, message, preferred_contact: contact };
+      const request_id = globalThis.crypto?.randomUUID?.() || `request-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const pending = { state: "unknown", request_id, body };
+      await recovery.preserve({ request_type: type, preferred_contact: contact, message, submission: pending });
+      if (!current()) return false;
+      setSubmission(pending); submitted = true;
+      const response = await api.post(`/horse-ledger/${horseId}/owner-service-requests`, { ...body, request_id }, scope.requestConfig);
+      if (!current()) return false;
+      if (!response.data?.ok || !response.data?.id || response.data?.request_created !== true) throw new Error("The request needs a verified receipt before it can be cleared.");
+      return await finish(current);
     } catch (e) {
-      setError(e?.response?.data?.detail || "Could not send your request.");
-    } finally { setSaving(false); }
+      if (!current()) return false;
+      const code = e?.response?.status;
+      if (!submission && (!submitted || (code && code >= 400 && code < 500 && ![408,409,429].includes(code)))) setSubmission(null);
+      setError(e?.response?.data?.detail || (!submitted && !submission ? (e.message || "Private recovery is unavailable. No request was sent.") : "The request outcome needs confirmation. Check this request before sending again."));
+    } finally { gate.current = false; if (current()) setSaving(false); }
+    return false;
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-stretch justify-end" data-testid="owner-request-drawer">
-      <div className="flex-1 bg-equine-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 flex flex-col">
+      <div className="flex-1 bg-equine-black/70 backdrop-blur-sm" onClick={close} />
+      <div onKeyDown={(event) => { if (event.key === "Escape") close(); }} className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 flex flex-col">
         <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 flex items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="label-eyebrow text-equine-platinum/55">Ask the barn</div>
@@ -523,8 +561,8 @@ function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
           </div>
           <button
             type="button"
-            onClick={onClose}
-            disabled={saving}
+            onClick={close}
+            disabled={saving || locked || !recovery.ready}
             aria-label="Close"
             data-testid="owner-request-drawer-close"
             className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-platinum/65 hover:text-equine-silver hover:bg-equine-silver/10 disabled:opacity-40"
@@ -533,14 +571,9 @@ function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
           </button>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 pb-6 space-y-3">
-          {draftRestored ? (
-            <div
-              data-testid="owner-request-draft-restored"
-              className="text-[12.5px] text-equine-platinum/70 border border-equine-silver/20 bg-equine-silver/5 px-3 py-2 rounded"
-            >
-              Draft restored on this device.
-            </div>
-          ) : null}
+          <RecoveryStatus recovery={recovery} />
+          {submission && <div role="alert" className="text-sm text-equine-clay">The request outcome needs confirmation. Check this saved request; it will not send automatically.</div>}
+          <fieldset disabled={saving || locked || Boolean(submission)} className="space-y-3">
           <label className="block">
             <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">Type</span>
             <select
@@ -579,6 +612,7 @@ function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
             />
             <div className="text-[11px] text-equine-platinum/45 mt-1">{message.length}/1000</div>
           </label>
+          </fieldset>
           {error ? (
             <div
               data-testid="owner-request-error"
@@ -591,8 +625,8 @@ function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
         <footer className="shrink-0 px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] border-t border-equine-silver/10 flex justify-end gap-2">
           <button
             type="button"
-            onClick={onClose}
-            disabled={saving}
+            onClick={close}
+            disabled={saving || locked || !recovery.ready}
             data-testid="owner-request-cancel"
             className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-platinum/55 px-4 py-2 hover:text-equine-silver"
           >
@@ -601,11 +635,11 @@ function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
           <button
             type="button"
             onClick={save}
-            disabled={saving}
+            disabled={saving || locked || !recovery.ready}
             data-testid="owner-request-submit"
             className="min-h-11 text-[12px] tracking-[0.18em] uppercase bg-equine-silver/15 hover:bg-equine-silver/25 text-equine-silver border border-equine-silver/25 px-5 py-2 rounded disabled:opacity-40"
           >
-            {saving ? "Sending…" : "Send"}
+            {saving ? "Working…" : submission ? "Check saved request" : "Send"}
           </button>
         </footer>
       </div>

@@ -1,5 +1,5 @@
 // G1 A9: the section renders what the API permits and drives the
-// intent → PUT → confirm flow without sending bytes through the API.
+// protected original bytes → explicit registered attachment command.
 import React from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 
@@ -7,8 +7,11 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), delete:
 jest.mock("../lib/uploads", () => ({ sha256Hex: jest.fn(), putToIntent: jest.fn() }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 
+jest.mock("../context/AuthContext",()=>({useAuth:()=>({user:{id:"author",barn_id:"barn",role:"barn_manager"}})}));
+jest.mock("../hooks/useProtectedDraft",()=>({__esModule:true,default:()=>({ready:true,status:"ready",preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true)})}));
+jest.mock("../hooks/usePrivateAttachments",()=>({__esModule:true,default:()=>{const React=require("react");const [files,setFiles]=React.useState([]);return {files,ready:true,busy:false,draftId:"private-draft",sync:async()=>true,clearDisplay:()=>setFiles([]),preserve:async file=>{const value={attachment_id:"private-file",name:file.name,state:"ready"};setFiles([value]);return value;}};}}));
 import { api } from "../lib/api";
-import { putToIntent, sha256Hex } from "../lib/uploads";
+
 import HorseDocumentsSection from "./HorseDocumentsSection";
 
 const doc = { id: "hdoc_1", kind: "coggins_eia", kind_label: "Coggins / EIA result", title: "Coggins 2026", status: "uploaded",
@@ -40,25 +43,16 @@ test("the facility sees the list without the form or remove; a provider gets the
   expect(screen.queryByTestId("horse-documents-archive-hdoc_1")).toBeNull();
 });
 
-test("adding a file mints an intent, PUTs to storage, confirms with size and digest, then reloads", async () => {
-  // CRA resets mock implementations before each test, so set them here.
-  sha256Hex.mockResolvedValue("b".repeat(64)); putToIntent.mockResolvedValue(undefined);
-  api.get.mockResolvedValue(listing({ items: [] }));
-  api.post.mockResolvedValueOnce({ data: { document: { id: "hdoc_2", horse_name: "Paper" }, upload: { upload_url: "https://r2/put", upload_method: "PUT", mime_type: "application/pdf" } } })
-          .mockResolvedValueOnce({ data: { id: "hdoc_2", status: "uploaded" } });
-  render(<HorseDocumentsSection horseId="h1" />);
-  await screen.findByTestId("horse-documents-empty");
-  const file = new File(["%PDF"], "coggins.pdf", { type: "application/pdf" });
-  fireEvent.change(screen.getByTestId("horse-documents-file"), { target: { files: [file] } });
-  fireEvent.change(screen.getByTestId("horse-documents-issuer"), { target: { value: "State Lab" } });
+test("selected original file stays private until explicit attach and reload",async()=>{
+  api.get.mockResolvedValue(listing({items:[]}));
+  api.post.mockImplementation(async(path,body)=>({data:{state:"completed",request_id:body.request_id,adapter:"document_editor_upload",action:"attach",result:{id:"hdoc_2",status:"uploaded"}}}));
+  render(<HorseDocumentsSection horseId="h1"/>);await screen.findByTestId("horse-documents-empty");
+  fireEvent.change(screen.getByTestId("horse-documents-file"),{target:{files:[new File(["%PDF"],"coggins.pdf",{type:"application/pdf"})]}});
+  await screen.findByText(/coggins.pdf/);expect(api.post).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByTestId("horse-documents-issuer"),{target:{value:"State Lab"}});
   fireEvent.click(screen.getByTestId("horse-documents-upload"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
-  expect(api.post.mock.calls[0][0]).toBe("/horses/h1/documents/upload-intent");
-  expect(api.post.mock.calls[0][1]).toMatchObject({ kind: "coggins_eia", filename: "coggins.pdf", mime_type: "application/pdf", issuer: "State Lab" });
-  expect(putToIntent).toHaveBeenCalled();
-  expect(api.post.mock.calls[1][0]).toBe("/horses/h1/documents/hdoc_2/confirm");
-  expect(api.post.mock.calls[1][1]).toMatchObject({ sha256: "b".repeat(64), byte_size: file.size });
-  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith("/editor-commands/document_editor_upload/attach",expect.objectContaining({data:expect.objectContaining({kind:"coggins_eia",issuer:"State Lab",private_draft_id:"private-draft",private_attachment_id:"private-file"})}),expect.objectContaining({_expectedUser:"author",_expectedBarn:"barn"})));
+  await waitFor(()=>expect(api.get).toHaveBeenCalledTimes(2));
 });
 
 test("a 404 from the API renders nothing (the viewer may not see this horse)", async () => {

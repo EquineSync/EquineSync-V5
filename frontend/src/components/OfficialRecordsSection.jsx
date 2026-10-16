@@ -43,7 +43,7 @@ export default function OfficialRecordsSection({ refreshKey }) {
               {rows.length === 0 ? (
                 <div className="text-[13px] text-equine-inkSoft py-4" data-testid={`ai-official-records-empty-${lane}`}>{empty}</div>
               ) : rows.map((r) => (
-                <div key={r.id} className="py-3 hairline" data-testid={`ai-official-record-${r.id}`}>
+                <div key={r.id} id={`ai-official-record-${r.id}`} className="py-3 hairline" data-testid={`ai-official-record-${r.id}`}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-equine-ink truncate">{r.name}</div>
