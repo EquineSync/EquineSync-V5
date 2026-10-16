@@ -123,8 +123,8 @@ class _Collection:
                 row.update((update or {}).get("$set", {}))
                 for field, increment in (update or {}).get("$inc", {}).items():
                     row[field] = row.get(field, 0) + increment
-                return type("UpdateResult", (), {"matched_count": 1})()
-        return type("UpdateResult", (), {"matched_count": 0})()
+                return type("UpdateResult", (), {"matched_count": 1, "acknowledged": True})()
+        return type("UpdateResult", (), {"matched_count": 0, "acknowledged": True})()
 
     async def count_documents(self, query):
         return len([row for row in self.rows if _matches(row, query or {})])
