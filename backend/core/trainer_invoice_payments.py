@@ -75,7 +75,7 @@ async def checkout(db, user, row, body, request, *, payment_guard, client=None):
         params = {'mode':'payment','payment_method_types':psf.STRIPE_PAYMENT_METHOD_TYPES[rail],
             'line_items':[{'price_data':{'currency':'usd','product_data':{'name':f"{prog['name']} — agreement invoice"},'unit_amount':charge['amount_cents']},'quantity':1}],
             'payment_intent_data':{'application_fee_amount':charge['application_fee_cents'],'transfer_data':{'destination':account},'metadata':metadata},
-            'metadata':metadata,'success_url':base+'/billing/my-bills?payment=checking','cancel_url':base+'/billing/my-bills'}
+            'metadata':metadata,'success_url':base+'/my-bills?payment=checking','cancel_url':base+'/my-bills'}
         if rail == psf.RAIL_BANK_TRANSFER:
             params.update(custom_text={'submit':{'message':psf.ach_authorisation_text('This payment')}},payment_method_options=dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS))
         result = client(os.environ.get('STRIPE_API_KEY')).v1.checkout.sessions.create(params=params, options={'idempotency_key':'trainer-agreement-checkout:'+claim['id']})
