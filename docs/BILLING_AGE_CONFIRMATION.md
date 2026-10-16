@@ -1,0 +1,17 @@
+# Ordinary billing age confirmation
+
+Policy identifier: `billing-age-self-declaration-v1`.
+
+On 16 October 2026 the Founder approved authenticated, user-confirmed date of birth for ordinary billing age eligibility, with an explicit accuracy attestation, audit provenance and conflicting age evidence held for review. The saved decision is `EquineSync-next04-production-20261015/Reviews/Adult_Payer_Verification_Decision.md` in the release evidence packet. This selects the narrow assurance question documented in `Non_Rider_Adult_Evidence_Authority_Review.md`; QR-009 adult payer coverage and all separate financial, guardian and safeguarding rules remain controlling.
+
+An owner or parent account with missing/null age evidence can complete this step from Billing. The existing server-side rider age calculation evaluates the entered date. Known minor, explicit unknown, invalid/future or contradictory identity evidence cannot be overridden. A vulnerable/protected adult is not treated as a minor merely because of that designation; a parent's child's age is not the parent's age. Existing minor-to-adult transitions still require their governed review.
+
+The resulting immutable `billing_age_confirmations` record is the durable audit event and exact-request receipt: authenticated actor, current context, time, policy version, self-declared method, derived adult band and explicit accuracy attestation. It stores no date of birth or date-of-birth hash, does not change `users.minor_status`, and is not legal identity verification. It grants no relationship, guardian permission, protected-participant eligibility, role, invoice, historical disclosure or payment authority. Every action still rechecks current context, account, identity conflicts and its own financial relationships. New role contexts do not inherit an owner/parent self-declaration as operating-adult authority.
+
+An independently issued historical disclosure grant retains its exact-record read scope after membership ends. For that read alone, the server checks the declaration from the granted record's facility and fresh account/age conflicts; neither the grant nor its age check creates membership, current-facility payer eligibility, or payment authority. Revoked grants and changed invoice identity remain unavailable.
+
+`GET /billing/age-eligibility` exposes safe eligibility/setup state. `POST /billing/age-confirmation` explicitly submits the declaration; `GET /billing/age-confirmation/receipts/{request_id}` reconciles an interrupted outcome. Current eligibility can become blocked even when the historical receipt remains completed. A repeat of the exact request rechecks current evidence and returns the same semantic adult-confirmation result; it never edits a stored birthdate. Conflicting/revoked prior declarations require review instead of replacement.
+
+Only the existing encrypted private recovery adapter may temporarily retain unfinished DOB input. It is author/context/policy bound, the checkbox is cleared when restoring an unfinished form, an unknown result is checked without automatic resubmission, and verified completion uses the existing protected completion mechanism. Official responses and invoice operators never receive the DOB. No production backfill is authorized or performed by this feature.
+
+The connected tests cover real owner/guardian signup and invite acceptance through confirmation, payer discovery and a synthetic invoice draft, plus denied and interrupted cases. Test execution and deployment claims belong to their separate evidence receipts.

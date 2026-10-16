@@ -7,7 +7,7 @@ import hashlib
 import json
 from datetime import date
 from fastapi import HTTPException
-from core import billing_access, billing_responsibility as br, trainer_billing_authority as tba
+from core import billing_access, billing_age, billing_responsibility as br, trainer_billing_authority as tba
 from core.tenancy import barn_filter, resolve_barn_id
 
 COLLECTION = 'financial_disclosure_grants'
@@ -39,7 +39,7 @@ async def grant(db, user, invoice_id, body):
     # A former payer can be named after facility membership ended. The
     # explicit historical grant, not current membership, supplies read scope.
     recipient = await db.users.find_one({'id': body['recipient_id']}, {'_id': 0})
-    if not recipient or recipient.get('minor_status') != 'adult' or recipient.get('disabled') or recipient.get('status') in {'deleted', 'disabled', 'suspended'} or recipient.get('account_status') in {'deleted', 'disabled', 'suspended'}:
+    if not recipient or not await billing_age.eligible(db, {**recipient, 'barn_id': row['barn_id']}, require_context=False):
         raise HTTPException(409, 'Choose an available verified adult account')
     if not body.get('confirmed') or not body.get('source_reference', '').strip() or len(body.get('reason', '').strip()) < 3:
         raise HTTPException(422, 'Review and confirm the source of this exact historical disclosure')
@@ -80,17 +80,25 @@ async def revoke(db, user, grant_id, *, revision, reason, request_id=None):
 async def historical_invoices(db, user):
     billing_access.require_not_minor(user)
     actor = await db.users.find_one({'id': user['id']}, {'_id': 0})
-    if not actor or actor.get('minor_status') != 'adult' or actor.get('disabled') or actor.get('status') in {'deleted', 'disabled', 'suspended'} or actor.get('account_status') in {'deleted', 'disabled', 'suspended'}:
+    if not billing_age.available(actor) or await billing_age.age_conflict(db, actor):
         raise HTTPException(403, 'Historical financial access unavailable')
     day = date.today().isoformat()
     grants = await db[COLLECTION].find({'recipient_id': user['id'], 'status': 'active',
         '$or': [{'effective_through': None}, {'effective_through': {'$gte': day}}]}, {'_id': 0}).to_list(length=1000)
     results, seen = [], set()
+    age_by_barn = {resolve_barn_id(user): await billing_age.eligible(db, user, require_context=False)}
     for item in grants:
+        if item['barn_id'] not in age_by_barn:
+            age_by_barn[item['barn_id']] = await billing_age.eligible(
+                db, {**actor, 'barn_id': item['barn_id']}, require_context=False)
+        if not age_by_barn[item['barn_id']]:
+            continue
         key = (item['barn_id'], item['invoice_id'])
         if key in seen: continue
         row = await db.invoices.find_one({'id': item['invoice_id'], 'barn_id': item['barn_id']}, {'_id': 0})
         if not row or row.get('status') == 'draft' or identity(row) != item['identity_hash']: continue
         seen.add(key)
         results.append({k: row.get(k) for k in ('id', 'barn_id', 'invoice_number', 'owner_id', 'currency', 'total', 'status', 'due_date', 'items', 'issued_at', 'sent_at', 'created_at', 'issuer_kind', 'trainer_program_id') } | {'historical_read_only': True, 'payment_authority': False, 'disclosure_id': item['id']})
+    if not any(age_by_barn.values()):
+        raise HTTPException(403, 'Historical financial access unavailable')
     return results

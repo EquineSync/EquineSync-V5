@@ -16,8 +16,8 @@ jest.mock("../lib/protectedDraftJournal", () => ({
   },
 }));
 let controls;
-function Form({ resetToken = 0 }) {
-  const [value, setValue] = useState({ text: "" });
+function Form({ resetToken = 0, initialValue = { text: "" } }) {
+  const [value, setValue] = useState(initialValue);
   const [outcome, setOutcome] = useState("");
   controls = useProtectedDraft({ adapter: "ai_intake", resetToken, value, onRestore: setValue, onLock: () => setValue({ text: "" }) });
   return <><input aria-label="Private input" value={value.text} onChange={(e) => setValue({ text: e.target.value })} />
@@ -25,6 +25,12 @@ function Form({ resetToken = 0 }) {
     <button onClick={async () => { try { await controls.preserve(value); setOutcome("durable"); } catch { setOutcome("blocked"); } }}>Submit</button></>;
 }
 beforeEach(() => { mockSessions.length = 0; mockOpen = async () => ({ restored: false }); });
+test("an unresolved billing confirmation can be privately flushed but cannot be discarded", async () => {
+  render(<Form initialValue={{ text: "", pendingConfirmation: { request_id: "existing-request", state: "unknown" } }} />);
+  await screen.findByText("ready");
+  await expect(controls.flush()).resolves.toBe(true);
+  await expect(controls.discard()).rejects.toThrow(/unresolved outcome/);
+});
 test("preserve fails closed before the current key is authorized", async () => {
   mockOpen = () => new Promise(() => {});
   render(<Form />);
