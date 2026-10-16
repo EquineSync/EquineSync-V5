@@ -205,6 +205,19 @@ def _register_action(router, db, get_current_user, adapter, action, route):
         token = EXPECTED_SOURCE.set(parsed._source_records)
         try:
             result = await route.endpoint(**kwargs)
+        except Exception as error:
+            from core.invoice_financial_commands import InvoiceClaimNotAcquired
+            from core.editor_commands import ManualPaymentNotApplied
+            from core.tenancy import resolve_barn_id
+            if (isinstance(error, InvoiceClaimNotAcquired)
+                    and adapter == 'financial_reconciliation' and action == 'adjust'
+                    and parsed.payload.kind == 'external_payment'):
+                expected = {'actor_id': user['id'], 'barn_id': resolve_barn_id(user),
+                            'invoice_id': parsed.target_id, 'request_id': request_id,
+                            'kind': 'allocation', 'matched_count': 0}
+                if all(error.proof.get(key) == value for key, value in expected.items()) and error.proof.get('claim_id'):
+                    raise ManualPaymentNotApplied(error.proof) from error
+            raise
         finally:
             EXPECTED_SOURCE.reset(token)
             CURRENT_COMMAND.reset(proof_token)
