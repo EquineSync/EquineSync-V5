@@ -280,6 +280,23 @@ jobs:
       - name: Install dependencies
         run: npm ci --legacy-peer-deps
 
+      # Keep brand protection inside this already-required check. The broader
+      # Frontend component tests job is not currently a protected-branch gate.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Check display branding across active source
+        working-directory: .
+        run: python scripts/check_brand_spelling.py --root .
+
+      - name: Verify the brand guard rejects regressions
+        working-directory: .
+        run: python -m unittest discover -s scripts/tests -p 'test_brand_spelling.py'
+
+      - name: Verify rendered logo naming and capitalization
+        run: CI=true npm test -- --watchAll=false --ci --runInBand --runTestsByPath src/components/Logo.test.jsx
+
       - name: Build
         run: npm run build
 
@@ -291,8 +308,8 @@ jobs:
             echo "## Frontend build"
             echo
             if [ "${{ job.status }}" = "success" ]; then
-              echo "**PASS** — \`npm run build\` produced a bundle."
+              echo "**PASS** — display-brand guard, guard regression tests, rendered logo tests and production build passed."
             else
-              echo "**FAIL** — the frontend does not build. See the job log."
+              echo "**FAIL** — a required brand protection or frontend build step failed. See the job log."
             fi
           } >> "$GITHUB_STEP_SUMMARY"

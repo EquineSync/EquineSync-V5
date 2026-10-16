@@ -5,6 +5,20 @@
 >
 > Product naming lock: the product brand is **EquineSync**. Always display it as one word with a capital **E** and capital **S**, with no space or hyphen, including logos, app names, notifications and exported copy. Do not apply uppercase/lowercase text transforms to the brand. Hyphens remain only within literal web and email addresses, such as `equine-sync.com` and `support@equine-sync.com`; they are not an alternate display-name style. Preserve historical asset filenames for traceability, but do not use their spelling as displayed branding. Founder clarification: 2026-10-16.
 
+## Naming regression protection
+
+Use the shared `frontend/src/components/Logo.jsx` for application wordmarks. Its text remains contiguous even when the two parts use different colors, and its explicit case reset prevents an ancestor's text transform from changing the name. The tagline may retain its own uppercase treatment. Write other product-name copy exactly as **EquineSync**, including accessibility labels, notification subjects, email text, exports and app display metadata.
+
+The existing required **Frontend build** CI check runs these protections before building the application:
+
+- `python scripts/check_brand_spelling.py --root .` recursively checks supported active frontend and backend source, template text and app display metadata. New files under those source roots are included automatically; the check is not limited to today's screen inventory.
+- `python -m unittest discover -s scripts/tests -p 'test_brand_spelling.py'` verifies that invalid spellings and new nested-file regressions fail while valid addresses and non-display identifiers remain usable.
+- From `frontend`, `CI=true npm test -- --watchAll=false --ci --runInBand --runTestsByPath src/components/Logo.test.jsx` checks exact rendered DOM text, accessible labels, logo variants and the capitalization reset.
+
+Install frontend dependencies first with `npm ci --legacy-peer-deps`; the source guard uses the existing locked JavaScript parser. It fails on parse errors rather than silently dropping supported source. Machine identifiers, resource references and literal addresses are distinguished from display copy; do not add a whole-file spelling waiver to accommodate a new screen. Any necessary parser exception must remain narrow and include a test showing that nearby misspelled display copy still fails.
+
+These checks cover source literals and the shared logo's DOM/style contract. Dynamic or user-supplied text, third-party provider settings, text embedded in images and arbitrary stylesheet effects still need review at their source and appropriate rendered verification. Before releasing a branding change, inspect the affected desktop/mobile surfaces and email/export output where applicable. Preserve the same protections on `main` and `release/production` so subsequent features cannot reintroduce an older wordmark.
+
 ## Brand Identity Overview
 **Positioning:** EquineSync is a refined operational platform for modern equestrian care. The brand should communicate operational clarity, calm authority, precision, sophistication, trust, and elevated equestrian culture.
 
