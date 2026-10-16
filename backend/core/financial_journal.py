@@ -13,6 +13,19 @@ from core import invoice_financial_commands as commands
 VERSION = 'invoice-allocation-ledger-v1'
 MAX_CENTS = 9007199254740991
 KINDS = {'external_payment', 'credit', 'external_refund', 'payment_returned', 'returned_fee', 'returned_fee_payment', 'waive_returned_fee'}
+PAYMENT_EVIDENCE_CONFLICT = 'Payment evidence must identify one unique payment.'
+
+
+def reject_duplicate_payment_reference(invoice, reference):
+    """Reject a known duplicate before claiming a new editor command.
+
+    This is a preflight only. The allocation ledger and invoice CAS still
+    enforce uniqueness if another writer changes the invoice after review.
+    """
+    entries = (invoice.get('financial_ledger') or {}).get('entries', [])
+    if any(entry.get('kind') in {'external_payment', 'processor_payment'}
+           and entry.get('evidence_reference') == reference for entry in entries):
+        raise HTTPException(409, PAYMENT_EVIDENCE_CONFLICT)
 
 
 def external_payment_metadata(body, *, required=False):
@@ -55,7 +68,7 @@ def position(row):
         kind = entry.get('kind')
         if kind in {'external_payment', 'processor_payment'}:
             if not entry.get('evidence_reference') or entry['evidence_reference'] in references:
-                raise ValueError('Payment evidence must identify one unique payment.')
+                raise ValueError(PAYMENT_EVIDENCE_CONFLICT)
             references.add(entry['evidence_reference'])
             payments[entry['id']] = {'amount': value, 'returned': 0, 'refunded': 0}
             paid += value
