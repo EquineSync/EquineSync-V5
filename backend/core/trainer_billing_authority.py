@@ -350,7 +350,8 @@ async def can_discover_workspace(db, user):
     This is deliberately separate from invoice read, issue and payment rights.
     The workspace rechecks the same authority before returning any terms.
     """
-    if user.get('minor_status') != 'adult':
+    from core.billing_age import eligible
+    if not await eligible(db, user):
         return False
     try:
         await current_actor(db, user)
