@@ -115,7 +115,7 @@ def test_brand_authority_and_current_frontend_copy_use_equinesync():
     brand = _read(BRAND_GUIDE)
     assert "Product naming lock: the product brand is **EquineSync**." in brand
 
-    disallowed = ["Equine Sync", "Equine·Sync", "Equine.Sync"]
+    disallowed = ["Equine Sync", "Equine·Sync", "Equine.Sync", "Equine-Sync", ">Equine-<"]
     for path in list((FRONTEND / "pages").glob("*.jsx")) + list((FRONTEND / "components").glob("*.jsx")):
         text = _read(path)
         for phrase in disallowed:

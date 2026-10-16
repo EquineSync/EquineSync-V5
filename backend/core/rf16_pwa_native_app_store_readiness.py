@@ -37,7 +37,7 @@ SOURCE_CHECKS: tuple[SourceCheck, ...] = (
         "web_manifest",
         "Web/PWA manifest metadata",
         "frontend/public/manifest.json",
-        ("Equine-Sync", "standalone", "theme_color", "icon-512.png"),
+        ("EquineSync", "standalone", "theme_color", "icon-512.png"),
         "Web manifest remains available for web/PWA metadata evidence.",
     ),
     SourceCheck(
