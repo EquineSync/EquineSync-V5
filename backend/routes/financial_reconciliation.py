@@ -12,7 +12,13 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
 
 
-class AdjustmentIn(Strict):
+class ExternalPaymentMetadata(Strict):
+    # Optional on input so old completed requests and historical evidence remain readable/replayable.
+    payment_method: Optional[Literal['cash', 'check', 'external']] = None
+    received_date: Optional[str] = Field(None, pattern=r'^\d{4}-\d{2}-\d{2}$')
+
+
+class AdjustmentIn(ExternalPaymentMetadata):
     request_id: str = Field(min_length=8, max_length=128)
     kind: Literal['external_payment', 'credit', 'external_refund', 'payment_returned', 'returned_fee', 'returned_fee_payment', 'waive_returned_fee']
     amount_cents: int = Field(gt=0, le=journal.MAX_CENTS, strict=True)
@@ -23,7 +29,7 @@ class AdjustmentIn(Strict):
     confirmed: bool
 
 
-class ReconciliationEntry(Strict):
+class ReconciliationEntry(ExternalPaymentMetadata):
     id: str = Field(min_length=1, max_length=128)
     kind: Literal['external_payment', 'credit', 'external_refund', 'payment_returned', 'returned_fee', 'returned_fee_payment', 'waive_returned_fee']
     amount_cents: int = Field(gt=0, le=journal.MAX_CENTS, strict=True)

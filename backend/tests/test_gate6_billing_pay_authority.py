@@ -182,7 +182,7 @@ def test_gate6_cross_barn_invoice_pay_still_404_without_mutation(client, isolate
     assert isolated_app_database.invoices.find_one({"id": "invoice-other-barn"})["status"] == "open"
 
 
-def test_gate6_admin_and_manager_retain_bookkeeping_mark_paid(client, isolated_app_database):
+def test_gate6_admin_and_manager_must_use_reviewed_payment_evidence(client, isolated_app_database):
     _seed_billing_authority_fixture(isolated_app_database)
 
     admin_response = client.post(
@@ -194,12 +194,11 @@ def test_gate6_admin_and_manager_retain_bookkeeping_mark_paid(client, isolated_a
         headers=_auth_headers("billing_manager", "barn_manager"),
     )
 
-    assert admin_response.status_code == 200, admin_response.text
-    assert admin_response.json()["status"] == "paid"
-    assert manager_response.status_code == 200, manager_response.text
-    assert manager_response.json()["status"] == "paid"
-    assert isolated_app_database.invoices.find_one({"id": "invoice-owner-one"})["paid_at"]
-    assert isolated_app_database.invoices.find_one({"id": "invoice-manager"})["paid_at"]
+    assert admin_response.status_code == 409, admin_response.text
+    assert manager_response.status_code == 409, manager_response.text
+    for invoice_id in ("invoice-owner-one", "invoice-manager"):
+        row = isolated_app_database.invoices.find_one({"id": invoice_id})
+        assert row["status"] == "open" and not row.get("paid_at") and not row.get("financial_command")
 
 
 def test_invoice_create_writes_minimal_audit_record(client, isolated_app_database):

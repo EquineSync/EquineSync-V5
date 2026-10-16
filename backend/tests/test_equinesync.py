@@ -116,8 +116,9 @@ def test_invoice_pay(H):
         open_inv = [r_seed.json()]
     iid = open_inv[0]["id"]
     r2 = requests.post(f"{API}/invoices/{iid}/pay", headers=H, timeout=30)
-    assert r2.status_code == 200
-    assert r2.json()["status"] == "paid"
+    assert r2.status_code == 409  # Review method/date/evidence through financial adjustments.
+    rows = requests.get(f"{API}/invoices", headers=H, timeout=30).json()
+    assert next(row for row in rows if row["id"] == iid)["status"] != "paid"
 
 
 # ---- Service request create + approve ----

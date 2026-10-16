@@ -1,3 +1,4 @@
+import { localInvoiceDate } from "../lib/invoiceLocalDate";
 import InvoiceFinancialReview from "../components/InvoiceFinancialReview";
 import { Link } from "react-router-dom";
 import useProtectedDraft from "../hooks/useProtectedDraft";
@@ -20,7 +21,7 @@ import { useAuth } from "../context/AuthContext";
 import InvoiceDraftAttachments from "../components/InvoiceDraftAttachments";
 import InvoiceAttachments, { InvoiceAttachmentReview, invoiceAttachmentList } from "../components/InvoiceAttachments";
 
-const todayIso = () => new Date().toISOString().slice(0, 10);
+const todayIso = localInvoiceDate;
 const isInvoiceDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "") && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 const sendRequestId = () => globalThis.crypto?.randomUUID?.() || `send-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
@@ -85,8 +86,9 @@ const deliveryTone = (inv) => {
   return statusTone(inv.status);
 };
 
-function InvoiceRow({ inv, onPay, onSend, sending, onChanged }) {
+function InvoiceRow({ inv, onSend, sending, onChanged }) {
   const [open, setOpen] = useState(false);
+  const [reviewRequest, setReviewRequest] = useState(0);
   const d = normalizeInvoiceForDisplay(inv);
   const pastDue = isPastDue(inv);
   const labels = d.lines.map((l) => l.label).join(", ");
@@ -118,7 +120,7 @@ function InvoiceRow({ inv, onPay, onSend, sending, onChanged }) {
           </button>
         )}
         {!inv.financial_ledger && inv.status !== "paid" && inv.status !== "draft" && (
-          <button onClick={() => onPay(inv.id)} data-testid={`pay-${inv.id}`} className="btn-secondary !py-1.5 !px-4 text-[12.5px] shrink-0">Mark Paid</button>
+          <button onClick={() => { setOpen(true); setReviewRequest(value => value + 1); }} data-testid={`pay-${inv.id}`} className="btn-secondary !py-1.5 !px-4 text-[12.5px] shrink-0">Record payment</button>
         )}
       </div>
       {open && (
@@ -128,7 +130,7 @@ function InvoiceRow({ inv, onPay, onSend, sending, onChanged }) {
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines} />
           <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel={inv.status === "draft" ? "Draft total" : "Original invoice total"} />
           <InvoiceAttachments invoiceId={inv.id} attachments={inv.attachments} />
-          {inv.status !== "draft" && <InvoiceFinancialReview invoice={inv} onChanged={onChanged} />}
+          {inv.status !== "draft" && <InvoiceFinancialReview invoice={inv} onChanged={onChanged} reviewRequest={reviewRequest} />}
         </div>
       )}
     </div>
@@ -252,11 +254,20 @@ function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh, parentReady = t
 // B4 prep (29 Sep 2026) rewritten to the founder's 30 Sep notes: issue date
 // and due date, quick-add lines, Save draft and Send as separate acts.
 const emptyLine = (placeholder = false) => ({ id: sendRequestId(), description: "", quantity: "1", unit_amount: "", placeholder });
+const payerKey = (payer) => payer.payer_assignment_id || payer.id;
+const validPayerChoices = (data) => Array.isArray(data) && data.every((payer) =>
+  payer && typeof payer.id === "string" && payer.id.trim() &&
+  ["full_name", "email", "reviewed_terms"].every((field) => payer[field] == null || typeof payer[field] === "string") &&
+  (payer.payer_assignment_id == null || (typeof payer.payer_assignment_id === "string" && payer.payer_assignment_id.trim() &&
+    Number.isSafeInteger(payer.payer_assignment_version) && payer.payer_assignment_version > 0))) &&
+  new Set(data.map(payerKey)).size === data.length;
 
 function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
   const user = useAuth()?.user;
   const [open, setOpen] = useState(false);
   const [payers, setPayers] = useState([]);
+  const [payerStatus, setPayerStatus] = useState("idle");
+  const [payerRetry, setPayerRetry] = useState(0);
   const [horses, setHorses] = useState([]);
   const [quickItems, setQuickItems] = useState([]);
   const [form, setForm] = useState({ owner_id: "", horse_id: "", issue_date: todayIso(), due_date: "", notes: "" });
@@ -285,8 +296,21 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
 
   const loadQuick = () => api.get("/invoices/quick-items").then((r) => setQuickItems(Array.isArray(r.data) ? r.data : [])).catch(() => setQuickItems([]));
   useEffect(() => {
+    let current = true;
+    setPayers([]);
+    setPayerStatus(open ? "loading" : "idle");
+    if (open) {
+      api.get("/invoices/payers").then(({ data }) => {
+        if (!current) return;
+        if (!validPayerChoices(data)) { setPayerStatus("error"); return; }
+        setPayers(data);
+        setPayerStatus("ready");
+      }).catch(() => { if (current) setPayerStatus("error"); });
+    }
+    return () => { current = false; };
+  }, [open, catalogVersion, payerRetry, user?.id, user?.barn_id]);
+  useEffect(() => {
     if (!open) return;
-    api.get("/invoices/payers").then((r) => setPayers(Array.isArray(r.data) ? r.data : [])).catch(() => setPayers([]));
     api.get("/horses").then((r) => setHorses(Array.isArray(r.data) ? r.data : [])).catch(() => setHorses([]));
     loadQuick();
   }, [open, catalogVersion]);
@@ -294,9 +318,14 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
   const ownerHorses = horses.filter((h) => form.payer_assignment_id ? h.id === form.horse_id : !form.owner_id || h.owner_id === form.owner_id || h.primary_owner_id === form.owner_id || (h.owner_user_ids || []).includes(form.owner_id));
   const lineResults = lines.map(validateInvoiceDraftLine);
   const subtotal = invoiceDraftSubtotal(lineResults);
+  const selectedPayerKey = form.payer_assignment_id || form.owner_id;
+  const selectedPayer = payers.find((payer) => payerKey(payer) === selectedPayerKey);
+  const payersAvailable = payerStatus === "ready" && payers.length > 0;
+  const missingPayerSelection = Boolean(selectedPayerKey) && !selectedPayer;
   const payerName = payers.find((p) => p.id === form.owner_id)?.full_name;
   const choosePayer = (key) => {
-    const selected = payers.find((p) => (p.payer_assignment_id || p.id) === key);
+    if (!payersAvailable) return;
+    const selected = payers.find((p) => payerKey(p) === key);
     setForm({ ...form, owner_id: selected?.id || "", horse_id: selected?.horse_id || "",
       payer_assignment_id: selected?.payer_assignment_id || null, payer_assignment_version: selected?.payer_assignment_version || null,
       rider_id: selected?.rider_id || null, student_profile_id: selected?.student_profile_id || null, billing_agreement_id: selected?.billing_agreement_id || null });
@@ -343,6 +372,7 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
   const submit = async (mode) => {
     if (pendingCreateRef.current) return reconcileCreation();
     if (!recovery.ready || saving || fileStatus.busy) return false;
+    if (!payersAvailable || missingPayerSelection) { setError("Choose an available payer after the eligible payer list loads. Your invoice inputs have not been changed."); return false; }
     if (!attachmentsReady) { setError("Wait for every selected file to be privately saved before saving the invoice."); return false; }
     setShowLineErrors(true);
     if (lineResults.some((r) => !r.item) || !lines.length || subtotal === null) {
@@ -397,11 +427,21 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
           </div>}
           <fieldset disabled={!recovery.ready || saving || fileStatus.busy || Boolean(pendingCreate)} className="contents">
           <div className="md:col-span-2">
-            <span className={label}>Bill to</span>
-            <select value={form.payer_assignment_id || form.owner_id} onChange={(e) => choosePayer(e.target.value)} className={input} data-testid="new-invoice-owner">
-              <option value="">Bill to…</option>
-              {payers.map((p) => <option key={p.payer_assignment_id || p.id} value={p.payer_assignment_id || p.id}>{p.full_name}{p.payer_assignment_id ? ` · ${p.reviewed_terms || "Designated payer"}` : ""}{p.email ? ` · ${p.email}` : ""}</option>)}
+            <label className={label} htmlFor="new-invoice-owner">Bill to</label>
+            <select id="new-invoice-owner" value={selectedPayerKey} disabled={!payersAvailable} aria-busy={payerStatus === "loading"}
+              aria-describedby="new-invoice-payer-status" onChange={(e) => choosePayer(e.target.value)} className={input} data-testid="new-invoice-owner">
+              <option value="">{payerStatus === "loading" ? "Loading eligible payers…" : payerStatus === "error" ? "Payer list unavailable" : payerStatus === "ready" && !payers.length ? "No eligible payers" : "Bill to…"}</option>
+              {missingPayerSelection && <option value={selectedPayerKey} disabled>Saved payer selection (not currently available)</option>}
+              {payers.map((p) => <option key={payerKey(p)} value={payerKey(p)}>{p.full_name || p.email || "Unnamed payer"}{p.payer_assignment_id ? ` · ${p.reviewed_terms || "Designated payer"}` : ""}{p.email && p.full_name ? ` · ${p.email}` : ""}</option>)}
             </select>
+            <div id="new-invoice-payer-status" className="mt-2 text-[12.5px] text-equine-inkMuted" role={payerStatus === "error" ? "alert" : "status"}>
+              {payerStatus === "loading" && <p>Loading eligible payers. You can keep editing this invoice.</p>}
+              {payerStatus === "error" && <p>Could not load eligible payers. Retry to check who can be billed. Your invoice inputs have not been changed.</p>}
+              {payerStatus === "ready" && !payers.length && <p>No eligible payers are available in this facility. Payers must meet adult billing eligibility requirements and have access to this facility. Horse owners and parents/guardians may be billed directly; other payers need an accepted billing responsibility. You can keep editing this invoice. Check the private draft status above before leaving this page.</p>}
+              {payersAvailable && missingPayerSelection && <p>The saved payer selection is not in the current eligible list. Choose an available payer before creating or sending the invoice. Your other invoice inputs have not been changed.</p>}
+            </div>
+            {(payerStatus === "error" || (payerStatus === "ready" && !payers.length)) &&
+              <button type="button" className="text-[12.5px] underline min-h-[44px]" onClick={() => setPayerRetry((value) => value + 1)}>Retry payer list</button>}
           </div>
           <div className="md:col-span-2">
             <span className={label}>Horse (optional)</span>
@@ -459,8 +499,8 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
             disabled={!recovery.ready || saving || Boolean(pendingCreate)} />}
           {error && <div className="md:col-span-4 text-[12.5px] text-equine-clay" role="alert" data-testid="new-invoice-error">{error}</div>}
           <div className="md:col-span-4 flex flex-wrap items-center gap-3">
-            <button type="submit" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate)} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-send">{saving ? "Working…" : "Send invoice"}</button>
-            <button type="button" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate)} onClick={() => submit("draft")} className="btn-secondary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-submit">Save draft</button>
+            <button type="submit" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate) || !payersAvailable || missingPayerSelection} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-send">{saving ? "Working…" : "Send invoice"}</button>
+            <button type="button" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate) || !payersAvailable || missingPayerSelection} onClick={() => submit("draft")} className="btn-secondary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-submit">Save draft</button>
             {attachmentRefs.length > 0 && <p className="text-sm basis-full">Send saves this draft first, then asks you to review its attachments and recipient. Nothing is shared before you approve.</p>}
             <span className="text-[12px] text-equine-inkSoft basis-full sm:basis-auto">A draft is not visible to the owner until you send it.</span>
           </div>
@@ -491,7 +531,6 @@ export default function Billing() {
   const load = () => api.get("/invoices").then((r) => setInvoices(Array.isArray(r.data) ? r.data : []));
   useEffect(() => { load(); }, []);
 
-  const pay = async (id) => { await api.post(`/invoices/${id}/pay`); load(); };
 
   const doSend = async (inv, issueDate, dueDate, attachmentReviewHash) => {
     if (activeSends.current.has(inv.id)) return false;
@@ -607,7 +646,7 @@ export default function Billing() {
                 <div className="text-[12.5px] text-equine-inkMuted">Outstanding service</div>
                 <div className="font-display text-xl text-equine-ink min-w-24 text-right"><OutstandingBalance summary={g.outstanding} testId={`invoice-group-balance-${g.key}`} /></div>
               </button>
-              {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onPay={pay} onChanged={load} onSend={send} sending={sending[inv.id]} />)}</div>}
+              {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onChanged={load} onSend={send} sending={sending[inv.id]} />)}</div>}
             </div>
           );
         })}

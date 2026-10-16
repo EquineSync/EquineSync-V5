@@ -89,7 +89,7 @@ def test_pay_cross_barn_invoice_404_no_mutation():
         db.invoices.delete_many({"id": inv_id})
 
 
-def test_same_barn_pay_happy_path():
+def test_same_barn_pay_requires_reviewed_evidence():
     db = _mongo()
     H = _admin_headers()
     cr = requests.post(f"{API}/invoices", headers=H, json=_invoice_payload(), timeout=30)
@@ -99,11 +99,9 @@ def test_same_barn_pay_happy_path():
     try:
         assert created.get("barn_id") == "primary", created
         pr = requests.post(f"{API}/invoices/{inv_id}/pay", headers=H, timeout=30)
-        assert pr.status_code == 200, pr.text
-        paid = pr.json()
-        assert paid["id"] == inv_id
-        assert paid["status"] == "paid"
-        assert paid.get("paid_at"), paid
-        assert paid.get("barn_id") == "primary", paid
+        assert pr.status_code == 409, pr.text
+        current = db.invoices.find_one({"id": inv_id})
+        assert current["status"] == "open" and not current.get("paid_at")
+        assert current.get("barn_id") == "primary"
     finally:
         db.invoices.delete_many({"id": inv_id})

@@ -7,6 +7,9 @@ let mockUser;
 const mockRefresh = jest.fn();
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, refreshMe: mockRefresh }) }));
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({
+  status: "ready", ready: true, preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true),
+}) }));
 const view = () => <MemoryRouter initialEntries={["/my-bills"]}><MyBills /></MemoryRouter>;
 beforeEach(() => {
   jest.clearAllMocks();
@@ -98,4 +101,87 @@ test("a different-facility invoice link leaves context unchanged and explains th
   expect(screen.getByText(/Your current facility has not changed/)).toBeInTheDocument();
   expect(api.get).toHaveBeenCalledWith("/billing/my-invoices", expect.objectContaining({ _expectedBarn: "barn" }));
   expect(api.get.mock.calls.some(([, config]) => config?._expectedBarn === "another-barn")).toBe(false);
+});
+
+const setupEligibility = { status: "confirmation_required", eligible: false, can_confirm: true,
+  evidence_method: null, policy_id: "billing-age-self-declaration-v1", reason: "Confirm your own billing eligibility." };
+
+test.each(["confirmation_required", "age_endpoint_failure", "malformed_age_response"])("%s preserves authorized legacy bill and purchase reads while holding trainer/history discovery", async (state) => {
+  mockUser = { id: "owner", role: "horse_owner", barn_id: "barn" };
+  api.get.mockImplementation((url) => {
+    if (url === "/billing/age-eligibility") return state === "age_endpoint_failure" ? Promise.reject(new Error("unavailable")) : Promise.resolve({ data: state === "malformed_age_response" ? {} : setupEligibility });
+    if (url === "/billing/capabilities") return Promise.resolve({ data: { my_bills: true, trainer_agreements: false, historical_bills: false } });
+    if (url === "/billing/my-invoices") return Promise.resolve({ data: [{ id: "legacy-invoice", status: "open", total: 50, due_date: "2099-01-01" }] });
+    if (url === "/billing/my-package-purchases") return Promise.resolve({ data: [{ id: "legacy-package", package_name: "Previous lesson package", status: "paid", amount_cents: 10000 }] });
+    return Promise.resolve({ data: [] });
+  });
+  render(view());
+  expect(await screen.findByTestId("owner-invoice-legacy-invoice")).toBeInTheDocument();
+  expect(await screen.findByText("Previous lesson package")).toBeInTheDocument();
+  if (state === "confirmation_required") expect(screen.getByRole("heading", { name: "Confirm your billing eligibility" })).toBeInTheDocument();
+  else expect(screen.getByText(/Billing eligibility could not be checked/)).toBeInTheDocument();
+  const paths = api.get.mock.calls.map(([path]) => path);
+  expect(paths).toEqual(expect.arrayContaining(["/billing/my-invoices", "/billing/my-provider-invoices", "/billing/my-package-purchases"]));
+  expect(paths).not.toContain("/billing/trainer-invoices"); expect(paths).not.toContain("/billing/my-history");
+  expect(screen.queryByRole("link", { name: "Trainer agreements" })).not.toBeInTheDocument();
+});
+
+test("an explicit unknown-age owner receives review guidance, without self-confirmation or financial access", async () => {
+  mockUser = { id: "owner", role: "horse_owner", barn_id: "barn", minor_status: "unknown" };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/billing/age-eligibility"
+    ? { ...setupEligibility, status: "review_required", can_confirm: false, reason: "Existing age information requires review." }
+    : { my_bills: false, trainer_agreements: false, historical_bills: false } }));
+  render(view());
+  expect(await screen.findByText("Billing eligibility needs review")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Confirm billing eligibility" })).not.toBeInTheDocument();
+  expect(api.get.mock.calls.map(([path]) => path)).toEqual(expect.arrayContaining(["/billing/age-eligibility", "/billing/capabilities"]));
+  expect(api.get.mock.calls.some(([path]) => /my-invoices|my-provider-invoices|my-package-purchases|trainer-invoices|my-history/.test(path))).toBe(false);
+});
+
+test.each(["confirmation_required", "unavailable", "age_endpoint_failure"])("an exact historical capability preserves read-only history while current eligibility is %s", async (state) => {
+  mockUser = { id: "owner", role: "horse_owner", barn_id: "barn" };
+  api.get.mockImplementation((url) => {
+    if (url === "/billing/age-eligibility") return state === "age_endpoint_failure" ? Promise.reject(new Error("unavailable"))
+      : Promise.resolve({ data: state === "unavailable" ? { ...setupEligibility, status: "unavailable", can_confirm: false } : setupEligibility });
+    if (url === "/billing/capabilities") return Promise.resolve({ data: { my_bills: false, trainer_agreements: false, historical_bills: true } });
+    if (url === "/billing/my-history") return Promise.resolve({ data: [{ id: "past-invoice", barn_id: "former-barn", invoice_number: "Historical invoice 42", total: 75, status: "paid" }] });
+    return Promise.resolve({ data: [] });
+  });
+  render(view());
+  expect(await screen.findByText("Historical invoice 42")).toBeInTheDocument();
+  expect(screen.getByText("These records are read only. Historical access does not authorize a payment.")).toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledWith("/billing/my-history", expect.objectContaining({ _expectedUser: "owner", _expectedBarn: "barn" }));
+  const paths = api.get.mock.calls.map(([path]) => path);
+  expect(paths).not.toContain("/billing/trainer-invoices");
+  expect(paths).not.toContain("/billing/my-invoices");
+  expect(screen.queryByRole("link", { name: "Trainer agreements" })).not.toBeInTheDocument();
+});
+
+test("confirmed billing eligibility opens authorized ordinary billing but does not invent agreement or history grants", async () => {
+  mockUser = { id: "owner", role: "horse_owner", barn_id: "barn" };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/billing/age-eligibility"
+    ? { ...setupEligibility, status: "eligible", can_confirm: false, eligible: true, evidence_method: "self_declared" }
+    : url === "/billing/capabilities" ? { my_bills: true, trainer_agreements: false, historical_bills: false } : [] }));
+  render(view());
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/billing/trainer-invoices", expect.any(Object)));
+  expect(screen.queryByRole("link", { name: "Trainer agreements" })).not.toBeInTheDocument();
+  expect(api.get.mock.calls.map(([path]) => path)).not.toContain("/billing/my-history");
+  expect(mockUser.minor_status).toBeUndefined();
+});
+
+test("successful billing confirmation announces its scope after refreshing billing access", async () => {
+  const requestId = "11111111-2222-4333-8444-555555555555";
+  Object.defineProperty(globalThis, "crypto", { configurable: true, value: { randomUUID: () => requestId } });
+  mockUser = { id: "owner", role: "horse_owner", barn_id: "barn" };
+  let confirmed = false;
+  const eligible = { ...setupEligibility, status: "eligible", eligible: true, can_confirm: false, evidence_method: "self_declared" };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/billing/age-eligibility" ? confirmed ? eligible : setupEligibility
+    : url === "/billing/capabilities" ? { my_bills: true, trainer_agreements: false, historical_bills: false } : [] }));
+  api.post.mockImplementation(() => { confirmed = true; return Promise.resolve({ data: { state: "completed", request_id: requestId, eligibility: eligible } }); });
+  render(view());
+  fireEvent.change(await screen.findByLabelText("Your date of birth"), { target: { value: "1990-01-02" } });
+  fireEvent.click(screen.getByRole("checkbox")); fireEvent.click(screen.getByRole("button", { name: "Confirm billing eligibility" }));
+  await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1));
+  expect(await screen.findByText("Your age declaration is confirmed for billing. Other billing permissions still apply.")).toBeInTheDocument();
+  expect(mockUser.minor_status).toBeUndefined();
 });
