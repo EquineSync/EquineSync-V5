@@ -157,7 +157,10 @@ async def update_one(db, collection, query, updates, *, upsert=False):
         if 'horse_id' in identity: identity = ['horse_id']
         elif 'id' in identity: identity = ['id']
         if identity:
-            await db[collection].create_index([(field, 1) for field in identity], unique=True)
+            # Reuse the canonical startup index; Mongo rejects an equivalent
+            # index requested under a different name even before the first row.
+            options = {'name': 'hovt_barn_unique'} if collection == 'horse_owner_visibility_templates' else {}
+            await db[collection].create_index([(field, 1) for field in identity], unique=True, **options)
     try:
         result = await db[collection].update_one(snapshot_filter(query, before, updates), updates, upsert=upsert and before is None)
     except DuplicateKeyError as error:
