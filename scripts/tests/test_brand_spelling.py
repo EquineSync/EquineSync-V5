@@ -89,6 +89,8 @@ class BrandGuardMutationTests(unittest.TestCase):
         files = {
             "frontend/src/new/Template.js": "export const text = `Equine-${'Sync'}`;",
             "backend/new/template.py": 'body = f"Equine-{\'Sync\'}"\n',
+            "backend/new/non_database_set.py": 'titles = {"equinesync"}\n',
+            "backend/new/filename_copy.py": 'title = "EQUINESYNC welcome.csv"\n',
             "backend/new/fallback.py": 'title = supplied_title or "equinesync"\n',
             "frontend/public/new/blocks.html": '<p>Join</p><p>Equine-Sync</p><p>today</p>',
             "frontend/src/new/Blocks.jsx": 'export const X = () => <div><p>Join</p><p>Equine-Sync</p><p>today</p></div>;',
@@ -121,6 +123,7 @@ export const X = () => <div className="bg-equinesync-graphite"><span>Equine</spa
 <span>Sync</span><img src={oldAsset} alt="EquineSync"/><a href="https://www.equine-sync.com">https://www.equine-sync.com</a><p>Contact support@equine-sync.com</p></div>;
 const id = "equinesync.push.device_id";
 const service = "equinesync-web";
+const inputClass = "placeholder-equinesync-frost/30";
 const download = "equinesync-report.csv";''',
             "backend/new/valid.py": '''"""Historical Equine Sync module description."""
 # Equine-Sync is a comment.
@@ -128,6 +131,8 @@ name = "EquineSync"
 body = "EquineSync <support@equine-sync.com> https://equine-sync.com"
 metadata = {"equinesync_invoice_id": "test"}
 logger_name = "equinesync.invoice"
+ALLOWED_API_HOSTS = {"equinesync-api-app-development.onrender.com"}
+REFUSED_DB_NAMES = {"equinesync_production", "equinesync", "equinesync_app"}
 product_id = "com.equinesync.app.basic"
 filename = "equinesync-report.csv"
 ''',
