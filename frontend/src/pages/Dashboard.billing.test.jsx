@@ -12,7 +12,7 @@ jest.mock("../components/FounderWalkthrough", () => ({ __esModule: true, default
 jest.mock("../components/FacilityReadinessPanel", () => () => null);
 jest.mock("../components/dashboard/SetupConciergeCard", () => () => null);
 
-const ready = (changes = {}) => ({ status: "ready", currency: "USD", outstanding_cents: 205700,
+const ready = (changes = {}) => ({ aging_status: "ready", status: "ready", currency: "USD", outstanding_cents: 205700,
   overdue_cents: 0, outstanding_invoice_count: 5, overdue_invoice_count: 0, ...changes });
 const summary = (billing = ready()) => ({ total_horses: 3, feed_pending: 2, lessons_today: 1,
   overdue_amount: 2157, overdue_invoices: 5, billing_summary: billing });
@@ -32,8 +32,7 @@ test("facility dashboard shows authoritative2057 service balance and zero past d
   expect(screen.getByTestId("alert-billing")).toHaveAttribute("href", "/billing");
   expect(screen.queryByText(/\$2,157/)).not.toBeInTheDocument();
   expect(screen.getByTestId("tile-feed")).toHaveTextContent("2");
-  const today = new Date();
-  expect(api.get).toHaveBeenCalledWith("/dashboard/summary", { params: { as_of_date: `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,"0")}-${String(today.getDate()).padStart(2,"0")}` } });
+  expect(api.get).toHaveBeenCalledWith("/dashboard/summary");
 });
 
 test("overdue has its own authoritative amount and count", async () => {
@@ -79,4 +78,12 @@ test("denied finance projection hides financial affordances while keeping care",
 test("verified zero remains distinct from an unavailable balance", () => {
   expect(facilityBillingDisplay(summary(ready({outstanding_cents:0,outstanding_invoice_count:0})))).toMatchObject({value:"$0.00"});
   expect(facilityBillingDisplay(null)).toMatchObject({value:"Unavailable"});
+});
+
+
+test("unknown facility aging leaves the verified outstanding amount available", async () => {
+ data=summary(ready({overdue_cents:null,overdue_invoice_count:null,aging_status:"unavailable",aging_review_count:2}));show();
+ expect(await screen.findByTestId("stat-revenue")).toHaveTextContent("$2,057.00");
+ expect(screen.getByTestId("alert-billing")).toHaveTextContent("Overdue status unavailable");
+ expect(screen.getByTestId("alert-billing")).not.toHaveTextContent("$0.00");
 });

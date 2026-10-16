@@ -27,14 +27,15 @@ beforeEach(() => {
   quickItems = [];
   api.get.mockImplementation((url) => {
     if (url === "/invoices") return Promise.resolve({ data: invoices });
+    if (url === "/billing/aging-basis") return Promise.resolve({ data: { version: "facility-invoice-aging-v1", basis: "current_facility_setting", basis_version: "d".repeat(64), status: "ready", issuer_timezone: "America/Chicago" } });
     if (url === "/invoices/payers") return Promise.resolve({ data: [{ id: "owner-1", full_name: "Olive Owner", email: "owner@example.com", role: "horse_owner" }] });
     if (url === "/horses") return Promise.resolve({ data: [{ id: "h1", name: "Bella", owner_id: "owner-1" }, { id: "h2", name: "Other", owner_id: "owner-2" }] });
     if (url === "/invoices/quick-items") return Promise.resolve({ data: quickItems });
     return Promise.resolve({ data: [] });
   });
   api.post.mockReset();
-  api.post.mockImplementation((url) => {
-    if (url === "/invoices") return Promise.resolve({ data: { id: "inv-new", invoice_number: "INV-0007" } });
+  api.post.mockImplementation((url, body) => {
+    if (url === "/invoices") return Promise.resolve({ data: { ...body, id: "inv-new", invoice_number: "INV-0007" } });
     if (url.endsWith("/send")) return Promise.resolve({ data: { id: "inv-new", invoice_number: "INV-0007", status: "open", sent_at: today,
       delivery: { inbox: true, email: { status: "provider_accepted", provider_accepted: 1, delivered: 0 } } } });
     return Promise.resolve({ data: {} });
@@ -44,6 +45,11 @@ beforeEach(() => {
   toast.error.mockReset();
   toast.warning.mockReset();
 });
+
+const reviewAging = async (id = "inv-new") => {
+  await userEvent.click(await screen.findByRole("checkbox", { name: "I reviewed the invoice due date and facility timezone" }));
+  await userEvent.click(screen.getByTestId(`send-date-keep-${id}`));
+};
 
 const openForm = async () => {
   render(<MemoryRouter><Billing /></MemoryRouter>);
@@ -72,7 +78,8 @@ test("Send creates the invoice, sends it and confirms who it went to", async () 
   await userEvent.type(screen.getByTestId("new-invoice-line-desc-0"), "Board, October");
   await userEvent.type(screen.getByTestId("new-invoice-line-amount-0"), "800");
   await userEvent.click(screen.getByTestId("new-invoice-send"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/inv-new/send", { request_id: expect.any(String) }));
+  await reviewAging();
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/inv-new/send", { request_id: expect.any(String), aging_basis_version: "d".repeat(64) }));
   expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({ status: "draft" }));
   expect(toast.success).toHaveBeenCalledWith("Invoice INV-0007 issued to Olive Owner. In-app notice created. Email accepted by the provider; delivery is not confirmed.");
 });
@@ -132,8 +139,9 @@ test("sending an old draft asks whether to move the invoice date to today", asyn
   await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner-2"));
   await userEvent.click(screen.getByTestId("send-c"));
   expect(await screen.findByTestId("send-date-prompt-c")).toHaveTextContent("Change the invoice date to today");
+  await userEvent.click(await screen.findByRole("checkbox", { name: "I reviewed the invoice due date and facility timezone" }));
   await userEvent.click(screen.getByTestId("send-date-today-c"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/c/send", { issue_date: today, request_id: expect.any(String) }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/c/send", { issue_date: today, request_id: expect.any(String), aging_basis_version: "d".repeat(64) }));
   expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("issued to Sam Smith"));
 });
 
@@ -157,8 +165,8 @@ test.each([null, "2026-02-30"])("sending a saved draft with invalid due date %s 
   await userEvent.click(screen.getByTestId("send-date-missing"));
   expect(screen.getByTestId("send-date-keep-date-missing")).toBeDisabled();
   await userEvent.type(screen.getByLabelText("Required invoice due date"), "2026-11-01");
-  await userEvent.click(screen.getByTestId("send-date-keep-date-missing"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/date-missing/send", { due_date: "2026-11-01", request_id: expect.any(String) }));
+  await reviewAging("date-missing");
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/date-missing/send", { due_date: "2026-11-01", request_id: expect.any(String), aging_basis_version: "d".repeat(64) }));
 });
 
 test.each([
@@ -168,11 +176,12 @@ test.each([
   ["unknown", "Email outcome unknown."],
 ])("shows the %s email outcome without a sent success toast", async (status, text) => {
   await openForm();
-  api.post.mockImplementation((url) => Promise.resolve({ data: url === "/invoices" ? { id: "inv-new", invoice_number: "INV-0007" } :
+  api.post.mockImplementation((url, body) => Promise.resolve({ data: url === "/invoices" ? { ...body, id: "inv-new", invoice_number: "INV-0007" } :
     { id: "inv-new", invoice_number: "INV-0007", delivery: { inbox: true, email: { status } } } }));
   await userEvent.type(screen.getByTestId("new-invoice-line-desc-0"), "Board");
   await userEvent.type(screen.getByTestId("new-invoice-line-amount-0"), "800");
   await userEvent.click(screen.getByTestId("new-invoice-send"));
+  await reviewAging();
   await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining(text)));
   expect(toast.success).not.toHaveBeenCalled();
 });
@@ -180,7 +189,7 @@ test.each([
 test("send response loss preserves the saved invoice and reuses the same command on retry", async () => {
   await openForm();
   let attempts = 0;
-  api.post.mockImplementation((url) => {
+  api.post.mockImplementation((url, body) => {
     if (url === "/invoices") {
       const draft = { id: "inv-retry", invoice_number: "INV-0020", owner_id: "owner-1", status: "draft", issue_date: today, due_date: "2026-10-15", total: 800, items: [] };
       invoices = [draft];
@@ -193,6 +202,7 @@ test("send response loss preserves the saved invoice and reuses the same command
   await userEvent.type(screen.getByTestId("new-invoice-line-desc-0"), "Board");
   await userEvent.type(screen.getByTestId("new-invoice-line-amount-0"), "800");
   await userEvent.click(screen.getByTestId("new-invoice-send"));
+  await reviewAging("inv-retry");
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("invoice is saved")));
   expect(screen.queryByTestId("new-invoice-form")).not.toBeInTheDocument();
   await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner-1"));

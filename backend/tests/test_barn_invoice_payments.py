@@ -232,7 +232,8 @@ def _billing_client(user: Dict[str, Any], db: _FakeDB | None = None):
         db=fake_db, get_current_user=get_current_user,
         list_collection=_list_collection, clean=clean, new_id=new_id,
     ), prefix="/api")
-    return TestClient(app), fake_db
+    from tests.invoice_aging_client import ReviewedInvoiceClient
+    return ReviewedInvoiceClient(app), fake_db
 
 
 def _webhook_client(db: _FakeDB):

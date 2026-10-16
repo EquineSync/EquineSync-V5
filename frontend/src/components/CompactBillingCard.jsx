@@ -1,3 +1,4 @@
+import { agingBasisText } from "../lib/invoiceAging";
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, fmtDate } from "../lib/api";
@@ -5,18 +6,14 @@ import { isBillingPayer } from "../lib/billingAccess";
 import { useAuth } from "../context/AuthContext";
 
 const money = (cents) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
-const localDay = () => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-};
 const valid = (data, barnId) => data && data.barn_id === barnId
   && ["ready", "review_required"].includes(data.status)
   && typeof data.has_invoices === "boolean" && Array.isArray(data.groups)
   && (data.has_invoices || data.groups.length === 0)
-  && data.groups.every((g) => g.currency === "USD" && [g.amount_due_cents, g.overdue_cents, g.service_amount_cents, g.platform_fee_cents]
+  && data.groups.every((g) => g.currency === "USD" && [g.amount_due_cents, g.service_amount_cents, g.platform_fee_cents]
     .every((n) => Number.isSafeInteger(n) && n >= 0)
     && g.amount_due_cents === g.service_amount_cents + g.platform_fee_cents
-    && g.overdue_cents <= g.amount_due_cents && typeof g.issuer_name === "string"
+    && ((Number.isSafeInteger(g.overdue_cents) && g.overdue_cents >= 0 && g.overdue_cents <= g.amount_due_cents) || (g.overdue_cents === null && g.aging_status === "unavailable")) && typeof g.issuer_name === "string"
     && Number.isSafeInteger(g.invoice_count) && g.invoice_count > 0
     && /^\d{4}-\d{2}-\d{2}$/.test(g.next_due_date || ""));
 
@@ -31,7 +28,7 @@ export default function CompactBillingCard() {
     let current = true;
     setResult(null);
     if (!allowed) return () => { current = false; };
-    api.get("/billing/my-summary", { params: { as_of_date: localDay() } })
+    api.get("/billing/my-summary")
       .then(({ data }) => {
         if (!valid(data, barnId)) throw new Error("Invalid billing summary");
         if (current) setResult({ context, data });
@@ -55,7 +52,8 @@ export default function CompactBillingCard() {
             <h3 className="text-sm font-medium">{group.issuer_name}</h3>
             <p className="mt-1 text-sm">Amount due <strong className="text-xl">{money(group.amount_due_cents)}</strong></p>
             <p className="text-xs mt-1 text-equine-inkMuted">Service charges {money(group.service_amount_cents)} plus {money(group.platform_fee_cents)} in platform service fees across {group.invoice_count} {group.invoice_count === 1 ? "bill" : "bills"}. Review available payment options in Billing.</p>
-            {group.overdue_cents > 0 && <p className="text-sm mt-2">Overdue: {money(group.overdue_cents)}</p>}
+            {group.aging_status === "ready" ? group.overdue_cents > 0 && <p className="text-sm mt-2">Overdue: {money(group.overdue_cents)}</p> : <p className="text-sm mt-2">Overdue status unavailable{group.aging_review_count > 0 ? ` for ${group.aging_review_count} bill(s)` : ""}.</p>}
+            <p className="text-xs mt-2">{agingBasisText(group.aging_bases)}</p>
             <p className="text-sm mt-2">Next due: {fmtDate(group.next_due_date)}</p>
           </div>
         ))}

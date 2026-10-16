@@ -1,3 +1,4 @@
+import { invoiceAgingState, invoiceAgingText } from "../lib/invoiceAging";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtDate, money } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
@@ -106,10 +107,10 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
           <div className="text-[13.5px] text-equine-ink">{financial?.state === "payable" ? `${invoiceMoney(financial.quote.buyer_price_cents)} due` : `${money(d.total)} issued`}</div>
           {financial?.state === "payable" && <div className="text-xs text-equine-inkMuted">Includes {invoiceMoney(financial.quote.platform_service_fee_cents)} service fee</div>}
           <div className={`text-[12px] ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkMuted"}`}>
-            Due {inv.due_date ? fmtDate(inv.due_date) : "—"}{pastDue ? " · Past due" : ""}
+            Due {inv.due_date ? fmtDate(inv.due_date) : "—"}{invoiceAgingText(inv) ? ` · ${invoiceAgingText(inv)}` : ""}
           </div>
         </div>
-        <StatusPill tone={statusTone(inv.status)}>{awaitingSettlement ? "awaiting bank transfer" : hold ? "Needs review" : inv.status}</StatusPill>
+        <StatusPill tone={statusTone(pastDue ? "overdue" : inv.status === "overdue" ? "open" : inv.status)}>{awaitingSettlement ? "awaiting bank transfer" : hold ? "Needs review" : inv.status === "overdue" ? (invoiceAgingState(inv) === "past_due" ? "overdue" : "open") : inv.status}</StatusPill>
       </button>
       {hold && <p className="pb-2 pl-7 text-[12.5px] text-equine-clay" data-testid={`owner-invoice-hold-${inv.id}`}>{hold}</p>}
       {payable && !awaitingSettlement && !paying && (

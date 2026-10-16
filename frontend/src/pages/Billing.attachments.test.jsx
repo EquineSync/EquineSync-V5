@@ -36,12 +36,16 @@ beforeEach(() => {
   useProtectedDraft.mockImplementation((options) => { if (options.adapter === "invoice_composer") composer = options; return recovery; });
   privateState = { ready: true, busy: false, draftId: "private-1", error: "", preserve: jest.fn(async () => { files = [file]; return file; }), sync: jest.fn() };
   usePrivateAttachments.mockImplementation(() => ({ ...privateState, files }));
-  api.get.mockImplementation(async (url) => ({ data: url === "/invoices" ? invoices : url === "/invoices/payers"
+  api.get.mockImplementation(async (url) => ({ data: url === "/invoices" ? invoices : url === "/billing/aging-basis" ? {version:"facility-invoice-aging-v1",basis:"current_facility_setting",basis_version:"d".repeat(64),issuer_timezone:"America/Chicago",status:"ready"} : url === "/invoices/payers"
     ? [{ id: "payer-1", full_name: "Original Payer" }] : url.endsWith("/attachment-review")
       ? { invoice_id: draft.id, attachments: [officialFile], attachment_version: 1,
         payer: { id: "payer-1", display_name: "Current Reviewed Payer" }, attachment_review_hash: "b".repeat(64) } : [] }));
   api.post.mockImplementation(async (url) => ({ data: url === "/invoices" ? draft : { ...draft, status: "open", delivery: { inbox: true, email: { status: "disabled" } } } }));
 });
+const reviewAging = async () => {
+  await userEvent.click(await screen.findByRole("checkbox", {name:"I reviewed the invoice due date and facility timezone"}));
+  await userEvent.click(screen.getByTestId("send-date-keep-invoice-1"));
+};
 const mount = () => render(<MemoryRouter><Billing /></MemoryRouter>);
 const fill = async () => {
   await userEvent.click(await screen.findByTestId("new-invoice-toggle"));
@@ -97,7 +101,8 @@ test("saved files require fresh current-payer review and an unchecked explicit c
   expect(api.post).not.toHaveBeenCalled();
   await userEvent.click(approval);
   await userEvent.click(screen.getByRole("button", { name: "Continue to send" }));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/invoice-1/send", { request_id: expect.any(String), attachment_review_hash: "b".repeat(64) }));
+  await reviewAging();
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/invoice-1/send", { request_id: expect.any(String), aging_basis_version: "d".repeat(64), attachment_review_hash: "b".repeat(64) }));
 });
 
 test("cancel and reopen does not retain approval; definite stale review rejection requests new review", async () => {
@@ -109,6 +114,7 @@ test("cancel and reopen does not retain approval; definite stale review rejectio
   api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: { code: "invoice_attachment_review_required" } } } });
   await userEvent.click(screen.getByRole("checkbox", { name: /approve sharing/ }));
   await userEvent.click(screen.getByRole("button", { name: "Continue to send" }));
+  await reviewAging();
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Review the current attachments and payer before sending this invoice."));
   await userEvent.click(screen.getByTestId("send-invoice-1"));
   expect(await screen.findByRole("checkbox", { name: /approve sharing/ })).not.toBeChecked();
@@ -148,6 +154,7 @@ test.each(["network", "unknown409"])("an unresolved %s send retains the exact re
   await userEvent.click(await screen.findByRole("checkbox", { name: /approve sharing/ }));
   api.post.mockRejectedValueOnce(kind === "network" ? new Error("response lost") : { response: { status: 409, data: { detail: "Still processing" } } });
   await userEvent.click(screen.getByRole("button", { name: "Continue to send" }));
+  await reviewAging();
   await waitFor(() => expect(toast.error).toHaveBeenCalled());
   const sentBody = api.post.mock.calls[0][1];
   const reviewReads = api.get.mock.calls.filter(([url]) => url.endsWith("attachment-review")).length;
@@ -163,6 +170,7 @@ test("terminal Send CAS rejection releases only that attempt and requires fresh 
   await userEvent.click(await screen.findByRole("checkbox", { name: /approve sharing/ }));
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "invoice_send_rejected", message: "Changed" } } } });
   await userEvent.click(screen.getByRole("button", { name: "Continue to send" }));
+  await reviewAging();
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The invoice changed before sending. Review its current details and attachments before starting a new send."));
   const rejectedRequest = api.post.mock.calls[0][1].request_id;
   const get = api.get.getMockImplementation();
@@ -176,6 +184,7 @@ test("terminal Send CAS rejection releases only that attempt and requires fresh 
   expect(api.post).toHaveBeenCalledTimes(1);
   await userEvent.click(screen.getByRole("checkbox", { name: /approve sharing/ }));
   await userEvent.click(screen.getByRole("button", { name: "Continue to send" }));
+  await reviewAging();
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1]).toMatchObject({ attachment_review_hash: "c".repeat(64) });
   expect(api.post.mock.calls[1][1].request_id).not.toBe(rejectedRequest);
@@ -186,9 +195,10 @@ test("date choice carries the fresh attachment review into the same explicit Sen
   await userEvent.click(await screen.findByRole("checkbox", { name: /approve sharing/ }));
   await userEvent.click(screen.getByRole("button", { name: "Continue to send" }));
   expect(api.post).not.toHaveBeenCalled();
+  await userEvent.click(await screen.findByRole("checkbox", {name:"I reviewed the invoice due date and facility timezone"}));
   await userEvent.click(await screen.findByTestId("send-date-today-invoice-1"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/invoice-1/send", {
-    request_id: expect.any(String), issue_date: today, attachment_review_hash: "b".repeat(64),
+    request_id: expect.any(String), issue_date: today, aging_basis_version: "d".repeat(64), attachment_review_hash: "b".repeat(64),
   }));
 });
 

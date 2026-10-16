@@ -1,3 +1,4 @@
+import { invoiceAgingState, invoiceAgingText, validAgingBasis } from "../lib/invoiceAging";
 import { localInvoiceDate } from "../lib/invoiceLocalDate";
 import InvoiceFinancialReview from "../components/InvoiceFinancialReview";
 import { Link } from "react-router-dom";
@@ -27,20 +28,21 @@ const sendRequestId = () => globalThis.crypto?.randomUUID?.() || `send-${Date.no
 
 // Sum only current server-projected service balances. An issued total or an
 // uncertain allocation is not a fallback for money that remains outstanding.
-const outstandingSummary = (invoices, { requireDueDate = false } = {}) => invoices.reduce((summary, invoice) => {
+const outstandingSummary = (invoices, { requireAging = false } = {}) => invoices.reduce((summary, invoice) => {
   if (!["open", "overdue"].includes(invoice.status)) return summary;
+  if (requireAging && invoiceAgingState(invoice) === "unavailable") return { ...summary, reviewCount: summary.reviewCount + 1, agingReviewCount: summary.agingReviewCount + 1 };
   const projection = invoiceFinancialProjection(invoice);
   const remaining = projection?.remaining_service_amount_cents;
-  if ((requireDueDate && !isInvoiceDate(invoice.due_date)) || !projection || projection.collection_hold || !["payable", "zero_balance"].includes(projection.state) ||
+  if (!projection || projection.collection_hold || !["payable", "zero_balance"].includes(projection.state) ||
       !Number.isSafeInteger(remaining) || remaining < 0 || !Number.isSafeInteger(summary.cents + remaining)) {
     return { ...summary, reviewCount: summary.reviewCount + 1 };
   }
   return { ...summary, cents: summary.cents + remaining };
-}, { cents: 0, reviewCount: 0 });
+}, { cents: 0, reviewCount: 0, agingReviewCount: 0 });
 
 function OutstandingBalance({ summary, testId }) {
   return <div data-testid={testId}>
-    {summary.reviewCount ? <><span>Needs review</span><div className="text-[12px] font-sans text-equine-inkMuted">{summary.reviewCount} invoice{summary.reviewCount === 1 ? "" : "s"} need{summary.reviewCount === 1 ? "s" : ""} review{summary.cents > 0 ? ` · Verified remaining ${invoiceMoney(summary.cents)}` : ""}</div></> : invoiceMoney(summary.cents)}
+    {summary.reviewCount ? <><span>{summary.agingReviewCount ? "Overdue status unavailable" : "Needs review"}</span><div className="text-[12px] font-sans text-equine-inkMuted">{summary.reviewCount} invoice{summary.reviewCount === 1 ? "" : "s"} need{summary.reviewCount === 1 ? "s" : ""} review{summary.cents > 0 ? ` · Verified remaining ${invoiceMoney(summary.cents)}` : ""}</div></> : invoiceMoney(summary.cents)}
   </div>;
 }
 
@@ -73,7 +75,7 @@ export const deliveryLabel = (inv) => {
   if (state === "sent") return "Sent, not viewed";
   if (state === "viewed") return "Sent and viewed";
   if (state === "paid") return "Paid";
-  if (state === "overdue") return "Overdue";
+  if (state === "overdue") return isPastDue(inv) ? "Overdue" : "Open";
   if (state === "open") return "Open, not sent";
   if (state === "notification_failed") return "Issued; notices failed";
   if (state === "notification_unknown") return "Issued; notice status unknown";
@@ -83,7 +85,7 @@ const deliveryTone = (inv) => {
   const state = inv.delivery_state || inv.status;
   if (state === "draft") return "brass";
   if (state === "viewed") return "info";
-  return statusTone(inv.status);
+  return statusTone(isPastDue(inv) ? "overdue" : inv.status === "overdue" ? "open" : inv.status);
 };
 
 function InvoiceRow({ inv, onSend, sending, onChanged }) {
@@ -108,7 +110,7 @@ function InvoiceRow({ inv, onSend, sending, onChanged }) {
             </div>
             <div className={`text-[11.5px] mt-0.5 ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkSoft"}`}>
               <span>{isInvoiceDate(inv.issue_date) ? `Invoice date ${fmtDate(inv.issue_date)}` : "Invoice date unavailable"}</span>
-              {inv.sent_at && <> · <span>Sent {fmtDate(inv.sent_at)}</span></>} · Due {fmtDate(inv.due_date)}{pastDue ? " · Past due" : ""}
+              {inv.sent_at && <> · <span>Sent {fmtDate(inv.sent_at)}</span></>} · Due {fmtDate(inv.due_date)}{invoiceAgingText(inv) ? ` · ${invoiceAgingText(inv)}` : ""}
             </div>
           </div>
         </button>
@@ -142,22 +144,43 @@ function InvoiceRow({ inv, onSend, sending, onChanged }) {
 // not window.confirm, so it reads the same in tests and in the app.
 function SendDatePrompt({ inv, onChoose, onCancel }) {
   const [dueDate, setDueDate] = useState("");
+  const [basis, setBasis] = useState(null);
+  const [basisFailed, setBasisFailed] = useState(false);
+  const [basisAttempt, setBasisAttempt] = useState(0);
+  const [reviewed, setReviewed] = useState(false);
+  const user = useAuth()?.user;
+  const needsBasis = inv.status === "draft";
+  useEffect(() => {
+    let current = true;
+    setBasis(null); setBasisFailed(false); setReviewed(false);
+    if (needsBasis) api.get("/billing/aging-basis").then(({ data }) => {
+      if (!validAgingBasis(data)) throw new Error("Facility timezone unavailable");
+      if (current) setBasis(data);
+    }).catch(() => { if (current) setBasisFailed(true); });
+    return () => { current = false; };
+  }, [needsBasis, inv.id, basisAttempt, user?.id, user?.barn_id]);
   const recovery = useProtectedDraft({ adapter: "invoice_send_date", subjectId: inv.id, recordId: inv.id,
     sourceVersion: inv.updated_at || inv.sent_at || null, value: { due_date: dueDate },
-    onRestore: (value) => setDueDate(value.due_date || ""), onLock: () => setDueDate(""), label: "Invoice sending details",
+    onRestore: (value) => setDueDate(value.due_date || ""), onLock: () => { setDueDate(""); setReviewed(false); setBasis(null); }, label: "Invoice sending details",
     onSubmit: async () => false, onDiscard: () => setDueDate("") });
-  const choose = async (issue, due) => { const result = await onChoose(issue, due); if (result === true) await recovery.complete(); };
+  const choose = async (issue, due) => { if (needsBasis && (!basis || !reviewed)) return; const result = await onChoose(issue, due, needsBasis ? basis.basis_version : null); if (result === true) await recovery.complete(); };
   const needsDueDate = !isInvoiceDate(inv.due_date);
   const oldDraft = inv.status === "draft" && inv.issue_date && inv.issue_date < todayIso();
   return (
     <div className="rounded-xl border border-equine-hairline p-4 mb-4 flex flex-wrap items-center gap-3" role="dialog" data-testid={`send-date-prompt-${inv.id}`}>
       <div className="text-[13px] text-equine-ink flex-1 min-w-[200px]">
-        {oldDraft ? `${inv.invoice_number} is dated ${fmtDate(inv.issue_date)}. Change the invoice date to today, the send date?` : `${inv.invoice_number} needs a due date before sending.`}
+        {oldDraft ? `${inv.invoice_number} is dated ${fmtDate(inv.issue_date)}. Change the invoice date to today, the send date?` : needsDueDate ? `${inv.invoice_number} needs a due date before sending.` : `Review invoice ${inv.invoice_number || ""} before sending.`}
       </div>
       <RecoveryStatus recovery={recovery} />
-      {needsDueDate && <label>Due date<input type="date" aria-label="Required invoice due date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></label>}
-      {oldDraft && <button disabled={needsDueDate && !isInvoiceDate(dueDate)} type="button" className="btn-primary text-[12.5px]" onClick={() => choose(todayIso(), dueDate || null)} data-testid={`send-date-today-${inv.id}`}>Date it today</button>}
-      <button disabled={needsDueDate && !isInvoiceDate(dueDate)} type="button" className="btn-secondary text-[12.5px]" onClick={() => choose(null, dueDate || null)} data-testid={`send-date-keep-${inv.id}`}>{oldDraft ? `Keep ${fmtDate(inv.issue_date)}` : "Send invoice"}</button>
+      {needsBasis && <div className="basis-full text-sm" data-testid="invoice-aging-review">
+        {!basis && !basisFailed && <p role="status">Loading facility timezone…</p>}
+        {basisFailed && <p role="alert">Could not verify the facility timezone. <button type="button" className="underline" onClick={() => setBasisAttempt(n => n + 1)}>Retry timezone review</button></p>}
+        {basis && <><p>Due {isInvoiceDate(inv.due_date) ? inv.due_date : dueDate || "date required"} · {basis.status === "ready" ? `Facility timezone: ${basis.issuer_timezone}. This timezone will be saved when the invoice is issued.` : "Facility timezone unavailable. The invoice may be issued, but its overdue status will be unavailable."}</p>
+          <label><input type="checkbox" checked={reviewed} onChange={event => setReviewed(event.target.checked)} aria-label="I reviewed the invoice due date and facility timezone" /> I reviewed the invoice due date and facility timezone.</label></>}
+      </div>}
+      {needsDueDate && <label>Due date<input type="date" aria-label="Required invoice due date" value={dueDate} onChange={(e) => { setDueDate(e.target.value); setReviewed(false); }} /></label>}
+      {oldDraft && <button disabled={(needsDueDate && !isInvoiceDate(dueDate)) || (needsBasis && (!basis || !reviewed))} type="button" className="btn-primary text-[12.5px]" onClick={() => choose(todayIso(), dueDate || null)} data-testid={`send-date-today-${inv.id}`}>Date it today</button>}
+      <button disabled={(needsDueDate && !isInvoiceDate(dueDate)) || (needsBasis && (!basis || !reviewed))} type="button" className="btn-secondary text-[12.5px]" onClick={() => choose(null, dueDate || null)} data-testid={`send-date-keep-${inv.id}`}>{oldDraft ? `Keep ${fmtDate(inv.issue_date)}` : "Send invoice"}</button>
       <button type="button" className="text-[12.5px] text-equine-inkMuted underline" onClick={() => recovery.guardLeave(onCancel)}>Cancel</button>
     </div>
   );
@@ -532,7 +555,7 @@ export default function Billing() {
   useEffect(() => { load(); }, []);
 
 
-  const doSend = async (inv, issueDate, dueDate, attachmentReviewHash) => {
+  const doSend = async (inv, issueDate, dueDate, attachmentReviewHash, agingBasisVersion) => {
     if (activeSends.current.has(inv.id)) return false;
     activeSends.current.add(inv.id);
     setSending((prev) => ({ ...prev, [inv.id]: true }));
@@ -541,7 +564,8 @@ export default function Billing() {
     const previousAttempt = sendAttempts.current[inv.id];
     let submitted = false;
     const body = previousAttempt || { request_id: sendRequestId(), ...(issueDate ? { issue_date: issueDate } : {}), ...(dueDate ? { due_date: dueDate } : {}),
-      ...(attachmentReviewHash ? { attachment_review_hash: attachmentReviewHash } : {}) };
+      ...(attachmentReviewHash ? { attachment_review_hash: attachmentReviewHash } : {}),
+      ...(agingBasisVersion ? { aging_basis_version: agingBasisVersion } : {}) };
     sendAttempts.current[inv.id] = body;
     setSendDraft({ ...sendAttempts.current });
     try {
@@ -553,9 +577,11 @@ export default function Billing() {
       return true;
     } catch (err) {
       const detail = err?.response?.data?.detail;
+      const agingChanged = err?.response?.status === 409 && detail?.code === "invoice_aging_basis_changed";
       const rejected = err?.response?.status === 409 && detail?.code === "invoice_send_rejected";
-      if ((!submitted && !previousAttempt) || [400, 403, 404, 422].includes(err?.response?.status) || rejected) delete sendAttempts.current[inv.id];
+      if ((!submitted && !previousAttempt) || [400, 403, 404, 422].includes(err?.response?.status) || rejected || agingChanged) delete sendAttempts.current[inv.id];
       toast.error(!submitted ? (err.message || "Private recovery is unavailable. No send was attempted.") :
+        agingChanged ? "The facility timezone changed before issuing. Open Send and review the current due date and timezone before sending again." :
         rejected ? "The invoice changed before sending. Review its current details and attachments before starting a new send." :
         detail?.code === "invoice_attachment_review_required" ? "Review the current attachments and payer before sending this invoice." :
         typeof detail === "string" ? detail : "The invoice is saved, but its notification outcome is unknown. Retry Send on this invoice to check the same request.");
@@ -572,15 +598,14 @@ export default function Billing() {
   };
   const send = (inv, attachmentReviewHash) => {
     if (!sendAttempts.current[inv.id] && inv.attachments?.length && !attachmentReviewHash) { setAttachmentReview(inv); return; }
-    if (!sendAttempts.current[inv.id] && (!isInvoiceDate(inv.due_date) || (inv.status === "draft" && inv.issue_date && inv.issue_date < todayIso()))) { setPendingSend({ ...inv, attachment_review_hash: attachmentReviewHash }); return; }
+    if (!sendAttempts.current[inv.id] && (inv.status === "draft" || !isInvoiceDate(inv.due_date))) { setPendingSend({ ...inv, attachment_review_hash: attachmentReviewHash }); return; }
     return doSend(inv, null, null, attachmentReviewHash);
   };
 
   const sum = (s) => invoices.filter((i) => i.status === s).reduce((a, i) => a + (Number(i.total) || 0), 0);
-  // Open includes its past-due subset. Match the row's calendar boundary;
-  // an unknown due date requires review instead of implying no overdue debt.
-  const overdue = invoices.filter((inv) => inv.status === "overdue" || (inv.status === "open" && (!isInvoiceDate(inv.due_date) || isPastDue(inv))));
-  const totals = { open: outstandingSummary(invoices.filter((inv) => inv.status === "open")), overdue: outstandingSummary(overdue, { requireDueDate: true }), paid: sum("paid"), draft: sum("draft") };
+  // Unknown facility aging is disclosed separately from a confirmed overdue balance.
+  const overdue = invoices.filter((inv) => ["past_due", "unavailable"].includes(invoiceAgingState(inv)));
+  const totals = { open: outstandingSummary(invoices), overdue: outstandingSummary(overdue, { requireAging: true }), paid: sum("paid"), draft: sum("draft") };
 
   const groups = useMemo(() => {
     const map = new Map();
@@ -605,7 +630,7 @@ export default function Billing() {
       {Object.keys(sendDraft).length > 0 && <div className="mb-4 rounded-lg border border-equine-hairline p-3 text-sm" role="status">An invoice notification outcome needs confirmation. Use Send on that invoice to check its original request.
         <RecoveryStatus recovery={sendRecovery} />
       </div>}
-      <NewInvoiceForm onCreated={load} onSendInvoice={(invoice) => invoice.attachments?.length ? send(invoice) : doSend(invoice, null)} catalogVersion={catalogVersion} />
+      <NewInvoiceForm onCreated={load} onSendInvoice={send} catalogVersion={catalogVersion} />
 
       <BarnCatalogCard onChange={() => setCatalogVersion((v) => v + 1)} />
       <BarnRecurringChargesCard catalogVersion={catalogVersion} onGenerated={load} />
@@ -632,7 +657,7 @@ export default function Billing() {
             setAttachmentReview(null);
             return send({ ...attachmentReview, attachments: review.attachments, owner_name: review.payer.display_name }, review.attachment_review_hash);
           }} />}
-        {pendingSend && <SendDatePrompt key={pendingSend.id} inv={pendingSend} onChoose={(d, due) => doSend(pendingSend, d, due, pendingSend.attachment_review_hash)} onCancel={() => setPendingSend(null)} />}
+        {pendingSend && <SendDatePrompt key={pendingSend.id} inv={pendingSend} onChoose={(d, due, basis) => doSend(pendingSend, d, due, pendingSend.attachment_review_hash, basis)} onCancel={() => setPendingSend(null)} />}
         {invoices.length === 0 && (
           <div className="py-8 text-center text-equine-inkSoft text-[13px]">No invoices yet.</div>
         )}

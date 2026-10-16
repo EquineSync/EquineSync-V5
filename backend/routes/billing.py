@@ -47,6 +47,7 @@ from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlencode, quote
 
 import stripe
+from core import invoice_aging
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -154,6 +155,7 @@ class InvoiceIn(BaseModel):
     # authoritative total from the line items (Phase 9A).
     total: Optional[float] = None
     due_date: Optional[str] = None
+    aging_basis_version: Optional[str] = Field(None, pattern=r"^[a-f0-9]{64}$")
     # Founder notes, 30 Sep 2026: an issue date beside the due date, defaulting
     # to the day it is created; a draft sent later may move it to the send date.
     issue_date: Optional[str] = None
@@ -190,6 +192,7 @@ class SendInvoiceIn(BaseModel):
     the new date; otherwise the stored issue date stands."""
     issue_date: Optional[str] = None
     due_date: Optional[str] = None
+    aging_basis_version: Optional[str] = Field(None, pattern=r"^[a-f0-9]{64}$")
     # A retry of this command replays its receipt. A deliberate resend uses a
     # new id. Legacy callers without an id retain explicit resend semantics.
     request_id: Optional[str] = Field(None, min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
@@ -987,6 +990,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         command = {"issue_date": body.issue_date, "due_date": body.due_date, "actor_id": user.get("id")}
         if body.attachment_review_hash is not None:
             command["attachment_review_hash"] = body.attachment_review_hash
+        if body.aging_basis_version is not None:
+            command["aging_basis_version"] = body.aging_basis_version
 
         def replay_attempt(attempt):
             if attempt.get("command") != command:
@@ -1022,6 +1027,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         except ValueError:
             raise HTTPException(422, "A valid due date is required before sending this invoice") from None
         await invoice_attachments.validate_send(db, existing, body.attachment_review_hash)
+        first_basis = None
+        if existing.get("status") == "draft" and invoice_aging.facility(existing):
+            first_basis = await invoice_aging.reviewed_basis(db, existing.get("barn_id"), body.aging_basis_version)
         now = _now_utc()
         try:
             await attempts.insert_one({"_id": attempt_key, "request_id": request_id,
@@ -1030,6 +1038,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         except DuplicateKeyError:
             return replay_attempt(await attempts.find_one({"_id": attempt_key}) or {})
         update = {"sent_at": _iso(now), "status": "open" if existing.get("status") == "draft" else existing.get("status")}
+        if first_basis is not None:
+            update["aging_basis"] = invoice_aging.snapshot(first_basis, actor_id=user["id"], now=now)
         if body.issue_date:
             update["issue_date"] = body.issue_date
         if body.due_date:
@@ -1269,6 +1279,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                            resource_type="catalog_item", resource_id=item_id, metadata={"active": False})
         return {"ok": True}
 
+    @router.get("/billing/aging-basis")
+    async def invoice_aging_basis(response: Response, user=Depends(get_current_user)):
+        response.headers["Cache-Control"] = "no-store, private"
+        billing_access.require_not_minor(user)
+        if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
+            raise HTTPException(403, "Barn staff only")
+        basis = await invoice_aging.current_basis(db, user.get("barn_id") or "primary")
+        if user.get("role") == "trainer":
+            return {**basis, "status": "unavailable", "issuer_timezone": None,
+                    "reason": "An independent training program needs its own reviewed timezone basis."}
+        return basis
+
     @router.get("/invoices/payers")
     async def invoice_payers(user=Depends(get_current_user)):
         return await br.payer_choices(db, user)
@@ -1307,6 +1329,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 if not horse:
                     raise HTTPException(409, "Choose an accepted responsibility for a horse belonging to another person")
 
+        first_basis = None
+        prior_creation = await db.invoice_create_receipts.find_one({
+            "author_id": user["id"], "barn_id": user.get("barn_id") or "primary", "request_id": body.request_id}) if body.request_id else None
+        if body.status != "draft" and user.get("role") != "trainer" and not prior_creation:
+            first_basis = await invoice_aging.reviewed_basis(db, user.get("barn_id") or "primary", body.aging_basis_version)
+
         async def create_document(*, invoice_id, receipt_key, payload_hash):
             invoice_id = invoice_id or new_id()
             barn_id_for_number = (user.get("barn_id") or "primary")
@@ -1338,6 +1366,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "guardian_guard_policy_version": body.billing_policy_version or "billing-payment-v1",
             }
             stamp_barn(user, doc)
+            if first_basis is not None:
+                doc["aging_basis"] = invoice_aging.snapshot(first_basis, actor_id=user["id"])
             # FD-2026-10-02-43 item 6: who raised it decides whose program it is.
             doc["created_by_user_id"] = user.get("id")
             doc["created_by_role"] = user.get("role")
@@ -1368,6 +1398,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "author_id": user["id"], "barn_id": user.get("barn_id") or "primary", "request_id": body.request_id}):
             await invoice_attachments.validate_selection(db, user, [r.model_dump() for r in body.attachment_refs])
         canonical = body.model_dump(mode="json", exclude={"request_id"})
+        if body.aging_basis_version is None:
+            canonical.pop("aging_basis_version", None)
         if not body.attachment_refs:
             canonical.pop("attachment_refs", None)  # Preserve existing request receipt hashes.
         return await create_or_replay(db, user, body.request_id, canonical, create_document)
