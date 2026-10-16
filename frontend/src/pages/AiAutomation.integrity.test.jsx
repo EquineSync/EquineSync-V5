@@ -268,3 +268,46 @@ test("official save response after lock does not complete or restore private rev
   expect(mockRecoveryComplete).not.toHaveBeenCalled();
   expect(screen.queryByTestId("ai-draft-job-draft-1")).not.toBeInTheDocument();
 });
+
+test("backend upload budget refusal preserves private inputs and never uploads or starts extraction", async () => {
+  const { toast } = require("sonner");
+  const originalFetch = global.fetch;
+  global.fetch = jest.fn();
+  api.post.mockRejectedValue({ response: { status: 429, data: { detail: "Daily AI source processing budget reached" } } });
+  try {
+    render(<AiAutomation />);
+    const input = await screen.findByTestId("ai-draft-file");
+    const file = new File(["synthetic bytes"], "synthetic.png", { type: "image/png" });
+    await userEvent.upload(input, file);
+    await userEvent.clear(screen.getByTestId("ai-draft-prompt"));
+    await userEvent.type(screen.getByTestId("ai-draft-prompt"), "Keep this review instruction");
+    await userEvent.click(screen.getByTestId("ai-draft-create"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Daily AI source processing budget reached"));
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(api.post.mock.calls[0][0]).toBe("/ai/draft-jobs/upload-intents");
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(input.files[0]).toBe(file);
+    expect(screen.getByTestId("ai-draft-prompt")).toHaveValue("Keep this review instruction");
+    expect(mockRecoveryPreserve).toHaveBeenCalled();
+    expect(mockRecoveryComplete).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  } finally { global.fetch = originalFetch; }
+});
+
+test("final image budget refusal preserves a confirmed source without claiming an extraction", async () => {
+  const { toast } = require("sonner");
+  api.post.mockRejectedValue({ response: { status: 429, data: { detail: "Daily AI estimated token budget reached" } } });
+  render(<AiAutomation />);
+  await screen.findByTestId("ai-draft-file");
+  act(() => mockIntakeOptions.onRestore({ sourceType: "photo_inventory", prompt: "Retain this source", attachment: { source_id: "confirmed-image", status: "confirmed", name: "synthetic.png", type: "image/png", size: 100 } }));
+  await userEvent.click(screen.getByTestId("ai-draft-create"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Daily AI estimated token budget reached"));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post.mock.calls[0][0]).toBe("/ai/draft-jobs");
+  expect(api.post.mock.calls[0][1].source_id).toBe("confirmed-image");
+  expect(mockIntakeOptions.value.attachment.source_id).toBe("confirmed-image");
+  expect(mockIntakeOptions.value.pendingCreate).toBeNull();
+  expect(screen.getByTestId("ai-draft-prompt")).toHaveValue("Retain this source");
+  expect(mockRecoveryComplete).not.toHaveBeenCalled();
+  expect(toast.success).not.toHaveBeenCalled();
+});

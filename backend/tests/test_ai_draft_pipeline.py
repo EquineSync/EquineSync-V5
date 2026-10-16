@@ -374,22 +374,10 @@ def test_ai_source_file_budget_blocks_before_private_storage_read(monkeypatch):
             "mime_type": "image/jpeg",
             "byte_size": 1024,
         })
-        source = intent.json()["source"]
-        confirm = client.post(f"/api/ai/draft-jobs/upload-intents/{source['id']}/confirm", json={
-            "source_id": source["id"],
-            "sha256": "c" * 64,
-            "byte_size": 1024,
-        })
-        assert confirm.status_code == 200
-
-        blocked = client.post("/api/ai/draft-jobs", json={
-            "source_type": "photo_inventory",
-            "source_id": source["id"],
-            "requested_output": "photo_to_inventory",
-        })
-
-    assert blocked.status_code == 429
-    assert "Daily AI source processing budget reached" in blocked.text
+    assert intent.status_code == 429
+    assert "Daily AI source processing budget reached" in intent.text
+    assert "ai_draft_sources" not in db
+    assert storage.objects == {}
     assert storage.read_count == 0
     assert "ai_draft_jobs" not in db
     assert db["ai_usage_daily"].rows == []
