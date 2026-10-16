@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 from unittest.mock import AsyncMock
 
 import httpx
+from tests.invoice_aging_client import ReviewedInvoiceAsyncClient
 import pytest
 from fastapi import FastAPI
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -44,7 +45,7 @@ async def scenario(callback, monkeypatch):
     monkeypatch.setattr('routes.billing.mailer_send', AsyncMock(side_effect=AssertionError('No email provider calls allowed')))
     monkeypatch.setattr('routes.billing.stripe_client', lambda *_: (_ for _ in ()).throw(AssertionError('No payment provider calls allowed')))
     try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        async with ReviewedInvoiceAsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
             await callback(client, db, actors, actor)
     finally:
         await mongo.drop_database(db.name)

@@ -24,7 +24,7 @@ def terms(**changes):
         'allowance_period': 'weekly', 'effective_from': '2020-01-01', 'effective_through': None, 'issuer_review_confirmed': True, **changes}
 
 
-async def scenario(callback, monkeypatch):
+async def scenario(callback, monkeypatch, *, review_aging=True):
     url = os.getenv('TRAINER_BINDING_TEST_MONGO_URL') or os.getenv('PAYER_TEST_MONGO_URL') or os.getenv('INPUT_RECOVERY_TEST_MONGO_URL')
     if not url:
         pytest.skip('Set TRAINER_BINDING_TEST_MONGO_URL to an isolated loopback replica set')
@@ -49,7 +49,9 @@ async def scenario(callback, monkeypatch):
     monkeypatch.setattr('routes.billing.mailer_send', AsyncMock(side_effect=AssertionError('No message provider')))
     monkeypatch.setattr('routes.billing.stripe_client', lambda *_: (_ for _ in ()).throw(AssertionError('No payment provider')))
     try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as c:
+        from tests.invoice_aging_client import ReviewedInvoiceAsyncClient
+        client_type = ReviewedInvoiceAsyncClient if review_aging else httpx.AsyncClient
+        async with client_type(transport=httpx.ASGITransport(app=app), base_url='http://test') as c:
             await callback(c, db, actors, holder)
     finally:
         await client.drop_database(db.name)

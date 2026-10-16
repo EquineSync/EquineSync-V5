@@ -1,3 +1,4 @@
+import { agingBasisText, invoiceAgingText } from "../lib/invoiceAging";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import { activeBarn, api, fmtDate } from "../lib/api";
@@ -7,7 +8,7 @@ import { isMinorAccount } from "../lib/billingAccess";
 import { ROLE_GROUPS } from "../lib/permissions";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
-const MONEY_KEYS = ["issued_service_amount_cents", "remaining_service_amount_cents", "overdue_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "expense_amount_cents"];
+const MONEY_KEYS = ["issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "expense_amount_cents"];
 export const reportMoney = (cents, currency) => {
   if (!Number.isSafeInteger(cents) || !/^[A-Z]{3}$/.test(currency || "")) return "Unavailable";
   try { return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(cents / 100); }
@@ -15,7 +16,7 @@ export const reportMoney = (cents, currency) => {
 };
 const validReport = (report) => report && ["ready", "review_required", "not_authorized"].includes(report.status)
   && Array.isArray(report.groups) && (report.status !== "ready" || (report.groups.length > 0
-    && report.groups.every(group => /^[A-Z]{3}$/.test(group.currency || "") && MONEY_KEYS.every(key => Number.isSafeInteger(group[key]) && (key === "expense_amount_cents" || group[key] >= 0)))))
+    && report.groups.every(group => /^[A-Z]{3}$/.test(group.currency || "") && MONEY_KEYS.every(key => Number.isSafeInteger(group[key]) && (key === "expense_amount_cents" || group[key] >= 0)) && (Number.isSafeInteger(group.overdue_service_amount_cents) && group.overdue_service_amount_cents >= 0 || group.overdue_service_amount_cents === null && group.aging_status === "unavailable"))))
   && (report.status === "not_authorized" || (Array.isArray(report.invoice_rows) && Array.isArray(report.expense_rows)));
 
 export default function FinancialDashboard() {
@@ -38,10 +39,8 @@ function ScopedFinancialDashboard() {
     const accepts = () => current() && sequence === request.current;
     setLoading(true); setError(""); setSnapshot(null);
     try {
-      const today = new Date();
-      const asOf = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
       const [dashboard, payments, recurring] = await Promise.all([
-        api.get("/reports/backlog-dashboard", { ...requestConfig, params: { as_of_date: asOf } }),
+        api.get("/reports/backlog-dashboard", requestConfig),
         api.get("/feature-modules/payments", requestConfig),
         api.get("/feature-modules/recurring-billing", requestConfig),
       ]);
@@ -65,18 +64,20 @@ function ScopedFinancialDashboard() {
       : report && <>
         {report.status === "review_required" ? <Card hover={false}><div role="alert">Totals need review. {report.review_required_count} unresolved or incomplete report source(s); no combined balance is shown.</div></Card>
           : report.groups.map(group => <Card key={group.currency} hover={false} className="mb-4" data-testid={`finance-currency-${group.currency}`}>
-            <h2 className="font-display text-2xl">{group.currency} · as of {report.as_of_date}</h2>
+            <h2 className="font-display text-2xl">{group.currency} · {report.clock_basis === "explicit_report_calendar_date" ? `report date ${report.as_of_date}` : "Current report"}</h2>
             <div className="grid grid-cols-2 xl:grid-cols-4 gap-4 mt-3">
               {[["Originally issued service", "issued_service_amount_cents"], ["Remaining service balance", "remaining_service_amount_cents"], ["Overdue service balance", "overdue_service_amount_cents"], ["Recorded payments", "recorded_payment_cents"], ["Recorded credits", "recorded_credit_cents"], ["Recorded refunds", "recorded_refund_cents"], ["Recorded returns", "recorded_return_cents"], ["Returned-payment fees due", "returned_payment_fee_due_cents"], ["Recorded expenses", "expense_amount_cents"]].map(([label, key]) =>
-                <div key={key} data-testid={`finance-${group.currency}-${key}`}><div className="label-eyebrow-muted">{label}</div><div className="font-display text-2xl">{reportMoney(group[key], group.currency)}</div></div>)}
+                <div key={key} data-testid={`finance-${group.currency}-${key}`}><div className="label-eyebrow-muted">{label}</div><div className="font-display text-2xl">{key === "overdue_service_amount_cents" && group.aging_status !== "ready" ? "Overdue status unavailable" : reportMoney(group[key], group.currency)}</div></div>)}
             </div>
+            <p className="text-xs mt-3">{agingBasisText(group.aging_bases)}</p>
           </Card>)}
         <p className="text-sm mb-5">Service balances exclude checkout fees. Recorded payments are not a processor settlement report. Profit or loss is unavailable from these records alone.</p>
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
           <Card hover={false}><h2 className="font-display text-2xl">Recent invoices</h2>
             {report.invoice_rows.slice(0, 6).map(invoice => <div key={invoice.id} className="border-b py-3" data-testid={`finance-invoice-${invoice.id}`}>
               <div>{invoice.invoice_number || "Invoice"} · {invoice.owner_name || "Assigned payer"}{invoice.horse_name ? ` · ${invoice.horse_name}` : ""}</div>
-              <div>Due {fmtDate(invoice.due_date)} · <StatusPill>{invoice.status}</StatusPill></div>
+              <div>Due {fmtDate(invoice.due_date)} · <StatusPill>{invoice.status === "overdue" ? "open" : invoice.status}</StatusPill></div>
+              <div>{invoiceAgingText(invoice)}</div>
               <div>Originally issued service: {reportMoney(invoice.issued_service_amount_cents, invoice.currency)}</div>
               <div>Remaining service balance: {invoice.collection_hold ? "Needs review" : reportMoney(invoice.remaining_service_amount_cents, invoice.currency)}</div>
             </div>)}

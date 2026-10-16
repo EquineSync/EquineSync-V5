@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import uuid
 from datetime import datetime, timezone
@@ -343,7 +344,9 @@ def validate_payload(adapter, payload, context=None):
         if not isinstance(payload["attempts"], dict):
             fail(422, "recovery_schema_invalid", "Invoice send attempts must be an object.")
         for attempt in payload["attempts"].values():
-            _object(attempt, {"request_id", "issue_date", "due_date", "attachment_review_hash"})
+            _object(attempt, {"request_id", "issue_date", "due_date", "attachment_review_hash", "aging_basis_version"})
+            if "aging_basis_version" in attempt and (not isinstance(attempt["aging_basis_version"], str) or not re.fullmatch(r"[0-9a-f]{64}", attempt["aging_basis_version"])):
+                fail(422, "recovery_schema_invalid", "Invalid invoice timezone review reference.")
     if adapter == "invoice_composer":
         refs = (payload.get("form") or {}).get("attachment_refs", [])
         if not isinstance(refs, list) or len(refs) > 20:

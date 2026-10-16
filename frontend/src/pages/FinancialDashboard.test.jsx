@@ -8,7 +8,7 @@ import { sealRecovery } from "../lib/recoveryLifecycle";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, activeBarn: { get: jest.fn() }, fmtDate: value => value || "Unavailable" }));
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({}) }));
-const group = (extra = {}) => ({ currency: "USD", issued_service_amount_cents: 69500, remaining_service_amount_cents: 59500, overdue_service_amount_cents: 0, recorded_payment_cents: 10000, recorded_credit_cents: 0, recorded_refund_cents: 0, recorded_return_cents: 0, returned_payment_fee_due_cents: 0, expense_amount_cents: 2500, ...extra });
+const group = (extra = {}) => ({ aging_status: "ready", aging_bases: [], currency: "USD", issued_service_amount_cents: 69500, remaining_service_amount_cents: 59500, overdue_service_amount_cents: 0, recorded_payment_cents: 10000, recorded_credit_cents: 0, recorded_refund_cents: 0, recorded_return_cents: 0, returned_payment_fee_due_cents: 0, expense_amount_cents: 2500, ...extra });
 const report = (extra = {}) => ({ status: "ready", groups: [group()], as_of_date: "2026-10-15", profit_loss_available: false,
  invoice_rows: [{ id: "invoice-a", invoice_number: "INV-0003", owner_name: "Synthetic payer", status: "open", due_date: "2026-11-01", currency: "USD", issued_service_amount_cents: 69500, remaining_service_amount_cents: 59500 }],
  expense_rows: [{ id: "expense-a", vendor: "Synthetic feed", amount_cents: 2500, currency: "USD" }], ...extra });
@@ -88,4 +88,12 @@ test("server financial refusal without row arrays withholds instead of rendering
  expect(await screen.findByText(/unavailable in this account/)).toBeInTheDocument();
  expect(screen.queryByTestId("finance-currency-USD")).not.toBeInTheDocument();
  expect(screen.queryByText(/Recent invoices/)).not.toBeInTheDocument();
+});
+
+
+test("unknown overdue classification leaves verified balances visible without a viewer report date", async () => {
+ data=report({groups:[group({overdue_service_amount_cents:null, aging_status:"unavailable", aging_review_count:1})]}); show();
+ expect(await screen.findByTestId("finance-USD-remaining_service_amount_cents")).toHaveTextContent("$595.00");
+ expect(screen.getByTestId("finance-USD-overdue_service_amount_cents")).toHaveTextContent("Overdue status unavailable");
+ const [,config]=api.get.mock.calls.find(([path])=>path==="/reports/backlog-dashboard"); expect(config.params?.as_of_date).toBeUndefined();
 });

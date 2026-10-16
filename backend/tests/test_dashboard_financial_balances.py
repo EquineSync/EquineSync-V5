@@ -29,7 +29,7 @@ class Cursor:
 class Collection:
     def __init__(self, name, db): self.name,self.db=name,db
     async def find_one(self, query, projection=None):
-        return {"id": "barn-a", "status": "active"} if self.name == "barns" else None
+        return {"id": "barn-a", "status": "active", "timezone": "America/Chicago"} if self.name == "barns" else None
     async def count_documents(self, query):
         assert query["barn_id"] == "barn-a"
         return 2 if self.name == "horses" else 1
@@ -87,10 +87,10 @@ def test_due_today_is_not_past_due_and_local_day_is_explicit():
     assert result["billing_summary"]["overdue_cents"]==59500
 
 
-def test_explicit_overdue_status_is_preserved_without_counting_drafts_paid_or_other_facility():
+def test_recorded_overdue_status_does_not_replace_current_aging_or_count_other_records():
     result,_=read([partial_invoice(status="overdue"),invoice("draft",status="draft"),invoice("paid",status="paid"),invoice("elsewhere",barn_id="barn-b")])
     assert result["billing_summary"]["outstanding_invoice_count"]==1
-    assert result["overdue_amount"]==595 and result["overdue_invoices"]==1
+    assert result["overdue_amount"]==0 and result["overdue_invoices"]==0
 
 
 @pytest.mark.parametrize("changes",[{"amount_remaining":12},{"currency":"EUR"},{"due_date":"2026-02-30"},{"due_date":None},{"settlement_status":"processing"},{"total":True}])

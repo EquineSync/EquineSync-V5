@@ -8,7 +8,7 @@ let mockUser;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (v) => v }));
 const payload = (extra = {}) => ({ barn_id: "barn", facility_name: "Test barn", status: "ready", has_invoices: true,
-  groups: [{ issuer_name: "Test barn", issuer_kind: "facility", currency: "USD", invoice_count: 2,
+  groups: [{ issuer_name: "Test barn", issuer_kind: "facility", currency: "USD", invoice_count: 2, aging_status: "ready", aging_bases: [{basis: "issuance_snapshot", issuer_timezone: "America/Chicago", as_of_date: "2026-10-16"}],
     amount_due_cents: 12700, service_amount_cents: 12000, platform_fee_cents: 700, overdue_cents: 10500, next_due_date: "2026-10-12" }], ...extra });
 const view = () => <MemoryRouter><CompactBillingCard /></MemoryRouter>;
 beforeEach(() => { jest.clearAllMocks(); mockUser = { id: "payer", barn_id: "barn", role: "horse_owner" }; });
@@ -22,7 +22,7 @@ test("compact amount/dates/issuer link to full bills without a viewed or payment
   expect(screen.getByText("Next due: 2026-10-12")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "View bills" })).toHaveAttribute("href", "/my-bills");
   expect(api.get).toHaveBeenCalledTimes(1);
-  expect(api.get.mock.calls[0][0]).toBe("/billing/my-summary");
+  expect(api.get).toHaveBeenCalledWith("/billing/my-summary");
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -87,4 +87,14 @@ test("mixed staff with current personal authority uses only the personal summary
   await screen.findByText("$127.00");
   expect(api.get.mock.calls.map((call) => call[0])).toEqual(["/billing/my-summary"]);
   expect(screen.getByRole("link", { name: "View bills" })).toHaveAttribute("href", "/my-bills");
+});
+
+
+test("unknown aging keeps the verified amount due without implying zero overdue", async () => {
+  const data = payload(); Object.assign(data.groups[0], { overdue_cents: null, aging_status: "unavailable", aging_review_count: 2, aging_bases: [] });
+  api.get.mockResolvedValue({ data }); render(view());
+  expect(await screen.findByText("$127.00")).toBeVisible();
+  expect(screen.getByText(/Overdue status unavailable for 2/)).toBeVisible();
+  expect(screen.queryByText(/Overdue: /)).not.toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledWith("/billing/my-summary");
 });
