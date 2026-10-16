@@ -16,6 +16,8 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from services.ai_usage_estimator import IMAGE_DETAIL
+
 
 DEFAULT_MODEL = os.environ.get("OPENAI_EXTRACTION_MODEL", "gpt-4.1-mini")
 OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
@@ -219,6 +221,14 @@ def private_ai_storage_key(*, barn_id: str, source_id: str, filename: str) -> st
         if safe_extension:
             extension = f".{safe_extension}"
     return f"{barn_id}/ai-draft-sources/{source_id}/source{extension}"
+
+
+def image_request_text(source_type: str, prompt: str) -> str:
+    """Shared with admission accounting so task/schema text cannot be omitted."""
+    return (
+        f"{draft_system_instruction()}\nTask: {prompt}\n"
+        f"Required JSON shape: {output_schema_hint(source_type)}"
+    )
 
 
 def draft_system_instruction() -> str:
@@ -734,9 +744,17 @@ class AIStorageClient:
             ExpiresIn=ttl_seconds,
         )
 
-    def read_bytes(self, *, key: str, mime_type: str) -> StoredSourceBytes:
+    def read_bytes(self, *, key: str, mime_type: str, max_bytes: Optional[int] = None) -> StoredSourceBytes:
         response = self._s3().get_object(Bucket=self.bucket, Key=key)
-        return StoredSourceBytes(bytes_value=response["Body"].read(), mime_type=mime_type)
+        if max_bytes is None:
+            return StoredSourceBytes(bytes_value=response["Body"].read(), mime_type=mime_type)
+        try:
+            content = response["Body"].read(max_bytes + 1)
+            if len(content) > max_bytes:
+                raise ValueError("Image source exceeds its confirmed byte size")
+            return StoredSourceBytes(bytes_value=content, mime_type=mime_type)
+        finally:
+            response["Body"].close()
 
 
 class AIProviderResultNotReady(RuntimeError):
@@ -867,12 +885,9 @@ class OpenAIDraftExtractor:
                 "content": [
                     {
                         "type": "input_text",
-                        "text": (
-                            f"{draft_system_instruction()}\nTask: {prompt}\n"
-                            f"Required JSON shape: {output_schema_hint(source_type)}"
-                        ),
+                        "text": image_request_text(source_type, prompt),
                     },
-                    {"type": "input_image", "image_url": image_url, "detail": "low"},
+                    {"type": "input_image", "image_url": image_url, "detail": IMAGE_DETAIL},
                 ],
             }],
             "temperature": 0.1,

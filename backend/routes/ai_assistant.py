@@ -29,7 +29,10 @@ from services.ai_draft_extractor import (
     normalize_source_type,
     private_ai_storage_key,
     validate_ai_source,
+    image_request_text,
 )
+
+from services.ai_usage_estimator import estimate_image_usage, supports_image_estimate
 
 
 logger = logging.getLogger(__name__)
@@ -704,9 +707,27 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             raise HTTPException(400, str(exc)) from exc
         if not storage_client.configured():
             raise HTTPException(503, "Private AI storage is not configured")
+        barn_id = resolve_barn_id(user)
+        # Advisory admission: no reservation and no trusted image dimensions yet.
+        # Known job/byte limits and a minimum token allowance can refuse before
+        # a private upload is signed. Full admission runs again at job creation.
+        usage = await _load_ai_usage(db, barn_id=barn_id, date_key=_today_key())
+        try:
+            _check_ai_budget_capacity(
+                usage=usage,
+                estimate={"source_bytes": body.byte_size, "estimated_total_tokens": AI_OUTPUT_TOKEN_BUDGET + 1},
+                config=_ai_budget_config(),
+            )
+        except HTTPException as exc:
+            await _extraction_audit(
+                action="ai.source.upload_intent.budget_refused", user=user, request=request,
+                resource_type="ai_draft_source", resource_id=None, status_code=exc.status_code,
+                metadata={"budget_outcome": "refused", "reason": exc.detail,
+                          "source_bytes": body.byte_size, "usage_date": usage.get("date")},
+            )
+            raise
         source_id = f"ai_src_{uuid.uuid4()}"
         now = _now_iso()
-        barn_id = resolve_barn_id(user)
         storage_key = private_ai_storage_key(
             barn_id=barn_id,
             source_id=source_id,
@@ -889,14 +910,66 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         if body.idempotency_key:
             job.update({"_id": _create_receipt_id(user, body.idempotency_key),
                         "create_request_sha256": fingerprint})
+        image_estimate_enabled = source_text is None and supports_image_estimate(
+            model=getattr(extractor, "model", None), mime_type=mime_type,
+        )
         usage_estimate = _estimate_ai_usage(source_text=source_text, source_doc=source_doc)
+        if image_estimate_enabled:
+            # Binary encoding length is not an image-token estimate. This lower
+            # bound permits only the storage read needed for final verification.
+            usage_estimate = {"source_bytes": usage_estimate["source_bytes"],
+                              "estimated_total_tokens": AI_OUTPUT_TOKEN_BUDGET + 1}
         budget_config = _ai_budget_config()
         usage = await _load_ai_usage(db, barn_id=barn_id, date_key=_today_key())
-        _check_ai_budget_capacity(
-            usage=usage,
-            estimate=usage_estimate,
-            config=budget_config,
-        )
+        try:
+            _check_ai_budget_capacity(
+                usage=usage,
+                estimate=usage_estimate,
+                config=budget_config,
+            )
+        except HTTPException:
+            if image_estimate_enabled and body.idempotency_key:
+                previous = await _create_receipt(user, body.idempotency_key)
+                if previous:
+                    return _create_replay(previous, fingerprint)
+            raise
+        if image_estimate_enabled:
+            # Read/verify before claiming a new job. Same-key concurrent reads are
+            # harmless; the unique job claim still gates provider calls and usage.
+            declared_size = int(source_doc.get("confirmed_byte_size") or source_doc.get("byte_size") or 0)
+            try:
+                # Confirmation metadata is caller-supplied; the existing file cap
+                # still bounds this read when daily enforcement is disabled.
+                validate_ai_source(source_type=body.source_type, mime_type=mime_type, byte_size=declared_size)
+                stored = storage_client.read_bytes(
+                    key=source_doc["storage_key"], mime_type=mime_type, max_bytes=declared_size,
+                )
+            except ValueError as exc:
+                raise HTTPException(400, "Uploaded image exceeds its confirmed size") from exc
+            file_bytes = stored.bytes_value
+            if len(file_bytes) != declared_size or stored.mime_type != mime_type:
+                raise HTTPException(400, "Uploaded image does not match its confirmed size or type")
+            try:
+                validate_ai_source(source_type=body.source_type, mime_type=mime_type, byte_size=len(file_bytes))
+                usage_estimate = estimate_image_usage(
+                    file_bytes=file_bytes, mime_type=mime_type, model=extractor.model,
+                    request_text=image_request_text(body.source_type, body.prompt or body.requested_output),
+                    output_token_budget=AI_OUTPUT_TOKEN_BUDGET,
+                )
+            except ValueError as exc:
+                raise HTTPException(400, "Uploaded image could not be verified for extraction") from exc
+            usage = await _load_ai_usage(db, barn_id=barn_id, date_key=_today_key())
+            try:
+                _check_ai_budget_capacity(usage=usage, estimate=usage_estimate, config=_ai_budget_config())
+            except HTTPException:
+                # Another same-key request may have won while bytes were read.
+                # Reconcile its exact receipt rather than charge or reject again.
+                if body.idempotency_key:
+                    previous = await _create_receipt(user, body.idempotency_key)
+                    if previous:
+                        return _create_replay(previous, fingerprint)
+                raise
+            job["usage_estimate"] = usage_estimate
         try:
             await db[AI_JOB_COLLECTION].insert_one(job)
         except DuplicateKeyError:
@@ -910,12 +983,13 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             if inline_source_doc is not None:
                 await db[AI_SOURCE_COLLECTION].insert_one(inline_source_doc)
             if body.source_id:
-                stored = storage_client.read_bytes(
-                    key=source_doc["storage_key"],
-                    mime_type=source_doc["mime_type"],
-                )
-                file_bytes = stored.bytes_value
-                mime_type = stored.mime_type
+                if file_bytes is None:
+                    stored = storage_client.read_bytes(
+                        key=source_doc["storage_key"],
+                        mime_type=source_doc["mime_type"],
+                    )
+                    file_bytes = stored.bytes_value
+                    mime_type = stored.mime_type
                 # Pin the bytes actually sent to the extractor, independently of
                 # the caller-supplied upload checksum.
                 job["source_sha256"] = hashlib.sha256(file_bytes).hexdigest()
