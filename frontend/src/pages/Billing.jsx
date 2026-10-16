@@ -1,3 +1,4 @@
+import { localInvoiceDate } from "../lib/invoiceLocalDate";
 import InvoiceFinancialReview from "../components/InvoiceFinancialReview";
 import { Link } from "react-router-dom";
 import useProtectedDraft from "../hooks/useProtectedDraft";
@@ -20,7 +21,7 @@ import { useAuth } from "../context/AuthContext";
 import InvoiceDraftAttachments from "../components/InvoiceDraftAttachments";
 import InvoiceAttachments, { InvoiceAttachmentReview, invoiceAttachmentList } from "../components/InvoiceAttachments";
 
-const todayIso = () => new Date().toISOString().slice(0, 10);
+const todayIso = localInvoiceDate;
 const isInvoiceDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "") && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 const sendRequestId = () => globalThis.crypto?.randomUUID?.() || `send-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
