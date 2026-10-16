@@ -23,7 +23,7 @@
 // on the web with no Stripe portal.
 //
 // Soft-enforcement only. Usage meters change accent color past 80% / 100% but
-// never disable any CTA. All copy stays within the approved Equine-Sync brand
+// never disable any CTA. All copy stays within the approved EquineSync brand
 // palette — no matte black, no champagne aesthetics, no new tokens.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";

@@ -44,7 +44,7 @@ export default function Enrollment() {
       <main className="max-w-6xl mx-auto px-6 md:px-12 pb-20">
         <section className="pt-8 md:pt-14 pb-8">
           <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium mb-4">
-            Join EquineSync
+            Join <span className="normal-case">EquineSync</span>
           </div>
           <h1 className="font-display text-4xl md:text-6xl font-light leading-[1.05] text-white max-w-3xl">
             Choose the profile type that matches how you care for horses.

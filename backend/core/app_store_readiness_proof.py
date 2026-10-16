@@ -64,7 +64,7 @@ OFFICIAL_POLICY_REFERENCES: tuple[dict[str, str], ...] = (
 
 
 STORE_METADATA_FIELDS: tuple[dict[str, str], ...] = (
-    {"field": "App name", "current_value": "Equine-Sync / EquineSync", "status": "needs_founder_final"},
+    {"field": "App name", "current_value": "EquineSync", "status": "founder_confirmed_name_only"},
     {"field": "Subtitle / short description", "current_value": "Not finalized for store listing.", "status": "missing"},
     {"field": "Long description", "current_value": "No app-store listing copy bundle found.", "status": "missing"},
     {"field": "Category", "current_value": "Likely Business/Productivity; founder/legal must confirm.", "status": "missing"},
