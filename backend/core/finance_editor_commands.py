@@ -186,6 +186,11 @@ def _register_action(router, db, get_current_user, adapter, action, route):
         expected = await source_records(db, user, context)
         if base_version != version(expected):
             raise HTTPException(409, 'The source changed. Retain your input and review the current record before submitting.')
+        if adapter == 'financial_reconciliation' and action == 'adjust' and parsed.payload.kind == 'external_payment':
+            from core.financial_journal import reject_duplicate_payment_reference
+            for invoice in expected.get('invoices', []):
+                if invoice['id'] == parsed.target_id:
+                    reject_duplicate_payment_reference(invoice, parsed.payload.evidence_reference)
         object.__setattr__(parsed, '_source_records', expected)
     async def execute(parsed, request, user, context, base_version, request_id):
         kwargs = {name: parsed.target_id for name in path_names}
