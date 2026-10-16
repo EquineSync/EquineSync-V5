@@ -25,11 +25,11 @@ CANONICAL = "EquineSync"
 # Include Unicode spaces, dashes, underscores, middle dots and zero-width joins.
 BRAND = re.compile(r"(?<![\w])equine[\s_.\-\u00ad\u00b7\u200b-\u200f\u2010-\u2015\u202f\u2060\ufeff]*sync(?![\w])", re.I)
 # Actual addresses are permitted wherever they appear; copy around them is checked.
-ADDRESS = re.compile(r"(?:[a-z][a-z0-9+.-]*://[^\s<>\"']+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<![\w-])(?:[\w-]+\.)*(?:equine-sync|equinesync)\.(?:com|invalid|local)(?:/[^\s<>\"']*)?)", re.I)
+ADDRESS = re.compile(r"(?:[a-z][a-z0-9+.-]*://[^\s<>\"']+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<![\w-])(?:[\w-]+\.)*(?:equine-sync|equinesync)\.(?:com|invalid|local)(?:/[^\s<>\"']*)?|(?<![\w-])(?:[\w-]+\.)+(?:onrender\.com|vercel\.app))", re.I)
 # Machine identifiers do not contain the standalone display name. These exact
 # operational values are retained, rather than waiving their containing files.
 MACHINE_VALUES = frozenset({"equinesync-api", "equinesync-shell", "equinesync-web", "equinesync-report", "equinesync-private-draft-v1", "equinesync-private-account-export-v1", "equinesync-private-closure-export-v1", "equinesync:horseops:draft:v1"})
-FILE_REFERENCE = re.compile(r"(?<!\w)(?:[\w./@-]+/)?[\w.-]*equinesync[\w.{}⟪⟫ -]*\.(?:csv|json|ics|svg|md|py|jsx?|tsx?)(?:::[\w:]+)?", re.I)
+FILE_REFERENCE = re.compile(r"(?<!\w)(?:[\w./@-]+/)?equinesync(?:[-_a-z0-9.]| ⟪dynamic⟫ )*\.(?:csv|json|ics|svg)(?!\w)")
 TEST_NAMES = re.compile(r"(?:^test_|[._](?:test|spec)\.)")
 IGNORED_PARTS = {"node_modules", "__pycache__", "__tests__", "tests", ".venv"}
 
@@ -67,13 +67,13 @@ def bad_spellings(value: str, *, machine: bool = False) -> list[str]:
     value = ADDRESS.sub("⟪address⟫", value)
     if machine:
         # Checked-in Tailwind brand-token names, not product-name text.
-        value = re.sub(r"\b(?:bg|text|border|ring|shadow|outline|fill|stroke|from|via|to)-equinesync-(?:graphite|slate|lilac|frost)\b", "⟪class⟫", value)
+        value = re.sub(r"\b(?:bg|text|placeholder|border|ring|shadow|outline|fill|stroke|from|via|to)-equinesync-(?:graphite|slate|lilac|frost)\b", "⟪class⟫", value)
         value = re.sub(r"(?:[\w.-]+/)+[\w.-]+\.(?:java|xml|plist|md|py|jsx?|tsx?)\b", "⟪source path⟫", value)
         value = value.replace("com.equinesync. ⟪dynamic⟫", "⟪bundle prefix⟫")
         value = FILE_REFERENCE.sub("⟪file⟫", value)
         # Namespace/header/storage identifiers are not display names. Require
         # punctuation or an underscore continuation, never just wrong-case text.
-        value = re.sub(r"\b(?:[\w-]+\.)?equinesync[._][\w.-]+\b", "⟪identifier⟫", value, flags=re.I)
+        value = re.sub(r"\b(?:[\w-]+\.)?equinesync[._][\w.-]+\b", "⟪identifier⟫", value)
         value = re.sub(r"\bx-equinesync-[\w-]+\b", "⟪header⟫", value)
     return sorted({m.group() for m in BRAND.finditer(value) if m.group() != CANONICAL})
 
@@ -118,7 +118,10 @@ def python_literals(file, source):
         # A default database identifier and logger namespace are not output copy.
         if isinstance(parent, ast.Call) and isinstance(parent.func, ast.Attribute) and parent.func.attr == "getLogger": continue
         text = value(node)
-        if text == "equinesync" and isinstance(parent, ast.BoolOp):
+        if text == "equinesync" and isinstance(parent, ast.Set):
+            declaration = parents.get(parent)
+            if isinstance(declaration, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "REFUSED_DB_NAMES" for target in declaration.targets): continue
+        if text == "equinesync" and isinstance(parent, ast.BoolOp) and parent.values[-1] is node:
             first = parent.values[parent.values.index(node) - 1]
             if isinstance(first, ast.Call) and ast.unparse(first.func) in {"os.environ.get", "os.getenv"} and first.args and isinstance(first.args[0], ast.Constant) and first.args[0].value == "DB_NAME": continue
         yield getattr(node, "lineno", 1), text
