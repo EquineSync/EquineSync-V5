@@ -1125,8 +1125,20 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Invoice not found")
         await br.require_personal(db, user, existing)
         if not existing.get("viewed_at"):
-            await db.invoices.update_one({"id": invoice_id}, {"$set": {"viewed_at": _iso(_now_utc())}})
-            existing["viewed_at"] = _iso(_now_utc())
+            scope = barn_filter(user, {"id": invoice_id, "owner_id": user["id"]})
+            # First view wins, even when two requests read the unviewed bill.
+            # Bind the write to the payer responsibility that was authorized.
+            await db.invoices.update_one({**scope, "viewed_at": {"$in": [None, ""]},
+                "status": {"$ne": "draft"}, "payer_assignment_id": existing.get("payer_assignment_id"),
+                "payer_assignment_version": existing.get("payer_assignment_version"),
+                "trainer_program_id": existing.get("trainer_program_id")},
+                {"$set": {"viewed_at": _iso(_now_utc())}})
+            existing = await _load_facility_invoice(scope)
+            if not existing:
+                raise HTTPException(404, "Invoice not found")
+            await br.require_personal(db, user, existing)
+            if not existing.get("viewed_at"):
+                raise HTTPException(409, "Invoice access changed. Reopen this bill before recording its first view.")
         return {"id": invoice_id, "viewed_at": existing.get("viewed_at")}
 
     # ---- barn service catalogue (approved 27 Sep 2026) ----
