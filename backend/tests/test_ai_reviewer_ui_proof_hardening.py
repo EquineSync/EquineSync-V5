@@ -103,7 +103,8 @@ def test_ai_voice_reviewer_has_hands_free_work_task_training_boundaries():
     assert 'data-testid={`ai-voice-no-participant-send-${job.id}`}' in source
     assert 'data-testid={`ai-voice-no-payment-calendar-medical-${job.id}`}' in source
     assert 'data-testid={`ai-voice-review-candidate-${job.id}`}' in source
-    assert "hands-free barn notes into draft work tickets, task notes, inventory notes, training notes" in source
+    assert "Paste a transcript to create draft work tickets, task notes, inventory notes, training notes" in source
+    assert "Audio recording is not available here." in source
     assert "Voice drafts cannot send participant messages, change calendars, mark payment status" in source
     assert "make medical or safety decisions" in source
 
