@@ -70,7 +70,7 @@ export const Logo = ({
     >
       {iconEl}
       <div className="leading-none">
-        <div className="font-display tracking-wide whitespace-nowrap" style={{ fontSize: wordmarkSize }}>
+        <div className="font-display tracking-wide whitespace-nowrap" style={{ fontSize: wordmarkSize, textTransform: "none" }}>
           <span style={{ color: equineColor }}>Equine</span>
           <span style={{ color: syncColor }}>Sync</span>
         </div>
