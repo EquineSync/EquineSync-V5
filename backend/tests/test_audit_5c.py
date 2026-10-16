@@ -232,11 +232,9 @@ def test_service_request_decline_audited_with_and_without_reason():
 # --------------------------------------------------------------------------
 # Billing
 # --------------------------------------------------------------------------
-def test_invoice_paid_audited():
+def test_bodyless_pay_does_not_fabricate_paid_audit():
     admin = _login(ADMIN["email"], ADMIN["password"])
     inv_id = _seed_invoice(312.5)
     r = requests.post(f"{API}/invoices/{inv_id}/pay", headers=_headers(admin["token"]), timeout=30)
-    assert r.status_code == 200 and r.json()["status"] == "paid"
-    row = _capture({"action": "invoice.paid", "resource_id": inv_id})
-    assert row and row["resource_type"] == "invoice"
-    assert row["metadata"] == {"amount": 312.5}
+    assert r.status_code == 409
+    assert not _capture({"action": "invoice.paid", "resource_id": inv_id})

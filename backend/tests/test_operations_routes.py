@@ -130,9 +130,9 @@ def test_invoices_create_list_and_pay(admin_h):
     assert any(i["id"] == inv_id for i in g.json())
 
     p = requests.post(f"{API}/invoices/{inv_id}/pay", headers=admin_h, timeout=20)
-    assert p.status_code == 200, p.text
-    assert p.json()["status"] == "paid"
-    assert "paid_at" in p.json()
+    assert p.status_code == 409, p.text
+    current = next(row for row in requests.get(f"{API}/invoices", headers=admin_h, timeout=20).json() if row["id"] == inv_id)
+    assert current["status"] == "open" and not current.get("paid_at")
 
 
 # ---------------- Messages ----------------
