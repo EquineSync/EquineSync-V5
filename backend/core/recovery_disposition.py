@@ -51,7 +51,7 @@ def require_current_policy(row):
 
 def lifecycle_metadata(payload):
     """Strict metadata only; never source text, form values, or command bodies."""
-    unresolved = any(payload.get(k) for k in ("pendingCreate", "pendingApply", "pendingSave", "sendAttempt", "submission", "attempts"))
+    unresolved = any(payload.get(k) for k in ("pendingCreate", "pendingApply", "pendingSave", "pendingConfirmation", "sendAttempt", "submission", "attempts"))
     attachment = payload.get("attachment") or {}
     return {"version": 1, "kind": "completion_marker" if payload.get("_recovery_completed") is True else "active_snapshot",
             "unresolved_command": bool(unresolved), "has_source_dependency": bool(attachment.get("source_id")),

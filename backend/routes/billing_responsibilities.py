@@ -5,10 +5,37 @@ from uuid import uuid4
 import hashlib
 import json
 from pymongo.errors import DuplicateKeyError
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, model_validator
+from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 from core import billing_responsibility as br
 from core.tenancy import barn_filter, resolve_barn_id
+from core import billing_age
+
+
+class BillingAgeConfirmationIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    request_id: str = Field(min_length=12, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
+    birthdate: str = Field(pattern=r'^\d{4}-\d{2}-\d{2}$')
+    confirm_accuracy: StrictBool
+    policy_id: str = Field(min_length=1, max_length=100)
+
+
+class BillingAgeRoute(APIRoute):
+    """Default validation errors echo inputs; DOB must not enter responses."""
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+        async def safe_validation(request):
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                raise HTTPException(422, 'Review the date of birth and explicitly confirm the current billing age declaration',
+                                    headers={'Cache-Control': 'no-store, private'}) from None
+            except HTTPException as exc:
+                exc.headers = {**(exc.headers or {}), 'Cache-Control': 'no-store, private'}
+                raise
+        return safe_validation
 
 
 class ResponsibilityIn(BaseModel):
@@ -87,6 +114,24 @@ def build_router(*, db, get_current_user):
     router.include_router(trainer_binding_router(db=db, get_current_user=get_current_user))
 
     from core import billing_payer_changes as changes
+    age_router = APIRouter(route_class=BillingAgeRoute)
+
+    @age_router.get('/billing/age-eligibility')
+    async def age_eligibility(response: Response, user=Depends(get_current_user)):
+        response.headers['Cache-Control'] = 'no-store, private'
+        return await billing_age.readiness(db, user)
+
+    @age_router.post('/billing/age-confirmation')
+    async def confirm_age(body: BillingAgeConfirmationIn, response: Response, user=Depends(get_current_user)):
+        response.headers['Cache-Control'] = 'no-store, private'
+        return await billing_age.confirm(db, user, body.model_dump())
+
+    @age_router.get('/billing/age-confirmation/receipts/{request_id}')
+    async def age_receipt(request_id: str, response: Response, user=Depends(get_current_user)):
+        response.headers['Cache-Control'] = 'no-store, private'
+        return await billing_age.receipt(db, user, request_id)
+
+    router.include_router(age_router)
 
     @router.get('/billing/payer-change-candidates/{assignment_id}')
     async def payer_change_candidates(assignment_id: str, user=Depends(get_current_user)):
@@ -138,7 +183,7 @@ def build_router(*, db, get_current_user):
     @router.get('/billing/responsibility-candidates')
     async def candidates(user=Depends(get_current_user)):
         br.require_issuer(user)
-        return [{k: r[k] for k in ('id', 'full_name', 'role')} for r in await br.adult_members(db, user) if r.get('minor_status') == 'adult']
+        return [{k: r[k] for k in ('id', 'full_name', 'role')} for r in await br.adult_members(db, user)]
 
     @router.get('/billing/responsibilities')
     async def list_responsibilities(user=Depends(get_current_user)):

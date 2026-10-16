@@ -24,7 +24,14 @@ class Collection:
 
     @staticmethod
     def matches(row, query):
-        return all(row.get(key) == value for key, value in query.items())
+        return all(any(Collection.matches(row, item) for item in value) if key == '$or'
+                   else row.get(key) == value for key, value in query.items())
+
+    def find(self, query, *args, **kwargs):
+        rows = deepcopy([row for row in self.rows if self.matches(row, query)])
+        async def to_list(length=None):
+            return rows if length is None else rows[:length]
+        return SimpleNamespace(to_list=to_list)
 
     async def create_index(self, *args, **kwargs):
         pass
