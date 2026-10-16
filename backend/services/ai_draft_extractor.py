@@ -731,6 +731,10 @@ class AIStorageClient:
         return StoredSourceBytes(bytes_value=response["Body"].read(), mime_type=mime_type)
 
 
+class AIProviderResultNotReady(RuntimeError):
+    """A provider refusal or unfinished result must never become a usable draft."""
+
+
 class OpenAIDraftExtractor:
     """OpenAI-backed extractor. Tests should inject a fake extractor."""
 
@@ -789,6 +793,21 @@ class OpenAIDraftExtractor:
             return response.json()
 
     def _parse_output(self, response: Dict[str, Any], *, source_type: str) -> Dict[str, Any]:
+        # Check provider metadata before accepting even syntactically complete JSON.
+        # Metadata-free payloads remain supported for existing local parser callers.
+        if (
+            ("status" in response and response["status"] != "completed")
+            or response.get("error")
+            or response.get("incomplete_details")
+        ):
+            raise AIProviderResultNotReady("AI provider response is not complete")
+        for item in response.get("output") or []:
+            if "status" in item and item["status"] != "completed":
+                raise AIProviderResultNotReady("AI provider output is not complete")
+            for content in item.get("content") or []:
+                if content.get("type") == "refusal":
+                    raise AIProviderResultNotReady("AI provider refused the extraction")
+
         text = response.get("output_text") or ""
         if not text:
             for item in response.get("output") or []:
@@ -870,6 +889,9 @@ class OpenAIDraftExtractor:
                 filename=filename,
             )
             return self._with_fallback_metadata(parsed, attempted_methods)
+        except AIProviderResultNotReady:
+            # A refusal/incomplete response is not a PDF readability failure.
+            raise
         except Exception:
             pass
 
@@ -887,6 +909,8 @@ class OpenAIDraftExtractor:
                     text=text,
                 )
                 return self._with_fallback_metadata(parsed, attempted_methods)
+            except AIProviderResultNotReady:
+                raise
             except Exception:
                 pass
 
@@ -904,6 +928,8 @@ class OpenAIDraftExtractor:
                     page_image_urls=page_images,
                 )
                 return self._with_fallback_metadata(parsed, attempted_methods)
+            except AIProviderResultNotReady:
+                raise
             except Exception:
                 pass
 
