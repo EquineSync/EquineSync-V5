@@ -3,7 +3,7 @@ import { Logo } from "./Logo";
 
 /**
  * Phase 8C — calm branded loading state.
- * Icon-only Equine-Sync mark with a slow (~2.5s) opacity pulse + label.
+ * Icon-only EquineSync mark with a slow (~2.5s) opacity pulse + label.
  * Used sparingly on the highest-traffic loaders (Onboarding, Reports, Dashboard).
  */
 export const BrandLoader = ({ label = "Loading…", tone }) => (

@@ -1132,7 +1132,7 @@ def _stall_card_svg(data: Dict[str, Any]) -> str:
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="600" height="360" viewBox="0 0 600 360" role="img" aria-label="EquineSync stall card for {horse_name}">
   <rect width="600" height="360" rx="20" fill="#fbfaf7"/>
   <rect x="20" y="20" width="560" height="320" rx="16" fill="#ffffff" stroke="#d6c7ae" stroke-width="2"/>
-  <text x="48" y="70" font-family="Georgia, serif" font-size="22" fill="#7a5a2f" letter-spacing="3">EQUINESYNC</text>
+  <text x="48" y="70" font-family="Georgia, serif" font-size="22" fill="#7a5a2f" letter-spacing="3">EquineSync</text>
   <text x="48" y="128" font-family="Georgia, serif" font-size="48" fill="#1f2937">{horse_name}</text>
   <text x="50" y="172" font-family="Arial, sans-serif" font-size="18" fill="#6b7280">Stall / location</text>
   <text x="50" y="205" font-family="Arial, sans-serif" font-size="30" font-weight="700" fill="#1f2937">{stall_location}</text>

@@ -147,7 +147,7 @@ export default function LegalPage({ doc }) {
           </div>
         </div>
 
-        <div className="label-eyebrow mb-2">EquineSync</div>
+        <div className="label-eyebrow mb-2"><span className="normal-case">EquineSync</span></div>
         <h1 className="font-display text-4xl mb-3">{meta.title}</h1>
         <div className="text-[13px] text-white/60 mb-8" data-testid={`legal-${doc}-version`}>
           Version {meta.version}
