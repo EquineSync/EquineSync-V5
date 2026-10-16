@@ -26,7 +26,7 @@ export default function MonitoringProof() {
       <section className="w-full max-w-xl bg-white border border-equinesync-graphite/10 rounded-xl p-6 space-y-4">
         <div>
           <p className="text-[11px] uppercase tracking-[0.28em] text-equinesync-graphite/55">
-            EquineSync Monitoring
+            <span className="normal-case">EquineSync</span> Monitoring
           </p>
           <h1 className="font-display text-3xl font-light mt-2">Proof Event</h1>
         </div>

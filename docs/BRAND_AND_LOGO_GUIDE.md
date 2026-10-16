@@ -3,7 +3,7 @@
 
 > **This is the authoritative source of truth for EquineSync's visual identity** (palette, typography, logo). Where any other document conflicts, this guide wins. `DESIGN_TOKENS.md` is reconciled to match.
 >
-> Product naming lock: the product brand is **EquineSync**. Use **Equine-Sync** only when referring to the web address/domain styling or legacy asset titles that already contain the hyphenated form.
+> Product naming lock: the product brand is **EquineSync**. Always display it as one word with a capital **E** and capital **S**, with no space or hyphen, including logos, app names, notifications and exported copy. Do not apply uppercase/lowercase text transforms to the brand. Hyphens remain only within literal web and email addresses, such as `equine-sync.com` and `support@equine-sync.com`; they are not an alternate display-name style. Preserve historical asset filenames for traceability, but do not use their spelling as displayed branding. Founder clarification: 2026-10-16.
 
 ## Brand Identity Overview
 **Positioning:** EquineSync is a refined operational platform for modern equestrian care. The brand should communicate operational clarity, calm authority, precision, sophistication, trust, and elevated equestrian culture.

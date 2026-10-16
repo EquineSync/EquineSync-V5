@@ -96,7 +96,7 @@ export default function Login() {
               EquineSync unites horse care, training, billing, and owner communication in one polished operating layer built for elite show barns, rehab facilities, and private equestrian operations.
             </p>
           </div>
-          <div className="text-[11px] tracking-[0.22em] uppercase text-equine-icyLight/55">© EquineSync · Crafted for elite equestrian operations</div>
+          <div className="text-[11px] tracking-[0.22em] uppercase text-equine-icyLight/55">© <span className="normal-case">EquineSync</span> · Crafted for elite equestrian operations</div>
         </div>
       </div>
 
@@ -180,7 +180,7 @@ export default function Login() {
           )}
 
           <div className="mt-10 pt-6 border-t border-equine-hairline">
-            <div className="label-eyebrow mb-3">New to EquineSync?</div>
+            <div className="label-eyebrow mb-3">New to <span className="normal-case">EquineSync</span>?</div>
             <p className="text-[13px] text-equine-silver leading-relaxed">
               Choose the path that fits you, then create your username and password with the critical setup details for your account.
             </p>

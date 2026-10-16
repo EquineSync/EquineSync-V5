@@ -1,10 +1,10 @@
 """Phase 8D — email/recap brand polish + digest raw-id humanization.
 
 Pure-composition tests (no DB, no network). Verify:
-  * the Equine-Sync wordmark + tagline + "Sync" lilac appear in HTML & text
-  * the old "EquineSync" string is gone from rendered output
+  * the EquineSync wordmark + tagline + "Sync" lilac appear in HTML & text
+  * hyphenated and spaced display names are absent from rendered output
   * the hosted horse mark appears only when an app base URL is provided
-  * subjects are hyphenated "Equine-Sync"
+  * subjects use the canonical "EquineSync" spelling
   * a leaked engine token ("Follow-up: vetfu-<uuid>") never reaches the owner
 """
 from datetime import datetime, timezone, timedelta
@@ -44,10 +44,10 @@ def _weekly_payload():
 
 def test_digest_html_has_brand_wordmark_tagline_and_no_old_name():
     html = render_digest_html(_digest_payload())
-    assert "Equine-" in html and ">Sync<" in html
+    assert 'Equine</span><span class="sync">Sync' in html
     assert "Every Horse. Every Task. In Sync." in html
     assert LILAC in html  # "Sync" rendered in Smoky Lilac
-    assert "EquineSync" not in html  # old un-hyphenated name gone
+    assert "Equine-" not in html and "Equine Sync" not in html
     # section + headline preserved
     assert "Daily Care" in html
     assert "Today at the barn" in html
@@ -55,9 +55,9 @@ def test_digest_html_has_brand_wordmark_tagline_and_no_old_name():
 
 def test_weekly_html_has_brand_and_preserves_sections():
     html = render_weekly_recap_html(_weekly_payload())
-    assert "Equine-" in html and ">Sync<" in html
+    assert 'Equine</span><span class="sync">Sync' in html
     assert "Every Horse. Every Task. In Sync." in html
-    assert "EquineSync" not in html
+    assert "Equine-" not in html and "Equine Sync" not in html
     assert "Weekly Recap" in html
     assert "This week at the barn" in html
     assert "Looking ahead" in html
@@ -68,9 +68,9 @@ def test_text_versions_carry_brand_and_drop_old_name():
     dtext = render_digest_text(_digest_payload())
     wtext = render_weekly_recap_text(_weekly_payload())
     for t in (dtext, wtext):
-        assert t.startswith("Equine-Sync")
+        assert t.startswith("EquineSync")
         assert "Every Horse. Every Task. In Sync." in t
-        assert "EquineSync\n" not in t and "EquineSync —" not in t
+        assert "Equine-Sync" not in t and "Equine Sync" not in t
     assert "Today at the barn" in dtext
     assert "This week at the barn" in wtext
 
@@ -83,20 +83,20 @@ def test_hosted_mark_only_when_base_url_present():
 
     with_url = render_digest_html(_digest_payload(), app_base_url="https://app.example.com/")
     assert 'src="https://app.example.com/icon-192.png"' in with_url
-    assert 'alt="Equine-Sync"' in with_url
+    assert 'alt="EquineSync"' in with_url
 
 
 # ---------------------------------------------------------------- subjects (indirect)
 
-def test_subjects_are_hyphenated():
+def test_subjects_use_canonical_brand():
     # subjects are built inside the send_* functions; assert the literal that
-    # those functions interpolate is hyphenated by checking the source values.
+    # those functions interpolate uses the canonical product name.
     import owner_digest
     import inspect
     src = inspect.getsource(owner_digest)
-    assert 'Equine-Sync · Today\'s update' in src
-    assert 'Equine-Sync · This week at the barn' in src
-    assert "EquineSync ·" not in src
+    assert 'EquineSync · Today\'s update' in src
+    assert 'EquineSync · This week at the barn' in src
+    assert "Equine-Sync" not in src
 
 
 # ---------------------------------------------------------------- raw-id humanization

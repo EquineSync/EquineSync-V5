@@ -1,6 +1,6 @@
 {
-  "short_name": "Equine-Sync",
-  "name": "Equine-Sync — Every Horse. Every Task. In Sync.",
+  "short_name": "EquineSync",
+  "name": "EquineSync — Every Horse. Every Task. In Sync.",
   "description": "Every Horse. Every Task. In Sync.",
   "icons": [
     { "src": "favicon.ico", "sizes": "16x16 32x32 48x48", "type": "image/x-icon" },
