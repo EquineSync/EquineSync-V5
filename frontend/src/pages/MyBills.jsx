@@ -9,6 +9,7 @@ import { useAuth } from "../context/AuthContext";
 import OwnerProviderInvoicesCard from "../components/OwnerProviderInvoicesCard";
 import OwnerBillingCard from "../components/OwnerBillingCard";
 import { isMinorAccount } from "../lib/billingAccess";
+import BillingAgeConfirmation, { validBillingAgeEligibility } from "../components/BillingAgeConfirmation";
 
 function ResponsibilityReview({ row, onAccepted }) {
   const [checked, setChecked] = useState(false);
@@ -69,41 +70,75 @@ function MyBillsWorkspace() {
   const requestedFacility = query.get("facility_id");
   const otherFacility = requestedFacility && requestedFacility !== (activeBarn.get() || user?.barn_id || "primary");
   const minor = isMinorAccount(user);
+  const ownerOrParent = ["horse_owner", "parent"].includes(user?.role);
+  const ageSetupAllowed = ownerOrParent && !["minor_13_to_17", "under_13"].includes(String(user?.minor_status || "").trim().toLowerCase());
+  const blockedAccount = minor && !ageSetupAllowed;
   const [result, setResult] = useState(null);
   const [attempt, setAttempt] = useState(0);
+  const [ageNotice, setAgeNotice] = useState("");
   const {capture,requestConfig,locked}=useOperationalContext(()=>setResult(null));
   const context = JSON.stringify([user?.id,activeBarn.get()||user?.barn_id||"primary",user?.role,user?.minor_status]);
   useEffect(() => {
     let mounted=true;const scopeCurrent=capture(),current=()=>mounted&&scopeCurrent();
     setResult(null);
-    if (minor||locked)return undefined;
+    if (blockedAccount||locked)return undefined;
     const load = async () => {
+      let eligibility = null;
+      let eligibilityError = false;
       try {
-        const { data: caps } = await api.get("/billing/capabilities",requestConfig);
+        // Eligibility setup must not replace access the server already grants
+        // to historical barn/provider bills or package purchases.
+        const [access, age] = await Promise.allSettled([
+          api.get("/billing/capabilities", requestConfig),
+          ageSetupAllowed ? api.get("/billing/age-eligibility", requestConfig) : Promise.resolve({ data: null }),
+        ]);
         if(!current())return;
+        if (ageSetupAllowed) {
+          if (age.status === "fulfilled" && validBillingAgeEligibility(age.value.data)) eligibility = age.value.data;
+          else eligibilityError = true;
+        }
+        if (access.status !== "fulfilled") throw new Error("Billing access unavailable");
+        const caps = access.value.data;
         let reviews = [];
         if (caps.review_responsibility) {
           const { data } = await api.get("/billing/my-responsibilities",requestConfig);
           if (!Array.isArray(data)) throw new Error("Invalid responsibility response");
           reviews = data.filter((r) => r.status === "pending");
         }
-        if (current()) setResult({ context, caps, reviews });
-      } catch { if (current()) setResult({ context, error: true }); }
+        if (current()) setResult({ context, caps, reviews, eligibility, eligibilityError });
+      } catch { if (current()) setResult({ context, eligibility, eligibilityError, error: true }); }
     };
     load();
     return () => { mounted = false; };
-  }, [context, attempt, minor,capture,requestConfig,locked]); // user/context changes discard all previous account data
+  }, [context, attempt, blockedAccount, ageSetupAllowed,capture,requestConfig,locked]); // user/context changes discard all previous account data
   if(locked)return <p>Billing is locked. Reopen after signing in.</p>;
-  if (minor) return <p>Billing is not available on this account.</p>;
+  if (blockedAccount) return <p>Billing is not available on this account.</p>;
   const current = result?.context === context ? result : null;
+  const eligibility = current?.eligibility;
+  const payerEligible = !ageSetupAllowed || eligibility?.eligible === true;
   const accepted = async () => {const current=capture();if(!current())return;await refreshMe?.();if(current())setAttempt((v) => v + 1);};
+  const ageConfirmed = async (confirmed) => {
+    setAgeNotice(confirmed.eligible ? "Your age declaration is confirmed for billing. Other billing permissions still apply."
+      : "Your confirmation request was recorded. Current billing eligibility needs review.");
+    await accepted();
+  };
   return <main className="max-w-5xl mx-auto p-6" data-testid="my-bills">
     <h1 className="font-display text-3xl mb-3"><FeatureHomeTitle>My bills</FeatureHomeTitle></h1>
     <p className="mb-5">Bills assigned to you in your current facility.</p>
+    {ageNotice && <p role="status" className="mb-5">{ageNotice}</p>}
     {otherFacility && <p role="status" className="mb-5">This invoice link is for another facility. Use the facility switcher to select that facility if you have access, then reopen this link. Your current facility has not changed.</p>}
-    <Link className="btn-secondary inline-block mb-5" to="/billing/trainer-agreements">Trainer agreements</Link>
+    {payerEligible && current?.caps?.trainer_agreements && <Link className="btn-secondary inline-block mb-5" to="/billing/trainer-agreements">Trainer agreements</Link>}
     {!current && <p role="status">Loading your billing access…</p>}
     {current?.error && <div role="alert"><p>Your billing access is unavailable.</p><button className="btn-secondary mt-2" onClick={() => setAttempt((v) => v + 1)}>Try again</button></div>}
+    {current?.eligibilityError && <div role="alert" className="border rounded-xl p-4 my-5"><p>Billing eligibility could not be checked. This does not change your existing access to bills and purchases.</p><button type="button" className="btn-secondary mt-2" onClick={() => setAttempt((value) => value + 1)}>Retry billing eligibility</button></div>}
+    {eligibility?.can_confirm && <BillingAgeConfirmation eligibility={eligibility} onConfirmed={ageConfirmed} />}
+    {eligibility?.eligible && eligibility.evidence_method === "self_declared" && <BillingAgeConfirmation eligibility={eligibility} onConfirmed={ageConfirmed} />}
+    {eligibility && ["review_required", "unavailable"].includes(eligibility.status) && <section className="border border-equine-hairline rounded-xl p-5 my-5" role="status">
+      <h2 className="font-display text-2xl">{eligibility.status === "review_required" ? "Billing eligibility needs review" : "Billing eligibility is unavailable"}</h2>
+      <p className="mt-2">{eligibility.reason || "Your account information must be reviewed before billing can be enabled."}</p>
+      <p className="mt-2 text-sm">This page cannot change an existing age restriction or grant access to another person&apos;s records.</p>
+      <button type="button" className="btn-secondary mt-3" onClick={() => setAttempt((value) => value + 1)}>Check eligibility again</button>
+    </section>}
     {current?.caps?.manage_invoices && <Link className="btn-secondary inline-block mb-5" to="/billing">Manage invoices</Link>}
     {current?.reviews?.map((row) => <ResponsibilityReview key={`${context}:${row.id}:${row.version}`} row={row} onAccepted={accepted} />)}
     {current?.caps?.my_bills && <React.Fragment key={`${context}:${attempt}`}>
@@ -111,7 +146,8 @@ function MyBillsWorkspace() {
       <OwnerProviderInvoicesCard endpoint="/billing/my-provider-invoices" />
       <PackagePurchaseHistory />
     </React.Fragment>}
-    {current && !current.error && <><TrainerPayerInvoices key={`trainer:${context}`} /><HistoricalInvoices key={context} /></>}
-    {current && !current.error && !current.caps?.my_bills && !current.reviews?.length && <p>No current billing responsibility is available for this account.</p>}
+    {current && !current.error && payerEligible && <TrainerPayerInvoices key={`trainer:${context}`} />}
+    {current && !current.error && current.caps?.historical_bills && <HistoricalInvoices key={context} />}
+    {current && !current.error && payerEligible && !current.caps?.my_bills && !current.reviews?.length && <p>No current billing responsibility is available for this account.</p>}
   </main>;
 }

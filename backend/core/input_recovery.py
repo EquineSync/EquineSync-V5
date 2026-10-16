@@ -33,6 +33,7 @@ CARE_ROLES = {"admin", "barn_manager", "groom", "trainer", "vet", "staff"}
 FIELDS = {
     "invoice_composer": {"form", "lines", "open", "pendingCreate"},
     "billing_responsibility": {"form", "pendingCreate"},
+    "billing_age_confirmation": {"form", "pendingConfirmation"},
     "billing_payer_change": {"form", "pendingApply"},
     "support_ticket": {"form", "pendingCreate"},
     "invoice_quick_item": {"description", "unit_amount", "picked", "pendingCreate"},
@@ -46,6 +47,7 @@ FIELDS = {
     "owner_request": {"request_type", "preferred_contact", "message", "submission"},
 }
 FORM_FIELDS = {
+    "billing_age_confirmation": {"birthdate", "confirm_accuracy", "policy_id"},
     "support_ticket": {"category", "severity", "subject", "message", "preferred_contact"},
     "billing_payer_change": {"source_assignment_id", "target_assignment_id", "effective_date", "items", "periods"},
     "billing_responsibility": {"request_id", "payer_user_id", "subject", "source_reference", "source_version", "reviewed_terms", "effective_from", "effective_through"},
@@ -307,6 +309,8 @@ def validate_payload(adapter, payload, context=None):
     walk(payload)
     if adapter in FORM_FIELDS and "form" in payload:
         _object(payload["form"], FORM_FIELDS[adapter])
+    if adapter == "billing_age_confirmation" and payload.get("pendingConfirmation") is not None:
+        _object(payload["pendingConfirmation"], {"request_id", "state"})
     for module in REGISTERED_EDITOR_MODULES:
         if adapter in module.FIELDS:
             pending = payload.get("pendingCreate")
@@ -418,6 +422,14 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
     if adapter == "trainer_billing_binding":
         from core.trainer_billing_authority import require_recovery_authority
         await require_recovery_authority(db, user, context)
+        return
+    if adapter == "billing_age_confirmation":
+        from core import billing_age
+        person = await billing_age.current_person(db, user)
+        if (person.get("role") not in billing_age.CONFIRMING_ROLES or subject != person["id"]
+                or record is not None or context.get("source_version") != billing_age.POLICY_ID
+                or await billing_age.age_conflict(db, person)):
+            fail(403, "recovery_denied", "This billing age confirmation is unavailable.")
         return
     if adapter == "support_ticket":
         # Support is the authenticated author's own request; the active-account
@@ -726,7 +738,7 @@ class RecoveryStore:
         if row["state"] == "discarded" and row.get("discarded_revision") == expected_revision:
             return self.discard_receipt(row)
         payload = self._decrypt_snapshot(row, _unwrap(row, keys))
-        if any(payload.get(key) for key in ("pendingCreate", "pendingApply", "pendingSave", "sendAttempt", "submission", "attempts")):
+        if any(payload.get(key) for key in ("pendingCreate", "pendingApply", "pendingSave", "pendingConfirmation", "sendAttempt", "submission", "attempts")):
             fail(409, "recovery_submission_unresolved", "Check the submitted action's outcome before discarding its recovery copy.")
         updated = await self.rows.find_one_and_update(
             {"_id": row["_id"], "state": "active", "revision": expected_revision},

@@ -6,7 +6,7 @@ This facility lane does not invent a trainer program or a signing ceremony.
 """
 from datetime import date, datetime, timezone
 from fastapi import HTTPException
-from core import billing_access
+from core import billing_access, billing_age
 from core.tenancy import barn_filter, resolve_barn_id
 
 COLLECTION = 'billing_responsibilities'
@@ -39,8 +39,8 @@ async def member_in_context(db, user, target_id):
 
 async def require_adult(db, user, payer_id):
     payer = await member_in_context(db, user, payer_id)
-    if payer.get('minor_status') != 'adult':
-        raise HTTPException(409, 'The payer must be a current, explicitly verified adult account in this facility')
+    if not await billing_age.eligible(db, payer):
+        raise HTTPException(409, 'The payer must confirm adult billing age eligibility and be available in this facility')
     return payer
 
 
@@ -53,7 +53,7 @@ async def adult_members(db, user):
     for candidate in candidates:
         try:
             member = await member_in_context(db, user, candidate['id'])
-            if member.get('minor_status') == 'adult':
+            if await billing_age.eligible(db, member):
                 valid.append({k: member.get(k) for k in ('id', 'full_name', 'email', 'role', 'minor_status')})
         except HTTPException:
             pass
@@ -152,11 +152,18 @@ async def capabilities(db, user):
         return empty
     pending = await db[COLLECTION].find_one(barn_filter(user, {'payer_user_id': user['id'], 'status': 'pending'}), {'_id': 0, 'id': 1})
     active = await db[COLLECTION].find(barn_filter(user, {'payer_user_id': user['id'], 'status': 'active'}), {'_id': 0}).to_list(length=None)
-    adult = user.get('minor_status') == 'adult'
+    adult = await billing_age.eligible(db, user)
     provider_bill = await db.provider_invoices.find_one(barn_filter(user, {'owner_id': user['id'], 'status': {'$in': ['open', 'paid', 'refunded', 'void']}}), {'_id': 0, 'id': 1}) if adult else None
     purchase = await db.trainer_package_purchases.find_one(barn_filter(user, {'purchased_by_user_id': user['id']}), {'_id': 0, 'id': 1}) if adult else None
     from core.financial_disclosure import historical_invoices
-    history = await historical_invoices(db, user) if adult else []
+    try:
+        # Exact historical grants can survive ended membership. They do not
+        # establish ordinary payer eligibility in the user's current barn.
+        history = await historical_invoices(db, user)
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+        history = []
     from core.trainer_billing_authority import can_discover_workspace
     trainer_bill = await db.invoices.find_one(barn_filter(user, {'owner_id': user['id'], 'issuer_kind': 'trainer_program', 'status': {'$ne': 'draft'}}), {'_id': 0, 'id': 1}) if adult else None
     return {'manage_invoices': user.get('role') in billing_access.STAFF_ROLES,
@@ -174,12 +181,12 @@ async def payer_choices(db, user):
     users = await adult_members(db, user)
     names = {r['id']: r for r in users}
     rows = [{k: r.get(k) for k in ('id', 'full_name', 'email', 'role')} for r in users
-            if r.get('role') in billing_access.PAYER_ROLES and r.get('minor_status') == 'adult']
+            if r.get('role') in billing_access.PAYER_ROLES]
     if user.get('role') in ISSUER_ROLES:
         assignments = await db[COLLECTION].find(barn_filter(user, {'status': 'active'}), {'_id': 0}).to_list(length=None)
         for row in assignments:
             payer = names.get(row['payer_user_id'])
-            if not _active(row) or not payer or payer.get('minor_status') != 'adult':
+            if not _active(row) or not payer:
                 continue
             rows.append({**{k: payer.get(k) for k in ('id', 'full_name', 'email', 'role')},
                          'payer_user_id': payer['id'], 'payer_assignment_id': row['id'], 'payer_assignment_version': row['version'],

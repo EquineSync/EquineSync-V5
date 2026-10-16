@@ -95,7 +95,8 @@ def build_router(*, db, get_current_user):
         # state or payment eligibility. The web sends its local calendar day.
         day = as_of_date or date.today()
         rows = await br.personal_invoices(db, user)
-        if user.get('minor_status') == 'adult':
+        from core.billing_age import eligible
+        if await eligible(db, user):
             from core.trainer_invoice_operations import list_invoices
             rows += [row for row in await list_invoices(db, user) if row.get('owner_id') == user['id']]
         result = summarize_invoices(await enrich_invoices(db, rows), barn_id=resolve_barn_id(user), as_of=day)
