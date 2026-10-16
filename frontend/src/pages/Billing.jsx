@@ -85,8 +85,9 @@ const deliveryTone = (inv) => {
   return statusTone(inv.status);
 };
 
-function InvoiceRow({ inv, onPay, onSend, sending, onChanged }) {
+function InvoiceRow({ inv, onSend, sending, onChanged }) {
   const [open, setOpen] = useState(false);
+  const [reviewRequest, setReviewRequest] = useState(0);
   const d = normalizeInvoiceForDisplay(inv);
   const pastDue = isPastDue(inv);
   const labels = d.lines.map((l) => l.label).join(", ");
@@ -118,7 +119,7 @@ function InvoiceRow({ inv, onPay, onSend, sending, onChanged }) {
           </button>
         )}
         {!inv.financial_ledger && inv.status !== "paid" && inv.status !== "draft" && (
-          <button onClick={() => onPay(inv.id)} data-testid={`pay-${inv.id}`} className="btn-secondary !py-1.5 !px-4 text-[12.5px] shrink-0">Mark Paid</button>
+          <button onClick={() => { setOpen(true); setReviewRequest(value => value + 1); }} data-testid={`pay-${inv.id}`} className="btn-secondary !py-1.5 !px-4 text-[12.5px] shrink-0">Record payment</button>
         )}
       </div>
       {open && (
@@ -128,7 +129,7 @@ function InvoiceRow({ inv, onPay, onSend, sending, onChanged }) {
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines} />
           <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel={inv.status === "draft" ? "Draft total" : "Original invoice total"} />
           <InvoiceAttachments invoiceId={inv.id} attachments={inv.attachments} />
-          {inv.status !== "draft" && <InvoiceFinancialReview invoice={inv} onChanged={onChanged} />}
+          {inv.status !== "draft" && <InvoiceFinancialReview invoice={inv} onChanged={onChanged} reviewRequest={reviewRequest} />}
         </div>
       )}
     </div>
@@ -529,7 +530,6 @@ export default function Billing() {
   const load = () => api.get("/invoices").then((r) => setInvoices(Array.isArray(r.data) ? r.data : []));
   useEffect(() => { load(); }, []);
 
-  const pay = async (id) => { await api.post(`/invoices/${id}/pay`); load(); };
 
   const doSend = async (inv, issueDate, dueDate, attachmentReviewHash) => {
     if (activeSends.current.has(inv.id)) return false;
@@ -645,7 +645,7 @@ export default function Billing() {
                 <div className="text-[12.5px] text-equine-inkMuted">Outstanding service</div>
                 <div className="font-display text-xl text-equine-ink min-w-24 text-right"><OutstandingBalance summary={g.outstanding} testId={`invoice-group-balance-${g.key}`} /></div>
               </button>
-              {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onPay={pay} onChanged={load} onSend={send} sending={sending[inv.id]} />)}</div>}
+              {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onChanged={load} onSend={send} sending={sending[inv.id]} />)}</div>}
             </div>
           );
         })}

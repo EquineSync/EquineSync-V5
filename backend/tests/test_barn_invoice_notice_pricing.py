@@ -23,7 +23,7 @@ def test_sent_notice_matches_current_fee_inclusive_quote_and_receipt_replay(monk
         row = made.json()
         if paid:
             result = await c.post('/api/invoices/'+row['id']+'/financial-adjustments', json={
-                'request_id': 'synthetic-paid-before-first-notice', 'kind': 'external_payment', 'amount_cents': paid*100,
+                'request_id': 'synthetic-paid-before-first-notice', 'kind': 'external_payment', 'payment_method': 'check', 'received_date': '2026-10-12', 'amount_cents': paid*100,
                 'reason': 'Synthetic receipt only', 'evidence_reference': 'SYNTHETIC NOTICE PARTIAL', 'confirmed': True})
             assert result.status_code == 200, result.text
         path = '/api/invoices/'+row['id']+'/send'

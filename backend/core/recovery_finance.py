@@ -20,7 +20,7 @@ FORM_FIELDS = {
     'training_action': {'reason', 'substituteTrainerId', 'substituteHorseId'},
     'rider_financial_identity': {'ageDraft', 'accountDraft'},
     'provider_finance': {'invoice', 'lines', 'payee', 'branding', 'recurring', 'actionFor', 'actionReason', 'refundCents', 'logoAttachment'},
-    'financial_reconciliation': {'kind', 'amount_cents', 'reason', 'evidence_reference', 'related_entry_id', 'credit_note_id', 'legacy_entries'},
+    'financial_reconciliation': {'payment_method', 'received_date', 'kind', 'amount_cents', 'reason', 'evidence_reference', 'related_entry_id', 'credit_note_id', 'legacy_entries'},
     'trainer_financial_operations': {'program_id', 'agreement_id', 'agreement_version', 'service_from', 'service_through', 'due_date', 'grantee_user_id', 'actions', 'source_reference', 'effective_from', 'effective_through', 'grant_revision', 'reason', 'starts_on', 'due_day', 'enabled', 'schedule_revision', 'legacy_invoice_id', 'legacy_source_hash', 'legacy_source_reference', 'legacy_reason'},
     'trainer_legacy_binding': {'program_id', 'agreement_id', 'agreement_version', 'service_from', 'service_through', 'legacy_invoice_id', 'legacy_source_hash', 'legacy_source_reference', 'legacy_reason'},
     'financial_disclosure': {'invoice_id', 'recipient_id', 'source_reference', 'reason', 'effective_through'},

@@ -122,7 +122,7 @@ def test_accepted_adult_assignment_create_and_external_recording_keep_exact_paye
         assert created.status_code == 200, created.text
         inv = created.json()
         adjusted = await c.post('/api/invoices/' + inv['id'] + '/financial-adjustments', json={
-            'request_id': 'synthetic-external-receipt-001', 'kind': 'external_payment', 'amount_cents': 3000,
+            'request_id': 'synthetic-external-receipt-001', 'kind': 'external_payment', 'payment_method': 'check', 'received_date': '2026-10-12', 'amount_cents': 3000,
             'reason': 'Synthetic external receipt only', 'evidence_reference': 'SYNTHETIC ADULT PAYMENT 30', 'confirmed': True})
         assert adjusted.status_code == 200, adjusted.text
         row = await db.invoices.find_one({'id': inv['id']})
@@ -162,7 +162,7 @@ def test_changed_adult_beneficiary_rechecked_before_external_recording(monkeypat
         inv = created.json()
         await db.student_profiles.update_one({'id': 'adult'}, {'$set': {'birthdate': '2012-06-01', 'minor_status': 'minor_13_to_17'}})
         blocked = await c.post('/api/invoices/' + inv['id'] + '/financial-adjustments', json={
-            'request_id': 'receipt-after-age-correction', 'kind': 'external_payment', 'amount_cents': 3000,
+            'request_id': 'receipt-after-age-correction', 'kind': 'external_payment', 'payment_method': 'check', 'received_date': '2026-10-12', 'amount_cents': 3000,
             'reason': 'Synthetic receipt must be blocked', 'evidence_reference': 'NO EXTERNAL EFFECT', 'confirmed': True})
         assert blocked.status_code == 403, blocked.text
         row = await db.invoices.find_one({'id': inv['id']})

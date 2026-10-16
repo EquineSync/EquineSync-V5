@@ -6,13 +6,28 @@ They never manufacture a processor settlement or trigger a money movement.
 import hashlib
 import json
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from fastapi import HTTPException
 from core import invoice_financial_commands as commands
 
 VERSION = 'invoice-allocation-ledger-v1'
 MAX_CENTS = 9007199254740991
 KINDS = {'external_payment', 'credit', 'external_refund', 'payment_returned', 'returned_fee', 'returned_fee_payment', 'waive_returned_fee'}
+
+
+def external_payment_metadata(body, *, required=False):
+    """Business evidence dates are not the time EquineSync recorded the entry."""
+    method, received = body.get('payment_method'), body.get('received_date')
+    if method is None and received is None and not required:
+        return {}  # Preserve historical records and their original request hashes.
+    if body.get('kind') != 'external_payment' or method not in {'cash', 'check', 'external'}:
+        raise HTTPException(422, 'Choose cash, check or externally received payment')
+    try:
+        parsed = date.fromisoformat(received) if isinstance(received, str) else None
+        if parsed is None or parsed.isoformat() != received: raise ValueError()
+    except ValueError:
+        raise HTTPException(422, 'Enter the actual date received as a valid calendar date') from None
+    return {'payment_method': method, 'received_date': received}
 
 
 def integer(value):
@@ -101,11 +116,16 @@ async def _record(db, user, invoice, body, *, authorize):
         raise HTTPException(422, 'Enter an amount, reason and exact source evidence reference')
     request_id = body['request_id']
     key = hashlib.sha256(f"{invoice['barn_id']}:{invoice['id']}:{user['id']}:{request_id}".encode()).hexdigest()
-    fingerprint = hashlib.sha256(json.dumps({k: body.get(k) for k in ('kind', 'amount_cents', 'reason', 'evidence_reference', 'related_entry_id', 'credit_note_id')}, sort_keys=True).encode()).hexdigest()
+    content = {k: body.get(k) for k in ('kind', 'amount_cents', 'reason', 'evidence_reference', 'related_entry_id', 'credit_note_id')}
+    metadata = external_payment_metadata(body)
+    content.update(metadata)
+    fingerprint = hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
     existing_entry = next((e for e in (invoice.get('financial_ledger') or {}).get('entries', []) if e.get('id') == key), None)
     if existing_entry:
         if existing_entry.get('payload_hash') != fingerprint: raise HTTPException(409, 'This adjustment request contains different content')
         return {'state': 'completed', 'invoice_id': invoice['id'], 'entry_id': key}
+    if kind == 'external_payment':
+        metadata = external_payment_metadata(body, required=True)
     if invoice.get('financial_command'): raise HTTPException(409, commands.BUSY)
     if invoice.get("status") not in {"open", "overdue", "paid", "refunded", "partially_refunded"}:
         raise HTTPException(409, "This invoice is not available for financial allocations")
@@ -116,8 +136,8 @@ async def _record(db, user, invoice, body, *, authorize):
     entry = {'id': key, 'request_id': request_id, 'kind': kind, 'amount_cents': amount,
              'currency': ledger['currency'], 'reason': body['reason'], 'evidence_reference': body['evidence_reference'],
              'related_entry_id': body.get('related_entry_id'), 'payload_hash': fingerprint,
-             'recorded_by': user['id'], 'recorded_at': datetime.now(timezone.utc).isoformat(),
-             'payment_basis': 'issuer_reviewed_external_evidence'}
+             'recorded_by': user['id'], 'recorded_by_name': user.get('full_name') or user.get('name'), 'recorded_at': datetime.now(timezone.utc).isoformat(),
+             'payment_basis': 'issuer_reviewed_external_evidence', **metadata}
     await bind_credit_note(db, invoice, entry, body.get('credit_note_id'))
     ledger['entries'].append(entry)
     try: projected = position({**invoice, 'financial_ledger': ledger})
@@ -176,7 +196,8 @@ async def _reconcile_legacy(db, user, invoice, body, *, authorize):
     ledger = {'version': VERSION, 'currency': str(invoice.get('currency') or 'USD').upper(), 'issued_cents': cents(invoice['total']), 'entries': []}
     stamp = datetime.now(timezone.utc).isoformat()
     for entry in body.get('entries', []):
-        saved = {**entry, 'currency': ledger['currency'], 'recorded_by': user['id'], 'recorded_at': stamp, 'request_id': body['request_id'], 'payment_basis': 'issuer_reviewed_historical_evidence'}
+        metadata = external_payment_metadata(entry)
+        saved = {**entry, 'currency': ledger['currency'], 'recorded_by': user['id'], 'recorded_at': stamp, 'request_id': body['request_id'], 'payment_basis': 'issuer_reviewed_historical_evidence', **metadata}
         await bind_credit_note(db, invoice, saved, entry.get('credit_note_id'))
         ledger['entries'].append(saved)
     try:
