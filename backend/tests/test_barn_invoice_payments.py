@@ -59,6 +59,9 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
         if isinstance(expected, dict) and "$in" in expected:
             if actual not in expected["$in"]:
                 return False
+        elif isinstance(expected, dict) and "$ne" in expected:
+            if actual == expected["$ne"]:
+                return False
         elif isinstance(expected, dict) and "$exists" in expected:
             present = key in doc
             if present != bool(expected["$exists"]):
@@ -1338,3 +1341,14 @@ def test_pending_processor_refund_never_records_returned_funds(monkeypatch):
     assert db.invoices.rows[0]['financial_command']
     assert client.post('/api/invoices/inv-1/stripe-refund',json={'amount':40}).status_code==409
     assert len(calls)==1
+
+
+def test_fake_matcher_keeps_first_view_predicates_conjunctive():
+    query = {"status": {"$ne": "draft"}, "viewed_at": {"$in": [None, ""]}}
+    assert _matches({"status": "open"}, query)
+    assert _matches({"status": "paid", "viewed_at": None}, query)
+    assert _matches({"viewed_at": ""}, query)  # Mongo $ne includes an absent scalar field.
+    assert not _matches({"status": "draft"}, query)
+    assert not _matches({"status": "open", "viewed_at": "2026-10-16T18:00:00+00:00"}, query)
+    assert not _matches({"status": None}, {"status": {"$ne": None}})
+    assert not _matches({}, {"status": {"$ne": None}})
