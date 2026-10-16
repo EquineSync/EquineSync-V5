@@ -56,7 +56,7 @@ class BrandGuardMutationTests(unittest.TestCase):
 
     def test_accessible_and_tooltip_copy_cannot_use_machine_exceptions(self):
         files = {
-            "frontend/src/new/Image.jsx": 'export const X = () => <img src="/Equine Sync Stead.jpeg" alt="Equine Sync Stead.jpeg"/>;',
+            "frontend/src/new/Image.jsx": 'export const X = () => <img src="/Equine Sync Legacy.jpeg" alt="Equine Sync Legacy.jpeg"/>;',
             "frontend/src/new/Tooltip.jsx": 'export const X = () => <button title={"equinesync-api"}>Open</button>;',
             "frontend/src/new/Accessible.jsx": 'export const X = () => <button aria-label="Equine-Sync home">Open</button>;',
         }
@@ -117,7 +117,7 @@ class BrandGuardMutationTests(unittest.TestCase):
 
     def test_canonical_copy_addresses_machine_ids_and_historical_resource_names_pass(self):
         files = {
-            "frontend/src/new/Valid.jsx": '''import oldAsset from "../assets/Equine Sync Stead.jpeg";
+            "frontend/src/new/Valid.jsx": '''import oldAsset from "../assets/Equine Sync Legacy.jpeg";
 // Historical Equine-Sync spelling in a source comment is not displayed copy.
 export const X = () => <div className="bg-equinesync-graphite"><span>Equine</span>
 <span>Sync</span><img src={oldAsset} alt="EquineSync"/><a href="https://www.equine-sync.com">https://www.equine-sync.com</a><p>Contact support@equine-sync.com</p></div>;
