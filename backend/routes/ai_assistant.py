@@ -26,6 +26,7 @@ from core.tenancy import resolve_barn_id
 from services.ai_draft_extractor import (
     AIStorageClient,
     OpenAIDraftExtractor,
+    AIProviderOutcomeUnknown,
     normalize_source_type,
     private_ai_storage_key,
     validate_ai_source,
@@ -1079,6 +1080,36 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 },
             )
             return {"job": _job_projection(job)}
+        except AIProviderOutcomeUnknown as exc:
+            update = {
+                "status": "extraction_outcome_unknown",
+                "error_code": "provider_outcome_unknown",
+                "updated_at": _now_iso(),
+            }
+            # Keep the claimed key and consumed allowance. A receipt read or
+            # exact command replay may observe this state, never restart work.
+            await db[AI_JOB_COLLECTION].update_one({"id": job_id}, {"$set": update})
+            job.update(update)
+            await _extraction_audit(
+                action="ai.draft_job.extract",
+                user=user,
+                request=request,
+                resource_type="ai_draft_job",
+                resource_id=job_id,
+                outcome="unknown",
+                status_code=502,
+                metadata={
+                    "source_type": body.source_type,
+                    "error_type": exc.__class__.__name__,
+                    "provider_operation": exc.operation,
+                    "estimated_total_tokens": usage_estimate["estimated_total_tokens"],
+                    "official_records_written": False,
+                },
+            )
+            raise HTTPException(502, {
+                "code": "provider_outcome_unknown",
+                "message": "The provider outcome is unknown. Keep the original request and check its receipt; do not create another extraction.",
+            }) from exc
         except Exception as exc:  # noqa: BLE001 - error is converted to job state
             failed = _now_iso()
             update = {
