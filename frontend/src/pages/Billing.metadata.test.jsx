@@ -31,7 +31,7 @@ beforeEach(() => jest.clearAllMocks());
 test("sent invoice keeps its saved invoice date distinct from sending and due dates", async () => {
   const { invoice, row } = await show();
   expect(within(row).getByText(`Invoice date ${fmtDate(invoice.issue_date)}`)).toBeVisible();
-  expect(within(row).getByText(`Sent ${fmtDate(invoice.sent_at)}`)).toBeVisible();
+  expect(within(row).getByText(`Send requested ${fmtDate(invoice.sent_at)}`)).toBeVisible();
   expect(row).toHaveTextContent(`Due ${fmtDate(invoice.due_date)}`);
   expect(row).toHaveTextContent("INV-0003");
   expect(row).toHaveTextContent("Alex (Juniper)");
@@ -52,7 +52,7 @@ test.each([null, "", "2026-02-30", "2026-13-01", "2026-10-14T00:00:00Z"])(
   "missing or invalid saved issue date %p does not borrow the sent or created date", async issueDate => {
     const { row } = await show({ issue_date: issueDate });
     expect(within(row).getByText("Invoice date unavailable")).toBeVisible();
-    expect(within(row).getByText(`Sent ${fmtDate("2026-10-16T17:00:00Z")}`)).toBeVisible();
+    expect(within(row).getByText(`Send requested ${fmtDate("2026-10-16T17:00:00Z")}`)).toBeVisible();
     expect(row).not.toHaveTextContent(`Invoice date ${fmtDate("2026-10-16T17:00:00Z")}`);
     expect(row).not.toHaveTextContent(fmtDate("2026-10-12T17:00:00Z"));
     expect(api.post).not.toHaveBeenCalled();
