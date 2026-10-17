@@ -692,3 +692,50 @@ class RecoveryTests(unittest.TestCase):
 
 
 if __name__ == '__main__': unittest.main()
+
+class PreparationNavigationTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = BridgeTests.asyncSetUp
+    asyncTearDown = BridgeTests.asyncTearDown
+    prepared = BridgeTests.prepared
+    generate = BridgeTests.generate
+    owner = BridgeTests.owner
+    async def test_owned_list_filters_actor_barn_and_current_scope_without_writes(self):
+        row, _ = await self.prepared()
+        stored = self.db[a.PROPOSALS].rows[0]
+        for changes in ({'_id': 'same-barn-other', 'id': 'same-barn-other', 'user_id': 'other'},
+                        {'_id': 'foreign', 'id': 'foreign', 'barn_id': 'foreign'},
+                        {'_id': 'payer-changed', 'id': 'payer-changed', 'scope': {**stored['scope'], 'owner_id': 'unavailable'}}):
+            self.db[a.PROPOSALS].rows.append({**deepcopy(stored), **changes})
+        before = deepcopy(self.db[a.PROPOSALS].rows)
+        result = await self.bridge.list_owned(self.user)
+        self.assertEqual([r['id'] for r in result['preparations']], [row['id']])
+        self.assertEqual(set(result['preparations'][0]), {'id', 'state', 'service_from', 'service_through', 'updated_at', 'unit_count', 'completed_count'})
+        self.assertEqual(self.db[a.PROPOSALS].rows, before)
+        self.assertEqual(len(self.generations), 1); self.assertEqual(self.owner_calls, [])
+
+    async def test_list_requires_current_adult_issuer_and_activation(self):
+        await self.prepared()
+        for change in ({'role': 'groom'}, {'minor_status': 'minor_13_to_17'}, {'disabled': True}):
+            self.db.users.rows[0] = {**self.user, **change}
+            with self.assertRaises(HTTPException): await self.bridge.list_owned(self.user)
+        self.db.users.rows[0] = deepcopy(self.user)
+        with patch.dict('os.environ', {'AI_BILLING_DRAFTS_ENABLED': 'false'}):
+            with self.assertRaises(HTTPException): await self.bridge.list_owned(self.user)
+
+    async def test_list_route_private_projection_and_no_generation_refresh(self):
+        import httpx
+        from fastapi import FastAPI
+        from routes.ai_invoice_drafts import build_router
+        await self.prepared()
+        self.db[a.PROPOSALS].rows[0]['state'] = 'preparing'
+        before = deepcopy(self.db[a.PROPOSALS].rows)
+        async def auth(): return self.user
+        app = FastAPI(); app.include_router(build_router(db=self.db, get_current_user=auth, create_job=self.generate, create_invoice=self.owner))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            response = await client.get('/billing/ai-invoice-drafts')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers['cache-control'], 'no-store, private')
+        self.assertEqual(response.json()['preparations'][0]['state'], 'preparing')
+        self.assertEqual(self.db[a.PROPOSALS].rows, before)
+        self.assertNotIn('private veterinary', response.text)
+        self.assertNotIn('generation_body', response.text)

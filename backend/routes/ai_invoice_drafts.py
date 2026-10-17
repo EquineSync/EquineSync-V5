@@ -24,6 +24,10 @@ def build_router(*, db, get_current_user, create_job, create_invoice, provider_c
                 'reason': None if available else 'This optional AI billing lane is not activated or configured. Manual Billing remains available.',
                 'issuer_kind': 'facility', 'issuer_id': resolve_barn_id(actor), 'effect': 'unsent_invoice_drafts_only'}
 
+    @router.get('')
+    async def list_preparations(user=Depends(get_current_user)):
+        return await bridge.list_owned(user)
+
     @router.post('/context')
     async def context(body: Scope, user=Depends(get_current_user)):
         return await bridge.context(user, body)

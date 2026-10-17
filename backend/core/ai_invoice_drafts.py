@@ -311,6 +311,30 @@ class Bridge:
                         raise
         return {'sources': sources, 'issuer_kind': 'facility', 'issuer_id': resolve_barn_id(actor), 'scope': scope}
 
+    async def list_owned(self, user):
+        """Read-only navigation summaries, filtered by current issuer/payer access."""
+        actor = await current_actor(self.db, user)
+        rows = await self.db[PROPOSALS].find({
+            'barn_id': resolve_barn_id(actor), 'user_id': actor['id'],
+        }).sort('updated_at', -1).limit(50).to_list(50)
+        result = []
+        for row in rows:
+            try:
+                await self.authorize(actor, row['scope'])
+            except HTTPException as exc:
+                if exc.status_code in {403, 404, 409}:
+                    continue
+                raise
+            result.append({
+                'id': row['id'], 'state': row['state'],
+                'service_from': row['scope']['service_from'],
+                'service_through': row['scope']['service_through'],
+                'updated_at': row.get('updated_at'),
+                'unit_count': len(row.get('units') or []),
+                'completed_count': sum(u.get('state') == 'completed' for u in (row.get('units') or [])),
+            })
+        return {'preparations': result}
+
     async def load(self, user, proposal_id):
         actor = await current_actor(self.db, user)
         row = await self.db[PROPOSALS].find_one({'_id': proposal_id, 'barn_id': resolve_barn_id(actor), 'user_id': actor['id']})
