@@ -1,0 +1,159 @@
+"""Versioned invoice notice evidence. Inbox repair never sends or reissues.
+
+A deterministic Mongo _id permits an inbox insert to be reconciled after a
+lost acknowledgement. Legacy random notification IDs cannot use this path.
+The original send outcome remains immutable; later inbox repair is separate.
+"""
+import copy
+import hashlib
+from datetime import datetime, timezone
+
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
+
+PROTOCOL = 'invoice-channels-v1'
+BINDING = ('owner_id', 'payer_assignment_id', 'payer_assignment_version', 'billing_agreement_id',
+           'horse_id', 'rider_id', 'student_profile_id')
+
+
+def key(barn_id, invoice_id, request_id):
+    return hashlib.sha256(f'{barn_id}:{invoice_id}:{request_id}'.encode()).hexdigest()
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def projection(attempt):
+    value = copy.deepcopy(attempt['delivery'])
+    value.update(protocol=PROTOCOL, request_id=attempt['request_id'])
+    value['inbox_reconciliation_available'] = bool(attempt.get('notification') and
+        value['in_app']['status'] in {'pending', 'unknown', 'failed'})
+    return value
+
+
+async def publish(db, attempt):
+    value = projection(attempt)
+    # A delayed completion cannot overwrite a newer deliberate send's view.
+    scope = {'id': attempt['invoice_id'], 'barn_id': attempt['barn_id'],
+             'last_delivery.request_id': attempt['request_id']}
+    if value['in_app']['status'] != 'created':
+        scope['last_delivery.in_app.status'] = {'$ne': 'created'}
+    await db.invoices.update_one(scope, {'$set': {'last_delivery': value}})
+    return value
+
+
+async def begin(db, invoice, actor, request_id):
+    barn = actor.get('barn_id') or 'primary'
+    identifier = key(barn, invoice['id'], request_id)
+    row = {'_id': identifier, 'invoice_id': invoice['id'], 'barn_id': barn,
+           'request_id': request_id, 'actor_id': actor.get('id'), 'protocol': PROTOCOL,
+           'binding': {k: invoice.get(k) for k in BINDING}, 'status': 'processing',
+           'created_at': now(), 'delivery': {'inbox': False, 'emails': 0,
+               'in_app': {'status': 'pending'}, 'email': {'status': 'pending'}, 'attempted_at': now()}}
+    try:
+        await db.invoice_notice_attempts.insert_one(row)
+    except DuplicateKeyError:
+        prior = await db.invoice_notice_attempts.find_one({'_id': identifier})
+        if not prior or prior.get('binding') != row['binding']:
+            raise HTTPException(409, 'Invoice notice identity needs review') from None
+        return prior, False
+    scope = {'id': invoice['id'], 'barn_id': barn, **row['binding']}
+    result = await db.invoices.update_one(scope, {'$set': {'last_delivery': projection(row)}})
+    if result.matched_count != 1:
+        raise HTTPException(409, 'Invoice recipient changed before notification')
+    return row, True
+
+
+async def channel(db, attempt, name, outcome):
+    query = {'_id': attempt['_id']}
+    if name == 'in_app' and outcome['status'] != 'created':
+        query['delivery.in_app.status'] = {'$ne': 'created'}
+    values = {f'delivery.{name}': outcome}
+    values['delivery.inbox' if name == 'in_app' else 'delivery.emails'] = (
+        outcome['status'] == 'created' if name == 'in_app' else outcome.get('provider_accepted', 0))
+    await db.invoice_notice_attempts.update_one(query, {'$set': values})
+    current = await db.invoice_notice_attempts.find_one({'_id': attempt['_id']})
+    await publish(db, current)
+    return current
+
+
+async def inbox(db, attempt, notification=None):
+    if notification is not None:
+        notification = {**notification, '_id': 'invoice-notice:' + attempt['_id'],
+                        'id': 'invoice-notice:' + attempt['_id'], 'barn_id': attempt['barn_id'],
+                        'invoice_notice_attempt': attempt['_id']}
+        await db.invoice_notice_attempts.update_one({'_id': attempt['_id'], 'notification': None},
+                                                  {'$set': {'notification': notification}})
+        attempt = await db.invoice_notice_attempts.find_one({'_id': attempt['_id']})
+        # Expose the safe identity before insertion can stall or lose its reply.
+        # These remain separate writes, not an atomic crash-recovery guarantee.
+        await publish(db, attempt)
+    document = attempt.get('notification')
+    if not document:
+        raise HTTPException(409, 'This notice has no safely repeatable inbox identity')
+    expected = {k: document[k] for k in ('_id', 'id', 'barn_id', 'user_id', 'event_id', 'invoice_notice_attempt')}
+    try:
+        await db.notifications.insert_one(copy.deepcopy(document))
+    except Exception:
+        # A duplicate or lost write acknowledgement is not evidence of failure.
+        try:
+            stored = await db.notifications.find_one({'_id': document['_id']})
+        except Exception:
+            stored = None
+        outcome = {'status': 'created', 'notification_id': document['id']} if stored and all(
+            stored.get(k) == v for k, v in expected.items()) else {'status': 'unknown'}
+    else:
+        outcome = {'status': 'created', 'notification_id': document['id']}
+    current = await channel(db, attempt, 'in_app', outcome)
+    return current['delivery']['in_app']
+
+
+async def finish(db, attempt, email):
+    current = await channel(db, attempt, 'email', email)
+    original = projection(current)
+    await db.invoice_notice_attempts.update_one({'_id': attempt['_id'], 'status': 'processing'},
+        {'$set': {'status': 'complete', 'original_delivery': original, 'completed_at': now()}})
+    return original
+
+
+async def repair(db, attempt, actor):
+    """Atomically bind the current invoice to one deterministic inbox row.
+
+    Role/adult/assignment authority is checked by the route at action time.
+    The invoice's payer fields and latest notice identity are fenced here;
+    this does not claim an atomic lock on separate membership/assignment docs.
+    """
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    from pymongo.errors import PyMongoError
+    document = attempt.get('notification')
+    if not document:
+        raise HTTPException(409, 'This notice has no safely repeatable inbox identity')
+    scope = {'id': attempt['invoice_id'], 'barn_id': attempt['barn_id'], **attempt['binding'],
+             'last_delivery.request_id': attempt['request_id'], 'status': {'$in': ['open', 'overdue']}}
+    async def apply(session):
+        invoice = await db.invoices.find_one(scope, session=session)
+        if not invoice or not invoice.get('sent_at'):
+            raise HTTPException(409, 'Invoice or recipient changed; inbox repair is held')
+        # A write conflict with reassignment/new sending aborts this transaction.
+        locked = await db.invoices.update_one(scope, {'$inc': {'notice_repair_revision': 1}}, session=session)
+        if locked.matched_count != 1:
+            raise HTTPException(409, 'Invoice or recipient changed; inbox repair is held')
+        stored = await db.notifications.find_one({'_id': document['_id']}, session=session)
+        if stored is None:
+            await db.notifications.insert_one(copy.deepcopy(document), session=session)
+        elif any(stored.get(k) != document[k] for k in ('id', 'barn_id', 'user_id', 'event_id', 'invoice_notice_attempt')):
+            raise HTTPException(409, 'Inbox identity needs review')
+        await db.invoice_notice_attempts.update_one({'_id': attempt['_id']}, {'$set': {
+            'delivery.in_app': {'status': 'created', 'notification_id': document['id']},
+            'delivery.inbox': True, 'inbox_reconciled_at': now(), 'inbox_reconciled_by': actor['id']}}, session=session)
+        current = await db.invoice_notice_attempts.find_one({'_id': attempt['_id']}, session=session)
+        value = projection(current)
+        await db.invoices.update_one(scope, {'$set': {'last_delivery': value}}, session=session)
+        return value
+    try:
+        async with await db.client.start_session() as session:
+            return await session.with_transaction(apply, read_concern=ReadConcern('snapshot'), write_concern=WriteConcern('majority'))
+    except PyMongoError:
+        raise HTTPException(503, 'Inbox repair outcome needs confirmation. Check this same notice again; no email was sent.') from None

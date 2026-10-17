@@ -49,8 +49,12 @@ function OutstandingBalance({ summary, testId }) {
 
 export const invoiceNoticeSummary = (delivery) => {
   if (!delivery) return "Notification status unavailable. Check before sending again.";
-  const inbox = delivery.inbox ? "In-app notice created." : "In-app notice failed.";
+  const inboxState = delivery.in_app?.status || (delivery.inbox ? 'created' : 'unknown');
+  const inbox = ({ created: 'In-app notice created.', pending: 'In-app notice pending confirmation.',
+    failed: 'In-app notice failed.', held: 'In-app notice held by recipient rules.',
+    unknown: 'In-app notice outcome unknown.' })[inboxState] || 'In-app notice outcome unknown.';
   const email = delivery.email || {};
+  if (email.status === "pending") return `${inbox} Email pending confirmation.`;
   if (email.status === "provider_accepted") return `${inbox} Email accepted by the provider; delivery is not confirmed.`;
   if (email.status === "disabled") return `${inbox} Email not sent: email sending is disabled.`;
   if (email.status === "sandbox") return `${inbox} Email not sent: restricted by the email sandbox.`;
@@ -78,6 +82,7 @@ export const deliveryLabel = (inv) => {
   if (state === "paid") return "Paid";
   if (state === "overdue") return isPastDue(inv) ? "Overdue" : "Open";
   if (state === "open") return "Open, not sent";
+  if (state === "notification_pending") return "Issued; notices pending confirmation";
   if (state === "notification_failed") return "Issued; notices failed";
   if (state === "notification_unknown") return "Issued; notice status unknown";
   return state || "—";
@@ -92,6 +97,23 @@ const deliveryTone = (inv) => {
 function InvoiceRow({ inv, onSend, sending, onChanged }) {
   const [open, setOpen] = useState(false);
   const [reviewRequest, setReviewRequest] = useState(0);
+  const repairing = useRef(false);
+  const [repairBusy, setRepairBusy] = useState(false);
+  const [repairMessage, setRepairMessage] = useState('');
+  const repairInbox = async () => {
+    if (repairing.current || !inv.last_delivery?.request_id) return;
+    repairing.current = true; setRepairBusy(true); setRepairMessage('');
+    try {
+      const { data } = await api.post(`/invoices/${inv.id}/notifications/inbox/reconcile`,
+        { request_id: inv.last_delivery.request_id });
+      setRepairMessage(invoiceNoticeSummary(data.delivery));
+      onChanged?.();
+    } catch (error) {
+      const detail = error?.response?.data?.detail;
+      setRepairMessage(typeof detail === 'string' ? detail :
+        'In-app notice outcome remains unknown. Check the same notice again; no email was resent.');
+    } finally { repairing.current = false; setRepairBusy(false); }
+  };
   const d = normalizeInvoiceForDisplay(inv);
   const pastDue = isPastDue(inv);
   const labels = d.lines.map((l) => l.label).join(", ");
@@ -111,7 +133,7 @@ function InvoiceRow({ inv, onSend, sending, onChanged }) {
             </div>
             <div className={`text-[11.5px] mt-0.5 ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkSoft"}`}>
               <span>{isInvoiceDate(inv.issue_date) ? `Invoice date ${fmtDate(inv.issue_date)}` : "Invoice date unavailable"}</span>
-              {inv.sent_at && <> · <span>Sent {fmtDate(inv.sent_at)}</span></>} · Due {fmtDate(inv.due_date)}{invoiceAgingText(inv) ? ` · ${invoiceAgingText(inv)}` : ""}
+              {inv.sent_at && <> · <span>Send requested {fmtDate(inv.sent_at)}</span></>} · Due {fmtDate(inv.due_date)}{invoiceAgingText(inv) ? ` · ${invoiceAgingText(inv)}` : ""}
             </div>
           </div>
         </button>
@@ -129,6 +151,12 @@ function InvoiceRow({ inv, onSend, sending, onChanged }) {
       {open && (
         <div className="pb-4 pl-7 pr-2" data-testid={`invoice-detail-${inv.id}`}>
           {inv.last_delivery && <p className="text-[12.5px] mb-2" data-testid={`invoice-notice-${inv.id}`}>{invoiceNoticeSummary(inv.last_delivery)}</p>}
+          {inv.last_delivery?.inbox_reconciliation_available && <button type="button"
+            className="btn-secondary mb-2" disabled={repairBusy} data-testid={`repair-inbox-${inv.id}`} onClick={repairInbox}>
+            {repairBusy ? 'Checking in-app notice…' : 'Repair in-app notice'}
+          </button>}
+          {inv.last_delivery?.inbox_reconciliation_available && <p className="text-sm mb-2">Checks or creates only this original in-app notice. Email is not resent.</p>}
+          {repairMessage && <p role="status" data-testid={`repair-inbox-result-${inv.id}`}>{repairMessage}</p>}
           {inv.notes && <div className="text-[12.5px] text-equine-inkMuted mb-2">{inv.notes}</div>}
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines.map((line, index) => ({ ...line, sourceLabel: inv.items[index]?.catalog_item_id ? "Catalogue item" : "No catalogue link" }))} showSources />
           <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel={inv.status === "draft" ? "Draft total" : "Original invoice total"} />
