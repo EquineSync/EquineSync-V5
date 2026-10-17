@@ -1,3 +1,5 @@
+import InventorySourceObservation from "../components/InventorySourceObservation";
+import { hasCurrentQuantity, inventoryReviewFields, isObservedInventorySource } from "../lib/aiInventoryReview";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ClipboardCheck, Edit3, FileSearch, FileUp, PackageCheck, RefreshCw, ShieldCheck, Sparkles, XCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -293,7 +295,7 @@ const sourceLanePreviewFor = (job) => {
         ["Room or area", result.room_or_area],
         ["Storage state", result.visible_storage_state],
         ["Visible categories", result.visible_inventory_categories],
-        ["Count estimates", result.visible_count_estimates],
+        ["Observed in photo — not total stock", result.visible_count_estimates],
         ["Uncertain or not counted", result.not_counted_or_uncertain],
         ["Reorder or organization cues", result.organization_or_reorder_suggestions],
       ],
@@ -467,6 +469,7 @@ function AiWorkspace({ recoveryUser }) {
   const [reviewingId, setReviewingId] = useState(null);
   const [reviewNotes, setReviewNotes] = useState({});
   const [candidateEdits, setCandidateEdits] = useState({});
+  const [quantityAcknowledged, setQuantityAcknowledged] = useState({});
   const [candidateDisposition, setCandidateDisposition] = useState({});
   const [officialSaveConfirm, setOfficialSaveConfirm] = useState(null);
   const [officialSaveChecked, setOfficialSaveChecked] = useState(false);
@@ -735,7 +738,7 @@ function AiWorkspace({ recoveryUser }) {
       return inventoryCandidatesFor(job).map((candidate, index) => {
         const disposition = candidateDisposition[candidateKeyFor(job, index)];
         const edits = candidateEdits[candidateKeyFor(job, index)] || {};
-        const display = { ...candidate, ...edits };
+        const display = inventoryReviewFields(job.source_type, candidate, edits, retainedProposalOnly(job));
         if (disposition === "rejected" || disposition === "duplicate") return null;
         return {
           name: candidateFieldValue(display, "item_name", ""),
@@ -772,6 +775,16 @@ function AiWorkspace({ recoveryUser }) {
   const openOfficialSaveConfirm = (job, lane) => {
     if (!job.output_version) {
       toast.error("Refresh the draft before reviewing and saving it.");
+      return;
+    }
+    if (!pendingSaves.current[job.id] && lane === "inventory_supply" && isObservedInventorySource(job.source_type)
+      && inventoryCandidatesFor(job).some((candidate, index) => {
+        const key = candidateKeyFor(job, index);
+        if (["rejected", "duplicate"].includes(candidateDisposition[key])) return false;
+        const fields = inventoryReviewFields(job.source_type, candidate, candidateEdits[key]);
+        return hasCurrentQuantity(fields.quantity) && !quantityAcknowledged[key];
+      })) {
+      toast.error("Verify each entered current quantity before confirming. Leave unknown stock blank.");
       return;
     }
     const payload = pendingSaves.current[job.id] || {
@@ -876,6 +889,7 @@ function AiWorkspace({ recoveryUser }) {
     }));
   };
 
+  const retainedProposalOnly = (job) => job.review_status !== "pending_review" || Boolean(job.save_reconciliation);
   const reviewLocked = (job) => job.review_status !== "pending_review" || Boolean(job.save_reconciliation) || Boolean(pendingSaves.current[job.id]) || reviewingId === job.id;
 
   return (
@@ -1098,6 +1112,7 @@ function AiWorkspace({ recoveryUser }) {
                 dispositions={Object.fromEntries(Object.entries(candidateDisposition).filter(([key]) => key.startsWith(`${job.id}:${job.output_version}:`)).map(([key, value]) => [key.slice(`${job.id}:${job.output_version}:`.length), value]))}
                 pendingSave={pendingSaves.current[job.id]}
                 onRestore={(saved) => {
+                  setQuantityAcknowledged((old) => Object.fromEntries(Object.entries(old).filter(([key]) => !key.startsWith(`${job.id}:${job.output_version}:`))));
                   setOfficialSaveChecked(false); setOfficialSaveConfirm(null);
                   setReviewNotes((old) => ({ ...old, [reviewKeyFor(job)]: saved.reviewNote || "" }));
                   const prefix = `${job.id}:${job.output_version}:`;
@@ -1445,7 +1460,7 @@ function AiWorkspace({ recoveryUser }) {
                       const editKey = candidateKeyFor(job, index);
                       const edits = candidateEdits[editKey] || {};
                       const disposition = candidateDisposition[editKey] || "needs_review";
-                      const display = { ...candidate, ...edits };
+                      const display = inventoryReviewFields(job.source_type, candidate, edits, retainedProposalOnly(job));
                       return (
                         <div
                           key={editKey}
@@ -1473,12 +1488,14 @@ function AiWorkspace({ recoveryUser }) {
                               </StatusPill>
                             </div>
                           </div>
+                          <InventorySourceObservation sourceType={job.source_type} candidate={candidate} testId={`ai-inventory-observation-${job.id}-${index}`} />
+                          {retainedProposalOnly(job) && <p className="text-sm">Retained draft values are shown here. Review the official records below for saved values.</p>}
                           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 mb-3">
                             {[
                               ["item_name", "Item"],
                               ["category", "Category"],
-                              ["quantity", "Quantity"],
-                              ["storage_location", "Storage"],
+                              ["quantity", retainedProposalOnly(job) ? "Retained draft quantity" : "Current quantity (blank means unknown)"],
+                              ["storage_location", retainedProposalOnly(job) ? "Retained draft storage" : "Confirmed storage (blank means unknown)"],
                             ].map(([field, label]) => (
                               <label key={field} className="block">
                                 <span className="block text-[11px] uppercase tracking-[0.16em] text-equine-inkMuted mb-1">{label}</span>
@@ -1486,12 +1503,20 @@ function AiWorkspace({ recoveryUser }) {
                                   className="w-full rounded-lg border border-equine-cloud bg-white px-3 py-2 text-[13px] text-equine-ink"
                                   data-testid={`ai-draft-inventory-edit-${field}-${job.id}-${index}`}
                                   disabled={reviewLocked(job)}
-                                  onChange={(event) => updateCandidateEdit(job, index, field, event.target.value)}
+                                  onChange={(event) => {
+                                    if (field === "quantity") setQuantityAcknowledged((old) => ({ ...old, [editKey]: false }));
+                                    updateCandidateEdit(job, index, field, event.target.value);
+                                  }}
                                   value={candidateFieldValue(display, field, "")}
                                 />
                               </label>
                             ))}
                           </div>
+                          {!reviewLocked(job) && isObservedInventorySource(job.source_type) && hasCurrentQuantity(display.quantity) && <label className="flex gap-2 mb-3 text-sm">
+                            <input type="checkbox" data-testid={`ai-current-quantity-ack-${job.id}-${index}`} checked={Boolean(quantityAcknowledged[editKey])}
+                              onChange={(event) => { setQuantityAcknowledged((old) => ({ ...old, [editKey]: event.target.checked })); cancelOfficialSaveConfirm(); }} />
+                            I verified this current quantity; it is not inferred from the source.
+                          </label>}
                           <div className="grid grid-cols-1 md:grid-cols-3 gap-2 mb-3 text-[12.5px] text-equine-inkMuted">
                             <div><span className="font-semibold text-equine-ink">Assign:</span> {candidateFieldValue(display, "horse_or_barn_assignment")}</div>
                             <div><span className="font-semibold text-equine-ink">Reorder:</span> {candidateFieldValue(display, "reorder_candidate", "Needs review")}</div>

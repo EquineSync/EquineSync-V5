@@ -51,6 +51,9 @@ test("confirmation freezes reviewed values and retries the exact request after a
   const item = await screen.findByTestId("ai-draft-inventory-edit-item_name-draft-1-0");
   await userEvent.clear(item);
   await userEvent.type(item, "Reviewed feed");
+  await userEvent.type(screen.getByTestId("ai-draft-inventory-edit-quantity-draft-1-0"), "2");
+  await userEvent.type(screen.getByTestId("ai-draft-inventory-edit-storage_location-draft-1-0"), "Shelf A");
+  await userEvent.click(screen.getByTestId("ai-current-quantity-ack-draft-1-0"));
   const button = await confirm();
   expect(screen.getByTestId("ai-save-confirm-items-draft-1")).toHaveTextContent("Reviewed feed · 2 bags · Shelf A");
   await userEvent.click(button);
@@ -73,6 +76,9 @@ test("changing an item invalidates its earlier checked confirmation", async () =
   await userEvent.type(screen.getByTestId("ai-draft-inventory-edit-quantity-draft-1-0"), "3");
   expect(screen.queryByTestId("ai-draft-official-save-confirm-draft-1")).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByTestId("ai-draft-official-save-open-inventory-draft-1"));
+  expect(screen.queryByTestId("ai-draft-official-save-confirm-submit-draft-1")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByTestId("ai-current-quantity-ack-draft-1-0"));
   await userEvent.click(screen.getByTestId("ai-draft-official-save-open-inventory-draft-1"));
   expect(screen.getByTestId("ai-draft-official-save-confirm-submit-draft-1")).toBeDisabled();
 });

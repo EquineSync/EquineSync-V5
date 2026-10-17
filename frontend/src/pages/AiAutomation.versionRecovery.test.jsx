@@ -80,7 +80,8 @@ function mount() { return render(<MemoryRouter><InputRecoveryProvider><AiAutomat
 async function refreshVersion() {
   jobs = [source("versioned", V2, 3), source("stable")]; history = [historyRow];
   await userEvent.click(screen.getByTestId("ai-draft-refresh"));
-  await waitFor(() => expect(screen.getByTestId("ai-draft-inventory-edit-quantity-versioned-0")).toHaveValue("3"));
+  await waitFor(() => expect(screen.getByTestId("ai-inventory-observation-versioned-0")).toHaveTextContent("Observed in photo (not total stock): 3 bags"));
+  expect(screen.getByTestId("ai-draft-inventory-edit-quantity-versioned-0")).toHaveValue("");
   await waitFor(() => expect(currentSession()?.key).toBeTruthy());
 }
 async function initialRestore() {
@@ -92,7 +93,7 @@ async function initialRestore() {
 test("refresh separates the current version from the historical private note and retains the other job", async () => {
   await initialRestore(); await refreshVersion();
   expect(note()).toHaveValue("");
-  expect(screen.getByTestId("ai-draft-inventory-edit-storage_location-versioned-0")).toHaveValue("Shelf A");
+  expect(screen.getByTestId("ai-draft-inventory-edit-storage_location-versioned-0")).toHaveValue("");
   expect(screen.getByTestId("ai-draft-review-note-stable")).toHaveValue(stablePrivate.reviewNote);
   const historical = screen.getByTestId("ai-history-private-v1");
   await userEvent.click(within(historical).getByRole("button", { name: "View historical unconfirmed draft" }));
@@ -135,7 +136,7 @@ test("official confirmation uses only current-version values and preserves the h
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post).toHaveBeenCalledWith("/ai/draft-jobs/versioned/official-save", expect.objectContaining({
     expected_output_version: V2, reviewer_note: "Confirmed Inventory save from AI draft review.",
-    items: [expect.objectContaining({ quantity: 3, storage_location: "Shelf A" })],
+    items: [expect.objectContaining({ quantity: null, storage_location: null })],
   }));
   expect(mockRetained.get(`versioned:${V2}`).reviewNote).toBe("");
   expect(mockRetained.get(`versioned:${V1}`)).toEqual(oldPrivate);
@@ -158,7 +159,7 @@ test("a delayed V1 restore cannot populate the current-version editor", async ()
   await refreshVersion();
   await act(async () => resolveOld({ restored: true, value: oldPrivate }));
   expect(note()).toHaveValue("");
-  expect(screen.getByTestId("ai-draft-inventory-edit-storage_location-versioned-0")).toHaveValue("Shelf A");
+  expect(screen.getByTestId("ai-draft-inventory-edit-storage_location-versioned-0")).toHaveValue("");
   expect(currentSession().write).not.toHaveBeenCalled();
   expect(api.post).not.toHaveBeenCalled();
 });

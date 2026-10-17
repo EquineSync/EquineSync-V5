@@ -31,7 +31,7 @@ test("confirmation starts unchecked and submits only selected permitted items at
   current = workflow({ units: [unit("A"), unit("B"), unit("C", "reviewed", "invoice")] }); await open(); expect(screen.getByLabelText("Select C for official save")).toBeDisabled(); select("A"); fireEvent.click(screen.getByText("Review selected items")); expect(screen.getByText("Confirm selected official saves")).toBeDisabled(); fireEvent.click(screen.getByLabelText(/I reviewed these exact items/)); fireEvent.click(screen.getByText("Confirm selected official saves")); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1)); expect(api.post.mock.calls[0][1].payload.items).toEqual([{ unit_id: "A", expected_unit_version: "version-A", expected_output_version: "output1" }]);
 });
 test("editing removes selection and acknowledgment while invalid raw input remains recoverable", async () => {
-  await open(); select("A"); fireEvent.click(screen.getByText("Review selected items")); fireEvent.click(screen.getByLabelText(/I reviewed these exact items/)); fireEvent.change(within(screen.getByRole("region", { name: "Item A" })).getByLabelText("Quantity (blank means unknown)"), { target: { value: "-bad" } }); expect(screen.queryByRole("region", { name: "Confirm selected items" })).not.toBeInTheDocument(); expect(screen.getByLabelText("Select A for official save")).not.toBeChecked(); fireEvent.click(screen.getByText("Save private review for A")); expect(api.post).not.toHaveBeenCalled(); expect(mockRecovery.value.edits.A.fields.quantity).toBe("-bad"); expect(screen.getByRole("status")).toHaveTextContent("valid nonnegative quantity");
+  await open(); select("A"); fireEvent.click(screen.getByText("Review selected items")); fireEvent.click(screen.getByLabelText(/I reviewed these exact items/)); fireEvent.change(within(screen.getByRole("region", { name: "Item A" })).getByLabelText("Current quantity (blank means unknown)"), { target: { value: "-bad" } }); expect(screen.queryByRole("region", { name: "Confirm selected items" })).not.toBeInTheDocument(); expect(screen.getByLabelText("Select A for official save")).not.toBeChecked(); fireEvent.click(screen.getByText("Save private review for A")); expect(api.post).not.toHaveBeenCalled(); expect(mockRecovery.value.edits.A.fields.quantity).toBe("-bad"); expect(screen.getByRole("status")).toHaveTextContent("valid nonnegative quantity");
 });
 test("private recovery failure prevents submission", async () => {
   await open(); mockPreserve.mockRejectedValueOnce(new Error("storage unavailable")); select("A"); confirm(); await screen.findByText(/Nothing was submitted/); expect(api.post).not.toHaveBeenCalled();
@@ -133,7 +133,7 @@ test("upload persistence serializes with concurrent cancel so no retained comman
 test("blank quantity remains unknown and an existing string note remains visible", async () => {
   current = workflow({ units: [{ ...unit("A"), fields: { ...unit("A").fields, notes: "Existing source note" } }] }); await open();
   expect(screen.getByLabelText("Review notes")).toHaveValue("Existing source note");
-  fireEvent.change(screen.getByLabelText("Quantity (blank means unknown)"), { target: { value: "   " } });
+  fireEvent.change(screen.getByLabelText("Current quantity (blank means unknown)"), { target: { value: "   " } });
   fireEvent.click(screen.getByText("Save private review for A")); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post.mock.calls[0][1].payload.items[0].fields.quantity).toBeNull();
 });
@@ -164,7 +164,7 @@ test("actors without assignment capability cannot fetch a staff directory", asyn
 
 test("non-numeric source quantity is not silently coerced into zero", async () => {
   current = workflow({ units: [{ ...unit("A"), fields: { ...unit("A").fields, quantity: false } }] }); await open();
-  fireEvent.click(screen.getByText("Save private review for A")); expect(api.post).not.toHaveBeenCalled(); expect(screen.getByLabelText("Quantity (blank means unknown)")).toHaveValue("false"); expect(screen.getByRole("status")).toHaveTextContent("valid nonnegative quantity");
+  fireEvent.click(screen.getByText("Save private review for A")); expect(api.post).not.toHaveBeenCalled(); expect(screen.getByLabelText("Current quantity (blank means unknown)")).toHaveValue("false"); expect(screen.getByRole("status")).toHaveTextContent("valid nonnegative quantity");
 });
 test("photo upload preserves its image MIME when the browser supplies only an extension", async () => {
   current = workflow({ units: [] }); await open(); api.post.mockRejectedValueOnce(new Error("stop synthetic upload"));

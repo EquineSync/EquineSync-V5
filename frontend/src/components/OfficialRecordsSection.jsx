@@ -71,7 +71,7 @@ export default function OfficialRecordsSection({ refreshKey }) {
                       <div className="text-equine-ink truncate">{r.name}</div>
                       <div className="text-[12.5px] text-equine-inkMuted">
                         {lane === "inventory_supply"
-                          ? [r.category ? humanize(r.category) : null, r.quantity != null ? `${r.quantity} ${r.unit || ""}`.trim() : null, r.storage_location].filter(Boolean).join(" · ")
+                          ? [r.category ? humanize(r.category) : null, r.quantity != null ? `${r.quantity} ${r.unit || ""}`.trim() : "Current quantity unknown", r.storage_location].filter(Boolean).join(" · ")
                           : [r.type ? humanize(r.type) : null, r.priority ? `${humanize(r.priority)} priority` : null, r.due_date ? `due ${fmtDate(r.due_date)}` : null, r.assigned_role ? humanize(r.assigned_role) : null].filter(Boolean).join(" · ")}
                       </div>
                       <div className="text-[12px] text-equine-inkSoft mt-0.5" data-testid={`ai-official-record-provenance-${r.id}`}>{provenanceText(r.provenance)}</div>

@@ -21,3 +21,15 @@ test("provenanceText leaves out what is missing", () => {
   expect(provenanceText({ source_type: "invoice" })).toBe("from invoice");
   expect(provenanceText(null)).toBe("");
 });
+
+
+test("official readback distinguishes unknown stock from confirmed zero", async () => {
+  api.get.mockImplementation(async (url) => ({ data: { records: url.includes("lane=inventory_supply") ? [
+    { id: "unknown", name: "Hay", quantity: null, unit: "bales" },
+    { id: "zero", name: "Sponge", quantity: 0, unit: "pieces" },
+  ] : [] } }));
+  render(<OfficialRecordsSection refreshKey="quantity" />);
+  expect(await screen.findByTestId("ai-official-record-unknown")).toHaveTextContent("Current quantity unknown");
+  expect(screen.getByTestId("ai-official-record-zero")).toHaveTextContent("0 pieces");
+  expect(screen.getByTestId("ai-official-record-zero")).not.toHaveTextContent("Current quantity unknown");
+});
