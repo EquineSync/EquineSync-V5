@@ -1,0 +1,345 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../lib/api";
+import { normalizeStaffDirectory, staffNameById } from "../lib/staffDirectory";
+import useProtectedDraft from "../hooks/useProtectedDraft";
+import { RecoveryStatus } from "../context/InputRecoveryContext";
+
+const TYPES = [["invoice", "Invoice"], ["service_invoice", "Service invoice"], ["photo_inventory", "Inventory photo"], ["ride_data", "Ride data"], ["lesson_schedule", "Lesson schedule"], ["training_note", "Training note"], ["voice_transcript", "Voice transcript"], ["health_observation", "Health observation"]];
+const LANES = { inventory_supply: "Inventory", work_task_repair: "Work ticket" };
+const TERMINAL = new Set(["completed", "partial", "rejected", "cancelled"]);
+const human = (value) => String(value || "Unavailable").replace(/_/g, " ");
+const id = () => `workflow_${globalThis.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(36).slice(2)}`}`;
+const newSource = () => ({ client_id: id(), label: "", source_type: "photo_inventory", source_text: "", prompt: "" });
+const clone = (value) => JSON.parse(JSON.stringify(value));
+const list = (value) => Array.isArray(value) ? value : [];
+const fieldValue = (value) => value == null ? "" : String(value);
+const mimeFor = (file) => file.type || ({ pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", csv: "text/csv", json: "application/json" }[file.name.toLowerCase().split(".").pop()] || "text/plain");
+const button = "btn-secondary";
+const input = "input w-full border rounded p-2";
+
+function Cleanup({ cleanup }) {
+  const text = {
+    requested: "Cleanup was requested. Scheduling and deletion are not yet confirmed.",
+    scheduled: "Provider file cleanup is scheduled. Deletion is not yet confirmed.",
+    held: "Provider file cleanup is held for review. Deletion is not confirmed.",
+    confirmed_deleted: "The provider acknowledged file deletion. This does not verify absence or erase all provider retention.",
+    not_applicable: "No provider file cleanup applies to this source.",
+  };
+  return <p className="text-sm">{text[cleanup?.state || cleanup?.status] || "Provider file cleanup status is unavailable."}</p>;
+}
+
+// Workflow recovery is separate from the legacy whole-job atomic save. The
+// record binding is stable across revisions; command identities survive restore.
+function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged }) {
+  const [workflow, setWorkflow] = useState(null);
+  const [title, setTitle] = useState("");
+  const [sources, setSources] = useState(() => workflowId ? [] : [newSource()]);
+  const [edits, setEdits] = useState({});
+  const [selectedUnitIds, setSelected] = useState([]);
+  const [attempts, setAttempts] = useState({});
+  const [busy, setBusy] = useState({});
+  const [message, setMessage] = useState("");
+  const [checked, setChecked] = useState(false);
+  const [review, setReview] = useState(null);
+  const [locked, setLocked] = useState(false);
+  const [staff, setStaff] = useState([]);
+  const [assignmentChoices, setAssignmentChoices] = useState({});
+  const generation = useRef(0);
+  const attemptsRef = useRef({});
+  const busyRef = useRef(new Set());
+  const serial = useRef(Promise.resolve());
+  const files = useRef({});
+  const snapshot = useMemo(() => ({ workflowId: workflowId || null, title, sources, edits, selectedUnitIds, attempts }), [workflowId, title, sources, edits, selectedUnitIds, attempts]);
+  const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot;
+  const clearReview = () => { setReview(null); setChecked(false); };
+  useEffect(() => () => { generation.current += 1; files.current = {}; }, []);
+  const recovery = useProtectedDraft({
+    adapter: "ai_workflow", recordId: workflowId || "new", sourceVersion: "ai-workflow-v1", value: snapshot,
+    label: "AI workflow", enabled: !locked,
+    onSubmit: () => false,
+    onRestore: (value) => {
+      setTitle(value.title || ""); setSources(list(value.sources)); setEdits(value.edits || {});
+      setSelected(list(value.selectedUnitIds)); attemptsRef.current = value.attempts || {}; setAttempts(attemptsRef.current);
+      setStaff([]); setAssignmentChoices({}); clearReview(); setMessage("Private input restored. Review again; check any pending receipts before another action.");
+    },
+    onLock: () => {
+      generation.current += 1; setLocked(true); setStaff([]); setAssignmentChoices({}); setWorkflow(null); setTitle(""); setSources([]); setEdits({}); setSelected([]);
+      attemptsRef.current = {}; setAttempts({}); files.current = {}; clearReview(); setMessage("");
+    },
+  });
+  const apply = (next) => {
+    if (!next?.id || (workflowId && next.id !== workflowId) || !Array.isArray(next.sources) || !Array.isArray(next.units)) throw new Error("Unverified workflow");
+    setWorkflow((old) => !old || Number(next.revision) >= Number(old.revision) ? next : old);
+    return next;
+  };
+  const load = async () => {
+    if (!workflowId || locked) return;
+    const epoch = generation.current; clearReview(); setStaff([]); setAssignmentChoices({});
+    try { const { data } = await api.get(`/ai/workflows/${encodeURIComponent(workflowId)}`); if (epoch === generation.current) apply(data?.workflow); }
+    catch (_) { if (epoch === generation.current) setMessage("The private workflow could not be refreshed. No work was submitted."); }
+  };
+  useEffect(() => { load(); /* Identity changes remount this editor. */ // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workflowId]);
+
+  // Serialize local durable writes, not network commands: cancellation must be
+  // able to coexist with a generation POST still awaiting its response.
+  const retain = (change, epoch) => {
+    const operation = serial.current.catch(() => {}).then(async () => {
+      if (epoch !== generation.current) return false;
+      const next = change(attemptsRef.current);
+      await recovery.preserve({ ...snapshotRef.current, attempts: next });
+      if (epoch !== generation.current) return false;
+      attemptsRef.current = next; setAttempts(next); return true;
+    });
+    serial.current = operation; return operation;
+  };
+  const accept = async (data, entry, slot, epoch) => {
+    if (epoch !== generation.current) return;
+    const command = data?.command;
+    if (command?.request_id !== entry.request_id || command?.action !== entry.action || (entry.workflow_id && data?.workflow?.id !== entry.workflow_id)) throw new Error("Unverified command receipt");
+    apply(data.workflow); clearReview();
+    if (!TERMINAL.has(command.state)) {
+      setMessage("The outcome is still pending or unknown. Check the original receipt; do not submit a replacement request."); return;
+    }
+    const removed = await retain((current) => { const next = { ...current }; if (next[slot]?.request_id === entry.request_id) delete next[slot]; return next; }, epoch);
+    if (!removed || epoch !== generation.current) return;
+    if (entry.action === "create" && command.state === "completed") {
+      await recovery.complete(); if (epoch === generation.current) onCreated(data.workflow.id); return;
+    }
+    if (entry.action === "review_units" && command.state === "completed") {
+      const ids = new Set(entry.body.payload.items.map((item) => item.unit_id));
+      setEdits((old) => Object.fromEntries(Object.entries(old).filter(([key]) => !ids.has(key))));
+    }
+    if (entry.action === "confirm") { setSelected([]); onRecordsChanged?.(); }
+    setMessage(command.state === "partial" ? "Part of this request completed. Review each item’s receipt; remaining items were not automatically retried."
+      : command.state === "rejected" ? "This request was rejected. Refresh and review the current values before choosing a new action."
+      : entry.action === "cancel" ? "Cancellation recorded. Completed records remain; provider work or retention may still require review."
+      : "The recorded outcome is shown below. No additional request was made.");
+  };
+  const command = async (action, payload, slot) => {
+    if (locked || busyRef.current.has(slot) || attemptsRef.current[slot] || Object.keys(attemptsRef.current).length >= 32) return;
+    const epoch = generation.current;
+    busyRef.current.add(slot); setBusy((old) => ({ ...old, [slot]: true })); setMessage(""); clearReview();
+    const request_id = id();
+    const body = action === "create" ? { ...payload, request_id } : { request_id, action, payload };
+    const entry = { request_id, action, body: clone(body), ...(workflowId ? { workflow_id: workflowId } : {}) };
+    let reserved = false;
+    try {
+      reserved = await retain((current) => ({ ...current, [slot]: entry }), epoch);
+      if (!reserved || epoch !== generation.current) return;
+      const { data } = await api.post(action === "create" ? "/ai/workflows" : `/ai/workflows/${encodeURIComponent(workflowId)}/commands`, entry.body);
+      await accept(data, entry, slot, epoch);
+    } catch (_) {
+      if (epoch === generation.current) setMessage(reserved ? "The outcome could not be confirmed. Keep this exact request and check its receipt. No automatic retry will occur." : "Private recovery could not preserve this action. Nothing was submitted; keep this page open.");
+    } finally { busyRef.current.delete(slot); if (epoch === generation.current) setBusy((old) => ({ ...old, [slot]: false })); }
+  };
+  const check = async (slot, entry) => {
+    if (busyRef.current.has(`check:${slot}`)) return;
+    const epoch = generation.current; busyRef.current.add(`check:${slot}`); setBusy((old) => ({ ...old, [`check:${slot}`]: true }));
+    try {
+      const path = entry.action === "create" ? `/ai/workflows/create-requests/${encodeURIComponent(entry.request_id)}`
+        : `/ai/workflows/${encodeURIComponent(entry.workflow_id)}/commands/${encodeURIComponent(entry.request_id)}`;
+      const { data } = await api.get(path); await accept(data, entry, slot, epoch);
+    } catch (_) { if (epoch === generation.current) setMessage("The original receipt is unavailable. Its outcome remains held; no replacement request or provider retry was sent."); }
+    finally { busyRef.current.delete(`check:${slot}`); if (epoch === generation.current) setBusy((old) => ({ ...old, [`check:${slot}`]: false })); }
+  };
+  const sourceInput = (source) => sources.find((row) => row.client_id === source.client_id) || { client_id: source.client_id, label: source.label, source_type: source.source_type, source_text: "", prompt: "" };
+  const changeSource = (source, patch) => {
+    clearReview(); setSources((old) => old.some((row) => row.client_id === source.client_id) ? old.map((row) => row.client_id === source.client_id ? { ...row, ...patch } : row) : [...old, { ...sourceInput(source), ...patch }]);
+  };
+  const generate = async (source) => {
+    const slot = `generate:${source.id}`;
+    if (attemptsRef.current[slot] || busyRef.current.has(slot) || busyRef.current.has(`upload:${source.id}`)) return;
+    const local = sourceInput(source); const file = files.current[source.client_id]; const epoch = generation.current;
+    if ((local.source_text || "").length > 16000 || (local.prompt || "").length > 1200) { setMessage("Keep source text within 16,000 characters and instructions within 1,200 characters. Your full input is retained for editing."); return; }
+    let attachment = local.attachment;
+    if (!file && !attachment?.source_id && !local.source_text?.trim()) { setMessage("Add source text or select a file before requesting extraction."); return; }
+    if (attachment && !file && attachment.status !== "confirmed") { setMessage("Reattach the incomplete source file before explicitly requesting extraction. No bytes are stored in private recovery."); return; }
+    try {
+      if (file) {
+        busyRef.current.add(`upload:${source.id}`); setBusy((old) => ({ ...old, [`upload:${source.id}`]: true }));
+        if (!await retain((current) => current, epoch) || epoch !== generation.current) return;
+        const type = mimeFor(file);
+        const { data } = await api.post("/ai/draft-jobs/upload-intents", { source_type: source.source_type, filename: file.name, mime_type: type, byte_size: file.size, prompt_hint: local.prompt || "" });
+        if (epoch !== generation.current) return;
+        attachment = { name: file.name, size: file.size, type, source_id: data.source.id, status: "uploading" };
+        const persistAttachment = async (value) => {
+          const operation = serial.current.catch(() => {}).then(async () => {
+            if (epoch !== generation.current) return;
+            const current = snapshotRef.current;
+            const existing = current.sources.find((row) => row.client_id === source.client_id) || local;
+            const updated = current.sources.filter((row) => row.client_id !== source.client_id).concat({ ...existing, attachment: value });
+            const next = { ...current, sources: updated, attempts: attemptsRef.current };
+            await recovery.preserve(next);
+            if (epoch === generation.current) { snapshotRef.current = next; setSources(updated); }
+          });
+          serial.current = operation; await operation;
+        };
+        await persistAttachment(attachment); if (epoch !== generation.current) return;
+        const uploaded = await fetch(data.upload.url, { method: "PUT", headers: data.upload.headers || { "Content-Type": type }, body: file });
+        if (!uploaded.ok) throw new Error("Upload failed");
+        if (epoch !== generation.current) return;
+        const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+        const sha256 = Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+        if (epoch !== generation.current) return;
+        await api.post(`/ai/draft-jobs/upload-intents/${attachment.source_id}/confirm`, { source_id: attachment.source_id, sha256, byte_size: file.size });
+        if (epoch !== generation.current) return;
+        attachment = { ...attachment, sha256, status: "confirmed" }; await persistAttachment(attachment); delete files.current[source.client_id];
+      }
+      if (epoch !== generation.current) return;
+      await command("generate", { source_slot_id: source.id, expected_source_version: source.version, ...(attachment?.status === "confirmed" ? { source_id: attachment.source_id } : { source_text: local.source_text }), ...(local.prompt?.trim() ? { prompt: local.prompt } : {}) }, slot);
+    } catch (_) {
+      if (epoch === generation.current) { changeSource(source, { attachment: attachment ? { ...attachment, status: "upload_failed" } : { name: file?.name || "File", status: "upload_failed" } }); setMessage("The source upload did not finish with a verified confirmation. No generation was submitted. Retain or reattach the source; you can record this upload failure below."); }
+    } finally { busyRef.current.delete(`upload:${source.id}`); if (epoch === generation.current) setBusy((old) => ({ ...old, [`upload:${source.id}`]: false })); }
+  };
+  const pendingConfirmation = Boolean(attempts.confirm);
+  const unitPending = (unit) => Object.values(attempts).some((entry) => {
+    const payload = entry.body?.payload || {};
+    return list(payload.items).some((item) => item.unit_id === unit.id)
+      || list(payload.units).some((item) => item.unit_id === unit.id)
+      || list(payload.sources).some((item) => item.source_slot_id === unit.source_slot_id)
+      || payload.source_slot_id === unit.source_slot_id;
+  });
+  const units = list(workflow?.units);
+  const changed = (unit) => Boolean(edits[unit.id]);
+  const fieldsFor = (unit) => edits[unit.id]?.fields || unit.fields || {};
+  const editFields = (unit, patch) => { clearReview(); setSelected((old) => old.filter((item) => item !== unit.id)); setEdits((old) => ({ ...old, [unit.id]: { version: old[unit.id]?.version || unit.version, fields: { ...(old[unit.id]?.fields || unit.fields), ...patch, review_status: "corrected" } } })); };
+  const edit = (unit, key, value) => editFields(unit, { [key]: value });
+  const assignmentReady = (unit) => {
+    const fields = fieldsFor(unit);
+    const person = fields.assigned_user_id;
+    if (!person && !fields.assigned_role) return true;
+    if (!person) return false;
+    const choice = assignmentChoices[unit.id];
+    return workflow?.capabilities?.can_assign === true && Boolean(staffNameById(staff, person))
+      && staff.find((row) => row.id === person)?.role === fields.assigned_role
+      && ((unit.state === "reviewed" && !changed(unit)) || (choice?.version === unit.version && choice?.id === person));
+  };
+  const loadStaff = async () => {
+    if (!workflow?.capabilities?.can_assign) return;
+    const epoch = generation.current; setStaff([]); setAssignmentChoices({}); clearReview();
+    try {
+      const { data } = await api.get("/staff-portal/staff-directory");
+      if (epoch === generation.current) setStaff(normalizeStaffDirectory(data).filter((person) => person?.id && (person.full_name || person.email)));
+    } catch (_) { if (epoch === generation.current) setMessage("Available staff could not be loaded. Keep this assignment unresolved or explicitly leave the ticket unassigned."); }
+  };
+  const reviewUnit = (unit) => {
+    if (!assignmentReady(unit)) { setMessage("Choose an available staff member or explicitly leave this ticket unassigned before review."); return; }
+    const fields = { ...fieldsFor(unit), review_status: changed(unit) ? "corrected" : "reviewed" };
+    if (!fields.name?.trim()) { setMessage("A name is required before reviewing this item."); return; }
+    if (unit.lane === "inventory_supply") {
+      const value = typeof fields.quantity === "string" ? fields.quantity.trim() : fields.quantity;
+      if (value !== "" && value != null && (!["number", "string"].includes(typeof value) || !Number.isFinite(Number(value)) || Number(value) < 0)) { setMessage("Enter a valid nonnegative quantity, or leave it blank as unknown."); return; }
+      fields.quantity = value === "" || value == null ? null : Number(value);
+    }
+    command("review_units", { items: [{ unit_id: unit.id, expected_unit_version: edits[unit.id]?.version || unit.version, lane: unit.lane, fields }] }, `review:${unit.id}`);
+  };
+  const prepareConfirm = () => {
+    const selected = units.filter((unit) => selectedUnitIds.includes(unit.id));
+    if (!selected.length || selected.length > 25 || selected.some((unit) => !unit.capabilities?.can_confirm || changed(unit) || !LANES[unit.lane] || !assignmentReady(unit)) || pendingConfirmation || selected.some(unitPending)) return;
+    setChecked(false); setReview(clone({ items: selected.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version, expected_output_version: unit.output_version })), names: selected.map((unit) => unit.fields?.name || unit.id) }));
+  };
+  if (locked) return <p role="status">This private workflow is locked. Sign in and reopen it in the authorized facility.</p>;
+  return <div className="mt-4 space-y-4" aria-label="Workflow editor">
+    <RecoveryStatus recovery={recovery} />
+    <div className="flex gap-2 flex-wrap"><button className={button} onClick={() => recovery.guardLeave(onBack)}>Back to workflows</button>{workflowId && <button className={button} onClick={load}>Refresh workflow</button>}</div>
+    {message && <p role="status">{message}</p>}
+    {Object.entries(attempts).map(([slot, entry]) => <section key={slot} className="border rounded p-3" aria-label={`Pending ${human(entry.action)} request`}>
+      <p>{human(entry.action)} request retained. Check its recorded outcome before any replacement.</p>
+      <button className={button} disabled={busy[`check:${slot}`]} onClick={() => check(slot, entry)}>Check {human(entry.action)} receipt</button>
+    </section>)}
+    {!workflowId ? <>
+      <label className="block">Workflow name<input className={input} maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} disabled={Boolean(attempts.create)} /></label>
+      {sources.map((source, index) => <fieldset key={source.client_id} className="border rounded p-3" disabled={Boolean(attempts.create)}><legend>Source {index + 1}</legend>
+        <label className="block">Source label<input className={input} maxLength={120} value={source.label} onChange={(event) => changeSource(source, { label: event.target.value })} /></label>
+        <label className="block">Source type<select className={input} value={source.source_type} onChange={(event) => changeSource(source, { source_type: event.target.value })}>{TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        {sources.length > 1 && <button className={button} onClick={() => setSources((old) => old.filter((row) => row.client_id !== source.client_id))}>Remove source {index + 1}</button>}
+      </fieldset>)}
+      <button className={button} disabled={sources.length >= 16 || Boolean(attempts.create)} onClick={() => setSources((old) => [...old, newSource()])}>Add source</button>
+      <p>Creating a private workflow does not request AI extraction or save official records. Add each source and request its extraction separately.</p>
+      <button className="btn-primary" disabled={!recovery.ready || !title.trim() || !sources.length || sources.some((source) => !source.label.trim()) || Boolean(attempts.create) || busy.create} onClick={() => command("create", { title: title.trim(), sources: sources.map(({ client_id, label, source_type }) => ({ client_id, label: label.trim(), source_type })) }, "create")}>Create private workflow</button>
+    </> : !workflow ? <p>Loading private workflow…</p> : <>
+      <h3 className="font-display text-2xl">{workflow.title}</h3>
+      <p>Workflow: {human(workflow.state)}. {units.filter((unit) => unit.state === "completed").length} saved; {units.filter((unit) => unit.state === "duplicate_skipped").length} duplicates skipped; {units.filter((unit) => !["completed", "duplicate_skipped", "cancelled"].includes(unit.state)).length} still need review or reconciliation.</p>
+      {list(workflow.sources).map((source) => { const local = sourceInput(source); const uploading = busy[`upload:${source.id}`]; const generating = attempts[`generate:${source.id}`] || attempts[`cancel_source:${source.id}`] || attempts[`source_failed:${source.id}`]; return <section key={source.id} aria-label={`Source ${source.label}`} className="border rounded p-3 space-y-2">
+        <h4 className="font-semibold">{source.label}</h4><p>{human(source.source_type)} · {human(source.state)} · {source.attempt_count || 0} extraction attempts</p>
+        <Cleanup cleanup={source.cleanup} />
+        {source.capabilities?.can_generate && <fieldset disabled={!recovery.ready || Boolean(generating) || uploading}>
+          <label className="block">Source text for {source.label}<textarea maxLength={16000} className={input} value={local.source_text || ""} onChange={(event) => { delete files.current[source.client_id]; changeSource(source, { source_text: event.target.value, attachment: null }); }} /></label>
+          <label className="block">File for {source.label}<input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.json,.txt" onChange={(event) => { const file = event.target.files?.[0]; if (file) { files.current[source.client_id] = file; changeSource(source, { source_text: "", attachment: { name: file.name, size: file.size, type: file.type, status: "selected" } }); } }} /></label>
+          {local.attachment && <p>{local.attachment.name}: {human(local.attachment.status)}. File bytes are not retained in private recovery.</p>}
+          <label className="block">Instructions for {source.label}<textarea maxLength={1200} className={input} value={local.prompt || ""} onChange={(event) => changeSource(source, { prompt: event.target.value })} /></label>
+          <button className={button} onClick={() => generate(source)}>{source.attempt_count ? "Request another extraction" : "Request extraction"}</button>
+          <p>Each explicit extraction may use AI allowance. No automatic retry occurs.</p>
+          {local.attachment?.status === "upload_failed" && <button className={button} onClick={() => command("source_failed", { source_slot_id: source.id, expected_source_version: source.version, reason: "upload_failed" }, `source_failed:${source.id}`)}>Record failed upload</button>}
+        </fieldset>}
+        {source.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || Boolean(attempts[`cancel_source:${source.id}`])} onClick={() => command("cancel", { sources: [{ source_slot_id: source.id, expected_source_version: source.version, ...(source.generation_request_id ? { generation_request_id: source.generation_request_id } : {}) }], units: [] }, `cancel_source:${source.id}`)}>Cancel remaining work for {source.label}</button>}
+        {source.job && <details><summary>Private source result</summary><pre className="whitespace-pre-wrap break-words text-xs">{JSON.stringify(source.job.draft_result || {}, null, 2)}</pre></details>}
+      </section>; })}
+      <h4 className="font-semibold">Review individual items</h4>
+      {!units.length && <p>No candidate items are available yet. Source failures remain visible above.</p>}
+      {units.map((unit) => { const fields = fieldsFor(unit); const permitted = Boolean(LANES[unit.lane]); const editable = unit.capabilities?.can_review && permitted && !unitPending(unit); const receiptId = unit.receipt?.saved_record?.id || unit.receipt?.existing_record_id; return <section key={unit.id} aria-label={`Item ${unit.fields?.name || unit.id}`} className="border rounded p-3 space-y-2">
+        <h5 className="font-semibold">{unit.fields?.name || "Unnamed candidate"}</h5><p>{LANES[unit.lane] || "Unsupported destination — manual review required"} · {human(unit.state)}</p>
+        <label className="flex gap-2"><input type="checkbox" checked={selectedUnitIds.includes(unit.id)} disabled={!unit.capabilities?.can_confirm || !permitted || changed(unit) || !assignmentReady(unit) || unitPending(unit) || (!selectedUnitIds.includes(unit.id) && selectedUnitIds.length >= 25)} onChange={(event) => { clearReview(); setSelected((old) => event.target.checked ? [...old.filter((key) => key !== unit.id), unit.id] : old.filter((key) => key !== unit.id)); }} />Select {unit.fields?.name || unit.id} for official save</label>
+        {permitted && <fieldset disabled={!editable || !recovery.ready}>
+          <label className="block">Name<input className={input} value={fieldValue(fields.name)} onChange={(event) => edit(unit, "name", event.target.value)} /></label>
+          <label className="block">Category<input className={input} value={fieldValue(fields.category)} onChange={(event) => edit(unit, "category", event.target.value)} /></label>
+          {(unit.lane === "inventory_supply" ? [["quantity", "Quantity (blank means unknown)"], ["unit", "Unit"], ["storage_location", "Storage location"], ["horse_or_barn_assignment", "Horse or barn assignment"]] : [["title", "Title"], ["details", "Details"], ["due_date", "Due date (YYYY-MM-DD)"]]).map(([key, label]) => <label key={key} className="block">{label}<input className={input} value={fieldValue(fields[key])} onChange={(event) => edit(unit, key, event.target.value)} /></label>)}
+          {unit.lane === "work_task_repair" && <div>
+            {(fields.assigned_user_id || fields.assigned_role) && <p>An assignment is included. Confirm an available person from this facility or explicitly leave the ticket unassigned. The original suggestion remains in the private source result.</p>}
+            {workflow.capabilities?.can_assign && <>
+              <button className={button} onClick={loadStaff}>Load available staff</button>
+              <label className="block">Assign work ticket<select className={input} value={assignmentReady(unit) && fields.assigned_user_id ? fields.assigned_user_id : ""} onChange={(event) => {
+                const person = event.target.value;
+                if (!staffNameById(staff, person)) return;
+                editFields(unit, { assigned_user_id: person, assigned_role: staff.find((row) => row.id === person)?.role || null }); setAssignmentChoices((old) => ({ ...old, [unit.id]: { version: unit.version, id: person } }));
+              }}>
+                <option value="">Choose a person</option>{staff.map((person) => <option key={person.id} value={person.id}>{staffNameById(staff, person.id)}{person.role ? ` (${human(person.role)})` : ""}</option>)}
+              </select></label>
+            </>}
+            {(unit.fields?.assigned_user_id || unit.fields?.assigned_role || fields.assigned_user_id || fields.assigned_role) && <label className="block"><input type="checkbox" checked={!fields.assigned_user_id && !fields.assigned_role} onChange={(event) => {
+              editFields(unit, event.target.checked ? { assigned_user_id: null, assigned_role: null } : { assigned_user_id: unit.fields?.assigned_user_id || null, assigned_role: unit.fields?.assigned_role || null });
+              setAssignmentChoices((old) => { const next = { ...old }; delete next[unit.id]; return next; });
+            }} /> Leave this ticket unassigned.</label>}
+          </div>}
+          <label className="block">Review notes<textarea className={input} value={Array.isArray(fields.notes) ? fields.notes.join("\n") : fieldValue(fields.notes)} onChange={(event) => edit(unit, "notes", event.target.value.split("\n"))} /></label>
+          {unit.lane === "work_task_repair" && <label className="block">Priority<select className={input} value={fields.priority || "standard"} onChange={(event) => edit(unit, "priority", event.target.value)}>{["critical", "standard", "informational"].map((priority) => <option key={priority}>{priority}</option>)}</select></label>}
+          {edits[unit.id] && edits[unit.id].version !== unit.version && <div><p role="alert">This item changed after your edits. Your private edits remain above. Compare the current version before reviewing.</p><pre className="whitespace-pre-wrap break-words text-xs">{JSON.stringify(unit.fields, null, 2)}</pre><button className={button} onClick={() => { clearReview(); setEdits((old) => { const next = { ...old }; delete next[unit.id]; return next; }); }}>Replace private edits with current version</button></div>}
+          <button className={button} disabled={!assignmentReady(unit) || Boolean(edits[unit.id] && edits[unit.id].version !== unit.version)} onClick={() => reviewUnit(unit)}>Save private review for {unit.fields?.name || unit.id}</button>
+        </fieldset>}
+        {unit.receipt && <div><p>{unit.state === "duplicate_skipped" ? "Existing record retained; no new record created." : "Saved outcome recorded."}</p>{receiptId && <a href={`#ai-official-record-${encodeURIComponent(receiptId)}`}>View recorded {unit.fields?.name || "item"}</a>}</div>}
+        {unit.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || Boolean(attempts[`cancel_unit:${unit.id}`])} onClick={() => command("cancel", { sources: [], units: [{ unit_id: unit.id, expected_unit_version: unit.version }] }, `cancel_unit:${unit.id}`)}>Cancel remaining {unit.fields?.name || "item"}</button>}
+      </section>; })}
+      <button className="btn-primary" disabled={!recovery.ready || !workflow.capabilities?.can_confirm || !selectedUnitIds.length || pendingConfirmation || units.some((unit) => selectedUnitIds.includes(unit.id) && unitPending(unit))} onClick={prepareConfirm}>Review selected items</button>
+      {review && <section role="region" aria-label="Confirm selected items" className="border rounded p-4">
+        <h4>Save only these reviewed items</h4><ul>{review.names.map((name, index) => <li key={review.items[index].unit_id}>{name}</li>)}</ul>
+        <p>Items are applied independently. If one fails, earlier completed records remain; later items are not automatically retried.</p>
+        <label><input type="checkbox" checked={checked} onChange={(event) => setChecked(event.target.checked)} /> I reviewed these exact items and their destinations in the current facility.</label>
+        <button className="btn-primary" disabled={!checked || pendingConfirmation || !recovery.ready} onClick={() => command("confirm", { items: review.items }, "confirm")}>Confirm selected official saves</button>
+        <button className={button} onClick={clearReview}>Keep reviewing</button>
+      </section>}
+    </>}
+  </div>;
+}
+
+export default function AiWorkflowPanel({ enabled = true, onRecordsChanged }) {
+  const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState(null);
+  const [rows, setRows] = useState([]);
+  const [error, setError] = useState("");
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current += 1; }, []);
+  const refresh = async () => {
+    const epoch = generation.current;
+    try { const { data } = await api.get("/ai/workflows"); if (epoch === generation.current) { setRows(list(data?.workflows)); setError(""); } }
+    catch (_) { if (epoch === generation.current) setError("Private workflows could not be loaded."); }
+  };
+  if (!enabled) return null;
+  return <section aria-label="AI workflows" className="mb-6 border rounded p-4">
+    <h2 className="font-display text-2xl">Review several sources together</h2>
+    <p>Keep source progress and item receipts together. Select and confirm only the individual inventory or work-ticket items you have reviewed.</p>
+    {!open ? <button className={button} onClick={() => { setOpen(true); refresh(); }}>Open private workflows</button>
+      : selected !== null ? <WorkflowEditor key={selected} workflowId={selected === "new" ? null : selected} onCreated={setSelected} onBack={() => { setSelected(null); refresh(); }} onRecordsChanged={onRecordsChanged} />
+        : <div className="space-y-3 mt-3">{error && <p role="status">{error}</p>}<button className="btn-primary" onClick={() => setSelected("new")}>New workflow</button><button className={button} onClick={refresh}>Refresh workflows</button>{rows.map((row) => <button key={row.id} className={`${button} block`} onClick={() => setSelected(row.id)}>Open {row.title || "private workflow"} — {human(row.state)}</button>)}{!rows.length && !error && <p>No private workflows are listed.</p>}</div>}
+  </section>;
+}
