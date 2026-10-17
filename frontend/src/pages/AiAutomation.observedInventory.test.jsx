@@ -98,3 +98,38 @@ test("officially saved source candidates keep their read-only source label", asy
   expect(screen.getByTestId("ai-draft-inventory-mark-reviewed-observed-1")).toBeDisabled();
   expect(api.post).not.toHaveBeenCalled();
 });
+
+
+test.each([
+  ["item_name", "Reviewed hay"], ["category", "Reviewed feed"],
+  ["quantity", "7"], ["storage_location", "Verified shelf"],
+])("editing %s invalidates only local review and its confirmation", async (field, value) => {
+  await open();
+  const badge = screen.getByTestId("ai-draft-inventory-candidate-disposition-observed-1");
+  const confidence = screen.getByTestId("ai-draft-inventory-candidate-confidence-observed-1").textContent;
+  fireEvent.click(screen.getByTestId("ai-draft-inventory-mark-reviewed-observed-1"));
+  fireEvent.click(screen.getByTestId("ai-draft-official-save-open-inventory-observed"));
+  expect(screen.getByTestId("ai-draft-official-save-confirm-observed")).toBeInTheDocument();
+  fireEvent.change(screen.getByTestId(`ai-draft-inventory-edit-${field}-observed-1`), { target: { value } });
+  expect(badge).toHaveTextContent("needs review");
+  expect(badge).not.toHaveTextContent("Reviewed locally");
+  expect(mockReview.value.candidateDisposition[1]).toBeUndefined();
+  expect(mockReview.value.candidateEdits[1][field]).toBe(value);
+  expect(screen.queryByTestId("ai-draft-official-save-confirm-observed")).not.toBeInTheDocument();
+  expect(screen.getByTestId("ai-draft-inventory-candidate-confidence-observed-1")).toHaveTextContent(confidence);
+  expect(current.draft_result.draft_inventory_candidates[1].review_status).toBe("needs_review");
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("ai-draft-inventory-mark-reviewed-observed-1"));
+  expect(badge).toHaveTextContent("Reviewed locally");
+});
+
+test.each([["rejected", "Rejected locally"], ["duplicate", "Possible duplicate"]])("editing keeps %s exclusion explicit", async (disposition, label) => {
+  await open();
+  fireEvent.click(screen.getByTestId(`ai-draft-inventory-mark-${disposition}-observed-1`));
+  fireEvent.change(screen.getByTestId("ai-draft-inventory-edit-item_name-observed-1"), { target: { value: "Changed excluded candidate" } });
+  expect(screen.getByTestId("ai-draft-inventory-candidate-disposition-observed-1")).toHaveTextContent(label);
+  expect(mockReview.value.candidateDisposition[1]).toBe(disposition);
+  fireEvent.click(screen.getByTestId("ai-draft-official-save-open-inventory-observed"));
+  expect(screen.getByTestId("ai-save-confirm-items-observed")).not.toHaveTextContent("Changed excluded candidate");
+  expect(api.post).not.toHaveBeenCalled();
+});
