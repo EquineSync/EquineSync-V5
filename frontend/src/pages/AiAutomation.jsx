@@ -8,6 +8,7 @@ import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { useAuth } from "../context/AuthContext";
 import AiHistoricalDraftReview from "../components/AiHistoricalDraftReview";
+import AiWorkflowPanel from "../components/AiWorkflowPanel";
 import AiProviderPersistence, { AiPersistenceDisclosure } from "../components/AiProviderPersistence";
 
 // G1 A15 (V5F-137): where a draft came from, without the filename or the text.
@@ -448,6 +449,7 @@ function AiWorkspace({ recoveryUser }) {
   const generation = useRef(0);
   useEffect(() => () => { generation.current += 1; }, []);
   const [jobs, setJobs] = useState([]);
+  const [workflowRecordRevision, setWorkflowRecordRevision] = useState(0);
   const [historicalDrafts, setHistoricalDrafts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -888,6 +890,8 @@ function AiWorkspace({ recoveryUser }) {
           </button>
         }
       />
+
+      <AiWorkflowPanel enabled={Boolean(recoveryUser?.id)} onRecordsChanged={() => { setWorkflowRecordRevision((value) => value + 1); loadJobs(); }} />
 
       <Card hover={false} className="mb-6 border-equine-icy/30 bg-equine-icy/5">
         <div className="flex items-start gap-3">
@@ -1622,7 +1626,7 @@ function AiWorkspace({ recoveryUser }) {
       )}
 
       {/* G1 A15 (V5F-143, AI-012): what the official saves wrote, with provenance. */}
-      <OfficialRecordsSection refreshKey={jobs.map((job) => `${job.id}:${job.review_status}`).join("|")} />
+      <OfficialRecordsSection refreshKey={`${workflowRecordRevision}:${jobs.map((job) => `${job.id}:${job.review_status}`).join("|")}`} />
     </div>
   );
 }
