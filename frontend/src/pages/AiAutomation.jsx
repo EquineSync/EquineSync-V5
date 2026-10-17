@@ -1481,7 +1481,7 @@ function AiWorkspace({ recoveryUser }) {
                             </div>
                             <div className="flex flex-wrap gap-2 justify-end">
                               <StatusPill tone={disposition === "rejected" ? "critical" : disposition === "duplicate" ? "warning" : "neutral"} data-testid={`ai-draft-inventory-candidate-disposition-${job.id}-${index}`}>
-                                {job.save_receipt ? "Source candidate" : disposition === "duplicate" ? "Possible duplicate" : disposition === "rejected" ? "Rejected locally" : reviewLabelFor(display.review_status || "needs_review")}
+                                {job.save_receipt ? "Source candidate" : disposition === "duplicate" ? "Possible duplicate" : disposition === "rejected" ? "Rejected locally" : disposition === "locally_reviewed" ? "Reviewed locally" : reviewLabelFor(display.review_status || "needs_review")}
                               </StatusPill>
                               <StatusPill tone="neutral" data-testid={`ai-draft-inventory-candidate-confidence-${job.id}-${index}`}>
                                 {candidateFieldValue(display, "source_confidence", "Confidence needed")}

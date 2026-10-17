@@ -18,7 +18,7 @@ import ConnectStatusPanel from "../components/ConnectStatusPanel";
 import BarnCatalogCard from "../components/BarnCatalogCard";
 import BarnRecurringChargesCard from "../components/BarnRecurringChargesCard";
 import { invoiceDraftSubtotal, validateInvoiceDraftLine } from "../lib/invoiceDraftLines";
-import { invoiceFinancialProjection, invoiceMoney } from "../lib/invoiceFinancialProjection";
+import { invoiceFinancialProjection, invoiceMoney, recordedPaymentSummary } from "../lib/invoiceFinancialProjection";
 import { useAuth } from "../context/AuthContext";
 import InvoiceDraftAttachments from "../components/InvoiceDraftAttachments";
 import InvoiceAttachments, { InvoiceAttachmentReview, invoiceAttachmentList } from "../components/InvoiceAttachments";
@@ -640,6 +640,7 @@ const groupName = (inv, by) => (by === "horse" ? (inv.horse_name || (inv.horse_i
 
 export default function Billing() {
   const [invoices, setInvoices] = useState([]);
+  const [invoiceLoadStatus, setInvoiceLoadStatus] = useState("loading");
   const [groupBy, setGroupBy] = useState("owner");
   const [expanded, setExpanded] = useState({});
   const [pendingSend, setPendingSend] = useState(null);
@@ -653,7 +654,13 @@ export default function Billing() {
     onLock: () => { sendAttempts.current = {}; setSendDraft({}); }, onSubmit: async () => false });
   const activeSends = useRef(new Set());
   const [sending, setSending] = useState({});
-  const load = () => api.get("/invoices").then((r) => setInvoices(Array.isArray(r.data) ? r.data : []));
+  const load = () => {
+    setInvoiceLoadStatus("loading");
+    return api.get("/invoices").then((r) => {
+      if (!Array.isArray(r.data)) { setInvoiceLoadStatus("error"); return; }
+      setInvoices(r.data); setInvoiceLoadStatus("ready");
+    }).catch(() => setInvoiceLoadStatus("error"));
+  };
   useEffect(() => { load(); }, []);
 
 
@@ -707,7 +714,7 @@ export default function Billing() {
   const sum = (s) => invoices.filter((i) => i.status === s).reduce((a, i) => a + (Number(i.total) || 0), 0);
   // Unknown facility aging is disclosed separately from a confirmed overdue balance.
   const overdue = invoices.filter((inv) => ["past_due", "unavailable"].includes(invoiceAgingState(inv)));
-  const totals = { open: outstandingSummary(invoices), overdue: outstandingSummary(overdue, { requireAging: true }), paid: sum("paid"), draft: sum("draft") };
+  const totals = { open: outstandingSummary(invoices), overdue: outstandingSummary(overdue, { requireAging: true }), payments: recordedPaymentSummary(invoices), draft: sum("draft") };
 
   const groups = useMemo(() => {
     const map = new Map();
@@ -740,7 +747,23 @@ export default function Billing() {
       <div className="grid grid-cols-1 md:grid-cols-4 gap-5 mb-8">
         <Card><div className="label-eyebrow">Open service balance</div><div className="font-display text-4xl mt-2 text-equine-lilac"><OutstandingBalance summary={totals.open} testId="billing-open-balance" /></div></Card>
         <Card><div className="label-eyebrow">Overdue service balance</div><div className="font-display text-4xl mt-2 text-equine-clay"><OutstandingBalance summary={totals.overdue} testId="billing-overdue-balance" /></div></Card>
-        <Card><div className="label-eyebrow">Paid (lifetime)</div><div className="font-display text-4xl mt-2 text-equine-sage">{money(totals.paid)}</div></Card>
+        <Card><div className="label-eyebrow">Recorded payments (USD)</div>
+          <div data-testid="billing-recorded-payments">
+            <div className="font-display text-4xl mt-2 text-equine-sage">
+              {invoiceLoadStatus === "loading" ? "Loading…" : invoiceLoadStatus !== "ready" || totals.payments.overflow || (totals.payments.reviewCount > 0 && !totals.payments.knownCount)
+                ? "Unavailable" : totals.payments.reviewCount ? "Needs review" : invoiceMoney(totals.payments.payments)}
+            </div>
+            {invoiceLoadStatus === "error" && <p className="text-sm">Could not refresh payment totals.</p>}
+            {invoiceLoadStatus === "ready" && <>
+              {totals.payments.overflow ? <p className="text-sm">Recorded amounts exceed the supported summary range.</p> : <>
+                {totals.payments.reviewCount > 0 && <p className="text-sm">{totals.payments.reviewCount} {totals.payments.reviewCount === 1 ? "invoice needs" : "invoices need"} payment review{totals.payments.knownCount > 0 && <> · Known recorded payments {invoiceMoney(totals.payments.payments)}</>}</p>}
+                {totals.payments.refunds > 0 && <p className="text-sm">Recorded refunds {invoiceMoney(totals.payments.refunds)}</p>}
+                {totals.payments.returns > 0 && <p className="text-sm">Recorded returned payments {invoiceMoney(totals.payments.returns)}</p>}
+              </>}
+              <p className="text-xs mt-2">From available payment allocations in the invoices shown. Credits are excluded; refunds and returns are separate. This is not a processor settlement or net revenue report.</p>
+            </>}
+          </div>
+        </Card>
         <Card><div className="label-eyebrow">Drafts</div><div className="font-display text-4xl mt-2 text-equine-inkMuted">{money(totals.draft)}</div></Card>
       </div>
 
