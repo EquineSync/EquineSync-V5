@@ -364,7 +364,11 @@ def test_onboarding_creates_account_and_link(monkeypatch):
     assert [c["kind"] for c in calls] == ["account", "account_link"]
     assert db.users.rows[0]["stripe_connect_account_id"] == "acct_trainer_1"
     # D4 (Legal-Payee Principle): defaults to "individual" when not specified.
-    assert calls[0]["params"]["business_type"] == "individual"
+    assert calls[0]["params"] == {
+        "type": "express", "email": "trainer@example.com", "business_type": "individual",
+        "metadata": {"equinesync_user_id": "trainer-1"},
+        "capabilities": {"transfers": {"requested": True}},
+    }
     assert db.users.rows[0]["stripe_connect_business_type"] == "individual"
 
 
@@ -399,7 +403,26 @@ def test_onboarding_accepts_company_business_type(monkeypatch):
 
     assert r.status_code == 200, r.text
     assert calls[0]["params"]["business_type"] == "company"
+    assert calls[0]["params"]["capabilities"] == {"transfers": {"requested": True}}
     assert db.users.rows[0]["stripe_connect_business_type"] == "company"
+
+
+def test_onboarding_existing_account_only_creates_link(monkeypatch):
+    """Do not replace or silently change an existing account's capabilities."""
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    trainer = _trainer(stripe_connect_account_id="acct_existing", stripe_connect_business_type="company")
+    db.users.rows.append(dict(trainer))
+    client, _ = _client(trainer, db)
+
+    response = client.post("/api/trainer/connect/onboarding-link")
+
+    assert response.status_code == 200, response.text
+    assert [call["kind"] for call in calls] == ["account_link"]
+    assert calls[0]["params"]["account"] == "acct_existing"
+    assert db.users.rows[0] == trainer
 
 
 def test_live_onboarding_requires_founder_readiness(monkeypatch):
