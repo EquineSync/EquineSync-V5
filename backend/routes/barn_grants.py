@@ -32,6 +32,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("barn_grant.granted", user, request, row, 201)
         return row
 
+    @router.post("/barn-grants/invoice-draft-preparation", status_code=201)
+    async def grant_invoice_draft_preparation(body: TrainerIn, request: Request, user=Depends(get_current_user)):
+        row = await bg.grant_invoice_draft_preparation(db, user, body.trainer_user_id)
+        await _audit("barn_grant.granted", user, request, row, 201)
+        return row
+
     @router.post("/barn-grants/lesson-cover", status_code=201)
     async def offer_lesson_cover(body: TrainerIn, request: Request, user=Depends(get_current_user)):
         row = await bg.offer_lesson_cover(db, user, body.trainer_user_id)

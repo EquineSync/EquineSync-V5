@@ -4,7 +4,7 @@ from core.tenancy import resolve_barn_id
 from core import barn_scope, horse_ledger_grants as hlg, leasee_grants as lg
 
 FORMS = {
-    'access_barn': {'invoiceTrainer', 'coverTrainer'},
+    'access_barn': {'invoiceTrainer', 'coverTrainer', 'draftStaff'},
     'access_delegation': {'to_user_id', 'capabilities', 'ends_at', 'reason', 'revokeId', 'revokeReason'},
     'access_guardian': {'editing', 'picked', 'disputed', 'reason', 'evidence', 'liftId', 'liftReason'},
     'access_contact': {'scope', 'adult_user_id', 'reason'},
