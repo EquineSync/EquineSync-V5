@@ -2,7 +2,7 @@
 // task and repair tickets; inventory) were written and never read. This lists
 // them for the barn with their provenance: source type, draft job, reviewer
 // role, source hash. Nothing private: no note text, no filename.
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ClipboardCheck, PackageCheck } from "lucide-react";
 import { api, fmtDate } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
@@ -23,6 +23,15 @@ export const provenanceText = (p) => [
 
 export default function OfficialRecordsSection({ refreshKey }) {
   const [byLane, setByLane] = useState({});
+  const [fragment, setFragment] = useState(() => window.location.hash);
+  const recordNodes = useRef(new Map());
+  const scrolledFragment = useRef(null);
+
+  useEffect(() => {
+    const changed = () => { scrolledFragment.current = null; setFragment(window.location.hash); };
+    window.addEventListener("hashchange", changed);
+    return () => window.removeEventListener("hashchange", changed);
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -30,6 +39,19 @@ export default function OfficialRecordsSection({ refreshKey }) {
       .then((lists) => { if (live) setByLane(Object.fromEntries(LANES.map((l, i) => [l.lane, lists[i]]))); });
     return () => { live = false; };
   }, [refreshKey]);
+
+  useEffect(() => {
+    // Identity/history checks can remount this section before its records load.
+    // Resolve only a card returned to this authorized section, once per fragment.
+    const prefix = "#ai-official-record-";
+    if (!fragment.startsWith(prefix) || scrolledFragment.current === fragment) return;
+    const id = fragment.slice(prefix.length);
+    const authorized = LANES.some(({ lane }) => (byLane[lane] || []).some((row) => row.id === id));
+    const node = authorized && recordNodes.current.get(id);
+    if (!node) return;
+    node.scrollIntoView({ block: "start", behavior: "auto" });
+    scrolledFragment.current = fragment;
+  }, [byLane, fragment]);
 
   return (
     <div className="mt-10" data-testid="ai-official-records">
@@ -43,7 +65,7 @@ export default function OfficialRecordsSection({ refreshKey }) {
               {rows.length === 0 ? (
                 <div className="text-[13px] text-equine-inkSoft py-4" data-testid={`ai-official-records-empty-${lane}`}>{empty}</div>
               ) : rows.map((r) => (
-                <div key={r.id} id={`ai-official-record-${r.id}`} className="py-3 hairline" data-testid={`ai-official-record-${r.id}`}>
+                <div key={r.id} id={`ai-official-record-${r.id}`} ref={(node) => { if (node) recordNodes.current.set(r.id, node); else recordNodes.current.delete(r.id); }} className="py-3 hairline" data-testid={`ai-official-record-${r.id}`}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-equine-ink truncate">{r.name}</div>
