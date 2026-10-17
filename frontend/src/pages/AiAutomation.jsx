@@ -871,6 +871,12 @@ function AiWorkspace({ recoveryUser }) {
     if (pendingSaves.current[job.id]) return;
     if (officialSaveConfirm?.jobId === job.id) cancelOfficialSaveConfirm();
     const key = candidateKeyFor(job, index);
+    setCandidateDisposition((current) => {
+      if (current[key] !== "locally_reviewed") return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
     setCandidateEdits((current) => ({
       ...current,
       [key]: {
