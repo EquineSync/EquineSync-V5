@@ -1361,3 +1361,45 @@ def test_ai_source_validation_and_private_key_boundaries():
         validate_ai_source(source_type="photo_inventory", mime_type="application/pdf", byte_size=10)
     key = private_ai_storage_key(barn_id="barn_1", source_id="ai_src_1", filename="../Bad File.PDF")
     assert key == "barn_1/ai-draft-sources/ai_src_1/source.pdf"
+
+
+@pytest.mark.parametrize("source_type", ["invoice", "service_invoice"])
+@pytest.mark.parametrize("review_shape", ["hostile", "missing", "null", "scalar"])
+def test_payment_candidate_and_review_share_fixed_boundaries(source_type, review_shape):
+    import copy
+    boundary = {
+        "requires_human_confirmation": True,
+        "official_payment_status_change_allowed": False,
+        "invoice_finalization_allowed": False,
+        "subscription_entitlement_change_allowed": False,
+    }
+    hostile = {key: not value for key, value in boundary.items()}
+    candidate = {"status": "paid", "basis": ["Unverified document stamp"], **hostile}
+    payload = {"draft_payment_status_candidate": candidate, "send_all_invoices": True}
+    if review_shape != "missing":
+        payload["draft_payment_review"] = {
+            "hostile": {"candidate_status": "paid", "basis": ["Unverified processor claim"], **hostile},
+            "null": None, "scalar": "paid",
+        }[review_shape]
+    original = copy.deepcopy(payload)
+    parsed = OpenAIDraftExtractor(api_key="test-key")._parse_output(
+        {"output_text": json.dumps(payload)}, source_type=source_type,
+    )
+    for key in ("draft_payment_status_candidate", "draft_payment_review"):
+        for flag, expected in boundary.items():
+            assert parsed[key][flag] is expected, (key, flag)
+    assert parsed["draft_payment_status_candidate"]["status"] == "paid"
+    assert parsed["draft_payment_status_candidate"]["basis"] == ["Unverified document stamp"]
+    assert payload == original
+    # Retained model fields are untrusted data, never effect permissions.
+    assert parsed["send_all_invoices"] is True
+    assert "invoice_finalization" in parsed["blocked_actions"]
+
+
+@pytest.mark.parametrize("source_type", ["invoice", "service_invoice"])
+def test_invoice_schema_has_consistent_payment_candidate_permissions(source_type):
+    schema = json.loads(output_schema_hint(source_type))
+    for key in ("draft_payment_status_candidate", "draft_payment_review"):
+        assert schema[key]["requires_human_confirmation"] is True
+        for flag in ("official_payment_status_change_allowed", "invoice_finalization_allowed", "subscription_entitlement_change_allowed"):
+            assert schema[key][flag] is False

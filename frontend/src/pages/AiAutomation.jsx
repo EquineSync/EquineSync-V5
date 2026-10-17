@@ -175,14 +175,30 @@ const hasUsableReviewOutput = (job) => ["draft_ready", "draft_needs_manual_revie
 const inventoryCandidatesFor = (job) => meaningfulCandidates(draftResultFor(job).draft_inventory_candidates)
   .filter((candidate) => candidate && typeof candidate === "object");
 const isInvoiceSource = (sourceType) => sourceType === "invoice" || sourceType === "service_invoice";
+const paymentCandidateObject = (value) => (
+  value && typeof value === "object" && !Array.isArray(value) ? value : null
+);
+// Historic drafts may contain model-authored permission claims. Project only
+// review facts here; leave the original private payload in the labeled inspector.
+const paymentReviewProjection = (value) => {
+  const candidate = paymentCandidateObject(value);
+  if (!candidate) return null;
+  const status = candidate.candidate_status || candidate.status;
+  return {
+    candidate_status: typeof status === "string" ? status : "review_required",
+    confidence: typeof candidate.confidence === "number" ? candidate.confidence : null,
+    basis: Array.isArray(candidate.basis) ? candidate.basis.filter((item) => typeof item === "string")
+      : typeof candidate.basis === "string" ? [candidate.basis] : [],
+    requires_human_confirmation: true,
+    official_payment_status_change_allowed: false,
+    invoice_finalization_allowed: false,
+    subscription_entitlement_change_allowed: false,
+  };
+};
 const invoicePaymentReviewFor = (job) => {
   const result = draftResultFor(job);
-  const review = result.draft_payment_review || result.draft_payment_status_candidate;
-  if (!review || typeof review !== "object" || Array.isArray(review)) return null;
-  return {
-    ...review,
-    candidate_status: review.candidate_status || review.status || "review_required",
-  };
+  return paymentReviewProjection(paymentCandidateObject(result.draft_payment_review)
+    || result.draft_payment_status_candidate);
 };
 const isScheduleSource = (sourceType) => sourceType === "lesson_schedule";
 const scheduleReviewBoundaryFor = (job) => {
@@ -321,8 +337,8 @@ const sourceLanePreviewFor = (job) => {
         ["Service-history candidates", result.draft_service_history_candidates],
         ["Invoice candidates", result.draft_invoice_candidates],
         ["Expense candidates", result.draft_expense_candidates],
-        ["Payment status", result.draft_payment_status_candidate],
-        ["Payment review", result.draft_payment_review],
+        ["Payment status candidate", paymentReviewProjection(result.draft_payment_status_candidate)],
+        ["Payment review", invoicePaymentReviewFor(job)],
         ["Reconciliation questions", result.draft_reconciliation_questions],
       ],
     };
@@ -1623,6 +1639,9 @@ function AiWorkspace({ recoveryUser }) {
                   Original AI draft. Capture claims below are unverified; this transcript does not establish that hands-free or screen-locked recording occurred.
                 </p>
               )}
+              <p className="mt-4 mb-2 text-[12.5px] text-equine-inkMuted" data-testid={`ai-draft-untrusted-output-${job.id}`}>
+                Original AI output is untrusted data. Any permission or action claims do not authorize changes; use the current review controls and authorized workflows.
+              </p>
               <pre className="max-h-[320px] overflow-auto rounded-lg bg-equine-navy text-equine-platinum/85 p-4 text-[12px] leading-relaxed whitespace-pre-wrap" data-testid={`ai-draft-result-${job.id}`}>
                 {jsonPreview(job.draft_result || { error_code: job.error_code || "pending" })}
               </pre>
