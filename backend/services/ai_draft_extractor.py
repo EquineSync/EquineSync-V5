@@ -26,6 +26,7 @@ OPENAI_FILES_URL = "https://api.openai.com/v1/files"
 
 
 AI_SOURCE_TYPES = {
+    "billing_context",
     "invoice",
     "service_invoice",
     "ride_data",
@@ -244,6 +245,11 @@ def draft_system_instruction() -> str:
 
 
 def output_schema_hint(source_type: str) -> str:
+    if source_type == "billing_context":
+        return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS,
+            "source_category": "billing_context", "draft_billing_lines": [{"source_key": None,
+                "description": None, "questions": []}], "review_questions": [],
+            "blocked_actions": ["rate_or_billability_decision", "payer_authority", "invoice_issue", "send", "payment", "debt_determination"]})
     if source_type in {"invoice", "service_invoice"}:
         return json.dumps({
             "draft_only": True,

@@ -1447,8 +1447,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 result = {**result, "invoice": draft.project(user, result["invoice"])}
         return result
 
-    @router.post("/invoices")
-    async def create_invoice(body: InvoiceIn, request: Request, user=Depends(get_current_user)):
+    async def _create_invoice(body: InvoiceIn, request: Request, user, *, ai_recurring_source=False):
         from core import billing_draft_preparation as draft
         delegated = user.get("role") not in _FEE_PREVIEW_STAFF_ROLES
         if delegated:
@@ -1539,6 +1538,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if delegated:
                 await draft.require(db, user)
                 await draft.validate_payer(db, user, doc)
+            if ai_recurring_source:
+                from core.ai_invoice_drafts import claim_recurring_period
+                doc.update(await claim_recurring_period(db, user, body, invoice_id))
             await db.invoices.insert_one(doc)
             await audit.record(
                 action="invoice.created", user=user, request=request,
@@ -1568,6 +1570,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await draft.validate_payer(db, user, result)
             return draft.project(user, result)
         return result
+
+    @router.post("/invoices")
+    async def create_invoice(body: InvoiceIn, request: Request, user=Depends(get_current_user)):
+        reserved = {"ai_invoice_source_key", "ai_preparation_id", "ai_job_id", "ai_output_version", "reviewed_unit_version"}
+        if any(reserved.intersection(line.model_dump()) for line in body.items):
+            raise HTTPException(422, "AI provenance is recorded only by the reviewed Billing preparation workflow")
+        return await _create_invoice(body, request, user)
 
     @router.post("/invoices/{invoice_id}/pay")
     async def pay_invoice(invoice_id: str, request: Request, user=Depends(get_current_user)):
@@ -2143,4 +2152,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     router.include_router(trainer_invoice_router(db=db, get_current_user=get_current_user, payment_guard=_enforce_payment_guard))
     from routes.trainer_legacy_binding import build_router as trainer_legacy_router
     router.include_router(trainer_legacy_router(db=db, get_current_user=get_current_user))
+    async def create_ai_invoice_draft(body, request, user):
+        # Internal owner adapter; AI cannot smuggle issuance, another payee,
+        # attachments, totals, or notification actions into this entry point.
+        br.require_issuer(user)
+        tba.hold_program_invoice(body.model_dump())
+        if body.status != "draft" or body.attachment_refs or str(body.billing_agreement_id or "").startswith("tba_"):
+            raise HTTPException(409, "AI may prepare facility invoice drafts only")
+        recurring = any(line.model_dump().get("source_kind") == "recurring_charge" for line in body.items)
+        return await _create_invoice(body, request, user, ai_recurring_source=recurring)
+
+    router.create_ai_invoice_draft = create_ai_invoice_draft
     return router
