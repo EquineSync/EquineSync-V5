@@ -155,17 +155,23 @@ async def _record(db, user, invoice, body, *, authorize):
     ledger['entries'].append(entry)
     try: projected = position({**invoice, 'financial_ledger': ledger})
     except ValueError as error: raise HTTPException(409, str(error)) from None
-    command = await commands.claim(db, invoice, actor_id=user['id'], kind='allocation', details={'request_id': request_id, 'entry_id': key})
+    command = await commands.claim(db, invoice, actor_id=user['id'], actor=user, kind='allocation', details={'request_id': request_id, 'entry_id': key})
     # A known authority denial occurs before any allocation effect.
     try: await authorize(invoice)
     except HTTPException:
         await commands.finish(db, invoice, command, state='rejected')
         raise
+    from core import financial_evidence as evidence
+    entry['evidence'] = evidence.envelope(invoice, action='invoice.' + kind, operation_id=key, user=user,
+        links={'command_id':command['id'], 'entry_id':key, 'request_id':request_id}, amount_cents=amount,
+        effective_at=metadata.get('received_date'), state='completed')
     status = 'paid' if projected['remaining_service_cents'] == 0 else 'open'
     result = await db.invoices.update_one({'id': invoice['id'], 'barn_id': invoice['barn_id'], 'financial_command.id': command['id']},
         {'$set': {'financial_ledger': ledger, 'status': status, 'financial_projection_version': VERSION, 'returned_payment_fee_due_cents': projected['returned_fee_due_cents']}} )
     if result.matched_count != 1: raise HTTPException(409, 'The allocation outcome requires receipt review; do not repeat it')
     await commands.finish(db, invoice, command)
+    await evidence.record_audit(db, invoice, action='invoice.' + kind, user=user,
+        metadata={'command_id':command['id'], 'entry_id':key, 'request_id':request_id})
     return {'state': 'completed', 'invoice_id': invoice['id'], 'entry_id': key}
 
 
@@ -227,15 +233,20 @@ async def _reconcile_legacy(db, user, invoice, body, *, authorize):
     original = {key: deepcopy(invoice.get(key)) for key in commands.FIELDS if key not in {'financial_ledger', 'financial_command'}}
     ledger['reconciliation'] = {'request_id': body['request_id'], 'recorded_by': user['id'], 'recorded_at': stamp,
         'reason': body['reason'], 'evidence_reference': body['evidence_reference'], 'original': original}
-    claim = await commands.claim(db, invoice, actor_id=user['id'], kind='legacy_reconciliation', details={'request_id': body['request_id']})
+    claim = await commands.claim(db, invoice, actor_id=user['id'], actor=user, kind='legacy_reconciliation', details={'request_id': body['request_id']})
     try: await authorize(invoice)
     except HTTPException:
         await commands.finish(db, invoice, claim, state='rejected')
         raise
+    from core import financial_evidence as evidence
+    ledger['reconciliation']['evidence'] = evidence.envelope(invoice, action='invoice.legacy_reconciliation',
+        operation_id=claim['id'], user=user, links={'command_id':claim['id'],'request_id':body['request_id']}, state='completed')
     changed = await db.invoices.update_one({'id': invoice['id'], 'barn_id': invoice['barn_id'], 'financial_command.id': claim['id']},
         {'$set': {'financial_ledger': ledger, 'financial_projection_version': VERSION}})
     if changed.matched_count != 1: raise HTTPException(409, 'Check the reconciliation receipt before another action')
     await commands.finish(db, invoice, claim)
+    await evidence.record_audit(db, invoice, action='invoice.legacy_reconciliation', user=user,
+        metadata={'command_id':claim['id'], 'request_id':body['request_id']})
     return {'id': invoice['id'], 'state': 'completed'}
 
 

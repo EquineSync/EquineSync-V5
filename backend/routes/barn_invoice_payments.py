@@ -44,6 +44,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from core.barn_platform_fee import FEE_STATUS_COLLECTED, FEE_STATUS_PENDING
 from core import connect_webhook_ledger as ledger
+from core import financial_evidence as fe
 from core import invoice_financial_commands as financial_commands
 from core import provider_kyc as kyc
 from core import provider_payouts as payouts
@@ -74,7 +75,7 @@ from core.trainer_billing_authority import program_bound
 def build_router(*, db) -> APIRouter:
     router = APIRouter(tags=["barn-invoice-payments"])
 
-    async def _mark_invoice_paid(invoice_id: str, obj: Dict[str, Any], *, settled: bool = False):
+    async def _mark_invoice_paid(invoice_id: str, obj: Dict[str, Any], *, settled: bool = False, event_evidence=None):
         existing = await db.invoices.find_one(
             {"id": invoice_id}, {"_id": 0},
         )
@@ -93,7 +94,12 @@ def build_router(*, db) -> APIRouter:
         if existing.get("status") not in {"open", "overdue"}:
             return ledger.STATUS_FAILED, f"invoice_not_collectable {invoice_id}", invoice_id
         paid_at = _iso(_now())
+        terminal = fe.envelope(existing, action="invoice.processor_settled", operation_id=(event_evidence or {}).get('event_id'),
+            links={'command_id':(existing.get('financial_command') or {}).get('id'), 'provider_event_id':(event_evidence or {}).get('event_id'),
+                   'checkout_session_id':obj.get('id'), 'payment_intent_id':obj.get('payment_intent')},
+            effective_at=paid_at, source_at=(event_evidence or {}).get('source_created'), provider=event_evidence, state='completed')
         update = {
+            "payment_evidence": terminal,
             "status": "paid",
             "paid_at": paid_at,
             "paid_via": "stripe_connect",
@@ -111,7 +117,8 @@ def build_router(*, db) -> APIRouter:
                 entries = deepcopy(existing['financial_ledger'])
                 entries['entries'].append({'id': 'processor:' + obj['id'], 'kind': 'processor_payment',
                     'currency': 'USD', 'amount_cents': amount, 'charged_cents': existing.get('amount_charged_cents'), 'destination_account': existing.get('stripe_destination_account_id'), 'evidence_reference': obj['payment_intent'],
-                    'recorded_at': paid_at, 'payment_basis': 'verified_processor_terminal_event'})
+                    'recorded_at': paid_at, 'payment_basis': 'verified_processor_terminal_event',
+                    'evidence': {**terminal, 'amount_cents':amount, 'links':{**terminal['links'],'entry_id':'processor:' + obj['id']}}})
                 position({**existing, 'financial_ledger': entries})
                 update['financial_ledger'] = entries
             except ValueError:
@@ -131,9 +138,10 @@ def build_router(*, db) -> APIRouter:
         if changed.matched_count != 1:
             return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
         await financial_commands.finish_webhook(db, existing, obj, state="settled")
+        await fe.record_audit(db, existing, action="invoice.processor_settled", metadata=terminal['links'])
         return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
 
-    async def _mark_invoice_returned(invoice_id: str, obj: Dict[str, Any]):
+    async def _mark_invoice_returned(invoice_id: str, obj: Dict[str, Any], *, event_evidence=None):
         """A returned bank transfer leaves the invoice open and unpaid, records
         the returned-payment fee as due, and tells the owner (terms 3.4, 3.6)."""
         existing = await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
@@ -146,7 +154,11 @@ def build_router(*, db) -> APIRouter:
         if existing.get("status") == "paid":
             return ledger.STATUS_FAILED, f"failure_after_paid {invoice_id}", invoice_id
         ts = _iso(_now())
-        update = {"settlement_status": "returned", "payment_returned_at": ts,
+        terminal = fe.envelope(existing, action="invoice.processor_returned", operation_id=(event_evidence or {}).get('event_id'),
+            links={'command_id':(existing.get('financial_command') or {}).get('id'),'provider_event_id':(event_evidence or {}).get('event_id'),
+                   'checkout_session_id':obj.get('id'),'payment_intent_id':obj.get('payment_intent')},
+            effective_at=ts, source_at=(event_evidence or {}).get('source_created'), provider=event_evidence, state='completed')
+        update = {"payment_evidence":terminal, "settlement_status": "returned", "payment_returned_at": ts,
                   "returned_payment_fee_due_cents": psf.RETURNED_PAYMENT_FEE_CENTS,
                   "returned_payment_fee_status": "uncollected",
                   "stripe_payment_intent_id": obj.get("payment_intent") or existing.get("stripe_payment_intent_id")}
@@ -157,7 +169,8 @@ def build_router(*, db) -> APIRouter:
             fee_id = 'returned-fee:' + str(obj.get('id'))
             if not any(entry['id'] == fee_id for entry in evidence['entries']):
                 evidence['entries'].append({'id': fee_id, 'kind': 'returned_fee', 'currency': 'USD', 'amount_cents': psf.RETURNED_PAYMENT_FEE_CENTS,
-                    'evidence_reference': obj.get('id'), 'recorded_at': ts, 'payment_basis': 'verified_processor_terminal_event'})
+                    'evidence_reference': obj.get('id'), 'recorded_at': ts, 'payment_basis': 'verified_processor_terminal_event',
+                    'evidence':{**terminal,'amount_cents':psf.RETURNED_PAYMENT_FEE_CENTS,'links':{**terminal['links'],'entry_id':fee_id}}})
             evidence['terminal_attempts'] = [*(evidence.get('terminal_attempts') or []), {'session_id': obj.get('id'), 'state': 'returned', 'verified_at': ts}]
             balance = position({**existing, 'financial_ledger': evidence})
             update.update(financial_ledger=evidence, returned_payment_fee_due_cents=balance['returned_fee_due_cents'])
@@ -165,6 +178,7 @@ def build_router(*, db) -> APIRouter:
         if changed.matched_count != 1:
             return ledger.STATUS_FAILED, f"invoice_changed_during_return {invoice_id}", invoice_id
         await financial_commands.finish_webhook(db, existing, obj, state="returned")
+        await fe.record_audit(db, existing, action="invoice.processor_returned", metadata=terminal["links"])
         if existing.get("owner_id"):
             await db.notifications.insert_one({
                 "id": str(uuid.uuid4()), "user_id": existing["owner_id"], "event_id": invoice_id,
@@ -214,7 +228,8 @@ def build_router(*, db) -> APIRouter:
                 raise HTTPException(400, "Invalid webhook payload.")
 
         event_type = event.get("type") or ""
-        claim = await ledger.claim(db, "barn_invoice_billing_events", event)
+        event_evidence = fe.webhook_evidence(payload, event, verified=bool(secret or connect_secret))
+        claim = await ledger.claim(db, "barn_invoice_billing_events", event, delivery_evidence=event_evidence)
         if claim == ledger.CLAIM_DUPLICATE:
             return {"ok": True, "duplicate": True}
 
@@ -238,19 +253,19 @@ def build_router(*, db) -> APIRouter:
                         )
                         outcome, summary, resource_id = (ledger.STATUS_OK if changed.matched_count == 1 else ledger.STATUS_FAILED), f"invoice_awaiting_settlement {invoice_id}", invoice_id
                 else:
-                    outcome, summary, resource_id = await _mark_invoice_paid(invoice_id, obj)
+                    outcome, summary, resource_id = await _mark_invoice_paid(invoice_id, obj, event_evidence=event_evidence)
 
             elif event_type == "checkout.session.async_payment_succeeded":
                 invoice_id = (obj.get("metadata") or {}).get("equinesync_invoice_id")
                 if invoice_id:
-                    outcome, summary, resource_id = await _mark_invoice_paid(invoice_id, obj, settled=True)
+                    outcome, summary, resource_id = await _mark_invoice_paid(invoice_id, obj, settled=True, event_evidence=event_evidence)
                 else:
                     summary = "checkout_without_invoice_metadata"
 
             elif event_type == "checkout.session.async_payment_failed":
                 invoice_id = (obj.get("metadata") or {}).get("equinesync_invoice_id")
                 if invoice_id:
-                    outcome, summary, resource_id = await _mark_invoice_returned(invoice_id, obj)
+                    outcome, summary, resource_id = await _mark_invoice_returned(invoice_id, obj, event_evidence=event_evidence)
                 else:
                     summary = "checkout_without_invoice_metadata"
 

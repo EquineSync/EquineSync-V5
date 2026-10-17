@@ -1070,6 +1070,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         attempts = db.invoice_send_attempts
         previous = await attempts.find_one({"_id": attempt_key})
         if previous:
+            from core import financial_evidence as evidence
+            await evidence.record_audit(db, existing, action="invoice.send_receipt_checked", user=user,
+                metadata={"request_id":request_id, "command_id":attempt_key}, outcome="receipt_check")
             return replay_attempt(previous)
         if existing.get("status") == "draft":
             try:
@@ -1098,10 +1101,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if existing.get("status") == "draft" and invoice_aging.facility(existing):
             first_basis = await invoice_aging.reviewed_basis(db, existing.get("barn_id"), body.aging_basis_version)
         now = _now_utc()
+        from core import financial_evidence as evidence
+        send_evidence = evidence.envelope(existing, action="invoice.send", operation_id=attempt_key, user=user,
+            links={"request_id":request_id, "command_id":attempt_key}, amount_cents=_cents(existing['total']))
         try:
             await attempts.insert_one({"_id": attempt_key, "request_id": request_id,
                                        "invoice_id": invoice_id, "barn_id": user.get("barn_id") or "primary",
-                                       "command": command, "status": "processing", "created_at": _iso(now)})
+                                       "command": command, "status": "processing", "created_at": _iso(now), "evidence": send_evidence})
         except DuplicateKeyError:
             return replay_attempt(await attempts.find_one({"_id": attempt_key}) or {})
         update = {"sent_at": _iso(now), "status": "open" if existing.get("status") == "draft" else existing.get("status")}
@@ -1139,6 +1145,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             detail = {"code": "invoice_send_rejected",
                       "message": "The invoice changed before sending. Refresh its status before starting a new send."}
             await attempts.update_one({"_id": attempt_key}, {"$set": {"status": "rejected", "detail": detail}})
+            await evidence.record_audit(db, existing, action="invoice.send_rejected", user=user, outcome="rejected", metadata={"command_id":attempt_key,"request_id":request_id})
             raise HTTPException(409, detail)
         invoice = {**existing, **update}
         delivery = await _notify_owner_barn_invoice(invoice, actor=user, request_id=request_id)
@@ -1214,6 +1221,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if recipient.get('role') not in billing_access.PAYER_ROLES:
                 raise HTTPException(409, 'Current adult payer responsibility is required')
         delivery = await invoice_notices.repair(db, attempt, user)
+        from core import financial_evidence as evidence
+        await evidence.record_audit(db, invoice, action='invoice.inbox_reconciled', user=user,
+            metadata={'request_id':request_id}, outcome=delivery.get('in_app', {}).get('status', 'unknown'))
         return {'invoice_id': invoice_id, 'request_id': request_id, 'delivery': delivery,
                 'email_attempted_by_reconciliation': False}
 
@@ -1269,11 +1279,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             scope = barn_filter(user, {"id": invoice_id, "owner_id": user["id"]})
             # First view wins, even when two requests read the unviewed bill.
             # Bind the write to the payer responsibility that was authorized.
-            await db.invoices.update_one({**scope, "viewed_at": {"$in": [None, ""]},
+            from core import financial_evidence as evidence
+            viewed_at = _iso(_now_utc())
+            view_evidence = evidence.envelope(existing, action="invoice.first_view", operation_id="first-view:" + invoice_id, user=user, amount_cents=_cents(existing['total']), effective_at=viewed_at, state="completed")
+            changed = await db.invoices.update_one({**scope, "viewed_at": {"$in": [None, ""]},
                 "status": {"$ne": "draft"}, "payer_assignment_id": existing.get("payer_assignment_id"),
                 "payer_assignment_version": existing.get("payer_assignment_version"),
                 "trainer_program_id": existing.get("trainer_program_id")},
-                {"$set": {"viewed_at": _iso(_now_utc())}})
+                {"$set": {"viewed_at": viewed_at, "view_evidence": view_evidence}})
+            if changed.matched_count == 1:
+                await evidence.record_audit(db, existing, action="invoice.first_view", user=user, metadata={"operation_id":"first-view:" + invoice_id})
             existing = await _load_facility_invoice(scope)
             if not existing:
                 raise HTTPException(404, "Invoice not found")
@@ -1575,6 +1590,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if doc.get("status") != "draft" and invoice_aging.facility(doc):
                 doc[invoice_documents.REFERENCE] = await invoice_documents.freeze(
                     db, doc, actor_id=user["id"], command_id=receipt_key or invoice_id)
+            from core import financial_evidence as evidence
+            doc['creation_evidence'] = evidence.envelope(doc, action='invoice.created', operation_id=receipt_key or invoice_id, user=user,
+                links={'request_id':body.request_id}, amount_cents=_cents(total), effective_at=doc['created_at'], state='completed')
             await db.invoices.insert_one(doc)
             await audit.record(
                 action="invoice.created", user=user, request=request,
@@ -1855,7 +1873,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             session_params["payment_method_options"] = dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS)
         # Re-read responsibility immediately before the provider effect.
         await br.require_personal(db, user, existing, action="pay_assigned", expected_version=body.payer_assignment_version if body else None)
-        command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="checkout", details={
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], actor=user, kind="checkout", details={
             "payer_id": user["id"], "payer_assignment_id": existing.get("payer_assignment_id"),
             "payer_assignment_version": existing.get("payer_assignment_version"),
             "destination_account_id": connect_account_id, "amount_cents": amount_cents,
@@ -1916,6 +1934,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             metadata={
                 "amount_cents": amount_cents, "fee_cents": fee_cents, "is_live": is_live,
                 "payment_rail": rail, "proceeds_cents": fee_view["amount_cents"],
+                "command_id": command["id"], "checkout_session_id": session_obj["id"],
                 "fee_bps": fee_view["bps"], "fee_policy_mode": fee_view["mode"], "fee_policy_source": fee_view["source"],
             },
         )
@@ -1952,7 +1971,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return existing  # idempotent no-op
         if existing.get("status") == "paid":
             raise HTTPException(409, "A paid invoice cannot be voided; issue a refund instead.")
-        command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="void")
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], actor=user, kind="void")
         await db.invoices.update_one({**scope, "financial_command.id": command["id"]}, {"$set": {
             "status": "void",
             "voided_at": _iso(_now_utc()),
@@ -1997,7 +2016,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 raise HTTPException(422, f"Refund amount must be between 0 and the remaining refundable balance ({remaining})")
             new_refunded = _money(already_refunded + amount)
             new_status = "refunded" if new_refunded >= total else "paid"
-            command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="record_refund")
+            command = await financial_commands.claim(db, existing, actor_id=user["id"], actor=user, kind="record_refund")
             guard = {**scope, "financial_command.id": command["id"]}
             guard["refunded_amount"] = stored_refunded if stored_refunded else {"$in": [None, 0]}
             result = await db.invoices.update_one(guard, {"$set": {
@@ -2035,7 +2054,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         amount = _money(body.amount) if body.amount is not None else _money(existing.get("total") or 0)
         if amount <= 0:
             raise HTTPException(422, "Credit amount must be positive")
-        command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="credit")
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], actor=user, kind="credit")
         credit_id = new_id()
         credit_doc = {
             "id": credit_id,
@@ -2061,6 +2080,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "source": "credit",
         }
         stamp_barn(user, credit_doc)
+        from core import financial_evidence as evidence
+        credit_doc['creation_evidence'] = evidence.envelope(credit_doc, action='invoice.credit_created', operation_id=command['id'], user=user,
+            links={'command_id':command['id']}, amount_cents=-_cents(amount), effective_at=credit_doc['created_at'], state='completed')
         await db.invoices.insert_one(credit_doc)
         await financial_commands.finish(db, existing, command)
         await audit.record(
@@ -2154,7 +2176,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         idempotency_key = (
             f"invoice-refund:{invoice_id}:{_cents(already_refunded)}:{_cents(refund_amount)}"
         )
-        command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="processor_refund", details={
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], actor=user, kind="processor_refund", details={
             "amount_cents":params["amount"],"payment_intent":payment_intent_id,"charge":charge_id,"reason":reason,
             "initial_refunded_cents":_cents(already_refunded),"charged_cents":_cents(invoice_total),
             "platform_fee_cents":existing.get("platform_fee_cents"),"platform_fee_refunded_cents":existing.get("platform_fee_refunded_cents"),

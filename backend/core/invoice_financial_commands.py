@@ -32,7 +32,7 @@ class InvoiceClaimNotAcquired(HTTPException):
         self.proof = proof
 
 
-async def claim(db, invoice, *, actor_id, kind, details=None):
+async def claim(db, invoice, *, actor_id, kind, details=None, actor=None):
     if invoice.get("financial_command"):
         raise HTTPException(409, BUSY)
     key = str(uuid4())
@@ -50,9 +50,14 @@ async def claim(db, invoice, *, actor_id, kind, details=None):
     if result.matched_count != 1:
         raise HTTPException(409, BUSY)
     # If receipt storage fails after the claim, the invoice remains held.
+    from core import financial_evidence as evidence
+    captured = evidence.envelope(invoice, action="invoice." + kind, operation_id=key,
+        user=actor if actor and actor.get("id") == actor_id else {"id": actor_id},
+        links={"command_id": key, "request_id": (details or {}).get("request_id")},
+        amount_cents=(details or {}).get("amount_cents"))
     await db[COLLECTION].insert_one({"_id": key, **command, "invoice_id": invoice["id"],
                                     "barn_id": invoice.get("barn_id", "primary"), "actor_id": actor_id,
-                                    "details": details or {}})
+                                    "details": details or {}, "evidence": captured})
     return command
 
 
