@@ -103,6 +103,9 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat()
 
 
+from core import invoice_service_periods as service_periods
+
+
 class LineItem(BaseModel):
     # extra="allow" preserves any legacy keys (e.g. a bare {"label","amount"})
     model_config = ConfigDict(extra="allow")
@@ -111,6 +114,13 @@ class LineItem(BaseModel):
     quantity: Optional[Decimal] = None
     unit_amount: Optional[Decimal] = None
     amount: Optional[Decimal] = None
+    service_from: Optional[str] = None
+    service_through: Optional[str] = None
+
+    @model_validator(mode="after")
+    def valid_service_period(self):
+        service_periods.period(self.model_dump())
+        return self
 
 
 class InvoiceActionBody(BaseModel):
@@ -150,6 +160,8 @@ class InvoiceIn(BaseModel):
     guardian_state_token: Optional[str] = None
     billing_policy_version: Optional[str] = None
     items: List[LineItem]
+    service_from: Optional[str] = None
+    service_through: Optional[str] = None
     attachment_refs: List[InvoiceAttachmentRef] = Field(default_factory=list, max_length=20)
     # Accepted for backward-compatibility but IGNORED — the server computes the
     # authoritative total from the line items (Phase 9A).
@@ -171,6 +183,7 @@ class InvoiceIn(BaseModel):
 
     @model_validator(mode="after")
     def require_due_date_before_issue(self):
+        service_periods.period(self.model_dump())
         if self.attachment_refs and (self.status != "draft" or not self.request_id):
             raise ValueError("Save attachments with a stable draft request before reviewing and sending")
         pairs = [(r.private_draft_id, r.private_attachment_id) for r in self.attachment_refs]
@@ -666,6 +679,10 @@ def _line_amount(li: LineItem) -> float:
 
 def _normalize_line(li: LineItem) -> dict:
     d = li.model_dump(exclude_none=True)  # keeps legacy/extra keys
+    coverage = service_periods.period(d)
+    for key in service_periods.FIELDS:
+        d.pop(key, None)
+    d.update(coverage or {})
     d["amount"] = _line_amount(li)
     description = (li.description or li.label or "").strip()
     if not description:
@@ -704,6 +721,9 @@ def compute_money(items, discount, tax_rate):
 def _compute_invoice(body: InvoiceIn):
     """Server-authoritative totals. Returns (items, subtotal, discount, tax_rate, tax_amount, total)."""
     items = [_normalize_line(li) for li in body.items]
+    default = service_periods.period(body.model_dump())
+    if default:
+        items = [{**default, **line} for line in items]
     if not items:
         raise HTTPException(422, "An invoice needs at least one line item")
     subtotal, discount, tax_rate, tax_amount, total = compute_money(items, body.discount, body.tax_rate)
@@ -1009,9 +1029,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         previous = await attempts.find_one({"_id": attempt_key})
         if previous:
             return replay_attempt(previous)
+        if existing.get("status") == "draft":
+            try:
+                service_periods.line_periods(existing)
+            except (ValueError, TypeError, AttributeError):
+                raise HTTPException(422, "Review the provided service dates before sending this invoice") from None
         if existing.get("payer_assignment_id"):
             br.require_issuer(user)
-            await br.resolve_assignment(db, user, existing, service_date=body.issue_date or existing.get("issue_date"))
+            await br.resolve_assignment(db, user, existing, service_date=body.issue_date or existing.get("issue_date") or _today_iso())
         else:
             recipient = await br.require_adult(db, user, existing.get("owner_id"))
             if recipient.get("role") not in billing_access.PAYER_ROLES:
@@ -1049,6 +1074,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core.billing_payer_changes import BINDING, revision_filter
         issue_scope = {"id": invoice_id, "status": existing.get("status"), "financial_command": None,
                        **{key: existing.get(key) for key in BINDING}, **revision_filter(existing)}
+        # Service coverage is immutable through Send. Fence the reviewed
+        # source even when another writer omits a payer revision increment.
+        issue_scope.update({key: existing[key] if key in existing else {"$exists": False}
+                            for key in (*service_periods.FIELDS, "items")})
         if existing.get("attachments"):
             issue_scope["attachment_version"] = existing.get("attachment_version")
             issue_scope["attachments"] = existing["attachments"]
@@ -1342,6 +1371,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "id": invoice_id,
                 "invoice_number": await next_invoice_number(db, barn_id_for_number),
                 "issue_date": body.issue_date or _today_iso(),
+                **(service_periods.period(body.model_dump()) or {}),
                 "sent_at": None,
                 "viewed_at": None,
                 "owner_id": body.owner_id,
@@ -1397,7 +1427,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if body.attachment_refs and not await db.invoice_create_receipts.find_one({
             "author_id": user["id"], "barn_id": user.get("barn_id") or "primary", "request_id": body.request_id}):
             await invoice_attachments.validate_selection(db, user, [r.model_dump() for r in body.attachment_refs])
-        canonical = body.model_dump(mode="json", exclude={"request_id"})
+        canonical = service_periods.canonical_request(body)
         if body.aging_basis_version is None:
             canonical.pop("aging_basis_version", None)
         if not body.attachment_refs:
