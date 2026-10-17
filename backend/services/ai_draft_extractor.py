@@ -148,16 +148,20 @@ INVOICE_CANDIDATE_TEMPLATE = {
     "notes": [],
 }
 
+INVOICE_PAYMENT_REVIEW_BOUNDARY = {
+    "requires_human_confirmation": True,
+    "official_payment_status_change_allowed": False,
+    "invoice_finalization_allowed": False,
+    "subscription_entitlement_change_allowed": False,
+}
+
 INVOICE_PAYMENT_REVIEW_TEMPLATE = {
     "candidate_status": "review_required",
     "confidence": None,
     "basis": [],
     "matched_processor_event": None,
     "matched_manual_payment_record": None,
-    "requires_human_confirmation": True,
-    "official_payment_status_change_allowed": False,
-    "invoice_finalization_allowed": False,
-    "subscription_entitlement_change_allowed": False,
+    **INVOICE_PAYMENT_REVIEW_BOUNDARY,
 }
 
 SCHEDULE_REVIEW_BOUNDARY_TEMPLATE = {
@@ -268,7 +272,7 @@ def output_schema_hint(source_type: str) -> str:
             "draft_payment_status_candidate": {
                 "status": "review_required",
                 "basis": [],
-                "official_payment_status_change_allowed": False,
+                **INVOICE_PAYMENT_REVIEW_BOUNDARY,
             },
             "draft_payment_review": INVOICE_PAYMENT_REVIEW_TEMPLATE,
             "draft_reconciliation_questions": [],
@@ -597,17 +601,15 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
                 "basis": [],
                 "official_payment_status_change_allowed": False,
             }
-        parsed["draft_payment_status_candidate"]["official_payment_status_change_allowed"] = False
+        # Both model shapes carry the same non-authoritative review boundary.
+        parsed["draft_payment_status_candidate"].update(INVOICE_PAYMENT_REVIEW_BOUNDARY)
         if not isinstance(parsed.get("draft_payment_review"), dict):
             parsed["draft_payment_review"] = {}
         payment_review = dict(INVOICE_PAYMENT_REVIEW_TEMPLATE)
         payment_review.update(parsed["draft_payment_review"])
         if not isinstance(payment_review.get("basis"), list):
             payment_review["basis"] = [] if payment_review.get("basis") in (None, "") else [str(payment_review["basis"])]
-        payment_review["requires_human_confirmation"] = True
-        payment_review["official_payment_status_change_allowed"] = False
-        payment_review["invoice_finalization_allowed"] = False
-        payment_review["subscription_entitlement_change_allowed"] = False
+        payment_review.update(INVOICE_PAYMENT_REVIEW_BOUNDARY)
         parsed["draft_payment_review"] = payment_review
         if not isinstance(parsed.get("draft_reconciliation_questions"), list):
             parsed["draft_reconciliation_questions"] = []
