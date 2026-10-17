@@ -1,3 +1,4 @@
+import AiExtractionFailure from "./AiExtractionFailure";
 import InventorySourceObservation from "./InventorySourceObservation";
 import { hasCurrentQuantity, inventoryReviewFields, isObservedInventorySource } from "../lib/aiInventoryReview";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -283,6 +284,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged }) {
       {list(workflow.sources).map((source) => { const local = sourceInput(source); const uploading = busy[`upload:${source.id}`]; const generating = attempts[`generate:${source.id}`] || attempts[`cancel_source:${source.id}`] || attempts[`source_failed:${source.id}`]; return <section key={source.id} aria-label={`Source ${source.label}`} className="border rounded p-3 space-y-2">
         <h4 className="font-semibold">{source.label}</h4><p>{human(source.source_type)} · {human(source.state)} · {source.attempt_count || 0} extraction attempts</p>
         <Cleanup cleanup={source.cleanup} />
+        <AiExtractionFailure job={source.job} />
         {source.capabilities?.can_generate && <fieldset disabled={!recovery.ready || Boolean(generating) || uploading}>
           <label className="block">Source text for {source.label}<textarea maxLength={16000} className={input} value={local.source_text || ""} onChange={(event) => { delete files.current[source.client_id]; changeSource(source, { source_text: event.target.value, attachment: null }); }} /></label>
           <label className="block">File for {source.label}<input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.json,.txt" onChange={(event) => { const file = event.target.files?.[0]; if (file) { files.current[source.client_id] = file; changeSource(source, { source_text: "", attachment: { name: file.name, size: file.size, type: file.type, status: "selected" } }); } }} /></label>
