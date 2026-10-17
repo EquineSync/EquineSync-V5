@@ -4,6 +4,7 @@ import "@testing-library/jest-dom";
 import AiAutomation from "./AiAutomation";
 import { api } from "../lib/api";
 import fixtures from "../testFixtures/aiUploadObservations.json";
+import { toast } from "sonner";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (x) => x }));
 let mockReview;
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: (options) => {
@@ -54,4 +55,46 @@ test("restored nonpending private edits require acknowledgment and survive the n
   fireEvent.click(screen.getByTestId("ai-draft-official-save-open-inventory-observed")); expect(api.post).not.toHaveBeenCalled();
   fireEvent.click(screen.getByTestId("ai-current-quantity-ack-observed-0")); await submit();
   expect(api.post.mock.calls[0][1].items[0]).toMatchObject({ quantity: 4, storage_location: "Reviewed rack" });
+});
+
+test("Mark reviewed shows local feedback without acknowledging current stock or saving", async () => {
+  await open();
+  const badge = screen.getByTestId("ai-draft-inventory-candidate-disposition-observed-1");
+  expect(badge).toHaveTextContent("needs review");
+  fireEvent.change(screen.getByTestId("ai-draft-inventory-edit-quantity-observed-1"), { target: { value: "7" } });
+  fireEvent.click(screen.getByTestId("ai-draft-inventory-mark-reviewed-observed-1"));
+  expect(badge).toHaveTextContent("Reviewed locally");
+  expect(current.draft_result.draft_inventory_candidates[1].review_status).toBe("needs_review");
+  expect(screen.getByTestId("ai-current-quantity-ack-observed-1")).not.toBeChecked();
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("ai-draft-official-save-open-inventory-observed"));
+  expect(toast.error).toHaveBeenCalledWith("Verify each entered current quantity before confirming. Leave unknown stock blank.");
+  expect(screen.queryByTestId("ai-draft-official-save-confirm-observed")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("ai-current-quantity-ack-observed-1"));
+  fireEvent.click(screen.getByTestId("ai-draft-official-save-open-inventory-observed"));
+  expect(screen.getByTestId("ai-draft-official-save-confirm-observed")).toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("ai-draft-inventory-mark-duplicate-observed-1"));
+  expect(badge).toHaveTextContent("Possible duplicate");
+  fireEvent.click(screen.getByTestId("ai-draft-inventory-mark-rejected-observed-1"));
+  expect(badge).toHaveTextContent("Rejected locally");
+});
+
+test("restored local review is displayed without changing the saved private fields", async () => {
+  await open();
+  act(() => mockReview.onRestore({ candidateEdits: { 1: { quantity: "7", storage_location: "Reviewed rack" } }, candidateDisposition: { 1: "locally_reviewed" }, pendingSave: null }));
+  expect(screen.getByTestId("ai-draft-inventory-candidate-disposition-observed-1")).toHaveTextContent("Reviewed locally");
+  expect(screen.getByTestId("ai-draft-inventory-edit-quantity-observed-1")).toHaveValue("7");
+  expect(screen.getByTestId("ai-draft-inventory-edit-storage_location-observed-1")).toHaveValue("Reviewed rack");
+  expect(screen.getByTestId("ai-current-quantity-ack-observed-1")).not.toBeChecked();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("officially saved source candidates keep their read-only source label", async () => {
+  current = { ...current, review_status: "official_saved", save_receipt: { id: "existing-receipt", saved_records: [] } };
+  await open();
+  act(() => mockReview.onRestore({ candidateEdits: {}, candidateDisposition: { 1: "locally_reviewed" }, pendingSave: null }));
+  expect(screen.getByTestId("ai-draft-inventory-candidate-disposition-observed-1")).toHaveTextContent("Source candidate");
+  expect(screen.getByTestId("ai-draft-inventory-mark-reviewed-observed-1")).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
 });
