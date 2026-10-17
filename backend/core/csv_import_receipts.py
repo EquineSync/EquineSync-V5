@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 from core.onboarding_commands import version
 from core.tenancy import resolve_barn_id
-from core.onboarding_import_kinds import normalize_row, STATUS_ERROR, STATUS_HOLD
+from core.onboarding_import_kinds import normalize_row, review_rows, STATUS_READY, STATUS_ERROR, STATUS_HOLD
 
 BATCHES = "csv_import_batches"
 ROWS = "csv_import_row_receipts"
@@ -18,10 +18,36 @@ TERMINAL = {"created", "skipped", "held", "error"}
 def scope(user, kind):
     return {"actor_id": user["id"], "barn_id": resolve_barn_id(user), "kind": kind}
 
-def batch_identity(user, kind, rows, retry_batch_id=None, retry_indexes=None):
+def selected_rows(rows, selected_indexes):
+    """None preserves historical all-row requests; explicit selections are strict."""
+    if selected_indexes is None:
+        return None
+    if (not selected_indexes or any(type(i) is not int or i < 0 or i >= len(rows) for i in selected_indexes)
+            or len(set(selected_indexes)) != len(selected_indexes)):
+        raise HTTPException(422, "Select each ready row once from the current preview.")
+    return sorted(selected_indexes)
+
+
+def require_ready_selection(spec, rows, context, selected_indexes):
+    indexes = selected_rows(rows, selected_indexes)
+    if indexes is not None:
+        reviews = review_rows(spec, rows, context)["row_reviews"]
+        if any(reviews[i]["status"] != STATUS_READY for i in indexes):
+            raise HTTPException(409, "A selected row is no longer ready. Preview again and review the remaining rows.")
+
+
+def batch_identity(user, kind, rows, retry_batch_id=None, retry_indexes=None, selected_indexes=None):
     values = {**scope(user, kind), "rows": [normalize_row(row) for row in rows]}
     if retry_batch_id: values.update(retry_batch_id=retry_batch_id, retry_indexes=retry_indexes)
+    # A file remains the same effect batch across selection changes. Otherwise
+    # a renamed imported horse could be created again under a different subset.
+    selected_rows(rows, selected_indexes)
     return version(values)
+
+
+def require_same_selection(batch, selected_indexes):
+    if batch.get("selected_indexes") != selected_indexes:
+        raise HTTPException(409, "This file already has different import selections. Check its existing row results and retry only unresolved rows.")
 
 async def view(db, user, kind, batch_id, collection):
     batch = await db[BATCHES].find_one({"_id": batch_id, **scope(user, kind)})
@@ -39,16 +65,21 @@ async def view(db, user, kind, batch_id, collection):
                 await db[ROWS].update_one({"_id": row["_id"], "state": "pending"}, {"$set": {"state": "created", "record_id": actual.get("id"), "reconciled": True}})
                 row.update(state="created", record_id=actual.get("id"))
     result = {"kind": kind, "batch_id": batch_id, "created": 0, "skipped": 0, "held": 0, "errors": 0, "pending": 0, "not_started": 0, "rows": [], "source_count": batch.get("source_count", batch["count"]), "source_indexes": batch.get("source_indexes", list(range(batch["count"])))}
+    selection = batch.get("selected_indexes")
+    if selection is not None: result["selected_indexes"] = selection
     for row in records:
         key = "errors" if row["state"] == "error" else row["state"]
         if key in result: result[key] += 1
-        result["rows"].append({"index": row["index"], "state": row["state"], **({"record_id": row["record_id"]} if row.get("record_id") else {})})
+        result["rows"].append({"index": row["index"], "state": row["state"],
+                              **({"selected": row["index"] in selection} if selection is not None else {}),
+                              **({"record_id": row["record_id"]} if row.get("record_id") else {})})
     result["complete"] = len(records) == batch["count"] and all(row["state"] in TERMINAL for row in records)
     return result
 
-async def run(db, user, kind, rows, spec, context, *, retry_batch_id=None, retry_indexes=None):
+async def run(db, user, kind, rows, spec, context, *, retry_batch_id=None, retry_indexes=None, selected_indexes=None):
     rows = [normalize_row(row) for row in rows]
     if not rows or len(rows) > 5000: raise HTTPException(422, "Import between 1 and 5000 rows at a time.")
+    selection = selected_rows(rows, selected_indexes)
     parent = None
     if retry_batch_id:
         parent = await view(db, user, kind, retry_batch_id, spec.collection)
@@ -56,12 +87,18 @@ async def run(db, user, kind, rows, spec, context, *, retry_batch_id=None, retry
         if len(indexes) != len(rows) or len(set(indexes)) != len(indexes): raise HTTPException(422, "Retry rows must identify each original row once.")
         eligible = {r["index"] for r in parent["rows"] if r["state"] in {"error", "not_started"}}
         if not set(indexes) <= eligible: raise HTTPException(409, "Only proven invalid or untouched rows can be retried. Uncertain and successful rows stay held.")
-    batch_id = batch_identity(user, kind, rows, retry_batch_id, retry_indexes)
+    batch_id = batch_identity(user, kind, rows, retry_batch_id, retry_indexes, selection)
     existing = await db[BATCHES].find_one({"_id": batch_id})
-    if existing: return await view(db, user, kind, batch_id, spec.collection)
+    if existing:
+        require_same_selection(existing, selection)
+        return await view(db, user, kind, batch_id, spec.collection)
+    require_ready_selection(spec, rows, context, selection)
     try:
-        await db[BATCHES].insert_one({"_id": batch_id, **scope(user, kind), "count": len(rows), "row_hashes": [version(row) for row in rows], "created_at": datetime.now(timezone.utc).isoformat(), "retry_batch_id": retry_batch_id, "source_count": parent["source_count"] if parent else len(rows), "source_indexes": [parent["source_indexes"][index] for index in retry_indexes] if parent else list(range(len(rows)))})
+        await db[BATCHES].insert_one({"_id": batch_id, **scope(user, kind), "count": len(rows), "row_hashes": [version(row) for row in rows], "created_at": datetime.now(timezone.utc).isoformat(), "retry_batch_id": retry_batch_id, "source_count": parent["source_count"] if parent else len(rows), "source_indexes": [parent["source_indexes"][index] for index in retry_indexes] if parent else list(range(len(rows))), **({"selected_indexes": selection} if selection is not None else {})})
     except DuplicateKeyError:
+        existing = await db[BATCHES].find_one({"_id": batch_id, **scope(user, kind)})
+        if not existing: raise HTTPException(409, "The import receipt is not yet confirmed. Keep this request held.")
+        require_same_selection(existing, selection)
         return await view(db, user, kind, batch_id, spec.collection)
     for index, raw in enumerate(rows):
         try:
@@ -81,6 +118,8 @@ async def run(db, user, kind, rows, spec, context, *, retry_batch_id=None, retry
                     continue
             result = spec.build_row(raw, context)
             state = "error" if result.status == STATUS_ERROR else "held" if result.status == STATUS_HOLD else "skipped" if result.is_duplicate or result.doc is None else "pending"
+            if selection is not None and index not in selection and state == "pending":
+                state = "not_started"
             claimed = await db[ROWS].update_one({"_id": row_id, "state": "not_started", "retry_claim": {"$exists": False}}, {"$set": {"state": state}})
             if claimed.matched_count != 1: continue
             if state != "pending": continue

@@ -41,15 +41,15 @@ test("horse and rider forms retain raw invalid numeric input", async () => {
 });
 test("CSV restoration and editing each require fresh preview, never automatic import", async () => {
   render(<CsvImportPanel kind="owners" onAnyChange={jest.fn()} />); act(() => draft("onboarding_csv").onRestore({ csvText: "full_name\nPat", baseVersion: "new" })); expect(screen.getByTestId("owners-csv-text")).toHaveValue("full_name\nPat"); expect(screen.queryByTestId("owners-csv-commit")).not.toBeInTheDocument(); expect(api.post).not.toHaveBeenCalled();
-  api.post.mockResolvedValue({ data: { rows: [{ full_name: "Pat" }], count: 1, source_version: "reviewed-source", review_summary: { ready: 1 }, commit_allowed: true } }); fireEvent.click(screen.getByTestId("owners-csv-preview")); await screen.findByTestId("owners-csv-commit"); change("owners-csv-text", "full_name\nNew Pat"); expect(screen.queryByTestId("owners-csv-commit")).not.toBeInTheDocument();
+  api.post.mockResolvedValue({ data: { rows: [{ full_name: "Pat" }], count: 1, source_version: "reviewed-source", row_reviews: [{ status: "ready" }], review_summary: { ready: 1 }, commit_allowed: true } }); fireEvent.click(screen.getByTestId("owners-csv-preview")); await screen.findByTestId("owners-csv-commit"); change("owners-csv-text", "full_name\nNew Pat"); expect(screen.queryByTestId("owners-csv-commit")).not.toBeInTheDocument();
 });
 test("late preview for older CSV cannot authorize rows after input changes", async () => {
   let resolve; api.post.mockReturnValue(new Promise(r => { resolve = r; })); render(<CsvImportPanel kind="owners" defaultOpen onAnyChange={jest.fn()} />); change("owners-csv-text", "full_name\nPat"); fireEvent.click(screen.getByTestId("owners-csv-preview")); change("owners-csv-text", "full_name\nNew"); await act(async () => resolve({ data: { rows: [{ full_name: "Pat" }], source_version: "stale" } })); expect(screen.queryByTestId("owners-csv-commit")).not.toBeInTheDocument();
 });
 test("partial CSV receipt retains raw input for held and failed rows", async () => {
   render(<CsvImportPanel kind="riders" defaultOpen onAnyChange={jest.fn()} />); change("riders-csv-text", "full_name,age\nPat,18\nMinor,13");
-  api.post.mockResolvedValueOnce({ data: { rows: [{ full_name: "Pat", age: 18 }], count: 1, source_version: "v", review_summary: { ready: 1 }, commit_allowed: true } }).mockResolvedValueOnce({ data: { state: "completed", result: { created: 1, skipped: 0, held: 1, errors: 1 } } });
-  fireEvent.click(screen.getByTestId("riders-csv-preview")); await screen.findByTestId("riders-csv-commit"); fireEvent.click(screen.getByTestId("riders-csv-commit")); await screen.findByText(/1 errors.*original text and row results are retained/);
+  api.post.mockResolvedValueOnce({ data: { rows: [{ full_name: "Pat", age: 18 }], count: 1, source_version: "v", row_reviews: [{ status: "ready" }], review_summary: { ready: 1 }, commit_allowed: true } }).mockResolvedValueOnce({ data: { state: "completed", result: { created: 1, skipped: 0, held: 1, errors: 1 } } });
+  fireEvent.click(screen.getByTestId("riders-csv-preview")); await screen.findByTestId("riders-csv-commit"); fireEvent.click(screen.getByTestId("riders-csv-select-1")); fireEvent.click(screen.getByTestId("riders-csv-commit")); await screen.findByText(/1 errors.*original text and row results are retained/);
   expect(screen.getByTestId("riders-csv-text")).toHaveValue("full_name,age\nPat,18\nMinor,13"); expect(recovery.complete).not.toHaveBeenCalled(); expect(recovery.preserve).toHaveBeenLastCalledWith(expect.objectContaining({ csvText: "full_name,age\nPat,18\nMinor,13", pendingCreate: null }));
 });
 test("oversize CSV remains visible with honest recovery limit and disabled import", () => {
@@ -72,8 +72,8 @@ test("async CSV file bytes cannot repaint after lock", async () => {
 });
 test("a CSV receipt missing its error count cannot clear the original text", async () => {
   render(<CsvImportPanel kind="owners" defaultOpen />); change("owners-csv-text", "full_name\nPat");
-  api.post.mockResolvedValueOnce({ data: { rows: [{ full_name: "Pat" }], count: 1, source_version: "v", review_summary: { ready: 1 }, commit_allowed: true } }).mockResolvedValueOnce({ data: { state: "completed", result: { created: 1, skipped: 0, held: 0 } } });
-  fireEvent.click(screen.getByTestId("owners-csv-preview")); await screen.findByTestId("owners-csv-commit"); fireEvent.click(screen.getByTestId("owners-csv-commit")); await screen.findByText(/still awaiting a verified receipt/);
+  api.post.mockResolvedValueOnce({ data: { rows: [{ full_name: "Pat" }], count: 1, source_version: "v", row_reviews: [{ status: "ready" }], review_summary: { ready: 1 }, commit_allowed: true } }).mockResolvedValueOnce({ data: { state: "completed", result: { created: 1, skipped: 0, held: 0 } } });
+  fireEvent.click(screen.getByTestId("owners-csv-preview")); await screen.findByTestId("owners-csv-commit"); fireEvent.click(screen.getByTestId("owners-csv-select-1")); fireEvent.click(screen.getByTestId("owners-csv-commit")); await screen.findByText(/still awaiting a verified receipt/);
   expect(screen.getByTestId("owners-csv-text")).toHaveValue("full_name\nPat"); expect(recovery.complete).not.toHaveBeenCalled();
 });
 test("management owner-list failure leaves an accessible retry and blocks incomplete horse creation", async () => {
