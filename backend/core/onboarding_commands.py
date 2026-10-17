@@ -111,10 +111,14 @@ def register_command(router, *, db, get_current_user, action, model, execute, pr
         acknowledgement = public_result(result)
         if not acknowledgement.get("id") and not all(isinstance(acknowledgement.get(k), int) for k in ("created", "skipped", "held", "errors")):
             raise HTTPException(409, {"code": "onboarding_receipt_pending", "message": "The action has no complete acknowledgement. Keep the request held."})
-        written = await db[COLLECTION].update_one({"_id": key["_id"], "state": "pending"}, {"$set": {"state": "completed", "result": acknowledgement, "completed_at": datetime.now(timezone.utc).isoformat()}})
+        await db[COLLECTION].update_one({"_id": key["_id"], "state": "pending"}, {"$set": {"state": "completed", "result": acknowledgement, "completed_at": datetime.now(timezone.utc).isoformat()}})
         persisted = await db[COLLECTION].find_one(key)
-        if written.matched_count != 1 or not persisted or persisted.get("state") != "completed":
+        if (not persisted or persisted.get("state") != "completed"
+                or persisted.get("result") != acknowledgement):
             raise HTTPException(409, {"code": "onboarding_receipt_pending", "message": "The action acknowledgement was not confirmed. Keep this request held."})
+        # Exact domain reconciliation may have completed this same receipt
+        # while the originating request was finishing. Return only its matching
+        # durable result; a different or uncertain outcome stays held.
         return project_receipt(persisted)
 
     router.add_api_route("/onboarding/commands/" + action, command, methods=["POST"], name="onboarding_command_" + action, dependencies=dependencies)
