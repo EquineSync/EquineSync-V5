@@ -311,3 +311,38 @@ test("final image budget refusal preserves a confirmed source without claiming a
   expect(mockRecoveryComplete).not.toHaveBeenCalled();
   expect(toast.success).not.toHaveBeenCalled();
 });
+
+test.each([400, 429])("keyed image admission %s keeps the exact request and reconciles by GET only", async (status) => {
+  const message = "This image attempt stopped before extraction. Check the retained request receipt before retrying.";
+  api.post.mockRejectedValue({ response: { status, data: { detail: { code: "image_admission_requires_reconciliation", message, provider_started_by_this_attempt: false } } } });
+  const view = render(<AiAutomation />);
+  await screen.findByTestId("ai-draft-file");
+  act(() => mockIntakeOptions.onRestore({ sourceType: "photo_inventory", prompt: "Keep exact image review", attachment: { source_id: "confirmed-image", status: "confirmed", name: "synthetic.png", type: "image/png", size: 100 } }));
+  await userEvent.click(screen.getByTestId("ai-draft-create"));
+  await waitFor(() => expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Check extraction"));
+  const pending = mockIntakeOptions.value.pendingCreate;
+  expect(pending.request_id).toBe(api.post.mock.calls[0][1].idempotency_key);
+  expect(pending.source_id).toBe("confirmed-image");
+  expect(mockIntakeOptions.value.attachment.source_id).toBe("confirmed-image");
+  expect(screen.getByTestId("ai-draft-prompt")).toHaveValue("Keep exact image review");
+  expect(screen.getByTestId("ai-draft-prompt")).toBeDisabled();
+  const saved = JSON.parse(JSON.stringify(mockIntakeOptions.value));
+  view.unmount();
+  render(<AiAutomation />);
+  await screen.findByTestId("ai-draft-file");
+  act(() => mockIntakeOptions.onRestore(saved));
+  expect(mockIntakeOptions.value.pendingCreate.request_id).toBe(pending.request_id);
+  expect(mockIntakeOptions.value.attachment.source_id).toBe("confirmed-image");
+  expect(screen.getByTestId("ai-draft-prompt")).toHaveValue("Keep exact image review");
+  api.get.mockImplementation((url) => url.includes("create-receipts/") ? Promise.reject({ response: { status: 404 } }) : Promise.resolve({ data: { jobs: [] } }));
+  await userEvent.click(screen.getByTestId("ai-draft-create"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(`/ai/draft-jobs/create-receipts/${pending.request_id}`));
+  expect(mockIntakeOptions.value.pendingCreate.request_id).toBe(pending.request_id);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(mockRecoveryComplete).not.toHaveBeenCalled();
+  // The same held request can later discover a concurrent winner, without POST.
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.includes("create-receipts/") ? { job: currentJob } : { jobs: [currentJob] } }));
+  await userEvent.click(screen.getByTestId("ai-draft-create"));
+  await waitFor(() => expect(mockRecoveryComplete).toHaveBeenCalledTimes(1));
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
