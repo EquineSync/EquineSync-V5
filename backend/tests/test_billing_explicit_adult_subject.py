@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 from uuid import uuid4
 from unittest.mock import AsyncMock
 import httpx
+from tests.invoice_aging_client import ReviewedInvoiceAsyncClient
 import pytest
 from fastapi import FastAPI
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -48,7 +49,7 @@ async def scenario(monkeypatch, run):
     monkeypatch.setattr('routes.billing.mailer_send', AsyncMock(side_effect=AssertionError('No mail transport')))
     monkeypatch.setattr('routes.billing.stripe_client', lambda *a, **kw: (_ for _ in ()).throw(AssertionError('No payment transport')))
     try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://local.test') as c:
+        async with ReviewedInvoiceAsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://local.test') as c:
             await run(c, db, holder, actors, audit)
     finally:
         await client.drop_database(db.name)

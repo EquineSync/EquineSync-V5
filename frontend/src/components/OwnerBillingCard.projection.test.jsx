@@ -116,3 +116,16 @@ test("an inconsistent allocation projection is held without inventing a payment 
   expect(screen.queryByTestId("owner-invoice-balance-good")).not.toBeInTheDocument();
   expect(screen.queryByTestId("owner-invoice-pay-good")).not.toBeInTheDocument();
 });
+
+
+test("unknown aging never blocks an otherwise verified payable invoice", async () => {
+ show([payable]);
+ const row=await screen.findByTestId("owner-invoice-good");
+ expect(row).toHaveTextContent("Overdue status unavailable");
+ expect(screen.getByTestId("owner-invoice-pay-good")).toBeEnabled();
+ expect(row).toHaveTextContent("$105.00 due");
+});
+test("server due-today classification shows the issuer zone rather than viewer clock aging", async () => {
+ show([{...payable,aging_projection:{version:"facility-invoice-aging-v1",basis:"issuance_snapshot",issuer_timezone:"America/Chicago",due_date:payable.due_date,state:"due"}}]);
+ const row=await screen.findByTestId("owner-invoice-good");expect(row).toHaveTextContent("Due today · America/Chicago · timezone saved at issuance");expect(row).not.toHaveTextContent("Past due");
+});

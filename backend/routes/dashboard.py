@@ -11,7 +11,7 @@ from datetime import date, datetime, timezone, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, Response
 
-from core import barn_scope, billing_access
+from core import barn_scope, billing_access, invoice_aging
 from core.account_route_context import resolve_read_facility_barn_id
 from core.billing_projection import MAX_CENTS, enrich_invoices
 from core.trainer_billing_authority import program_bound
@@ -21,7 +21,7 @@ def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
-async def _billing_summary(db, barn_id, *, as_of):
+async def _billing_summary(db, barn_id, *, as_of=None, now=None):
     """Project current facility service balances; never infer from issued totals.
 
     This helper runs only after the existing financial age/role check. The
@@ -34,8 +34,9 @@ async def _billing_summary(db, barn_id, *, as_of):
     ).to_list(1001)
     truncated = len(rows) > 1000
     rows = [row for row in rows[:1000] if not program_bound(row)]
-    outstanding, overdue, count, overdue_count, held = 0, 0, 0, 0, 0
-    for row in await enrich_invoices(db, rows):
+    outstanding, overdue, count, overdue_count, held, aging_unknown = 0, 0, 0, 0, 0, 0
+    projected = await enrich_invoices(db, rows, now=now, report_day=as_of)
+    for row in projected:
         projection = row["financial_projection"]
         amount = projection["remaining_service_amount_cents"]
         if (projection["collection_hold"] or projection["currency"] != "USD"
@@ -47,17 +48,22 @@ async def _billing_summary(db, barn_id, *, as_of):
             continue
         outstanding += amount
         count += 1
-        if row["status"] == "overdue" or date.fromisoformat(row["due_date"]) < as_of:
+        aging = row["aging_projection"]
+        if aging["state"] not in {"current", "due", "past_due"}:
+            aging_unknown += 1
+        elif aging["state"] == "past_due":
             overdue += amount
             overdue_count += 1
     review = bool(held or truncated or outstanding > MAX_CENTS or overdue > MAX_CENTS)
     return {
         "status": "review_required" if review else "ready", "currency": "USD",
-        "as_of_date": as_of.isoformat(), "review_required_count": held,
+        "as_of_date": as_of.isoformat() if as_of else None, "review_required_count": held,
+        "aging_status": "unavailable" if aging_unknown else "ready", "aging_review_count": aging_unknown,
+        "aging_bases": invoice_aging.aging_bases(projected),
         "outstanding_cents": None if review else outstanding,
         "outstanding_invoice_count": None if review else count,
-        "overdue_cents": None if review else overdue,
-        "overdue_invoice_count": None if review else overdue_count,
+        "overdue_cents": None if review or aging_unknown else overdue,
+        "overdue_invoice_count": None if review or aging_unknown else overdue_count,
     }
 
 
@@ -105,7 +111,7 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
                    "outstanding_invoice_count": 0, "overdue_cents": 0,
                    "overdue_invoice_count": 0, "review_required_count": 0}
         if not billing_access.is_minor_account(user) and user.get("role") in ("admin", "barn_owner", "barn_manager"):
-            billing = await _billing_summary(db, barn_id, as_of=as_of_date or _now_utc().date())
+            billing = await _billing_summary(db, barn_id, as_of=as_of_date, now=_now_utc())
         # Retain the established response keys for existing callers, with
         # their literal overdue meaning. A review hold is not a zero balance.
         overdue_invoices = billing["overdue_invoice_count"]

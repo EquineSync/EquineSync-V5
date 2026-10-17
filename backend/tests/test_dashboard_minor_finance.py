@@ -22,7 +22,7 @@ class Collection:
 
     async def find_one(self, query, projection=None):
         assert query == {"id": "barn-a"}
-        return {"id": "barn-a", "status": "active"}
+        return {"id": "barn-a", "status": "active", "timezone": "America/New_York"}
 
     async def count_documents(self, query):
         assert query["barn_id"] == "barn-a"

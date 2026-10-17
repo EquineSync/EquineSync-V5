@@ -49,7 +49,7 @@ export default function Dashboard() {
       const today = new Date();
       const in7 = new Date(today.getTime() + 7 * 24 * 3600 * 1000);
       const [summaryRes, progressRes, stepsRes, tasksRes] = await Promise.allSettled([
-        api.get("/dashboard/summary", { params: { as_of_date: `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}` } }),
+        api.get("/dashboard/summary"),
         api.get("/onboarding/progress"),
         api.get("/onboarding/steps"),
         api.get("/tasks", { params: { start: today.toISOString(), end: in7.toISOString(), limit: 200 } }),

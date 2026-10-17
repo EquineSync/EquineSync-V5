@@ -14,6 +14,8 @@ caller's barn. Emits light, non-sensitive Phase 5 audit events (fail-open).
 """
 from __future__ import annotations
 
+from core import invoice_aging
+
 import calendar
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -793,6 +795,9 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         (FD-2026-10-02-41). `due_by_day` limits the pass to charges whose
         bill day has arrived; the button generates the whole month."""
         year, month = _parse_period(period_key)
+        # Freeze the configured facility basis for each first issuance. This
+        # does not activate a schedule or claim a new human review.
+        issuance_basis = await invoice_aging.current_basis(db, user.get("barn_id") or "primary")
 
         generated = 0
         skipped = 0
@@ -900,6 +905,7 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                 "recurring_charge_id": rc["id"],
                 "period_key": period_key,
                 "source": "recurring",
+                "aging_basis": invoice_aging.materializer_snapshot(issuance_basis, actor_id=user["id"], now=_now_utc()),
                 "created_at": _iso(_now_utc()),
                 "guardian_guard_scope_reference": rc.get("guardian_guard_scope_reference") or f"recurring_charge:{rc['id']}",
                 "guardian_guard_policy_version": rc.get("guardian_guard_policy_version") or "billing-payment-v1",

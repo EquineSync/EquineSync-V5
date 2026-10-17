@@ -1,10 +1,18 @@
 import { isPastDue } from "./invoices";
+import { invoiceAgingText } from "./invoiceAging";
 
-test("an invoice is past due from the day after its due date, in local time", () => {
-  const inv = { status: "open", due_date: "2026-10-03" };
-  expect(isPastDue(inv, new Date(2026, 9, 3, 21, 0))).toBe(false);   // the evening of the due date
-  expect(isPastDue(inv, new Date(2026, 9, 3, 23, 59))).toBe(false);
-  expect(isPastDue(inv, new Date(2026, 9, 4, 0, 1))).toBe(true);
-  expect(isPastDue({ ...inv, status: "paid" }, new Date(2026, 9, 10))).toBe(false);
-  expect(isPastDue({ status: "open", due_date: "2026-10-03T12:00:00Z" }, new Date(2026, 9, 4, 12))).toBe(true);
+const row = state => ({status:"open",due_date:"2026-10-16",aging_projection:{version:"facility-invoice-aging-v1",basis:"issuance_snapshot",issuer_timezone:"America/Chicago",due_date:"2026-10-16",as_of_date:"2026-10-16",state}});
+
+test("server facility day is authoritative even if viewer clock is a different day", () => {
+ expect(isPastDue(row("due"),new Date("2026-10-17T07:00:00Z"))).toBe(false);
+ expect(isPastDue(row("past_due"),new Date("2026-10-16T00:00:00Z"))).toBe(true);
+ expect(invoiceAgingText(row("due"))).toContain("Due today · America/Chicago");
+});
+test.each([null,{}, {version:"unknown",state:"past_due"}, {...row("past_due").aging_projection,due_date:"2026-10-15"}])("missing or mismatched aging is unavailable %p", aging_projection => {
+ const invoice={...row("past_due"),aging_projection}; expect(isPastDue(invoice)).toBe(false); expect(invoiceAgingText(invoice)).toBe("Overdue status unavailable");
+});
+test("legacy basis is qualified and paid/draft records are not reclassified",()=>{
+ const invoice=row("past_due");invoice.aging_projection.basis="legacy_current_facility_setting";
+ expect(invoiceAgingText(invoice)).toContain("historical issuance timezone unavailable");
+ expect(isPastDue({...invoice,status:"paid"})).toBe(false);expect(isPastDue({...invoice,status:"draft"})).toBe(false);
 });

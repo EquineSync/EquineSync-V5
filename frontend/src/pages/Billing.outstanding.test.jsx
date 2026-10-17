@@ -12,9 +12,10 @@ jest.mock("../components/BarnCatalogCard", () => () => null);
 jest.mock("../components/BarnRecurringChargesCard", () => () => null);
 jest.mock("../components/InvoiceFinancialReview", () => () => null);
 
+const aging = (due_date, state = "current") => ({ version: "facility-invoice-aging-v1", basis: "issuance_snapshot", issuer_timezone: "America/Chicago", due_date, state });
 const invoice = (id = "partial", overrides = {}) => ({
   id, barn_id: "barn-a", owner_id: "owner", owner_name: "Alex", horse_id: "horse", horse_name: "Juniper",
-  status: "open", currency: "USD", total: 695, subtotal: 695, issue_date: "2026-10-14", due_date: "2026-11-01",
+  aging_projection: aging("2026-11-01"), status: "open", currency: "USD", total: 695, subtotal: 695, issue_date: "2026-10-14", due_date: "2026-11-01",
   items: [{ description: "Board", quantity: 1, unit_amount: 600, amount: 600 }, { description: "Feed", quantity: 2, unit_amount: 25, amount: 50 }, { description: "Manual", quantity: 1, unit_amount: 45, amount: 45 }],
   financial_ledger: { entries: [{ kind: "external_payment", amount_cents: 10000 }] },
   financial_projection: {
@@ -77,12 +78,12 @@ test("mixed verified and held balances show a qualified subtotal and regroup by 
 });
 
 test("overdue sums only authoritative remaining and excludes paid or draft original totals", async () => {
-  const overdue = invoice("overdue", { status: "overdue" });
+  const overdue = invoice("overdue", { status: "overdue", aging_projection: aging("2026-11-01", "past_due") });
   const paid = invoice("paid", { status: "paid", financial_projection: null });
   const draft = invoice("draft", { status: "draft", financial_projection: null });
   await show([overdue, paid, draft]);
   expect(screen.getByTestId("billing-overdue-balance")).toHaveTextContent("$595.00");
-  expect(screen.getByTestId("billing-open-balance")).toHaveTextContent("$0.00");
+  expect(screen.getByTestId("billing-open-balance")).toHaveTextContent("$595.00");
   expect(screen.getByTestId("invoice-group-balance-owner")).toHaveTextContent("$595.00");
 });
 
@@ -100,9 +101,9 @@ describe("calendar-overdue service balances", () => {
 
   test("open past-due invoices count remaining service only; due-today and future invoices stay out", async () => {
     await show([
-      invoice("past", { due_date: "2026-10-14" }),
-      invoice("today", { due_date: "2026-10-15" }),
-      invoice("future", { due_date: "2026-10-16" }),
+      invoice("past", { aging_projection: aging("2026-10-14", "past_due"), due_date: "2026-10-14" }),
+      invoice("today", { aging_projection: aging("2026-10-15", "due"), due_date: "2026-10-15" }),
+      invoice("future", { aging_projection: aging("2026-10-16", "current"), due_date: "2026-10-16" }),
       invoice("paid", { status: "paid", due_date: "2026-10-13", financial_projection: null }),
       invoice("draft", { status: "draft", due_date: "2026-10-13", financial_projection: null }),
       invoice("void", { status: "void", due_date: "2026-10-13", financial_projection: null }),
@@ -115,23 +116,23 @@ describe("calendar-overdue service balances", () => {
   });
 
   test("a past-due held balance is review-required, not an issued-total or zero fallback", async () => {
-    const held = invoice("held", { due_date: "2026-10-14", financial_projection: null });
-    await show([invoice("valid", { due_date: "2026-10-14" }), held]);
+    const held = invoice("held", { aging_projection: aging("2026-10-14", "past_due"), due_date: "2026-10-14", financial_projection: null });
+    await show([invoice("valid", { aging_projection: aging("2026-10-14", "past_due"), due_date: "2026-10-14" }), held]);
     expect(screen.getByTestId("billing-overdue-balance")).toHaveTextContent("Needs review1 invoice needs review · Verified remaining $595.00");
   });
 
   test.each([null, "not-a-date", "2026-02-30"])("unknown calendar date %s cannot become a zero overdue total", async due_date => {
     await show([invoice("unknown-date", { due_date })]);
-    expect(screen.getByTestId("billing-overdue-balance")).toHaveTextContent("Needs review");
+    expect(screen.getByTestId("billing-overdue-balance")).toHaveTextContent("Overdue status unavailable");
     expect(screen.getByTestId("billing-overdue-balance")).not.toHaveTextContent(/\$0\.00|\$595\.00/);
   });
 
-  test("a past-due zero balance contributes zero, while explicit overdue status remains supported", async () => {
-    const zero = invoice("zero", { due_date: "2026-10-14" });
+  test("a past-due zero contributes zero; a legacy overdue flag does not override current server aging", async () => {
+    const zero = invoice("zero", { aging_projection: aging("2026-10-14", "past_due"), due_date: "2026-10-14" });
     Object.assign(zero.financial_projection, { state: "zero_balance", collectable: false, quote: null, recorded_payment_cents: 69500, remaining_service_amount_cents: 0 });
     await show([zero, invoice("explicit", { status: "overdue", due_date: "2026-11-01" })]);
-    expect(screen.getByTestId("billing-overdue-balance")).toHaveTextContent(/^\$595\.00$/);
-    expect(screen.getByTestId("billing-open-balance")).toHaveTextContent(/^\$0\.00$/);
+    expect(screen.getByTestId("billing-overdue-balance")).toHaveTextContent(/^\$0\.00$/);
+    expect(screen.getByTestId("billing-open-balance")).toHaveTextContent(/^\$595\.00$/);
   });
 });
 
