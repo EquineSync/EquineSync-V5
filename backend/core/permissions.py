@@ -26,6 +26,9 @@ SETUP_ROLES: Set[str] = {"admin", "barn_owner", "barn_manager"}
 # routes continue to use their stricter capability gates below.
 ADMIN_ROLES: Set[str] = set(SETUP_ROLES)
 STAFF_ROLES: Set[str] = {"admin", "barn_manager", "trainer", "groom", "working_student"}
+# Assignment targets are not actor capabilities. Founder staff scope includes
+# barn owners; do not widen STAFF_ROLES, which also grants unrelated access.
+STAFF_ASSIGNMENT_TARGET_ROLES: Set[str] = STAFF_ROLES | {"barn_owner"}
 OWNER_ROLES: Set[str] = {"horse_owner", "parent"}
 CARE_PARTNER_ROLES: Set[str] = {"veterinarian", "farrier"}
 

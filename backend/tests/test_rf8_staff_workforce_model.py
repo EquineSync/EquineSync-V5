@@ -68,7 +68,7 @@ def test_rf8_backend_staff_directory_and_normalization_exist():
     assert '"/staff-portal/staff-directory",' in backlog
     assert 'require_capability("staff:read", get_current_user)' in backlog
     assert 'require_permission(user, "staff:read")' in backlog
-    assert '"role": {"$in": sorted(STAFF_ROLES)}' in backlog
+    assert '"role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)}' in backlog
 
     assert rows["server_side_staff_identity_normalization"].status == "ready"
     assert "async def _normalize_staff_identity_data" in backlog

@@ -17,7 +17,7 @@ from typing import Literal
 from pymongo.errors import DuplicateKeyError
 from core.tenancy import resolve_barn_id, make_require_active_facility
 from core.active_barn import apply_active_barn
-from core.permissions import STAFF_ROLES, can
+from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES, can
 
 WORKFLOWS = "ai_workflows"
 COMMANDS = "ai_workflow_commands"
@@ -704,7 +704,7 @@ class Coordinator:
                 "Choose an authorized assignment or explicitly leave the ticket unassigned.",
                 403,
             )
-        if role and role not in STAFF_ROLES:
+        if role and role not in STAFF_ASSIGNMENT_TARGET_ROLES:
             fail(
                 "workflow_assignment_unavailable",
                 "Choose an available staff role.",
@@ -721,7 +721,7 @@ class Coordinator:
             {
                 "id": person,
                 "barn_id": resolve_barn_id(actor),
-                "role": {"$in": sorted(STAFF_ROLES)},
+                "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)},
             },
             {
                 "_id": 0,

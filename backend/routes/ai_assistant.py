@@ -1384,6 +1384,18 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             if not isinstance(source_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", source_hash):
                 raise HTTPException(409, "The draft source checksum is unavailable; official save requires source provenance")
 
+            # Legacy saves use the same current assignment boundary as the
+            # workflow coordinator. Validate the whole selected group before
+            # any official write; untrusted extracted IDs grant no authority.
+            # Completed exact receipts replay above without rewriting history.
+            from core.ai_workflows import Coordinator
+
+            assignment_validator = Coordinator(db)
+            for item in items:
+                await assignment_validator.resolve_assignment(
+                    item, user, lane=body.lane, session=session,
+                )
+
             now = _now_iso()
             target_collection = AI_OFFICIAL_SAVE_COLLECTIONS[body.lane]
             # All AI writers in the same barn/lane contend on this document.
