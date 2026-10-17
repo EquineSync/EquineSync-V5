@@ -146,7 +146,7 @@ function MyBillsWorkspace() {
       <OwnerProviderInvoicesCard endpoint="/billing/my-provider-invoices" />
       <PackagePurchaseHistory />
     </React.Fragment>}
-    {current && !current.error && payerEligible && <TrainerPayerInvoices key={`trainer:${context}`} />}
+    {current && !current.error && payerEligible && <TrainerPayerInvoices key={`trainer:${context}`} checkingPayment={query.get("payment") === "checking"} />}
     {current && !current.error && current.caps?.historical_bills && <HistoricalInvoices key={context} />}
     {current && !current.error && payerEligible && !current.caps?.my_bills && !current.reviews?.length && <p>No current billing responsibility is available for this account.</p>}
   </main>;
