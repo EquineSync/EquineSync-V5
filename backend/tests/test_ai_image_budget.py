@@ -394,3 +394,90 @@ def test_supported_image_formats_use_their_verified_dimensions(format_name, mime
     assert result["estimated_image_input_tokens"] == 4
     with pytest.raises(ValueError, match="format"):
         estimate_image_usage(file_bytes=stream.getvalue(), mime_type="image/png", model="gpt-4.1-mini", request_text="Review", output_token_budget=1800)
+
+
+@pytest.mark.parametrize("failure_mode", ["confirmed_cap", "storage_size", "byte_mismatch", "invalid_image"])
+@pytest.mark.parametrize("changed_request", [False, True])
+def test_image_validation_refusal_reconciles_a_same_key_winner_without_clearing_unknown_receipt(failure_mode, changed_request):
+    db, storage, extractor = fixtures(image_bytes((32, 32)))
+    with TestClient(app_for(db, USER, storage=storage, extractor=extractor)) as client:
+        body = upload(client, storage.content)
+        first = client.post("/api/ai/draft-jobs", json=body)
+        assert first.status_code == 201
+        winner = copy.deepcopy(db["ai_draft_jobs"].rows[0])
+        spent = copy.deepcopy(db["ai_usage_daily"].rows[0])
+        db["ai_draft_jobs"].rows.clear()
+        db["ai_usage_daily"].rows.clear()
+        original_find = db["ai_usage_daily"].find_one
+        async def concurrent_winner(query, projection=None, **kwargs):
+            if not db["ai_draft_jobs"].rows:
+                db["ai_draft_jobs"].rows.append(winner)
+                db["ai_usage_daily"].rows.append(spent)
+            return await original_find(query, projection, **kwargs)
+        db["ai_usage_daily"].find_one = concurrent_winner
+        if failure_mode == "confirmed_cap":
+            db["ai_draft_sources"].rows[0]["confirmed_byte_size"] = 21 * 1024 * 1024
+        elif failure_mode == "storage_size":
+            def bad_read(**kwargs): raise ValueError("synthetic oversized stream")
+            storage.read_bytes = bad_read
+        elif failure_mode == "byte_mismatch":
+            storage.content = b"short"
+        else:
+            storage.content = b"x" * len(storage.content)
+        if changed_request:
+            body = {**body, "prompt": "This is a changed request"}
+        replay = client.post("/api/ai/draft-jobs", json=body)
+    if changed_request:
+        assert replay.status_code == 409, replay.text
+        assert replay.json()["detail"]["code"] == "create_request_conflict"
+    else:
+        assert replay.status_code == 201, replay.text
+        assert replay.json()["create_replayed"]
+        assert replay.json()["job"] == first.json()["job"]
+    assert extractor.calls == 1
+    assert db["ai_usage_daily"].rows == [spent]
+    assert db["ai_draft_jobs"].rows == [winner]
+
+
+@pytest.mark.parametrize("status", [400, 429])
+@pytest.mark.parametrize("late_winner", [False, True])
+def test_keyed_image_admission_stays_held_even_when_winner_arrives_after_last_absent_read(monkeypatch, status, late_winner):
+    db, storage, extractor = fixtures(image_bytes((32, 32)))
+    with TestClient(app_for(db, USER, storage=storage, extractor=extractor)) as client:
+        body = upload(client, storage.content)
+        first = client.post("/api/ai/draft-jobs", json=body)
+        assert first.status_code == 201
+        winner = copy.deepcopy(db["ai_draft_jobs"].rows[0])
+        spent = copy.deepcopy(db["ai_usage_daily"].rows[0])
+        db["ai_draft_jobs"].rows.clear()
+        db["ai_usage_daily"].rows.clear()
+        if status == 400:
+            storage.content = b"x" * len(storage.content)
+        else:
+            monkeypatch.setenv("AI_DAILY_ESTIMATED_TOKEN_LIMIT", "1801")
+        original_find = db["ai_draft_jobs"].find_one
+        reads = 0
+        async def winner_after_snapshot(query, projection=None, **kwargs):
+            nonlocal reads
+            reads += 1
+            observed = await original_find(query, projection, **kwargs)
+            if reads == 2 and late_winner:
+                assert observed is None
+                db["ai_draft_jobs"].rows.append(winner)
+                db["ai_usage_daily"].rows.append(spent)
+            return observed
+        db["ai_draft_jobs"].find_one = winner_after_snapshot
+        refusal = client.post("/api/ai/draft-jobs", json=body)
+        assert refusal.status_code == status
+        assert refusal.json()["detail"]["code"] == "image_admission_requires_reconciliation"
+        assert refusal.json()["detail"]["provider_started_by_this_attempt"] is False
+        receipt = client.get("/api/ai/draft-jobs/create-receipts/" + body["idempotency_key"])
+    assert extractor.calls == 1
+    if late_winner:
+        assert receipt.status_code == 200
+        assert receipt.json()["job"] == first.json()["job"]
+        assert db["ai_draft_jobs"].rows == [winner]
+        assert db["ai_usage_daily"].rows == [spent]
+    else:
+        assert receipt.status_code == 404
+        assert db["ai_draft_jobs"].rows == db["ai_usage_daily"].rows == []

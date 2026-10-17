@@ -913,6 +913,24 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         image_estimate_enabled = source_text is None and supports_image_estimate(
             model=getattr(extractor, "model", None), mime_type=mime_type,
         )
+        async def image_admission_refusal(error):
+            # Validation/capacity can race a same-key winner after the first
+            # receipt read. A 400/429 would let the UI clear its pending request;
+            # reconcile the exact command first, including fingerprint conflicts.
+            if body.idempotency_key:
+                previous = await _create_receipt(user, body.idempotency_key)
+                if previous:
+                    return _create_replay(previous, fingerprint)
+                # Absence is not a durable negative receipt: a concurrent winner
+                # may appear after this read. Keep the UI's request identity held.
+                raise HTTPException(error.status_code, {
+                    "code": "image_admission_requires_reconciliation",
+                    "message": f"{error.detail}. This image attempt stopped before extraction. Check the retained request receipt before retrying.",
+                    "reason": error.detail,
+                    "provider_started_by_this_attempt": False,
+                })
+            raise error
+
         usage_estimate = _estimate_ai_usage(source_text=source_text, source_doc=source_doc)
         if image_estimate_enabled:
             # Binary encoding length is not an image-token estimate. This lower
@@ -927,11 +945,9 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 estimate=usage_estimate,
                 config=budget_config,
             )
-        except HTTPException:
-            if image_estimate_enabled and body.idempotency_key:
-                previous = await _create_receipt(user, body.idempotency_key)
-                if previous:
-                    return _create_replay(previous, fingerprint)
+        except HTTPException as exc:
+            if image_estimate_enabled:
+                return await image_admission_refusal(exc)
             raise
         if image_estimate_enabled:
             # Read/verify before claiming a new job. Same-key concurrent reads are
@@ -944,11 +960,11 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 stored = storage_client.read_bytes(
                     key=source_doc["storage_key"], mime_type=mime_type, max_bytes=declared_size,
                 )
-            except ValueError as exc:
-                raise HTTPException(400, "Uploaded image exceeds its confirmed size") from exc
+            except ValueError:
+                return await image_admission_refusal(HTTPException(400, "Uploaded image exceeds its confirmed size"))
             file_bytes = stored.bytes_value
             if len(file_bytes) != declared_size or stored.mime_type != mime_type:
-                raise HTTPException(400, "Uploaded image does not match its confirmed size or type")
+                return await image_admission_refusal(HTTPException(400, "Uploaded image does not match its confirmed size or type"))
             try:
                 validate_ai_source(source_type=body.source_type, mime_type=mime_type, byte_size=len(file_bytes))
                 usage_estimate = estimate_image_usage(
@@ -956,19 +972,13 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                     request_text=image_request_text(body.source_type, body.prompt or body.requested_output),
                     output_token_budget=AI_OUTPUT_TOKEN_BUDGET,
                 )
-            except ValueError as exc:
-                raise HTTPException(400, "Uploaded image could not be verified for extraction") from exc
+            except ValueError:
+                return await image_admission_refusal(HTTPException(400, "Uploaded image could not be verified for extraction"))
             usage = await _load_ai_usage(db, barn_id=barn_id, date_key=_today_key())
             try:
                 _check_ai_budget_capacity(usage=usage, estimate=usage_estimate, config=_ai_budget_config())
-            except HTTPException:
-                # Another same-key request may have won while bytes were read.
-                # Reconcile its exact receipt rather than charge or reject again.
-                if body.idempotency_key:
-                    previous = await _create_receipt(user, body.idempotency_key)
-                    if previous:
-                        return _create_replay(previous, fingerprint)
-                raise
+            except HTTPException as exc:
+                return await image_admission_refusal(exc)
             job["usage_estimate"] = usage_estimate
         try:
             await db[AI_JOB_COLLECTION].insert_one(job)

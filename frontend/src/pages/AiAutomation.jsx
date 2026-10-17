@@ -636,10 +636,13 @@ function AiWorkspace({ recoveryUser }) {
       return true;
     } catch (err) {
       if (!current()) return false;
-      // A conflict can name a durable command, so never clear it as a generic
-      // 4xx denial. Other validation/authorization denials happen before claim.
-      if (!jobAttempted || [400, 401, 403, 404, 422, 429].includes(err?.response?.status)) setPendingCreate(null);
+      // A conflict can name a durable command. Image admission also cannot prove
+      // no concurrent same-key winner merely from an absent receipt read.
       const detail = err?.response?.data?.detail;
+      const heldImageAdmission = jobAttempted && [400, 429].includes(err?.response?.status)
+        && detail?.code === "image_admission_requires_reconciliation";
+      if (!jobAttempted || ([400, 401, 403, 404, 422, 429].includes(err?.response?.status) && !heldImageAdmission)) setPendingCreate(null);
+      if (heldImageAdmission) setCreateCheckMessage(detail.message);
       toast.error(acknowledged ? "The extraction was created. Refresh the review list; do not create it again." : (typeof detail === "string" ? detail : detail?.message) || err?.message || "Could not create draft extraction.");
       return acknowledged;
     } finally {
