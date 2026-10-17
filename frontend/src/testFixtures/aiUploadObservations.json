@@ -1,0 +1,201 @@
+{
+  "photo": {
+    "source_type": "photo_inventory",
+    "draft_result": {
+      "draft_only": true,
+      "review_required": true,
+      "source_category": "photo_inventory",
+      "review_summary": null,
+      "confidence": null,
+      "missing_information": [
+        "Contents of the green container on the shelf",
+        "Ownership of the saddle",
+        "Exact storage location names",
+        "Total stock quantities beyond visible items"
+      ],
+      "room_or_area": null,
+      "visible_storage_state": null,
+      "visible_inventory_categories": [
+        "tack",
+        "feed",
+        "storage"
+      ],
+      "visible_count_estimates": [
+        {
+          "item_name": "English saddle",
+          "category": "tack",
+          "quantity": 1,
+          "unit": "piece"
+        },
+        {
+          "item_name": "hay bale",
+          "category": "feed",
+          "quantity": 2,
+          "unit": "bales"
+        },
+        {
+          "item_name": "green container",
+          "category": "storage",
+          "quantity": 1,
+          "unit": "container"
+        }
+      ],
+      "draft_inventory_candidates": [
+        {
+          "item_name": "English saddle",
+          "category": "tack",
+          "quantity": 1,
+          "unit": "piece",
+          "storage_location": "wall saddle rack",
+          "horse_or_barn_assignment": null,
+          "source_confidence": "high",
+          "review_status": "needs_review",
+          "reorder_candidate": null,
+          "notes": []
+        },
+        {
+          "item_name": "hay bale",
+          "category": "feed",
+          "quantity": 2,
+          "unit": "bales",
+          "storage_location": "floor",
+          "horse_or_barn_assignment": null,
+          "source_confidence": "high",
+          "review_status": "needs_review",
+          "reorder_candidate": null,
+          "notes": []
+        },
+        {
+          "item_name": "green container",
+          "category": "storage",
+          "quantity": 1,
+          "unit": "container",
+          "storage_location": "wall shelf",
+          "horse_or_barn_assignment": null,
+          "source_confidence": "medium",
+          "review_status": "needs_review",
+          "reorder_candidate": null,
+          "notes": [
+            "Contents and quantity unknown due to opaque container"
+          ]
+        }
+      ],
+      "organization_or_reorder_suggestions": [],
+      "not_counted_or_uncertain": [
+        "Contents of green container"
+      ],
+      "review_questions": [
+        "What is the content of the green container on the shelf?",
+        "Is the saddle assigned to a specific horse or barn area?",
+        "Are there additional quantities of these items not visible in the photo?"
+      ],
+      "blocked_actions": [
+        "official_record_save",
+        "ai_autonomous_mutation",
+        "inventory_record_create"
+      ]
+    }
+  },
+  "pdf": {
+    "source_type": "invoice",
+    "draft_result": {
+      "draft_only": true,
+      "review_required": true,
+      "source_category": "invoice",
+      "review_summary": null,
+      "confidence": null,
+      "missing_information": [
+        "payment processor or bank evidence",
+        "storage location",
+        "current barn stock quantity"
+      ],
+      "vendor_or_provider": "Audit Supply Depot",
+      "document_type": "synthetic audit document",
+      "order_date": "2026-10-16",
+      "merchant_order_reference": "TASK4-UPLOAD-PDF-20261016",
+      "line_items": [
+        {
+          "item_name": "Synthetic tack sponge",
+          "quantity": 1,
+          "unit_price": 8,
+          "total_price": 8,
+          "currency": "USD"
+        }
+      ],
+      "draft_inventory_candidates": [
+        {
+          "item_name": "Synthetic tack sponge",
+          "category": null,
+          "quantity": 1,
+          "unit": null,
+          "storage_location": null,
+          "horse_or_barn_assignment": null,
+          "source_confidence": null,
+          "review_status": "needs_review",
+          "reorder_candidate": null,
+          "notes": [
+            "Receipt quantity is not current barn stock",
+            "Storage location not provided"
+          ]
+        }
+      ],
+      "draft_service_history_candidates": [],
+      "draft_invoice_candidates": [
+        {
+          "vendor_or_provider": "Audit Supply Depot",
+          "invoice_or_order_reference": "TASK4-UPLOAD-PDF-20261016",
+          "invoice_date": "2026-10-16",
+          "subtotal": 8,
+          "tax": null,
+          "total": 8,
+          "payment_status_candidate": "review_required",
+          "review_status": "needs_review",
+          "source_confidence": null,
+          "notes": [
+            "Payment status unknown; no processor or bank evidence supplied"
+          ]
+        }
+      ],
+      "draft_expense_candidates": [],
+      "draft_payment_status_candidate": {
+        "status": "review_required",
+        "basis": [
+          "Payment status unknown",
+          "No processor or bank evidence supplied"
+        ],
+        "official_payment_status_change_allowed": false
+      },
+      "draft_payment_review": {
+        "candidate_status": "review_required",
+        "confidence": null,
+        "basis": [
+          "No payment evidence",
+          "Payment status unknown"
+        ],
+        "matched_processor_event": null,
+        "matched_manual_payment_record": null,
+        "requires_human_confirmation": true,
+        "official_payment_status_change_allowed": false,
+        "invoice_finalization_allowed": false,
+        "subscription_entitlement_change_allowed": false
+      },
+      "draft_reconciliation_questions": [],
+      "review_questions": [],
+      "blocked_actions": [
+        "official_record_save",
+        "ai_autonomous_mutation",
+        "inventory_record_create",
+        "payment_status_change",
+        "invoice_finalization",
+        "charge_money",
+        "refund_or_credit",
+        "subscription_entitlement_change"
+      ],
+      "extraction_status": "draft_ready",
+      "fallback_used": null,
+      "attempted_methods": [
+        "openai_file"
+      ]
+    }
+  }
+}

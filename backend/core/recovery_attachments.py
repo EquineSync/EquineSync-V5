@@ -25,6 +25,10 @@ async def owned(db, user, draft_id):
     _, keys, _ = configuration()
     row = await RecoveryStore(db)._owned(draft_id, user)
     require_current_policy(row)
+    if row.get('adapter') == 'invoice_composer':
+        from core.billing_access import STAFF_ROLES
+        if user.get('role') not in STAFF_ROLES:
+            fail(403, 'attachment_unavailable', 'Invoice draft-preparation permission does not include attachments.')
     # Includes editable references and current subject access before key use.
     await RecoveryStore(db)._response(row, user, keys)
     return row, _unwrap(row, keys)

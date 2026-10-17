@@ -642,6 +642,13 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_CARE_REMINDERS", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_care_reminders_loop())
 
+        # Prospective AI workflow cancellation cleanup only. Durable bounded
+        # File journals survive restart; this never resumes generation or saves.
+        from core.ai_workflow_cleanup import enabled as workflow_cleanup_enabled, consume as consume_workflow_cleanup
+        if workflow_cleanup_enabled():
+            from services.ai_draft_extractor import OpenAIDraftExtractor
+            asyncio.create_task(consume_workflow_cleanup(db, OpenAIDraftExtractor()))
+
         # ---------- FD-2026-09-28-38 item 5: recurring provider invoices and reminders ----------
         async def _provider_invoice_automation_loop():
             await asyncio.sleep(25 * 60)

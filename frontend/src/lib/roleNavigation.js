@@ -327,6 +327,9 @@ export const getRoleNavigation = (user) => {
     nav = [...nav, { label: "Business", items: [item("/billing", "Billing", "billing")] }];
   }
   if (!isMinorAccount(user)) {
+    if (user?.billing_capabilities?.draft_invoices === true && !user?.billing_capabilities?.manage_invoices) {
+      nav = [...nav, { label: "Preparation", items: [item("/billing/drafts", "Invoice drafts", "billing")] }];
+    }
     if (user?.billing_capabilities?.trainer_agreements) {
       const sectionLabel = user?.role === "trainer" ? "Program" : "Personal";
       const agreementEntry = item("/billing/trainer-agreements", "Trainer agreements", "documents");

@@ -222,6 +222,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     "email": user.get("email"),
                     "business_type": body.business_type,
                     "metadata": {"equinesync_user_id": str(user.get("id") or "")},
+                    # Platform destination charges require transfers on the payee.
+                    "capabilities": {"transfers": {"requested": True}},
                 })
             except stripe.StripeError as exc:
                 # The live account has to be enabled as a Stripe Connect platform
