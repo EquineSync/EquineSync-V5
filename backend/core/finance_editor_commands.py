@@ -201,7 +201,8 @@ def _register_action(router, db, get_current_user, adapter, action, route):
         if 'request' in params: kwargs['request'] = request
         if 'user' in params: kwargs['user'] = user
         request.state.editor_request_id = request_id
-        proof_token = CURRENT_COMMAND.set({"request_id": request_id, "actor_id": user["id"], "adapter": adapter, "action": action})
+        proof_token = CURRENT_COMMAND.set({"request_id": request_id, "actor_id": user["id"], "adapter": adapter, "action": action,
+            "base_version": base_version, "source_version": context.get("source_version")})
         token = EXPECTED_SOURCE.set(parsed._source_records)
         try:
             result = await route.endpoint(**kwargs)

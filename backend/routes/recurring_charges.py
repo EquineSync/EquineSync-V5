@@ -950,6 +950,10 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                 continue
             doc[invoice_documents.REFERENCE] = await invoice_documents.freeze(
                 db, doc, actor_id=user["id"], command_id=f"recurring:{rc['id']}:{period_key}")
+            from core import financial_evidence as evidence
+            from core.billing_projection import cents
+            doc['creation_evidence'] = evidence.envelope(doc, action='invoice.recurring_created', operation_id=f"recurring:{rc['id']}:{period_key}", user=user,
+                amount_cents=cents(total), effective_at=doc['created_at'], state='completed')
             try:
                 await db.invoices.insert_one(doc)
             except DuplicateKeyError:

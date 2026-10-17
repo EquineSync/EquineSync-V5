@@ -198,7 +198,8 @@ def project_invoice(row, *, linked_credit=False, duplicate=False):
 def project_rows(rows, *, linked_credit_ids=()):
     """Stable IDs must not count twice. Missing historical IDs stay isolated."""
     counts = Counter((r.get("barn_id", "primary"), r["id"]) for r in rows if r.get("id"))
-    return [{**row, "financial_projection": project_invoice(
+    from core.financial_evidence import public_invoice
+    return [{**public_invoice(row), "financial_projection": project_invoice(
         row, linked_credit=(row.get("barn_id", "primary"), row.get("id")) in linked_credit_ids,
         duplicate=bool(row.get("id") and counts[(row.get("barn_id", "primary"), row["id"])] > 1),
     )} for row in rows]
