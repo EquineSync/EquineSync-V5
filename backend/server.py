@@ -85,6 +85,7 @@ from routes.horse_feed import build_router as build_horse_feed_router
 from routes.subscriptions import build_router as build_subscriptions_router
 from routes.subscription_emails import build_router as build_subscription_emails_router
 from routes.store_subscriptions_webhook import build_router as build_store_subscriptions_webhook_router
+from routes.invoice_email_webhook import build_router as build_invoice_email_webhook_router
 from routes.admin_billing import build_router as build_admin_billing_router
 from routes.admin_billing_actions import build_router as build_admin_billing_actions_router
 from routes.retention import build_router as build_retention_router
@@ -604,6 +605,10 @@ api_router.include_router(build_provider_practices_router(
 api_router.include_router(build_barn_invoice_payments_router(
     db=db,
 ), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
+
+# Provider-authenticated raw-body endpoint; never uses a caller-supplied tenant.
+# Its dedicated signing secret is required even in local/test environments.
+api_router.include_router(build_invoice_email_webhook_router(db=db))
 
 # Phase 15.D — manual trigger for the subscription-email dispatcher.
 api_router.include_router(build_subscription_emails_router(
