@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, StrictInt, field_validator
 
 from core.onboarding_import_kinds import (
     DEFERRED_IMPORT_KINDS,
@@ -153,6 +153,14 @@ class CsvCommitBody(BaseModel):
     reviewed: bool = False
     retry_batch_id: Optional[str] = None
     retry_indexes: Optional[List[int]] = None
+    selected_indexes: Optional[List[StrictInt]] = None
+
+    @field_validator("selected_indexes")
+    @classmethod
+    def explicit_selection_is_not_null(cls, value):
+        if value is None:
+            raise ValueError("Explicit row selection cannot be null.")
+        return value
 
 
 def _now_utc() -> datetime:
@@ -651,6 +659,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 "row_reviews": [],
             }
         retry_indexes = None
+        source_indexes = list(range(len(rows)))
         if body.retry_batch_id:
             await commands.require_action(db, user, "csv-" + kind)
             previous = await csv_receipts.view(db, user, kind, body.retry_batch_id, spec.collection)
@@ -658,6 +667,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 raise HTTPException(409, "Keep the original row order and count when correcting an import; only failed or untouched rows will be retried.")
             retry_indexes = [row["index"] for row in previous["rows"] if row["state"] in {"error", "not_started"}]
             rows = [rows[previous["source_indexes"][index]] for index in retry_indexes]
+            source_indexes = [previous["source_indexes"][index] for index in retry_indexes]
         # Read-only: the context is lookups and duplicate keys; nothing is written here.
         ctx = await load_import_context(db, user, spec, rows, _import_settings())
         review = review_rows(spec, rows, ctx)
@@ -672,6 +682,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             "review_required": True,
             "source_version": commands.version({"kind": kind, "rows": rows}),
             "retry_batch_id": body.retry_batch_id, "retry_indexes": retry_indexes,
+            "source_indexes": source_indexes,
             **review,
         }
 
@@ -701,7 +712,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         ctx = await load_import_context(db, user, spec, rows, _import_settings())
         await commands.require_action(db, user, "csv-" + kind)
         result = await csv_receipts.run(db, user, kind, rows, spec, ctx,
-            retry_batch_id=body.retry_batch_id, retry_indexes=body.retry_indexes)
+            retry_batch_id=body.retry_batch_id, retry_indexes=body.retry_indexes, selected_indexes=body.selected_indexes)
         created, skipped, held, errors = (result[key] for key in ("created", "skipped", "held", "errors"))
         await audit.record(
             action="onboarding.csv_imported", user=user, request=request,
@@ -734,7 +745,10 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         claim = await db[commands.COLLECTION].find_one(commands.scope(user, "csv-" + kind, request_id))
         if not claim or not claim.get("csv_batch_id"): raise HTTPException(404, "Import row results are not yet available.")
         response.headers["Cache-Control"] = "no-store"
-        return await csv_receipts.view(db, user, kind, claim["csv_batch_id"], _import_spec(kind).collection)
+        result = await csv_receipts.view(db, user, kind, claim["csv_batch_id"], _import_spec(kind).collection)
+        if result.get("selected_indexes") != claim.get("csv_selected_indexes"):
+            raise HTTPException(409, "This request does not match the existing import selections. Keep its outcome held.")
+        return result
 
     @router.get("/onboarding/csv-template")
     async def csv_template(kind: str):
@@ -813,6 +827,17 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 raise HTTPException(409, "The reviewed import changed. Preview it again before committing.")
             spec = _import_spec(expected_kind)
             if spec.setup_role_required: require_setup_role(user)
+            indexes = csv_receipts.selected_rows(body.rows, body.selected_indexes)
+            if indexes is not None:
+                batch_id = csv_receipts.batch_identity(user, expected_kind, body.rows, body.retry_batch_id, body.retry_indexes, indexes)
+                # An exact existing batch is receipt-only, even if its successful
+                # row is now a duplicate or has since been edited by the user.
+                existing = await db[csv_receipts.BATCHES].find_one({"_id": batch_id, **csv_receipts.scope(user, expected_kind)})
+                if existing:
+                    csv_receipts.require_same_selection(existing, indexes)
+                else:
+                    ctx = await load_import_context(db, user, spec, body.rows, _import_settings())
+                    csv_receipts.require_ready_selection(spec, body.rows, ctx, indexes)
         return check
 
     async def csv_reconcile(row, user):
@@ -821,12 +846,18 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         except HTTPException as error:
             if error.status_code == 404: return None
             raise
+        # A concurrent command with another selection can lose this file's
+        # batch claim. Its receipt must not acknowledge the winner's effects.
+        if result.get("selected_indexes") != row.get("csv_selected_indexes"):
+            return None
         # The command outcome is the durable partial batch. Individual pending
         # rows remain ineligible for retry; this never repeats an effect.
         return result
 
     def csv_claim(body, user):
-        return {"csv_batch_id": csv_receipts.batch_identity(user, normalize_import_kind(body.kind), body.rows, body.retry_batch_id, body.retry_indexes)}
+        indexes = csv_receipts.selected_rows(body.rows, body.selected_indexes)
+        return {"csv_batch_id": csv_receipts.batch_identity(user, normalize_import_kind(body.kind), body.rows, body.retry_batch_id, body.retry_indexes, indexes),
+                **({"csv_selected_indexes": indexes} if indexes is not None else {})}
 
     for kind in RF3_ACTIVE_IMPORT_KINDS:
         commands.register_command(router, db=db, get_current_user=get_current_user, action="csv-" + kind, model=CsvCommitBody,
