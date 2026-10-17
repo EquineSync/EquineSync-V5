@@ -26,7 +26,10 @@ class Collection:
 
     def find(self, query, projection):
         self.queries.append(query)
-        rows = [row for row in self.rows if all(row.get(k) == v for k, v in query.items())]
+        def matches(row, conditions):
+            return all(any(matches(row, option) for option in value) if key == "$or"
+                       else row.get(key) == value for key, value in conditions.items())
+        rows = [row for row in self.rows if matches(row, query)]
         async def to_list(length):
             self.lengths.append(length)
             return rows[:length]
@@ -45,6 +48,7 @@ def client(user, rows):
                 setattr(self, key, Collection([]))
             return getattr(self, key)
     db = Store(provider_invoices=Collection([]), trainer_package_purchases=Collection([]), invoices=Collection(rows), barns=Collection([{"id": "barn", "name": "Test facility"}]), barn=Collection([]),
+                         student_profiles=Collection([]), riders=Collection([]),
                          users=Collection([{"id": "trainer", "barn_id": "barn", "full_name": "Training program"}]))
     app = FastAPI()
     app.include_router(build_router(db=db, get_current_user=lambda: user), prefix="/api")
@@ -106,6 +110,25 @@ def test_denied_identity_never_queries_invoices(role, minor):
     c, db = client({"id": "payer", "barn_id": "barn", "role": role, "minor_status": minor}, [invoice()])
     assert c.get("/api/billing/my-summary").status_code == 403
     assert db.invoices.queries == []
+
+
+@pytest.mark.parametrize("collection", ["student_profiles", "riders"])
+def test_linked_self_minor_record_blocks_stale_adult_before_invoice_read(collection):
+    c, db = client({"id": "payer", "barn_id": "barn", "role": "horse_owner", "minor_status": "adult"}, [invoice()])
+    db[collection].rows.append({"id": "self-profile", "user_id": "payer",
+                                "minor_status": "adult", "birthdate": date(date.today().year - 14, 1, 1).isoformat()})
+    assert c.get("/api/billing/my-summary").status_code == 403
+    assert db[collection].queries
+    assert db.invoices.queries == []
+
+
+def test_parent_dependent_record_is_not_parent_age_evidence():
+    c, db = client({"id": "payer", "barn_id": "barn", "role": "parent", "minor_status": "adult"}, [invoice()])
+    db.student_profiles.rows.append({"id": "child", "guardian_user_id": "payer",
+                                     "user_id": "child-account", "minor_status": "minor_13_to_17"})
+    result = c.get("/api/billing/my-summary")
+    assert result.status_code == 200
+    assert result.json()["groups"][0]["invoice_count"] == 1
 
 
 def test_parent_only_sees_assigned_bills_and_issuer_name():

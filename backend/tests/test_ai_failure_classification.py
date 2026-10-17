@@ -4,6 +4,7 @@ import unittest
 from copy import deepcopy
 from unittest.mock import AsyncMock, patch
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from services.ai_draft_extractor import OpenAIDraftExtractor, AIProviderResultNotReady
 from routes.ai_assistant import _job_projection
@@ -17,23 +18,26 @@ REFUSAL = refused_result()
 REFUSAL["output"][0]["content"][1]["refusal"] = PRIVATE
 CASES = [("provider_refused", REFUSAL), ("provider_incomplete", provider_result("incomplete")), ("provider_output_invalid", {"status": "completed", "output_text": PRIVATE})]
 
+@pytest.mark.parametrize("category,response", CASES, ids=[category for category, _ in CASES])
+def test_exact_categories_reject_valid_shortcut_for_refusal_and_incomplete(category, response):
+    extractor=OpenAIDraftExtractor(api_key="synthetic")
+    with pytest.raises(AIProviderResultNotReady) as caught:
+        extractor._parse_output(deepcopy(response), source_type="photo_inventory")
+    assert getattr(caught.value,"failure_category",None) == category
+    assert PRIVATE not in str(caught.value)
+
+
+@pytest.mark.parametrize("response", [[], {"output": PRIVATE}, {"output":[None]}, {"output":[{"content":[None]}]}, {"output_text":{}}, {"output_text":"[1, 2]"}, {"output_text":'{"broken": '+PRIVATE+'}'}],
+                         ids=["array-envelope", "string-output", "null-message", "null-content", "object-text", "array-text", "broken-json"])
+def test_malformed_envelope_and_structured_output_use_fixed_category(response):
+    extractor=OpenAIDraftExtractor(api_key="synthetic")
+    with pytest.raises(AIProviderResultNotReady) as caught:
+        extractor._parse_output(response,source_type="invoice")
+    assert caught.value.failure_category == "provider_output_invalid"
+    assert PRIVATE not in str(caught.value)
+
+
 class FailureParserTests(unittest.TestCase):
-    def test_exact_categories_reject_valid_shortcut_for_refusal_and_incomplete(self):
-        extractor=OpenAIDraftExtractor(api_key="synthetic")
-        for category, response in CASES:
-            with self.subTest(category=category), self.assertRaises(AIProviderResultNotReady) as caught:
-                extractor._parse_output(deepcopy(response), source_type="photo_inventory")
-            self.assertEqual(getattr(caught.exception,"failure_category",None),category)
-            self.assertNotIn(PRIVATE,str(caught.exception))
-
-    def test_malformed_envelope_and_structured_output_use_fixed_category(self):
-        extractor=OpenAIDraftExtractor(api_key="synthetic")
-        for response in [[], {"output": PRIVATE}, {"output":[None]}, {"output":[{"content":[None]}]}, {"output_text":{}}, {"output_text":"[1, 2]"}, {"output_text":'{"broken": '+PRIVATE+'}'}]:
-            with self.subTest(response=response), self.assertRaises(AIProviderResultNotReady) as caught:
-                extractor._parse_output(response,source_type="invoice")
-            self.assertEqual(caught.exception.failure_category,"provider_output_invalid")
-            self.assertNotIn(PRIVATE,str(caught.exception))
-
     def test_failed_or_unknown_status_is_not_misreported_as_incomplete(self):
         extractor=OpenAIDraftExtractor(api_key="synthetic")
         for response in [provider_result("failed"), provider_result("future_unknown"), {**provider_result(),"error":{"message":PRIVATE}}]:
