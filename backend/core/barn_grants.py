@@ -1,13 +1,15 @@
 """Standing privileges one barn member holds because another granted it
 (FD-2026-10-02-43, items 6 and 8).
 
-Two kinds, one collection (``barn_privilege_grants``):
+Three kinds, one collection (``barn_privilege_grants``):
 
 * ``invoice_authority``: the facility's owner or manager names a staff
   member or a trainer working out of their barn as approved to void, refund,
   credit and mark paid the *facility's* invoices. A trainer always has that
   authority over their own program (the invoices they raised themselves) and
   needs no grant for it. Active when granted; management revokes it.
+* ``invoice_draft_preparation``: management delegates unsent draft preparation
+  only (BA-P11), without issue/send or financial correction authority.
 * ``lesson_cover``: trainer A lets trainer B act on A's lessons and training
   sessions. B must accept before it counts, and either of them (or
   management) can end it at any time.
@@ -129,6 +131,16 @@ async def grant_invoice_authority(db, user: Dict[str, Any], trainer_user_id: str
     return await _create(db, user, kind=INVOICE_AUTHORITY, grantor=user, grantee=person, status="active")
 
 
+async def grant_invoice_draft_preparation(db, user, trainer_user_id):
+    from core import billing_draft_preparation as draft
+    await draft.require_management(db, user)
+    person = await draft.current_adult(db, {**user, "id": trainer_user_id})
+    if person.get("role") not in draft.GRANTEE_ROLES:
+        raise HTTPException(404, "That person is not current staff in this facility")
+    target = await db.users.find_one({"id": trainer_user_id}, {"_id": 0, "id": 1, "full_name": 1})
+    return await _create(db, user, kind=draft.KIND, grantor=user, grantee=target, status="active")
+
+
 async def offer_lesson_cover(db, user: Dict[str, Any], trainer_user_id: str) -> Dict[str, Any]:
     if barn_scope.role_of(user) != "trainer":
         raise HTTPException(403, "Only a trainer offers cover for their own lessons")
@@ -164,7 +176,10 @@ async def respond(db, user: Dict[str, Any], grant_id: str, *, accept: bool) -> D
 async def revoke(db, user: Dict[str, Any], grant_id: str) -> Dict[str, Any]:
     row = await _load(db, user, grant_id)
     party = user.get("id") in (row.get("grantor_user_id"), row.get("grantee_user_id"))
-    if row.get("kind") == INVOICE_AUTHORITY:
+    if row.get("kind") == "invoice_draft_preparation":
+        from core.billing_draft_preparation import require_management
+        await require_management(db, user)
+    if row.get("kind") in {INVOICE_AUTHORITY, "invoice_draft_preparation"}:
         allowed = barn_scope.is_barn_management(user)
     else:
         allowed = party or barn_scope.is_barn_management(user)
@@ -190,6 +205,8 @@ async def list_for(db, user: Dict[str, Any]) -> Dict[str, Any]:
                                 {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1}).to_list(300)
     trainers = [p for p in staff if p.get("role") == "trainer"]
     return {
+        "invoice_draft_preparation": [r for r in rows if r.get("kind") == "invoice_draft_preparation"],
+        "can_grant_invoice_draft_preparation": management,
         "invoice_authority": [r for r in rows if r.get("kind") == INVOICE_AUTHORITY],
         "lesson_cover": [r for r in rows if r.get("kind") == LESSON_COVER],
         "trainers": [{"id": t["id"], "full_name": _name(t)} for t in trainers if t.get("id") != user.get("id")],

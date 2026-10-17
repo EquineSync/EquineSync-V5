@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from core import automation_visibility as automation_access
 from core import minor_communication as minor_comms
-from core.permissions import ADMIN_ROLES, STAFF_ROLES, can, require_capability, require_permission
+from core.permissions import ADMIN_ROLES, STAFF_ROLES, STAFF_ASSIGNMENT_TARGET_ROLES, can, require_capability, require_permission
 from core import launch_migrations
 from core import barn_scope, billing_access, invoice_aging
 from storage import build_key, get_provider, validate_upload
@@ -1409,7 +1409,7 @@ async def _staff_user_lookup(db, user: Dict[str, Any], staff_user_id: Optional[s
         {
             "id": staff_user_id,
             "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
-            "role": {"$in": sorted(STAFF_ROLES)},
+            "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)},
         },
         {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1},
     )
@@ -1608,7 +1608,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         rows = await db.users.find(
             {
                 "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
-                "role": {"$in": sorted(STAFF_ROLES)},
+                "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)},
             },
             {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1},
         ).sort("full_name", 1).to_list(500)

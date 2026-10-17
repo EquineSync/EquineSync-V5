@@ -19,6 +19,7 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), warn
 
 const owner = { id: "owner-1", full_name: "Olive Owner", role: "horse_owner" };
 let payerResponse;
+let quickItems;
 const deferred = () => { let resolve; const promise = new Promise((done) => { resolve = done; }); return { promise, resolve }; };
 const openForm = async () => {
   render(<MemoryRouter><Billing /></MemoryRouter>);
@@ -35,10 +36,12 @@ const expectSubmissionBlocked = () => {
 beforeEach(() => {
   useProtectedDraft.mockImplementation(readyRecovery);
   payerResponse = () => Promise.resolve({ data: [owner] });
+  quickItems = [];
   api.get.mockReset(); api.post.mockReset();
   api.get.mockImplementation((url) => {
     if (url === "/invoices/payers") return payerResponse();
     if (url === "/horses") return Promise.resolve({ data: [{ id: "horse-1", name: "Bella", owner_id: owner.id }] });
+    if (url === "/invoices/quick-items") return Promise.resolve({ data: quickItems });
     return Promise.resolve({ data: [] });
   });
   api.post.mockResolvedValue({ data: { id: "invoice-1", invoice_number: "INV-1" } });
@@ -93,6 +96,7 @@ test("a successful empty list explains existing eligibility requirements and can
 });
 
 test("refresh failure and retry preserve the selected payer, horse, raw line, dates and notes", async () => {
+  quickItems = [{ id: "catalog-board", description: "Catalogue board", unit_amount: 600 }];
   await openForm();
   await userEvent.selectOptions(picker(), owner.id);
   await userEvent.selectOptions(screen.getByTestId("new-invoice-horse"), "horse-1");
@@ -106,6 +110,8 @@ test("refresh failure and retry preserve the selected payer, horse, raw line, da
   payerResponse = () => Promise.reject(new Error("offline"));
   await userEvent.click(screen.getByTestId("new-invoice-toggle"));
   await screen.findByText(/Could not load eligible payers/);
+  await userEvent.click(screen.getByTestId("quick-add-toggle"));
+  await userEvent.click(await screen.findByTestId("quick-item-catalog-board"));
   const assertRetained = () => {
     expect(picker()).toHaveValue(owner.id);
     expect(screen.getByTestId("new-invoice-horse")).toHaveValue("horse-1");
@@ -115,14 +121,18 @@ test("refresh failure and retry preserve the selected payer, horse, raw line, da
     expect(screen.getByTestId("new-invoice-line-quantity-0")).toHaveValue("1.");
     expect(screen.getByTestId("new-invoice-line-amount-0")).toHaveValue("12.");
     expect(screen.getByTestId("new-invoice-notes")).toHaveValue("Retain this draft");
+    expect(screen.getByTestId("quick-item-catalog-board")).toBeChecked();
   };
   assertRetained(); expectSubmissionBlocked();
   expect(within(picker()).getByRole("option", { name: "Saved payer selection (not currently available)" })).toBeDisabled();
   const retry = deferred(); payerResponse = () => retry.promise;
+  const optionReads = () => api.get.mock.calls.filter(([url]) => ["/horses", "/invoices/quick-items"].includes(url)).length;
+  const readsBeforeRetry = optionReads();
   await userEvent.click(screen.getByRole("button", { name: "Retry payer list" }));
   expect(picker()).toBeDisabled(); assertRetained();
   await act(async () => retry.resolve({ data: [owner] }));
   assertRetained(); expect(picker()).toBeEnabled();
+  expect(optionReads()).toBe(readsBeforeRetry);
   await userEvent.click(screen.getByTestId("new-invoice-submit"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({
     owner_id: owner.id, horse_id: "horse-1", issue_date: "2026-10-16", due_date: "2026-11-02", notes: "Retain this draft",

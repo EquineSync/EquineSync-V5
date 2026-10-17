@@ -1395,26 +1395,74 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def invoice_payers(user=Depends(get_current_user)):
         return await br.payer_choices(db, user)
 
+    @router.get("/billing/drafts/options")
+    async def invoice_draft_options(response: Response, user=Depends(get_current_user)):
+        from core import billing_draft_preparation as draft
+        await draft.require(db, user)
+        response.headers["Cache-Control"] = "no-store, private"
+        payers = await br.payer_choices(db, user, draft_only=True)
+        owners = [p["id"] for p in payers if not p.get("payer_assignment_id")]
+        assigned = [p["horse_id"] for p in payers if p.get("horse_id")]
+        horses = await db.horses.find(barn_filter(user, {"$or": [{"owner_id": {"$in": owners}}, {"id": {"$in": assigned}}],
+            "status": {"$nin": ["deleted", "inactive", "archived"]}, "deleted_at": None}),
+            {"_id": 0, "id": 1, "name": 1, "owner_id": 1}).to_list(length=500)
+        items = await _catalog_rows(user, include_inactive=False)
+        items = [{k: v for k, v in row.items() if k in {"id", "description", "unit_amount", "billing_kind", "category", "active"}} for row in items]
+        await draft.require(db, user)
+        return {"payers": payers, "horses": horses, "quick_items": items}
+
+    @router.get("/billing/drafts")
+    async def own_invoice_drafts(response: Response, user=Depends(get_current_user)):
+        from core import billing_draft_preparation as draft
+        await draft.require(db, user)
+        response.headers["Cache-Control"] = "no-store, private"
+        rows = await db.invoices.find(barn_filter(user, {"created_by_user_id": user["id"], "status": "draft",
+            "issuer_kind": {"$ne": "trainer_program"}, "trainer_program_id": None}), {"_id": 0}).sort("created_at", -1).to_list(length=300)
+        result = []
+        for row in rows:
+            try:
+                await draft.validate_payer(db, user, row)
+                view = draft.project(user, row)
+                payer = await db.users.find_one({"id": row["owner_id"]}, {"_id": 0, "full_name": 1})
+                horse = await db.horses.find_one(barn_filter(user, {"id": row.get("horse_id")}), {"_id": 0, "name": 1}) if row.get("horse_id") else None
+                result.append({**view, "owner_name": (payer or {}).get("full_name"), "horse_name": (horse or {}).get("name")})
+            except HTTPException:
+                continue  # Current subject access is required even for one's old draft.
+        await draft.require(db, user)
+        return result
+
     @router.get("/invoices/create-receipts/{request_id}")
-    async def create_receipt(request_id: str, user=Depends(get_current_user)):
+    async def create_receipt(request_id: str, response: Response, user=Depends(get_current_user)):
+        response.headers["Cache-Control"] = "no-store, private"
         billing_access.require_not_minor(user)
-        if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
-            raise HTTPException(403, "Barn staff only")
-        return await lookup_receipt(db, user, request_id)
+        from core import billing_draft_preparation as draft
+        delegated = user.get("role") not in _FEE_PREVIEW_STAFF_ROLES
+        if delegated:
+            await draft.require(db, user)
+        result = await lookup_receipt(db, user, request_id)
+        if delegated:
+            await draft.require(db, user)
+            if result.get("invoice"):
+                await draft.validate_payer(db, user, result["invoice"])
+                result = {**result, "invoice": draft.project(user, result["invoice"])}
+        return result
 
     @router.post("/invoices")
     async def create_invoice(body: InvoiceIn, request: Request, user=Depends(get_current_user)):
-        # Audit finding 10 (2 Oct 2026): any barn member could create an open
-        # invoice addressed to any owner. Staff only, as Send already is.
-        if user.get("role") not in _FEE_PREVIEW_STAFF_ROLES:
-            raise HTTPException(403, "Barn staff only")
+        from core import billing_draft_preparation as draft
+        delegated = user.get("role") not in _FEE_PREVIEW_STAFF_ROLES
+        if delegated:
+            await draft.require(db, user)
+            if body.status != "draft" or body.attachment_refs:
+                raise HTTPException(403, "Draft preparation cannot issue invoices or add attachments")
         if body.status not in _VALID_STATUS:
             raise HTTPException(422, f"Invalid status; must be one of {sorted(_VALID_STATUS)}")
         items, subtotal, discount, tax_rate, tax_amount, total = _compute_invoice(body)
         billing_access.require_not_minor(user)
         binding = body.model_dump()
         if body.payer_assignment_id:
-            br.require_issuer(user)
+            if not delegated:
+                br.require_issuer(user)
             await br.resolve_assignment(db, user, binding, service_date=body.issue_date or _today_iso())
         elif body.payer_assignment_version is not None:
             raise HTTPException(409, "Billing responsibility is incomplete")
@@ -1435,7 +1483,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if body.status != "draft" and user.get("role") != "trainer" and not prior_creation:
             first_basis = await invoice_aging.reviewed_basis(db, user.get("barn_id") or "primary", body.aging_basis_version)
 
+        if delegated:
+            await draft.validate_payer(db, user, {**binding, "issue_date": body.issue_date or _today_iso()})
+
         async def create_document(*, invoice_id, receipt_key, payload_hash):
+            if delegated:
+                await draft.require(db, user)
+                await draft.validate_payer(db, user, {**binding, "issue_date": body.issue_date or _today_iso()})
             invoice_id = invoice_id or new_id()
             barn_id_for_number = (user.get("barn_id") or "primary")
             doc = {
@@ -1482,6 +1536,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 if current_recipient.get("role") not in billing_access.PAYER_ROLES:
                     raise HTTPException(409, "Billing responsibility changed before invoice creation")
             await invoice_attachments.prepare(db, user, doc, [r.model_dump() for r in body.attachment_refs])
+            if delegated:
+                await draft.require(db, user)
+                await draft.validate_payer(db, user, doc)
             await db.invoices.insert_one(doc)
             await audit.record(
                 action="invoice.created", user=user, request=request,
@@ -1503,7 +1560,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             canonical.pop("aging_basis_version", None)
         if not body.attachment_refs:
             canonical.pop("attachment_refs", None)  # Preserve existing request receipt hashes.
-        return await create_or_replay(db, user, body.request_id, canonical, create_document)
+        if delegated:
+            await draft.require(db, user)
+        result = await create_or_replay(db, user, body.request_id, canonical, create_document)
+        if delegated:
+            await draft.require(db, user)
+            await draft.validate_payer(db, user, result)
+            return draft.project(user, result)
+        return result
 
     @router.post("/invoices/{invoice_id}/pay")
     async def pay_invoice(invoice_id: str, request: Request, user=Depends(get_current_user)):

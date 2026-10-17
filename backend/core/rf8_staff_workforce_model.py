@@ -95,7 +95,7 @@ def build_rf8_staff_workforce_model(root: Path = ROOT) -> Dict[str, object]:
                     '"/staff-portal/staff-directory",',
                     'require_capability("staff:read", get_current_user)',
                     'require_permission(user, "staff:read")',
-                    '"role": {"$in": sorted(STAFF_ROLES)}',
+                    '"role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)}',
                     '"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1',
                 ],
             )
