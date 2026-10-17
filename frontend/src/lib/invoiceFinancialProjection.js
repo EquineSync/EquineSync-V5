@@ -27,3 +27,31 @@ export function invoiceFinancialProjection(inv) {
 }
 
 export const invoiceMoney = (amount) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(amount / 100);
+
+// Gross recorded payments, not invoice face values, credits, net revenue or
+// provider settlement. A list projection cannot establish lifetime coverage.
+export function recordedPaymentSummary(invoices) {
+  const rows = invoices.filter((invoice) => !["draft", "credit"].includes(invoice.status));
+  const identities = new Map();
+  const identity = (invoice) => JSON.stringify([invoice.barn_id || "primary", invoice.id]);
+  rows.forEach((invoice) => identities.set(identity(invoice), (identities.get(identity(invoice)) || 0) + 1));
+  const summary = { payments: 0, refunds: 0, returns: 0, knownCount: 0, reviewCount: 0, overflow: false };
+  for (const invoice of rows) {
+    const p = invoiceFinancialProjection(invoice);
+    const values = [p?.recorded_payment_cents, p?.recorded_refund_cents, p?.recorded_return_cents];
+    if (!invoice.id || identities.get(identity(invoice)) !== 1 || !p || p.collection_hold ||
+        !["payable", "history", "zero_balance"].includes(p.state) ||
+        p.payment_basis !== "issuer_reviewed_allocation_ledger" || !values.every(cents) ||
+        !Number.isSafeInteger(values[1] + values[2]) || values[1] + values[2] > values[0]) {
+      summary.reviewCount += 1;
+      continue;
+    }
+    summary.knownCount += 1;
+    for (const [index, key] of ["payments", "refunds", "returns"].entries()) {
+      if (!Number.isSafeInteger(summary[key] + values[index])) summary.overflow = true;
+      else summary[key] += values[index];
+    }
+  }
+  if (summary.overflow) summary.payments = summary.refunds = summary.returns = null;
+  return summary;
+}
