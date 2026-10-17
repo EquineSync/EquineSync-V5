@@ -81,4 +81,6 @@ def test_ci_configuration_is_labeled_test_not_production():
 
     assert "APP_ENV: test" in workflow
     assert "RATE_LIMIT_ENABLED: 'false'" in workflow
-    assert "image: mongo:7" in workflow
+    assert "--publish 127.0.0.1:27017:27017 mongo:7" in workflow
+    assert "--replSet equinesyncCI --bind_ip_all" in workflow
+    assert "python backend/scripts/ci_mongo_replica.py" in workflow
