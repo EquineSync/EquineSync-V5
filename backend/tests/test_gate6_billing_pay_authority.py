@@ -203,6 +203,14 @@ def test_gate6_admin_and_manager_must_use_reviewed_payment_evidence(client, isol
 
 def test_invoice_create_writes_minimal_audit_record(client, isolated_app_database):
     _seed_billing_authority_fixture(isolated_app_database)
+    basis = client.get(
+        "/api/billing/aging-basis",
+        headers=_auth_headers("billing_admin", "admin"),
+    )
+    assert basis.status_code == 200, basis.text
+    basis_version = basis.json()["basis_version"]
+    assert isinstance(basis_version, str) and len(basis_version) == 64
+    assert set(basis_version) <= set("0123456789abcdef")
 
     response = client.post(
         "/api/invoices",
@@ -217,6 +225,7 @@ def test_invoice_create_writes_minimal_audit_record(client, isolated_app_databas
             "tax_rate": 10,
             "total": 99999,
             "due_date": "2026-09-30",
+            "aging_basis_version": basis_version,
         },
     )
 

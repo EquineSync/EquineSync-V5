@@ -8,6 +8,7 @@ let mockUser = null;
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../../components/TrustWorkflowPanel", () => () => null);
 jest.mock("../../components/OwnerWellbeingPanel", () => () => null);
+jest.mock("../../components/CompactBillingCard", () => () => null);
 import PersonalDashboard from "./PersonalDashboard";
 
 test("an owner on their own is offered create or join; one in a barn keeps the pending button with no route", () => {

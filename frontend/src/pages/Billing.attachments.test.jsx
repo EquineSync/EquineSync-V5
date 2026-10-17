@@ -20,7 +20,7 @@ jest.mock("../components/BarnCatalogCard", () => () => null);
 jest.mock("../components/BarnRecurringChargesCard", () => () => null);
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() } }));
 
-const today = new Date().toISOString().slice(0, 10);
+const today = new Intl.DateTimeFormat("sv-SE").format(new Date());
 const file = { attachment_id: "file-1", name: "Receipt.pdf", type: "application/pdf", size: 4, sha256: "a".repeat(64), state: "ready" };
 const officialFile = { id: "official-1", name: file.name, type: file.type, size: file.size, sha256: file.sha256 };
 const refs = [{ private_draft_id: "private-1", private_attachment_id: file.attachment_id }];

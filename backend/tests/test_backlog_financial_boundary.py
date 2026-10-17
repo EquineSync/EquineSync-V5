@@ -115,7 +115,7 @@ def test_invalid_expense_is_held_never_zero(bad):
  assert data['expense_rows'][0]['amount_cents'] is None
 
 def test_current_invoice_journal_and_expense_positions_group_by_currency_and_due_date():
- r,_=call('/reports/backlog-dashboard?as_of_date=2026-10-15',rows={'invoices':[invoice(due_date='2026-10-14')],'expenses':[expense(),expense('eur',30,'EUR')]})
+ r,_=call('/reports/backlog-dashboard?as_of_date=2026-10-15',rows={'barns':[{'id':'barn-a','timezone':'America/New_York'}],'invoices':[invoice(due_date='2026-10-14')],'expenses':[expense(),expense('eur',30,'EUR')]})
  data=r.json()['financial'];assert data['status']=='ready';groups={x['currency']:x for x in data['groups']}
  assert groups['USD']['overdue_service_amount_cents']==59500 and groups['EUR']['overdue_service_amount_cents']==0
  assert groups['USD']['remaining_service_amount_cents']==59500 and groups['EUR']['remaining_service_amount_cents']==0
