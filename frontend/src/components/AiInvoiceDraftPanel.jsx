@@ -142,7 +142,7 @@ function Workspace({ onCreated, onOpenDraft, facilityLabel, recordId, onSwitch }
   const start = () => { if (locked || inFlight.current) return null; inFlight.current = true; setBusy(true); setStatus(""); return generation.current; };
   const current = (token) => generation.current === token;
   const finish = (token) => { if (current(token)) { inFlight.current = false; setBusy(false); } };
-  const acceptPreparation = (next, { preserveReviews = false } = {}) => {
+  const acceptPreparation = (next, { preserveReviews = false, deferDraft = false } = {}) => {
     const initialResume = recordId !== "new" && next?.id === recordId && !recovery.restored && !raw.current.scope.owner_id && !Object.keys(raw.current.edits).length;
     if (!next?.id || !next.version || !Array.isArray(next.units) || next.units.length > 20 ||
       (raw.current.preparationId && next.id !== raw.current.preparationId) ||
@@ -150,18 +150,22 @@ function Workspace({ onCreated, onOpenDraft, facilityLabel, recordId, onSwitch }
     setPreparation(next);
     const edits = Object.fromEntries(Object.entries(raw.current.edits).map(([id, line]) => [id, preserveReviews ? line : { ...line, billability_confirmed: false }]));
     next.units.forEach((unit) => { if (!edits[unit.id]) edits[unit.id] = editFor(unit); });
-    put({ ...raw.current, ...(initialResume ? { scope: { ...empty().scope, ...next.scope } } : {}), preparationId: next.id, edits, selected: [] });
+    const nextDraft = { ...raw.current, ...(initialResume ? { scope: { ...empty().scope, ...next.scope } } : {}), preparationId: next.id, edits, selected: [] };
+    if (!deferDraft) put(nextDraft);
     setConfirmed(false);
     if (!preserveReviews) { setReviewed({}); setNeedsRefresh(false); }
+    return nextDraft;
   };
   const applyOutcome = async (data, attempt, token) => {
     if (!current(token)) return;
     if (attempt.action !== "prepare" && (data?.preparation?.id !== raw.current.preparationId ||
       data?.command?.request_id !== attempt.body.request_id || data.command.action !== attempt.action)) throw new Error("Original receipt binding is unavailable");
-    acceptPreparation(data.preparation, { preserveReviews: true });
+    const adopted = acceptPreparation(data.preparation, { preserveReviews: true, deferDraft: true });
     const terminal = attempt.action === "prepare" ? data.preparation.state === "unconfirmed" : ["completed", "partial", "rejected"].includes(data.command.state);
-    if (!terminal) { setStatus("The original request is still unresolved. Check its receipt; no automatic retry or new request is allowed."); return; }
-    const next = { ...raw.current, pendingConfirmation: null };
+    if (!terminal) { put(adopted); setStatus("The original request is still unresolved. Check its receipt; no automatic retry or new request is allowed."); return; }
+    // Publish one terminal private value. Rendering adopted input with the old
+    // pending command first lets autosave queue it behind this explicit write.
+    const next = { ...adopted, pendingConfirmation: null };
     await recovery.preserve(next);
     if (!current(token)) return;
     put(next);

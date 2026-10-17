@@ -453,3 +453,39 @@ test("explicit acknowledged discard from a resumed context returns to the new in
   await waitFor(() => expect(mockRecovery.recordId).toBe("new"));
   expect(mockRecovery.value.preparationId).toBeNull(); expect(api.post).not.toHaveBeenCalled();
 });
+
+test("terminal receipt preservation does not render an intermediate adopted draft with the old pending request", async () => {
+  await prepare();
+  const attempt = { action: "confirm", body: { request_id: "original-confirm", units: { one: hash("e") } } };
+  act(() => mockRecovery.onRestore({ ...mockRecovery.value, pendingConfirmation: attempt }));
+  current = prep([unit("one", { state: "completed", outcome: { state: "completed", invoice_id: "invoice-one", invoice_number: "INV0001" } }), unit("new-unit")]);
+  const get = api.get.getMockImplementation();
+  api.get.mockImplementation(async (path) => path.endsWith("/commands/original-confirm") ? { data: { preparation: clone(current),
+    command: { request_id: attempt.body.request_id, action: "confirm", state: "completed", outcomes: [current.units[0].outcome] } } } : get(path));
+  const preservation = deferred(); mockPreserve.mockReturnValueOnce(preservation.promise);
+  fireEvent.click(screen.getByText("Check original request receipt"));
+  await waitFor(() => expect(mockPreserve.mock.calls.at(-1)[0].pendingConfirmation).toBeNull());
+  // Until the exact terminal value is retained, React must not expose a new
+  // autosave value that reintroduces the old pending command behind that write.
+  expect(mockRecovery.value.edits["new-unit"]).toBeUndefined();
+  expect(mockRecovery.value.pendingConfirmation).toEqual(attempt);
+  await act(async () => preservation.resolve(true));
+  await waitFor(() => expect(mockRecovery.value.pendingConfirmation).toBeNull());
+  expect(mockRecovery.value.edits["new-unit"]).toBeDefined();
+  expect(api.post.mock.calls.filter(([path]) => path.endsWith("/confirm"))).toHaveLength(0);
+});
+
+test("a terminal receipt whose private preservation fails keeps the original request held", async () => {
+  await prepare();
+  const attempt = { action: "confirm", body: { request_id: "original-confirm", units: { one: hash("e") } } };
+  act(() => mockRecovery.onRestore({ ...mockRecovery.value, pendingConfirmation: attempt }));
+  const get = api.get.getMockImplementation();
+  api.get.mockImplementation(async (path) => path.endsWith("/commands/original-confirm") ? { data: { preparation: clone(current),
+    command: { request_id: attempt.body.request_id, action: "confirm", state: "completed", outcomes: [] } } } : get(path));
+  mockPreserve.mockRejectedValueOnce(new Error("Private storage failed"));
+  fireEvent.click(screen.getByText("Check original request receipt"));
+  await screen.findByText(/original receipt is unavailable or unresolved/);
+  expect(mockRecovery.value.pendingConfirmation).toEqual(attempt);
+  expect(screen.getByText("Start another preparation")).toBeDisabled();
+  expect(api.post.mock.calls.filter(([path]) => path.endsWith("/confirm"))).toHaveLength(0);
+});
