@@ -55,3 +55,25 @@ test('legacy notice without safely repeatable provenance offers no repair',async
  await show({last_delivery:{inbox:false,email:{status:'unknown'}}});
  expect(screen.queryByTestId('repair-inbox-notice')).not.toBeInTheDocument();expect(api.post).not.toHaveBeenCalled();
 });
+
+test.each([
+ ['delivered','delivered to the recipient mail server; this does not confirm the invoice was viewed'],
+ ['bounced','recipient mail server rejected it. The issued invoice is unchanged'],
+ ['conflicting','delivery evidence conflicts and needs review'],
+])('current %s provider evidence is visible without a send or read claim',async(status,text)=>{
+ await show({email_delivery:{protocol:'invoice-email-delivery-v1',request_id:'original-request',status}});
+ expect(screen.getByTestId('invoice-notice-notice')).toHaveTextContent(text);
+ expect(api.post).not.toHaveBeenCalled();
+});
+test('an older send delivery event cannot decorate the current send',async()=>{
+ await show({email_delivery:{protocol:'invoice-email-delivery-v1',request_id:'older-request',status:'delivered'}});
+ expect(screen.getByTestId('invoice-notice-notice')).toHaveTextContent('delivery is not confirmed');
+ expect(screen.getByTestId('invoice-notice-notice')).not.toHaveTextContent('delivered to');
+ expect(api.post).not.toHaveBeenCalled();
+});
+test('mixed recipient outcomes retain partial delivery and no recorded view',async()=>{
+ await show({email_delivery:{protocol:'invoice-email-delivery-v1',request_id:'original-request',status:'partial',delivered:1,bounced:1,unknown:1}});
+ expect(screen.getByTestId('invoice-notice-notice')).toHaveTextContent('1 delivered to a mail server, 1 bounced');
+ expect(screen.getByTestId('invoice-notice-notice')).toHaveTextContent('other recipients remain unconfirmed');
+ expect(api.post).not.toHaveBeenCalled();
+});

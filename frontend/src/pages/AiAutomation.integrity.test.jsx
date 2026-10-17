@@ -346,3 +346,40 @@ test.each([400, 429])("keyed image admission %s keeps the exact request and reco
   await waitFor(() => expect(mockRecoveryComplete).toHaveBeenCalledTimes(1));
   expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+
+test("provider timeout receipt holds the original source and request across reload with GET-only checks", async () => {
+  api.post.mockRejectedValue({ response: { status: 502, data: { detail: { code: "provider_outcome_unknown", message: "The provider outcome is unknown." } } } });
+  const view = render(<AiAutomation />);
+  await screen.findByTestId("ai-draft-source-text");
+  await userEvent.type(screen.getByTestId("ai-draft-source-text"), "Private source whose provider outcome is unknown");
+  await userEvent.clear(screen.getByTestId("ai-draft-prompt"));
+  await userEvent.type(screen.getByTestId("ai-draft-prompt"), "Retain this exact review instruction");
+  await userEvent.click(screen.getByTestId("ai-draft-create"));
+  await waitFor(() => expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Check extraction"));
+  const first = api.post.mock.calls[0][1];
+  const saved = JSON.parse(JSON.stringify(mockIntakeOptions.value));
+  expect(saved.pendingCreate.request_id).toBe(first.idempotency_key);
+  expect(saved.sourceText).toBe(first.source_text);
+  expect(saved.prompt).toBe(first.prompt);
+  view.unmount();
+  render(<AiAutomation />);
+  await screen.findByTestId("ai-draft-source-text");
+  act(() => mockIntakeOptions.onRestore(saved));
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.includes("create-receipts/") ? {
+    job: { id: "unknown-job", status: "extraction_outcome_unknown", error_code: "provider_outcome_unknown", draft_result: null },
+  } : { jobs: [] } }));
+  for (let i = 0; i < 2; i += 1) {
+    await userEvent.click(screen.getByTestId("ai-draft-create"));
+    await screen.findByText(/provider may have accepted this request, but its outcome is unknown/);
+    expect(api.get).toHaveBeenCalledWith(`/ai/draft-jobs/create-receipts/${first.idempotency_key}`);
+    expect(mockIntakeOptions.value.pendingCreate.request_id).toBe(first.idempotency_key);
+    expect(screen.getByTestId("ai-draft-source-text")).toHaveValue(first.source_text);
+    expect(screen.getByTestId("ai-draft-source-text")).toBeDisabled();
+    expect(screen.getByTestId("ai-draft-prompt")).toHaveValue(first.prompt);
+    expect(screen.getByTestId("ai-draft-prompt")).toBeDisabled();
+  }
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(mockRecoveryComplete).not.toHaveBeenCalled();
+  expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Check extraction");
+});

@@ -47,13 +47,19 @@ function OutstandingBalance({ summary, testId }) {
   </div>;
 }
 
-export const invoiceNoticeSummary = (delivery) => {
+export const invoiceNoticeSummary = (delivery, evidence) => {
   if (!delivery) return "Notification status unavailable. Check before sending again.";
   const inboxState = delivery.in_app?.status || (delivery.inbox ? 'created' : 'unknown');
   const inbox = ({ created: 'In-app notice created.', pending: 'In-app notice pending confirmation.',
     failed: 'In-app notice failed.', held: 'In-app notice held by recipient rules.',
     unknown: 'In-app notice outcome unknown.' })[inboxState] || 'In-app notice outcome unknown.';
   const email = delivery.email || {};
+  if (evidence?.protocol === 'invoice-email-delivery-v1' && evidence.request_id === delivery.request_id) {
+    if (evidence.status === 'delivered') return `${inbox} Email delivered to the recipient mail server; this does not confirm the invoice was viewed.`;
+    if (evidence.status === 'bounced') return `${inbox} Email bounced: the recipient mail server rejected it. The issued invoice is unchanged.`;
+    if (evidence.status === 'conflicting') return `${inbox} Email delivery evidence conflicts and needs review. Do not send again automatically.`;
+    if (evidence.status === 'partial' && (evidence.delivered || evidence.bounced || evidence.conflicting)) return `${inbox} Email delivery: ${evidence.delivered || 0} delivered to a mail server, ${evidence.bounced || 0} bounced, ${evidence.conflicting || 0} conflicting; other recipients remain unconfirmed. This does not confirm an invoice view.`;
+  }
   if (email.status === "pending") return `${inbox} Email pending confirmation.`;
   if (email.status === "provider_accepted") return `${inbox} Email accepted by the provider; delivery is not confirmed.`;
   if (email.status === "disabled") return `${inbox} Email not sent: email sending is disabled.`;
@@ -150,7 +156,7 @@ function InvoiceRow({ inv, onSend, sending, onChanged }) {
       </div>
       {open && (
         <div className="pb-4 pl-7 pr-2" data-testid={`invoice-detail-${inv.id}`}>
-          {inv.last_delivery && <p className="text-[12.5px] mb-2" data-testid={`invoice-notice-${inv.id}`}>{invoiceNoticeSummary(inv.last_delivery)}</p>}
+          {inv.last_delivery && <p className="text-[12.5px] mb-2" data-testid={`invoice-notice-${inv.id}`}>{invoiceNoticeSummary(inv.last_delivery, inv.email_delivery)}</p>}
           {inv.last_delivery?.inbox_reconciliation_available && <button type="button"
             className="btn-secondary mb-2" disabled={repairBusy} data-testid={`repair-inbox-${inv.id}`} onClick={repairInbox}>
             {repairBusy ? 'Checking in-app notice…' : 'Repair in-app notice'}
