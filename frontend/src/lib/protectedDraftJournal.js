@@ -141,6 +141,7 @@ export class ProtectedDraftSession {
     this.localChain = Promise.resolve();
     this.key = null; this.locked = false; this.conflicted = false;
     this.latest = null; this.record = null; this.sequence = 0; this.mirroring = false;
+    this.unacknowledgedMirror = null;
   }
   async reportBranch(record, state, draftId = this.id) {
     if (this.locked || !record?.write_id || !Number.isSafeInteger(record.revision)) return;
@@ -260,14 +261,16 @@ export class ProtectedDraftSession {
     this.mirrorTask = task;
     task.finally(() => {
       if (this.mirrorTask === task) this.mirrorTask = null;
-      if (!this.locked && !this.conflicted && this.record && this.record !== sent && !this.record.acknowledged) this.mirror();
+      if (!this.locked && !this.conflicted && !this.unacknowledgedMirror && this.record && this.record !== sent && !this.record.acknowledged) this.mirror();
     });
     return task;
   }
   async sendMirror() {
-    if (this.mirroring || this.locked || this.conflicted || !this.record || this.record.acknowledged) return;
+    if (this.mirroring || this.locked || this.conflicted || (!this.unacknowledgedMirror && (!this.record || this.record.acknowledged))) return;
     this.mirroring = true;
-    const sent = this.record;
+    // A timeout does not prove the last encrypted write was uncommitted.
+    // Reconcile that exact write identity before publishing a newer local edit.
+    const sent = this.unacknowledgedMirror || this.record;
     try {
       // Encryption/IndexedDB commit may overlap the prior network receipt.
       // Rebase only against a revision already acknowledged to this session;
@@ -281,11 +284,13 @@ export class ProtectedDraftSession {
         this.state("conflict", "This private revision needs review before it can be synchronized.");
         return;
       }
+      this.unacknowledgedMirror = sent;
       const { data } = await this.api.put(`/recovery-drafts/${this.id}`, {
         expected_revision: sent.expected_revision, write_id: sent.write_id,
         nonce_b64: sent.nonce_b64, ciphertext_b64: sent.ciphertext_b64,
       }, this.requestConfig({ timeout: 10000 }));
       if (this.locked) return;
+      this.unacknowledgedMirror = null;
       this.revision = data.revision;
       if (this.record?.write_id === sent.write_id) {
         const acknowledged = { ...sent, acknowledged: true };
@@ -302,7 +307,13 @@ export class ProtectedDraftSession {
       if (this.locked) return;
       if (error?.response?.status === 409) { this.conflicted = true; this.state("conflict", recoveryError(error)); }
       else if ([401, 403].includes(error?.response?.status)) { await this.seal(); this.state("locked", recoveryError(error)); }
-      else this.state("device", "Preserved on this device. Account synchronization needs attention.");
+      else {
+        // A validation refusal is a known non-commit. Transport/server errors
+        // remain uncertain, so a later edit/reconnect retries the same private
+        // write only; it never retries a domain command or forces a revision.
+        if ([413, 422].includes(error?.response?.status)) this.unacknowledgedMirror = null;
+        this.state("device", "Preserved on this device. Account synchronization needs attention.");
+      }
     } finally {
       this.mirroring = false;
       // Do not spin on a failed network request. A new edit, reconnect or explicit flush
@@ -398,6 +409,8 @@ export class ProtectedDraftSession {
     await this.journal.archive(known.records, extras);
     this.retainedCopies = true;
     this.revision = data.revision; this.writer = recoveryId(); this.record = null;
+    // Only explicit selection after fresh authorization may retire this hold.
+    this.unacknowledgedMirror = null;
     this.conflicted = false; this.conflictChoices = null;
     await this.write(choice.value);
     return choice.value;
