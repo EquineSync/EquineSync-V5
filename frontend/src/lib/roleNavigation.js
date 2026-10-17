@@ -150,6 +150,7 @@ export const STAFF_NAVIGATION = [
       item("/today", "Facility Checks", "facility"),
       item("/messaging", "Messages", "messages"),
       item("/today", "Shift Notes", "documents"),
+      item("/ai-automation", "AI Drafts", "sparkles"),
       item("/settings", "Settings", "settings"),
       item("/support", "Support", "support"),
     ],
