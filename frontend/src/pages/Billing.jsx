@@ -129,7 +129,7 @@ function InvoiceRow({ inv, onSend, sending, onChanged }) {
         <div className="pb-4 pl-7 pr-2" data-testid={`invoice-detail-${inv.id}`}>
           {inv.last_delivery && <p className="text-[12.5px] mb-2" data-testid={`invoice-notice-${inv.id}`}>{invoiceNoticeSummary(inv.last_delivery)}</p>}
           {inv.notes && <div className="text-[12.5px] text-equine-inkMuted mb-2">{inv.notes}</div>}
-          <InvoiceLineItems invoiceId={inv.id} lines={d.lines} />
+          <InvoiceLineItems invoiceId={inv.id} lines={d.lines.map((line, index) => ({ ...line, sourceLabel: inv.items[index]?.catalog_item_id ? "Catalogue item" : "No catalogue link" }))} showSources />
           <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel={inv.status === "draft" ? "Draft total" : "Original invoice total"} />
           <InvoiceAttachments invoiceId={inv.id} attachments={inv.attachments} />
           {inv.status !== "draft" && <InvoiceFinancialReview invoice={inv} onChanged={onChanged} reviewRequest={reviewRequest} />}
@@ -143,6 +143,15 @@ function InvoiceRow({ inv, onSend, sending, onChanged }) {
 // should move to the send date (founder notes, 30 Sep 2026). Inline choice,
 // not window.confirm, so it reads the same in tests and in the app.
 function SendDatePrompt({ inv, onChoose, onCancel }) {
+  const promptRef = useRef(null);
+  const presentedInvoice = useRef(null);
+  useEffect(() => {
+    const panel = promptRef.current;
+    if (!panel || presentedInvoice.current === inv.id) return;
+    presentedInvoice.current = inv.id;
+    panel.focus({ preventScroll: true });
+    panel.scrollIntoView?.({ block: "center", behavior: "auto" });
+  }, [inv.id]);
   const [dueDate, setDueDate] = useState("");
   const [basis, setBasis] = useState(null);
   const [basisFailed, setBasisFailed] = useState(false);
@@ -167,7 +176,8 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
   const needsDueDate = !isInvoiceDate(inv.due_date);
   const oldDraft = inv.status === "draft" && inv.issue_date && inv.issue_date < todayIso();
   return (
-    <div className="rounded-xl border border-equine-hairline p-4 mb-4 flex flex-wrap items-center gap-3" role="dialog" data-testid={`send-date-prompt-${inv.id}`}>
+    <div className="rounded-xl border border-equine-hairline p-4 mb-4 flex flex-wrap items-center gap-3" role="dialog" ref={promptRef} tabIndex={-1} aria-labelledby={`send-date-title-${inv.id}`} data-testid={`send-date-prompt-${inv.id}`}>
+      <h2 id={`send-date-title-${inv.id}`} className="w-full text-[14px] font-medium">Review invoice {inv.invoice_number || ""} before sending</h2>
       <div className="text-[13px] text-equine-ink flex-1 min-w-[200px]">
         {oldDraft ? `${inv.invoice_number} is dated ${fmtDate(inv.issue_date)}. Change the invoice date to today, the send date?` : needsDueDate ? `${inv.invoice_number} needs a due date before sending.` : `Review invoice ${inv.invoice_number || ""} before sending.`}
       </div>
@@ -491,7 +501,7 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
             const errors = showLineErrors ? result.errors : {};
             return (
               <fieldset key={l.id} className="md:col-span-4 grid grid-cols-2 md:grid-cols-6 gap-3 border border-equine-hairline rounded-lg p-3" data-testid={`new-invoice-line-${i}`}>
-                <legend className="text-[12px] px-1">Line {i + 1}</legend>
+                <legend className="text-[12px] px-1">Line {i + 1} · <span>{l.catalog_item_id ? "Catalogue item" : "Manual entry"}</span></legend>
                 <label className="col-span-2 md:col-span-3"><span className={label}>Description</span>
                   <input aria-label={`Line ${i + 1} description`} aria-invalid={Boolean(errors.description)} aria-describedby={errors.description ? `line-${l.id}-description-error` : undefined} value={l.description} onChange={(e) => editLine(l.id, "description", e.target.value)} placeholder="Board, October" className={input} data-testid={`new-invoice-line-desc-${i}`} />
                   {errors.description && <span id={`line-${l.id}-description-error`} className="text-equine-clay text-[12px]">{errors.description}</span>}
