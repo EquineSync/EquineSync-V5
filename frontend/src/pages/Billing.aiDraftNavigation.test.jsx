@@ -51,3 +51,22 @@ test("Open draft uses the current horse grouping without changing manual groupin
   expect(screen.getByTestId("group-by-horse")).toHaveAttribute("aria-checked", "true");
   expect(screen.getByTestId("invoice-group-toggle-horse")).toHaveAttribute("aria-expanded", "true"); expect(api.post).not.toHaveBeenCalled();
 });
+
+test("a successful authorized Open draft refresh clears a prior payment-summary load error", async () => {
+  let invoiceReads = 0;
+  api.get.mockImplementation(async (path) => {
+    if (path === "/invoices") {
+      invoiceReads += 1;
+      if (invoiceReads === 1) throw new Error("Synthetic initial list failure");
+      return { data: [draft] };
+    }
+    return { data: [] };
+  });
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await screen.findByText("Could not refresh payment totals.");
+  fireEvent.click(screen.getByText("Open prepared INV0042"));
+  await waitFor(() => expect(screen.getByTestId("invoice-row-created-draft")).toHaveFocus());
+  expect(screen.queryByText("Could not refresh payment totals.")).not.toBeInTheDocument();
+  expect(screen.getByTestId("billing-recorded-payments")).toHaveTextContent("$0.00");
+  expect(api.post).not.toHaveBeenCalled();
+});
