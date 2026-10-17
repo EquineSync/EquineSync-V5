@@ -166,6 +166,12 @@ const draftResultFor = (job) => Object.fromEntries(Object.entries(job.draft_resu
     ? meaningfulCandidates(value) : value,
 ]));
 
+// A pending review marker can outlive a failed or unresolved extraction.
+// Use the extraction outcome only to describe the current review surface.
+const hasUsableReviewOutput = (job) => ["draft_ready", "draft_needs_manual_review"].includes(job.status)
+  && job.draft_result && typeof job.draft_result === "object" && !Array.isArray(job.draft_result)
+  && Object.keys(job.draft_result).length > 0;
+
 const inventoryCandidatesFor = (job) => meaningfulCandidates(draftResultFor(job).draft_inventory_candidates)
   .filter((candidate) => candidate && typeof candidate === "object");
 const isInvoiceSource = (sourceType) => sourceType === "invoice" || sourceType === "service_invoice";
@@ -287,6 +293,7 @@ const displayListValue = (value, fallback = "Needs review") => {
 };
 
 const sourceLanePreviewFor = (job) => {
+  if (!hasUsableReviewOutput(job)) return null;
   const result = draftResultFor(job);
   if (job.source_type === "photo_inventory") {
     return {
@@ -551,7 +558,7 @@ function AiWorkspace({ recoveryUser }) {
   useEffect(() => { loadJobs(); }, [loadJobs]);
 
   const stats = useMemo(() => ({
-    pending: jobs.filter((job) => job.review_status === "pending_review").length,
+    pending: jobs.filter((job) => job.review_status === "pending_review" && hasUsableReviewOutput(job)).length,
     reviewed: jobs.filter((job) => job.review_status === "approved_no_save").length,
     rejected: jobs.filter((job) => job.review_status === "rejected").length,
     failed: jobs.filter((job) => job.status === "extraction_failed").length,
@@ -1152,12 +1159,13 @@ function AiWorkspace({ recoveryUser }) {
                 </div>
                 <div className="flex items-center gap-2 flex-wrap justify-end">
                   <StatusPill tone={STATUS_TONE[job.status] || "neutral"}>{labelFor(job.status)}</StatusPill>
-                  <StatusPill tone={STATUS_TONE[job.review_status] || "neutral"}>{reviewLabelFor(job.review_status)}</StatusPill>
+                  {(job.review_status !== "pending_review" || hasUsableReviewOutput(job)) &&
+                    <StatusPill tone={STATUS_TONE[job.review_status] || "neutral"}>{reviewLabelFor(job.review_status)}</StatusPill>}
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3 mb-4 text-[12.5px] text-equine-inkMuted">
                 <div>Source: <span className="text-equine-ink font-semibold">AI draft</span></div>
-                <div>Review: <span className="text-equine-ink font-semibold">{job.save_reconciliation ? "Reconciliation needed" : job.review_status === "pending_review" ? "Required" : job.review_status === "rejected" ? "Rejected" : ["official_saved", "approved_no_save"].includes(job.review_status) ? "Completed" : "Unavailable"}</span></div>
+                <div>Review: <span className="text-equine-ink font-semibold">{job.save_reconciliation ? "Reconciliation needed" : job.review_status === "pending_review" ? hasUsableReviewOutput(job) ? "Required" : ["running", "extraction_outcome_unknown"].includes(job.status) ? "Awaiting outcome" : "Unavailable" : job.review_status === "rejected" ? "Rejected" : ["official_saved", "approved_no_save"].includes(job.review_status) ? "Completed" : "Unavailable"}</span></div>
               </div>
               <AiExtractionFailure job={job} />
               <AiProviderPersistence job={job} onUpdated={(current) => setJobs((previous) => previous.map((item) => item.id === current.id ? current : item))} />
@@ -1447,7 +1455,7 @@ function AiWorkspace({ recoveryUser }) {
                   ) : null}
                 </div>
               ) : null}
-              {inventoryCandidatesFor(job).length > 0 && (
+              {hasUsableReviewOutput(job) && inventoryCandidatesFor(job).length > 0 && (
                 <div
                   className="mb-4 rounded-lg border border-equine-sage/25 bg-equine-sage/5 p-3"
                   data-testid={`ai-draft-inventory-candidates-${job.id}`}
@@ -1570,7 +1578,7 @@ function AiWorkspace({ recoveryUser }) {
                   </div>
                 </div>
               )}
-              <div
+              {hasUsableReviewOutput(job) && <div
                 className="mb-4 rounded-lg border border-equine-cloud bg-white/70 p-3"
                 data-testid={`ai-draft-structured-review-${job.id}`}
               >
@@ -1609,7 +1617,7 @@ function AiWorkspace({ recoveryUser }) {
                     )}
                   </div>
                 </div>
-              </div>
+              </div>}
               {isVoiceSource(job.source_type) && (
                 <p className="mt-4 mb-2 text-[12.5px] text-equine-inkMuted" data-testid={`ai-voice-original-draft-warning-${job.id}`}>
                   Original AI draft. Capture claims below are unverified; this transcript does not establish that hands-free or screen-locked recording occurred.

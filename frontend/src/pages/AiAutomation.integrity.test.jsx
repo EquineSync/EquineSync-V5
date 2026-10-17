@@ -1,5 +1,5 @@
 import React from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import AiAutomation from "./AiAutomation";
 import { api } from "../lib/api";
@@ -404,6 +404,11 @@ test.each([
   expect(screen.getByTestId("ai-extraction-failure-draft-1")).toHaveTextContent(/manual/i);
   expect(screen.getByTestId("ai-draft-source-text")).toHaveValue(first.source_text);
   expect(screen.queryByTestId("ai-draft-reviewed-draft-1")).not.toBeInTheDocument();
+  expect(within(screen.getByTestId("ai-draft-stat-pending")).getByText("0")).toBeInTheDocument();
+  expect(screen.queryByTestId("ai-draft-expanded-photo-inventory-draft-1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("ai-draft-structured-review-draft-1")).not.toBeInTheDocument();
+  expect(within(screen.getByTestId("ai-draft-job-draft-1")).queryByText("Pending review")).not.toBeInTheDocument();
+  expect(screen.getByTestId("ai-draft-job-draft-1")).toHaveTextContent("Review: Unavailable");
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(mockRecoveryPreserve).toHaveBeenLastCalledWith(expect.objectContaining({ pendingCreate: null }));
 });
@@ -414,5 +419,70 @@ test("failure classification ignores unknown code and uses safe legacy guidance"
   const failure = await screen.findByTestId("ai-extraction-failure-draft-1");
   expect(failure).toHaveTextContent("The recorded extraction failed.");
   expect(document.body).not.toHaveTextContent("private-provider-text-sentinel");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["running", null],
+  ["extraction_outcome_unknown", null],
+  ["running", job.draft_result],
+  ["extraction_outcome_unknown", job.draft_result],
+])("%s does not advertise pending review or empty summaries, even with stale output %p", async (status, draft_result) => {
+  currentJob = { ...job, status, draft_result };
+  render(<AiAutomation />);
+  const card = await screen.findByTestId("ai-draft-job-draft-1");
+  expect(within(screen.getByTestId("ai-draft-stat-pending")).getByText("0")).toBeInTheDocument();
+  expect(within(card).queryByText("Pending review")).not.toBeInTheDocument();
+  expect(card).toHaveTextContent("Review: Awaiting outcome");
+  expect(screen.queryByTestId("ai-draft-expanded-photo-inventory-draft-1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("ai-draft-structured-review-draft-1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("ai-draft-official-save-panel-draft-1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("ai-draft-reviewed-draft-1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("ai-draft-inventory-edit-item_name-draft-1-0")).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("mixed queue pending count includes usable output and excludes failed or unknown extraction", async () => {
+  const jobs = [job,
+    { ...job, id: "failed", status: "extraction_failed", draft_result: null },
+    { ...job, id: "unknown", status: "extraction_outcome_unknown", draft_result: null },
+  ];
+  api.get.mockImplementation(async url => ({ data: url.includes("usage-policy") ? {} : { jobs } }));
+  render(<AiAutomation />);
+  await screen.findByTestId("ai-draft-job-unknown");
+  expect(within(screen.getByTestId("ai-draft-stat-pending")).getByText("1")).toBeInTheDocument();
+  expect(screen.getByTestId("ai-draft-structured-review-draft-1")).toHaveTextContent("Review required before saving");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each(["draft_ready", "draft_needs_manual_review"])("usable %s output retains its review summary and pending count", async status => {
+  currentJob = { ...job, status };
+  render(<AiAutomation />);
+  expect(await screen.findByTestId("ai-draft-expanded-photo-inventory-draft-1")).toBeInTheDocument();
+  expect(screen.getByTestId("ai-draft-structured-review-draft-1")).toHaveTextContent("Review required before saving");
+  expect(within(screen.getByTestId("ai-draft-stat-pending")).getByText("1")).toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("failed current extraction leaves private historical suggestions readable without offering confirmation", async () => {
+  mockUser = { id: "author", role: "barn_manager", barn_id: "barn-a" };
+  currentJob = { ...job, status: "extraction_failed", draft_result: null };
+  const historical = { draft_id: "old-private", record_id: job.id, source_version: "b".repeat(64),
+    current_source_version: job.output_version, historical: true, read_only: true, unconfirmed: true };
+  api.get.mockImplementation(async url => {
+    if (url === "/recovery-drafts") return { data: { drafts: [historical], has_more: false } };
+    if (url === "/recovery-drafts/old-private/ai-history") return { data: { ...historical,
+      original_output_available: true, original_output: { draft_result: { review_summary: "Retained usable suggestion" } },
+      private_input: { candidateEdits: { 0: { item_name: "Private earlier edit" } }, reviewNote: "Unconfirmed historical note" } } };
+    return { data: url.includes("usage-policy") ? {} : { jobs: [currentJob] } };
+  });
+  render(<AiAutomation />);
+  const history = await screen.findByTestId("ai-history-old-private");
+  await userEvent.click(within(history).getByRole("button", { name: "View historical unconfirmed draft" }));
+  expect(await within(history).findByText("Retained usable suggestion")).toBeInTheDocument();
+  expect(within(history).getByText("Private earlier edit")).toBeInTheDocument();
+  expect(history).toHaveTextContent("Read only.");
+  expect(screen.queryByTestId("ai-draft-structured-review-draft-1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("ai-draft-official-save-panel-draft-1")).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
