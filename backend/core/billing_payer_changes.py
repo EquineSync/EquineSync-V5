@@ -12,7 +12,7 @@ import json
 from uuid import uuid4
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
-from core import billing_responsibility as br
+from core import billing_responsibility as br, invoice_service_periods
 from core.tenancy import barn_filter, resolve_barn_id
 
 PREVIEWS = 'billing_payer_change_previews'
@@ -103,7 +103,11 @@ async def snapshot(db, user, item, source, target, effective):
             raise ValueError
     except (ValueError, TypeError):
         raise HTTPException(409, 'The selected service date needs issuer correction') from None
-    if day < effective:
+    try:
+        service_days = invoice_service_periods.authority_dates(applied, day)
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(409, 'The selected service dates need issuer correction') from None
+    if any(service_day < effective for service_day in service_days):
         raise HTTPException(409, 'Every selected service period must be on or after the effective date')
     if any(applied.get(k) != v for k, v in binding(source).items()):
         raise HTTPException(409, 'A selected item no longer has the source responsibility')
@@ -114,7 +118,9 @@ async def snapshot(db, user, item, source, target, effective):
     return {'item': item, 'fingerprint': digest(row), 'row': row,
             'summary': {'kind': item['kind'], 'id': item['id'], 'period': item.get('period'),
                         'label': row.get('invoice_number') or row.get('description') or row['id'],
-                        'service_date': day, 'total': row.get('total'),
+                        'service_date': min(service_days), 'service_periods': invoice_service_periods.public_periods(applied),
+                        'service_date_basis': 'provided_service_dates' if invoice_service_periods.public_periods(applied)['status'] == 'known' else 'includes_legacy_issue_date_fallback',
+                        'total': row.get('total'),
                         'from_payer': source.get('payer_name') or source['payer_user_id'],
                         'to_payer': target.get('payer_name') or target['payer_user_id']}}
 
@@ -135,7 +141,9 @@ async def candidates(db, user, source_id):
             recurring_match = row.get('active') and (row.get('payer_assignment_id') == source_id or assigned_periods)
             if (kind == 'draft_invoice' and is_unissued(row)) or (kind == 'recurring_period' and recurring_match):
                 result.append({'kind': kind, 'id': row['id'], 'label': row.get('invoice_number') or row.get('description') or row['id'],
-                               'service_date': row.get('issue_date'), 'day_of_month': row.get('day_of_month'),
+                               'service_date': row.get('service_from') or row.get('issue_date'),
+                               'service_periods': invoice_service_periods.public_periods(row),
+                               'day_of_month': row.get('day_of_month'),
                                'total': row.get('total'), 'assigned_periods': assigned_periods,
                                'default_assignment': row.get('payer_assignment_id') == source_id})
     return {'items': result, 'history_access': 'No historical disclosure is granted by a payer change. Issued invoices and receipts remain unchanged.'}

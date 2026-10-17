@@ -1,6 +1,5 @@
 jest.mock("../../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => ({ files: [], ready: true, preserve: jest.fn().mockResolvedValue(true), restore: jest.fn(), error: "", busy: false }) }));
-// G1 WS-D5: the shared import panel shows the API's row review, blocks the
-// commit on errors, and sends the reviewed rows back with reviewed: true.
+// The shared panel preserves all reviewed rows and confirms only selected ready rows.
 import React from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -49,8 +48,12 @@ test("preview lists every row with its status and the held row's reason", async 
   expect(screen.getByTestId("riders-csv-row-2")).toHaveAttribute("data-status", "hold");
   expect(screen.getByTestId("riders-csv-row-2")).toHaveTextContent(/Guardian review required/);
   expect(screen.getByTestId("riders-csv-summary")).toHaveTextContent("1 ready · 1 held");
+  expect(screen.getByTestId("riders-csv-commit")).toBeDisabled();
+  expect(screen.getByTestId("riders-csv-select-1")).not.toBeChecked();
+  expect(screen.getByTestId("riders-csv-select-2")).toBeDisabled();
+  await userEvent.click(screen.getByTestId("riders-csv-select-1"));
   expect(screen.getByTestId("riders-csv-commit")).toBeEnabled();
-  expect(screen.getByTestId("riders-csv-commit")).toHaveTextContent("Import 1 riders");
+  expect(screen.getByTestId("riders-csv-commit")).toHaveTextContent("Import 1 selected riders");
 });
 
 test("commit sends the previewed rows with the review marker and reports holds", async () => {
@@ -60,12 +63,13 @@ test("commit sends the previewed rows with the review marker and reports holds",
     .mockResolvedValueOnce({ data: { state: "completed", result: { created: 1, skipped: 0, held: 1, errors: 0, kind: "riders" } } });
   render(<CsvImportPanel kind="riders" label="riders" onImported={onImported} />);
   await pasteAndPreview();
+  await userEvent.click(screen.getByTestId("riders-csv-select-1"));
   await userEvent.click(await screen.findByTestId("riders-csv-commit"));
-  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/onboarding/commands/csv-riders", { request_id: expect.any(String), base_version: "fresh-preview", data: { kind: "riders", rows, reviewed: true } }, { _expectedUser: "manager", _expectedBarn: "barn" }));
+  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/onboarding/commands/csv-riders", { request_id: expect.any(String), base_version: "fresh-preview", data: { kind: "riders", rows, reviewed: true, selected_indexes: [0] } }, { _expectedUser: "manager", _expectedBarn: "barn" }));
   await waitFor(() => expect(onImported).toHaveBeenCalledWith(expect.objectContaining({ created: 1, held: 1 })));
 });
 
-test("an error row disables the commit and says why", async () => {
+test("an error row cannot be selected, but does not block an explicitly selected ready row", async () => {
   api.post.mockResolvedValueOnce({ data: previewResponse({
     row_reviews: [
       { row: 1, status: "ready", messages: [], display: "Grown Rider" },
@@ -77,9 +81,74 @@ test("an error row disables the commit and says why", async () => {
   render(<CsvImportPanel kind="riders" label="riders" />);
   await pasteAndPreview();
   expect(await screen.findByTestId("riders-csv-commit")).toBeDisabled();
-  expect(screen.getByTestId("riders-csv-blocked")).toHaveTextContent(/Fix the error rows/);
+  expect(screen.getByTestId("riders-csv-blocked")).toHaveTextContent(/Only ready rows can be selected/);
   await userEvent.click(screen.getByTestId("riders-csv-commit"));
   expect(api.post).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId("riders-csv-select-2")).toBeDisabled();
+  await userEvent.click(screen.getByTestId("riders-csv-select-1"));
+  expect(screen.getByTestId("riders-csv-commit")).toBeEnabled();
+});
+
+test("all three mixed rows retain provenance while only the new horse is selected", async () => {
+  const horseRows = [{ name: "New horse" }, { name: "Existing horse" }, { name: "" }];
+  api.post.mockResolvedValueOnce({ data: {
+    rows: horseRows, count: 3, source_version: "three-row-version", commit_allowed: false,
+    row_reviews: [{ status: "ready", display: "New horse" }, { status: "warning", display: "Existing horse" }, { status: "error" }],
+    review_summary: { ready: 1, warnings: 1, errors: 1, holds: 0 },
+  } }).mockResolvedValueOnce({ data: { state: "completed", result: { kind: "horses", batch_id: "selected-batch", created: 1, skipped: 1, errors: 1, held: 0 } } });
+  api.get.mockResolvedValue({ data: { created: 1, skipped: 1, errors: 1, rows: [
+    { index: 0, state: "created", selected: true, record_id: "saved" },
+    { index: 1, state: "skipped", selected: false }, { index: 2, state: "error", selected: false },
+  ], source_indexes: [0, 1, 2] } });
+  render(<CsvImportPanel kind="horses" defaultOpen />);
+  await userEvent.type(screen.getByTestId("horses-csv-text"), "name\nNew horse\nExisting horse\n");
+  await userEvent.click(screen.getByTestId("horses-csv-preview"));
+  expect(await screen.findByTestId("horses-csv-select-2")).toBeDisabled();
+  expect(screen.getByTestId("horses-csv-select-3")).toBeDisabled();
+  await userEvent.click(screen.getByTestId("horses-csv-select-1"));
+  await userEvent.click(screen.getByTestId("horses-csv-commit"));
+  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/onboarding/commands/csv-horses", expect.objectContaining({ base_version: "three-row-version", data: { kind: "horses", rows: horseRows, reviewed: true, selected_indexes: [0] } }), expect.any(Object)));
+  await screen.findByText("Row 2: skipped · not selected");
+  expect(screen.getByText("Row 3: error · not selected")).toBeInTheDocument();
+  expect(screen.getByTestId("horses-csv-text")).toHaveValue("name\nNew horse\nExisting horse\n");
+});
+
+test("restored input and edits require fresh preview and new explicit selection", async () => {
+  api.post.mockResolvedValue({ data: previewResponse() });
+  render(<CsvImportPanel kind="riders" label="riders" />);
+  await pasteAndPreview();
+  await userEvent.click(screen.getByTestId("riders-csv-select-1"));
+  await act(async () => mockRecoveryOptions.onRestore({ csvText: "full_name,age\nGrown Rider,34" }));
+  expect(screen.queryByTestId("riders-csv-select-1")).not.toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  await userEvent.click(screen.getByTestId("riders-csv-preview"));
+  expect(await screen.findByTestId("riders-csv-select-1")).not.toBeChecked();
+  await userEvent.click(screen.getByTestId("riders-csv-select-1"));
+  await userEvent.type(screen.getByTestId("riders-csv-text"), "\nChanged,22");
+  expect(screen.queryByTestId("riders-csv-commit")).not.toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(2);
+});
+
+test("uncertain selected import restores its original request and checks only its receipt", async () => {
+  api.post.mockResolvedValueOnce({ data: previewResponse() }).mockRejectedValueOnce(new Error("Connection interrupted"));
+  api.get.mockImplementation(path => Promise.resolve({ data: path.startsWith("/onboarding/receipts/")
+    ? { state: "completed", result: { created: 1, skipped: 0, held: 1, errors: 0, kind: "riders", batch_id: "known-batch" } }
+    : { created: 1, held: 1, rows: [], source_indexes: [0, 1] } }));
+  render(<CsvImportPanel kind="riders" label="riders" />);
+  await pasteAndPreview();
+  await userEvent.click(screen.getByTestId("riders-csv-select-1"));
+  await userEvent.click(screen.getByTestId("riders-csv-commit"));
+  await screen.findByText("Connection interrupted");
+  const request = api.post.mock.calls.find(call => call[0] === "/onboarding/commands/csv-riders")[1];
+  const retained = mockRecoveryOptions.value;
+  expect(retained.pendingCreate.request_id).toBe(request.request_id);
+  expect(retained).not.toHaveProperty("selectedIndexes");
+  await act(async () => mockRecoveryOptions.onRestore(retained));
+  expect(screen.queryByTestId("riders-csv-select-1")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Check action receipt" }));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(`/onboarding/receipts/csv-riders/${request.request_id}`, expect.any(Object)));
+  expect(api.post.mock.calls.filter(call => call[0].startsWith("/onboarding/commands/"))).toHaveLength(1);
+  expect(screen.getByTestId("riders-csv-text")).toHaveValue(retained.csvText);
 });
 
 test("previewing with nothing pasted never calls the API", async () => {

@@ -1,0 +1,92 @@
+import React from "react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import Billing from "./Billing";
+import { api } from "../lib/api";
+
+jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({user:{id:"issuer",barn_id:"barn-a",role:"barn_manager",minor_status:"adult"}}) }));
+let mockRestore;
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: ({adapter,onRestore}) => {
+  const React = require("react"); const restored=React.useRef(false);
+  React.useEffect(()=>{if(adapter==="invoice_composer"&&mockRestore&&!restored.current){restored.current=true;onRestore(mockRestore);}},[adapter,onRestore]);
+  return {ready:true,status:"ready",preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true),guardLeave:fn=>fn()};
+} }));
+jest.mock("../components/ConnectStatusPanel", () => () => null);
+jest.mock("../components/BarnCatalogCard", () => () => null);
+jest.mock("../components/BarnRecurringChargesCard", () => () => null);
+jest.mock("../components/InvoiceFinancialReview", () => () => null);
+jest.mock("sonner", () => ({toast:{success:jest.fn(),warning:jest.fn(),error:jest.fn()}}));
+const basis={version:"facility-invoice-aging-v1",basis:"current_facility_setting",basis_version:"a".repeat(64),status:"ready",issuer_timezone:"America/Chicago"};
+let invoice, resolveBasis, scroll;
+const originalScroll=HTMLElement.prototype.scrollIntoView;
+beforeEach(()=>{
+  jest.clearAllMocks(); api.post.mockResolvedValue({data:{}}); mockRestore=null; resolveBasis=null;
+  scroll=jest.fn(); HTMLElement.prototype.scrollIntoView=scroll;
+  invoice={id:"source-review",invoice_number:"INV-REVIEW",owner_id:"owner",owner_name:"Owner",status:"draft",issue_date:"2099-10-16",due_date:null,total:695,
+    items:[{description:"Board",quantity:1,unit_amount:600,catalog_item_id:"catalog-board"},{description:"Feed",quantity:2,unit_amount:25,catalog_item_id:"catalog-feed"},{description:"Manual care",quantity:1,unit_amount:45}]};
+  api.get.mockImplementation(path=>{
+    if(path==="/billing/aging-basis")return new Promise(resolve=>{resolveBasis=resolve;});
+    return Promise.resolve({data:path==="/invoices"?[invoice]:path==="/invoices/quick-items"?[
+      {id:"catalog-board",description:"Board",unit_amount:600},{id:"catalog-feed",description:"Feed",unit_amount:25}]:path==="/invoices/payers"?[{id:"owner",full_name:"Owner",role:"horse_owner"}]:[]});
+  });
+});
+afterEach(()=>{if(originalScroll)HTMLElement.prototype.scrollIntoView=originalScroll;else delete HTMLElement.prototype.scrollIntoView;});
+const invoicePosts=()=>api.post.mock.calls.filter(([path])=>path==="/invoices"||/^\/invoices\/.+\/send$/.test(path));
+const show=()=>render(<MemoryRouter><Billing/></MemoryRouter>);
+const openReview=async()=>{await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));await userEvent.click(screen.getByTestId("send-source-review"));};
+
+test("multi-select catalogue lines and a typed line expose their source without changing saved charge payloads",async()=>{
+  show();await userEvent.click(await screen.findByTestId("new-invoice-toggle"));
+  await userEvent.click(screen.getByTestId("quick-add-toggle"));
+  await userEvent.click(await screen.findByTestId("quick-item-catalog-board"));
+  await userEvent.click(screen.getByTestId("quick-item-catalog-feed"));await userEvent.click(screen.getByTestId("quick-add-selected"));
+  await userEvent.click(screen.getByTestId("new-invoice-add-line"));
+  fireEvent.change(screen.getByLabelText("Line 3 description"),{target:{value:"Manual care"}});
+  fireEvent.change(screen.getByLabelText("Line 3 unit price in USD"),{target:{value:"45"}});
+  fireEvent.change(screen.getByLabelText("Line 2 quantity"),{target:{value:"2"}});
+  [0,1].forEach(index=>expect(within(screen.getByTestId(`new-invoice-line-${index}`)).getByText("Catalogue item")).toBeVisible());
+  expect(within(screen.getByTestId("new-invoice-line-2")).getByText("Manual entry")).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Line 1 description"),{target:{value:"Board, October"}});
+  expect(within(screen.getByTestId("new-invoice-line-0")).getByText("Catalogue item")).toBeVisible();
+  expect(invoicePosts()).toHaveLength(0);
+  await userEvent.selectOptions(screen.getByTestId("new-invoice-owner"),"owner");
+  api.post.mockImplementation(async(path,body)=>({data:{...body,id:"created",invoice_number:"INV-CREATED"}}));
+  await userEvent.click(screen.getByTestId("new-invoice-submit"));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith("/invoices",expect.objectContaining({status:"draft",items:[
+    {description:"Board, October",quantity:1,unit_amount:600,catalog_item_id:"catalog-board"},
+    {description:"Feed",quantity:2,unit_amount:25,catalog_item_id:"catalog-feed"},
+    {description:"Manual care",quantity:1,unit_amount:45}]})));
+  expect(invoicePosts()).toHaveLength(1);
+});
+
+test("private composer recovery retains catalogue linkage and manual source labels",async()=>{
+  mockRestore={form:{owner_id:"owner",horse_id:"",issue_date:"2099-10-16",due_date:"",notes:""},lines:[
+    {id:"restored-catalog",description:"Previously selected",quantity:"1",unit_amount:"25",catalog_item_id:"catalog-removed"},
+    {id:"restored-manual",description:"Typed care",quantity:"1",unit_amount:"45"}]};
+  show();expect(await screen.findByText("Catalogue item")).toBeVisible();expect(screen.getByText("Manual entry")).toBeVisible();
+  expect(screen.getByLabelText("Line 1 description")).toHaveValue("Previously selected");expect(invoicePosts()).toHaveLength(0);
+});
+
+test("saved source labels use stored linkage and never invent a manual origin for legacy rows",async()=>{
+  show();await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));await userEvent.click(screen.getByTestId("invoice-expand-source-review"));
+  const table=screen.getByTestId("invoice-lines-source-review");
+  expect(within(table).getAllByText("Catalogue item")).toHaveLength(2);
+  expect(within(table).getByText("No catalogue link")).toBeVisible();
+  expect(within(table).queryByText("Manual entry")).not.toBeInTheDocument();expect(invoicePosts()).toHaveLength(0);
+});
+
+test("opening review focuses and scrolls its own panel once without approving or sending",async()=>{
+  show();await openReview();const panel=await screen.findByRole("dialog",{name:"Review invoice INV-REVIEW before sending"});
+  expect(panel).toHaveFocus();expect(scroll).toHaveBeenCalledTimes(1);expect(scroll.mock.instances[0]).toBe(panel);
+  expect(scroll).toHaveBeenCalledWith({block:"center",behavior:"auto"});
+  expect(screen.getByLabelText("Required invoice due date")).toHaveValue("");expect(screen.getByTestId("send-date-keep-source-review")).toBeDisabled();expect(invoicePosts()).toHaveLength(0);
+  await act(async()=>resolveBasis({data:basis}));
+  const date=screen.getByLabelText("Required invoice due date");date.focus();fireEvent.change(date,{target:{value:"2099-11-02"}});
+  expect(date).toHaveFocus();expect(scroll).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("checkbox",{name:/I reviewed/})).not.toBeChecked();expect(screen.getByTestId("send-date-keep-source-review")).toBeDisabled();
+  await userEvent.click(within(panel).getByRole("button",{name:"Cancel"}));expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(invoicePosts()).toHaveLength(0);await userEvent.click(screen.getByTestId("send-source-review"));
+  expect(await screen.findByRole("dialog",{name:"Review invoice INV-REVIEW before sending"})).toHaveFocus();expect(scroll).toHaveBeenCalledTimes(2);
+});

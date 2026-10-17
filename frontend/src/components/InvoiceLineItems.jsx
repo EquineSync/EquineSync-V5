@@ -5,7 +5,7 @@ import { money } from "../lib/api";
  * Phase 9C — read-only invoice line-item table (shared by staff + owner).
  * Expects pre-normalized lines from normalizeInvoiceForDisplay().
  */
-export const InvoiceLineItems = ({ invoiceId, lines }) => {
+export const InvoiceLineItems = ({ invoiceId, lines, showSources = false }) => {
   if (!lines || lines.length === 0) {
     return (
       <div className="text-[12.5px] text-equine-inkMuted py-2" data-testid={`invoice-lines-empty-${invoiceId}`}>
@@ -31,7 +31,10 @@ export const InvoiceLineItems = ({ invoiceId, lines }) => {
               data-testid={`invoice-line-${invoiceId}-${n}`}
               className="border-t border-equine-hairline"
             >
-              <td className="px-3 py-2 text-equine-ink">{li.label}</td>
+              <td className="px-3 py-2 text-equine-ink">{li.label}
+                <div className="text-[11.5px] text-equine-inkMuted">{li.servicePeriodText || "Service dates not provided"}</div>
+                {showSources && li.sourceLabel && <div className="text-[11.5px] text-equine-inkMuted">{li.sourceLabel}</div>}
+              </td>
               <td className="px-3 py-2 text-right text-equine-inkMuted">{li.quantity ?? "—"}</td>
               <td className="px-3 py-2 text-right text-equine-inkMuted">
                 {li.unitAmount != null ? money(li.unitAmount) : "—"}

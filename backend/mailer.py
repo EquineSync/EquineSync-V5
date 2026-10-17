@@ -84,6 +84,7 @@ async def send(
     html: Optional[str] = None,
     text: Optional[str] = None,
     base: str = "_base",
+    preserve_ambiguity: bool = False,
 ) -> Dict[str, Any]:
     """Send a transactional email. Returns {status, id?, dev?}."""
     if template:
@@ -116,8 +117,18 @@ async def send(
         return {"status": "sent", "id": result.get("id"), "dev": False}
     except Exception as e:
         msg = str(e)
-        logger.warning("[mailer] send failed to=%s subject=%s error=%s", masked_to, subject, msg)
+
         # Sandbox mode: API works but recipient not allowed. Treat like dev mode so the
         # caller surfaces the magic link to the inviter for manual sharing.
         sandbox = "verify a domain" in msg.lower() or "testing emails" in msg.lower()
+        if preserve_ambiguity:
+            from resend.exceptions import ResendError
+            rejected = isinstance(e, ResendError) and str(e.code) in {'400', '401', '403', '404', '422', '429'}
+            # A timeout, 5xx, empty/malformed response or unknown exception may
+            # follow provider acceptance. Do not authorize a blind resend.
+            status = ('sandbox' if sandbox else 'error') if rejected else 'unknown'
+            logger.warning('[mailer] send outcome=%s to=%s subject=%s error_type=%s',
+                           status, masked_to, subject, type(e).__name__)
+            return {'status': status, 'dev': bool(rejected and sandbox)}
+        logger.warning("[mailer] send failed to=%s subject=%s error=%s", masked_to, subject, msg)
         return {"status": "sandbox" if sandbox else "error", "error": msg, "dev": sandbox}

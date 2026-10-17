@@ -49,6 +49,7 @@ from core.minor_safety import (
     student_workflow_scope,
 )
 from routes.billing import LineItem, _normalize_line, compute_money  # reuse 9A line-item shape + math
+from core import invoice_service_periods
 from routes.billing import next_invoice_number, notify_owner_barn_invoice, resolve_catalog_lines
 from routes.billing import CATALOG_COLLECTION, catalog_view, money_text, notify_owner_billing
 
@@ -858,6 +859,15 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                 skipped += 1
                 continue
 
+            # Validate legacy dates before catalogue resolution reconstructs
+            # LineItem. Hold only this charge; other resolver failures retain
+            # their existing behavior and no period has been claimed yet.
+            try:
+                invoice_service_periods.line_periods({"items": rc.get("items") or []})
+            except (ValueError, TypeError, AttributeError):
+                skipped += 1
+                held.append({"recurring_charge_id": rc["id"], "reason": "service_dates_need_review"})
+                continue
             # Barn service catalogue (27 Sep 2026): a line that references a
             # catalogue item is billed at the item's current name and price.
             items = await resolve_catalog_lines(db, user, rc.get("items") or [])
@@ -875,6 +885,14 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                     continue
                 items = trial
                 applied_adjustments.append(adj)
+            # Check the assembled lines as well; resolution and adjustments
+            # must not introduce invalid coverage into a newly issued invoice.
+            try:
+                invoice_service_periods.line_periods({"items": items})
+            except (ValueError, TypeError, AttributeError):
+                skipped += 1
+                held.append({"recurring_charge_id": rc["id"], "reason": "service_dates_need_review"})
+                continue
             subtotal, disc, rate, tax_amount, total = compute_money(
                 items, rc.get("discount"), rc.get("tax_rate")
             )

@@ -6,7 +6,7 @@ This facility lane does not invent a trainer program or a signing ceremony.
 """
 from datetime import date, datetime, timezone
 from fastapi import HTTPException
-from core import billing_access, billing_age
+from core import billing_access, billing_age, invoice_service_periods
 from core.tenancy import barn_filter, resolve_barn_id
 
 COLLECTION = 'billing_responsibilities'
@@ -91,9 +91,13 @@ async def resolve_assignment(db, user, doc, *, action='read_assigned', service_d
             raise HTTPException(409, 'Invoice subject does not match the accepted billing responsibility')
     if row.get('source_reference') != doc.get('billing_agreement_id'):
         raise HTTPException(409, 'Invoice agreement does not match the accepted billing responsibility')
-    if service_date:
+    try:
+        service_dates = invoice_service_periods.authority_dates(doc, service_date) if service_date else []
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(409, 'The recorded service dates need issuer review') from None
+    for day in service_dates:
         try:
-            service = date.fromisoformat(service_date)
+            service = date.fromisoformat(day)
         except (ValueError, TypeError):
             raise HTTPException(409, 'A valid service date is required') from None
         if not _active(row, service):

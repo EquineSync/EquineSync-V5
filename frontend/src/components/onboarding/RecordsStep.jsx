@@ -14,15 +14,15 @@ import { requestRecoveryLeave } from "../../lib/recoveryLifecycle";
  * CsvImportPanel — paste-or-upload, preview, then commit. Shared by every
  * onboarding step that accepts a CSV and by the Bulk import page.
  *
- * The API classifies each row: ready, warning (possible duplicate, skipped at
- * commit if still one), hold (never written by import; riders needing guardian
- * review) or error (blocks the commit). Nothing is written until the person
- * clicks the import button, which sends `reviewed: true`.
+ * The API classifies every row. Only explicitly selected ready rows may be
+ * imported; duplicate, held, invalid and unselected rows retain their outcomes.
+ * Recovery restores input, never the selection or its review approval.
  */
 export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}, defaultOpen = false }) => {
   const [csvOpen, setCsvOpen] = useState(defaultOpen);
   const [csvText, setCsvText] = useState("");
   const [preview, setPreview] = useState(null);
+  const [selectedIndexes, setSelectedIndexes] = useState([]);
   const [previewing, setPreviewing] = useState(false);
   const fileRef = useRef();
   const [rowResults, setRowResults] = useState(null);
@@ -34,9 +34,9 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
   const editor = useOperationalRecovery({ adapter: "onboarding_csv", subjectId: kind, action: `csv-${kind}`,
     form: csvText, setForm: setCsvText, emptyForm: "", csv: true, label: `${noun} CSV import`,
     retainOnSuccess: () => true,
-    onRestore: () => { inputVersion.current += 1; setCsvOpen(true); setPreview(null); },
-    onLock: () => { inputVersion.current += 1; setPreview(null); resultGeneration.current += 1; setRowResults(null); setPreviewing(false); if (fileRef.current) fileRef.current.value = ""; },
-    onDiscard: () => { inputVersion.current += 1; setPreview(null); if (fileRef.current) fileRef.current.value = ""; },
+    onRestore: () => { inputVersion.current += 1; setCsvOpen(true); setPreview(null); setSelectedIndexes([]); },
+    onLock: () => { inputVersion.current += 1; setPreview(null); setSelectedIndexes([]); resultGeneration.current += 1; setRowResults(null); setPreviewing(false); if (fileRef.current) fileRef.current.value = ""; },
+    onDiscard: () => { inputVersion.current += 1; setPreview(null); setSelectedIndexes([]); if (fileRef.current) fileRef.current.value = ""; },
     onSuccess: async (result) => {
       const parts = [`Imported ${result.created} ${noun}`];
       if (result.skipped) parts.push(`${result.skipped} skipped (duplicates)`);
@@ -48,24 +48,25 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
       if (unfinished) editor.setError(`${parts.join(" · ")}. Your original text and row results are retained. Only invalid or untouched rows may be retried; uncertain rows need receipt reconciliation.`);
       else toast.success(parts.join(" · "));
       track("onboarding.csv_imported", { kind, created: result.created, skipped: result.skipped, held: result.held });
-      setCsvOpen(true); setPreview(null); if (fileRef.current) fileRef.current.value = "";
+      setCsvOpen(true); setPreview(null); setSelectedIndexes([]); if (fileRef.current) fileRef.current.value = "";
       await onImported?.(result);
     },
   });
   // Leave room for JSON, encryption and envelope overhead. Oversize input is
   // visible but cannot be submitted under a false recovery guarantee.
   const oversized = new Blob([JSON.stringify(csvText)]).size > 180 * 1024;
-  const changeText = (text) => { inputVersion.current += 1; setCsvText(text); setPreview(null); onAnyChange(); };
+  const changeText = (text) => { inputVersion.current += 1; setCsvText(text); setPreview(null); setSelectedIndexes([]); onAnyChange(); };
   const handleFile = async (file) => {
     if (!file || editor.disabled) return;
     const current = editor.capture(); const version = ++inputVersion.current;
-    try { await attachments.preserve(file); if (!current() || version !== inputVersion.current) return; const text = await file.text(); if (current() && version === inputVersion.current) { setCsvText(text); setPreview(null); onAnyChange(); } }
+    try { await attachments.preserve(file); if (!current() || version !== inputVersion.current) return; const text = await file.text(); if (current() && version === inputVersion.current) { setCsvText(text); setPreview(null); setSelectedIndexes([]); onAnyChange(); } }
     catch { if (current()) editor.setError("The CSV file could not be read. Select it again or paste its text."); }
   };
   const doPreview = async () => {
     if (previewGate.current || editor.disabled || oversized) return;
     if (!csvText.trim()) { editor.setError("Paste or upload a CSV first"); return; }
     previewGate.current = true; setPreviewing(true); const current = editor.capture(); const version = inputVersion.current;
+    setPreview(null); setSelectedIndexes([]);
     try {
       const r = await api.post("/onboarding/csv-preview", { kind, csv_text: csvText, ...(editor.lastResult?.batch_id ? { retry_batch_id: editor.lastResult.batch_id } : {}) }, editor.requestConfig);
       if (current() && version === inputVersion.current) { setPreview(r.data); onAnyChange(); }
@@ -73,8 +74,9 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
     finally { if (current()) { previewGate.current = false; setPreviewing(false); } }
   };
   const doCommit = async () => {
-    if (editor.disabled || oversized || !preview?.rows?.length || preview.commit_allowed === false || !preview.source_version) return;
-    await editor.submit({ kind, rows: preview.rows, reviewed: true, ...(preview.retry_batch_id ? { retry_batch_id: preview.retry_batch_id, retry_indexes: preview.retry_indexes } : {}) }, preview.source_version);
+    if (editor.disabled || previewing || oversized || !preview?.rows?.length || !preview.source_version || !selectedIndexes.length
+      || selectedIndexes.some(index => preview.row_reviews?.[index]?.status !== "ready")) return;
+    await editor.submit({ kind, rows: preview.rows, reviewed: true, selected_indexes: selectedIndexes, ...(preview.retry_batch_id ? { retry_batch_id: preview.retry_batch_id, retry_indexes: preview.retry_indexes } : {}) }, preview.source_version);
   };
   const downloadTemplate = async () => {
     if (editor.locked) return;
@@ -131,7 +133,7 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
         <p>Import results: {(rowResults || editor.lastResult).created || 0} created · {(rowResults || editor.lastResult).skipped || 0} skipped · {(rowResults || editor.lastResult).held || 0} held · {(rowResults || editor.lastResult).errors || 0} invalid · {(rowResults || editor.lastResult).pending || 0} uncertain · {(rowResults || editor.lastResult).not_started || 0} not started</p>
         <button type="button" className="btn-secondary" onClick={loadRowResults} disabled={editor.locked}>Check row results</button>
         {editor.lastResult && !["held", "errors", "pending", "not_started"].some(key => (rowResults || editor.lastResult)[key] > 0) && <button type="button" className="btn-secondary ml-2" disabled={editor.disabled} onClick={async () => { if (await editor.startNewImport()) { resultGeneration.current += 1; setRowResults(null); setPreview(null); setCsvOpen(true); } }}>Start another import</button>}
-        <div className="max-h-40 overflow-auto">{rowResults?.rows?.map(row => <p key={row.index}>Row {(rowResults.source_indexes?.[row.index] ?? row.index) + 1}: {row.state.replace("_", " ")}{row.record_id ? " · record saved" : ""}</p>)}</div>
+        <div className="max-h-40 overflow-auto">{rowResults?.rows?.map(row => <p key={row.index}>Row {(rowResults.source_indexes?.[row.index] ?? row.index) + 1}: {row.state.replace("_", " ")}{row.record_id ? " · record saved" : ""}{row.selected === false ? " · not selected" : ""}</p>)}</div>
         <p className="text-sm">Keep the original row order when correcting invalid rows. A new preview includes only invalid or untouched rows; successful, held and uncertain rows are excluded.</p>
       </div>}
       {attachments.error && <p role="alert">{attachments.error}</p>}
@@ -181,10 +183,14 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
                   <div className="max-h-56 overflow-y-auto scrollbar-luxe rounded-lg border border-equine-graphite/40 divide-y divide-equine-graphite/30">
                     {preview.rows.map((r, i) => {
                       const review = preview.row_reviews?.[i];
-                      const status = review?.status || "ready";
+                      const status = review?.status || "unknown";
                       return (
                         <div key={i} className="px-3 py-1.5 text-[12px]" data-testid={`${kind}-csv-row-${i + 1}`} data-status={status}>
                           <div className="flex items-center gap-2">
+                            <input type="checkbox" aria-label={`Select row ${(preview.source_indexes?.[i] ?? i) + 1}: ${review?.display || r.name || r.full_name || "Missing identifier"}`}
+                              data-testid={`${kind}-csv-select-${i + 1}`} checked={selectedIndexes.includes(i)}
+                              disabled={editor.disabled || previewing || status !== "ready"}
+                              onChange={event => { const checked = event.target.checked; setSelectedIndexes(current => checked ? [...current, i].sort((a, b) => a - b) : current.filter(index => index !== i)); }} />
                             <span className={`shrink-0 w-[70px] uppercase tracking-wide text-[10px] ${tone[status]}`}>{wording[status]}</span>
                             <span className="truncate text-equine-silver/90">
                               {review?.display || r.name || r.full_name || r.email || JSON.stringify(r).slice(0, 60)}
@@ -197,19 +203,19 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
                       );
                     })}
                   </div>
-                  {preview.commit_allowed === false && (
+                  {(summary?.errors > 0 || summary?.warnings > 0 || summary?.holds > 0) && (
                     <div className="mt-2 text-[11.5px] text-equine-amber inline-flex items-center gap-1" data-testid={`${kind}-csv-blocked`}>
                       <AlertTriangle className="w-3 h-3" />
-                      {summary?.errors ? "Fix the error rows in your file and preview again." : "Nothing to import."}
+                      Only ready rows can be selected. Other rows remain unresolved or skipped in the itemized results; correct them and preview again when appropriate.
                     </div>
                   )}
                   <button
                     onClick={doCommit}
-                    disabled={editor.disabled || oversized || preview.commit_allowed === false || !preview.source_version}
+                    disabled={editor.disabled || previewing || oversized || !selectedIndexes.length || !preview.source_version}
                     data-testid={`${kind}-csv-commit`}
                     className="btn-primary w-full mt-3 inline-flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {editor.busy ? "Importing…" : `Import ${(summary?.ready || 0) + (summary?.warnings || 0)} ${noun}`}
+                    {editor.busy ? "Importing…" : `Import ${selectedIndexes.length} selected ${noun}`}
                   </button>
                 </div>
               ) : (
