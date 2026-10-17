@@ -371,7 +371,8 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
   useEffect(() => {
     let current = true;
     const scopeCurrent = captureDraft();
-    setPayers([]); setHorses([]); setQuickItems([]);
+    setPayers([]);
+    if (draftOnly) { setHorses([]); setQuickItems([]); }
     setPayerStatus(open ? "loading" : "idle");
     if (open) {
       api.get(draftOnly ? "/billing/drafts/options" : "/invoices/payers", ...draftArgs).then(({ data }) => {
@@ -388,12 +389,14 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, catalogVersion, payerRetry, user?.id, user?.barn_id, draftOnly]);
   useEffect(() => {
-    if (!open || draftOnly) return;
+    if (draftOnly) return;
+    setHorses([]); setQuickItems([]);
+    if (!open) return;
     let current = true;
     api.get("/horses").then((r) => { if (current) setHorses(Array.isArray(r.data) ? r.data : []); }).catch(() => { if (current) setHorses([]); });
     api.get("/invoices/quick-items").then((r) => { if (current) setQuickItems(Array.isArray(r.data) ? r.data : []); }).catch(() => { if (current) setQuickItems([]); });
     return () => { current = false; };
-  }, [open, catalogVersion, draftOnly]);
+  }, [open, catalogVersion, user?.id, user?.barn_id, draftOnly]);
 
   const ownerHorses = horses.filter((h) => form.payer_assignment_id ? h.id === form.horse_id : !form.owner_id || h.owner_id === form.owner_id || h.primary_owner_id === form.owner_id || (h.owner_user_ids || []).includes(form.owner_id));
   const lineResults = lines.map(validateInvoiceDraftLine);
