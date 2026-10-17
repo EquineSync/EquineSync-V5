@@ -1,0 +1,11 @@
+.......                                                                  [100%]
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED backend/tests/test_service_register_and_stead.py::test_register_records_r2_atlas_and_supabase_as_approved_but_unused
+PASSED backend/tests/test_service_register_and_stead.py::test_register_carries_the_decided_retention_table_and_slas
+PASSED backend/tests/test_service_register_and_stead.py::test_rf14_reads_the_register_and_the_decision_docs_point_to_it
+PASSED backend/tests/test_service_register_and_stead.py::test_stead_note_records_supersession_until_an_accession_exists
+PASSED backend/tests/test_service_register_and_stead.py::test_repository_holds_no_stead_component
+PASSED backend/tests/test_service_register_and_stead.py::test_accession_record_is_byte_exact_and_stable
+PASSED backend/tests/test_service_register_and_stead.py::test_accession_cli_writes_the_record_and_touches_nothing_else
+7 passed in 0.62s

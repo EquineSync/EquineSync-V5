@@ -4,12 +4,16 @@
 Gate: APG-01 / review checklists RV-02, RV-B, RV-D, RV-H, RV-I, RV-04, RV-05, RV-07, RV-08
 Task: ADM-009 Replace false zeros and configuration-derived health
 Owner: Claude Code builds; Codex reviews. Accountable: Founder.
-Status: ACCEPTED by the Founder 15 Oct 2026 (D-20) at 6b6a0fc, merged as
-  bb832a3 (#417, tree identical), after Codex REWORK R-417-01..04 at 6af0294,
-  delta approval at 55df7aa and final-head approval at 6b6a0fc. ADM-009 stays
-  in progress: the Founder directed the subscription-health freshness line
-  (below, "Follow-up") as further work under this packet; built 15 Oct, in
-  Codex review. Packet row: APG-00_FIXTURES.md §3 (P01-G, medium / medium).
+Status: COMPLETE. Built 15 Oct 2026 on the Founder's instruction of 15 Oct; Codex
+  REWORK R-417-01..04 at 6af0294 applied; Codex APPROVED 55df7aa and the rebased
+  final head 6b6a0fc (#417); merged as bb832a3 (tree identical); Founder accepted
+  15 Oct 2026 (D-20). The follow-up the Founder directed with D-20 (below,
+  "Follow-up": the subscription-health freshness line) was Codex APPROVED at
+  13c874c (#418), merged as fe19253 (tree identical) and accepted 15 Oct 2026
+  (D-21): ADM-009 is complete within the reviewed scope. Deferred separately,
+  not closed by D-21: Jobs heartbeat and delivery evidence, population exclusion
+  (D-01c), MRR normalisation (ADM-008 / D-06), the pulse route, the CSV export.
+  Packet row: APG-00_FIXTURES.md §3 (P01-G, medium / medium).
 
 Problem (APG-00 findings S6 and S8):
   S6  routes/admin_portal/dashboard.py turned a failed KPI query into 0 (a

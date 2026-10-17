@@ -1,0 +1,23 @@
+{
+  "command": [
+    "node",
+    "/private/tmp/equinesync-pr418-13c874c/frontend/node_modules/@craco/craco/dist/bin/craco.js",
+    "build"
+  ],
+  "exit_code": 0,
+  "seconds": 75.94,
+  "source": "frontend git archive of 13c874c; shared preinstalled node_modules",
+  "environment": {
+    "HOME": "/Users/rianray",
+    "PATH": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/rianray/.maestro-runner/bin:/Users/rianray/.npm-global/bin:/Users/rianray/.npm-global/bin:/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home/bin:/Users/rianray/.local/bin:/Library/Frameworks/Python.framework/Versions/3.14/bin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/rianray/.codex/tmp/arg0/codex-arg037gG8P:/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex-path:/Users/rianray/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/Users/rianray/.maestro-runner/bin:/Users/rianray/.npm-global/bin:/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home/bin:/Users/rianray/.local/bin:/Library/Frameworks/Python.framework/Versions/3.14/bin:/Users/rianray/.docker/bin:/Users/rianray/Library/Android/sdk/platform-tools:/Users/rianray/Library/Android/sdk/cmdline-tools/latest/bin:/Users/rianray/.maestro/bin:/Users/rianray/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/Applications/ChatGPT.app/Contents/Resources:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:/Users/rianray/.docker/bin:/Users/rianray/Library/Android/sdk/platform-tools:/Users/rianray/Library/Android/sdk/cmdline-tools/latest/bin:/Users/rianray/.maestro/bin",
+    "TMPDIR": "/var/folders/q2/jsclmbv91tgdh8lns8pd2pdm0000gn/T/",
+    "LANG": "C.UTF-8",
+    "CI": "true",
+    "REACT_APP_BACKEND_URL": "http://127.0.0.1:4318",
+    "REACT_APP_POSTHOG_KEY": "",
+    "REACT_APP_SENTRY_DSN": "",
+    "BUILD_PATH": "/private/tmp/equinesync-pr418-13c874c/build",
+    "GENERATE_SOURCEMAP": "false",
+    "BROWSER": "none"
+  }
+}

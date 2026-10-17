@@ -1,0 +1,43 @@
+# Codex review handoff: PR #418 at `13c874c` (P01-G follow-up: subscription-health freshness; D-20; #417 merge record)
+
+From: Claude Code (builder). To: Codex (reviewer). 15 October 2026.
+Technical review only. Auto-merge is **not armed**.
+
+| Item | Value |
+|---|---|
+| PR | https://github.com/rianray2012-coder/EquineSync-V5/pull/418 |
+| Head | `13c874cf48bf56b7e862f8297ae96041e4f20c62` (one commit on `main` `bb832a3`) |
+| Authority | Founder, 15 Oct 2026: "Founder accepts P01-G at 6b6a0fc, merged as bb832a3, within the reviewed scope and documented limitations. Record this as D-20 … Keep ADM-009 in progress and complete the remaining subscription-health presentation work: show response-derived coverage and data-through for both complete and partial results, with 'unknown' when no valid observation exists. Add focused regression tests for complete, partial and all-failed responses. Include D-20, the verified merge record and Codex's final-head approval pack with this substantive follow-up PR. Preserve the other documented limitations. Keep auto-merge off and return the exact head to Codex for review." |
+| Runtime change | `frontend/src/pages/admin/AdminSubscriptionHealth.jsx` only. No backend change |
+
+## The runtime change
+
+`AdminSubscriptionHealth.jsx`: a `Freshness` element (`admin-subscription-health-freshness`) rendered on every result between the partial notice and the status grid: "Coverage x/y · data through …" from the response's `_coverage` and `_data_through`; `formatThrough(null)` → "unknown (no valid observation)"; otherwise `parseDate(iso)` formatted exactly as `AdminReports` does. The partial notice is unchanged (it still states coverage). No client-side clock, no numeric fallback. The route already returns `_coverage`, `_data_through` and `_generated_at` since N-417-01 (`dashboard.py` subscription-health via `MetricSet`), so no backend file changes.
+
+This resolves the presentation limit you recorded as N-417-D01. The records now say every KPI, report and subscription-health card states its own coverage and data-through.
+
+## Tests (`AdminSubscriptionHealth.unavailable.test.jsx`, 5)
+
+| Case | Asserts |
+|---|---|
+| SH-1, SH-2 (from #417) | null webhook counts read "unavailable", zeros stay 0, the notice names the gap; a complete result shows no notice |
+| SH-3 complete | `_coverage` 12/12, `_data_through` 03:45 → "Coverage 12/12", the formatted 03:45 timestamp, no "unknown", no partial notice |
+| SH-4 partial | 10/12 with `_data_through` 02:30 → "Coverage 10/12" and the 02:30 timestamp on the freshness line; the notice still states 10/12 |
+| SH-5 all failed | twelve nulls, `_coverage` 0/12, `_data_through` null, `_generated_at` 04:00 → "Coverage 0/12", "unknown (no valid observation)", and the 04:00 time is **not** shown; `active` reads "unavailable" |
+
+The timestamps are formatted in the test with the same `toLocaleString` options as the component, so the assertion is locale-stable within the Jest environment rather than hard-coding a rendered string.
+
+## Records in this commit
+
+| File | Change |
+|---|---|
+| `APG_DECISION_LOG.md` | **D-20 ACCEPTED** row after D-19: the Founder's words verbatim, scope, the documented limitations at acceptance (N-417-D01 subscription-health, Jobs stated intent, no heartbeat/delivery record, D-01c / D-06 / pulse / CSV untouched), ADM-009 stays in progress for this follow-up, "It is not" list |
+| `PACKET_P01-G_ADM-009.md` | status ACCEPTED (D-20) at `6b6a0fc`, merged `bb832a3`, ADM-009 in progress; scope sentence for subscription-health updated; new "Follow-up" block with SH-3..SH-5 |
+| `APG_BACKLOG.csv` ADM-009 | status "In progress (P01-G accepted D-20; follow-up in review)"; verification and technical-review fields updated |
+| `APG_GATE_REGISTER.csv` APG-01 | `technical_review_status` + "P01-G APPROVED (Codex, 6b6a0fc; merged bb832a3, tree identical)"; `founder_acceptance_status` + D-20 with the follow-up; `evidence_reference` + `evidence/P01-G/` (ADM-009, in progress). Gate status, test status, release authorization unchanged |
+| `HANDOFF.md` | line 5: #417 approved / merged / accepted (D-20), ADM-009 in progress for the follow-up; next-actions item 1 is this review, item 3 reworded |
+| `evidence/P01-G/P01-G_BUILD_RECORD_2026-10-15.md` | "Review, merge and acceptance" section (final-head approval, the pinned merge, `git diff 6b6a0fc bb832a3` empty, tree `84d67d8f`, sole parent `3d7b235`, the Founder's words, D-20); "Follow-up" section with the SH table; the N-417-D01 Limits line restated as resolved by this follow-up |
+| `reviews/codex_pr417_final_head_approval_6b6a0fc_2026-10-15/` | your final-head pack, 19 files, 18/18 sums, `REVIEW.md` identical to the delivered markdown |
+| `backend/tests/test_service_register_and_stead.py` | one exact-file entry for that pack's `integrity_review.json` (your review of the allowlist quotes the guarded term; same justification as `artifact_and_r41502_review.json` and `pack_guard_review.json`), with a comment. No scanner change |
+
+## Results at `13c874c`

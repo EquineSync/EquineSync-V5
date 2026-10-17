@@ -1,0 +1,116 @@
+{
+  "head": "13c874cf48bf56b7e862f8297ae96041e4f20c62",
+  "scope": "Production frontend with real router/AuthContext, synthetic API payloads; no real backend, auth, staging or provider. Browser plugin unavailable, existing Playwright used. Data-through differs from generation time and from KPI metadata.",
+  "cases": [
+    {
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "page_errors": [],
+      "console_errors": [],
+      "requests": [
+        "/api/auth/me",
+        "/api/admin/portal/me",
+        "/api/admin/portal/kpis",
+        "/api/admin/portal/subscription-health",
+        "/api/admin/portal/activity",
+        "/api/auth/me",
+        "/api/admin/portal/me",
+        "/api/admin/portal/kpis",
+        "/api/admin/portal/subscription-health",
+        "/api/admin/portal/activity",
+        "/api/auth/me",
+        "/api/admin/portal/me",
+        "/api/admin/portal/kpis",
+        "/api/admin/portal/subscription-health",
+        "/api/admin/portal/activity"
+      ],
+      "external_requests_intercepted": [
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2"
+      ],
+      "states": [
+        {
+          "label": "partial",
+          "freshness": "Coverage 10/12 · data through Oct 15, 2026, 2:30 AM",
+          "unavailable_displayed": 2,
+          "horizontal_overflow": false
+        },
+        {
+          "label": "complete",
+          "freshness": "Coverage 12/12 · data through Oct 15, 2026, 3:45 AM",
+          "unavailable_displayed": 0,
+          "horizontal_overflow": false
+        },
+        {
+          "label": "all_failed",
+          "freshness": "Coverage 0/12 · data through unknown (no valid observation)",
+          "unavailable_displayed": 10,
+          "horizontal_overflow": false
+        }
+      ],
+      "url": "http://127.0.0.1:4318/admin/portal/dashboard",
+      "title": "EquineSync | Stable Operating Software"
+    },
+    {
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "page_errors": [],
+      "console_errors": [],
+      "requests": [
+        "/api/auth/me",
+        "/api/admin/portal/me",
+        "/api/admin/portal/kpis",
+        "/api/admin/portal/subscription-health",
+        "/api/admin/portal/activity",
+        "/api/auth/me",
+        "/api/admin/portal/me",
+        "/api/admin/portal/kpis",
+        "/api/admin/portal/subscription-health",
+        "/api/admin/portal/activity",
+        "/api/auth/me",
+        "/api/admin/portal/me",
+        "/api/admin/portal/kpis",
+        "/api/admin/portal/subscription-health",
+        "/api/admin/portal/activity"
+      ],
+      "external_requests_intercepted": [
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2",
+        "https://fonts.googleapis.com/css2"
+      ],
+      "states": [
+        {
+          "label": "partial",
+          "freshness": "Coverage 10/12 · data through Oct 15, 2026, 2:30 AM",
+          "unavailable_displayed": 2,
+          "horizontal_overflow": false
+        },
+        {
+          "label": "complete",
+          "freshness": "Coverage 12/12 · data through Oct 15, 2026, 3:45 AM",
+          "unavailable_displayed": 0,
+          "horizontal_overflow": false
+        },
+        {
+          "label": "all_failed",
+          "freshness": "Coverage 0/12 · data through unknown (no valid observation)",
+          "unavailable_displayed": 10,
+          "horizontal_overflow": false
+        }
+      ],
+      "url": "http://127.0.0.1:4318/admin/portal/dashboard",
+      "title": "EquineSync | Stable Operating Software"
+    }
+  ]
+}

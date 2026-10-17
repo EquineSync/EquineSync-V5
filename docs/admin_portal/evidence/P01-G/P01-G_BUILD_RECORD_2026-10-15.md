@@ -119,6 +119,14 @@ Backend (`backend/tests/test_admin_portal_observed_vs_zero_p01g.py`, the real ad
 | SH-4 partial 10/12: coverage and the surviving reads' timestamp; notice still states coverage | PASS |
 | SH-5 all twelve failed: 0/12, "unknown (no valid observation)", not the `_generated_at` time | PASS |
 
+## Follow-up review, merge and acceptance (15 Oct 2026)
+
+| Item | Value |
+|---|---|
+| Codex | **APPROVED at `13c874c`** (#418; N-417-D01 closed in the reviewed source). Pack: `reviews/codex_pr418_approval_13c874c_2026-10-15/`. Non-blocking N-418-01 (backlog acceptance field made explicit) and N-418-02 (this record's closing paragraph scoped) applied with D-21 |
+| Merge | squash auto-merge pinned to `13c874c`, armed after Codex's approval; the Founder approved on GitHub at 14:08:06Z; merged as `fe19253` at 14:10:44Z (re-armed once to nudge a slow trigger), sole parent `bb832a3`, `git diff 13c874c fe19253` empty, tree `2dccb759` on both |
+| Founder | "Once #418 merges and you verify its tree matches 13c874c, Founder accepts the P01-G subscription-health follow-up within the reviewed scope and documented local-test limitations. Mark ADM-009 complete within that scope." (15 Oct 2026), recorded as D-21 after the condition was met |
+
 ## Not implied
 
-Founder acceptance of P01-G, ADM-009 completion, APG-01 closure, D-01c / D-06 / D-03, staging verification, production promotion.
+D-20 (the original P01-G scope) and D-21 (the follow-up; ADM-009 complete within the reviewed scope) are recorded above. Not implied: APG-01 closure; the separately deferred work (a Jobs heartbeat and delivery evidence (Resend and Jobs stay `configured_unobserved`; `SCHEDULER_ENABLED` is stated intent), population exclusion from counts (D-01c), MRR normalisation (ADM-008 / D-06), the pulse route and the CSV export); resolution of policy decisions (D-01c / D-03 / D-06); staging verification; production authorization.
