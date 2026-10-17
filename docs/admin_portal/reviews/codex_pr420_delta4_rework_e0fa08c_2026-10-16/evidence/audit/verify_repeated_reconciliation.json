@@ -1,0 +1,87 @@
+[
+  {
+    "scenario": "previous_summary_retained",
+    "first_reconciliation": {
+      "verdict": "insufficient_evidence",
+      "audit_action_id": "322ce86a3c834a9a837f7a9fe9133956",
+      "recorded": true
+    },
+    "final_reconciliation": {
+      "verdict": "succeeded",
+      "audit_action_id": "ab2a4b13bb0b46fc8359a8e2fe87684a",
+      "recorded": false
+    },
+    "GET_state": "succeeded",
+    "GET_reconcile_audit": {
+      "audit_action_id": "ab2a4b13bb0b46fc8359a8e2fe87684a",
+      "audit_outcome_recorded": false
+    },
+    "replay_reconcile_audit": {
+      "audit_action_id": "ab2a4b13bb0b46fc8359a8e2fe87684a",
+      "audit_outcome_recorded": false
+    },
+    "provider_calls": 1,
+    "stored_reconciliation_outcomes": [
+      {
+        "id": "322ce86a3c834a9a837f7a9fe9133956",
+        "result": "insufficient",
+        "outcome": "success"
+      }
+    ],
+    "summary_writes": {
+      "writes": 2,
+      "dropped": 1
+    },
+    "reconcile_audit_history": [
+      {
+        "audit_action_id": "322ce86a3c834a9a837f7a9fe9133956",
+        "audit_intent_recorded": true,
+        "audit_outcome": "success",
+        "audit_outcome_recorded": true,
+        "operation_id": "audit-reconcile-later",
+        "lease_version": 2
+      }
+    ]
+  },
+  {
+    "scenario": "first_matching_outcome_recovered",
+    "first_reconciliation": {
+      "verdict": "insufficient_evidence",
+      "audit_action_id": "9261554bfe63402da8dd1594f9b6b9b4",
+      "recorded": true
+    },
+    "final_reconciliation": {
+      "verdict": "succeeded",
+      "audit_action_id": "8aacb232d52644bdabb8e542b5d16433",
+      "recorded": false
+    },
+    "GET_state": "succeeded",
+    "GET_reconcile_audit": {
+      "audit_action_id": "8aacb232d52644bdabb8e542b5d16433",
+      "audit_outcome_recorded": false
+    },
+    "replay_reconcile_audit": {
+      "audit_action_id": "8aacb232d52644bdabb8e542b5d16433",
+      "audit_outcome_recorded": false
+    },
+    "provider_calls": 1,
+    "stored_reconciliation_outcomes": [
+      {
+        "id": "9261554bfe63402da8dd1594f9b6b9b4",
+        "result": "insufficient",
+        "outcome": "success"
+      }
+    ],
+    "summary_writes": {
+      "writes": 2,
+      "dropped": 2
+    },
+    "reconcile_audit_history": [
+      {
+        "audit_action_id": "9261554bfe63402da8dd1594f9b6b9b4",
+        "audit_outcome_recorded": null,
+        "lease_version": 2
+      }
+    ]
+  }
+]

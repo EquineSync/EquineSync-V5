@@ -1,0 +1,13 @@
+status=200
+policy=routine_read
+response={"items": [{"alert_ref": "av_3c85af41e989abc694c476f1", "count": 1, "drill_in": {"admin_ref": "cust_pending_123", "kind": "user"}, "facility_id": "b1", "facility_name": "Barn One", "key": "pending_user_approval_stale", "newest_at": "2020-01-01T00:00:00+00:00", "oldest_at": "2020-01-01T00:00:00+00:00", "severity": "warning"}], "total": 1}
+audit_rows=0
+audit_health={"degraded": true, "failures_in_window": 1, "failures_total": 1, "last_failure_at": "2026-10-16T04:40:51.075166+00:00", "last_success_at": null, "scope": "process", "successes_total": 0, "window_seconds": 600}
+.
+=============================== warnings summary ===============================
+../../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+1 passed, 1 warning in 0.53s

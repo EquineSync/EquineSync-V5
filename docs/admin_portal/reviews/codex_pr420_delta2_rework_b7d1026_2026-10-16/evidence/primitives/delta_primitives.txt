@@ -1,0 +1,29 @@
+context_ids_unique=true; nested_restore=true; cancellation_outcome=uncertain
+.outcome_readback={"absent": {"audit_action_id": "not-a-stored-action", "audit_outcome_recorded": false}, "extra_writes": 0, "present": {"audit_action_id": "0f998c0b2ac84050965f6dabe184e928", "audit_outcome": "success", "audit_outcome_recorded": true}, "unreadable": {"audit_action_id": "0f998c0b2ac84050965f6dabe184e928", "audit_outcome_recorded": null}}
+.alert_customer={"alert_ref": "av_3c85af41e989abc694c476f1", "count": 1, "drill_in": {"admin_ref": "cust_pending_123", "kind": "user"}, "facility_id": "b1", "facility_name": "Barn One", "key": "pending_user_approval_stale", "newest_at": "2020-01-01T00:00:00+00:00", "oldest_at": "2020-01-01T00:00:00+00:00", "severity": "warning"}; classification=unresolved; lost_audit_count=1
+.editor_routes=26; fail_closed_aliases=2; unresolved_editor=24; counts=[4, 18, 13, 77, 5]
+.receipt_and_replay_free_text_absent=true; initial_action_shape_preserved=true; effects=1
+.
+=============================== warnings summary ===============================
+../../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+tests/test_admin_audit_durability_p01e.py:850
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_admin_audit_durability_p01e.py:850: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_admin_audit_durability_p01e.py:953
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_admin_audit_durability_p01e.py:953: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_admin_audit_durability_p01e.py:1003
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_admin_audit_durability_p01e.py:1003: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_admin_audit_durability_p01e.py:1226
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_admin_audit_durability_p01e.py:1226: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+5 passed, 5 warnings in 0.96s

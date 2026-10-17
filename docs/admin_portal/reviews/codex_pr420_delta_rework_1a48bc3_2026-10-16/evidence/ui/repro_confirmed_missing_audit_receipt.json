@@ -1,0 +1,105 @@
+{
+  "local_mongo_only": true,
+  "results": [
+    {
+      "adapter": "admin_user_action_editor",
+      "status": 200,
+      "response": {
+        "state": "completed",
+        "request_id": "review-suspend",
+        "adapter": "admin_user_action_editor",
+        "action": "suspend",
+        "result": {
+          "id": "review-target",
+          "ok": true,
+          "audit_action_id": "4dcfeaaef87c4f63b8f97897ba8efaf8",
+          "audit_outcome": "success",
+          "audit_outcome_recorded": false
+        }
+      },
+      "receipt_status": 200,
+      "receipt": {
+        "state": "completed",
+        "request_id": "review-suspend",
+        "adapter": "admin_user_action_editor",
+        "action": "suspend",
+        "result": {
+          "id": "review-target",
+          "ok": true,
+          "audit_action_id": "4dcfeaaef87c4f63b8f97897ba8efaf8",
+          "audit_outcome": "success",
+          "audit_outcome_recorded": false
+        }
+      },
+      "domain_status": "suspended",
+      "audit_rows": [
+        {
+          "action": "admin.user.suspend.intent",
+          "action_id": "4dcfeaaef87c4f63b8f97897ba8efaf8"
+        }
+      ],
+      "audit_health": {
+        "degraded": true,
+        "failures_in_window": 1,
+        "window_seconds": 600,
+        "failures_total": 1,
+        "successes_total": 1,
+        "last_failure_at": "2026-10-16T07:56:07.265372+00:00",
+        "last_success_at": "2026-10-16T07:56:07.262707+00:00",
+        "scope": "process"
+      }
+    },
+    {
+      "adapter": "admin_facility_status_editor",
+      "status": 200,
+      "response": {
+        "state": "completed",
+        "request_id": "review-disable",
+        "adapter": "admin_facility_status_editor",
+        "action": "disable",
+        "result": {
+          "id": "review-facility",
+          "ok": true,
+          "audit_action_id": "a48dd29ef33c4b8cb79ead9f2cacd128",
+          "audit_outcome": "success",
+          "audit_outcome_recorded": false
+        }
+      },
+      "receipt_status": 200,
+      "receipt": {
+        "state": "completed",
+        "request_id": "review-disable",
+        "adapter": "admin_facility_status_editor",
+        "action": "disable",
+        "result": {
+          "id": "review-facility",
+          "ok": true,
+          "audit_action_id": "a48dd29ef33c4b8cb79ead9f2cacd128",
+          "audit_outcome": "success",
+          "audit_outcome_recorded": false
+        }
+      },
+      "domain_status": "disabled",
+      "audit_rows": [
+        {
+          "action": "admin.user.suspend.intent",
+          "action_id": "4dcfeaaef87c4f63b8f97897ba8efaf8"
+        },
+        {
+          "action": "admin.facility.disabled.intent",
+          "action_id": "a48dd29ef33c4b8cb79ead9f2cacd128"
+        }
+      ],
+      "audit_health": {
+        "degraded": true,
+        "failures_in_window": 2,
+        "window_seconds": 600,
+        "failures_total": 2,
+        "successes_total": 2,
+        "last_failure_at": "2026-10-16T07:56:07.280822+00:00",
+        "last_success_at": "2026-10-16T07:56:07.278664+00:00",
+        "scope": "process"
+      }
+    }
+  ]
+}

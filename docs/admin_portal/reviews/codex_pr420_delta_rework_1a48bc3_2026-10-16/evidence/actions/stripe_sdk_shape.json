@@ -1,0 +1,8 @@
+{
+  "stripe_version": "15.1.0",
+  "new_credit_create": "(customer: str, params: 'CustomerBalanceTransactionCreateParams', options: Optional[ForwardRef('RequestOptions')] = None) -> 'CustomerBalanceTransaction'",
+  "new_credit_list": "(customer: str, params: Optional[ForwardRef('CustomerBalanceTransactionListParams')] = None, options: Optional[ForwardRef('RequestOptions')] = None) -> 'ListObject[CustomerBalanceTransaction]'",
+  "legacy_method_exists": false,
+  "refund_create": "(params: Optional[ForwardRef('RefundCreateParams')] = None, options: Optional[ForwardRef('RequestOptions')] = None) -> 'Refund'",
+  "network_requests": 0
+}

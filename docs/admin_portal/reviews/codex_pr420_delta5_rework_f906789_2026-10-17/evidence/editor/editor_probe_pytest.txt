@@ -1,0 +1,107 @@
+{"case": "absent_while_inflight", "domain_status": "suspended", "durable_outcome": "success", "durable_outcome_count": 1, "effect_proof_count": 1, "first_get_verification": false, "provider_network_calls": 0, "same_audit_identity": true, "statuses": {"during_get": 200, "later_get": 200, "original_post": 200, "same_id_replay": 200}, "stored_verification_after": false, "stored_verification_during": false, "subsequent_audit_reads": 0, "summary_write_failure_injected": false}
+{"case": "unknown_then_absent", "domain_status": "suspended", "durable_outcome": "success", "durable_outcome_count": 1, "effect_proof_count": 1, "first_get_verification": null, "provider_network_calls": 0, "same_audit_identity": true, "statuses": {"during_get": 200, "later_get": 200, "original_post": 200, "same_id_replay": 200}, "stored_verification_after": false, "stored_verification_during": false, "subsequent_audit_reads": 0, "summary_write_failure_injected": false}
+{"case": "local_mongo_cleanup", "databases": ["es_onboarding_recovery_03876a44106e43a189608742b33d66eb"], "remaining": [], "verified_removed": true}
+.
+=============================== warnings summary ===============================
+../../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+../../../../../tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:864
+  /tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:864: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+../../../../../tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:967
+  /tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:967: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+../../../../../tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:1017
+  /tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:1017: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+../../../../../tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:1240
+  /tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:1240: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+../../../../../tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:1294
+  /tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:1294: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+../../../../../tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:1352
+  /tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:1352: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+../../../../../tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:1618
+  /tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:1618: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+../../../../../tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:1678
+  /tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_audit_durability_p01e.py:1678: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_onboarding_recovery_commands.py:88
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_onboarding_recovery_commands.py:88: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_onboarding_recovery_commands.py:127
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_onboarding_recovery_commands.py:127: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_onboarding_recovery_commands.py:150
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_onboarding_recovery_commands.py:150: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_onboarding_recovery_commands.py:176
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_onboarding_recovery_commands.py:176: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_onboarding_recovery_commands.py:197
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_onboarding_recovery_commands.py:197: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_onboarding_recovery_commands.py:224
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_onboarding_recovery_commands.py:224: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_onboarding_recovery_commands.py:239
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_onboarding_recovery_commands.py:239: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_onboarding_recovery_commands.py:282
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_onboarding_recovery_commands.py:282: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_onboarding_recovery_commands.py:300
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_onboarding_recovery_commands.py:300: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_onboarding_recovery_commands.py:328
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_onboarding_recovery_commands.py:328: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_admin_editor_recovery.py:18
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_editor_recovery.py:18: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_admin_editor_recovery.py:36
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_editor_recovery.py:36: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_admin_editor_recovery.py:55
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_editor_recovery.py:55: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_admin_editor_recovery.py:76
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_editor_recovery.py:76: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_admin_editor_recovery.py:94
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_editor_recovery.py:94: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_admin_editor_recovery.py:132
+  /private/tmp/equinesync-pr420-f906789/source/backend/tests/test_admin_editor_recovery.py:132: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+1 passed, 25 warnings in 5.61s

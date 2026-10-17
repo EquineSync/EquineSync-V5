@@ -1,0 +1,11 @@
+PASS src/hooks/useRegisteredEditor.test.jsx
+PASS src/hooks/useFinanceEditor.test.jsx
+PASS src/hooks/useRegisteredEditor.audit.test.jsx
+PASS src/pages/admin/AdminLayout.auditDegraded.test.jsx
+
+Test Suites: 4 passed, 4 total
+Tests:       39 passed, 39 total
+Snapshots:   0 total
+Time:        3.451 s
+Ran all test suites within paths "src/hooks/useRegisteredEditor.test.jsx", "src/hooks/useRegisteredEditor.audit.test.jsx", "src/hooks/useFinanceEditor.test.jsx", "src/pages/admin/AdminLayout.auditDegraded.test.jsx".
+Test results written to: ../../../../../tmp/equinesync-pr420-f906789/evidence/frontend_focused.json

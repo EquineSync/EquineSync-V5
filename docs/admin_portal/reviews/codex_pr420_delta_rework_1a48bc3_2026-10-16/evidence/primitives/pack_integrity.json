@@ -1,0 +1,226 @@
+{
+  "checksums": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "ok": true
+    },
+    {
+      "file": "README.md",
+      "ok": true
+    },
+    {
+      "file": "REVIEW.md",
+      "ok": true
+    },
+    {
+      "file": "evidence/actions/action_faults_pytest.txt",
+      "ok": true
+    },
+    {
+      "file": "evidence/actions/test_action_faults.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/authored.patch",
+      "ok": true
+    },
+    {
+      "file": "evidence/authored_whitespace.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/backend_focused.log",
+      "ok": true
+    },
+    {
+      "file": "evidence/backend_focused.xml",
+      "ok": true
+    },
+    {
+      "file": "evidence/backend_focused_metadata.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/captured_result_validation.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/github_state.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/primitives/alerts_repro.txt",
+      "ok": true
+    },
+    {
+      "file": "evidence/primitives/test_alert_classification.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/reviewer_faults.log",
+      "ok": true
+    },
+    {
+      "file": "evidence/reviewer_faults.xml",
+      "ok": true
+    },
+    {
+      "file": "evidence/reviewer_faults_metadata.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/run_backend_checks.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/source_identity.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/AdminLayout.auditUnknownReview.test.jsx",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/jest.log",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_admin_classification.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_admin_classification.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_editor_audit_loss.json",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_editor_audit_loss.py",
+      "ok": true
+    },
+    {
+      "file": "evidence/ui/repro_editor_audit_loss.stderr",
+      "ok": true
+    }
+  ],
+  "files": 31,
+  "delivery_candidates": [
+    "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR420_Codex_REWORK_cfe76c4_2026-10-15.md",
+    "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR420_Codex_REWORK_cfe76c4_2026-10-15.zip",
+    "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/Claude_Code_PR420_REWORK_cfe76c4_Next_Steps_2026-10-15.md"
+  ],
+  "review_byte_equal": true,
+  "zip_comparisons": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "equal": true
+    },
+    {
+      "file": "README.md",
+      "equal": true
+    },
+    {
+      "file": "REVIEW.md",
+      "equal": true
+    },
+    {
+      "file": "SHA256SUMS",
+      "equal": true
+    },
+    {
+      "file": "evidence/actions/action_faults_pytest.txt",
+      "equal": true
+    },
+    {
+      "file": "evidence/actions/test_action_faults.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/authored.patch",
+      "equal": true
+    },
+    {
+      "file": "evidence/authored_whitespace.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/backend_focused.log",
+      "equal": true
+    },
+    {
+      "file": "evidence/backend_focused.xml",
+      "equal": true
+    },
+    {
+      "file": "evidence/backend_focused_metadata.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/captured_result_validation.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/github_state.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/primitives/alerts_repro.txt",
+      "equal": true
+    },
+    {
+      "file": "evidence/primitives/test_alert_classification.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/reviewer_faults.log",
+      "equal": true
+    },
+    {
+      "file": "evidence/reviewer_faults.xml",
+      "equal": true
+    },
+    {
+      "file": "evidence/reviewer_faults_metadata.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/run_backend_checks.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/source_identity.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/AdminLayout.auditUnknownReview.test.jsx",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/jest.log",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_admin_classification.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_admin_classification.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_editor_audit_loss.json",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_editor_audit_loss.py",
+      "equal": true
+    },
+    {
+      "file": "evidence/ui/repro_editor_audit_loss.stderr",
+      "equal": true
+    }
+  ],
+  "compared_review_path": "/Users/rianray/Documents/Codex/2026-10-13/hel/outputs/EquineSync_PR420_Codex_REWORK_cfe76c4_2026-10-15.md"
+}

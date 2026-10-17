@@ -445,3 +445,12 @@ def test_register_cutover_plan_and_rf14_point_to_the_built_job():
     for needle in ("Dry run is the default", "Legal holds", "super_admin", "retention.purged",
                    "RETENTION_JOB_BATCH_SIZE", "does not delete the tombstoned user row"):
         assert needle in doc, needle
+
+
+# P01-E (ADM-005, D-08): the fail-closed audit tier (Assist reads; money,
+# messaging and critical actions) refuses unless the store acknowledges the
+# row. Give it an in-memory acknowledging store; nothing here asserts on it.
+@pytest.fixture(autouse=True)
+def _p01e_audit_store(monkeypatch):
+    from audit_test_support import fake_audit_store
+    fake_audit_store(monkeypatch)

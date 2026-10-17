@@ -1,0 +1,1 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="11.668" timestamp="2026-10-17T01:17:59.038186-05:00" hostname="Mac.lan"><testcase classname="backend.tests.test_input_recovery" name="test_real_mongo_concurrency_and_authorized_discovery" time="11.037" /></testsuite></testsuites>

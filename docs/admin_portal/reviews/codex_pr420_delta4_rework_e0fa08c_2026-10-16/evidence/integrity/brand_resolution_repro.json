@@ -1,0 +1,38 @@
+{
+  "previous": {
+    "source_files_examined": 6,
+    "finding_count": 0,
+    "findings": []
+  },
+  "head": {
+    "source_files_examined": 6,
+    "finding_count": 5,
+    "findings": [
+      {
+        "file": "backend/copy/new_dynamic.py",
+        "line": 2,
+        "message": "Python string: 'equinesync'; use EquineSync"
+      },
+      {
+        "file": "backend/copy/new_heading.py",
+        "line": 1,
+        "message": "Python string: 'equinesync'; use EquineSync"
+      },
+      {
+        "file": "backend/copy/single_segment.py",
+        "line": 1,
+        "message": "Python string: 'equinesync'; use EquineSync"
+      },
+      {
+        "file": "frontend/src/pages/NewDynamic.jsx",
+        "line": 1,
+        "message": "JavaScript string: 'equinesync'; use EquineSync"
+      },
+      {
+        "file": "frontend/src/pages/NewHeading.jsx",
+        "line": 1,
+        "message": "JavaScript string: 'equinesync'; use EquineSync"
+      }
+    ]
+  }
+}

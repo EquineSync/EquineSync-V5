@@ -146,7 +146,8 @@ def test_refund_void_and_credit_refuse_a_store_bought_subscription(monkeypatch):
 
     for action, body in (("refund", {"reason": "duplicate charge"}), ("void", {"reason": "closing"}),
                          ("credit", {"amount_cents": 500, "reason": "goodwill"})):
-        r = client.post(f"/api/admin/billing/subscriptions/store_acct-store/{action}", json=body)
+        # P01-E (R-420-01): the money actions name their logical operation; the store refusal is unchanged
+        r = client.post(f"/api/admin/billing/subscriptions/store_acct-store/{action}", json={**body, "operation_id": f"op-store-{action}-0001"})
         assert r.status_code == 409, (action, r.text)
         detail = r.json()["detail"]
         assert detail["code"] == "store_managed" and detail["action"] == action
@@ -156,7 +157,7 @@ def test_refund_void_and_credit_refuse_a_store_bought_subscription(monkeypatch):
     assert not db.billing_actions.rows
 
     # An unknown id is still not found, and a Stripe row still refunds.
-    assert client.post("/api/admin/billing/subscriptions/nope/void", json={"reason": "x"}).status_code == 404
+    assert client.post("/api/admin/billing/subscriptions/nope/void", json={"reason": "x", "operation_id": "op-test-00001"}).status_code == 404
 
 
 def test_the_legacy_billing_projection_names_the_source():

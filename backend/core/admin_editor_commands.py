@@ -5,8 +5,9 @@ from copy import deepcopy
 from typing import get_type_hints
 from fastapi import Depends,HTTPException,Request,Response
 from fastapi.routing import APIRoute
+from core import audit
 from core import recovery_admin_editors as recovery
-from core.editor_commands import register_editor_command,version,identity
+from core.editor_commands import AUDIT_RECEIPT_FIELDS,register_editor_command,version,identity
 _guard=ContextVar('admin_editor_source',default=None)
 
 class GuardedCollection:
@@ -20,7 +21,12 @@ class GuardedCollection:
         # including a privilege change, cannot evade a partial-field predicate.
         if not await self.raw.find_one({'$and':[query,{'_id':row['_id']}]}):raise HTTPException(409,'The administration target changed.')
         update=deepcopy(update)
-        update.setdefault('$set',{})['_editor_command_proofs.'+expected['proof_key']]=expected['proof']
+        # P01-E (R-420-03): the proof is written in the same atomic update as the
+        # effect; stamp it with the audit action running on this task so a later
+        # reconciliation can read the outcome row back without replaying anything.
+        proof=dict(expected['proof']);action_id=audit.current_action_id.get()
+        if action_id:proof['audit_action_id']=action_id
+        update.setdefault('$set',{})['_editor_command_proofs.'+expected['proof_key']]=proof
         result=await self.raw.update_one({'$and':[query,{'$expr':{'$eq':['$$ROOT',{'$literal':row}]}}]},update,*args,**kwargs)
         if result.matched_count!=1:raise HTTPException(409,'The administration record changed while this action was saving.')
         expected['row']=await self.raw.find_one({'_id':row['_id']})
@@ -97,13 +103,22 @@ def install(router,db,get_current_user):
                     if result.get("_noop"):
                         await GuardedCollection(db[collection],collection).update_one(query,{"$set":{}})
                 finally:_guard.reset(token)
-                return {'id':context['subject_id'],'ok':True,**({'note_id':result['note_id']} if result.get('note_id') else {})}
+                # R-420-03: the audit fields of a fail-closed action ride on the acknowledgement
+                return {'id':context['subject_id'],'ok':True,**({'note_id':result['note_id']} if result.get('note_id') else {}),**{k:result[k] for k in AUDIT_RECEIPT_FIELDS if k in result}}
             async def reconcile(user,context,receipt):
                 # This marker is part of the same atomic target update. Audit
                 # remains observational per core.audit; no domain effect is replayed.
                 _,_,row=await recovery.target(db,context)
                 proof=(row.get('_editor_command_proofs') or {}).get(receipt['_id'])
                 if proof and proof.get('id')==context['subject_id']:
-                    return {'state':'completed','result':proof}
+                    result={'id':proof['id'],'ok':proof.get('ok',True)}
+                    # R-420-03: the outcome audit is read back, never rewritten
+                    if proof.get('audit_action_id'):
+                        # R-420-D11: only a found outcome row settles the verification. The proof is
+                        # saved before the outcome row is written, so an absent row is not a loss:
+                        # the receipt keeps the exact identity with its verification unknown.
+                        fresh=await audit.outcome_status(proof['audit_action_id'])
+                        result.update(fresh if fresh.get('audit_outcome_recorded') is True else {'audit_action_id':proof['audit_action_id'],'audit_outcome_recorded':None})
+                    return {'state':'completed','result':result}
             register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action=action,model=dict,authorize=recovery.authorize,execute=execute,preflight=preflight,reconcile=reconcile,data_fields=fields,dependencies=route.dependencies)
         bind(adapter,action,route,target_param,fields)

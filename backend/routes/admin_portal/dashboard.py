@@ -182,9 +182,11 @@ def register(router, ctx) -> None:
     @router.get("/admin/portal/health")
     async def portal_health(user=Depends(get_current_user)):
         """Tiny liveness ping. Same gate as /me; no audit emission (called
-        on every layout render — would flood the audit log)."""
+        on every layout render — would flood the audit log). P01-E (D-08):
+        carries the audit store's process-local health so the portal can show
+        the audit-degraded indication and failure count."""
         require_platform_role(user)
-        return {"status": "ok", "platform_role": platform_role(user)}
+        return {"status": "ok", "platform_role": platform_role(user), "audit": audit.health()}
 
     # ------------------------------------------------------------------
     # Admin-2 — read-only dashboard endpoints

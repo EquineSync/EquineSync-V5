@@ -1,0 +1,6 @@
+{
+  "editor_scenarios": 2,
+  "captured_responses_and_receipts_match_report": true,
+  "unclassified_admin_editor_method_paths": 26,
+  "note": "Assertions validate the saved reviewer captures; this is not another application test run."
+}

@@ -1,0 +1,34 @@
+{
+  "old_reconciliation_id": "91007793c7ed4cd68ef53631830219b1",
+  "latest_reconciliation_id": "db0a162916124ac98dfd91f77acf5971",
+  "before_delayed_GET_write": {
+    "audit_action_id": "db0a162916124ac98dfd91f77acf5971",
+    "audit_intent_recorded": true,
+    "audit_outcome": "success",
+    "audit_outcome_recorded": false,
+    "operation_id": "stale-audit-get"
+  },
+  "after_delayed_GET_write": {
+    "audit_action_id": "db0a162916124ac98dfd91f77acf5971",
+    "audit_intent_recorded": true,
+    "audit_outcome": "success",
+    "audit_outcome_recorded": false,
+    "operation_id": "stale-audit-get"
+  },
+  "GET_result": {
+    "audit_action_id": "db0a162916124ac98dfd91f77acf5971",
+    "audit_intent_recorded": true,
+    "audit_outcome": "success",
+    "audit_outcome_recorded": false,
+    "operation_id": "stale-audit-get"
+  },
+  "operation_state": "succeeded",
+  "provider_calls": 1,
+  "reconcile_audit_history": [
+    {
+      "audit_action_id": "91007793c7ed4cd68ef53631830219b1",
+      "audit_outcome_recorded": null,
+      "lease_version": 2
+    }
+  ]
+}

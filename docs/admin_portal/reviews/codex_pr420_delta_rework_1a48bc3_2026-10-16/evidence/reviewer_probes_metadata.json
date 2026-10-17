@@ -1,0 +1,29 @@
+{
+  "head": "1a48bc365730c73cf12b0f6604d24782b7e07f72",
+  "base": "7bbcf8bac5a0914dd521a1d46f39b7a5984f602a",
+  "command": [
+    "/Users/rianray/EquineSync-V5/.venv/bin/python",
+    "-m",
+    "pytest",
+    "/tmp/equinesync-pr420-1a48bc3/evidence/test_operation_claim_review.py",
+    "/tmp/equinesync-pr420-1a48bc3/evidence/actions/test_delta_actions.py",
+    "/tmp/equinesync-pr420-1a48bc3/evidence/primitives/test_delta_primitives.py",
+    "-s",
+    "-m",
+    "not live",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "--basetemp",
+    "/tmp/equinesync-pr420-1a48bc3/reviewer_probes_tmp",
+    "--junitxml",
+    "/tmp/equinesync-pr420-1a48bc3/evidence/reviewer_probes.xml"
+  ],
+  "source": "/tmp/equinesync-pr420-1a48bc3/source",
+  "started_utc": "2026-10-16T07:59:17.460085+00:00",
+  "scope": "Local isolated test database, synthetic nonfunctional Stripe placeholder and other provider credentials empty, background loops disabled",
+  "exit_code": 0,
+  "primary_database_removed": true,
+  "mongo_version": "8.3.4",
+  "finished_utc": "2026-10-16T07:59:19.447543+00:00"
+}

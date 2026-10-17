@@ -61,8 +61,13 @@ def receipt_view(row):
     return out
 
 
+# P01-E (D-08, R-420-03): a proven domain effect and a persisted outcome audit are
+# separate facts, so the three audit fields travel with the acknowledgement.
+AUDIT_RECEIPT_FIELDS = ("audit_action_id", "audit_outcome", "audit_outcome_recorded")
+
+
 def default_projection(result):
-    return {key: result[key] for key in ("id", "ids", "ok", "status", "state", "count", "created", "skipped", "held", "errors", "source_version", "version", "mail_status", "receipt_id", "effect_id") if key in result}
+    return {key: result[key] for key in ("id", "ids", "ok", "status", "state", "count", "created", "skipped", "held", "errors", "source_version", "version", "mail_status", "receipt_id", "effect_id", *AUDIT_RECEIPT_FIELDS) if key in result}
 
 
 def validate_projection(value):
@@ -108,6 +113,18 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             if proof and proof.get("state") == "completed":
                 result = validate_projection(proof.get("result"))
                 await db[COLLECTION].update_one({"_id": row["_id"], "state": "pending"}, {"$set": {"state": "completed", "result": result, "completed_at": datetime.now(timezone.utc).isoformat(), "reconciled_from_domain_proof": True}})
+                row = await db[COLLECTION].find_one({"_id": row["_id"]})
+        # P01-E (R-420-D06, D11): a completed receipt whose audit verification is unknown
+        # (the store could not be read, or the outcome row was not yet visible) is
+        # re-read by its exact id, never coerced; only a found row settles it, an absent
+        # row leaves it unknown and re-readable. The domain effect is unchanged.
+        saved = (row or {}).get("result") or {}
+        if row and row.get("state") == "completed" and "audit_outcome_recorded" in saved and saved.get("audit_outcome_recorded") is None and saved.get("audit_action_id"):
+            from core import audit as _audit
+            fresh = await _audit.outcome_status(saved["audit_action_id"])
+            if fresh.get("audit_outcome_recorded") is True:
+                result = {**saved, **fresh}
+                await db[COLLECTION].update_one({"_id": row["_id"], "state": "completed"}, {"$set": {"result": result}})
                 row = await db[COLLECTION].find_one({"_id": row["_id"]})
         return receipt_view(row)
 
@@ -186,6 +203,19 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         saved = await db[COLLECTION].find_one(key)
         if not saved or saved.get("state") != "completed":
             raise HTTPException(409, {"code": "editor_receipt_pending", "message": "The acknowledgement is still pending. Do not repeat this action."})
+        # R-420-D11: a concurrent receipt read may have completed this receipt from the
+        # domain proof while this command's audit outcome was still being written; that
+        # receipt knows the audit identity but not its verification. This command does.
+        # It is carried over once, onto exactly that identity and only while unknown;
+        # the domain action is not touched.
+        stored = saved.get("result") or {}
+        if ("audit_outcome_recorded" in stored and stored.get("audit_outcome_recorded") is None
+                and safe.get("audit_action_id") and stored.get("audit_action_id") == safe.get("audit_action_id")
+                and safe.get("audit_outcome_recorded") is not None):
+            await db[COLLECTION].update_one(
+                {"_id": saved["_id"], "state": "completed", "result.audit_action_id": safe["audit_action_id"], "result.audit_outcome_recorded": None},
+                {"$set": {"result.audit_outcome": safe.get("audit_outcome"), "result.audit_outcome_recorded": safe["audit_outcome_recorded"]}})
+            saved = await db[COLLECTION].find_one(key) or saved
         return receipt_view(saved)
 
     prefix = "/editor-commands/" + adapter + "/" + action

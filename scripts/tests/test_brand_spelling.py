@@ -62,6 +62,23 @@ class BrandGuardMutationTests(unittest.TestCase):
         }
         self.check_fixture(files, files)
 
+    def test_colon_namespaced_machine_keys_pass_but_copy_after_a_colon_does_not(self):
+        allowed = {
+            "backend/core/new/keys.py": 'def key(action, operation_id):\n    return f"equinesync:{action}:{operation_id}"\n\nKEY = "equinesync:horseops:draft:v2"\n',
+        }
+        self.check_fixture(allowed)
+        rejected = {
+            "backend/core/new/copy_after_colon.py": 'heading = "equinesync: your barn"\n',
+            "backend/core/new/wrong_case_key.py": 'KEY = "Equinesync:report:v1"\n',
+            # a key-like prefix inside copy is copy (static and interpolated, Python and JavaScript)
+            "backend/copy/new_heading.py": 'heading = "equinesync:your barn is ready"\n',
+            "backend/copy/new_dynamic.py": 'def subject(name):\n    return f"equinesync:{name} is ready"\n',
+            "frontend/src/pages/NewHeading.jsx": 'const heading = "equinesync:your barn is ready"; export const X = () => <h1>{heading}</h1>;',
+            "frontend/src/pages/NewDynamic.jsx": 'export const X = ({name}) => { const heading = `equinesync:${name} is ready`; return <h1>{heading}</h1>; };',
+            "backend/copy/single_segment.py": 'label = "equinesync:report"\n',
+        }
+        self.check_fixture(rejected, rejected)
+
     def test_new_email_and_export_surfaces_are_discovered(self):
         files = {
             "backend/email_templates/new/receipt.html": '<h1><span>Equine-</span><span>Sync</span></h1>',
