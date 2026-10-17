@@ -179,6 +179,110 @@ def test_same_request_concurrency_and_changed_selection_never_create_two_effects
 
 
 @pytest.mark.requires_mongo
+def test_inflight_csv_reader_cannot_freeze_an_unfinished_writer_result(_require_mongo):
+    async def check(db):
+        inserting, release = asyncio.Event(), asyncio.Event()
+
+        class Horses:
+            def __getattr__(self, name): return getattr(db.horses, name)
+            async def insert_one(self, doc):
+                inserting.set()
+                await asyncio.wait_for(release.wait(), timeout=3)
+                return await db.horses.insert_one(doc)
+
+        class Wrapped:
+            def __getitem__(self, name): return Horses() if name == "horses" else db[name]
+            def __getattr__(self, name): return self[name]
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup_app(Wrapped(), actor())), base_url="http://test") as client:
+            request = selected_request(await preview(client, "name\nA2 Paused\nA2 Untouched"), [0], "a2-inflight-reader")
+            writer = asyncio.create_task(client.post("/onboarding/commands/csv-horses", json=request))
+            await asyncio.wait_for(inserting.wait(), timeout=3)
+            try:
+                follower = await client.post("/onboarding/commands/csv-horses", json=request)
+                receipt = await client.get("/onboarding/receipts/csv-horses/a2-inflight-reader")
+                for response in (follower, receipt):
+                    assert response.status_code == 200, response.text
+                    assert response.json()["state"] == "pending" and "result" not in response.json()
+                batch = await db[receipts.BATCHES].find_one({})
+                retry_preview = await client.post("/onboarding/csv-preview", json={"kind": "horses", "csv_text": "name\nA2 Paused\nA2 Untouched", "retry_batch_id": batch["_id"]})
+                assert retry_preview.status_code == 409, retry_preview.text
+                retry_data = {"kind": "horses", "rows": [{"name": "A2 Untouched"}], "reviewed": True, "selected_indexes": [0], "retry_batch_id": batch["_id"], "retry_indexes": [1]}
+                retry = await client.post("/onboarding/commands/csv-horses", json=body(retry_data, "a2-premature-child", commands.version({"kind": "horses", "rows": retry_data["rows"]})))
+                assert retry.status_code == 409, retry.text
+                assert await db[commands.COLLECTION].count_documents({"request_id": "a2-premature-child"}) == 0
+                assert await db[commands.COLLECTION].count_documents({"state": "completed"}) == 0
+            finally:
+                release.set()
+                saved = await writer
+            assert saved.status_code == 200, saved.text
+            assert saved.json()["result"]["created"] == 1
+            assert saved.json()["result"]["not_started"] == 1
+            replay = await client.post("/onboarding/commands/csv-horses", json=request)
+            assert replay.json() == saved.json()
+            assert await db.horses.count_documents({}) == 1
+            assert await db[commands.COLLECTION].count_documents({"state": "completed"}) == 1
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_cancelled_csv_writer_stays_held_without_timeout_unlock_or_reinsert(_require_mongo):
+    async def check(db):
+        inserts = 0
+        class Horses:
+            def __getattr__(self, name): return getattr(db.horses, name)
+            async def insert_one(self, doc):
+                nonlocal inserts
+                inserts += 1
+                raise asyncio.CancelledError("Synthetic process interruption before insert")
+        class Wrapped:
+            def __getitem__(self, name): return Horses() if name == "horses" else db[name]
+            def __getattr__(self, name): return self[name]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup_app(Wrapped(), actor())), base_url="http://test") as client:
+            request = selected_request(await preview(client, "name\nA2 Interrupted"), [0], "a2-cancelled-writer")
+            with pytest.raises(asyncio.CancelledError):
+                await client.post("/onboarding/commands/csv-horses", json=request)
+            await db[commands.COLLECTION].update_many({}, {"$set": {"started_at": "2000-01-01T00:00:00+00:00"}})
+            for response in [await client.get("/onboarding/receipts/csv-horses/a2-cancelled-writer"), await client.post("/onboarding/commands/csv-horses", json=request)]:
+                assert response.status_code == 200 and response.json()["state"] == "pending", response.text
+                assert "result" not in response.json()
+            assert inserts == 1 and await db.horses.count_documents({}) == 0
+            assert (await db[receipts.BATCHES].find_one({}))["execution_state"] == "running"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("same_result", [True, False])
+def test_creator_only_accepts_matching_concurrently_completed_receipt(_require_mongo, same_result):
+    async def check(db):
+        injected = False
+
+        class Commands:
+            def __getattr__(self, name): return getattr(db[commands.COLLECTION], name)
+            async def update_one(self, query, update, **kwargs):
+                nonlocal injected
+                if not injected and "completed_at" in update.get("$set", {}):
+                    injected = True
+                    result = dict(update["$set"]["result"])
+                    if not same_result: result["created"] += 1
+                    await db[commands.COLLECTION].update_one(query, {"$set": {"state": "completed", "result": result}})
+                return await db[commands.COLLECTION].update_one(query, update, **kwargs)
+
+        class Wrapped:
+            def __getitem__(self, name): return Commands() if name == commands.COLLECTION else db[name]
+            def __getattr__(self, name): return self[name]
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup_app(Wrapped(), actor())), base_url="http://test") as client:
+            request = selected_request(await preview(client, "name\nA2 Concurrent Acknowledgement"), [0], "a2-completion-race")
+            response = await client.post("/onboarding/commands/csv-horses", json=request)
+            assert injected and response.status_code == (200 if same_result else 409), response.text
+            if same_result: assert response.json()["result"]["created"] == 1
+            else: assert response.json()["detail"]["code"] == "onboarding_receipt_pending"
+            assert await db.horses.count_documents({}) == 1
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
 def test_selected_row_lost_insert_ack_reconciles_and_does_not_repeat_effect(_require_mongo):
     async def check(db):
         calls = []

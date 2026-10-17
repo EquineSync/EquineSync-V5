@@ -49,6 +49,19 @@ def require_same_selection(batch, selected_indexes):
     if batch.get("selected_indexes") != selected_indexes:
         raise HTTPException(409, "This file already has different import selections. Check its existing row results and retry only unresolved rows.")
 
+
+async def acknowledgement_ready(db, user, kind, batch_id):
+    batch = await db[BATCHES].find_one({"_id": batch_id, **scope(user, kind)})
+    # Legacy batches keep their existing reconciliation contract. New writers
+    # explicitly finish before a concurrent reader can freeze a partial result.
+    return bool(batch and batch.get("execution_state") in (None, "finished"))
+
+
+async def completed_view(db, user, kind, batch_id, collection):
+    if not await acknowledgement_ready(db, user, kind, batch_id):
+        raise HTTPException(409, "The import is still being recorded. Keep this request held and check its receipt.")
+    return await view(db, user, kind, batch_id, collection)
+
 async def view(db, user, kind, batch_id, collection):
     batch = await db[BATCHES].find_one({"_id": batch_id, **scope(user, kind)})
     if not batch: raise HTTPException(404, "Import result not found in this author context.")
@@ -82,7 +95,7 @@ async def run(db, user, kind, rows, spec, context, *, retry_batch_id=None, retry
     selection = selected_rows(rows, selected_indexes)
     parent = None
     if retry_batch_id:
-        parent = await view(db, user, kind, retry_batch_id, spec.collection)
+        parent = await completed_view(db, user, kind, retry_batch_id, spec.collection)
         indexes = retry_indexes or []
         if len(indexes) != len(rows) or len(set(indexes)) != len(indexes): raise HTTPException(422, "Retry rows must identify each original row once.")
         eligible = {r["index"] for r in parent["rows"] if r["state"] in {"error", "not_started"}}
@@ -91,15 +104,15 @@ async def run(db, user, kind, rows, spec, context, *, retry_batch_id=None, retry
     existing = await db[BATCHES].find_one({"_id": batch_id})
     if existing:
         require_same_selection(existing, selection)
-        return await view(db, user, kind, batch_id, spec.collection)
+        return await completed_view(db, user, kind, batch_id, spec.collection)
     require_ready_selection(spec, rows, context, selection)
     try:
-        await db[BATCHES].insert_one({"_id": batch_id, **scope(user, kind), "count": len(rows), "row_hashes": [version(row) for row in rows], "created_at": datetime.now(timezone.utc).isoformat(), "retry_batch_id": retry_batch_id, "source_count": parent["source_count"] if parent else len(rows), "source_indexes": [parent["source_indexes"][index] for index in retry_indexes] if parent else list(range(len(rows))), **({"selected_indexes": selection} if selection is not None else {})})
+        await db[BATCHES].insert_one({"_id": batch_id, **scope(user, kind), "execution_state": "running", "count": len(rows), "row_hashes": [version(row) for row in rows], "created_at": datetime.now(timezone.utc).isoformat(), "retry_batch_id": retry_batch_id, "source_count": parent["source_count"] if parent else len(rows), "source_indexes": [parent["source_indexes"][index] for index in retry_indexes] if parent else list(range(len(rows))), **({"selected_indexes": selection} if selection is not None else {})})
     except DuplicateKeyError:
         existing = await db[BATCHES].find_one({"_id": batch_id, **scope(user, kind)})
         if not existing: raise HTTPException(409, "The import receipt is not yet confirmed. Keep this request held.")
         require_same_selection(existing, selection)
-        return await view(db, user, kind, batch_id, spec.collection)
+        return await completed_view(db, user, kind, batch_id, spec.collection)
     for index, raw in enumerate(rows):
         try:
             await db[ROWS].insert_one({"_id": version([batch_id, index]), "batch_id": batch_id, "index": index, "row_hash": version(raw), "state": "not_started"})
@@ -131,4 +144,5 @@ async def run(db, user, kind, rows, spec, context, *, retry_batch_id=None, retry
         # Preserve the exact uncertain row. A database timeout may have committed
         # its insert; only finding that marker can prove it completed.
         await db[BATCHES].update_one({"_id": batch_id}, {"$set": {"interrupted": True}})
+    await db[BATCHES].update_one({"_id": batch_id, "execution_state": "running"}, {"$set": {"execution_state": "finished"}})
     return await view(db, user, kind, batch_id, spec.collection)
