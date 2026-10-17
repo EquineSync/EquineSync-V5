@@ -1,0 +1,95 @@
+[
+  {
+    "commit_before_raise": false,
+    "original_POST_status": 500,
+    "stored_after_fault": {
+      "id": "target",
+      "ok": true,
+      "receipt_id": "proof-marker",
+      "audit_action_id": "8cbc28aa54574830ab2caaa5f68ae90a",
+      "audit_outcome_recorded": null
+    },
+    "recovered_receipt": {
+      "state": "completed",
+      "request_id": "review-carry-fault",
+      "adapter": "review_probe",
+      "action": "effect",
+      "result": {
+        "id": "target",
+        "ok": true,
+        "receipt_id": "proof-marker",
+        "audit_action_id": "8cbc28aa54574830ab2caaa5f68ae90a",
+        "audit_outcome_recorded": true,
+        "audit_outcome": "success"
+      }
+    },
+    "same_id_replay": {
+      "state": "completed",
+      "request_id": "review-carry-fault",
+      "adapter": "review_probe",
+      "action": "effect",
+      "result": {
+        "id": "target",
+        "ok": true,
+        "receipt_id": "proof-marker",
+        "audit_action_id": "8cbc28aa54574830ab2caaa5f68ae90a",
+        "audit_outcome_recorded": true,
+        "audit_outcome": "success"
+      }
+    },
+    "domain_calls": 1,
+    "carry_predicate": {
+      "_id": "52c87fe96575757481385d7ae10a04411e365379843f41b838af7aa54db20d69",
+      "state": "completed",
+      "result.audit_action_id": "8cbc28aa54574830ab2caaa5f68ae90a",
+      "result.audit_outcome_recorded": null
+    }
+  },
+  {
+    "commit_before_raise": true,
+    "original_POST_status": 500,
+    "stored_after_fault": {
+      "id": "target",
+      "ok": true,
+      "receipt_id": "proof-marker",
+      "audit_action_id": "d3d77ac361554408a4e3e76a2b34b832",
+      "audit_outcome_recorded": true,
+      "audit_outcome": "success"
+    },
+    "recovered_receipt": {
+      "state": "completed",
+      "request_id": "review-carry-fault",
+      "adapter": "review_probe",
+      "action": "effect",
+      "result": {
+        "id": "target",
+        "ok": true,
+        "receipt_id": "proof-marker",
+        "audit_action_id": "d3d77ac361554408a4e3e76a2b34b832",
+        "audit_outcome_recorded": true,
+        "audit_outcome": "success"
+      }
+    },
+    "same_id_replay": {
+      "state": "completed",
+      "request_id": "review-carry-fault",
+      "adapter": "review_probe",
+      "action": "effect",
+      "result": {
+        "id": "target",
+        "ok": true,
+        "receipt_id": "proof-marker",
+        "audit_action_id": "d3d77ac361554408a4e3e76a2b34b832",
+        "audit_outcome_recorded": true,
+        "audit_outcome": "success"
+      }
+    },
+    "domain_calls": 1,
+    "carry_predicate": {
+      "_id": "52c87fe96575757481385d7ae10a04411e365379843f41b838af7aa54db20d69",
+      "state": "completed",
+      "result.audit_action_id": "d3d77ac361554408a4e3e76a2b34b832",
+      "result.audit_outcome_recorded": null
+    }
+  }
+]

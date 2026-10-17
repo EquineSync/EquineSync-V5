@@ -384,7 +384,7 @@ Scope:
       action execution policy); the Jobs heartbeat (job rows are a by-product
       of F-06-1, not a heartbeat claim); staging verification.
 
-Acceptance cases (backend/tests/test_admin_audit_durability_p01e.py, 35;
+Acceptance cases (backend/tests/test_admin_audit_durability_p01e.py, 47;
   the real routers over the shared fake database with the audit store
   replaced by a fake whose insert_one can be made to fail or to fail on the
   n-th write):
