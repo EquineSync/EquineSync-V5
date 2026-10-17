@@ -5,7 +5,7 @@ report/source capability checks. Financial sources additionally apply FD41.
 """
 from fastapi import HTTPException
 
-from core import billing_access
+from core import billing_access, invoice_service_periods
 from core.billing_projection import enrich_invoices, project_provider_invoice
 from core.permissions import can, require_permission
 from core.trainer_billing_authority import program_bound
@@ -66,7 +66,8 @@ async def invoice_report_rows(db, user, rows):
     barn_id = _current_barn(user)
     scoped = [row for row in rows if row.get("barn_id") == barn_id and not program_bound(row)]
     projected = await enrich_invoices(db, scoped)
-    return [_public_row(row, row["financial_projection"], INVOICE_FIELDS) for row in projected]
+    return [{**_public_row(row, row["financial_projection"], INVOICE_FIELDS + ("period_key",)),
+             "service_periods": invoice_service_periods.public_periods(row)} for row in projected]
 
 
 def provider_invoice_report_rows(user, rows):

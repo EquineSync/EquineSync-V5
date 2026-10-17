@@ -1,5 +1,6 @@
 import { invoiceAgingState, invoiceAgingText, validAgingBasis } from "../lib/invoiceAging";
 import { localInvoiceDate } from "../lib/invoiceLocalDate";
+import { invoiceServicePeriod, invoiceServicePeriodText } from "../lib/invoiceServicePeriods";
 import InvoiceFinancialReview from "../components/InvoiceFinancialReview";
 import { Link } from "react-router-dom";
 import useProtectedDraft from "../hooks/useProtectedDraft";
@@ -286,7 +287,8 @@ function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh, parentReady = t
 
 // B4 prep (29 Sep 2026) rewritten to the founder's 30 Sep notes: issue date
 // and due date, quick-add lines, Save draft and Send as separate acts.
-const emptyLine = (placeholder = false) => ({ id: sendRequestId(), description: "", quantity: "1", unit_amount: "", placeholder });
+const emptyLine = (placeholder = false) => ({ id: sendRequestId(), description: "", quantity: "1", unit_amount: "", service_from: "", service_through: "", placeholder });
+const emptyInvoiceForm = () => ({ owner_id: "", horse_id: "", issue_date: todayIso(), due_date: "", service_from: "", service_through: "", notes: "" });
 const payerKey = (payer) => payer.payer_assignment_id || payer.id;
 const validPayerChoices = (data) => Array.isArray(data) && data.every((payer) =>
   payer && typeof payer.id === "string" && payer.id.trim() &&
@@ -303,7 +305,7 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
   const [payerRetry, setPayerRetry] = useState(0);
   const [horses, setHorses] = useState([]);
   const [quickItems, setQuickItems] = useState([]);
-  const [form, setForm] = useState({ owner_id: "", horse_id: "", issue_date: todayIso(), due_date: "", notes: "" });
+  const [form, setForm] = useState(emptyInvoiceForm);
   const [lines, setLines] = useState([emptyLine(true)]);
   const [showLineErrors, setShowLineErrors] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -325,7 +327,7 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
       if (Array.isArray(value.lines)) setLines(value.lines);
       setPendingCreate(value.pendingCreate || null); pendingCreateRef.current = value.pendingCreate || null;
       setOpen(true);
-    }, onLock: () => { setForm({ owner_id: "", horse_id: "", issue_date: todayIso(), due_date: "", notes: "" }); setLines([emptyLine(true)]); setPendingCreate(null); pendingCreateRef.current = null; setOpen(false); }, label: "Invoice", onSubmit: () => submit("draft"), onDiscard: () => reset() });
+    }, onLock: () => { setForm(emptyInvoiceForm()); setLines([emptyLine(true)]); setPendingCreate(null); pendingCreateRef.current = null; setOpen(false); }, label: "Invoice", onSubmit: () => submit("draft"), onDiscard: () => reset() });
 
   const loadQuick = () => api.get("/invoices/quick-items").then((r) => setQuickItems(Array.isArray(r.data) ? r.data : [])).catch(() => setQuickItems([]));
   useEffect(() => {
@@ -350,6 +352,8 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
 
   const ownerHorses = horses.filter((h) => form.payer_assignment_id ? h.id === form.horse_id : !form.owner_id || h.owner_id === form.owner_id || h.primary_owner_id === form.owner_id || (h.owner_user_ids || []).includes(form.owner_id));
   const lineResults = lines.map(validateInvoiceDraftLine);
+  const defaultServicePeriod = invoiceServicePeriod(form);
+  const lineServicePeriods = lines.map(invoiceServicePeriod);
   const subtotal = invoiceDraftSubtotal(lineResults);
   const selectedPayerKey = form.payer_assignment_id || form.owner_id;
   const selectedPayer = payers.find((payer) => payerKey(payer) === selectedPayerKey);
@@ -374,7 +378,7 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
   const createQuick = async (body) => { await api.post("/invoices/quick-items", body); await loadQuick(); };
   const deleteQuick = async (id) => { await api.delete(`/invoices/quick-items/${id}`); await loadQuick(); };
 
-  const reset = () => { setPendingCreate(null); pendingCreateRef.current = null; setRecoveryEpoch((n) => n + 1); setForm({ owner_id: "", horse_id: "", issue_date: todayIso(), due_date: "", notes: "" }); setLines([emptyLine(true)]); setShowLineErrors(false); setOpen(false); };
+  const reset = () => { setPendingCreate(null); pendingCreateRef.current = null; setRecoveryEpoch((n) => n + 1); setForm(emptyInvoiceForm()); setLines([emptyLine(true)]); setShowLineErrors(false); setOpen(false); };
 
   const finishCreated = async (created, mode) => {
     await recovery.complete(); reset(); onCreated();
@@ -408,13 +412,17 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
     if (!payersAvailable || missingPayerSelection) { setError("Choose an available payer after the eligible payer list loads. Your invoice inputs have not been changed."); return false; }
     if (!attachmentsReady) { setError("Wait for every selected file to be privately saved before saving the invoice."); return false; }
     setShowLineErrors(true);
+    if ([defaultServicePeriod, ...lineServicePeriods].some((period) => Object.keys(period.errors).length)) {
+      setError("Correct the service dates below before saving. Your dates and invoice lines have been kept.");
+      return false;
+    }
     if (lineResults.some((r) => !r.item) || !lines.length || subtotal === null) {
       setError("Correct the invoice lines below or remove an unwanted line before saving. No lines have been discarded.");
       return false;
     }
     // Quantity and price are the inputs. The server computes each amount and
     // the saved invoice total; never send a stale client line-total override.
-    const items = lineResults.map((r) => r.item);
+    const items = lineResults.map((r, index) => ({ ...r.item, ...lineServicePeriods[index].fields }));
     if (!form.owner_id || (mode === "send" && !form.due_date) || items.length === 0) { setError("Choose who to bill and at least one line with an amount. A due date is required before sending."); return false; }
     setSaving(true);
     setError(null);
@@ -423,6 +431,7 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
       const body = {
         owner_id: form.owner_id, horse_id: form.horse_id || null, items,
         issue_date: form.issue_date || todayIso(), due_date: form.due_date,
+        ...defaultServicePeriod.fields,
         notes: form.notes.trim() || null, status: "draft",
         ...(attachmentRefs.length ? { attachment_refs: attachmentRefs } : {}),
         ...(form.payer_assignment_id ? { payer_assignment_id: form.payer_assignment_id, payer_assignment_version: form.payer_assignment_version,
@@ -491,6 +500,17 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
             <span className={label}>Due date</span>
             <input type="date" value={form.due_date} onChange={(e) => setForm({ ...form, due_date: e.target.value })} className={input} aria-label="Due date" data-testid="new-invoice-due" />
           </div>
+          <div className="md:col-span-4 grid grid-cols-1 md:grid-cols-2 gap-3 rounded-lg border border-equine-hairline p-3">
+            <p className="md:col-span-2 text-[12.5px] text-equine-inkMuted">Service dates (optional). These dates apply to every line unless that line has its own dates. Use YYYY-MM-DD; a start date alone means one day.</p>
+            {[['service_from', 'Service from'], ['service_through', 'Service through']].map(([field, title]) => {
+              const dateError = showLineErrors && defaultServicePeriod.errors[field];
+              return <label key={field}><span className={label}>{title}</span>
+                <input type="text" placeholder="YYYY-MM-DD" value={form[field] || ""} onChange={(e) => setForm({ ...form, [field]: e.target.value })} className={input}
+                  aria-label={title} aria-invalid={Boolean(dateError)} aria-describedby={dateError ? `invoice-${field}-error` : undefined} data-testid={`new-invoice-${field}`} />
+                {dateError && <span id={`invoice-${field}-error`} className="text-equine-clay text-[12px]">{dateError}</span>}
+              </label>;
+            })}
+          </div>
           </fieldset>
           <div className="md:col-span-2 flex items-end">
             <QuickAdd items={quickItems} onAdd={addQuick} onCreate={createQuick} onDelete={deleteQuick} onRefresh={loadQuick} parentReady={recovery.ready && !saving && !fileStatus.busy && !pendingCreate} />
@@ -519,6 +539,15 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
                   <button type="button" onClick={() => setLines((prev) => prev.filter((line) => line.id !== l.id))} className="text-[12px] underline min-h-[44px]" aria-label={`Remove line ${i + 1}`} data-testid={`new-invoice-remove-line-${i}`}>Remove line</button>
                 </div>
                 {errors.amount && <p className="col-span-2 md:col-span-6 text-equine-clay text-[12px]">{errors.amount}</p>}
+                {[['service_from', 'Service from (optional override)'], ['service_through', 'Service through (optional override)']].map(([field, title]) => {
+                  const dateError = showLineErrors && lineServicePeriods[i].errors[field];
+                  return <label key={field} className="col-span-2"><span className={label}>{title}</span>
+                    <input type="text" placeholder="YYYY-MM-DD" value={l[field] || ""} onChange={(e) => editLine(l.id, field, e.target.value)} className={input}
+                      aria-label={`Line ${i + 1} ${title.toLowerCase()}`} aria-invalid={Boolean(dateError)} aria-describedby={dateError ? `line-${l.id}-${field}-error` : undefined} data-testid={`new-invoice-line-${field}-${i}`} />
+                    {dateError && <span id={`line-${l.id}-${field}-error`} className="text-equine-clay text-[12px]">{dateError}</span>}
+                  </label>;
+                })}
+                <p className="col-span-2 text-[12px] text-equine-inkMuted self-center" data-testid={`new-invoice-line-service-period-${i}`}>{invoiceServicePeriodText(l, form)}</p>
               </fieldset>
             );
           })}
