@@ -19,7 +19,11 @@ from tests.test_input_recovery import encrypted
 
 async def scenario(test, monkeypatch):
     url = os.environ['PAYER_TEST_MONGO_URL']
-    assert url == 'mongodb://127.0.0.1:28017/?replicaSet=esPayerFix'
+    # Only the configured CI service and isolated local audit replica are permitted.
+    assert url in {
+        'mongodb://localhost:27017',
+        'mongodb://127.0.0.1:28017/?replicaSet=esPayerFix',
+    }, 'Draft preparation tests require an explicitly allowed loopback MongoDB'
     client = AsyncIOMotorClient(url, serverSelectionTimeoutMS=1500)
     db = client['es_draft_preparation_' + uuid4().hex]
     actors = {n: {'id': n, 'role': role, 'barn_id': 'barn', 'minor_status': 'adult', 'full_name': n}
