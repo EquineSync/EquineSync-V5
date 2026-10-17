@@ -1,3 +1,4 @@
+import AiExtractionFailure, { extractionFailureMessage } from "../components/AiExtractionFailure";
 import InventorySourceObservation from "../components/InventorySourceObservation";
 import { hasCurrentQuantity, inventoryReviewFields, isObservedInventorySource } from "../lib/aiInventoryReview";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -686,7 +687,7 @@ function AiWorkspace({ recoveryUser }) {
         await intakeRecovery.preserve({ ...sourceSnapshot, pendingCreate: null });
         if (!current()) return false;
         setPendingCreate(null);
-        setCreateCheckMessage("The recorded extraction failed. Your source is retained. Creating another extraction is a new request and may use additional AI allowance.");
+        setCreateCheckMessage(`${extractionFailureMessage(found)} Your source is retained. Creating another extraction is a new request and may use additional AI allowance.`);
       } else {
         await intakeRecovery.complete();
         if (!current()) return false;
@@ -1152,6 +1153,7 @@ function AiWorkspace({ recoveryUser }) {
                 <div>Source: <span className="text-equine-ink font-semibold">AI draft</span></div>
                 <div>Review: <span className="text-equine-ink font-semibold">{job.save_reconciliation ? "Reconciliation needed" : job.review_status === "pending_review" ? "Required" : job.review_status === "rejected" ? "Rejected" : ["official_saved", "approved_no_save"].includes(job.review_status) ? "Completed" : "Unavailable"}</span></div>
               </div>
+              <AiExtractionFailure job={job} />
               <AiProviderPersistence job={job} onUpdated={(current) => setJobs((previous) => previous.map((item) => item.id === current.id ? current : item))} />
               {saveErrors[job.id] && (
                 <div role="alert" className="mb-4 rounded-lg border border-equine-clay/30 p-3 text-[13px] text-equine-clay" data-testid={`ai-save-error-${job.id}`}>

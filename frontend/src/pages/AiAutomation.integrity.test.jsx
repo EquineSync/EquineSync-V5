@@ -389,3 +389,30 @@ test("provider timeout receipt holds the original source and request across relo
   expect(mockRecoveryComplete).not.toHaveBeenCalled();
   expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Check extraction");
 });
+
+
+test.each([
+  ["provider_refused", "The provider declined to prepare this suggestion."],
+  ["provider_incomplete", "The provider returned an incomplete suggestion."],
+  ["provider_output_invalid", "The returned suggestion could not be validated."],
+])("failure classification %s survives receipt reconciliation without another POST", async (failure_category, copy) => {
+  const first = await submitLostExtraction();
+  currentJob = { ...job, status: "extraction_failed", draft_result: null, error_code: "extractor_failed", failure_category };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.includes("create-receipts") ? { job: currentJob } : { jobs: [currentJob] } }));
+  await userEvent.click(screen.getByTestId("ai-draft-create"));
+  await waitFor(() => expect(screen.getByTestId("ai-extraction-failure-draft-1")).toHaveTextContent(copy));
+  expect(screen.getByTestId("ai-extraction-failure-draft-1")).toHaveTextContent(/manual/i);
+  expect(screen.getByTestId("ai-draft-source-text")).toHaveValue(first.source_text);
+  expect(screen.queryByTestId("ai-draft-reviewed-draft-1")).not.toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(mockRecoveryPreserve).toHaveBeenLastCalledWith(expect.objectContaining({ pendingCreate: null }));
+});
+
+test("failure classification ignores unknown code and uses safe legacy guidance", async () => {
+  currentJob = { ...job, status: "extraction_failed", draft_result: null, failure_category: "private-provider-text-sentinel" };
+  render(<AiAutomation />);
+  const failure = await screen.findByTestId("ai-extraction-failure-draft-1");
+  expect(failure).toHaveTextContent("The recorded extraction failed.");
+  expect(document.body).not.toHaveTextContent("private-provider-text-sentinel");
+  expect(api.post).not.toHaveBeenCalled();
+});

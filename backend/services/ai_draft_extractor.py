@@ -764,8 +764,34 @@ class AIStorageClient:
             response["Body"].close()
 
 
+AI_PROVIDER_FAILURE_CATEGORIES = frozenset({
+    "provider_refused", "provider_incomplete", "provider_output_invalid",
+})
+
+
 class AIProviderResultNotReady(RuntimeError):
-    """A provider refusal or unfinished result must never become a usable draft."""
+    """A received unusable result, with an optional application-owned category."""
+
+    def __init__(self, message: str, *, failure_category: Optional[str] = None):
+        self.failure_category = (
+            failure_category if isinstance(failure_category, str)
+            and failure_category in AI_PROVIDER_FAILURE_CATEGORIES else None
+        )
+        super().__init__(message)
+
+
+def _invalid_provider_output():
+    return AIProviderResultNotReady(
+        "AI output was not valid structured JSON", failure_category="provider_output_invalid",
+    )
+
+
+def _provider_response_json(response):
+    try:
+        return response.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        # Do not retain a raw provider response in the public exception chain.
+        raise _invalid_provider_output() from None
 
 
 class AIProviderOutcomeUnknown(RuntimeError):
@@ -842,38 +868,70 @@ class OpenAIDraftExtractor:
                 json={**payload, "store": False},
             )
             response.raise_for_status()
-            return response.json()
+            return _provider_response_json(response)
 
     def _parse_output(self, response: Dict[str, Any], *, source_type: str) -> Dict[str, Any]:
-        # Check provider metadata before accepting even syntactically complete JSON.
-        # Metadata-free payloads remain supported for existing local parser callers.
-        if (
-            ("status" in response and response["status"] != "completed")
-            or response.get("error")
-            or response.get("incomplete_details")
-        ):
+        # Provider metadata is authoritative even beside syntactically valid JSON.
+        # Metadata-free objects remain compatible with existing local callers.
+        if not isinstance(response, dict):
+            raise _invalid_provider_output()
+        if response.get("error"):
             raise AIProviderResultNotReady("AI provider response is not complete")
-        for item in response.get("output") or []:
+        if response.get("status") == "incomplete" or response.get("incomplete_details"):
+            raise AIProviderResultNotReady(
+                "AI provider response is not complete", failure_category="provider_incomplete",
+            )
+        if "status" in response and response["status"] != "completed":
+            raise AIProviderResultNotReady("AI provider response is not complete")
+        output = response.get("output")
+        if output is None:
+            output = []
+        if not isinstance(output, list):
+            raise _invalid_provider_output()
+        contents = []
+        for item in output:
+            if not isinstance(item, dict):
+                raise _invalid_provider_output()
             if "status" in item and item["status"] != "completed":
-                raise AIProviderResultNotReady("AI provider output is not complete")
-            for content in item.get("content") or []:
-                if content.get("type") == "refusal":
-                    raise AIProviderResultNotReady("AI provider refused the extraction")
-
-        text = response.get("output_text") or ""
+                raise AIProviderResultNotReady(
+                    "AI provider output is not complete",
+                    failure_category="provider_incomplete" if item["status"] == "incomplete" else None,
+                )
+            content = item.get("content")
+            if content is None:
+                content = []
+            if not isinstance(content, list) or any(not isinstance(c, dict) for c in content):
+                raise _invalid_provider_output()
+            for c in content:
+                if c.get("type") == "refusal":
+                    raise AIProviderResultNotReady(
+                        "AI provider refused the extraction", failure_category="provider_refused",
+                    )
+            contents.extend(content)
+        text = response.get("output_text")
+        if text is None:
+            text = ""
+        if not isinstance(text, str):
+            raise _invalid_provider_output()
         if not text:
-            for item in response.get("output") or []:
-                for content in item.get("content") or []:
-                    if content.get("type") == "output_text":
-                        text += content.get("text") or ""
+            parts = [c.get("text") for c in contents if c.get("type") == "output_text"]
+            if any(not isinstance(part, str) for part in parts):
+                raise _invalid_provider_output()
+            text = "".join(parts)
         try:
             parsed = json.loads(text)
         except json.JSONDecodeError:
-            start = text.find("{")
-            end = text.rfind("}")
+            # Preserve the existing fenced-object compatibility without guessing
+            # a successful result from malformed JSON or starting PDF fallback.
+            start, end = text.find("{"), text.rfind("}")
             if start < 0 or end <= start:
-                raise RuntimeError("AI output was not valid JSON")
-            parsed = json.loads(text[start:end + 1])
+                raise _invalid_provider_output() from None
+            try:
+                parsed = json.loads(text[start:end + 1])
+            except json.JSONDecodeError:
+                raise _invalid_provider_output() from None
+        if not isinstance(parsed, dict):
+            raise _invalid_provider_output()
         return normalize_draft_payload(parsed, source_type=source_type)
 
     async def _extract_text(self, *, source_type: str, prompt: str, text: str) -> Dict[str, Any]:
@@ -1043,7 +1101,7 @@ class OpenAIDraftExtractor:
                     },
                 )
                 response.raise_for_status()
-                parsed = self._parse_output(response.json(), source_type=source_type)
+                parsed = self._parse_output(_provider_response_json(response), source_type=source_type)
                 return parsed
             except AIProviderOutcomeUnknown:
                 outcome_unknown = True

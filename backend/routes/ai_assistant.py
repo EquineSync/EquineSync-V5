@@ -27,6 +27,8 @@ from services.ai_draft_extractor import (
     AIStorageClient,
     OpenAIDraftExtractor,
     AIProviderOutcomeUnknown,
+    AIProviderResultNotReady,
+    AI_PROVIDER_FAILURE_CATEGORIES,
     normalize_source_type,
     private_ai_storage_key,
     validate_ai_source,
@@ -493,6 +495,9 @@ def _job_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
         "updated_at": doc.get("updated_at"),
         "completed_at": doc.get("completed_at"),
         "error_code": doc.get("error_code"),
+        "failure_category": (doc.get("failure_category")
+                             if isinstance(doc.get("failure_category"), str)
+                             and doc["failure_category"] in AI_PROVIDER_FAILURE_CATEGORIES else None),
         "output_version": _output_version(doc),
         "save_receipt": doc.get("save_receipt"),
         "official_save_status": doc.get("official_save_status"),
@@ -1137,9 +1142,13 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 # relabel it failed or authorize another generation.
                 raise HTTPException(503, "Workflow result needs receipt reconciliation") from exc
             failed = _now_iso()
+            failure_category = (
+                exc.failure_category if isinstance(exc, AIProviderResultNotReady) else None
+            )
             update = {
                 "status": "extraction_failed",
                 "error_code": "extractor_failed",
+                "failure_category": failure_category,
                 "updated_at": failed,
                 "completed_at": failed,
             }
@@ -1159,6 +1168,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 metadata={
                     "source_type": body.source_type,
                     "error_type": exc.__class__.__name__,
+                    "failure_category": failure_category,
                     "estimated_total_tokens": usage_estimate["estimated_total_tokens"],
                     "official_records_written": False,
                 },
