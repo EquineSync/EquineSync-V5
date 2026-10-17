@@ -3,16 +3,19 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import "@testing-library/jest-dom";
 import AiInvoiceDraftPanel from "./AiInvoiceDraftPanel";
 import { api } from "../lib/api";
+import { keepInvoicePreparation } from "../lib/aiInvoicePreparationRecovery";
+jest.mock("../lib/aiInvoicePreparationRecovery", () => ({ keepInvoicePreparation: jest.fn() }));
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => null } }));
 jest.mock("react-router-dom", () => ({ Link: ({ to, children }) => <a href={to}>{children}</a> }));
 let mockUser; let mockRecovery; let mockReady;
 const mockPreserve = jest.fn();
+const mockComplete = jest.fn();
 const mockOpenDraft = jest.fn();
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: (options) => {
   mockRecovery = options;
-  return { ready: mockReady, preserve: mockPreserve, status: "saved" };
+  return { ready: mockReady, preserve: mockPreserve, complete: mockComplete, status: "saved" };
 } }));
 jest.mock("../context/InputRecoveryContext", () => ({ RecoveryStatus: () => <span>Private recovery</span> }));
 const ROOT = "/billing/ai-invoice-drafts";
@@ -36,12 +39,14 @@ beforeEach(() => {
   capability = { available: true, issuer_kind: "facility", issuer_id: "barn", effect: "unsent_invoice_drafts_only" };
   payerRows = [{ id: "payer", full_name: "Synthetic Payer" }];
   mockPreserve.mockResolvedValue(true);
+  mockComplete.mockResolvedValue(true); keepInvoicePreparation.mockResolvedValue(true);
   mockOpenDraft.mockResolvedValue(true);
   api.get.mockImplementation(async (path) => {
     if (path === `${ROOT}/capabilities`) return { data: capability };
     if (path === "/invoices/payers") return { data: payerRows };
     if (path === "/horses") return { data: [{ id: "horse", owner_id: "payer", name: "Juniper" }] };
     if (path === `${ROOT}/preparation`) return { data: { preparation: clone(current) } };
+    if (path === ROOT) return { data: { preparations: [{ id: "preparation", state: "unconfirmed", service_from: scope.service_from, service_through: scope.service_through, unit_count: current.units.length, completed_count: 0 }] } };
     throw new Error(`Unexpected GET ${path}`);
   });
   api.post.mockImplementation(async (path, body) => {
@@ -367,4 +372,84 @@ test("a fractional-cent line amount requires review instead of an invented round
   fireEvent.change(region.getByLabelText("Agreed unit rate (USD)"), { target: { value: "19.99" } });
   expect(region.getByText("Line amount (USD): Needs review")).toBeInTheDocument();
   expect(region.getByText(/Line amount needs review:.*fraction of a cent/)).toBeInTheDocument();
+});
+
+test("start another keeps exact raw edits before retiring the legacy writer and requires new source choice", async () => {
+  await prepare();
+  fireEvent.change(screen.getByLabelText("Agreed unit rate (USD)"), { target: { value: "2." } });
+  fireEvent.change(screen.getByLabelText("Review note"), { target: { value: "Unfinished private decision" } });
+  const prior = clone(mockRecovery.value); const destination = deferred();
+  keepInvoicePreparation.mockReturnValueOnce(destination.promise);
+  const posts = api.post.mock.calls.length;
+  fireEvent.click(screen.getByText("Start another preparation"));
+  await waitFor(() => expect(keepInvoicePreparation).toHaveBeenCalledWith(expect.objectContaining({ value: prior, userId: "issuer", barnId: "barn" })));
+  expect(mockComplete).not.toHaveBeenCalled(); expect(screen.getByLabelText("Review note")).toHaveValue("Unfinished private decision");
+  await act(async () => destination.resolve(true));
+  await screen.findByText("Choose payer and service period");
+  expect(mockComplete).toHaveBeenCalledTimes(1); expect(mockRecovery.recordId).toBe("new");
+  expect(mockRecovery.value.sourceSelection).toEqual([]); expect(mockRecovery.value.preparationId).toBeNull();
+  expect(screen.getByText("Prepare private suggestions")).toBeDisabled(); expect(api.post).toHaveBeenCalledTimes(posts);
+});
+test("failed private handoff preserves the original preparation and does not retire its writer", async () => {
+  await prepare(); keepInvoicePreparation.mockRejectedValueOnce(new Error("unacknowledged"));
+  fireEvent.click(screen.getByText("Start another preparation"));
+  await screen.findByText(/could not be safely handed off/);
+  expect(mockComplete).not.toHaveBeenCalled(); expect(mockRecovery.value.preparationId).toBe("preparation");
+  expect(screen.getByRole("region", { name: "Review Lesson one" })).toBeInTheDocument();
+});
+test("resume opens the exact owned context and restores raw edits without restoring approval or dispatching", async () => {
+  await open(); fireEvent.click(screen.getByText("Find my preparations"));
+  fireEvent.click(await screen.findByText("Resume preparation 2026-10-01 through 2026-10-31"));
+  await waitFor(() => expect(mockRecovery.recordId).toBe("preparation"));
+  act(() => mockRecovery.onRestore({ ...mockRecovery.value, scope, edits: { one: { id: "one", disposition: "reviewed", description: "Private raw description", quantity: "1.", unit: "lesson", unit_amount: "", rate_source_reference: "", review_note: "still unresolved", billability_confirmed: true } }, selected: ["one"] }));
+  fireEvent.click(screen.getByText("Reload current preparation"));
+  await screen.findByDisplayValue("Private raw description"); expect(screen.getByLabelText("Quantity")).toHaveValue("1.");
+  expect(screen.getByLabelText("I reviewed this service’s billability and agreed rate.")).not.toBeChecked();
+  expect(mockRecovery.value.selected).toEqual([]); expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Start another preparation"));
+  await screen.findByText("Choose payer and service period"); expect(keepInvoicePreparation).not.toHaveBeenCalled(); expect(mockComplete).not.toHaveBeenCalled();
+});
+test("an owned preparation without a private mirror can be explicitly reloaded from current authorized scope", async () => {
+  await open(); fireEvent.click(screen.getByText("Find my preparations"));
+  fireEvent.click(await screen.findByText("Resume preparation 2026-10-01 through 2026-10-31"));
+  await waitFor(() => expect(mockRecovery.recordId).toBe("preparation"));
+  expect(screen.getByText("Start another preparation")).toBeDisabled();
+  fireEvent.click(screen.getByText("Reload current preparation")); await screen.findByRole("region", { name: "Review Lesson one" });
+  expect(mockRecovery.value.scope).toEqual(scope); expect(screen.getByText("Start another preparation")).toBeEnabled(); expect(api.post).not.toHaveBeenCalled();
+});
+test("retained request blocks switching and preserves the original GET-only receipt identity after resume", async () => {
+  await open(); fireEvent.click(screen.getByText("Find my preparations"));
+  fireEvent.click(await screen.findByText("Resume preparation 2026-10-01 through 2026-10-31"));
+  await waitFor(() => expect(mockRecovery.recordId).toBe("preparation"));
+  const attempt = { action: "confirm", body: { request_id: "original-unknown", expected_version: hash("c"), units: { one: hash("e") }, issue_date: "2026-10-17", due_date: null, confirm_unsent_drafts: true } };
+  act(() => mockRecovery.onRestore({ ...mockRecovery.value, scope, pendingConfirmation: attempt }));
+  expect(screen.getByText("Start another preparation")).toBeDisabled();
+  fireEvent.click(screen.getByText("Check original request receipt")); await screen.findByText(/original receipt is unavailable/);
+  expect(api.get).toHaveBeenCalledWith(`${ROOT}/preparation/commands/original-unknown`);
+  expect(mockRecovery.value.pendingConfirmation).toEqual(attempt); expect(api.post).not.toHaveBeenCalled(); expect(mockComplete).not.toHaveBeenCalled();
+});
+test.each(["pending", "outcome_unknown"])("terminal aggregate with a %s unit still blocks switching", async (state) => {
+  await prepare(); current.units[0] = { ...current.units[0], state: "conflict", outcome: { state } };
+  fireEvent.click(screen.getByText("Reload current preparation")); await screen.findByText(new RegExp(`Draft outcome: ${state.replaceAll("_", " ")}`));
+  expect(mockRecovery.value.pendingConfirmation).toBeNull(); expect(screen.getByText("Start another preparation")).toBeDisabled();
+  expect(keepInvoicePreparation).not.toHaveBeenCalled();
+});
+test("late private handoff does not retire or open a workspace for a changed account", async () => {
+  const view = render(<AiInvoiceDraftPanel />); fireEvent.click(await screen.findByText("Open AI draft preparation"));
+  await screen.findByRole("option", { name: "Synthetic Payer" });
+  act(() => mockRecovery.onRestore({ ...mockRecovery.value, preparationId: "preparation", scope }));
+  fireEvent.click(screen.getByText("Reload current preparation")); await screen.findByRole("region", { name: "Review Lesson one" });
+  const destination = deferred(); keepInvoicePreparation.mockReturnValueOnce(destination.promise);
+  fireEvent.click(screen.getByText("Start another preparation")); await waitFor(() => expect(keepInvoicePreparation).toHaveBeenCalledTimes(1));
+  mockUser = { id: "different", barn_id: "different", role: "groom" }; view.rerender(<AiInvoiceDraftPanel />);
+  await act(async () => destination.resolve(true)); expect(mockComplete).not.toHaveBeenCalled();
+  expect(screen.queryByText("Choose payer and service period")).not.toBeInTheDocument();
+});
+test("explicit acknowledged discard from a resumed context returns to the new input context", async () => {
+  await open(); fireEvent.click(screen.getByText("Find my preparations"));
+  fireEvent.click(await screen.findByText("Resume preparation 2026-10-01 through 2026-10-31"));
+  await waitFor(() => expect(mockRecovery.recordId).toBe("preparation"));
+  act(() => mockRecovery.onDiscard());
+  await waitFor(() => expect(mockRecovery.recordId).toBe("new"));
+  expect(mockRecovery.value.preparationId).toBeNull(); expect(api.post).not.toHaveBeenCalled();
 });

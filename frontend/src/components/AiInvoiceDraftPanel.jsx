@@ -8,6 +8,7 @@ import { isMinorAccount } from "../lib/billingAccess";
 import { eligibleBarnContexts } from "./BarnSwitcher";
 import { validateInvoiceDraftLine } from "../lib/invoiceDraftLines";
 import { invoiceMoney } from "../lib/invoiceFinancialProjection";
+import { keepInvoicePreparation } from "../lib/aiInvoicePreparationRecovery";
 
 const ROOT = "/billing/ai-invoice-drafts";
 const VERSION = "billing-ai-draft-bridge-v1";
@@ -63,6 +64,7 @@ export default function AiInvoiceDraftPanel({ onCreated, onOpenDraft }) {
 function Availability({ onCreated, onOpenDraft, facilityLabel }) {
   const [capability, setCapability] = useState(null);
   const [open, setOpen] = useState(false);
+  const [workspace, setWorkspace] = useState({ recordId: "new", revision: 0 });
   useEffect(() => {
     let current = true;
     Promise.resolve(api.get(`${ROOT}/capabilities`)).then((response) => {
@@ -76,15 +78,19 @@ function Availability({ onCreated, onOpenDraft, facilityLabel }) {
   return <section className="mb-6 rounded-xl border border-equine-hairline p-4" aria-label="AI invoice draft assistance">
     <h2 className="font-display text-xl">{capability?.label || "AI invoice draft assistance"}</h2>
     <p className="text-sm">Review recorded facility services and agreed rates before saving unsent drafts. This panel cannot send invoices or take payments.</p>
-    {capability?.available ? (open ? <Workspace onCreated={onCreated} onOpenDraft={onOpenDraft} facilityLabel={facilityLabel} /> :
+    {capability?.available ? (open ? <Workspace key={`${workspace.recordId}:${workspace.revision}`} recordId={workspace.recordId}
+      onSwitch={(recordId) => setWorkspace((old) => ({ recordId, revision: old.revision + 1 }))}
+      onCreated={onCreated} onOpenDraft={onOpenDraft} facilityLabel={facilityLabel} /> :
       <button type="button" className="btn-secondary mt-3" onClick={() => setOpen(true)}>Open AI draft preparation</button>) :
       <p className="text-sm mt-2">{capability ? capability.reason || "This optional facility billing lane is unavailable. Manual Billing remains available; trainer program and delegated draft workspaces are separate." : "Checking availability…"}
         {capability?.manual_path === "/billing" && <> <Link to="/billing">Use manual Billing</Link></>}</p>}
   </section>;
 }
 
-function Workspace({ onCreated, onOpenDraft, facilityLabel }) {
-  const [draft, setDraft] = useState(empty);
+function Workspace({ onCreated, onOpenDraft, facilityLabel, recordId, onSwitch }) {
+  const user = useAuth()?.user;
+  const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
+  const [draft, setDraft] = useState(() => ({ ...empty(), preparationId: recordId === "new" ? null : recordId }));
   const raw = useRef(draft);
   const [preparation, setPreparation] = useState(null);
   const [sources, setSources] = useState([]);
@@ -94,6 +100,7 @@ function Workspace({ onCreated, onOpenDraft, facilityLabel }) {
   const [confirmed, setConfirmed] = useState(false);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [recent, setRecent] = useState(null);
   const inFlight = useRef(false);
   const generation = useRef(0);
   const privacyLocked = useRef(false);
@@ -106,17 +113,18 @@ function Workspace({ onCreated, onOpenDraft, facilityLabel }) {
     // Keep the encrypted pending body intact; a permission refusal is not a
     // receipt proving that the original action had no concurrent effect.
   };
-  const clear = () => { generation.current += 1; put(empty()); setPreparation(null); setSources([]); resetApprovals(); setStatus(""); setEpoch((v) => v + 1); };
-  const recovery = useProtectedDraft({ adapter: "ai_invoice_preparation", recordId: "new", sourceVersion: VERSION,
+  const clear = () => { generation.current += 1; if (recordId !== "new") { onSwitch("new"); return; } put(empty()); setPreparation(null); setSources([]); resetApprovals(); setStatus(""); setEpoch((v) => v + 1); };
+  const recovery = useProtectedDraft({ adapter: "ai_invoice_preparation", recordId, sourceVersion: VERSION,
     resetToken: epoch, value: draft, label: "AI invoice preparation", onSubmit: async () => false,
     onRestore: (value) => {
+      if (recordId !== "new" && value.preparationId !== recordId) { authorityLock(); return; }
       generation.current += 1;
       inFlight.current = false; setBusy(false);
       put({ ...empty(), ...value, selected: [], edits: Object.fromEntries(Object.entries(value.edits || {}).map(([id, line]) => [id, { ...line, billability_confirmed: false }])) });
       setPreparation(null); setSources([]); resetApprovals();
       setStatus("Private input restored. Reload the preparation and review it again. A retained request can only be checked by its original receipt.");
     }, onDiscard: clear,
-    onLock: () => { generation.current += 1; privacyLocked.current = true; put(empty()); setPreparation(null); setSources([]); setOptions(null); resetApprovals(); setLocked(true); setStatus(""); }
+    onLock: () => { generation.current += 1; privacyLocked.current = true; put(empty()); setPreparation(null); setSources([]); setOptions(null); setRecent(null); resetApprovals(); setLocked(true); setStatus(""); }
   });
   useEffect(() => {
     let current = true;
@@ -135,12 +143,14 @@ function Workspace({ onCreated, onOpenDraft, facilityLabel }) {
   const current = (token) => generation.current === token;
   const finish = (token) => { if (current(token)) { inFlight.current = false; setBusy(false); } };
   const acceptPreparation = (next, { preserveReviews = false } = {}) => {
+    const initialResume = recordId !== "new" && next?.id === recordId && !recovery.restored && !raw.current.scope.owner_id && !Object.keys(raw.current.edits).length;
     if (!next?.id || !next.version || !Array.isArray(next.units) || next.units.length > 20 ||
-      Object.keys(raw.current.scope).some((key) => (next.scope?.[key] ?? null) !== (raw.current.scope[key] ?? null))) throw new Error("Preparation response is incomplete or belongs to different context");
+      (raw.current.preparationId && next.id !== raw.current.preparationId) ||
+      (!initialResume && Object.keys(raw.current.scope).some((key) => (next.scope?.[key] ?? null) !== (raw.current.scope[key] ?? null)))) throw new Error("Preparation response is incomplete or belongs to different context");
     setPreparation(next);
     const edits = Object.fromEntries(Object.entries(raw.current.edits).map(([id, line]) => [id, preserveReviews ? line : { ...line, billability_confirmed: false }]));
     next.units.forEach((unit) => { if (!edits[unit.id]) edits[unit.id] = editFor(unit); });
-    put({ ...raw.current, preparationId: next.id, edits, selected: [] });
+    put({ ...raw.current, ...(initialResume ? { scope: { ...empty().scope, ...next.scope } } : {}), preparationId: next.id, edits, selected: [] });
     setConfirmed(false);
     if (!preserveReviews) { setReviewed({}); setNeedsRefresh(false); }
   };
@@ -274,12 +284,55 @@ function Workspace({ onCreated, onOpenDraft, facilityLabel }) {
     } }
     finally { finish(token); }
   };
+  const unresolved = () => Boolean(raw.current.pendingConfirmation) || Boolean(raw.current.preparationId &&
+    (!preparation || preparation.state === "preparing" || preparation.units.some((unit) =>
+      ["pending", "outcome_unknown"].includes(unit.state) || ["pending", "outcome_unknown"].includes(unit.outcome?.state))));
+  const findPreparations = async () => {
+    const token = start(); if (token === null) return;
+    try {
+      const { data } = await api.get(ROOT);
+      if (!Array.isArray(data?.preparations) || data.preparations.length > 50 || data.preparations.some((row) =>
+        typeof row.id !== "string" || !validDate(row.service_from) || !validDate(row.service_through) ||
+        !Number.isInteger(row.unit_count) || !Number.isInteger(row.completed_count))) throw new Error("Invalid preparation list");
+      if (current(token)) setRecent(data.preparations);
+    } catch (error) { if (current(token)) {
+      if ([401, 403].includes(error?.response?.status)) authorityLock();
+      setRecent(null); setStatus("Your current preparations could not be loaded. No private input was changed.");
+    } } finally { finish(token); }
+  };
+  const switchPreparation = async (nextId) => {
+    if (!recovery.ready || unresolved()) return;
+    const token = start(); if (token === null) return;
+    try {
+      const value = JSON.parse(JSON.stringify(raw.current));
+      await recovery.preserve(value);
+      if (!current(token)) return;
+      if (recordId === "new" && value.preparationId) {
+        await keepInvoicePreparation({ value, userId: user.id, barnId: barn, api, isCurrent: () => current(token) && !privacyLocked.current });
+        if (!current(token)) return;
+        // Destination acknowledgment precedes retiring only this legacy writer.
+        // The existing recovery protocol retains its encrypted history; no DELETE.
+        if (!await recovery.complete()) throw new Error("Private recovery could not finish the handoff.");
+      }
+      if (current(token)) onSwitch(nextId);
+    } catch { if (current(token)) setStatus("Private input could not be safely handed off. Stay here; no new preparation or replacement request was started."); }
+    finally { finish(token); }
+  };
   if (locked) return <p role="status">Private invoice preparation is locked. Reopen it from an authorized session.</p>;
   const disabled = busy || Boolean(draft.pendingConfirmation) || !recovery.ready;
   const payerLabel = options?.payers.find((payer) => payerKey(payer) === (draft.scope.payer_assignment_id || draft.scope.owner_id))?.full_name || "Selected adult payer";
   const horses = options?.horses.filter((horse) => draft.scope.payer_assignment_id ? horse.id === draft.scope.horse_id : horse.owner_id === draft.scope.owner_id) || [];
   return <div className="mt-4 space-y-4">
     <RecoveryStatus recovery={recovery} />
+    <div className="space-y-2" aria-label="Private preparation navigation">
+      <button type="button" className="btn-secondary" disabled={busy || !recovery.ready} onClick={findPreparations}>Find my preparations</button>
+      {draft.preparationId && <button type="button" className="btn-secondary ml-2" disabled={disabled || unresolved()} onClick={() => switchPreparation("new")}>Start another preparation</button>}
+      <p className="text-sm">Switching keeps private input and saved draft references. Unresolved requests must be checked first. A new preparation requires a fresh source choice; any unfinished new input is restored.</p>
+      {recent && <div><p>Up to 50 recent preparations you can currently access.</p>{recent.length === 0 && <p>No current preparations.</p>}
+        <ul>{recent.map((row) => <li key={row.id}>{row.service_from} through {row.service_through} · {row.completed_count} of {row.unit_count} drafts saved · {String(row.state).replaceAll("_", " ")} · Reference {row.id.slice(-8)}
+          <button type="button" className="btn-secondary ml-2" disabled={disabled || unresolved() || row.id === draft.preparationId} onClick={() => switchPreparation(row.id)}>Resume preparation {row.service_from} through {row.service_through}</button>
+        </li>)}</ul></div>}
+    </div>
     <p className="text-sm">AI suggests descriptions and questions only. Recorded service and configured prices do not prove billability or an agreed rate. Included or previously billed services cannot be adopted here.</p>
     {status && <p role="status" className="text-sm">{status}</p>}
     {draft.pendingConfirmation && <div className="rounded border p-3"><p>A {draft.pendingConfirmation.action} request is retained. Missing or pending receipts stay held.</p>
@@ -301,6 +354,7 @@ function Workspace({ onCreated, onOpenDraft, facilityLabel }) {
       <button type="button" className="btn-primary" disabled={!draft.sourceSelection.length} onClick={prepare}>Prepare private suggestions</button>
     </fieldset>}
     {draft.preparationId && <div><button type="button" className="btn-secondary" disabled={disabled} onClick={refresh}>Reload current preparation</button>
+      <p className="text-sm">Preparation reference: {draft.preparationId.slice(-8)}</p>
       <p className="text-sm">Reviewing a restored or refreshed preparation requires fresh confirmation. Raw edits remain private until an explicit review.</p></div>}
     {preparation && <>
       <p>Service period: {preparation.scope.service_from} through {preparation.scope.service_through} · Payer: {payerLabel} · Facility: {facilityLabel}</p>
