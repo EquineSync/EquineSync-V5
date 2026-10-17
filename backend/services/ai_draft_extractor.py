@@ -762,6 +762,23 @@ class AIProviderResultNotReady(RuntimeError):
     """A provider refusal or unfinished result must never become a usable draft."""
 
 
+class AIProviderOutcomeUnknown(RuntimeError):
+    """A POST may have been accepted; its timeout must not authorize another call."""
+
+    def __init__(self, operation: str):
+        self.operation = operation
+        super().__init__("AI provider request outcome is unknown")
+
+
+async def _provider_post(client, url, *, operation: str, **kwargs):
+    try:
+        return await client.post(url, **kwargs)
+    except (httpx.ReadTimeout, httpx.WriteTimeout) as exc:
+        # ConnectTimeout and PoolTimeout occur before dispatch and stay distinct.
+        # A read/write timeout cannot prove that the provider rejected the POST.
+        raise AIProviderOutcomeUnknown(operation) from exc
+
+
 class OpenAIDraftExtractor:
     """OpenAI-backed extractor. Tests should inject a fake extractor."""
 
@@ -813,8 +830,8 @@ class OpenAIDraftExtractor:
 
     async def _responses(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         async with httpx.AsyncClient(timeout=90) as client:
-            response = await client.post(
-                OPENAI_RESPONSES_URL,
+            response = await _provider_post(
+                client, OPENAI_RESPONSES_URL, operation="responses",
                 headers={"Authorization": f"Bearer {self.api_key}"},
                 json={**payload, "store": False},
             )
@@ -919,8 +936,8 @@ class OpenAIDraftExtractor:
                 file_lifecycle=file_lifecycle,
             )
             return self._with_fallback_metadata(parsed, attempted_methods)
-        except (AIProviderResultNotReady, AIFileCleanupStateError, AIFileCleanupConflict):
-            # A refusal/incomplete response is not a PDF readability failure.
+        except (AIProviderResultNotReady, AIProviderOutcomeUnknown, AIFileCleanupStateError, AIFileCleanupConflict):
+            # Refusal, unfinished output and unknown transport are not readability failures.
             raise
         except Exception:
             pass
@@ -939,7 +956,7 @@ class OpenAIDraftExtractor:
                     text=text,
                 )
                 return self._with_fallback_metadata(parsed, attempted_methods)
-            except AIProviderResultNotReady:
+            except (AIProviderResultNotReady, AIProviderOutcomeUnknown):
                 raise
             except Exception:
                 pass
@@ -958,7 +975,7 @@ class OpenAIDraftExtractor:
                     page_image_urls=page_images,
                 )
                 return self._with_fallback_metadata(parsed, attempted_methods)
-            except AIProviderResultNotReady:
+            except (AIProviderResultNotReady, AIProviderOutcomeUnknown):
                 raise
             except Exception:
                 pass
@@ -984,19 +1001,20 @@ class OpenAIDraftExtractor:
             if file_lifecycle is not None:
                 # Persist uncertainty before a File can exist remotely.
                 await file_lifecycle.begin_upload()
-            upload = await client.post(
-                OPENAI_FILES_URL,
+            upload = await _provider_post(
+                client, OPENAI_FILES_URL, operation="file_upload",
                 headers={"Authorization": f"Bearer {self.api_key}"},
                 data={"purpose": "user_data"},
                 files={"file": (safe_filename, file_bytes, "application/pdf")},
             )
             upload.raise_for_status()
             file_id = upload.json()["id"]
+            outcome_unknown = False
             try:
                 if file_lifecycle is not None:
                     await file_lifecycle.register_file(file_id)
-                response = await client.post(
-                    OPENAI_RESPONSES_URL,
+                response = await _provider_post(
+                    client, OPENAI_RESPONSES_URL, operation="responses",
                     headers={"Authorization": f"Bearer {self.api_key}"},
                     json={
                         "model": self.model,
@@ -1021,11 +1039,20 @@ class OpenAIDraftExtractor:
                 response.raise_for_status()
                 parsed = self._parse_output(response.json(), source_type=source_type)
                 return parsed
+            except AIProviderOutcomeUnknown:
+                outcome_unknown = True
+                raise
             finally:
-                if file_lifecycle is not None:
-                    await file_lifecycle.initial_cleanup(file_id, self.delete_remote_file)
-                else:
-                    await self._delete_openai_file(client, file_id)
+                try:
+                    if file_lifecycle is not None:
+                        await file_lifecycle.initial_cleanup(file_id, self.delete_remote_file)
+                    else:
+                        await self._delete_openai_file(client, file_id)
+                except (AIFileCleanupStateError, AIFileCleanupConflict):
+                    # The cleanup journal retains its own uncertainty. A cleanup
+                    # write failure cannot turn uncertain generation into failure.
+                    if not outcome_unknown:
+                        raise
 
     def _extract_pdf_text(self, file_bytes: bytes) -> str:
         try:
