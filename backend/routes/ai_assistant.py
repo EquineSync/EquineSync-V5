@@ -912,6 +912,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 "updated_at": now,
                 "uploaded_at": now,
             }
+            from core.ai_original_sources import seal
+            inline_source_doc["inline_original"] = seal(inline_source_doc, job_id, source_text)
             source_doc = inline_source_doc
         job = {
             "id": job_id,
@@ -1240,6 +1242,16 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         ).sort("created_at", -1).limit(limit)
         rows = await cursor.to_list(length=limit)
         return {"lane": lane, "collection": collection, "records": [_official_record_projection(r, lane) for r in rows]}
+
+    @router.get("/{job_id}/original-source")
+    async def get_original_source(job_id: str, response: Response, user=Depends(get_current_user)):
+        from core.ai_original_sources import original_source, PRIVATE_HEADERS
+        response.headers.update(PRIVATE_HEADERS)
+        try:
+            return await original_source(db, user, job_id)
+        except HTTPException as exc:
+            exc.headers = {**(exc.headers or {}), **PRIVATE_HEADERS}
+            raise
 
     @router.get("/{job_id}")
     async def get_draft_job(job_id: str, user=Depends(get_current_user)):
