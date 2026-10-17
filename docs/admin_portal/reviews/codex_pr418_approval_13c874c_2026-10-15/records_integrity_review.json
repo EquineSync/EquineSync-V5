@@ -1,0 +1,225 @@
+{
+  "head": "13c874cf48bf56b7e862f8297ae96041e4f20c62",
+  "base": "bb832a3a193c51ef116a7649505621841a468fc7",
+  "working_tree_clean": true,
+  "merge_identity": {
+    "approved_head": "6b6a0fc216bead9639acc8b66bade2fba58c80df",
+    "merged": "bb832a3a193c51ef116a7649505621841a468fc7",
+    "approved_tree": "84d67d8f1119f73d7541e9fa282e4fa4c80edd2c",
+    "merged_tree": "84d67d8f1119f73d7541e9fa282e4fa4c80edd2c",
+    "merge_parents": [
+      "3d7b235c0ea528a1e3cf48910320d21b735f27ca"
+    ],
+    "diff_empty": true,
+    "merge_author_time": "2026-10-15T06:50:11-05:00",
+    "merge_commit_time": "2026-10-15T06:50:11-05:00"
+  },
+  "pack": {
+    "path": "docs/admin_portal/reviews/codex_pr417_final_head_approval_6b6a0fc_2026-10-15",
+    "file_count": 19,
+    "checksum_count": 18,
+    "checksum_results": [
+      {
+        "file": "CLAUDE_FOLLOWUP.md",
+        "expected": "d30308523750f1d24be8c6ddb205ad2dcff2e7337cc08e45f83fb708ad17d9d0",
+        "actual": "d30308523750f1d24be8c6ddb205ad2dcff2e7337cc08e45f83fb708ad17d9d0",
+        "passed": true
+      },
+      {
+        "file": "README.md",
+        "expected": "ad3c2633ffe2405f10b32e0459823cba0aa76ebd23a8695ccc909e245a1a2b2f",
+        "actual": "ad3c2633ffe2405f10b32e0459823cba0aa76ebd23a8695ccc909e245a1a2b2f",
+        "passed": true
+      },
+      {
+        "file": "REVIEW.md",
+        "expected": "ddcb6b592a7f8ade05c6877bd34f22e625cd1a1c2fc010757c5ff9af36391bea",
+        "actual": "ddcb6b592a7f8ade05c6877bd34f22e625cd1a1c2fc010757c5ff9af36391bea",
+        "passed": true
+      },
+      {
+        "file": "authored_checks.json",
+        "expected": "5ea57b91122960cece1869cdbe82c28f6ca37f2b05da8e5f67ec34f23f17ef0e",
+        "actual": "5ea57b91122960cece1869cdbe82c28f6ca37f2b05da8e5f67ec34f23f17ef0e",
+        "passed": true
+      },
+      {
+        "file": "backlog_field_diff.json",
+        "expected": "ace7a2505d7f702702b4e72aac0c97598dd470b26796870ff71fd46180bd533c",
+        "actual": "ace7a2505d7f702702b4e72aac0c97598dd470b26796870ff71fd46180bd533c",
+        "passed": true
+      },
+      {
+        "file": "final_checks.xml",
+        "expected": "b30084cf2ed03260ba39daca2d6a3d4ce0c878671427e88ddbcd362946b5be24",
+        "actual": "b30084cf2ed03260ba39daca2d6a3d4ce0c878671427e88ddbcd362946b5be24",
+        "passed": true
+      },
+      {
+        "file": "final_checks_metadata.json",
+        "expected": "60f8812e0971277f0e36ec18edf145aadf5bc79e516f99742bd07b83b2182361",
+        "actual": "60f8812e0971277f0e36ec18edf145aadf5bc79e516f99742bd07b83b2182361",
+        "passed": true
+      },
+      {
+        "file": "final_records_delta.patch",
+        "expected": "3de55e8c51b7c10433d834aef5adc170461b872f7a557c92b77b3dc5719c7daa",
+        "actual": "3de55e8c51b7c10433d834aef5adc170461b872f7a557c92b77b3dc5719c7daa",
+        "passed": true
+      },
+      {
+        "file": "integrity_review.json",
+        "expected": "0b7931933347af1852bd42d2248dc3a03a1c26cf33ddbe13d241f1fc7fd924d8",
+        "actual": "0b7931933347af1852bd42d2248dc3a03a1c26cf33ddbe13d241f1fc7fd924d8",
+        "passed": true
+      },
+      {
+        "file": "pr416_snapshot.json",
+        "expected": "060d6708a5d5f3d045e0bea76e87ef35d1cc805b234984427b21170c09c2fab2",
+        "actual": "060d6708a5d5f3d045e0bea76e87ef35d1cc805b234984427b21170c09c2fab2",
+        "passed": true
+      },
+      {
+        "file": "pr417_reviews.json",
+        "expected": "da4e2635dc48acd74348c7f5093dc63d10fedc0ce150b043efb9c905b6332289",
+        "actual": "da4e2635dc48acd74348c7f5093dc63d10fedc0ce150b043efb9c905b6332289",
+        "passed": true
+      },
+      {
+        "file": "pr417_snapshot.json",
+        "expected": "24de5dfb455d04b346ba7ecd72294425e06bf08280de10b72115bbf58bf6e68f",
+        "actual": "24de5dfb455d04b346ba7ecd72294425e06bf08280de10b72115bbf58bf6e68f",
+        "passed": true
+      },
+      {
+        "file": "pr417_snapshot_final.json",
+        "expected": "f06edff6494024979060f16af79b09e22381296929c93a31dc2d8c6edbe972cd",
+        "actual": "f06edff6494024979060f16af79b09e22381296929c93a31dc2d8c6edbe972cd",
+        "passed": true
+      },
+      {
+        "file": "rebase_handoff_delta.patch",
+        "expected": "8bedfed9e5a5c16f738a008d701b411e10ee6122183ecf9d73153cc7d2863ad4",
+        "actual": "8bedfed9e5a5c16f738a008d701b411e10ee6122183ecf9d73153cc7d2863ad4",
+        "passed": true
+      },
+      {
+        "file": "records_review.json",
+        "expected": "ff9fcdbcd3a60bc493319227ab2a42ebcdc47e139173e90dde0112546037edfa",
+        "actual": "ff9fcdbcd3a60bc493319227ab2a42ebcdc47e139173e90dde0112546037edfa",
+        "passed": true
+      },
+      {
+        "file": "run_guards.py",
+        "expected": "bd6513388246effc110b24a3cb3321f9ac270cb1c5e2a1ccac02c1931b6bf9a5",
+        "actual": "bd6513388246effc110b24a3cb3321f9ac270cb1c5e2a1ccac02c1931b6bf9a5",
+        "passed": true
+      },
+      {
+        "file": "source_identity.json",
+        "expected": "ab7e18de4ba7f19e71be787b1b3552abdeaa72e018ebd235cc97e02c3385f95d",
+        "actual": "ab7e18de4ba7f19e71be787b1b3552abdeaa72e018ebd235cc97e02c3385f95d",
+        "passed": true
+      },
+      {
+        "file": "validation_summary.json",
+        "expected": "5770c04f4fe28a6722c11d05428662edc9b93fd5ff58484cde81245e7d323831",
+        "actual": "5770c04f4fe28a6722c11d05428662edc9b93fd5ff58484cde81245e7d323831",
+        "passed": true
+      }
+    ],
+    "manifest_inventory_complete": true,
+    "original_directory": "/tmp/equinesync-pr417-final-6b6a0fc/pack",
+    "original_inventory_identical": true,
+    "original_member_differences": [],
+    "review_sha256": "ddcb6b592a7f8ade05c6877bd34f22e625cd1a1c2fc010757c5ff9af36391bea",
+    "prior_packs_changed": [],
+    "original_zip_comparison": "Not read; resident delivery pack compared byte-for-byte for every member."
+  },
+  "guard": {
+    "new_exact_path": "docs/admin_portal/reviews/codex_pr417_final_head_approval_6b6a0fc_2026-10-15/integrity_review.json",
+    "new_path_occurrences_removed_from_ast": 1,
+    "other_ast_unchanged": true,
+    "required_guard_hits": [
+      {
+        "line": 64,
+        "quoted_line_sha256": "9831d7366c7d8ab876f9bc015e2f15f34c58170e7aa0f7f0899b4da3b68d04e1"
+      },
+      {
+        "line": 70,
+        "quoted_line_sha256": "cb5f123d640554c290af4c0dafc53d5364b88763d5dba97341d6bc3444a5f772"
+      },
+      {
+        "line": 74,
+        "quoted_line_sha256": "cb5f123d640554c290af4c0dafc53d5364b88763d5dba97341d6bc3444a5f772"
+      }
+    ],
+    "no_directory_or_wildcard_exception": true,
+    "evidence_representation": "Line numbers and hashes refer to the exact archived source; nested quotations are not recopied into this new reviewer-generated summary."
+  },
+  "records": {
+    "decision_matches_handoff_quote": true,
+    "task_in_progress": true,
+    "gate_in_progress": true,
+    "gate_acceptance_not_recorded": true,
+    "release_not_recorded": true,
+    "gate_test_status": "NOT_RUN",
+    "other_decisions_and_limits_preserved": true,
+    "csv_changed_fields": [
+      {
+        "file": "APG_BACKLOG.csv",
+        "row": "ADM-009",
+        "fields": {
+          "status": {
+            "old": "In progress: P01-G built 15 Oct 2026; Codex REWORK R-417-01..04 and N-417-01 at 6af0294 applied: a failed KPI, report or subscription-health read is null and named in _unavailable with _coverage, _generated_at and a _data_through that is null when no read succeeded (never the attempt time); partial KPI results not cached; integrations separate configured from observed using the webhook handler's STATUS_OK / REPLAY_STATUSES contract and report its processed_at; webhooks configured from the signing secret; a failed slug listed as unavailable; null counters read unavailable on both surfaces; every KPI and report card states coverage and data-through from its own response; subscription-health shows a null count as unavailable and its coverage in the partial notice only, with no data-through (N-417-D01, recorded limit). Codex approved the correction content at 55df7aa; rebased onto 3d7b235 after #416; in Codex final-head review (PACKET_P01-G_ADM-009.md). Known limit: SCHEDULER_ENABLED is a stated intent (loops consult DISABLE_* flags); Resend and Jobs stay configured_unobserved until a delivery record / heartbeat exists. Out of scope: population exclusion (D-01c), MRR normalisation (ADM-008 / D-06), CSV export, pulse",
+            "new": "In progress (P01-G accepted D-20; follow-up in review): P01-G built 15 Oct 2026; Codex REWORK R-417-01..04 and N-417-01 at 6af0294 applied: a failed KPI, report or subscription-health read is null and named in _unavailable with _coverage, _generated_at and a _data_through that is null when no read succeeded (never the attempt time); partial KPI results not cached; integrations separate configured from observed using the webhook handler's STATUS_OK / REPLAY_STATUSES contract and report its processed_at; webhooks configured from the signing secret; a failed slug listed as unavailable; null counters read unavailable on both surfaces; every KPI and report card states coverage and data-through from its own response; subscription-health shows a null count as unavailable and its coverage in the partial notice only, with no data-through (N-417-D01, recorded limit). Codex approved 55df7aa and the rebased final head 6b6a0fc; merged as bb832a3 (tree identical); Founder accepted 15 Oct 2026 (D-20) within the reviewed scope and documented limitations. Follow-up directed with D-20 and built the same day: the subscription-health card states its own coverage and data-through for complete and partial results, unknown when no read succeeded (PACKET_P01-G_ADM-009.md, Follow-up); in Codex review. Known limit: SCHEDULER_ENABLED is a stated intent (loops consult DISABLE_* flags); Resend and Jobs stay configured_unobserved until a delivery record / heartbeat exists. Out of scope: population exclusion (D-01c), MRR normalisation (ADM-008 / D-06), CSV export, pulse"
+          },
+          "verification_status": {
+            "old": "Local: test_admin_portal_observed_vs_zero_p01g.py OZ-1..OZ-20 (29) through the real admin-portal router with failing fake reads, incl. a row finalized by the producer's own _finalize PASS; admin-portal, console and guard suites PASS; frontend Jest 5 files / 11 cases PASS; whole frontend suite and CI-mode build; browser preview with stubbed responses. Mutation: zero fallback, configured-means-healthy, partial caching, {} fallback, producer status and invented data-through each caught. No staging run",
+            "new": "Local: test_admin_portal_observed_vs_zero_p01g.py OZ-1..OZ-20 (29) through the real admin-portal router with failing fake reads, incl. a row finalized by the producer's own _finalize PASS; admin-portal, console and guard suites PASS; frontend Jest 5 files / 11 cases PASS; follow-up: AdminSubscriptionHealth.unavailable.test.jsx 5 cases PASS, whole frontend suite and CI-mode build; whole frontend suite and CI-mode build; browser preview with stubbed responses. Mutation: zero fallback, configured-means-healthy, partial caching, {} fallback, producer status and invented data-through each caught. No staging run"
+          },
+          "technical_review_status": {
+            "old": "P01-G: REWORK R-417-01..04 + N-417-01 at 6af0294 (Codex); delta APPROVED at 55df7aa (Codex, 15 Oct; N-417-D01/D02 non-blocking, applied); rebased onto 3d7b235; PENDING Codex final-head review",
+            "new": "P01-G: APPROVED at 6b6a0fc (Codex final-head, 15 Oct; merged bb832a3, tree identical) after REWORK at 6af0294 and delta approval at 55df7aa; follow-up (subscription-health freshness) PENDING Codex review"
+          }
+        }
+      },
+      {
+        "file": "APG_GATE_REGISTER.csv",
+        "row": "APG-01",
+        "fields": {
+          "technical_review_status": {
+            "old": "Per packet: P01-A APPROVED (Codex: code fbbed31, staging tooling e21aed4, staging evidence de7124c); P01-I APPROVED (Codex, 97e7f54; merged 4b5af4c, tree identical); P01-B APPROVED (Codex, 9837076; merged aa74b00, tree identical); P01-C APPROVED (Codex, 8c3d40d; merged 353c200, tree identical); gate review not started",
+            "new": "Per packet: P01-A APPROVED (Codex: code fbbed31, staging tooling e21aed4, staging evidence de7124c); P01-I APPROVED (Codex, 97e7f54; merged 4b5af4c, tree identical); P01-B APPROVED (Codex, 9837076; merged aa74b00, tree identical); P01-C APPROVED (Codex, 8c3d40d; merged 353c200, tree identical); P01-G APPROVED (Codex, 6b6a0fc; merged bb832a3, tree identical); gate review not started"
+          },
+          "founder_acceptance_status": {
+            "old": "NOT_RECORDED for the gate. Packet P01-A (ADM-002 original fix) accepted by the Founder 14 Oct 2026 (D-15); packet P01-I / F-P01A-1 accepted 14 Oct 2026 (D-17) within documented local-test limitations; packet P01-B / ADM-004 accepted 15 Oct 2026 (D-18) within documented local-test limitations; packet P01-C / ADM-003 part 1 accepted 15 Oct 2026 (D-19) within documented local-test limitations; ADM-002 and ADM-004 have nothing outstanding; ADM-003 (part 2, P01-D / D-03), ADM-005, ADM-008 and ADM-009 remain before the gate closes",
+            "new": "NOT_RECORDED for the gate. Packet P01-A (ADM-002 original fix) accepted by the Founder 14 Oct 2026 (D-15); packet P01-I / F-P01A-1 accepted 14 Oct 2026 (D-17) within documented local-test limitations; packet P01-B / ADM-004 accepted 15 Oct 2026 (D-18) within documented local-test limitations; packet P01-C / ADM-003 part 1 accepted 15 Oct 2026 (D-19) within documented local-test limitations; packet P01-G / ADM-009 accepted 15 Oct 2026 (D-20) within the reviewed scope and documented limitations, with the subscription-health freshness follow-up directed under the same packet; ADM-002 and ADM-004 have nothing outstanding; ADM-003 (part 2, P01-D / D-03), ADM-005, ADM-008 and ADM-009 (follow-up) remain before the gate closes"
+          },
+          "evidence_reference": {
+            "old": "docs/admin_portal/evidence/P01-A/ (ADM-002 complete, including the P01-I follow-up) docs/admin_portal/evidence/P01-I/ and docs/admin_portal/evidence/P01-B/ (ADM-004 complete) and docs/admin_portal/evidence/P01-C/ (ADM-003 part 1); packets in APG-00_FIXTURES.md \u00a73",
+            "new": "docs/admin_portal/evidence/P01-A/ (ADM-002 complete, including the P01-I follow-up) docs/admin_portal/evidence/P01-I/ and docs/admin_portal/evidence/P01-B/ (ADM-004 complete) and docs/admin_portal/evidence/P01-C/ (ADM-003 part 1) and docs/admin_portal/evidence/P01-G/ (ADM-009, in progress); packets in APG-00_FIXTURES.md \u00a73"
+          }
+        }
+      }
+    ],
+    "decision_authority_limit": "D-20 quotation matches the user-supplied builder handoff; no independent retrieval of the builder session was attempted."
+  },
+  "blocking_findings": [],
+  "nonblocking_notes": [
+    {
+      "id": "N-418-records-1",
+      "file": "docs/admin_portal/evidence/P01-G/P01-G_BUILD_RECORD_2026-10-15.md",
+      "line": 124,
+      "issue": "Final Not implied still includes Founder acceptance of P01-G after D-20 acceptance was explicitly recorded above; scope it to follow-up acceptance or label historical."
+    },
+    {
+      "id": "N-418-records-2",
+      "file": "docs/admin_portal/APG_BACKLOG.csv",
+      "line": 10,
+      "issue": "ADM-009 founder_acceptance_status remains bare NOT_RECORDED despite scoped D-20 packet acceptance in status and gate. Clarify packet accepted / task and follow-up acceptance not recorded, without marking ADM-009 complete."
+    }
+  ],
+  "verdict": "APPROVED_WITH_NONBLOCKING_RECORD_NOTES",
+  "memory_used": "MEMORY.md:142-155; exact artifact identity and separate acceptance boundaries"
+}

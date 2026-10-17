@@ -1,0 +1,28 @@
+{
+  "head": "42e09cb2fc0b472a788a7bcf0fde4e452d8800ce",
+  "verdict": "REWORK",
+  "blocking": [
+    {
+      "id": "R-419-01",
+      "priority": 2,
+      "path": "docs/admin_portal/HANDOFF.md",
+      "lines": [
+        5,
+        93
+      ],
+      "summary": "Current D-03 open/waiting statements contradict its accepted implementation authority."
+    }
+  ],
+  "nonblocking": [
+    {
+      "id": "N-419-01",
+      "summary": "Refresh HANDOFF review scope and PR body outstanding-policy wording."
+    }
+  ],
+  "verified": {
+    "static_guards_passed": 7,
+    "stored_checksums_passed": 30,
+    "runtime_diff_empty": true,
+    "merge_418_tree_equal": true
+  }
+}

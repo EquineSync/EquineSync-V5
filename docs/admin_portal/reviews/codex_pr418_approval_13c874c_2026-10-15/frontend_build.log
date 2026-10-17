@@ -1,0 +1,35 @@
+(node:32761) [DEP0176] DeprecationWarning: fs.F_OK is deprecated, use fs.constants.F_OK instead
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Creating an optimized production build...
+Compiled successfully.
+
+File sizes after gzip:
+
+  585.54 kB  build/static/js/main.fa511542.js
+  101.2 kB   build/static/js/36.b3d89216.chunk.js
+  20.16 kB   build/static/css/main.cf9c7d8b.css
+  16.33 kB   build/static/js/574.d5dd7e98.chunk.js
+  2.23 kB    build/static/js/739.e8ef8b9e.chunk.js
+  2.07 kB    build/static/js/978.b376cefa.chunk.js
+  1.83 kB    build/static/js/954.b8f842ed.chunk.js
+  774 B      build/static/js/793.b7398900.chunk.js
+  595 B      build/static/js/707.88b76a34.chunk.js
+  333 B      build/static/js/2.7092ceb2.chunk.js
+
+The bundle size is significantly larger than recommended.
+Consider reducing it with code splitting: https://goo.gl/9VhYWB
+You can also analyze the project dependencies: https://goo.gl/LeUzfb
+
+The project was built assuming it is hosted at /.
+You can control this with the homepage field in your package.json.
+
+The ../build folder is ready to be deployed.
+You may serve it with a static server:
+
+  npm install -g serve
+  serve -s ../build
+
+Find out more about deployment here:
+
+  https://cra.link/deployment
+

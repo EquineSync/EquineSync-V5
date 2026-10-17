@@ -1,0 +1,18 @@
+{
+  "whitespace_command": [
+    "git",
+    "-c",
+    "core.whitespace=cr-at-eol",
+    "diff",
+    "--check",
+    "bb832a3",
+    "HEAD",
+    "--",
+    ".",
+    ":!docs/admin_portal/reviews"
+  ],
+  "exit_code": 0,
+  "stdout": "",
+  "stderr": "",
+  "archived_packs_excluded": true
+}

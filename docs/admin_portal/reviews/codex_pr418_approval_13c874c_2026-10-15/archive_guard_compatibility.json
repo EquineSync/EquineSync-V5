@@ -1,0 +1,7 @@
+{
+  "source_guard": "backend/tests/test_service_register_and_stead.py",
+  "reviewed_head": "13c874cf48bf56b7e862f8297ae96041e4f20c62",
+  "candidate_files_checked": 29,
+  "new_pack_guard_matches": [],
+  "evidence_note": "Reviewer-generated guard summary retains source line references and hashes rather than nested quotations. Original archived evidence is unchanged."
+}
