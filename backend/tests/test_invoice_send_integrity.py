@@ -135,7 +135,7 @@ def test_each_channel_is_independent_when_in_app_creation_fails(setup, monkeypat
     body = response.json()
     assert body["status"] == "open"
     assert body["delivery"]["inbox"] is False
-    assert body["delivery"]["in_app"]["status"] == "failed"
+    assert body["delivery"]["in_app"]["status"] == "unknown"
     assert body["delivery"]["email"]["provider_accepted"] == 1
     assert len(calls) == 1 and len(db.invoices.rows) == 1
 

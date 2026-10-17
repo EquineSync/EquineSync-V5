@@ -101,18 +101,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
-    services:
-      mongo:
-        image: mongo:7
-        ports:
-          - 27017:27017
-        options: >-
-          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ ping: 1 })'"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 10
-          --health-start-period 20s
-
     env:
       MONGO_URL: mongodb://localhost:27017
       DB_NAME: equinesync_ci
@@ -125,6 +113,14 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+
+      # Mongo transactions require a replica set. A standalone service can
+      # answer ping while every transactional inbox repair still fails.
+      - name: Start isolated MongoDB replica set
+        run: |
+          docker run --detach --name equinesync-ci-mongo \
+            --publish 127.0.0.1:27017:27017 mongo:7 \
+            --replSet equinesyncCI --bind_ip_all
 
       - uses: actions/setup-python@v7
         with:
@@ -154,19 +150,8 @@ jobs:
           npm ci --legacy-peer-deps
           npm run build
 
-      # The service health check already gates on this, but a clear failure here
-      # beats 900 confusing connection errors downstream.
-      - name: Wait for MongoDB
-        run: |
-          for _ in $(seq 1 30); do
-            if python -c "from pymongo import MongoClient; MongoClient('$MONGO_URL', serverSelectionTimeoutMS=1000).admin.command('ping')" 2>/dev/null; then
-              echo "MongoDB is up."
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "MongoDB never became reachable at $MONGO_URL"
-          exit 1
+      - name: Verify MongoDB primary and a committed transaction
+        run: python backend/scripts/ci_mongo_replica.py
 
       - name: Collect explicit marker inventory
         run: |

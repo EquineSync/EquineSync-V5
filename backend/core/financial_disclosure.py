@@ -98,7 +98,7 @@ async def historical_invoices(db, user):
         row = await db.invoices.find_one({'id': item['invoice_id'], 'barn_id': item['barn_id']}, {'_id': 0})
         if not row or row.get('status') == 'draft' or identity(row) != item['identity_hash']: continue
         seen.add(key)
-        results.append({k: row.get(k) for k in ('id', 'barn_id', 'invoice_number', 'owner_id', 'currency', 'total', 'status', 'due_date', 'items', 'issued_at', 'sent_at', 'created_at', 'issuer_kind', 'trainer_program_id') } | {'historical_read_only': True, 'payment_authority': False, 'disclosure_id': item['id']})
+        results.append({k: row.get(k) for k in ('id', 'barn_id', 'invoice_number', 'owner_id', 'currency', 'total', 'status', 'due_date', 'issue_date', 'service_from', 'service_through', 'period_key', 'items', 'issued_at', 'sent_at', 'created_at', 'issuer_kind', 'trainer_program_id') } | {'historical_read_only': True, 'payment_authority': False, 'disclosure_id': item['id']})
     if not any(age_by_barn.values()):
         raise HTTPException(403, 'Historical financial access unavailable')
     return results

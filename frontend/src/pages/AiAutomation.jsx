@@ -8,6 +8,7 @@ import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { useAuth } from "../context/AuthContext";
 import AiHistoricalDraftReview from "../components/AiHistoricalDraftReview";
+import AiProviderPersistence, { AiPersistenceDisclosure } from "../components/AiProviderPersistence";
 
 // G1 A15 (V5F-137): where a draft came from, without the filename or the text.
 const provenanceLine = (source) => {
@@ -1000,6 +1001,7 @@ function AiWorkspace({ recoveryUser }) {
             <p className="text-[13.5px] text-equine-inkMuted leading-relaxed mb-4">
               Generate drafts from private PDFs and photos, or paste text from ride data, scheduling notes, or voice transcripts.
             </p>
+            <AiPersistenceDisclosure />
             <label className="block text-[12px] uppercase tracking-[0.18em] text-equine-inkMuted mb-2">Source type</label>
             <select
               className="w-full rounded-lg border border-equine-cloud bg-white px-3 py-2.5 text-[14px] text-equine-ink"
@@ -1126,6 +1128,7 @@ function AiWorkspace({ recoveryUser }) {
                 <div>Source: <span className="text-equine-ink font-semibold">AI draft</span></div>
                 <div>Review: <span className="text-equine-ink font-semibold">{job.save_reconciliation ? "Reconciliation needed" : job.review_status === "pending_review" ? "Required" : job.review_status === "rejected" ? "Rejected" : ["official_saved", "approved_no_save"].includes(job.review_status) ? "Completed" : "Unavailable"}</span></div>
               </div>
+              <AiProviderPersistence job={job} onUpdated={(current) => setJobs((previous) => previous.map((item) => item.id === current.id ? current : item))} />
               {saveErrors[job.id] && (
                 <div role="alert" className="mb-4 rounded-lg border border-equine-clay/30 p-3 text-[13px] text-equine-clay" data-testid={`ai-save-error-${job.id}`}>
                   {saveErrors[job.id]}

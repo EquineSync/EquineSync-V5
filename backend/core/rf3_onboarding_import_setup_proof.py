@@ -102,10 +102,12 @@ def build_rf3_proof(root: Path = ROOT) -> Dict[str, object]:
             key="frontend_review_marker",
             status="ready"
             if "reviewed: true" in records_step
-            and "preview.commit_allowed === false" in records_step
+            and "!preview.source_version" in records_step
+            and "!selectedIndexes.length" in records_step
+            and 'preview.row_reviews?.[index]?.status !== "ready"' in records_step
             and 'api.post("/onboarding/csv-preview"' in records_step
             else "blocked",
-            evidence="Onboarding CSV UI only sends commit after preview and passes `reviewed: true`.",
+            evidence="Onboarding CSV UI requires a versioned preview and an explicit nonempty ready-row selection, then passes `reviewed: true`.",
             next_action="RF3 review can decide whether to show row-level warnings in a richer grid.",
         ),
         ProofRow(

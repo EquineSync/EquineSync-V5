@@ -8,6 +8,7 @@ without disturbing existing Emergent-built routes.
 from __future__ import annotations
 
 import re
+import json
 from html import escape
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -2068,7 +2069,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 if invoice.get("collection_hold"): raise HTTPException(409, "Invoice balances need reconciliation before export.")
                 issued = invoice["issued_service_amount_cents"]
                 append({"source": "invoice", "transaction_type": "Invoice", "transaction_id": invoice["id"],
-                    "transaction_date": invoice.get("issue_date") or "", "name": invoice.get("owner_name") or "Assigned payer",
+                    "transaction_date": invoice.get("issue_date") or "",
+                    "service_from": invoice.get("service_from") or "", "service_through": invoice.get("service_through") or "",
+                    "billing_period": invoice.get("period_key") or "",
+                    "service_periods": json.dumps(invoice.get("service_periods"), sort_keys=True), "name": invoice.get("owner_name") or "Assigned payer",
                     "account": "accounts receivable", "item": invoice.get("horse_name") or invoice.get("rider_name") or "Services",
                     "currency": invoice["currency"], "amount": _report_decimal(issued), "_amount_cents": issued,
                     **{key: invoice.get(key) for key in ("issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis")},
@@ -2078,7 +2082,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         manifest = {"status": "quickbooks_export_ready", "provider": "quickbooks", "filename": filename,
             "content_type": "text/csv", "generated_at": _now_iso(),
             "filters": {"include_expenses": body.include_expenses, "include_invoices": body.include_invoices},
-            "columns": ["source", "transaction_type", "transaction_id", "transaction_date", "name", "account", "item", "currency", "amount", "status", "issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis", "memo", "attachment_url"],
+            "columns": ["source", "transaction_type", "transaction_id", "transaction_date", "service_from", "service_through", "billing_period", "service_periods", "name", "account", "item", "currency", "amount", "status", "issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis", "memo", "attachment_url"],
             "row_count": len(rows), "rows": rows,
             "totals": [{"transaction_type": kind, "currency": currency, "amount_cents": cents} for (kind,currency),cents in sorted(totals.items())],
             "message": "Manual review export; Invoice amount is original issued service value. Payments, credits and remaining balances are separate evidence; no QuickBooks sync, profit or processor settlement is implied."}

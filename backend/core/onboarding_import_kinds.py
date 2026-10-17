@@ -19,7 +19,7 @@ Row statuses:
 ``warning``  created unless the duplicate is still present at commit; then skipped.
 ``hold``     never created by import. A person must add the record through the
              application (riders whose age is unknown or under 18, FD minor safety).
-``error``    blocks the whole commit until the row is fixed.
+``error``    never imported; remains itemized while other ready rows may be selected.
 """
 from __future__ import annotations
 
@@ -765,5 +765,7 @@ def review_rows(spec: ImportKind, rows: List[Dict[str, str]], ctx: ImportContext
         "row_reviews": row_reviews,
         "review_summary": summary,
         "duplicates": duplicates,
+        # Historical all-row clients use this flag. The selective editor uses
+        # explicit ready-row selections while retaining every reviewed row.
         "commit_allowed": summary["errors"] == 0 and (summary["ready"] + summary["warnings"]) > 0,
     }

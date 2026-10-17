@@ -1,4 +1,5 @@
 import { invoiceAgingState } from "./invoiceAging";
+import { invoiceServicePeriodText } from "./invoiceServicePeriods";
 // Phase 9C — tolerant invoice display normalizer.
 // Handles both 9A-structured invoices and legacy invoices (label-only items,
 // no subtotal/discount/tax fields) without ever crashing the UI.
@@ -19,6 +20,7 @@ export const normalizeInvoiceForDisplay = (inv) => {
       quantity: li?.quantity ?? null,
       unitAmount: li?.unit_amount ?? null,
       amount: Number.isFinite(amount) ? amount : 0,
+      servicePeriodText: invoiceServicePeriodText(li, inv),
     };
   });
 
