@@ -1,3 +1,5 @@
+import InventorySourceObservation from "./InventorySourceObservation";
+import { hasCurrentQuantity, inventoryReviewFields, isObservedInventorySource } from "../lib/aiInventoryReview";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { normalizeStaffDirectory, staffNameById } from "../lib/staffDirectory";
@@ -44,6 +46,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged }) {
   const [locked, setLocked] = useState(false);
   const [staff, setStaff] = useState([]);
   const [assignmentChoices, setAssignmentChoices] = useState({});
+  const [quantityAcknowledged, setQuantityAcknowledged] = useState({});
   const generation = useRef(0);
   const attemptsRef = useRef({});
   const busyRef = useRef(new Set());
@@ -60,10 +63,10 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged }) {
     onRestore: (value) => {
       setTitle(value.title || ""); setSources(list(value.sources)); setEdits(value.edits || {});
       setSelected(list(value.selectedUnitIds)); attemptsRef.current = value.attempts || {}; setAttempts(attemptsRef.current);
-      setStaff([]); setAssignmentChoices({}); clearReview(); setMessage("Private input restored. Review again; check any pending receipts before another action.");
+      setStaff([]); setAssignmentChoices({}); setQuantityAcknowledged({}); clearReview(); setMessage("Private input restored. Review again; check any pending receipts before another action.");
     },
     onLock: () => {
-      generation.current += 1; setLocked(true); setStaff([]); setAssignmentChoices({}); setWorkflow(null); setTitle(""); setSources([]); setEdits({}); setSelected([]);
+      generation.current += 1; setQuantityAcknowledged({}); setLocked(true); setStaff([]); setAssignmentChoices({}); setWorkflow(null); setTitle(""); setSources([]); setEdits({}); setSelected([]);
       attemptsRef.current = {}; setAttempts({}); files.current = {}; clearReview(); setMessage("");
     },
   });
@@ -74,7 +77,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged }) {
   };
   const load = async () => {
     if (!workflowId || locked) return;
-    const epoch = generation.current; clearReview(); setStaff([]); setAssignmentChoices({});
+    const epoch = generation.current; clearReview(); setStaff([]); setAssignmentChoices({}); setQuantityAcknowledged({});
     try { const { data } = await api.get(`/ai/workflows/${encodeURIComponent(workflowId)}`); if (epoch === generation.current) apply(data?.workflow); }
     catch (_) { if (epoch === generation.current) setMessage("The private workflow could not be refreshed. No work was submitted."); }
   };
@@ -202,8 +205,23 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged }) {
   });
   const units = list(workflow?.units);
   const changed = (unit) => Boolean(edits[unit.id]);
-  const fieldsFor = (unit) => edits[unit.id]?.fields || unit.fields || {};
-  const editFields = (unit, patch) => { clearReview(); setSelected((old) => old.filter((item) => item !== unit.id)); setEdits((old) => ({ ...old, [unit.id]: { version: old[unit.id]?.version || unit.version, fields: { ...(old[unit.id]?.fields || unit.fields), ...patch, review_status: "corrected" } } })); };
+  const sourceFor = (unit) => list(workflow?.sources).find((source) => source.id === unit.source_slot_id);
+  // The coordinator indexes only object/string proposals, not malformed placeholders.
+  const sourceCandidateFor = (unit) => list(sourceFor(unit)?.job?.draft_result?.draft_inventory_candidates)
+    .filter((item) => typeof item === "string" || (item !== null && typeof item === "object" && !Array.isArray(item)))[unit.source_item_index]
+    || (unit.state === "needs_review" ? unit.fields : {});
+  const projectedFields = (unit, privateFields) => unit.lane === "inventory_supply"
+    ? inventoryReviewFields(sourceFor(unit)?.source_type, unit.fields, privateFields, unit.state !== "needs_review")
+    : (privateFields || unit.fields || {});
+  const fieldsFor = (unit) => projectedFields(unit, edits[unit.id]?.fields);
+  const quantityKey = (unit) => `${unit.id}:${unit.version}`;
+  const quantityNeedsReview = (unit) => unit.lane === "inventory_supply" && isObservedInventorySource(sourceFor(unit)?.source_type)
+    && (unit.state === "needs_review" || changed(unit)) && hasCurrentQuantity(fieldsFor(unit).quantity);
+  const editFields = (unit, patch) => {
+    clearReview(); setSelected((old) => old.filter((item) => item !== unit.id));
+    if (Object.prototype.hasOwnProperty.call(patch, "quantity")) setQuantityAcknowledged((old) => ({ ...old, [quantityKey(unit)]: false }));
+    setEdits((old) => ({ ...old, [unit.id]: { version: old[unit.id]?.version || unit.version, fields: { ...projectedFields(unit, old[unit.id]?.fields), ...patch, review_status: "corrected" } } }));
+  };
   const edit = (unit, key, value) => editFields(unit, { [key]: value });
   const assignmentReady = (unit) => {
     const fields = fieldsFor(unit);
@@ -230,6 +248,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged }) {
     if (unit.lane === "inventory_supply") {
       const value = typeof fields.quantity === "string" ? fields.quantity.trim() : fields.quantity;
       if (value !== "" && value != null && (!["number", "string"].includes(typeof value) || !Number.isFinite(Number(value)) || Number(value) < 0)) { setMessage("Enter a valid nonnegative quantity, or leave it blank as unknown."); return; }
+      if (quantityNeedsReview(unit) && !quantityAcknowledged[quantityKey(unit)]) { setMessage("Verify this current quantity before reviewing. Leave unknown stock blank."); return; }
       fields.quantity = value === "" || value == null ? null : Number(value);
     }
     command("review_units", { items: [{ unit_id: unit.id, expected_unit_version: edits[unit.id]?.version || unit.version, lane: unit.lane, fields }] }, `review:${unit.id}`);
@@ -281,10 +300,12 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged }) {
       {units.map((unit) => { const fields = fieldsFor(unit); const permitted = Boolean(LANES[unit.lane]); const editable = unit.capabilities?.can_review && permitted && !unitPending(unit); const receiptId = unit.receipt?.saved_record?.id || unit.receipt?.existing_record_id; return <section key={unit.id} aria-label={`Item ${unit.fields?.name || unit.id}`} className="border rounded p-3 space-y-2">
         <h5 className="font-semibold">{unit.fields?.name || "Unnamed candidate"}</h5><p>{LANES[unit.lane] || "Unsupported destination — manual review required"} · {human(unit.state)}</p>
         <label className="flex gap-2"><input type="checkbox" checked={selectedUnitIds.includes(unit.id)} disabled={!unit.capabilities?.can_confirm || !permitted || changed(unit) || !assignmentReady(unit) || unitPending(unit) || (!selectedUnitIds.includes(unit.id) && selectedUnitIds.length >= 25)} onChange={(event) => { clearReview(); setSelected((old) => event.target.checked ? [...old.filter((key) => key !== unit.id), unit.id] : old.filter((key) => key !== unit.id)); }} />Select {unit.fields?.name || unit.id} for official save</label>
+        {unit.lane === "inventory_supply" && <InventorySourceObservation sourceType={sourceFor(unit)?.source_type} candidate={sourceCandidateFor(unit)} testId={`workflow-observation-${unit.id}`} />}
         {permitted && <fieldset disabled={!editable || !recovery.ready}>
           <label className="block">Name<input className={input} value={fieldValue(fields.name)} onChange={(event) => edit(unit, "name", event.target.value)} /></label>
           <label className="block">Category<input className={input} value={fieldValue(fields.category)} onChange={(event) => edit(unit, "category", event.target.value)} /></label>
-          {(unit.lane === "inventory_supply" ? [["quantity", "Quantity (blank means unknown)"], ["unit", "Unit"], ["storage_location", "Storage location"], ["horse_or_barn_assignment", "Horse or barn assignment"]] : [["title", "Title"], ["details", "Details"], ["due_date", "Due date (YYYY-MM-DD)"]]).map(([key, label]) => <label key={key} className="block">{label}<input className={input} value={fieldValue(fields[key])} onChange={(event) => edit(unit, key, event.target.value)} /></label>)}
+          {(unit.lane === "inventory_supply" ? [["quantity", "Current quantity (blank means unknown)"], ["unit", "Unit"], ["storage_location", "Confirmed storage (blank means unknown)"], ["horse_or_barn_assignment", "Horse or barn assignment"]] : [["title", "Title"], ["details", "Details"], ["due_date", "Due date (YYYY-MM-DD)"]]).map(([key, label]) => <label key={key} className="block">{label}<input className={input} value={fieldValue(fields[key])} onChange={(event) => edit(unit, key, event.target.value)} /></label>)}
+          {quantityNeedsReview(unit) && <label className="block"><input type="checkbox" checked={Boolean(quantityAcknowledged[quantityKey(unit)])} onChange={(event) => { setQuantityAcknowledged((old) => ({ ...old, [quantityKey(unit)]: event.target.checked })); clearReview(); }} /> I verified this current quantity; it is not inferred from the source.</label>}
           {unit.lane === "work_task_repair" && <div>
             {(fields.assigned_user_id || fields.assigned_role) && <p>An assignment is included. Confirm an available person from this facility or explicitly leave the ticket unassigned. The original suggestion remains in the private source result.</p>}
             {workflow.capabilities?.can_assign && <>
