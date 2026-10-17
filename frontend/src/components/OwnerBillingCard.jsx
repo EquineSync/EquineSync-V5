@@ -10,6 +10,7 @@ import { useAuth } from "../context/AuthContext";
 import { invoiceFinancialProjection, invoiceMoney } from "../lib/invoiceFinancialProjection";
 import PaymentRailChooser, { availablePaymentRails } from "./PaymentRailChooser";
 import InvoiceAttachments from "./InvoiceAttachments";
+import InvoiceDocumentActions from "./InvoiceDocumentActions";
 
 const readableText = (value) => typeof value === "string" ? value.trim() : "";
 const invoiceIssueDate = (value) => {
@@ -134,6 +135,7 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines} />
           <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel="Original invoice total" />
           <InvoiceAttachments invoiceId={inv.id} attachments={inv.attachments} />
+          <InvoiceDocumentActions invoiceId={inv.id} invoiceNumber={inv.invoice_number} />
           {financial && <dl className="mt-3 space-y-1.5 border-t border-equine-hairline pt-3 text-[13px]" data-testid={`owner-invoice-balance-${inv.id}`}>
             {[
               ["Recorded payments", financial.recorded_payment_cents],

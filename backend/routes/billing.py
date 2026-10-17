@@ -48,6 +48,7 @@ from urllib.parse import urlencode, quote
 
 import stripe
 from core import invoice_aging
+from core import invoice_documents
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -1110,6 +1111,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             update["issue_date"] = body.issue_date
         if body.due_date:
             update["due_date"] = body.due_date
+        if existing.get("status") == "draft" and invoice_aging.facility(existing):
+            update[invoice_documents.REFERENCE] = await invoice_documents.freeze(
+                db, {**existing, **update}, actor_id=user["id"], command_id=attempt_key)
         # A draft may have a prospective payer change while Send is open.
         # Fence the payer/version so a stale sender never notifies the old adult.
         from core.billing_payer_changes import BINDING, revision_filter
@@ -1119,6 +1123,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # source even when another writer omits a payer revision increment.
         issue_scope.update({key: existing[key] if key in existing else {"$exists": False}
                             for key in (*service_periods.FIELDS, "items")})
+        if invoice_documents.REFERENCE in update:
+            issue_scope.update({key: existing[key] if key in existing else {"$exists": False}
+                                for key in invoice_documents.SOURCE_FIELDS})
         if existing.get("attachments"):
             issue_scope["attachment_version"] = existing.get("attachment_version")
             issue_scope["attachments"] = existing["attachments"]
@@ -1156,6 +1163,30 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         except Exception:
             logger.exception("invoice send audit unavailable invoice_id=%s", invoice_id)
         return response
+
+    @router.get("/invoices/{invoice_id}/document")
+    async def invoice_document(invoice_id: str, download: bool = False, user=Depends(get_current_user)):
+        from core import billing_draft_preparation as draft
+        billing_access.require_not_minor(user)
+        person = await draft.current_adult(db, user)
+        existing = await _load_facility_invoice(barn_filter(person, {"id": invoice_id}))
+        if not existing or not invoice_aging.facility(existing):
+            raise HTTPException(404, "Facility invoice not found")
+        if person.get("role") in _FEE_PREVIEW_STAFF_ROLES:
+            pass
+        elif person.get("id") == existing.get("owner_id") and existing.get("status") != "draft":
+            await br.require_personal(db, person, existing)
+        else:
+            await draft.require(db, person)
+            draft.project(person, existing)
+            await draft.validate_payer(db, person, existing)
+        document = await invoice_documents.read(db, existing)
+        content = invoice_documents.pdf(document, existing)
+        disposition = "attachment" if download else "inline"
+        return Response(content, media_type="application/pdf", headers={
+            "Content-Disposition": f'{disposition}; filename="{invoice_documents.filename(document["body"])}"',
+            "Cache-Control": "private, no-store", "Pragma": "no-cache", "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox", "Referrer-Policy": "no-referrer"})
 
     @router.post("/invoices/{invoice_id}/notifications/inbox/reconcile")
     async def reconcile_invoice_inbox(invoice_id: str, body: dict, user=Depends(get_current_user)):
@@ -1541,6 +1572,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if ai_recurring_source:
                 from core.ai_invoice_drafts import claim_recurring_period
                 doc.update(await claim_recurring_period(db, user, body, invoice_id))
+            if doc.get("status") != "draft" and invoice_aging.facility(doc):
+                doc[invoice_documents.REFERENCE] = await invoice_documents.freeze(
+                    db, doc, actor_id=user["id"], command_id=receipt_key or invoice_id)
             await db.invoices.insert_one(doc)
             await audit.record(
                 action="invoice.created", user=user, request=request,
