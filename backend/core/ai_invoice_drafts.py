@@ -16,7 +16,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pymongo.errors import DuplicateKeyError
-from core import billing_access, billing_responsibility as br, trainer_billing_authority as tba
+from core import billing_access, billing_age, billing_responsibility as br, trainer_billing_authority as tba
 from core.tenancy import barn_filter, resolve_barn_id
 
 PROPOSALS = 'ai_invoice_draft_preparations'
@@ -151,6 +151,8 @@ async def current_actor(db, user, *, require_activation=True):
     from core.ai_workflows import current_actor as fresh_actor
     actor = await fresh_actor(db, user)
     br.require_issuer(actor)
+    if not await billing_age.eligible(db, actor):
+        fail('ai_invoice_age_eligibility_required', 'Current adult billing eligibility is required.', 403)
     if require_activation and not enabled():
         fail('ai_invoice_lane_unavailable', 'AI invoice preparation is not activated. Manual Billing remains available.', 403)
     return actor
