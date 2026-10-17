@@ -33,6 +33,10 @@ from services.ai_draft_extractor import (
 )
 
 from services.ai_usage_estimator import estimate_image_usage, supports_image_estimate
+from services.ai_file_cleanup import (
+    JobFileCleanup, cleanup_projection, PERSISTENCE_POLICY,
+    AIFileCleanupStateError, AIFileCleanupConflict,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -492,6 +496,8 @@ def _job_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
         "save_receipt": doc.get("save_receipt"),
         "official_save_status": doc.get("official_save_status"),
         "official_records_written": bool(doc.get("official_records_written")),
+        "provider_persistence_policy": doc.get("provider_persistence_policy", "not_recorded"),
+        "provider_file_cleanup": cleanup_projection(doc),
     }
 
 
@@ -575,6 +581,10 @@ class DraftReviewIn(BaseModel):
         if not isinstance(value, str):
             raise ValueError("Input should be a valid string")
         return value.strip() or None
+
+
+class CleanupRetryIn(BaseModel):
+    request_id: str = Field(..., min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 class OfficialSaveItemIn(BaseModel):
@@ -910,6 +920,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         if body.idempotency_key:
             job.update({"_id": _create_receipt_id(user, body.idempotency_key),
                         "create_request_sha256": fingerprint})
+        if isinstance(extractor, OpenAIDraftExtractor):
+            job["provider_persistence_policy"] = PERSISTENCE_POLICY
+            if mime_type != "application/pdf" or source_text is not None:
+                job["provider_file_cleanup"] = {"status": "not_applicable", "attempts": []}
         image_estimate_enabled = source_text is None and supports_image_estimate(
             model=getattr(extractor, "model", None), mime_type=mime_type,
         )
@@ -1014,6 +1028,9 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 source_type=body.source_type,
                 estimate=usage_estimate,
             )
+            lifecycle_kwargs = {}
+            if isinstance(extractor, OpenAIDraftExtractor) and mime_type == "application/pdf" and source_text is None:
+                lifecycle_kwargs["file_lifecycle"] = JobFileCleanup(db, job)
             draft = await extractor.extract(
                 source_type=body.source_type,
                 prompt=body.prompt or body.requested_output,
@@ -1021,6 +1038,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 file_bytes=file_bytes,
                 mime_type=mime_type,
                 filename=filename,
+                **lifecycle_kwargs,
             )
             draft["draft_only"] = True
             draft["review_required"] = True
@@ -1039,6 +1057,9 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             }
             await db[AI_JOB_COLLECTION].update_one({"id": job_id}, {"$set": update})
             job.update(update)
+            # Lifecycle writes are independent of extraction/result bookkeeping.
+            if lifecycle_kwargs:
+                job["provider_file_cleanup"] = lifecycle_kwargs["file_lifecycle"].state
             await _extraction_audit(
                 action="ai.draft_job.extract",
                 user=user,
@@ -1221,6 +1242,28 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             "id": review["id"], "action": review["action"], "official_records_written": False,
             "output_version": review["output_version"],
         }}
+
+    @router.post("/{job_id}/provider-file-cleanup")
+    async def retry_provider_file_cleanup(
+        job_id: str, body: CleanupRetryIn, response: Response,
+        user=Depends(get_current_user),
+    ):
+        _require_ai_draft_role(user)
+        response.headers["Cache-Control"] = "no-store, private"
+        job = await db[AI_JOB_COLLECTION].find_one({
+            "id": job_id, "barn_id": resolve_barn_id(user), "user_id": user.get("id"),
+        }, {"_id": 0})
+        if not job:
+            raise HTTPException(404, "AI draft job not found")
+        if not isinstance(extractor, OpenAIDraftExtractor) or not extractor.configured():
+            raise HTTPException(503, "Provider cleanup is unavailable; existing state is retained")
+        try:
+            current = await JobFileCleanup(db, job).attempt(body.request_id, extractor.delete_remote_file)
+        except AIFileCleanupConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except AIFileCleanupStateError as exc:
+            raise HTTPException(503, "Cleanup outcome needs reconciliation; refresh this job before another attempt") from exc
+        return {"job": await _with_source(current)}
 
     @router.post("/{job_id}/official-save")
     async def official_save_draft_job(

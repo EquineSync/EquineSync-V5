@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from services.ai_usage_estimator import IMAGE_DETAIL
+from services.ai_file_cleanup import AIFileCleanupStateError, AIFileCleanupConflict
 
 
 DEFAULT_MODEL = os.environ.get("OPENAI_EXTRACTION_MODEL", "gpt-4.1-mini")
@@ -780,6 +781,7 @@ class OpenAIDraftExtractor:
         file_bytes: Optional[bytes] = None,
         mime_type: Optional[str] = None,
         filename: str = "source",
+        file_lifecycle=None,
     ) -> Dict[str, Any]:
         if not self.configured():
             raise RuntimeError("OpenAI extraction is not configured")
@@ -805,6 +807,7 @@ class OpenAIDraftExtractor:
                 prompt=prompt,
                 file_bytes=file_bytes,
                 filename=filename,
+                file_lifecycle=file_lifecycle,
             )
         raise RuntimeError(f"Unsupported extractor mime type: {mime_type}")
 
@@ -813,7 +816,7 @@ class OpenAIDraftExtractor:
             response = await client.post(
                 OPENAI_RESPONSES_URL,
                 headers={"Authorization": f"Bearer {self.api_key}"},
-                json=payload,
+                json={**payload, "store": False},
             )
             response.raise_for_status()
             return response.json()
@@ -853,6 +856,7 @@ class OpenAIDraftExtractor:
     async def _extract_text(self, *, source_type: str, prompt: str, text: str) -> Dict[str, Any]:
         response = await self._responses({
             "model": self.model,
+            "store": False,
             "input": [{
                 "role": "user",
                 "content": [{
@@ -880,6 +884,7 @@ class OpenAIDraftExtractor:
         image_url = f"data:{mime_type};base64,{base64.b64encode(file_bytes).decode('ascii')}"
         response = await self._responses({
             "model": self.model,
+            "store": False,
             "input": [{
                 "role": "user",
                 "content": [
@@ -902,6 +907,7 @@ class OpenAIDraftExtractor:
         prompt: str,
         file_bytes: bytes,
         filename: str,
+        file_lifecycle=None,
     ) -> Dict[str, Any]:
         attempted_methods = ["openai_file"]
         try:
@@ -910,9 +916,10 @@ class OpenAIDraftExtractor:
                 prompt=prompt,
                 file_bytes=file_bytes,
                 filename=filename,
+                file_lifecycle=file_lifecycle,
             )
             return self._with_fallback_metadata(parsed, attempted_methods)
-        except AIProviderResultNotReady:
+        except (AIProviderResultNotReady, AIFileCleanupStateError, AIFileCleanupConflict):
             # A refusal/incomplete response is not a PDF readability failure.
             raise
         except Exception:
@@ -968,11 +975,15 @@ class OpenAIDraftExtractor:
         prompt: str,
         file_bytes: bytes,
         filename: str,
+        file_lifecycle=None,
     ) -> Dict[str, Any]:
         safe_filename = filename
         if mimetypes.guess_type(safe_filename)[0] != "application/pdf":
             safe_filename = f"{safe_filename.rsplit('.', 1)[0]}.pdf"
         async with httpx.AsyncClient(timeout=90) as client:
+            if file_lifecycle is not None:
+                # Persist uncertainty before a File can exist remotely.
+                await file_lifecycle.begin_upload()
             upload = await client.post(
                 OPENAI_FILES_URL,
                 headers={"Authorization": f"Bearer {self.api_key}"},
@@ -982,11 +993,14 @@ class OpenAIDraftExtractor:
             upload.raise_for_status()
             file_id = upload.json()["id"]
             try:
+                if file_lifecycle is not None:
+                    await file_lifecycle.register_file(file_id)
                 response = await client.post(
                     OPENAI_RESPONSES_URL,
                     headers={"Authorization": f"Bearer {self.api_key}"},
                     json={
                         "model": self.model,
+                        "store": False,
                         "input": [{
                             "role": "user",
                             "content": [
@@ -1008,7 +1022,10 @@ class OpenAIDraftExtractor:
                 parsed = self._parse_output(response.json(), source_type=source_type)
                 return parsed
             finally:
-                await self._delete_openai_file(client, file_id)
+                if file_lifecycle is not None:
+                    await file_lifecycle.initial_cleanup(file_id, self.delete_remote_file)
+                else:
+                    await self._delete_openai_file(client, file_id)
 
     def _extract_pdf_text(self, file_bytes: bytes) -> str:
         try:
@@ -1065,6 +1082,7 @@ class OpenAIDraftExtractor:
         )
         response = await self._responses({
             "model": self.model,
+            "store": False,
             "input": [{"role": "user", "content": content}],
             "temperature": 0.1,
             "max_output_tokens": 1800,
@@ -1104,12 +1122,23 @@ class OpenAIDraftExtractor:
         })
         return payload
 
-    async def _delete_openai_file(self, client: httpx.AsyncClient, file_id: str) -> bool:
+    async def delete_remote_file(self, file_id: str) -> str:
+        # This performs no extraction, upload, model retry, or official save.
+        async with httpx.AsyncClient(timeout=15) as client:
+            return await self._delete_openai_file(client, file_id)
+
+    async def _delete_openai_file(self, client: httpx.AsyncClient, file_id: str) -> str:
         try:
             response = await client.delete(
                 f"{OPENAI_FILES_URL}/{file_id}",
                 headers={"Authorization": f"Bearer {self.api_key}"},
             )
-            return response.is_success
+            if response.status_code == 404:
+                return "provider_file_not_found"
+            if response.is_success:
+                body = response.json()
+                if isinstance(body, dict) and body.get("id") == file_id and body.get("deleted") is True:
+                    return "provider_confirmed_deleted"
+            return "provider_response_unconfirmed"
         except Exception:
-            return False
+            return "transport_outcome_unknown"
