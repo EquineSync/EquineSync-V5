@@ -55,6 +55,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from core.tenancy import barn_filter, find_barn_doc, stamp_barn
 from core.minor_communication import resolve_delivery_recipients
+from core import invoice_email_delivery
 from mailer import send as mailer_send
 from core import audit
 from core import barn_grants
@@ -522,8 +523,19 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
     email["held"] = len(resolved.get("held") or [])
     email["outcomes"].extend({"user_id": h.get("user_id"), "status": "held", "reason": h.get("reason")}
                              for h in resolved.get("held") or [])
+    deliveries = resolved.get('deliveries') or []
+    dispatch_ids = []
+    if notice_attempt:
+        try:
+            dispatch_ids = await invoice_email_delivery.prepare(db, notice_attempt, deliveries, email['held'])
+        except Exception:
+            # No provider request begins unless its exact recipient identity
+            # was durably stored. Do not automatically retry this send claim.
+            email['status'] = 'held'
+            email['reason'] = 'delivery_identity_unavailable'
+            return {'inbox': in_app['status'] == 'created', 'in_app': in_app, 'emails': 0, 'email': email}
     base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
-    for d in resolved.get("deliveries") or []:
+    for index, d in enumerate(deliveries):
         outcome = {"user_id": d.get("user_id"), "status": "unknown"}
         email["attempted"] += 1
         try:
@@ -531,6 +543,7 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
             result = await mailer_send(
                 d["address"], title, template="barn_invoice_notice",
                 preserve_ambiguity=True,
+                **({'invoice_notice_dispatch': dispatch_ids[index]} if notice_attempt else {}),
                 variables={"barn_name": barn_name, "title": title, "summary": summary,
                            "owner_name": owner.get("full_name") or "there",
                            "invoice_url": f"{base_url}{link}"},
@@ -549,6 +562,13 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
             # A transport exception may have occurred after provider acceptance.
             # Leave it unknown rather than implying that a blind retry is safe.
             logger.exception("barn billing notice mail outcome unknown kind=%s id=%s", source_kind, event_id)
+        if notice_attempt:
+            try:
+                await invoice_email_delivery.record_transport(db, dispatch_ids[index], outcome)
+            except Exception:
+                # The send outcome remains its observed synchronous result;
+                # missing durable correlation cannot be guessed by a webhook.
+                logger.warning('Invoice email transport evidence needs reconciliation')
         email[outcome["status"]] += 1
         email["outcomes"].append(outcome)
     statuses = {o["status"] for o in email["outcomes"]}
@@ -1001,6 +1021,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             r["owner_name"] = owners.get(r.get("owner_id")) or r.get("owner_name")
             r["horse_name"] = horses.get(r.get("horse_id")) or r.get("horse_name")
             r["delivery_state"] = invoice_delivery_state(r)
+            evidence = await invoice_email_delivery.project_current(db, r)
+            if evidence:
+                r['email_delivery'] = evidence
             out.append(r)
         return await enrich_invoices(db, out)
 
