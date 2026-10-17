@@ -4,7 +4,7 @@ X1 to X4: routes that reach every barn answer to platform roles, never to a
 barn's own ``admin``. A0: an account awaiting review (or rejected) holds none
 of its role's powers. Finding 1: a horse edit is for management, a trainer or
 the horse's owner, on named fields, and never changes ownership. Finding 10:
-invoice creation is for barn staff.
+invoice issue remains for barn staff; scoped delegates may prepare drafts.
 """
 from __future__ import annotations
 
@@ -187,12 +187,33 @@ def test_the_owner_and_a_trainer_edit_descriptive_fields_and_only_management_ass
 
 # ---- Finding 10: invoice creation -----------------------------------------
 
-def test_invoice_creation_is_gated_to_staff_before_anything_is_read():
-    src = (BACKEND / "routes" / "billing.py").read_text()
-    body = src[src.index("async def create_invoice"):]
-    body = body[:body.index("@router.")]
-    gate = body.index("if user.get(\"role\") not in _FEE_PREVIEW_STAFF_ROLES:")
-    assert gate < body.index("db.") and 'raise HTTPException(403, "Barn staff only")' in body
+def test_invoice_creation_checks_current_draft_authority_before_business_records(monkeypatch):
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from core import billing_draft_preparation
+    from core.helpers import clean, new_id
+    from routes.billing import build_router
+
+    class NoBusinessReads:
+        def __getattr__(self, name):
+            raise AssertionError(f"Unauthorized invoice creation touched {name}")
+
+    db = NoBusinessReads()
+    denied = AsyncMock(side_effect=HTTPException(403, "Current draft authority required"))
+    monkeypatch.setattr(billing_draft_preparation, "require", denied)
+
+    async def current_user():
+        return dict(OWNER)
+
+    app = FastAPI()
+    app.include_router(build_router(db=db, get_current_user=current_user,
+                                   list_collection=None, clean=clean, new_id=new_id), prefix="/api")
+    result = TestClient(app).post("/api/invoices", json={
+        "status": "draft", "owner_id": OWNER["id"],
+        "items": [{"description": "Synthetic service", "quantity": 1, "unit_amount": 25}],
+    })
+    assert result.status_code == 403
+    denied.assert_awaited_once_with(db, OWNER)
 
 
 # ---- The reachable surfaces -------------------------------------------------

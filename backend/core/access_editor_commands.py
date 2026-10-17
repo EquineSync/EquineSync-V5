@@ -10,7 +10,7 @@ from fastapi import HTTPException
 # name, action, endpoint name, path arguments (context field or data key)
 GROUPS = {
  'barn_grants': [
-  ('access_barn','invoice','grant_invoice_authority',{}), ('access_barn','cover','offer_lesson_cover',{}),
+  ('access_barn','invoice','grant_invoice_authority',{}), ('access_barn','draft','grant_invoice_draft_preparation',{}), ('access_barn','cover','offer_lesson_cover',{}),
   *[('access_barn',a,h,{'grant_id':('data','grant_id')}) for a,h in [('accept','accept_grant'),('decline','decline_grant'),('revoke','revoke_grant')]]],
  'delegations': [('access_delegation','grant','create_delegation',{}),('access_delegation','revoke','revoke_delegation',{'delegation_id':('data','delegation_id')})],
  'horses': [('access_sharing','save','put_member_sharing',{'horse_id':('context','subject_id')})],

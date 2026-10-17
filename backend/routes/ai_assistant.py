@@ -479,7 +479,7 @@ def _official_record_projection(doc: Dict[str, Any], lane: str) -> Dict[str, Any
 
 
 def _job_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
-    return {
+    return {"workflow_id": doc.get("workflow_id"), "workflow_source_slot_id": doc.get("workflow_source_slot_id"),
         "id": doc["id"],
         "source_id": doc.get("source_id"),
         "source_type": doc["source_type"],
@@ -840,11 +840,11 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         )
         return {"source": _source_projection(source)}
 
-    @router.post("", status_code=201)
-    async def create_draft_job(
+    async def _create_draft_job(
         body: DraftJobCreateIn,
         request: Request,
-        user=Depends(get_current_user),
+        user,
+        *, workflow_context=None,
     ):
         _require_ai_draft_role(user)
         if bool(body.source_id) == bool(body.source_text):
@@ -996,7 +996,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 return await image_admission_refusal(exc)
             job["usage_estimate"] = usage_estimate
         try:
-            await db[AI_JOB_COLLECTION].insert_one(job)
+            if workflow_context:
+                await workflow_context["coordinator"].insert_job(workflow_context, job, user)
+            else:
+                await db[AI_JOB_COLLECTION].insert_one(job)
         except DuplicateKeyError:
             if not body.idempotency_key:
                 raise
@@ -1004,6 +1007,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             if previous is None:
                 raise HTTPException(503, "Extraction receipt is unavailable. Keep this request for reconciliation.")
             return _create_replay(previous, fingerprint)
+        workflow_result_publication_started = False
         try:
             if inline_source_doc is not None:
                 await db[AI_SOURCE_COLLECTION].insert_one(inline_source_doc)
@@ -1056,7 +1060,11 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 "updated_at": completed,
                 "completed_at": completed,
             }
-            await db[AI_JOB_COLLECTION].update_one({"id": job_id}, {"$set": update})
+            if workflow_context:
+                workflow_result_publication_started = True
+                update = await workflow_context["coordinator"].finish_job(workflow_context, job, update, user)
+            else:
+                await db[AI_JOB_COLLECTION].update_one({"id": job_id}, {"$set": update})
             job.update(update)
             # Lifecycle writes are independent of extraction/result bookkeeping.
             if lifecycle_kwargs:
@@ -1088,7 +1096,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             }
             # Keep the claimed key and consumed allowance. A receipt read or
             # exact command replay may observe this state, never restart work.
-            await db[AI_JOB_COLLECTION].update_one({"id": job_id}, {"$set": update})
+            if workflow_context:
+                update = await workflow_context["coordinator"].finish_job(workflow_context, job, update, user)
+            else:
+                await db[AI_JOB_COLLECTION].update_one({"id": job_id}, {"$set": update})
             job.update(update)
             await _extraction_audit(
                 action="ai.draft_job.extract",
@@ -1111,6 +1122,11 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 "message": "The provider outcome is unknown. Keep the original request and check its receipt; do not create another extraction.",
             }) from exc
         except Exception as exc:  # noqa: BLE001 - error is converted to job state
+            if workflow_context and workflow_result_publication_started:
+                # A successful provider result may have committed while its
+                # acknowledgment was lost. Preserve the original claim; do not
+                # relabel it failed or authorize another generation.
+                raise HTTPException(503, "Workflow result needs receipt reconciliation") from exc
             failed = _now_iso()
             update = {
                 "status": "extraction_failed",
@@ -1118,7 +1134,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 "updated_at": failed,
                 "completed_at": failed,
             }
-            await db[AI_JOB_COLLECTION].update_one({"id": job_id}, {"$set": update})
+            if workflow_context:
+                update = await workflow_context["coordinator"].finish_job(workflow_context, job, update, user)
+            else:
+                await db[AI_JOB_COLLECTION].update_one({"id": job_id}, {"$set": update})
             job.update(update)
             await _extraction_audit(
                 action="ai.draft_job.extract",
@@ -1137,6 +1156,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             )
             raise HTTPException(502, "AI draft extraction failed") from exc
 
+    @router.post("", status_code=201)
+    async def create_draft_job(body: DraftJobCreateIn, request: Request, user=Depends(get_current_user)):
+        return await _create_draft_job(body, request, user)
+
     @router.get("/usage-policy")
     async def get_ai_usage_policy(user=Depends(get_current_user)):
         _require_ai_draft_role(user)
@@ -1153,7 +1176,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         user=Depends(get_current_user),
     ):
         _require_ai_draft_role(user)
-        query = {"barn_id": resolve_barn_id(user), "user_id": user.get("id")}
+        query = {"barn_id": resolve_barn_id(user), "user_id": user.get("id"), "workflow_id": {"$exists": False}}
         if status:
             query["status"] = status.strip()
         if review_status:
@@ -1173,7 +1196,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 {"id": job["source_id"], "barn_id": job["barn_id"], "user_id": job["user_id"]}, {"_id": 0},
             )
         out["source"] = _source_projection(source) if source else None
-        legacy_records = await _legacy_saved_records(db, job)
+        legacy_records = [] if job.get("workflow_id") else await _legacy_saved_records(db, job)
         if legacy_records:
             out["official_records_written"] = True
             out["save_reconciliation"] = _legacy_reconciliation(legacy_records)
@@ -1224,6 +1247,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             job = await db[AI_JOB_COLLECTION].find_one(query, {"_id": 0}, session=session)
             if not job:
                 raise HTTPException(404, "AI draft job not found")
+            if job.get("workflow_id"):
+                raise HTTPException(409, {"code": "workflow_review_required", "message": "Review this job through its private workflow."})
             _require_output_version(job, body.expected_output_version)
             if job.get("status") not in {"draft_ready", "draft_needs_manual_review"}:
                 raise HTTPException(409, "AI draft job is not ready for review")
@@ -1286,6 +1311,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         }, {"_id": 0})
         if not job:
             raise HTTPException(404, "AI draft job not found")
+        if job.get("workflow_id"):
+            raise HTTPException(409, {"code": "workflow_cleanup_required", "message": "This File is governed by its workflow cleanup journal."})
         if not isinstance(extractor, OpenAIDraftExtractor) or not extractor.configured():
             raise HTTPException(503, "Provider cleanup is unavailable; existing state is retained")
         try:
@@ -1321,6 +1348,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             job = await db[AI_JOB_COLLECTION].find_one(query, {"_id": 0}, session=session)
             if not job:
                 raise HTTPException(404, "AI draft job not found")
+            if job.get("workflow_id"):
+                raise HTTPException(409, {"code": "workflow_review_required", "message": "Review this job through its private workflow."})
             receipt = job.get("save_receipt")
             if receipt:
                 if receipt.get("request_sha256") == request_hash:
@@ -1354,6 +1383,18 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 source_hash = source.get("sha256")
             if not isinstance(source_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", source_hash):
                 raise HTTPException(409, "The draft source checksum is unavailable; official save requires source provenance")
+
+            # Legacy saves use the same current assignment boundary as the
+            # workflow coordinator. Validate the whole selected group before
+            # any official write; untrusted extracted IDs grant no authority.
+            # Completed exact receipts replay above without rewriting history.
+            from core.ai_workflows import Coordinator
+
+            assignment_validator = Coordinator(db)
+            for item in items:
+                await assignment_validator.resolve_assignment(
+                    item, user, lane=body.lane, session=session,
+                )
 
             now = _now_iso()
             target_collection = AI_OFFICIAL_SAVE_COLLECTIONS[body.lane]
@@ -1468,4 +1509,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             logger.warning("AI auxiliary audit unavailable (%s)", type(exc).__name__)
         return result
 
-    return router
+    from routes.ai_workflows import build_router as build_workflow_router
+    combined = APIRouter()
+    combined.include_router(router)
+    combined.include_router(build_workflow_router(db=db, get_current_user=get_current_user, create_job=_create_draft_job))
+    return combined

@@ -1,0 +1,180 @@
+import React from "react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import "@testing-library/jest-dom";
+import AiWorkflowPanel from "./AiWorkflowPanel";
+import { api } from "../lib/api";
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
+let mockRecovery;
+const mockPreserve = jest.fn(); const mockComplete = jest.fn();
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: (options) => { mockRecovery = options; return { ready: true, status: "saved", preserve: mockPreserve, complete: mockComplete, guardLeave: (fn) => fn() }; } }));
+jest.mock("../context/InputRecoveryContext", () => ({ RecoveryStatus: () => <p>Private recovery available</p> }));
+const deferred = () => { let resolve; let reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
+const unit = (id, state = "reviewed", lane = "inventory_supply") => ({ id, source_slot_id: "source1", job_id: "job1", output_version: "output1", version: `version-${id}`, lane, fields: { name: id, quantity: null, category: "feed", review_status: state }, state, receipt: null, capabilities: { can_review: true, can_confirm: state === "reviewed", can_cancel: true } });
+const source = (extra = {}) => ({ id: "source1", client_id: "client1", label: "Feed room", source_type: "photo_inventory", version: "source-v1", state: "empty", attempt_count: 0, cleanup: { status: "not_applicable" }, capabilities: { can_generate: true, can_cancel: true }, ...extra });
+const workflow = (extra = {}) => ({ id: "w1", title: "Barn transition", revision: 1, state: "needs_review", sources: [source()], units: [unit("A"), unit("B")], commands: [], capabilities: { can_review: true, can_confirm: true }, limits: {}, ...extra });
+const result = (body, w, state = "completed") => ({ data: { workflow: w, command: { request_id: body.request_id, action: body.action || "create", state, outcomes: [] } } });
+let current;
+async function open() { render(<AiWorkflowPanel />); fireEvent.click(screen.getByText("Open private workflows")); fireEvent.click(await screen.findByRole("button", { name: /Open Barn transition/ })); await screen.findByRole("heading", { name: "Barn transition" }); }
+function select(name) { fireEvent.click(screen.getByLabelText(`Select ${name} for official save`)); }
+function confirm() { fireEvent.click(screen.getByText("Review selected items")); fireEvent.click(screen.getByLabelText(/I reviewed these exact items/)); fireEvent.click(screen.getByText("Confirm selected official saves")); }
+beforeEach(() => { jest.clearAllMocks(); current = workflow(); mockPreserve.mockResolvedValue(true); mockComplete.mockResolvedValue(true); api.get.mockImplementation(async (path) => path === "/ai/workflows" ? { data: { workflows: [current] } } : { data: { workflow: current } }); api.post.mockImplementation(async (_path, body) => result(body, { ...current, revision: current.revision + 1 })); });
+
+test("opening is read-only and recovery identity stays stable across revisions", async () => {
+  await open(); expect(api.post).not.toHaveBeenCalled(); expect(mockRecovery).toMatchObject({ adapter: "ai_workflow", recordId: "w1", sourceVersion: "ai-workflow-v1" });
+  current = workflow({ revision: 5 }); fireEvent.click(screen.getByText("Refresh workflow")); await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3)); expect(mockRecovery.sourceVersion).toBe("ai-workflow-v1");
+});
+test("private unit review preserves unknown quantity and exact version without official save", async () => {
+  current = workflow({ units: [unit("A", "needs_review")] }); await open(); fireEvent.click(screen.getByText("Save private review for A")); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0]).toEqual(["/ai/workflows/w1/commands", expect.objectContaining({ action: "review_units", payload: { items: [expect.objectContaining({ unit_id: "A", expected_unit_version: "version-A", fields: expect.objectContaining({ quantity: null, review_status: "reviewed" }) })] } })]); expect(mockPreserve.mock.invocationCallOrder[0]).toBeLessThan(api.post.mock.invocationCallOrder[0]);
+});
+test("confirmation starts unchecked and submits only selected permitted items at exact versions", async () => {
+  current = workflow({ units: [unit("A"), unit("B"), unit("C", "reviewed", "invoice")] }); await open(); expect(screen.getByLabelText("Select C for official save")).toBeDisabled(); select("A"); fireEvent.click(screen.getByText("Review selected items")); expect(screen.getByText("Confirm selected official saves")).toBeDisabled(); fireEvent.click(screen.getByLabelText(/I reviewed these exact items/)); fireEvent.click(screen.getByText("Confirm selected official saves")); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1)); expect(api.post.mock.calls[0][1].payload.items).toEqual([{ unit_id: "A", expected_unit_version: "version-A", expected_output_version: "output1" }]);
+});
+test("editing removes selection and acknowledgment while invalid raw input remains recoverable", async () => {
+  await open(); select("A"); fireEvent.click(screen.getByText("Review selected items")); fireEvent.click(screen.getByLabelText(/I reviewed these exact items/)); fireEvent.change(within(screen.getByRole("region", { name: "Item A" })).getByLabelText("Current quantity (blank means unknown)"), { target: { value: "-bad" } }); expect(screen.queryByRole("region", { name: "Confirm selected items" })).not.toBeInTheDocument(); expect(screen.getByLabelText("Select A for official save")).not.toBeChecked(); fireEvent.click(screen.getByText("Save private review for A")); expect(api.post).not.toHaveBeenCalled(); expect(mockRecovery.value.edits.A.fields.quantity).toBe("-bad"); expect(screen.getByRole("status")).toHaveTextContent("valid nonnegative quantity");
+});
+test("private recovery failure prevents submission", async () => {
+  await open(); mockPreserve.mockRejectedValueOnce(new Error("storage unavailable")); select("A"); confirm(); await screen.findByText(/Nothing was submitted/); expect(api.post).not.toHaveBeenCalled();
+});
+test("stale whole selection rejection never auto-saves an unchanged subset", async () => {
+  await open(); select("A"); select("B"); api.post.mockImplementation(async (_path, body) => result(body, workflow({ revision: 2, units: [unit("A"), { ...unit("B"), version: "B-new" }] }), "rejected")); confirm(); await screen.findByText(/This request was rejected/); expect(api.post).toHaveBeenCalledTimes(1); expect(screen.queryByText("Confirm selected official saves")).not.toBeInTheDocument(); expect(screen.getByLabelText("Select A for official save")).not.toBeChecked(); expect(screen.getByLabelText("Select B for official save")).not.toBeChecked();
+});
+test("partial result shows completed receipt and failed remainder without automatic retry", async () => {
+  await open(); select("A"); select("B"); api.post.mockImplementation(async (_path, body) => result(body, workflow({ revision: 2, state: "partial", units: [{ ...unit("A", "completed"), capabilities: {}, receipt: { saved_record: { id: "record-A" } } }, { ...unit("B", "conflict"), capabilities: { can_review: true, can_confirm: false, can_cancel: true } }] }), "partial")); confirm(); await screen.findByText(/Part of this request completed/); expect(screen.getByText(/1 saved; 0 duplicates skipped/)).toBeInTheDocument(); expect(screen.getByRole("link", { name: "View recorded A" })).toHaveAttribute("href", "#ai-official-record-record-A"); expect(screen.getByLabelText("Select A for official save")).toBeDisabled(); expect(api.post).toHaveBeenCalledTimes(1);
+});
+test("lost response, restore and receipt404 keep the exact body with GET-only recovery", async () => {
+  await open(); api.post.mockRejectedValueOnce(new Error("lost response")); select("A"); confirm(); await screen.findByText(/outcome could not be confirmed/); const saved = JSON.parse(JSON.stringify(mockRecovery.value)); const original = api.post.mock.calls[0][1]; expect(saved.attempts.confirm.body).toEqual(original); act(() => mockRecovery.onRestore(saved)); api.get.mockRejectedValueOnce({ response: { status: 404 } }); fireEvent.click(screen.getByText("Check confirm receipt")); await screen.findByText(/original receipt is unavailable/); expect(api.post).toHaveBeenCalledTimes(1); expect(mockRecovery.value.attempts.confirm.body).toEqual(original); expect(screen.queryByText("Confirm selected official saves")).not.toBeInTheDocument();
+});
+test("recorded partial result resolves through GET without repeating POST", async () => {
+  await open(); api.post.mockRejectedValueOnce(new Error("lost")); select("A"); confirm(); await screen.findByText(/outcome could not be confirmed/); const body = api.post.mock.calls[0][1]; api.get.mockResolvedValueOnce(result(body, workflow({ revision: 2 }), "partial")); fireEvent.click(screen.getByText("Check confirm receipt")); await screen.findByText(/Part of this request completed/); expect(mockRecovery.value.attempts).toEqual({}); expect(api.post).toHaveBeenCalledTimes(1);
+});
+test("cancel and in-flight generate keep separate identities; late old result cannot revive source", async () => {
+  current = workflow({ units: [] }); await open(); const gen = deferred(); const cancel = deferred(); api.post.mockImplementation((_path, body) => body.action === "generate" ? gen.promise : cancel.promise); fireEvent.change(screen.getByLabelText("Source text for Feed room"), { target: { value: "Two feed bins" } }); fireEvent.click(screen.getByText("Request extraction")); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1)); const gb = api.post.mock.calls[0][1]; current = workflow({ revision: 2, units: [], sources: [source({ state: "running", version: "source-v2", generation_request_id: gb.request_id, capabilities: { can_generate: false, can_cancel: true } })] }); fireEvent.click(screen.getByText("Refresh workflow")); await screen.findByText(/photo inventory · running/i); fireEvent.click(screen.getByText("Cancel remaining work for Feed room")); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2)); const cb = api.post.mock.calls[1][1]; expect(Object.keys(mockRecovery.value.attempts).sort()).toEqual(["cancel_source:source1", "generate:source1"]); expect(cb.payload.sources[0]).toEqual({ source_slot_id: "source1", expected_source_version: "source-v2", generation_request_id: gb.request_id }); await act(async () => cancel.resolve(result(cb, workflow({ revision: 4, units: [], sources: [source({ state: "cancelled", capabilities: {}, cleanup: { status: "held" } })] })))); expect(mockRecovery.value.attempts["generate:source1"].body).toEqual(gb); await act(async () => gen.resolve(result(gb, workflow({ revision: 3, sources: [source({ state: "ready" })] })))); expect(screen.getByText(/photo inventory · cancelled/i)).toBeInTheDocument(); expect(screen.queryByRole("region", { name: "Item A" })).not.toBeInTheDocument(); expect(api.post).toHaveBeenCalledTimes(2);
+});
+test("restored simultaneous commands stay GET-only and preserve missing receipts", async () => {
+  await open(); const a = { request_id: "known_generate", action: "generate", workflow_id: "w1", body: { request_id: "known_generate", action: "generate", payload: { source_slot_id: "source1", expected_source_version: "v1", source_text: "source" } } }; const b = { request_id: "known_cancel", action: "cancel", workflow_id: "w1", body: { request_id: "known_cancel", action: "cancel", payload: { sources: [], units: [{ unit_id: "A", expected_unit_version: "vA" }] } } }; act(() => mockRecovery.onRestore({ ...mockRecovery.value, attempts: { generate: a, cancel: b } })); expect(api.post).not.toHaveBeenCalled(); api.get.mockRejectedValue({ response: { status: 404 } }); fireEvent.click(screen.getByText("Check generate receipt")); fireEvent.click(screen.getByText("Check cancel receipt")); await screen.findByText(/original receipt is unavailable/); expect(mockRecovery.value.attempts).toEqual({ generate: a, cancel: b }); expect(api.post).not.toHaveBeenCalled();
+});
+test("privacy lock clears input and ignores late response", async () => {
+  await open(); const pending = deferred(); api.post.mockReturnValue(pending.promise); fireEvent.change(screen.getByLabelText("Source text for Feed room"), { target: { value: "private feed note" } }); fireEvent.click(screen.getByText("Request extraction")); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1)); const body = api.post.mock.calls[0][1]; act(() => mockRecovery.onLock()); await act(async () => pending.resolve(result(body, workflow({ title: "late private result" })))); expect(screen.getByText(/private workflow is locked/)).toBeInTheDocument(); expect(screen.queryByText("private feed note")).not.toBeInTheDocument(); expect(screen.queryByText("late private result")).not.toBeInTheDocument(); expect(mockRecovery.value.attempts).toEqual({});
+});
+test("failed sources remain visible and cleanup scheduling is not inferred", async () => {
+  current = workflow({ sources: [source({ state: "upload_failed", cleanup: { status: "requested" } }), source({ id: "source2", client_id: "client2", label: "Barn PDF", state: "cancelled", cleanup: { status: "scheduled" }, capabilities: {} })] }); await open(); expect(within(screen.getByRole("region", { name: "Source Feed room" })).getByText(/Scheduling and deletion are not yet confirmed/)).toBeInTheDocument(); expect(within(screen.getByRole("region", { name: "Source Barn PDF" })).getByText(/cleanup is scheduled/)).toBeInTheDocument(); expect(api.post).not.toHaveBeenCalled();
+});
+test("new multi-source workflow retains create identity without requesting generation", async () => {
+  render(<AiWorkflowPanel />); fireEvent.click(screen.getByText("Open private workflows")); fireEvent.click(await screen.findByText("New workflow")); fireEvent.change(screen.getByLabelText("Workflow name"), { target: { value: "New onboarding" } }); fireEvent.change(screen.getAllByLabelText("Source label")[0], { target: { value: "Photo" } }); fireEvent.click(screen.getByText("Add source")); fireEvent.change(screen.getAllByLabelText("Source label")[1], { target: { value: "Invoice" } }); api.post.mockRejectedValueOnce(new Error("lost create")); fireEvent.click(screen.getByText("Create private workflow")); await screen.findByText(/outcome could not be confirmed/); expect(api.post.mock.calls[0][0]).toBe("/ai/workflows"); expect(api.post.mock.calls[0][1].sources).toHaveLength(2); expect(mockRecovery.value.attempts.create.body).toEqual(api.post.mock.calls[0][1]); expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("a failed attachment never starts extraction; recording its failure is an explicit private command", async () => {
+  current = workflow({ units: [] }); await open();
+  api.post.mockRejectedValueOnce(new Error("upload intent unavailable"));
+  fireEvent.change(screen.getByLabelText("File for Feed room"), { target: { files: [new File(["synthetic"], "synthetic.txt", { type: "text/plain" })] } });
+  fireEvent.click(screen.getByText("Request extraction")); await screen.findByText(/source upload did not finish/);
+  expect(api.post).toHaveBeenCalledTimes(1); expect(api.post.mock.calls[0][0]).toBe("/ai/draft-jobs/upload-intents");
+  expect(mockRecovery.value.sources[0].attachment.status).toBe("upload_failed");
+  fireEvent.click(screen.getByText("Record failed upload")); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1]).toMatchObject({ action: "source_failed", payload: { source_slot_id: "source1", expected_source_version: "source-v1", reason: "upload_failed" } });
+});
+test("restored confirmed source uses exact source ID; incomplete upload requires reattachment", async () => {
+  current = workflow({ units: [] }); await open();
+  act(() => mockRecovery.onRestore({ ...mockRecovery.value, sources: [{ client_id: "client1", label: "Feed room", source_type: "photo_inventory", attachment: { name: "feed.png", source_id: "source-upload", status: "uploading" } }] }));
+  fireEvent.click(screen.getByText("Request extraction")); expect(api.post).not.toHaveBeenCalled(); expect(screen.getByRole("status")).toHaveTextContent("Reattach");
+  act(() => mockRecovery.onRestore({ ...mockRecovery.value, sources: [{ client_id: "client1", label: "Feed room", source_type: "photo_inventory", attachment: { name: "feed.png", source_id: "source-upload", status: "confirmed" } }] }));
+  fireEvent.click(screen.getByText("Request extraction")); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][1].payload).toEqual({ source_slot_id: "source1", expected_source_version: "source-v1", source_id: "source-upload" });
+});
+test("stale private edits remain until explicit comparison and replacement", async () => {
+  await open(); fireEvent.change(within(screen.getByRole("region", { name: "Item A" })).getByLabelText("Name"), { target: { value: "Private correction" } });
+  current = workflow({ revision: 2, units: [{ ...unit("A"), version: "new-version", fields: { ...unit("A").fields, category: "current category" } }] });
+  fireEvent.click(screen.getByText("Refresh workflow")); await screen.findByText(/This item changed after your edits/);
+  expect(screen.getByLabelText("Name")).toHaveValue("Private correction"); expect(screen.getByText("Save private review for A")).toBeDisabled(); expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Replace private edits with current version")); expect(screen.getByLabelText("Name")).toHaveValue("A"); expect(screen.getByLabelText("Category")).toHaveValue("current category"); expect(api.post).not.toHaveBeenCalled();
+});
+test("permissions come from current projection and do not grant owner official-save controls", async () => {
+  current = workflow({ capabilities: { can_review: false, can_confirm: false }, units: [{ ...unit("A"), capabilities: { can_review: false, can_confirm: false, can_cancel: true } }] }); await open();
+  expect(screen.getByText("Save private review for A")).toBeDisabled(); expect(screen.getByLabelText("Select A for official save")).toBeDisabled(); expect(screen.getByText("Review selected items")).toBeDisabled(); expect(api.post).not.toHaveBeenCalled();
+});
+
+test("pending generation blocks its own source items but leaves an unrelated reviewed item selectable", async () => {
+  current = workflow({ units: [unit("A"), { ...unit("B"), source_slot_id: "source2" }] }); await open();
+  const entry = { request_id: "known_generation", action: "generate", workflow_id: "w1", body: { request_id: "known_generation", action: "generate", payload: { source_slot_id: "source1", expected_source_version: "source-v1", source_text: "text" } } };
+  act(() => mockRecovery.onRestore({ ...mockRecovery.value, attempts: { "generate:source1": entry } }));
+  expect(screen.getByLabelText("Select A for official save")).toBeDisabled(); expect(screen.getByLabelText("Select B for official save")).toBeEnabled();
+  select("B"); confirm(); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][1].payload.items.map((item) => item.unit_id)).toEqual(["B"]); expect(mockRecovery.value.attempts["generate:source1"]).toEqual(entry);
+});
+test("oversized restored text is retained but cannot submit a schema-invalid extraction", async () => {
+  await open(); const raw = "x".repeat(16001); act(() => mockRecovery.onRestore({ ...mockRecovery.value, sources: [{ client_id: "client1", label: "Feed room", source_type: "photo_inventory", source_text: raw }] }));
+  fireEvent.click(screen.getByText("Request extraction")); expect(api.post).not.toHaveBeenCalled(); expect(screen.getByLabelText("Source text for Feed room")).toHaveValue(raw); expect(screen.getByRole("status")).toHaveTextContent("16,000");
+});
+test("upload persistence serializes with concurrent cancel so no retained command is overwritten", async () => {
+  current = workflow({ units: [] }); await open(); const attachmentWrite = deferred(); const commandReplies = deferred(); let writes = 0;
+  mockPreserve.mockImplementation(async () => { writes += 1; if (writes === 2) await attachmentWrite.promise; return true; });
+  api.post.mockImplementation(async (path) => {
+    if (path.endsWith("upload-intents")) return { data: { source: { id: "uploaded1" }, upload: { url: "https://private-upload.invalid/only-mock", headers: {} } } };
+    if (path.endsWith("/confirm")) return { data: {} };
+    return commandReplies.promise;
+  });
+  const previousFetch = global.fetch; global.fetch = jest.fn().mockResolvedValue({ ok: true });
+  const previousCrypto = global.crypto; Object.defineProperty(global, "crypto", { configurable: true, value: { subtle: { digest: jest.fn().mockResolvedValue(new Uint8Array(32).buffer) } } });
+  const file = new File(["synthetic"], "source.txt", { type: "text/plain" }); file.arrayBuffer = jest.fn().mockResolvedValue(new Uint8Array([1, 2]).buffer);
+  try {
+    fireEvent.change(screen.getByLabelText("File for Feed room"), { target: { files: [file] } }); fireEvent.click(screen.getByText("Request extraction"));
+    await waitFor(() => expect(writes).toBe(2)); fireEvent.click(screen.getByText("Cancel remaining work for Feed room"));
+    expect(api.post.mock.calls.filter(([, body]) => body?.action === "cancel")).toHaveLength(0);
+    await act(async () => attachmentWrite.resolve());
+    await waitFor(() => expect(api.post.mock.calls.filter(([, body]) => body?.action === "generate")).toHaveLength(1));
+    expect(Object.keys(mockRecovery.value.attempts).sort()).toEqual(["cancel_source:source1", "generate:source1"]);
+    const durable = mockPreserve.mock.calls.at(-1)[0]; expect(Object.keys(durable.attempts).sort()).toEqual(["cancel_source:source1", "generate:source1"]);
+    expect(durable.sources[0].attachment.status).toBe("confirmed"); expect(JSON.stringify(durable)).not.toContain("private-upload.invalid");
+  } finally { global.fetch = previousFetch; Object.defineProperty(global, "crypto", { configurable: true, value: previousCrypto }); }
+});
+
+
+test("blank quantity remains unknown and an existing string note remains visible", async () => {
+  current = workflow({ units: [{ ...unit("A"), fields: { ...unit("A").fields, notes: "Existing source note" } }] }); await open();
+  expect(screen.getByLabelText("Review notes")).toHaveValue("Existing source note");
+  fireEvent.change(screen.getByLabelText("Current quantity (blank means unknown)"), { target: { value: "   " } });
+  fireEvent.click(screen.getByText("Save private review for A")); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][1].payload.items[0].fields.quantity).toBeNull();
+});
+
+test("suggested person reference requires explicit unassignment and never exposes an editable internal ID", async () => {
+  current = workflow({ units: [{ ...unit("Work", "needs_review", "work_task_repair"), fields: { name: "Work", assigned_user_id: "synthetic-internal-person", priority: "standard", review_status: "needs_review" } }] }); await open();
+  expect(screen.queryByLabelText("Assigned user ID")).not.toBeInTheDocument();
+  expect(screen.getByText("Save private review for Work")).toBeDisabled();
+  const choice = screen.getByLabelText("Leave this ticket unassigned."); expect(choice).not.toBeChecked();
+  fireEvent.click(choice); expect(api.post).not.toHaveBeenCalled(); fireEvent.click(screen.getByText("Save private review for Work"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1)); expect(api.post.mock.calls[0][1].payload.items[0].fields.assigned_user_id).toBeNull();
+});
+
+test("authorized directory choice is explicit, scoped, readable, and must be renewed after restore", async () => {
+  current = workflow({ capabilities: { can_review: true, can_confirm: true, can_assign: true }, units: [{ ...unit("Work", "needs_review", "work_task_repair"), fields: { name: "Work", assigned_user_id: "person-1", priority: "standard", review_status: "needs_review" } }] }); await open();
+  expect(screen.getByLabelText("Assign work ticket")).toHaveValue(""); expect(screen.getByText("Save private review for Work")).toBeDisabled();
+  api.get.mockResolvedValueOnce({ data: [{ id: "person-1", full_name: "Synthetic Groom", role: "groom" }] }); fireEvent.click(screen.getByText("Load available staff")); await screen.findByRole("option", { name: "Synthetic Groom (groom)" });
+  expect(screen.getByLabelText("Assign work ticket")).toHaveValue(""); fireEvent.change(screen.getByLabelText("Assign work ticket"), { target: { value: "person-1" } });
+  expect(screen.getByText("Save private review for Work")).toBeEnabled(); const saved = JSON.parse(JSON.stringify(mockRecovery.value)); act(() => mockRecovery.onRestore(saved));
+  expect(screen.getByText("Save private review for Work")).toBeDisabled(); expect(api.post).not.toHaveBeenCalled();
+  api.get.mockResolvedValueOnce({ data: [{ id: "person-1", full_name: "Synthetic Groom", role: "groom" }] }); fireEvent.click(screen.getByText("Load available staff")); await screen.findByRole("option", { name: "Synthetic Groom (groom)" }); fireEvent.change(screen.getByLabelText("Assign work ticket"), { target: { value: "person-1" } }); fireEvent.click(screen.getByText("Save private review for Work"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1)); expect(api.post.mock.calls[0][1].payload.items[0].fields).toMatchObject({ assigned_user_id: "person-1", assigned_role: "groom" });
+});
+test("actors without assignment capability cannot fetch a staff directory", async () => {
+  current = workflow({ units: [{ ...unit("Work", "needs_review", "work_task_repair"), fields: { name: "Work", assigned_user_id: "person-1", review_status: "needs_review" } }] }); await open();
+  expect(screen.queryByText("Load available staff")).not.toBeInTheDocument(); expect(api.get.mock.calls.map(([path]) => path)).not.toContain("/staff-portal/staff-directory"); expect(screen.getByText("Save private review for Work")).toBeDisabled();
+});
+
+test("non-numeric source quantity is not silently coerced into zero", async () => {
+  current = workflow({ units: [{ ...unit("A"), fields: { ...unit("A").fields, quantity: false } }] }); await open();
+  fireEvent.click(screen.getByText("Save private review for A")); expect(api.post).not.toHaveBeenCalled(); expect(screen.getByLabelText("Current quantity (blank means unknown)")).toHaveValue("false"); expect(screen.getByRole("status")).toHaveTextContent("valid nonnegative quantity");
+});
+test("photo upload preserves its image MIME when the browser supplies only an extension", async () => {
+  current = workflow({ units: [] }); await open(); api.post.mockRejectedValueOnce(new Error("stop synthetic upload"));
+  fireEvent.change(screen.getByLabelText("File for Feed room"), { target: { files: [new File(["synthetic"], "synthetic.JPG")] } }); fireEvent.click(screen.getByText("Request extraction"));
+  await screen.findByText(/source upload did not finish/); expect(api.post.mock.calls[0][1].mime_type).toBe("image/jpeg"); expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("role-only suggestion also requires explicit unassignment and clears both assignment fields", async () => {
+  current = workflow({ units: [{ ...unit("Work", "needs_review", "work_task_repair"), fields: { name: "Work", assigned_role: "trainer", review_status: "needs_review" } }] }); await open();
+  expect(screen.queryByLabelText("Assigned role")).not.toBeInTheDocument(); expect(screen.getByText("Save private review for Work")).toBeDisabled();
+  fireEvent.click(screen.getByLabelText("Leave this ticket unassigned.")); fireEvent.click(screen.getByText("Save private review for Work"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1)); expect(api.post.mock.calls[0][1].payload.items[0].fields).toMatchObject({ assigned_user_id: null, assigned_role: null });
+});

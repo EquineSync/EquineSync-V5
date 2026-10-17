@@ -139,3 +139,12 @@ test("trainer agreement discovery is separate from facility invoice and payment 
   }
   expect(navFor("rider", { trainer_agreements: true, my_bills: true }).filter((section) => section.label === "Personal")).toHaveLength(1);
 });
+
+test("draft-only delegation adds its own workspace without full billing authority", () => {
+  const { getRoleNavigation } = require("./roleNavigation");
+  const nav = getRoleNavigation({ role: "groom", minor_status: "adult", billing_capabilities: { draft_invoices: true, manage_invoices: false } }).flatMap((group) => group.items);
+  expect(nav.find((item) => item.to === "/billing/drafts")).toEqual(expect.objectContaining({ label: "Invoice drafts" }));
+  expect(nav.some((item) => item.to === "/billing")).toBe(false);
+  expect(getRoleNavigation({ role: "groom", minor_status: "adult" }).flatMap((group) => group.items).some((item) => item.to === "/billing/drafts")).toBe(false);
+  expect(getRoleNavigation({ role: "groom", minor_status: "minor_13_to_17", billing_capabilities: { draft_invoices: true } }).flatMap((group) => group.items).some((item) => item.to === "/billing/drafts")).toBe(false);
+});
