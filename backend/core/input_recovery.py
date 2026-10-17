@@ -32,6 +32,7 @@ SCHEMA_VERSION = 1
 AI_ROLES = {"admin", "barn_owner", "barn_manager", "trainer", "horse_owner"}
 CARE_ROLES = {"admin", "barn_manager", "groom", "trainer", "vet", "staff"}
 FIELDS = {
+    "ai_invoice_preparation": {"preparationId", "scope", "sourceSelection", "edits", "selected", "pendingConfirmation", "issueDate", "dueDate"},
     "ai_workflow": {"workflowId", "title", "sources", "edits", "selectedUnitIds", "attempts"},
     "invoice_composer": {"form", "lines", "open", "pendingCreate"},
     "billing_responsibility": {"form", "pendingCreate"},
@@ -309,6 +310,9 @@ def validate_payload(adapter, payload, context=None):
         elif value is not None and not isinstance(value, (str, int, float, bool)):
             fail(422, "recovery_schema_invalid", "Recovery data must contain field values only.")
     walk(payload)
+    if adapter == "ai_invoice_preparation":
+        from core.recovery_ai_invoice import validate as validate_invoice_preparation
+        validate_invoice_preparation(payload)
     if adapter == "ai_workflow":
         from core.recovery_ai_workflow import validate
         validate(payload)
@@ -410,6 +414,10 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             or str(user.get("account_status") or "").strip().lower() in {"disabled", "deleted", "suspended"}
             or str(user.get("status") or "").strip().lower() in {"disabled", "deleted", "suspended"}):
         fail(403, "recovery_denied", "This recovery context is unavailable.")
+    if adapter == "ai_invoice_preparation":
+        from core.recovery_ai_invoice import authorize as authorize_invoice_preparation
+        await authorize_invoice_preparation(db, user, context)
+        return
     if adapter == "ai_workflow":
         from core.recovery_ai_workflow import authorize as authorize_workflow
         await authorize_workflow(db, user, context)

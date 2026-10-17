@@ -507,13 +507,14 @@ api_router.include_router(build_care_lifecycle_router(
 # Billing — invoices (routes/billing.py) — Phase 9 read path.
 # Disabled-facility members cannot read tenant invoices; the underlying
 # invoice/recurring_charge docs are NOT mutated by enforcement.
-api_router.include_router(build_billing_router(
+billing_router = build_billing_router(
     db=db,
     get_current_user=get_current_user,
     list_collection=list_collection,
     clean=clean,
     new_id=new_id,
-), dependencies=PRODUCT_FACILITY_DEPS)
+)
+api_router.include_router(billing_router, dependencies=PRODUCT_FACILITY_DEPS)
 
 # Marketplace membership — Stripe Checkout (routes/membership.py)
 # Mixed-auth router (anonymous Stripe webhook + public `/membership/tiers`
@@ -679,6 +680,7 @@ api_router.include_router(build_support_router(
 api_router.include_router(build_ai_assistant_router(
     db=db,
     get_current_user=get_current_user,
+    create_invoice=billing_router.create_ai_invoice_draft,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Protected unfinished inputs remain private and have no domain side effects.
