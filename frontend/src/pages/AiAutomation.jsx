@@ -49,6 +49,7 @@ const STATUS_TONE = {
   draft_ready: "success",
   running: "info",
   extraction_failed: "critical",
+  extraction_outcome_unknown: "warning",
   pending_review: "warning",
   approved_no_save: "success",
   rejected: "neutral",
@@ -666,6 +667,10 @@ function AiWorkspace({ recoveryUser }) {
       const { data } = await api.get(`/ai/draft-jobs/create-receipts/${encodeURIComponent(pendingCreate.request_id)}`);
       if (!current()) return false;
       const found = data?.job;
+      if (found?.id && found.status === "extraction_outcome_unknown") {
+        setCreateCheckMessage("The provider may have accepted this request, but its outcome is unknown. Your source and original request remain held. Checking this receipt does not request another extraction.");
+        return false;
+      }
       if (!found?.id || !["draft_ready", "draft_needs_manual_review", "extraction_failed"].includes(found.status)) {
         setCreateCheckMessage("The request is recorded, but its final result is not available. Keep this source and check again; no new extraction was requested.");
         return false;
