@@ -739,3 +739,102 @@ class PreparationNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db[a.PROPOSALS].rows, before)
         self.assertNotIn('private veterinary', response.text)
         self.assertNotIn('generation_body', response.text)
+
+
+class UnavailableSourceReceiptTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = BridgeTests.asyncSetUp
+    asyncTearDown = BridgeTests.asyncTearDown
+    prepared = BridgeTests.prepared
+    reviewed = BridgeTests.reviewed
+    confirmation = BridgeTests.confirmation
+    generate = BridgeTests.generate
+    owner = BridgeTests.owner
+    recurring = BridgeTests.recurring
+
+    async def test_effective_payer_changed_rejects_exact_command_and_history_remains_readable(self):
+        self.db.recurring_charges.rows = [self.recurring()]
+        row, _ = await self.prepared(); row, _ = await self.reviewed(row)
+        unit = next(u for u in row['units'] if u['evidence']['kind'] == 'recurring_charge')
+        body = self.confirmation(row, ids=[unit['id']])
+        self.db.recurring_charges.rows[0]['payer_period_overrides'] = {'2026-10': {'binding': {'owner_id': 'different_private_payer'}}}
+        result = await self.bridge.confirm(self.user, row['id'], body, None)
+        self.assertEqual(result['command']['state'], 'rejected')
+        self.assertEqual(result['command']['reason'], 'ai_invoice_evidence_changed')
+        receipt = await self.bridge.command(self.user, row['id'], body.request_id)
+        self.assertEqual(receipt['command'], result['command'])
+        self.assertEqual((await self.bridge.confirm(self.user, row['id'], body, None))['command'], result['command'])
+        current = (await self.bridge.read(self.user, row['id']))['preparation']
+        missing = next(u for u in current['units'] if u['id'] == unit['id'])
+        available = next(u for u in current['units'] if u['id'] != unit['id'])
+        self.assertIsNone(missing['current_evidence']); self.assertTrue(missing['evidence_changed'])
+        self.assertIsNotNone(available['current_evidence'])
+        self.assertNotIn('different_private_payer', json.dumps(current))
+        self.assertEqual(current['scope'], row['scope'])
+        self.assertFalse(self.owner_calls); self.assertFalse(self.db[a.CLAIMS].rows); self.assertFalse(self.db.invoices.rows)
+
+    async def test_source_disappearing_before_review_is_terminal_without_review_adoption(self):
+        row, _ = await self.prepared(); before = deepcopy(self.db[a.PROPOSALS].rows)
+        self.db.training.rows.clear()
+        result = await self.bridge.review(self.user, row['id'], a.Review(request_id='missing_source_review', expected_version=row['version'], lines=[{
+            'id': row['units'][0]['id'], 'source_version': row['units'][0]['evidence']['version'], 'disposition': 'reviewed',
+            'description': 'Retained description', 'quantity': '1', 'unit': 'session', 'unit_amount': '25',
+            'rate_source_reference': 'Original agreed source', 'billability_confirmed': True}]))
+        self.assertEqual(result['command']['state'], 'rejected')
+        self.assertEqual(result['command']['reason'], 'ai_invoice_evidence_changed')
+        self.assertEqual((await self.bridge.command(self.user,row['id'],'missing_source_review'))['command'], result['command'])
+        self.assertEqual(self.db[a.PROPOSALS].rows, before); self.assertFalse(self.owner_calls)
+
+    async def test_owned_history_missing_receipt_is_not_fabricated(self):
+        row, _ = await self.prepared(); row, _ = await self.reviewed(row)
+        self.db.training.rows.clear()
+        with self.assertRaises(HTTPException) as missing:
+            await self.bridge.command(self.user,row['id'],'historical_missing_command')
+        self.assertEqual(missing.exception.detail['code'], 'ai_invoice_receipt_missing')
+        self.assertFalse(any(r['request_id']=='historical_missing_command' for r in self.db[a.COMMANDS].rows))
+        current = (await self.bridge.read(self.user,row['id']))['preparation']
+        self.assertIsNone(current['units'][0]['current_evidence']); self.assertFalse(self.owner_calls)
+
+    async def test_existing_unknown_owner_stays_pending_after_source_disappears(self):
+        row, _ = await self.prepared(); row, _ = await self.reviewed(row)
+        self.bridge.create_invoice = AsyncMock(side_effect=OSError('unknown owner outcome'))
+        body = self.confirmation(row)
+        first = await self.bridge.confirm(self.user,row['id'],body,None)
+        self.assertEqual(first['command']['state'],'pending')
+        self.db.training.rows.clear()
+        again = await self.bridge.confirm(self.user,row['id'],body,None)
+        self.assertEqual(again['command']['state'],'pending')
+        self.assertEqual(again['command']['outcomes'][0]['state'],'outcome_unknown')
+        self.assertEqual(self.bridge.create_invoice.await_count,1)
+
+    async def test_ownership_and_scope_denials_never_become_rejected_receipts(self):
+        row, _ = await self.prepared(); row, _ = await self.reviewed(row)
+        before = deepcopy(self.db[a.COMMANDS].rows)
+        for change in ({'role':'groom'},{'minor_status':'minor_13_to_17'},{'barn_id':'foreign'}):
+            self.db.users.rows[0] = {**self.user,**change}
+            with self.assertRaises(HTTPException): await self.bridge.confirm(self.user,row['id'],self.confirmation(row),None)
+            self.assertEqual(self.db[a.COMMANDS].rows,before)
+        self.db.users.rows[0] = deepcopy(self.user)
+        self.db.horses.rows[0]['owner_id'] = 'different_private_payer'
+        with self.assertRaises(HTTPException): await self.bridge.read(self.user,row['id'])
+        self.assertEqual(self.db[a.COMMANDS].rows,before); self.assertFalse(self.owner_calls)
+
+    async def test_read_does_not_swallow_current_authority_failure_during_evidence_refresh(self):
+        row, _ = await self.prepared()
+        for code,status in [('actor_revoked',403),('subject_revoked',404),('payer_assignment_changed',409)]:
+            self.bridge.evidence = AsyncMock(side_effect=HTTPException(status,{'code':code,'message':'not permitted'}))
+            with self.assertRaises(HTTPException) as denied: await self.bridge.read(self.user,row['id'])
+            self.assertEqual(denied.exception.detail['code'],code)
+        self.assertFalse(self.owner_calls)
+
+    async def test_source_rejection_race_does_not_overwrite_an_existing_pending_command(self):
+        row, _ = await self.prepared(); row, _ = await self.reviewed(row)
+        body = self.confirmation(row); self.db.training.rows.clear()
+        collection = self.db[a.COMMANDS]
+        async def winner_before_rejection(document):
+            if document.get('state') == 'rejected':
+                collection.rows.append({**deepcopy(document),'state':'pending','outcomes':{}})
+        collection.before_insert = winner_before_rejection
+        result = await self.bridge.confirm(self.user,row['id'],body,None)
+        self.assertEqual(result['command']['state'],'pending')
+        self.assertEqual(sum(r['request_id']==body.request_id for r in collection.rows),1)
+        self.assertFalse(self.owner_calls); self.assertFalse(self.db[a.CLAIMS].rows)
