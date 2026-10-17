@@ -18,6 +18,10 @@ from test_input_recovery import config, encrypted, _require_local_test_mongo
 
 
 class NoProvider:
+    def configured(self):
+        # The availability probe is local metadata, never provider dispatch.
+        return False
+
     def __getattr__(self, name):
         raise AssertionError('Provider access excluded from this denial test')
 
