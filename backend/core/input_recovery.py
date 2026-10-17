@@ -32,6 +32,7 @@ SCHEMA_VERSION = 1
 AI_ROLES = {"admin", "barn_owner", "barn_manager", "trainer", "horse_owner"}
 CARE_ROLES = {"admin", "barn_manager", "groom", "trainer", "vet", "staff"}
 FIELDS = {
+    "ai_workflow": {"workflowId", "title", "sources", "edits", "selectedUnitIds", "attempts"},
     "invoice_composer": {"form", "lines", "open", "pendingCreate"},
     "billing_responsibility": {"form", "pendingCreate"},
     "billing_age_confirmation": {"form", "pendingConfirmation"},
@@ -308,6 +309,9 @@ def validate_payload(adapter, payload, context=None):
         elif value is not None and not isinstance(value, (str, int, float, bool)):
             fail(422, "recovery_schema_invalid", "Recovery data must contain field values only.")
     walk(payload)
+    if adapter == "ai_workflow":
+        from core.recovery_ai_workflow import validate
+        validate(payload)
     if adapter in FORM_FIELDS and "form" in payload:
         _object(payload["form"], FORM_FIELDS[adapter])
     if adapter == "billing_age_confirmation" and payload.get("pendingConfirmation") is not None:
@@ -406,6 +410,10 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             or str(user.get("account_status") or "").strip().lower() in {"disabled", "deleted", "suspended"}
             or str(user.get("status") or "").strip().lower() in {"disabled", "deleted", "suspended"}):
         fail(403, "recovery_denied", "This recovery context is unavailable.")
+    if adapter == "ai_workflow":
+        from core.recovery_ai_workflow import authorize as authorize_workflow
+        await authorize_workflow(db, user, context)
+        return
     role = barn_scope.role_of(user)
     barn = resolve_barn_id(user)
     subject, record = context.get("subject_id"), context.get("record_id")

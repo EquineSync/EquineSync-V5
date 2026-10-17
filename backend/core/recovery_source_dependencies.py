@@ -4,6 +4,15 @@ import hashlib
 import json
 
 async def record_snapshot_sources(db,row,payload):
+    if row.get('adapter') == 'ai_workflow':
+        ids = {(s.get('attachment') or {}).get('source_id') for s in payload.get('sources', [])}
+        workflow = await db.ai_workflows.find_one({'id': row.get('record_id'), 'user_id': row['user_id'], 'barn_id': row['barn_id']})
+        for slot in (workflow or {}).get('sources', []):
+            job = await db.ai_draft_jobs.find_one({'id': slot.get('job_id'), 'workflow_id': workflow['id'], 'user_id': row['user_id'], 'barn_id': row['barn_id']})
+            if job: ids.add(job.get('source_id'))
+        for source_id in ids - {None, ''}:
+            await record_snapshot_sources(db, {**row, 'adapter': 'ai_intake'}, {'attachment': {'source_id': source_id}})
+        return
     if row.get('adapter')=='ai_intake':source_id=(payload.get('attachment') or {}).get('source_id')
     elif row.get('adapter')=='ai_review':source_id=(row.get('ai_original_output') or {}).get('source_id')
     else:return
