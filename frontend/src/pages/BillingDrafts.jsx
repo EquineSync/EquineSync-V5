@@ -6,6 +6,7 @@ import { isMinorAccount } from "../lib/billingAccess";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { Card, PageHeader } from "../components/Primitives";
 import { NewInvoiceForm } from "./Billing";
+import InvoiceDocumentActions from "../components/InvoiceDocumentActions";
 
 export default function BillingDrafts() {
   const { user } = useAuth() || {};
@@ -52,6 +53,7 @@ function DraftWorkspace() {
       <p>{money(invoice.total)} · Not sent</p>
       <dl><dt>Invoice date</dt><dd>{invoice.issue_date || "Not provided"}</dd><dt>Due date</dt><dd>{invoice.due_date || "Requires issuer review"}</dd></dl>
       <ul>{(invoice.items || []).map((item, index) => <li key={index}>{item.description} · {money(item.amount)}</li>)}</ul>
+      <InvoiceDocumentActions invoiceId={invoice.id} invoiceNumber={invoice.invoice_number} />
     </Card>)}
   </div>;
 }

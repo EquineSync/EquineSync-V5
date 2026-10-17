@@ -14,7 +14,7 @@ caller's barn. Emits light, non-sensitive Phase 5 audit events (fail-open).
 """
 from __future__ import annotations
 
-from core import invoice_aging
+from core import invoice_aging, invoice_documents
 
 import calendar
 import re
@@ -948,6 +948,8 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                 skipped += 1
                 held.append({"recurring_charge_id": rc["id"], "reason": "period_changed_or_billing_outcome_requires_review"})
                 continue
+            doc[invoice_documents.REFERENCE] = await invoice_documents.freeze(
+                db, doc, actor_id=user["id"], command_id=f"recurring:{rc['id']}:{period_key}")
             try:
                 await db.invoices.insert_one(doc)
             except DuplicateKeyError:

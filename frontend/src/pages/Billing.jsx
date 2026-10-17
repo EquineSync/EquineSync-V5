@@ -24,6 +24,7 @@ import { useAuth } from "../context/AuthContext";
 import { isMinorAccount } from "../lib/billingAccess";
 import InvoiceDraftAttachments from "../components/InvoiceDraftAttachments";
 import InvoiceAttachments, { InvoiceAttachmentReview, invoiceAttachmentList } from "../components/InvoiceAttachments";
+import InvoiceDocumentActions from "../components/InvoiceDocumentActions";
 
 const todayIso = localInvoiceDate;
 const isInvoiceDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "") && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
@@ -177,6 +178,7 @@ function InvoiceRow({ inv, onSend, sending, onChanged, focusRequest, onFocused }
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines.map((line, index) => ({ ...line, sourceLabel: inv.items[index]?.catalog_item_id ? "Catalogue item" : "No catalogue link" }))} showSources />
           <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel={inv.status === "draft" ? "Draft total" : "Original invoice total"} />
           <InvoiceAttachments invoiceId={inv.id} attachments={inv.attachments} />
+          <InvoiceDocumentActions invoiceId={inv.id} invoiceNumber={inv.invoice_number} />
           {inv.status !== "draft" && <InvoiceFinancialReview invoice={inv} onChanged={onChanged} reviewRequest={reviewRequest} />}
         </div>
       )}
