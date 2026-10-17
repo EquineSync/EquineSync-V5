@@ -678,7 +678,7 @@ export default function Billing() {
     const rows = Array.isArray(data) ? data : [];
     const target = rows.find((invoice) => invoice.id === id);
     if (!target) throw new Error("This saved draft is not available in the current invoice list.");
-    setInvoices(rows);
+    setInvoices(rows); setInvoiceLoadStatus("ready");
     setExpanded((old) => ({ ...old, [groupKey(target, groupBy)]: true }));
     setDraftFocus((old) => ({ id, request: (old?.request || 0) + 1 }));
   };
