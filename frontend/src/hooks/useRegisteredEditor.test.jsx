@@ -84,7 +84,8 @@ test('a failed display refresh after acceptance cannot lead to a repeated exact 
 
 function PaymentHarness() {
   const [form, setForm] = useState({ evidence_reference: "check-already-recorded", amount_cents: "10000" });
-  const editor = useRegisteredEditor({ adapter: "financial_reconciliation", subjectId: "invoice-1", recordId: "invoice-1", form, setForm, emptyForm: {}, label: "Payment", onSuccess: done });
+  const [baseVersion, setBaseVersion] = useState("reviewed-before-race");
+  const editor = useRegisteredEditor({ adapter: "financial_reconciliation", subjectId: "invoice-1", recordId: "invoice-1", form, setForm, baseVersion, setBaseVersion, emptyForm: {}, label: "Payment", onSuccess: done });
   return <><input aria-label="Payment evidence" value={form.evidence_reference || ""} onChange={event => setForm({ ...form, evidence_reference: event.target.value })} /><output>{form.amount_cents}</output><p>{editor.error}</p><p>{editor.pending ? "payment pending" : "payment clear"}</p><button onClick={() => editor.execute("adjust", form)}>Record payment</button><button onClick={editor.check}>Check payment</button></>;
 }
 
@@ -117,4 +118,43 @@ test("duplicate rejection cannot clear an interrupted draft if preserving the cl
   api.get.mockRejectedValue({ response: { status: 404, data: { detail: { code: "editor_receipt_unknown", message: "Keep this input held." } } } });
   fireEvent.click(screen.getByText("Record payment")); await screen.findByText("Keep this input held.");
   expect(api.post).toHaveBeenCalledTimes(1); expect(recovery.complete).not.toHaveBeenCalled();
+});
+
+const rejectedPayment = id => ({ request_id: id, adapter: "financial_reconciliation", action: "adjust", state: "rejected", rejection_code: "invoice_claim_not_acquired", requires_source_review: true });
+
+test("durable exact rejection retains input and requires source review before a fresh command", async () => {
+  api.post.mockImplementation((url, body) => Promise.resolve({ data: rejectedPayment(body.request_id) }));
+  render(<PaymentHarness />); fireEvent.click(screen.getByText("Record payment"));
+  await screen.findByText(/This payment was not recorded by this action/);
+  expect(screen.getByText("payment clear")).toBeInTheDocument();
+  expect(screen.getByLabelText("Payment evidence")).toHaveValue("check-already-recorded");
+  expect(recovery.preserve).toHaveBeenLastCalledWith(expect.objectContaining({ pendingCreate: null, baseVersion: "review-required-after-rejected-payment" }));
+  fireEvent.click(screen.getByText("Record payment"));
+  expect(api.post).toHaveBeenCalledTimes(1); expect(done).not.toHaveBeenCalled(); expect(recovery.complete).not.toHaveBeenCalled();
+});
+
+test("lost rejection reply is recovered by its exact receipt without repeating the write", async () => {
+  api.post.mockRejectedValue(new Error("Lost reply"));
+  api.get.mockImplementation(() => Promise.resolve({ data: rejectedPayment(api.post.mock.calls[0][1].request_id) }));
+  render(<PaymentHarness />); fireEvent.click(screen.getByText("Record payment")); await screen.findByText("Lost reply");
+  fireEvent.click(screen.getByText("Check payment")); await screen.findByText(/This payment was not recorded by this action/);
+  expect(screen.getByText("payment clear")).toBeInTheDocument(); expect(api.post).toHaveBeenCalledTimes(1);
+  expect(recovery.complete).not.toHaveBeenCalled(); expect(done).not.toHaveBeenCalled();
+});
+
+test.each(["request_id", "adapter", "action", "rejection_code", "requires_source_review"])("wrong %s rejection proof cannot clear pending input", async field => {
+  api.post.mockImplementation((url, body) => Promise.resolve({ data: { ...rejectedPayment(body.request_id), [field]: "wrong" } }));
+  render(<PaymentHarness />); fireEvent.click(screen.getByText("Record payment"));
+  await screen.findByText(/still awaiting a verified receipt/); expect(screen.getByText("payment pending")).toBeInTheDocument();
+  expect(recovery.preserve).toHaveBeenCalledTimes(1); expect(recovery.complete).not.toHaveBeenCalled();
+});
+
+test("local preservation failure keeps a rejected attempt held until its receipt can be preserved", async () => {
+  recovery.preserve.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("Private save unavailable"));
+  api.post.mockImplementation((url, body) => Promise.resolve({ data: rejectedPayment(body.request_id) }));
+  api.get.mockImplementation(() => Promise.resolve({ data: rejectedPayment(api.post.mock.calls[0][1].request_id) }));
+  render(<PaymentHarness />); fireEvent.click(screen.getByText("Record payment")); await screen.findByText("Private save unavailable");
+  expect(screen.getByText("payment pending")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("Check payment")); await screen.findByText(/This payment was not recorded by this action/);
+  expect(screen.getByText("payment clear")).toBeInTheDocument(); expect(api.post).toHaveBeenCalledTimes(1);
 });
