@@ -33,7 +33,7 @@ def _current_barn(user):
 INVOICE_FIELDS = (
     "id", "barn_id", "invoice_number", "owner_id", "owner_name", "horse_id",
     "horse_name", "rider_id", "rider_name", "status", "issue_date", "due_date",
-    "service_from", "service_through", "created_at", "paid_at",
+    "service_from", "service_through", "created_at", "paid_at", "aging_projection",
 )
 PROVIDER_FIELDS = INVOICE_FIELDS + ("provider_user_id", "provider_name", "billed_by")
 PROJECTION_FIELDS = (
