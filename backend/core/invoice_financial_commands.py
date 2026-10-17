@@ -25,6 +25,13 @@ def available_filter():
     return {"financial_command": None}
 
 
+class InvoiceClaimNotAcquired(HTTPException):
+    """One acknowledged zero-match CAS; not an exception or inferred absence."""
+    def __init__(self, proof):
+        super().__init__(409, BUSY)
+        self.proof = proof
+
+
 async def claim(db, invoice, *, actor_id, kind, details=None):
     if invoice.get("financial_command"):
         raise HTTPException(409, BUSY)
@@ -36,6 +43,10 @@ async def claim(db, invoice, *, actor_id, kind, details=None):
     # balance/session/assignment cannot pass a stale quote's claim.
     scope.update({field: invoice[field] if field in invoice else {"$exists": False} for field in FIELDS})
     result = await db.invoices.update_one(scope, {"$set": {"financial_command": command}, "$inc": {"financial_revision": 1}})
+    if result.matched_count == 0 and result.acknowledged:
+        raise InvoiceClaimNotAcquired({"invoice_id": invoice["id"], "barn_id": scope["barn_id"],
+            "actor_id": actor_id, "kind": kind, "request_id": (details or {}).get("request_id"),
+            "claim_id": key, "matched_count": 0})
     if result.matched_count != 1:
         raise HTTPException(409, BUSY)
     # If receipt storage fails after the claim, the invoice remains held.

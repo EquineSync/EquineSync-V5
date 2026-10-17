@@ -3,12 +3,14 @@ import { api } from "../lib/api";
 import useProtectedDraft from "./useProtectedDraft";
 import { operationError, useOperationalContext } from "./useOperationalRecovery";
 
+export const REVIEW_REQUIRED = "review-required-after-rejected-payment";
+
 // Only explicit, server-registered commands may mutate domain records. Recovery
 // reads receipts; it never repeats a write whose outcome is uncertain.
 export default function useRegisteredEditor({ adapter, subjectId, recordId = null,
   sourceVersion = "everyday-editor:v1", routePrefix = "", form, setForm, emptyForm = {},
   baseVersion = "new", setBaseVersion, enabled = true, label,
-  onSuccess, onRestore, onLock, onDiscard, retainOnSuccess, recoveryMetadata = {}, retainedSnapshot, dirty: dirtyOverride }) {
+  onSuccess, onRestore, onLock, onDiscard, onRejected, retainOnSuccess, recoveryMetadata = {}, retainedSnapshot, dirty: dirtyOverride }) {
   const [pendingCreate, setPending] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -53,7 +55,19 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
   });
   const prefix = action => `${routePrefix}/editor-commands/${encodeURIComponent(adapter)}/${encodeURIComponent(action)}`;
   const finish = async (receipt, attempt, current) => {
-    if (receipt?.request_id !== attempt.request_id || receipt?.adapter !== adapter || receipt?.action !== attempt.action || receipt?.state !== "completed" || !receipt?.result || typeof receipt.result !== "object" || Array.isArray(receipt.result) || !Object.keys(receipt.result).length) {
+    if (receipt?.request_id !== attempt.request_id || receipt?.adapter !== adapter || receipt?.action !== attempt.action) {
+      throw new Error("This action is still awaiting a verified receipt. Check again without submitting another action.");
+    }
+    if (receipt.state === "rejected" && adapter === "financial_reconciliation" && attempt.action === "adjust"
+        && receipt.rejection_code === "invoice_claim_not_acquired" && receipt.requires_source_review === true) {
+      await recovery.preserve(value(null, REVIEW_REQUIRED));
+      if (!current()) return null;
+      setBaseVersion?.(REVIEW_REQUIRED); assignPending(null);
+      onRejected?.();
+      setError("This payment was not recorded by this action. Review the current saved information before trying again.");
+      return null;
+    }
+    if (receipt?.state !== "completed" || !receipt?.result || typeof receipt.result !== "object" || Array.isArray(receipt.result) || !Object.keys(receipt.result).length) {
       throw new Error("This action is still awaiting a verified receipt. Check again without submitting another action.");
     }
     const result = receipt.result;
@@ -90,6 +104,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
   };
   const execute = async (action, data, version = baseVersion) => {
     if (gate.current || locked || !enabled || !recovery.ready || !action) return null;
+    if (baseVersion === REVIEW_REQUIRED) { setError("Review the current saved information before trying again."); return null; }
     const acceptedKey=JSON.stringify([action,data,version]);
     if(accepted.current.has(acceptedKey)){setError("This exact action was already recorded. Refresh the record before making another change.");return {data:accepted.current.get(acceptedKey)};}
     if (pendingRef.current) return check();
@@ -117,5 +132,5 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
   };
   return { ...scope, capture, locked, recovery, requestConfig: scope.requestConfig,
     pending: Boolean(pendingCreate), pendingAttempt: pendingCreate, busy, error, execute, check, setError,
-    guardLeave: recovery.guardLeave, disabled: locked || busy || Boolean(pendingCreate) || !recovery.ready };
+    guardLeave: recovery.guardLeave, disabled: locked || busy || Boolean(pendingCreate) || !recovery.ready || baseVersion === REVIEW_REQUIRED };
 }
