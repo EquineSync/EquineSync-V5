@@ -122,13 +122,14 @@ def _bounded_ai_draft_navigation(role_navigation: str, app_routes: str, ai_autom
     """Recognize the implemented review workflow, not the old module shell.
 
     The accepted intuitive-reachability requirement makes this workflow
-    discoverable for its existing route-authorized roles. These are source
+    discoverable for its existing server-authorized draft roles. These are source
     checks, supplemented by roleNavigation/AiAutomation component tests; they
     neither promote RF4's readiness classification nor authorize providers.
     """
     permitted_menus = {
         "FACILITY_ADMIN_NAVIGATION", "MANAGER_NAVIGATION", "TRAINER_NAVIGATION",
         "BARN_OWNER_NAVIGATION", "OWNER_NAVIGATION", "INDIVIDUAL_OWNER_NAVIGATION",
+        "STAFF_NAVIGATION",
     }
     menus = re.findall(r"export const (\w+_NAVIGATION) = \[(.*?)^\];", role_navigation, re.M | re.S)
     ai_menus = {name for name, body in menus if '"/ai-automation"' in body}
@@ -139,7 +140,7 @@ def _bounded_ai_draft_navigation(role_navigation: str, app_routes: str, ai_autom
         return False
     role_group = re.search(r"aiDraftWorkflow:\s*\[([^\]]+)\]", app_routes)
     if not role_group or set(re.findall(r'"([a-z_]+)"', role_group[1])) != {
-        "admin", "barn_owner", "barn_manager", "trainer", "horse_owner",
+        "admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom", "working_student",
     }:
         return False
     return (

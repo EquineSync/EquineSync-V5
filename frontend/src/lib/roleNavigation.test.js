@@ -58,9 +58,9 @@ test("a platform admin sees the platform menu until a barn is chosen, then the b
   activeBarn.clear();
 });
 
-// Discovery follows the existing page permission contract, not the broader
-// backend draft role list. It grants no additional save/review permission.
-test.each(["admin", "barn_owner", "barn_manager", "trainer", "horse_owner"])("%s can discover AI Drafts through normal navigation and page search", (role) => {
+// Discovery follows existing server draft roles. Entry does not grant an
+// official save, assignment, financial or cross-context permission.
+test.each(["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom", "working_student"])("%s can discover AI Drafts through normal navigation and page search", (role) => {
   const { getRoleNavigation } = require("./roleNavigation");
   const nav = getRoleNavigation({ id: "actor", role, barn_id: "barn-a" });
   const matches = nav.flatMap((section) => section.items).filter((entry) => entry.to === "/ai-automation");
@@ -77,7 +77,7 @@ test("an individual horse owner also has the same bounded draft entry", () => {
     .flatMap((section) => section.items).some((entry) => entry.to === "/ai-automation")).toBe(true);
 });
 
-test.each(["groom", "working_student", "parent", "rider", "veterinarian", "farrier", "service_provider", "unknown"])("%s receives no new AI route access or discovery", (role) => {
+test.each(["parent", "rider", "veterinarian", "farrier", "service_provider", "unknown"])("%s receives no new AI route access or discovery", (role) => {
   const { getRoleNavigation } = require("./roleNavigation");
   expect(getRoleNavigation({ role, barn_id: "barn-a" }).flatMap((section) => section.items)
     .some((entry) => entry.to === "/ai-automation")).toBe(false);
