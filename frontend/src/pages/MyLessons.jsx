@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { activeBarn, api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import LessonPreparation from "../components/LessonPreparation";
 
 const FAMILY_ROLES = new Set(["parent", "rider", "horse_owner"]);
 const when = (value) => {
@@ -58,6 +59,7 @@ function MyLessonsWorkspace() {
                   {lesson.trainer_name && <p>Trainer: {lesson.trainer_name}</p>}
                   {lesson.horse_name && <p>Horse: {lesson.horse_name}</p>}
                   {lesson.location_name && <p>Location: {lesson.location_name}</p>}
+                  <LessonPreparation lessonId={lesson.id} />
                 </li>)}
               </ul>}
               <h3 className="font-semibold mt-6 mb-3">Lesson allowances</h3>
