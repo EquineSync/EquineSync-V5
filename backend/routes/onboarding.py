@@ -662,7 +662,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         source_indexes = list(range(len(rows)))
         if body.retry_batch_id:
             await commands.require_action(db, user, "csv-" + kind)
-            previous = await csv_receipts.view(db, user, kind, body.retry_batch_id, spec.collection)
+            previous = await csv_receipts.completed_view(db, user, kind, body.retry_batch_id, spec.collection)
             if len(rows) != previous["source_count"]:
                 raise HTTPException(409, "Keep the original row order and count when correcting an import; only failed or untouched rows will be retried.")
             retry_indexes = [row["index"] for row in previous["rows"] if row["state"] in {"error", "not_started"}]
@@ -827,6 +827,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 raise HTTPException(409, "The reviewed import changed. Preview it again before committing.")
             spec = _import_spec(expected_kind)
             if spec.setup_role_required: require_setup_role(user)
+            if body.retry_batch_id and not await csv_receipts.acknowledgement_ready(db, user, expected_kind, body.retry_batch_id):
+                raise HTTPException(409, "The original import is still being recorded. Check its receipt before retrying any rows.")
             indexes = csv_receipts.selected_rows(body.rows, body.selected_indexes)
             if indexes is not None:
                 batch_id = csv_receipts.batch_identity(user, expected_kind, body.rows, body.retry_batch_id, body.retry_indexes, indexes)
@@ -842,6 +844,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     async def csv_reconcile(row, user):
         kind = row["action"][4:]
+        if not await csv_receipts.acknowledgement_ready(db, user, kind, row["csv_batch_id"]):
+            return None
         try: result = await csv_receipts.view(db, user, kind, row["csv_batch_id"], _import_spec(kind).collection)
         except HTTPException as error:
             if error.status_code == 404: return None
