@@ -85,6 +85,7 @@ async def send(
     text: Optional[str] = None,
     base: str = "_base",
     preserve_ambiguity: bool = False,
+    invoice_notice_dispatch: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Send a transactional email. Returns {status, id?, dev?}."""
     if template:
@@ -103,6 +104,10 @@ async def send(
     import resend  # local import keeps optional dep light
     resend.api_key = api_key
     params = {"from": sender, "to": [to], "subject": subject}
+    if invoice_notice_dispatch is not None:
+        if len(invoice_notice_dispatch) != 64 or any(c not in '0123456789abcdef' for c in invoice_notice_dispatch):
+            raise ValueError('Invalid invoice notice correlation')
+        params['tags'] = [{'name': 'invoice_notice_dispatch', 'value': invoice_notice_dispatch}]
     if html: params["html"] = html
     if text: params["text"] = text
 

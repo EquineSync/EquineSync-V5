@@ -1,0 +1,202 @@
+"""Provider delivery facts, separate from immutable invoice/send/view receipts.
+
+Only opaque, pre-dispatch tags and exact recipient/message bindings correlate
+events. Historical untagged mail is never inferred from an owner or address.
+Private recipient digests are pseudonymous data, not anonymized addresses.
+"""
+import hashlib
+from datetime import datetime, timezone
+
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError, PyMongoError
+from pymongo.read_concern import ReadConcern
+from pymongo.write_concern import WriteConcern
+
+TAG = 'invoice_notice_dispatch'
+PROTOCOL = 'invoice-email-delivery-v1'
+EVENTS = {'email.delivered': 'delivered', 'email.bounced': 'bounced'}
+
+
+def digest_address(address):
+    if not isinstance(address, str) or not address.strip() or len(address) > 320:
+        raise ValueError('Invalid recipient')
+    return hashlib.sha256(address.strip().casefold().encode()).hexdigest()
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+async def prepare(db, attempt, deliveries, held_count):
+    if len(deliveries) > 100:
+        raise ValueError('Invoice recipient limit exceeded')
+    ids = []
+    for index, delivery in enumerate(deliveries):
+        identifier = hashlib.sha256(f'{attempt["_id"]}:{index}'.encode()).hexdigest()
+        row = {'_id': identifier, 'protocol': PROTOCOL, 'notice_attempt_id': attempt['_id'],
+               'barn_id': attempt['barn_id'], 'invoice_id': attempt['invoice_id'],
+               'request_id': attempt['request_id'], 'recipient_user_id': delivery.get('user_id'),
+               'recipient_digest': digest_address(delivery['address']),
+               'transport_status': 'pending', 'created_at': now()}
+        # The send claim already excludes retries. A duplicate preparation is
+        # held, not permission to repeat a possibly accepted provider request.
+        await db.invoice_email_dispatches.insert_one(row)
+        ids.append(identifier)
+    await db.invoice_notice_attempts.update_one({'_id': attempt['_id']}, {'$set': {
+        'email_dispatch_ids': ids, 'email_dispatch_held_count': held_count}})
+    return ids
+
+
+async def record_transport(db, dispatch_id, outcome):
+    """Persist the synchronous result without replacing later delivery facts."""
+    values = {'transport_status': outcome['status']}
+    provider_id = outcome.get('provider_id')
+    if provider_id:
+        mapping = {'_id': provider_id, 'dispatch_id': dispatch_id}
+        try:
+            await db.invoice_email_messages.insert_one(mapping)
+        except DuplicateKeyError:
+            existing = await db.invoice_email_messages.find_one({'_id': provider_id})
+            if not existing or existing.get('dispatch_id') != dispatch_id:
+                values['correlation_held'] = True
+        values['provider_id'] = provider_id
+    scope = {'_id': dispatch_id}
+    if provider_id:
+        scope['provider_id'] = {'$in': [None, provider_id]}
+    result = await db.invoice_email_dispatches.update_one(scope, {'$set': values})
+    if result.matched_count != 1:
+        await db.invoice_email_dispatches.update_one({'_id': dispatch_id}, {'$set': {'correlation_held': True}})
+
+
+def parse_event(payload, message_id, body_digest):
+    kind = payload.get('type') if isinstance(payload, dict) else None
+    if kind not in EVENTS:
+        return None
+    data = payload.get('data')
+    if not isinstance(data, dict):
+        raise ValueError('Invalid event')
+    provider_id = data.get('email_id')
+    if not isinstance(provider_id, str) or not 1 <= len(provider_id) <= 200:
+        raise ValueError('Invalid message identity')
+    created = payload.get('created_at')
+    if not isinstance(created, str):
+        raise ValueError('Invalid event time')
+    instant = datetime.fromisoformat(created.replace('Z', '+00:00'))
+    if instant.tzinfo is None:
+        raise ValueError('Unqualified event time')
+    tags = data.get('tags')
+    tag = tags.get(TAG) if isinstance(tags, dict) else None
+    if not isinstance(tag, str) or len(tag) != 64 or any(c not in '0123456789abcdef' for c in tag):
+        tag = None
+    recipients = data.get('to')
+    # Each actual mailer call sends exactly one recipient. A multi-recipient
+    # event cannot establish which recipient received/bounced this dispatch.
+    recipient = digest_address(recipients[0]) if isinstance(recipients, list) and len(recipients) == 1 else None
+    return {'_id': message_id, 'body_sha256': body_digest, 'event_type': kind,
+            'event_at': instant.astimezone(timezone.utc).isoformat(), 'provider_id': provider_id,
+            'dispatch_id': tag, 'recipient_digest': recipient}
+
+
+def delivery_projection(attempt, dispatches):
+    counts = {k: 0 for k in ('delivered', 'bounced', 'conflicting', 'awaiting_receipt', 'not_sent', 'unknown')}
+    for row in dispatches:
+        if row.get('correlation_held') or (row.get('delivered_at') and row.get('bounced_at')):
+            state = 'conflicting'
+        elif row.get('delivered_at'):
+            state = 'delivered'
+        elif row.get('bounced_at'):
+            state = 'bounced'
+        elif row.get('transport_status') in {'failed', 'disabled', 'sandbox'}:
+            state = 'not_sent'
+        elif row.get('transport_status') == 'provider_accepted':
+            state = 'awaiting_receipt'
+        else:
+            state = 'unknown'
+        counts[state] += 1
+    counts['held'] = int(attempt.get('email_dispatch_held_count') or 0)
+    states = [k for k, v in counts.items() if v]
+    return {'protocol': PROTOCOL, 'request_id': attempt['request_id'],
+            'status': states[0] if len(states) == 1 else 'partial', **counts}
+
+
+async def project_current(db, invoice):
+    """Authorized readback derives current evidence; no cached status can win
+    a race against a later event or the original send completion. The caller
+    has already filtered the invoice through its existing read authority.
+    """
+    from core.invoice_notices import BINDING, key
+    request_id = (invoice.get('last_delivery') or {}).get('request_id')
+    if not request_id:
+        return None
+    identifier = key(invoice.get('barn_id') or 'primary', invoice['id'], request_id)
+    attempt = await db.invoice_notice_attempts.find_one({'_id': identifier})
+    scope = {'barn_id': invoice.get('barn_id') or 'primary', 'invoice_id': invoice['id'], 'request_id': request_id}
+    if not attempt or not attempt.get('email_dispatch_ids') or any(
+            attempt.get(k) != value for k, value in scope.items()) or any(
+            attempt.get('binding', {}).get(k) != invoice.get(k) for k in BINDING):
+        return None
+    ids = attempt['email_dispatch_ids']
+    if not isinstance(ids, list) or len(ids) > 100:
+        return None
+    rows = await db.invoice_email_dispatches.find({'_id': {'$in': ids}}).to_list(length=100)
+    if len(rows) != len(ids) or any(
+            row.get('notice_attempt_id') != identifier or row.get('protocol') != PROTOCOL or
+            any(row.get(k) != value for k, value in scope.items()) for row in rows):
+        return None
+    return delivery_projection(attempt, rows)
+
+
+async def ingest(db, event):
+    """One transaction commits event identity, message binding and facts.
+
+    A retry after a lost acknowledgement reads the same immutable event. The
+    transaction callback performs no provider operation. No event creates an
+    inbox notice, retries mail, changes money, or marks an invoice viewed.
+    """
+    async def apply(session):
+        previous = await db.invoice_email_events.find_one({'_id': event['_id']}, session=session)
+        if previous:
+            if previous['body_sha256'] != event['body_sha256']:
+                raise HTTPException(409, 'Webhook identity conflict')
+            return {'received': True, 'status': previous['status']}
+        dispatch = await db.invoice_email_dispatches.find_one({'_id': event['dispatch_id']}, session=session) if event['dispatch_id'] else None
+        reason = None
+        if not dispatch or dispatch.get('protocol') != PROTOCOL:
+            reason = 'unmatched_dispatch'
+        elif event['recipient_digest'] != dispatch.get('recipient_digest'):
+            reason = 'recipient_mismatch'
+        elif dispatch.get('provider_id') and dispatch['provider_id'] != event['provider_id']:
+            reason = 'message_mismatch'
+        elif dispatch.get('correlation_held'):
+            reason = 'message_conflict'
+        attempt = await db.invoice_notice_attempts.find_one({'_id': dispatch['notice_attempt_id']}, session=session) if dispatch else None
+        if not reason and (not attempt or dispatch['_id'] not in attempt.get('email_dispatch_ids', []) or
+                           any(dispatch.get(k) != attempt.get(k) for k in ('barn_id', 'invoice_id', 'request_id'))):
+            reason = 'attempt_mismatch'
+        mapping = await db.invoice_email_messages.find_one({'_id': event['provider_id']}, session=session)
+        if not reason and mapping and mapping.get('dispatch_id') != dispatch['_id']:
+            reason = 'message_conflict'
+        # Never store raw addresses, subjects, HTML, bounce diagnostics or the
+        # provider's full payload. The recipient digest is only used in memory.
+        stored = {k: v for k, v in event.items() if k != 'recipient_digest'}
+        stored.update(status='held' if reason else 'applied', received_at=now())
+        if reason:
+            stored['reason'] = reason
+        await db.invoice_email_events.insert_one(stored, session=session)
+        if reason:
+            return {'received': True, 'status': 'held'}
+        if not mapping:
+            await db.invoice_email_messages.insert_one({'_id': event['provider_id'], 'dispatch_id': dispatch['_id']}, session=session)
+        field = EVENTS[event['event_type']] + '_at'
+        value = min(dispatch.get(field) or event['event_at'], event['event_at'])
+        await db.invoice_email_dispatches.update_one({'_id': dispatch['_id']}, {'$set': {
+            'provider_id': event['provider_id'], field: value}}, session=session)
+        # Readback derives both terminal facts rather than caching a projection
+        # that a concurrent completion or event could overwrite. No invoice,
+        # original send receipt, inbox or finance collection is written here.
+        return {'received': True, 'status': 'applied'}
+    try:
+        async with await db.client.start_session() as session:
+            return await session.with_transaction(apply, read_concern=ReadConcern('snapshot'), write_concern=WriteConcern('majority'))
+    except PyMongoError:
+        raise HTTPException(503, 'Delivery evidence outcome requires retry of the same event') from None
