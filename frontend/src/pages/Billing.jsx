@@ -21,6 +21,7 @@ import AiInvoiceDraftPanel from "../components/AiInvoiceDraftPanel";
 import { invoiceDraftSubtotal, validateInvoiceDraftLine } from "../lib/invoiceDraftLines";
 import { invoiceFinancialProjection, invoiceMoney, recordedPaymentSummary } from "../lib/invoiceFinancialProjection";
 import { useAuth } from "../context/AuthContext";
+import { isMinorAccount } from "../lib/billingAccess";
 import InvoiceDraftAttachments from "../components/InvoiceDraftAttachments";
 import InvoiceAttachments, { InvoiceAttachmentReview, invoiceAttachmentList } from "../components/InvoiceAttachments";
 
@@ -648,6 +649,17 @@ const groupKey = (inv, by) => (by === "horse" ? (inv.horse_id || "none") : (inv.
 const groupName = (inv, by) => (by === "horse" ? (inv.horse_name || (inv.horse_id ? inv.horse_id : "No horse")) : (inv.owner_name || inv.owner_id || "Unknown owner"));
 
 export default function Billing() {
+  const user = useAuth()?.user;
+  if (isMinorAccount(user) || user?.billing_capabilities?.manage_invoices === false) {
+    return <div role="status" className="p-6">
+      <h1 className="font-display text-2xl">Billing is unavailable for this account</h1>
+      <p className="mt-2 text-sm">Contact a facility manager if you need help with billing access.</p>
+    </div>;
+  }
+  return <BillingWorkspace />;
+}
+
+function BillingWorkspace() {
   const [invoices, setInvoices] = useState([]);
   const [invoiceLoadStatus, setInvoiceLoadStatus] = useState("loading");
   const [draftFocus, setDraftFocus] = useState(null);

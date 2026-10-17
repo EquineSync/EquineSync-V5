@@ -437,6 +437,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         row,_=await self.prepared()
         # The synthetic freshness provider returns the actual requested account.
         self.db.users.rows.append({**self.user,'id':'other'})
+        self.db.users.rows.append({**self.user,'id':'foreign','barn_id':'elsewhere'})
         for caller in ({**self.user,'id':'other'}, {**self.user,'id':'foreign','barn_id':'elsewhere'}):
             with self.assertRaises(HTTPException) as denied:
                 await self.bridge.read(caller,row['id'])
