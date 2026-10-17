@@ -90,7 +90,7 @@ def _open(source, job_id):
 
 
 def _job_identity(job):
-    return {key: job.get(key) for key in ("id", "user_id", "barn_id", "source_id", "source_sha256", "source_type")}
+    return {key: job.get(key) for key in ("id", "user_id", "barn_id", "source_id", "source_sha256", "source_type", "care_checklist_context")}
 
 
 def _removed(row):
@@ -110,6 +110,12 @@ writer atomically with HTTP delivery. Cancellation alone is not disposal.
     job = await db.ai_draft_jobs.find_one(query, {"_id": 0, "prompt": 0, "draft_result": 0})
     if not job or _removed(job) or job.get("source_type") == "billing_context":
         unavailable(404)
+    if job.get("source_type") == "care_checklist":
+        from core.ai_care_checklists import current_care_actor, photo_evidence
+        care = job.get("care_checklist_context") or {}
+        await current_care_actor(db, actor, care.get("horse_id"))
+        if care.get("photo_job_id"):
+            await photo_evidence(db, user, care["photo_job_id"])
     source_query = {"id": job.get("source_id"), **scope}
     source = await db.ai_draft_sources.find_one(source_query, {"_id": 0})
     if not source or _removed(source):
@@ -124,5 +130,9 @@ writer atomically with HTTP delivery. Cancellation alone is not disposal.
             or _job_identity(latest_job) != _job_identity(job) or latest_source != source):
         unavailable()
     await current_actor(db, actor)
+    if job.get("source_type") == "care_checklist":
+        await current_care_actor(db, actor, care.get("horse_id"))
+        if care.get("photo_job_id"):
+            await photo_evidence(db, user, care["photo_job_id"])
     return {"source": {**{key: source[key] for key in ("id", "source_type", "mime_type", "sha256", "byte_size")},
                        "text": text, "read_only": True, "original": True}}

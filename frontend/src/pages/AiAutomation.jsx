@@ -31,6 +31,7 @@ const SOURCE_TYPES = [
   ["invoice", "Invoice"],
   ["service_invoice", "Service invoice"],
   ["photo_inventory", "Photo-to-inventory"],
+  ["care_evidence", "Care photo evidence — observations only"],
   ["ride_data", "Ride data"],
   ["lesson_schedule", "Lesson schedule"],
   ["training_note", "Training note"],

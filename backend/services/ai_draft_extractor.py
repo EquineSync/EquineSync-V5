@@ -27,6 +27,8 @@ OPENAI_FILES_URL = "https://api.openai.com/v1/files"
 
 AI_SOURCE_TYPES = {
     "billing_context",
+    "care_evidence",
+    "care_checklist",
     "invoice",
     "service_invoice",
     "ride_data",
@@ -249,6 +251,18 @@ def draft_system_instruction() -> str:
 
 
 def output_schema_hint(source_type: str) -> str:
+    if source_type == "care_evidence":
+        return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "care_plan_change", "administration", "care_completion", "assignment", "notification"], "care_evidence": {
+            "observations": [{"text": "Exact visible text or cautious visual observation", "horse_text": None,
+                "uncertainties": ["Do not identify the horse or choose an instruction"]}],
+            "selected_horse": None, "selected_dose": None, "care_performed": False}})
+    if source_type == "care_checklist":
+        return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "care_plan_change", "administration", "care_completion", "assignment", "notification"], "care_checklist": {
+            "items": [{"source_ids": ["Copy exact selected source IDs"], "stage": "preparation",
+                "questions": ["Missing schedule or unresolved instruction requiring a human"]}],
+            "conflicts": [], "ambiguities": [], "missing_information": [],
+            "selected_horse": None, "selected_dose": None, "care_applied": False, "care_performed": False},
+            "instructions": "Group only selected source IDs into preparation checklist items. Preserve each conflicting source. Never select a dose, horse or winning instruction; never propose administration or completion. Text questions are unverified suggestions."})
     if source_type == "billing_context":
         return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS,
             "source_category": "billing_context", "draft_billing_lines": [{"source_key": None,
@@ -501,6 +515,29 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
         if action not in parsed["blocked_actions"]:
             parsed["blocked_actions"].append(action)
 
+    if source_type in {"care_evidence", "care_checklist"}:
+        # A separate curated shape: model authority-like keys never become care commands.
+        def texts(value, limit=20):
+            return [v[:1000] for v in value[:limit] if isinstance(v, str)] if isinstance(value, list) else []
+        raw = parsed.get(source_type)
+        raw = raw if isinstance(raw, dict) else {}
+        boundary = {"selected_horse": None, "selected_dose": None, "care_applied": False, "care_performed": False}
+        if source_type == "care_evidence":
+            observations = raw.get("observations")
+            observations = observations if isinstance(observations, list) else []
+            shape = {"observations": [{"text": row["text"][:2000],
+                "horse_text": row.get("horse_text")[:200] if isinstance(row.get("horse_text"), str) else None,
+                "uncertainties": texts(row.get("uncertainties"))} for row in observations[:30]
+                if isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"].strip()]}
+        else:
+            items = raw.get("items")
+            items = items if isinstance(items, list) else []
+            shape = {"items": [{"source_ids": texts(row.get("source_ids"), 8), "stage": "preparation",
+                "questions": texts(row.get("questions"))} for row in items[:30] if isinstance(row, dict)],
+                **{key: texts(raw.get(key)) for key in ("conflicts", "ambiguities", "missing_information")}}
+        parsed[source_type] = {**shape, **boundary}
+        for action in ("care_plan_change", "administration", "care_completion", "assignment", "notification"):
+            if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
     if source_type == "health_observation":
         parsed["not_diagnosis"] = True
         if not isinstance(parsed.get("draft_health_observation"), dict):

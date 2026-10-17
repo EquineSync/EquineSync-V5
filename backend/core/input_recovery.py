@@ -32,6 +32,8 @@ SCHEMA_VERSION = 1
 AI_ROLES = {"admin", "barn_owner", "barn_manager", "trainer", "horse_owner"}
 CARE_ROLES = {"admin", "barn_manager", "groom", "trainer", "vet", "staff"}
 FIELDS = {
+    "ai_care_intake": {"sourceIds", "sourceVersion", "photoJobId", "photoVersion", "suppliedDetails", "pendingCreate", "jobId"},
+    "ai_care_review": {"clarifications", "pendingConfirmation"},
     "ai_invoice_preparation": {"preparationId", "scope", "sourceSelection", "edits", "selected", "pendingConfirmation", "issueDate", "dueDate"},
     "ai_workflow": {"workflowId", "title", "sources", "edits", "selectedUnitIds", "attempts"},
     "invoice_composer": {"form", "lines", "open", "pendingCreate"},
@@ -310,6 +312,9 @@ def validate_payload(adapter, payload, context=None):
         elif value is not None and not isinstance(value, (str, int, float, bool)):
             fail(422, "recovery_schema_invalid", "Recovery data must contain field values only.")
     walk(payload)
+    if adapter in {"ai_care_intake", "ai_care_review"}:
+        from core.recovery_ai_care import validate
+        validate(adapter, payload)
     if adapter == "ai_invoice_preparation":
         from core.recovery_ai_invoice import validate as validate_invoice_preparation
         validate_invoice_preparation(payload)
@@ -414,6 +419,10 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             or str(user.get("account_status") or "").strip().lower() in {"disabled", "deleted", "suspended"}
             or str(user.get("status") or "").strip().lower() in {"disabled", "deleted", "suspended"}):
         fail(403, "recovery_denied", "This recovery context is unavailable.")
+    if adapter in {"ai_care_intake", "ai_care_review"}:
+        from core.recovery_ai_care import authorize
+        await authorize(db, user, context)
+        return
     if adapter == "ai_invoice_preparation":
         from core.recovery_ai_invoice import authorize as authorize_invoice_preparation
         await authorize_invoice_preparation(db, user, context)
@@ -475,7 +484,7 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
         if adapter == "ai_review":
             from routes.ai_assistant import _output_version
             job = await db.ai_draft_jobs.find_one({"id": record, "user_id": user["id"], "barn_id": barn})
-            if not job:
+            if not job or job.get("source_type") == "care_checklist":
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
             current_version = _output_version(job)
             historical = current_version != context.get("source_version")
