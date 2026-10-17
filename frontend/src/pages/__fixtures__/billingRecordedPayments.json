@@ -1,0 +1,280 @@
+{
+  "partial_credit": {
+    "id": "partial-credit",
+    "barn_id": "barn-a",
+    "owner_id": "owner",
+    "owner_name": "Synthetic Alex",
+    "horse_name": "Synthetic Juniper",
+    "currency": "USD",
+    "status": "open",
+    "total": 695,
+    "due_date": "2026-11-02",
+    "issue_date": "2026-10-15",
+    "items": [],
+    "financial_ledger": {
+      "version": "invoice-allocation-ledger-v1",
+      "currency": "USD",
+      "issued_cents": 69500,
+      "entries": [
+        {
+          "id": "payment",
+          "kind": "external_payment",
+          "amount_cents": 10000,
+          "currency": "USD",
+          "evidence_reference": "payment"
+        },
+        {
+          "id": "credit",
+          "kind": "credit",
+          "amount_cents": 500,
+          "currency": "USD",
+          "evidence_reference": "credit"
+        }
+      ]
+    },
+    "financial_projection": {
+      "version": "invoice-financial-projection-v1",
+      "invoice_id": "partial-credit",
+      "issuer_kind": "facility",
+      "issuer_id": "barn-a",
+      "currency": "USD",
+      "issued_amount_cents": 69500,
+      "remaining_service_amount_cents": 59000,
+      "quote": {
+        "surface": "barn_invoices",
+        "proceeds_cents": 59000,
+        "platform_service_fee_cents": 2950,
+        "platform_service_fee_bps": 500,
+        "platform_service_fee_min_cents": 200,
+        "buyer_price_cents": 61950,
+        "ach_discount_cents": 1239,
+        "ach_price_cents": 60711,
+        "pricing_version": "fd39-fee-inclusive"
+      },
+      "state": "payable",
+      "collectable": true,
+      "collection_hold": null,
+      "payment_basis": "issuer_reviewed_allocation_ledger",
+      "settlement_status": null,
+      "recorded_refund_cents": 0,
+      "confirmed_refund_cents": null,
+      "recorded_payment_cents": 10000,
+      "recorded_credit_cents": 500,
+      "recorded_return_cents": 0,
+      "returned_payment_fee_due_cents": 0
+    }
+  },
+  "credit_paid": {
+    "id": "credit-paid",
+    "barn_id": "barn-a",
+    "owner_id": "owner",
+    "owner_name": "Synthetic Alex",
+    "horse_name": "Synthetic Juniper",
+    "currency": "USD",
+    "status": "paid",
+    "total": 695,
+    "due_date": "2026-11-02",
+    "issue_date": "2026-10-15",
+    "items": [],
+    "financial_ledger": {
+      "version": "invoice-allocation-ledger-v1",
+      "currency": "USD",
+      "issued_cents": 69500,
+      "entries": [
+        {
+          "id": "payment",
+          "kind": "external_payment",
+          "amount_cents": 10000,
+          "currency": "USD",
+          "evidence_reference": "payment"
+        },
+        {
+          "id": "credit",
+          "kind": "credit",
+          "amount_cents": 59500,
+          "currency": "USD",
+          "evidence_reference": "credit"
+        }
+      ]
+    },
+    "financial_projection": {
+      "version": "invoice-financial-projection-v1",
+      "invoice_id": "credit-paid",
+      "issuer_kind": "facility",
+      "issuer_id": "barn-a",
+      "currency": "USD",
+      "issued_amount_cents": 69500,
+      "remaining_service_amount_cents": 0,
+      "quote": null,
+      "state": "history",
+      "collectable": false,
+      "collection_hold": null,
+      "payment_basis": "issuer_reviewed_allocation_ledger",
+      "settlement_status": null,
+      "recorded_refund_cents": 0,
+      "confirmed_refund_cents": null,
+      "recorded_payment_cents": 10000,
+      "recorded_credit_cents": 59500,
+      "recorded_return_cents": 0,
+      "returned_payment_fee_due_cents": 0
+    }
+  },
+  "refund_return": {
+    "id": "refund-return",
+    "barn_id": "barn-a",
+    "owner_id": "owner",
+    "owner_name": "Synthetic Alex",
+    "horse_name": "Synthetic Juniper",
+    "currency": "USD",
+    "status": "open",
+    "total": 695,
+    "due_date": "2026-11-02",
+    "issue_date": "2026-10-15",
+    "items": [],
+    "financial_ledger": {
+      "version": "invoice-allocation-ledger-v1",
+      "currency": "USD",
+      "issued_cents": 69500,
+      "entries": [
+        {
+          "id": "payment",
+          "kind": "external_payment",
+          "amount_cents": 10000,
+          "currency": "USD",
+          "evidence_reference": "payment"
+        },
+        {
+          "id": "refund",
+          "kind": "external_refund",
+          "amount_cents": 2000,
+          "currency": "USD",
+          "evidence_reference": "refund",
+          "related_entry_id": "payment"
+        },
+        {
+          "id": "return",
+          "kind": "payment_returned",
+          "amount_cents": 1000,
+          "currency": "USD",
+          "evidence_reference": "return",
+          "related_entry_id": "payment"
+        }
+      ]
+    },
+    "financial_projection": {
+      "version": "invoice-financial-projection-v1",
+      "invoice_id": "refund-return",
+      "issuer_kind": "facility",
+      "issuer_id": "barn-a",
+      "currency": "USD",
+      "issued_amount_cents": 69500,
+      "remaining_service_amount_cents": 60500,
+      "quote": {
+        "surface": "barn_invoices",
+        "proceeds_cents": 60500,
+        "platform_service_fee_cents": 3025,
+        "platform_service_fee_bps": 500,
+        "platform_service_fee_min_cents": 200,
+        "buyer_price_cents": 63525,
+        "ach_discount_cents": 1270,
+        "ach_price_cents": 62255,
+        "pricing_version": "fd39-fee-inclusive"
+      },
+      "state": "payable",
+      "collectable": true,
+      "collection_hold": null,
+      "payment_basis": "issuer_reviewed_allocation_ledger",
+      "settlement_status": null,
+      "recorded_refund_cents": 2000,
+      "confirmed_refund_cents": null,
+      "recorded_payment_cents": 10000,
+      "recorded_credit_cents": 0,
+      "recorded_return_cents": 1000,
+      "returned_payment_fee_due_cents": 0
+    }
+  },
+  "zero_ledger": {
+    "id": "zero-ledger",
+    "barn_id": "barn-a",
+    "owner_id": "owner",
+    "owner_name": "Synthetic Alex",
+    "horse_name": "Synthetic Juniper",
+    "currency": "USD",
+    "status": "open",
+    "total": 695,
+    "due_date": "2026-11-02",
+    "issue_date": "2026-10-15",
+    "items": [],
+    "financial_ledger": {
+      "version": "invoice-allocation-ledger-v1",
+      "currency": "USD",
+      "issued_cents": 69500,
+      "entries": []
+    },
+    "financial_projection": {
+      "version": "invoice-financial-projection-v1",
+      "invoice_id": "zero-ledger",
+      "issuer_kind": "facility",
+      "issuer_id": "barn-a",
+      "currency": "USD",
+      "issued_amount_cents": 69500,
+      "remaining_service_amount_cents": 69500,
+      "quote": {
+        "surface": "barn_invoices",
+        "proceeds_cents": 69500,
+        "platform_service_fee_cents": 3475,
+        "platform_service_fee_bps": 500,
+        "platform_service_fee_min_cents": 200,
+        "buyer_price_cents": 72975,
+        "ach_discount_cents": 1459,
+        "ach_price_cents": 71516,
+        "pricing_version": "fd39-fee-inclusive"
+      },
+      "state": "payable",
+      "collectable": true,
+      "collection_hold": null,
+      "payment_basis": "issuer_reviewed_allocation_ledger",
+      "settlement_status": null,
+      "recorded_refund_cents": 0,
+      "confirmed_refund_cents": null,
+      "recorded_payment_cents": 0,
+      "recorded_credit_cents": 0,
+      "recorded_return_cents": 0,
+      "returned_payment_fee_due_cents": 0
+    }
+  },
+  "legacy_paid": {
+    "id": "legacy-paid",
+    "barn_id": "barn-a",
+    "owner_id": "owner",
+    "owner_name": "Synthetic Alex",
+    "horse_name": "Synthetic Juniper",
+    "currency": "USD",
+    "status": "paid",
+    "total": 695,
+    "due_date": "2026-11-02",
+    "issue_date": "2026-10-15",
+    "items": [],
+    "financial_projection": {
+      "version": "invoice-financial-projection-v1",
+      "invoice_id": "legacy-paid",
+      "issuer_kind": "facility",
+      "issuer_id": "barn-a",
+      "currency": "USD",
+      "issued_amount_cents": 69500,
+      "remaining_service_amount_cents": 0,
+      "quote": null,
+      "state": "history",
+      "collectable": false,
+      "collection_hold": null,
+      "payment_basis": "bookkeeping_record",
+      "settlement_status": null,
+      "recorded_refund_cents": 0,
+      "confirmed_refund_cents": null,
+      "recorded_payment_cents": null,
+      "recorded_credit_cents": null,
+      "recorded_return_cents": null,
+      "returned_payment_fee_due_cents": null
+    }
+  }
+}
