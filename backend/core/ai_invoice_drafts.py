@@ -39,6 +39,11 @@ def fail(code, message, status=409):
     raise HTTPException(status, {'code': code, 'message': message})
 
 
+def source_unavailable(exc):
+    return (exc.status_code == 404 and isinstance(exc.detail, dict)
+            and exc.detail.get('code') == 'ai_invoice_source_unavailable')
+
+
 def enabled():
     return os.getenv('AI_BILLING_DRAFTS_ENABLED', '').lower() in {'true', '1'}
 
@@ -423,10 +428,22 @@ class Bridge:
             try:
                 unit['current_evidence'] = await self.evidence(actor, row['scope'], unit['evidence']['kind'], unit['evidence']['id'])
                 unit['evidence_changed'] = unit['current_evidence']['version'] != unit['evidence']['version']
-            except HTTPException:
+            except HTTPException as exc:
+                if not source_unavailable(exc):
+                    raise  # Current actor, payer and subject authorization still applies.
                 unit['current_evidence'] = None
                 unit['evidence_changed'] = True
         return {'preparation': public}
+
+    async def pre_effect_evidence(self, actor, scope, kind, record_id):
+        # Source removal/reassignment is a known validation refusal before any
+        # adoption claim. Preserve authorization failures and storage uncertainty.
+        try:
+            return await self.evidence(actor, scope, kind, record_id)
+        except HTTPException as exc:
+            if not source_unavailable(exc):
+                raise
+            fail('ai_invoice_evidence_changed', 'Selected service evidence is no longer available in this payer or period. Review current evidence.')
 
     async def verify_generation(self, row):
         from routes.ai_assistant import _output_version
@@ -473,7 +490,7 @@ class Bridge:
             u = by_id.get(line.id)
             if not u or u['state'] in {'pending', 'completed', 'outcome_unknown'}:
                 fail('ai_invoice_unit_held', 'This unit cannot be changed. Check its receipt.')
-            e = await self.evidence(actor, row['scope'], u['evidence']['kind'], u['evidence']['id'])
+            e = await self.pre_effect_evidence(actor, row['scope'], u['evidence']['kind'], u['evidence']['id'])
             if e['version'] != line.source_version:
                 fail('ai_invoice_evidence_changed', 'Service, payer, rate or prior billing changed. Review the current evidence.')
             values = line.model_dump()
@@ -588,7 +605,7 @@ class Bridge:
             u = units.get(unit_id)
             if not u or u['state'] != 'reviewed' or u['reviewed_version'] != version:
                 fail('ai_invoice_selection_unreviewed', 'Confirm only the exact reviewed eligible units.')
-            e = await self.evidence(actor, row['scope'], u['evidence']['kind'], u['evidence']['id'])
+            e = await self.pre_effect_evidence(actor, row['scope'], u['evidence']['kind'], u['evidence']['id'])
             catalog = await self.db.invoice_quick_items.find_one(barn_filter(actor, {'id': u['review']['catalog_item_id']}), {'_id': 0}) if u['review'].get('catalog_item_id') else None
             if e['version'] != u['evidence']['version'] or e['flags'] or digest(catalog) != u['catalog_hash']:
                 fail('ai_invoice_evidence_changed', 'Selected evidence, rate, payer or prior billing changed. Review again.')
