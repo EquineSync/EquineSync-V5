@@ -60,6 +60,7 @@ from core import audit
 from core import barn_grants
 from core import provider_kyc as kyc
 from core import billing_access
+from core import invoice_notices
 from core import invoice_attachments
 from core import trainer_billing_authority as tba
 from core.billing_projection import enrich_invoices
@@ -468,7 +469,7 @@ async def resolve_catalog_lines(db, user, items: List[Dict[str, Any]]) -> List[D
 
 async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, event_type: str, event_id: str,
                                horse_id: Optional[str], actor: Dict[str, Any], new_id, source_kind: str,
-                               barn_name: Optional[str] = None) -> Dict[str, Any]:
+                               barn_name: Optional[str] = None, notice_attempt=None) -> Dict[str, Any]:
     """One path for telling an owner about the barn's billing: an inbox row,
     then email through the minor-safety chokepoint under the barn's name. Mail
     never blocks the caller; the outcome is returned for the staff toast."""
@@ -481,24 +482,31 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
     if source_kind == "barn_invoice":
         link += "?" + urlencode({"invoice_id": event_id, "facility_id": actor.get("barn_id") or "primary"})
     in_app = {"status": "created", "notification_id": notification_id}
-    try:
-        await db.notifications.insert_one({
+    notification = {
             "id": notification_id, "user_id": owner_id, "event_id": event_id,
             "event_type": event_type, "category": "billing",
             "title": title, "summary": summary,
             "link": link, "link_label": "View invoice" if source_kind == "barn_invoice" else "View billing",
             "task_id": None, "subject_horse_ids": [horse_id] if horse_id else [],
             "occurred_at": _iso(now), "read_at": None, "created_at": _iso(now),
-        })
-    except Exception:
-        in_app = {"status": "failed"}
-        logger.exception("barn billing in-app notice failed kind=%s id=%s", source_kind, event_id)
+        }
+    if notice_attempt:
+        in_app = await invoice_notices.inbox(db, notice_attempt, notification)
+    else:
+        try:
+            await db.notifications.insert_one(notification)
+        except Exception:
+            in_app = {"status": "unknown"}
+            logger.exception("barn billing in-app notice outcome unknown kind=%s id=%s", source_kind, event_id)
     # The synchronous mailer can confirm provider acceptance, never delivery.
     # Keep the legacy `emails` count, but count only accepted messages with a
     # provider receipt. Do not expose email addresses or provider error bodies.
     email = {"status": "not_attempted", "attempted": 0, "provider_accepted": 0,
              "delivered": 0, "failed": 0, "disabled": 0, "sandbox": 0,
              "unknown": 0, "held": 0, "outcomes": []}
+    if notice_attempt:
+        # Once dispatch begins, an interruption cannot prove email was absent.
+        await invoice_notices.channel(db, notice_attempt, 'email', {**email, 'status': 'unknown'})
     try:
         resolved = await resolve_delivery_recipients(
             db, channel="email", recipient_user_ids=[owner_id],
@@ -522,6 +530,7 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
             owner = await db.users.find_one({"id": d.get("user_id")}, {"_id": 0, "full_name": 1}) or {}
             result = await mailer_send(
                 d["address"], title, template="barn_invoice_notice",
+                preserve_ambiguity=True,
                 variables={"barn_name": barn_name, "title": title, "summary": summary,
                            "owner_name": owner.get("full_name") or "there",
                            "invoice_url": f"{base_url}{link}"},
@@ -548,7 +557,7 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
             "emails": email["provider_accepted"], "email": email}
 
 
-async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[str, Any], new_id) -> Dict[str, Any]:
+async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[str, Any], new_id, request_id=None) -> Dict[str, Any]:
     """Founder notes, 30 Sep 2026: sending an invoice tells the owner. Shared
     by Send on the staff form and the monthly recurring run."""
     if invoice.get("payer_assignment_id"):
@@ -577,14 +586,16 @@ async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[
         summary = "No remaining service balance. Open My bills to view this invoice."
     else:
         summary = "Payment amount requires issuer review. Open My bills to view this invoice."
+    attempt, fresh = await invoice_notices.begin(db, invoice, actor, request_id or f"recurring:{invoice['id']}")
+    if not fresh:
+        return attempt.get('original_delivery') or invoice_notices.projection(attempt)
     delivery = await notify_owner_billing(
         db, owner_id=invoice.get("owner_id"), title=title, summary=summary, event_type="barn_invoice.sent",
         event_id=invoice["id"], horse_id=invoice.get("horse_id"), actor=actor, new_id=new_id,
-        source_kind="barn_invoice", barn_name=barn_name)
-    delivery["attempted_at"] = _iso(_now_utc())
+        source_kind="barn_invoice", barn_name=barn_name, notice_attempt=attempt)
+    delivery = await invoice_notices.finish(db, attempt, delivery["email"])
     # Recurring invoices use this helper too. Their channel outcomes must not
     # disappear just because the monthly run only returns generation counts.
-    await db.invoices.update_one({"id": invoice["id"]}, {"$set": {"last_delivery": delivery}})
     return delivery
 
 
@@ -613,8 +624,15 @@ def invoice_delivery_state(inv: Dict[str, Any]) -> str:
         return "viewed"
     if inv.get("sent_at"):
         receipt = inv.get("last_delivery")
-        if receipt and not receipt.get("inbox") and not receipt.get("emails"):
-            return "notification_unknown" if receipt.get("email", {}).get("unknown") else "notification_failed"
+        if not receipt:
+            return "notification_unknown"
+        states = {receipt.get('in_app', {}).get('status'), receipt.get('email', {}).get('status')}
+        if 'pending' in states:
+            return 'notification_pending'
+        if 'unknown' in states or receipt.get('email', {}).get('unknown'):
+            return 'notification_unknown'
+        if not receipt.get("inbox") and not receipt.get("emails"):
+            return "notification_failed"
         return "sent"
     return "open"
 
@@ -986,8 +1004,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             out.append(r)
         return await enrich_invoices(db, out)
 
-    async def _notify_owner_barn_invoice(invoice: Dict[str, Any], *, actor: Dict[str, Any]) -> Dict[str, Any]:
-        return await notify_owner_barn_invoice(db, invoice, actor=actor, new_id=new_id)
+    async def _notify_owner_barn_invoice(invoice: Dict[str, Any], *, actor: Dict[str, Any], request_id=None) -> Dict[str, Any]:
+        return await notify_owner_barn_invoice(db, invoice, actor=actor, new_id=new_id, request_id=request_id)
 
     @router.post("/invoices/{invoice_id}/send")
     async def send_invoice(invoice_id: str, request: Request, body: SendInvoiceIn = SendInvoiceIn(),
@@ -1093,9 +1111,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await attempts.update_one({"_id": attempt_key}, {"$set": {"status": "rejected", "detail": detail}})
             raise HTTPException(409, detail)
         invoice = {**existing, **update}
-        delivery = await _notify_owner_barn_invoice(invoice, actor=user)
-        delivery.update(request_id=request_id, attempted_at=_iso(now))
-        await db.invoices.update_one({"id": invoice_id}, {"$set": {"last_delivery": delivery}})
+        delivery = await _notify_owner_barn_invoice(invoice, actor=user, request_id=request_id)
+        delivery.setdefault("request_id", request_id)
+        # The channel ledger publishes current state. This original response
+        # must not overwrite a concurrent inbox repair with its older snapshot.
         invoice["last_delivery"] = delivery
         response = {**clean(invoice), "delivery": delivery, "delivery_state": invoice_delivery_state(invoice)}
         # The durable receipt is primary. Auxiliary audit availability cannot
@@ -1114,6 +1133,35 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         except Exception:
             logger.exception("invoice send audit unavailable invoice_id=%s", invoice_id)
         return response
+
+    @router.post("/invoices/{invoice_id}/notifications/inbox/reconcile")
+    async def reconcile_invoice_inbox(invoice_id: str, body: dict, user=Depends(get_current_user)):
+        billing_access.require_not_minor(user)
+        if user.get('role') not in _FEE_PREVIEW_STAFF_ROLES or user.get('disabled') or user.get('account_status') in {'disabled', 'suspended', 'deleted'}:
+            raise HTTPException(403, 'Invoice issuer access required')
+        request_id = body.get('request_id')
+        if set(body) != {'request_id'} or not isinstance(request_id, str) or not 1 <= len(request_id) <= 200:
+            raise HTTPException(422, 'An exact original notice request is required')
+        invoice = await _load_facility_invoice(barn_filter(user, {'id': invoice_id}))
+        if not invoice:
+            raise HTTPException(404, 'Invoice not found')
+        attempt = await db.invoice_notice_attempts.find_one({'_id': invoice_notices.key(user.get('barn_id') or 'primary', invoice_id, request_id)})
+        if not attempt or attempt.get('protocol') != invoice_notices.PROTOCOL:
+            raise HTTPException(409, 'Legacy notice has no safely repeatable inbox identity')
+        if (invoice.get('status') not in {'open', 'overdue'} or not invoice.get('sent_at')
+                or invoice.get('last_delivery', {}).get('request_id') != request_id
+                or any(invoice.get(k) != v for k, v in attempt['binding'].items())):
+            raise HTTPException(409, 'Invoice or recipient changed; inbox repair is held')
+        if invoice.get('payer_assignment_id'):
+            br.require_issuer(user)
+            await br.resolve_assignment(db, user, invoice)
+        else:
+            recipient = await br.require_adult(db, user, invoice.get('owner_id'))
+            if recipient.get('role') not in billing_access.PAYER_ROLES:
+                raise HTTPException(409, 'Current adult payer responsibility is required')
+        delivery = await invoice_notices.repair(db, attempt, user)
+        return {'invoice_id': invoice_id, 'request_id': request_id, 'delivery': delivery,
+                'email_attempted_by_reconciliation': False}
 
     async def _attachment_invoice(invoice_id, user, *, issuer_only=False):
         billing_access.require_not_minor(user)

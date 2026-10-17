@@ -72,8 +72,11 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
 
 
 def _project(doc: Dict[str, Any], projection: Dict[str, Any] | None) -> Dict[str, Any]:
-    if not projection or projection == {"_id": 0}:
-        return {k: v for k, v in doc.items() if k != "_id"}
+    from copy import deepcopy
+    if not projection:
+        return deepcopy(doc)
+    if projection == {"_id": 0}:
+        return deepcopy({k: v for k, v in doc.items() if k != "_id"})
     included = {k for k, v in projection.items() if v and k != "_id"}
     return {k: doc.get(k) for k in included if k in doc}
 
@@ -108,7 +111,11 @@ class _Cursor:
 
 def _apply(row: Dict[str, Any], update: Dict[str, Any]) -> None:
     for key, value in (update or {}).get("$set", {}).items():
-        row[key] = value
+        target = row
+        parts = key.split('.')
+        for part in parts[:-1]:
+            target = target.setdefault(part, {})
+        target[parts[-1]] = value
     for key, value in (update or {}).get("$inc", {}).items():
         row[key] = (row.get(key) or 0) + value
     for key, value in (update or {}).get("$push", {}).items():
@@ -119,7 +126,7 @@ class _Collection:
     def __init__(self, rows=None):
         self.rows = list(rows or [])
 
-    async def find_one(self, query, projection=None):
+    async def find_one(self, query, projection=None, **kwargs):
         for row in self.rows:
             if _matches(row, query or {}):
                 return _project(row, projection)
@@ -128,10 +135,13 @@ class _Collection:
     def find(self, query=None, projection=None):
         return _Cursor([row for row in self.rows if _matches(row, query or {})], projection)
 
-    async def insert_one(self, doc):
+    async def insert_one(self, doc, **kwargs):
+        if '_id' in doc and any(row.get('_id') == doc['_id'] for row in self.rows):
+            from pymongo.errors import DuplicateKeyError
+            raise DuplicateKeyError('duplicate mandatory Mongo identity')
         self.rows.append(dict(doc))
 
-    async def update_one(self, query, update, upsert=False):
+    async def update_one(self, query, update, upsert=False, **kwargs):
         for row in self.rows:
             if _matches(row, query or {}):
                 _apply(row, update)
@@ -919,7 +929,7 @@ def test_send_opens_a_draft_notifies_the_owner_and_viewed_marks_it(monkeypatch):
     import routes.billing as billing_module
     async def fake_send(address, subject, template=None, variables=None, **_):
         sent.append({"to": address, "subject": subject, "template": template, "vars": variables})
-        return {"ok": True}
+        return {"status": "sent", "id": "synthetic-accepted-not-delivered", "dev": False}
     monkeypatch.setattr(billing_module, "mailer_send", fake_send)
     staff, _ = _billing_client(_admin(), db)
     draft = staff.post("/api/invoices", json=_invoice_body(status="draft", issue_date="2026-09-25")).json()
