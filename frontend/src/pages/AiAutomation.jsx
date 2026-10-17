@@ -10,6 +10,7 @@ import OfficialRecordsSection from "../components/OfficialRecordsSection";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { useAuth } from "../context/AuthContext";
+import AiOriginalSource from "../components/AiOriginalSource";
 import AiHistoricalDraftReview from "../components/AiHistoricalDraftReview";
 import AiWorkflowPanel from "../components/AiWorkflowPanel";
 import AiProviderPersistence, { AiPersistenceDisclosure } from "../components/AiProviderPersistence";
@@ -475,6 +476,7 @@ function AiWorkspace({ recoveryUser }) {
   const generation = useRef(0);
   useEffect(() => () => { generation.current += 1; }, []);
   const [jobs, setJobs] = useState([]);
+  const [sourceAccessLocks, setSourceAccessLocks] = useState({});
   const [workflowRecordRevision, setWorkflowRecordRevision] = useState(0);
   const [historicalDrafts, setHistoricalDrafts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -1155,6 +1157,7 @@ function AiWorkspace({ recoveryUser }) {
                 }}
                 onLock={() => {
                   generation.current += 1;
+                  setSourceAccessLocks((old) => ({ ...old, [job.id]: true }));
                   creatingRequest.current = false; setCreating(false);
                   savingRequests.current.clear(); setSavingOfficialId(null); setReviewingId(null);
                   const prefix = `${job.id}:`;
@@ -1183,6 +1186,9 @@ function AiWorkspace({ recoveryUser }) {
                 <div>Source: <span className="text-equine-ink font-semibold">AI draft</span></div>
                 <div>Review: <span className="text-equine-ink font-semibold">{job.save_reconciliation ? "Reconciliation needed" : job.review_status === "pending_review" ? hasUsableReviewOutput(job) ? "Required" : ["running", "extraction_outcome_unknown"].includes(job.status) ? "Awaiting outcome" : "Unavailable" : job.review_status === "rejected" ? "Rejected" : ["official_saved", "approved_no_save"].includes(job.review_status) ? "Completed" : "Unavailable"}</span></div>
               </div>
+              <AiOriginalSource jobId={job.id} source={job.source} sourceType={job.source_type}
+                authorized={Boolean(recoveryUser?.id)} locked={Boolean(sourceAccessLocks[job.id])}
+                contextKey={JSON.stringify([recoveryUser?.id, activeBarn?.get?.() || recoveryUser?.barn_id || recoveryUser?.primary_barn_id, recoveryUser?.role, job.output_version])} />
               <AiExtractionFailure job={job} />
               <AiProviderPersistence job={job} onUpdated={(current) => setJobs((previous) => previous.map((item) => item.id === current.id ? current : item))} />
               {saveErrors[job.id] && (
