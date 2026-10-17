@@ -31,7 +31,10 @@ export const InvoiceLineItems = ({ invoiceId, lines, showSources = false }) => {
               data-testid={`invoice-line-${invoiceId}-${n}`}
               className="border-t border-equine-hairline"
             >
-              <td className="px-3 py-2 text-equine-ink">{li.label}{showSources && li.sourceLabel && <div className="text-[11.5px] text-equine-inkMuted">{li.sourceLabel}</div>}</td>
+              <td className="px-3 py-2 text-equine-ink">{li.label}
+                <div className="text-[11.5px] text-equine-inkMuted">{li.servicePeriodText || "Service dates not provided"}</div>
+                {showSources && li.sourceLabel && <div className="text-[11.5px] text-equine-inkMuted">{li.sourceLabel}</div>}
+              </td>
               <td className="px-3 py-2 text-right text-equine-inkMuted">{li.quantity ?? "—"}</td>
               <td className="px-3 py-2 text-right text-equine-inkMuted">
                 {li.unitAmount != null ? money(li.unitAmount) : "—"}
