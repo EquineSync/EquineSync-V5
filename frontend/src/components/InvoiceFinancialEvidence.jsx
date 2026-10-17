@@ -62,7 +62,7 @@ export default function InvoiceFinancialEvidence({ invoiceId, contextKey, captur
   };
   const data = currentView?.data;
   if (locked) return null;
-  return <section className="border rounded p-3 my-3" aria-label="Invoice audit evidence">
+  return <section className="border rounded p-3 my-3 break-words" aria-label="Invoice audit evidence">
     <h4>Invoice audit evidence</h4>
     <p>Review recorded actions and their source references. Historical gaps remain visible; processor confirmation and externally recorded payments retain their separate evidence.</p>
     <button type="button" disabled={pending.current || currentView?.denied} onClick={() => read(false)}>Load invoice evidence</button>{" "}
