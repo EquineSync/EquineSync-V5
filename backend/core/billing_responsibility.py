@@ -151,7 +151,7 @@ async def personal_invoices(db, user):
 
 
 async def capabilities(db, user):
-    empty = {'manage_invoices': False, 'manage_responsibilities': False, 'my_bills': False, 'review_responsibility': False, 'trainer_agreements': False, 'historical_bills': False}
+    empty = {'draft_invoices': False, 'manage_invoices': False, 'manage_responsibilities': False, 'my_bills': False, 'review_responsibility': False, 'trainer_agreements': False, 'historical_bills': False}
     if billing_access.is_minor_account(user):
         return empty
     pending = await db[COLLECTION].find_one(barn_filter(user, {'payer_user_id': user['id'], 'status': 'pending'}), {'_id': 0, 'id': 1})
@@ -170,7 +170,9 @@ async def capabilities(db, user):
         history = []
     from core.trainer_billing_authority import can_discover_workspace
     trainer_bill = await db.invoices.find_one(barn_filter(user, {'owner_id': user['id'], 'issuer_kind': 'trainer_program', 'status': {'$ne': 'draft'}}), {'_id': 0, 'id': 1}) if adult else None
-    return {'manage_invoices': user.get('role') in billing_access.STAFF_ROLES,
+    from core.billing_draft_preparation import available as draft_available
+    return {'draft_invoices': await draft_available(db, user),
+            'manage_invoices': user.get('role') in billing_access.STAFF_ROLES,
             'manage_responsibilities': user.get('role') in ISSUER_ROLES,
             'my_bills': user.get('role') in billing_access.PAYER_ROLES or (adult and (any(_active(r) for r in active) or bool(provider_bill) or bool(purchase) or bool(trainer_bill))),
             'review_responsibility': adult and bool(pending),
@@ -178,23 +180,34 @@ async def capabilities(db, user):
             'trainer_agreements': await can_discover_workspace(db, user)}
 
 
-async def payer_choices(db, user):
+async def payer_choices(db, user, *, draft_only=False):
     billing_access.require_not_minor(user)
-    if user.get('role') not in billing_access.STAFF_ROLES:
+    if draft_only:
+        from core.billing_draft_preparation import require as require_draft
+        await require_draft(db, user)
+    elif user.get('role') not in billing_access.STAFF_ROLES:
         raise HTTPException(403, 'Barn staff only')
     users = await adult_members(db, user)
     names = {r['id']: r for r in users}
     rows = [{k: r.get(k) for k in ('id', 'full_name', 'email', 'role')} for r in users
             if r.get('role') in billing_access.PAYER_ROLES]
-    if user.get('role') in ISSUER_ROLES:
+    if draft_only or user.get('role') in ISSUER_ROLES:
         assignments = await db[COLLECTION].find(barn_filter(user, {'status': 'active'}), {'_id': 0}).to_list(length=None)
         for row in assignments:
             payer = names.get(row['payer_user_id'])
             if not _active(row) or not payer:
                 continue
+            if draft_only:
+                binding = {"owner_id": payer["id"], "payer_assignment_id": row["id"],
+                    "payer_assignment_version": row["version"], "billing_agreement_id": row["source_reference"],
+                    **{field: row.get(field) for field in SUBJECT_FIELDS}}
+                try:
+                    await resolve_assignment(db, user, binding)
+                except HTTPException:
+                    continue
             rows.append({**{k: payer.get(k) for k in ('id', 'full_name', 'email', 'role')},
                          'payer_user_id': payer['id'], 'payer_assignment_id': row['id'], 'payer_assignment_version': row['version'],
                          **{field: row.get(field) for field in SUBJECT_FIELDS},
                          'billing_agreement_id': row['source_reference'], 'reviewed_terms': row['reviewed_terms'],
                          'effective_from': row['effective_from'], 'effective_through': row.get('effective_through')})
-    return rows
+    return [{k: v for k, v in row.items() if k not in {'email', 'reviewed_terms'}} for row in rows] if draft_only else rows

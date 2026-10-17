@@ -21,6 +21,7 @@ function GrantRow({ grant, me, canEnd, onAct }) {
       <div className="text-[13.5px] text-equine-platinum/85">
         {grant.kind === "lesson_cover"
           ? <>{grant.grantee_name} may cover {grant.grantor_name}'s lessons</>
+          : grant.kind === "invoice_draft_preparation" ? <>{grant.grantee_name} may prepare invoice drafts only (named by {grant.grantor_name}); no Send or financial authority</>
           : <>{grant.grantee_name} may void, refund and credit the facility's invoices (named by {grant.grantor_name})</>}
       </div>
       <div className="flex items-center gap-2">
@@ -43,8 +44,9 @@ export default function BarnGrantsCard({ user, className = "" }) {
   const [data, setData] = useState(null);
   const [invoiceTrainer, setInvoiceTrainer] = useState("");
   const [coverTrainer, setCoverTrainer] = useState("");
-  const editor = useCareEditor({ name: "access_barn", subjectId: null, form: { invoiceTrainer, coverTrainer },
-    setForm: saved => { setInvoiceTrainer(saved.invoiceTrainer || ""); setCoverTrainer(saved.coverTrainer || ""); },
+  const [draftStaff, setDraftStaff] = useState("");
+  const editor = useCareEditor({ name: "access_barn", subjectId: null, form: { invoiceTrainer, coverTrainer, draftStaff },
+    setForm: saved => { setInvoiceTrainer(saved.invoiceTrainer || ""); setCoverTrainer(saved.coverTrainer || ""); setDraftStaff(saved.draftStaff || ""); },
     label: "Barn privileges", onSuccess: () => load(), onLock: () => setData(null) });
   const read = editor.read;
   const load = useCallback(() => read("/barn-grants").then((r) => setData(r.data)).catch(() => setData(null)), [read]);
@@ -82,6 +84,20 @@ export default function BarnGrantsCard({ user, className = "" }) {
           </div>
         )}
         {data.invoice_authority.map((g) => <GrantRow key={g.id} grant={g} me={me} canEnd={canEndInvoice} onAct={act} />)}
+      </div>
+
+      <div className="mt-6" data-testid="barn-grants-draft">
+        <div className="text-equine-ivory text-[15px]">Invoice draft preparation</div>
+        <p className="text-equine-silver/70 text-[13px] mt-1">A named staff member may prepare their own invoice drafts. This does not permit Send, refunds, credits, payments or payout management.</p>
+        {data.can_grant_invoice_draft_preparation && <div className="mt-3 flex gap-2 flex-wrap items-end">
+          <label className="block flex-1 min-w-[220px]"><div className="label-eyebrow mb-1.5">Staff member preparing drafts</div>
+            <select disabled={editor.busy || editor.pending || editor.locked} value={draftStaff} onChange={(e) => setDraftStaff(e.target.value)} className={input} data-testid="barn-grants-draft-staff">
+              <option value="">Choose a person…</option>
+              {(data.staff || []).map((person) => <option key={person.id} value={person.id}>{person.full_name}</option>)}
+            </select></label>
+          <button type="button" disabled={!draftStaff || editor.disabled} onClick={() => post("draft", { trainer_user_id: draftStaff }, "Draft preparation granted")} className="btn-primary disabled:opacity-40" data-testid="barn-grants-draft-grant">Grant draft preparation</button>
+        </div>}
+        {(data.invoice_draft_preparation || []).map((grant) => <GrantRow key={grant.id} grant={grant} me={me} canEnd={() => data.can_grant_invoice_draft_preparation === true} onAct={act} />)}
       </div>
 
       <div className="mt-6" data-testid="barn-grants-cover">

@@ -66,3 +66,26 @@ test("an owner turns a sharing group on; an account with no horses sees no card"
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   expect(container.querySelector('[data-testid="horse-sharing-card"]')).toBeNull();
 });
+
+test("management explicitly grants draft preparation separately and retains the selection privately", async () => {
+  api.get.mockResolvedValue({ data: { invoice_authority: [], lesson_cover: [], invoice_draft_preparation: [], trainers: [], staff: [{ id: "staff-1", full_name: "Morgan" }], can_grant_invoice_draft_preparation: true } });
+  render(<BarnGrantsCard user={{ id: "manager", role: "barn_manager" }} />);
+  await userEvent.selectOptions(await screen.findByTestId("barn-grants-draft-staff"), "staff-1");
+  expect(mockAccessForms.access_barn.form.draftStaff).toBe("staff-1");
+  await userEvent.click(screen.getByTestId("barn-grants-draft-grant"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("draft", { trainer_user_id: "staff-1" }));
+  expect(screen.getByTestId("barn-grants-draft")).toHaveTextContent("does not permit Send");
+  expect(screen.queryByTestId("barn-grants-invoice-grant")).not.toBeInTheDocument();
+});
+
+test("only management can end an active draft-preparation grant", async () => {
+  const data = { invoice_authority: [], lesson_cover: [], trainers: [], invoice_draft_preparation: [{ id: "draft-grant", kind: "invoice_draft_preparation", status: "active", grantee_user_id: "staff", grantee_name: "Morgan", grantor_name: "Manager" }], can_grant_invoice_draft_preparation: false };
+  api.get.mockResolvedValue({ data });
+  const result = render(<BarnGrantsCard user={{ id: "staff", role: "groom" }} />);
+  expect(await screen.findByTestId("barn-grant-draft-grant")).toHaveTextContent("prepare invoice drafts only");
+  expect(screen.queryByTestId("barn-grant-revoke-draft-grant")).not.toBeInTheDocument();
+  result.unmount(); api.get.mockResolvedValue({ data: { ...data, can_grant_invoice_draft_preparation: true } });
+  render(<BarnGrantsCard user={{ id: "manager", role: "barn_manager" }} />);
+  await userEvent.click(await screen.findByTestId("barn-grant-revoke-draft-grant"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("revoke", { grant_id: "draft-grant" }));
+});

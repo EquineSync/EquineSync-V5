@@ -450,7 +450,12 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
         from core.billing_responsibility import require_issuer
         require_issuer(user)
     elif adapter.startswith("invoice_"):
-        if billing_access.billing_access(user) != "staff":
+        if adapter == "invoice_composer" and user.get("role") not in billing_access.STAFF_ROLES:
+            from core.billing_draft_preparation import require as require_draft
+            await require_draft(db, user)
+            if any(context.get(k) is not None for k in ("subject_id", "record_id", "source_version")):
+                fail(403, "recovery_denied", "Draft preparation uses only the private invoice composer.")
+        elif billing_access.billing_access(user) != "staff":
             fail(403, "recovery_denied", "This recovery context is unavailable.")
         if adapter == "invoice_send_date":
             invoice = await db.invoices.find_one({"id": subject, "barn_id": barn})

@@ -331,7 +331,7 @@ const validPayerChoices = (data) => Array.isArray(data) && data.every((payer) =>
     Number.isSafeInteger(payer.payer_assignment_version) && payer.payer_assignment_version > 0))) &&
   new Set(data.map(payerKey)).size === data.length;
 
-function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
+export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, draftOnly = false, draftScope = null, onAccessDenied }) {
   const user = useAuth()?.user;
   const [open, setOpen] = useState(false);
   const [payers, setPayers] = useState([]);
@@ -350,10 +350,14 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
   const attachmentRefs = form.attachment_refs || [];
   const changeAttachments = useCallback((change) => setForm((previous) => ({ ...previous,
     attachment_refs: change(previous.attachment_refs || []) })), []);
-  const attachmentsReady = attachmentRefs.length === 0 || (fileStatus.ready && !fileStatus.busy &&
+  const attachmentsReady = attachmentRefs.length === 0 || (!draftOnly && fileStatus.ready && !fileStatus.busy &&
     attachmentRefs.every((ref) => ref.private_draft_id === fileStatus.draftId && fileStatus.files.some((file) =>
       file.attachment_id === ref.private_attachment_id && file.state === "ready")));
   const pendingCreateRef = useRef(null);
+  const draftArgs = draftOnly && draftScope ? [draftScope.requestConfig] : [];
+  const captureDraft = () => draftOnly && draftScope ? draftScope.capture() : () => true;
+  const denyDraft = (failure) => { if (draftOnly && [401, 403].includes(failure?.response?.status)) onAccessDenied?.(); };
+
   const recoveryValue = useMemo(() => ({ form, lines, open, pendingCreate }), [form, lines, open, pendingCreate]);
   const recovery = useProtectedDraft({ adapter: "invoice_composer", value: recoveryValue, resetToken: recoveryEpoch,
     onRestore: (value) => {
@@ -361,28 +365,35 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
       if (Array.isArray(value.lines)) setLines(value.lines);
       setPendingCreate(value.pendingCreate || null); pendingCreateRef.current = value.pendingCreate || null;
       setOpen(true);
-    }, onLock: () => { setForm(emptyInvoiceForm()); setLines([emptyLine(true)]); setPendingCreate(null); pendingCreateRef.current = null; setOpen(false); }, label: "Invoice", onSubmit: () => submit("draft"), onDiscard: () => reset() });
+    }, onLock: () => { setForm(emptyInvoiceForm()); setLines([emptyLine(true)]); setPendingCreate(null); pendingCreateRef.current = null; setOpen(false); if (draftOnly) draftScope?.lock(); }, label: "Invoice", onSubmit: () => submit("draft"), onDiscard: () => reset() });
 
   const loadQuick = () => api.get("/invoices/quick-items").then((r) => setQuickItems(Array.isArray(r.data) ? r.data : [])).catch(() => setQuickItems([]));
   useEffect(() => {
     let current = true;
-    setPayers([]);
+    const scopeCurrent = captureDraft();
+    setPayers([]); setHorses([]); setQuickItems([]);
     setPayerStatus(open ? "loading" : "idle");
     if (open) {
-      api.get("/invoices/payers").then(({ data }) => {
-        if (!current) return;
-        if (!validPayerChoices(data)) { setPayerStatus("error"); return; }
-        setPayers(data);
+      api.get(draftOnly ? "/billing/drafts/options" : "/invoices/payers", ...draftArgs).then(({ data }) => {
+        if (!current || !scopeCurrent()) return;
+        const choices = draftOnly ? data?.payers : data;
+        if (!validPayerChoices(choices) || (draftOnly && (!Array.isArray(data?.horses) || !Array.isArray(data?.quick_items)))) { setPayerStatus("error"); return; }
+        setPayers(choices);
+        if (draftOnly) { setHorses(data.horses); setQuickItems(data.quick_items); }
         setPayerStatus("ready");
-      }).catch(() => { if (current) setPayerStatus("error"); });
+      }).catch((failure) => { if (current && scopeCurrent()) { setPayerStatus("error"); denyDraft(failure); } });
     }
     return () => { current = false; };
-  }, [open, catalogVersion, payerRetry, user?.id, user?.barn_id]);
+    // The dedicated workspace remounts on actor/facility/capability changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, catalogVersion, payerRetry, user?.id, user?.barn_id, draftOnly]);
   useEffect(() => {
-    if (!open) return;
-    api.get("/horses").then((r) => setHorses(Array.isArray(r.data) ? r.data : [])).catch(() => setHorses([]));
-    loadQuick();
-  }, [open, catalogVersion]);
+    if (!open || draftOnly) return;
+    let current = true;
+    api.get("/horses").then((r) => { if (current) setHorses(Array.isArray(r.data) ? r.data : []); }).catch(() => { if (current) setHorses([]); });
+    api.get("/invoices/quick-items").then((r) => { if (current) setQuickItems(Array.isArray(r.data) ? r.data : []); }).catch(() => { if (current) setQuickItems([]); });
+    return () => { current = false; };
+  }, [open, catalogVersion, draftOnly]);
 
   const ownerHorses = horses.filter((h) => form.payer_assignment_id ? h.id === form.horse_id : !form.owner_id || h.owner_id === form.owner_id || h.primary_owner_id === form.owner_id || (h.owner_user_ids || []).includes(form.owner_id));
   const lineResults = lines.map(validateInvoiceDraftLine);
@@ -414,9 +425,12 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
 
   const reset = () => { setPendingCreate(null); pendingCreateRef.current = null; setRecoveryEpoch((n) => n + 1); setForm(emptyInvoiceForm()); setLines([emptyLine(true)]); setShowLineErrors(false); setOpen(false); };
 
-  const finishCreated = async (created, mode) => {
-    await recovery.complete(); reset(); onCreated();
-    if (mode === "send") {
+  const finishCreated = async (created, mode, current = () => true) => {
+    if (!current()) return false;
+    await recovery.complete();
+    if (!current()) return false;
+    reset(); onCreated();
+    if (mode === "send" && !draftOnly) {
       if (attachmentRefs.length && !invoiceAttachmentList(created.attachments)?.length) {
         toast.warning("The draft was saved. Refresh its attachments before reviewing and sending; nothing was sent.");
         return true;
@@ -430,21 +444,27 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
   const reconcileCreation = async () => {
     const attempt = pendingCreateRef.current;
     if (!attempt) return false;
+    const current = captureDraft();
+    if (!current()) return false;
     setSaving(true); setError(null);
     try {
-      const { data } = await api.get(`/invoices/create-receipts/${encodeURIComponent(attempt.request_id)}`);
-      if (data.state === "complete" && data.invoice) return await finishCreated(data.invoice, "draft");
+      const { data } = await api.get(`/invoices/create-receipts/${encodeURIComponent(attempt.request_id)}`, ...draftArgs);
+      if (!current()) return false;
+      if (data.state === "complete" && data.invoice) return await finishCreated(data.invoice, "draft", current);
       setError("The creation outcome is still pending. Keep this request for reconciliation; another invoice has not been created.");
-    } catch {
-      setError("The creation outcome cannot yet be confirmed. Check this same request again before creating another invoice.");
-    } finally { setSaving(false); }
+    } catch (failure) {
+      if (current()) { setError("The creation outcome cannot yet be confirmed. Check this same request again before creating another invoice."); denyDraft(failure); }
+    } finally { if (current()) setSaving(false); }
     return false;
   };
   const submit = async (mode) => {
+    if (draftOnly) mode = "draft";
+    const current = captureDraft();
+    if (!current()) return false;
     if (pendingCreateRef.current) return reconcileCreation();
     if (!recovery.ready || saving || fileStatus.busy) return false;
     if (!payersAvailable || missingPayerSelection) { setError("Choose an available payer after the eligible payer list loads. Your invoice inputs have not been changed."); return false; }
-    if (!attachmentsReady) { setError("Wait for every selected file to be privately saved before saving the invoice."); return false; }
+    if (!attachmentsReady) { setError(draftOnly ? "This retained input includes attachments that draft preparation cannot share. Keep it private and return to an authorized issuer for review." : "Wait for every selected file to be privately saved before saving the invoice."); return false; }
     setShowLineErrors(true);
     if ([defaultServicePeriod, ...lineServicePeriods].some((period) => Object.keys(period.errors).length)) {
       setError("Correct the service dates below before saving. Your dates and invoice lines have been kept.");
@@ -476,17 +496,20 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
       // Keep the command identity private before the POST. An uncertain result
       // is only reconciled; recovery never creates or sends an invoice itself.
       await recovery.preserve({ form, lines, open: true, pendingCreate: attempt });
+      if (!current()) return false;
       submitted = true;
-      const { data: created } = await api.post("/invoices", { ...body, request_id: attempt.request_id });
-      return await finishCreated(created, mode);
+      const { data: created } = await api.post("/invoices", { ...body, request_id: attempt.request_id }, ...draftArgs);
+      return await finishCreated(created, mode, current);
     } catch (err) {
+      if (!current()) return false;
+      denyDraft(err);
       const detail = err?.response?.data?.detail;
       const status = err?.response?.status;
       if (!submitted || (status && status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429)) {
         pendingCreateRef.current = null; setPendingCreate(null);
       }
       setError(typeof detail === "string" ? detail : Array.isArray(detail) ? detail.map((e) => e.msg).join(" ") : !submitted ? (err.message || "Private recovery is unavailable. The invoice was not submitted.") : "Could not save the invoice.");
-    } finally { setSaving(false); }
+    } finally { if (current()) setSaving(false); }
     return false;
   };
 
@@ -496,7 +519,7 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
     <div className="mb-8" data-testid="new-invoice">
       <button type="button" onClick={() => open ? recovery.guardLeave(() => setOpen(false)) : setOpen(true)} className="btn-secondary text-[12.5px]" data-testid="new-invoice-toggle">{open ? "Close" : "New invoice"}</button>
       {open && (
-        <form noValidate onSubmit={(e) => { e.preventDefault(); submit("send"); }} className="mt-4 grid grid-cols-1 md:grid-cols-4 gap-3 rounded-xl border border-equine-hairline p-4" data-testid="new-invoice-form">
+        <form noValidate onSubmit={(e) => { e.preventDefault(); submit(draftOnly ? "draft" : "send"); }} className="mt-4 grid grid-cols-1 md:grid-cols-4 gap-3 rounded-xl border border-equine-hairline p-4" data-testid="new-invoice-form">
           <RecoveryStatus recovery={recovery} className="md:col-span-4" />
           {pendingCreate && <div role="alert" className="md:col-span-4 rounded-lg border border-equine-hairline p-3 text-sm">This invoice submission needs confirmation. Checking it will not create or send another invoice.
             <button type="button" disabled={saving} className="btn-secondary ml-2" onClick={reconcileCreation}>Check invoice creation</button>
@@ -547,7 +570,10 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
           </div>
           </fieldset>
           <div className="md:col-span-2 flex items-end">
-            <QuickAdd items={quickItems} onAdd={addQuick} onCreate={createQuick} onDelete={deleteQuick} onRefresh={loadQuick} parentReady={recovery.ready && !saving && !fileStatus.busy && !pendingCreate} />
+            {draftOnly ? <div className="flex gap-2 flex-wrap" aria-label="Available catalogue items">
+              {quickItems.map((item) => <button key={item.id} type="button" className="btn-secondary text-sm"
+                disabled={!recovery.ready || saving || Boolean(pendingCreate)} onClick={() => addQuick([item])}>Add {item.description} · {money(item.unit_amount)}</button>)}
+            </div> : <QuickAdd items={quickItems} onAdd={addQuick} onCreate={createQuick} onDelete={deleteQuick} onRefresh={loadQuick} parentReady={recovery.ready && !saving && !fileStatus.busy && !pendingCreate} />}
           </div>
           <fieldset disabled={!recovery.ready || saving || fileStatus.busy || Boolean(pendingCreate)} className="contents">
           {lines.map((l, i) => {
@@ -591,14 +617,14 @@ function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0 }) {
           </div>
           <textarea value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Notes to the owner (optional)" rows={2} className={`${input} md:col-span-4`} data-testid="new-invoice-notes" />
           </fieldset>
-          {user && <InvoiceDraftAttachments selected={attachmentRefs} onChange={changeAttachments} onStatus={setFileStatus}
+          {user && !draftOnly && <InvoiceDraftAttachments selected={attachmentRefs} onChange={changeAttachments} onStatus={setFileStatus}
             disabled={!recovery.ready || saving || Boolean(pendingCreate)} />}
           {error && <div className="md:col-span-4 text-[12.5px] text-equine-clay" role="alert" data-testid="new-invoice-error">{error}</div>}
           <div className="md:col-span-4 flex flex-wrap items-center gap-3">
-            <button type="submit" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate) || !payersAvailable || missingPayerSelection} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-send">{saving ? "Working…" : "Send invoice"}</button>
+            {!draftOnly && <button type="submit" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate) || !payersAvailable || missingPayerSelection} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-send">{saving ? "Working…" : "Send invoice"}</button>}
             <button type="button" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate) || !payersAvailable || missingPayerSelection} onClick={() => submit("draft")} className="btn-secondary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-submit">Save draft</button>
-            {attachmentRefs.length > 0 && <p className="text-sm basis-full">Send saves this draft first, then asks you to review its attachments and recipient. Nothing is shared before you approve.</p>}
-            <span className="text-[12px] text-equine-inkSoft basis-full sm:basis-auto">A draft is not visible to the owner until you send it.</span>
+            {!draftOnly && attachmentRefs.length > 0 && <p className="text-sm basis-full">Send saves this draft first, then asks you to review its attachments and recipient. Nothing is shared before you approve.</p>}
+            <span className="text-[12px] text-equine-inkSoft basis-full sm:basis-auto">{draftOnly ? "Preparation only. An authorized issuer must review and send this draft; it is not visible to the payer yet." : "A draft is not visible to the owner until you send it."}</span>
           </div>
         </form>
       )}

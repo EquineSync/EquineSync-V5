@@ -31,6 +31,7 @@ import Health from "./pages/Health";
 import Medications from "./pages/Medications";
 import Feed from "./pages/Feed";
 import Billing from "./pages/Billing";
+import BillingDrafts from "./pages/BillingDrafts";
 import Messaging from "./pages/Messaging";
 import OwnerPortal from "./pages/OwnerPortal";
 import LessonPackages from "./pages/LessonPackages";
@@ -389,6 +390,7 @@ function App() {
               <Route path="/billing/trainer-agreements" element={<TrainerBillingAgreements />} />
               <Route path="/billing/responsibilities" element={permit(<BillingResponsibilities />, ["admin", "barn_owner", "barn_manager"])} />
               <Route path="/billing" element={permit(<Billing />, ROLE_GROUPS.financial)} />
+              <Route path="/billing/drafts" element={<BillingDrafts />} />
               {/* F-27-3: Stripe returns Express onboarding to these addresses; each
                   lands on the page that hosts that surface's payouts panel. */}
               <Route path="/billing/connect/complete" element={<Navigate to="/billing" replace />} />

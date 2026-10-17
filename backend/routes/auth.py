@@ -199,7 +199,7 @@ async def user_safe_with_context(db, user: dict) -> dict:
     except Exception:
         # A billing projection outage must not prevent signing in. Its own
         # endpoints still enforce current authority and the UI offers retry.
-        safe["billing_capabilities"] = {"manage_invoices": False, "manage_responsibilities": False,
+        safe["billing_capabilities"] = {"draft_invoices": False, "manage_invoices": False, "manage_responsibilities": False,
                                         "my_bills": False, "review_responsibility": False, "unavailable": True}
     role = (safe.get("role") or "").strip().lower()
     # The Settings account card shows the barn's name, falling back to its id;
