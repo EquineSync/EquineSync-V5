@@ -8,7 +8,7 @@ jest.mock("../lib/api", () => ({ api: { post: jest.fn(), get:jest.fn() } }));
 jest.mock("../context/AuthContext",()=>({useAuth:()=>({user:{id:"author",barn_id:"barn"}})}));
 jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn() }));
 jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
-jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: (options) => { mockOptions = options; return { status: "ready", ready: true, preserve: mockPreserve, update: mockUpdate, complete: mockComplete, guardLeave: (action) => action() }; } }));
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: (options) => { mockOptions = options; return { status: "ready", ready: true, preserve: mockPreserve, update: mockUpdate, complete: mockComplete, guardLocalLeave: (action) => action() }; } }));
 const props = { open: true, endpoint: "/owners", title: "Add owner", fields: [{ key: "name", label: "Name", required: true }], onClose: jest.fn() };
 beforeEach(() => { jest.clearAllMocks(); sessionStorage.clear(); mockPreserve.mockResolvedValue(true); mockUpdate.mockResolvedValue(true); mockComplete.mockResolvedValue(true); });
 const enter = () => fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Private name" } });
