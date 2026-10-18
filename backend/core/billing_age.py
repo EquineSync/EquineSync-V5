@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 
 from core.active_barn import apply_active_barn
+from core.billing_access import is_minor_account
 from core.minor_safety import minor_status_from_birthdate, minor_status_for_student
 from core.tenancy import resolve_barn_id
 
@@ -60,14 +61,13 @@ async def age_conflict(db, person, *, supplied_birthdate=None):
     records += await db.riders.find({'$or': [{field: person['id']} for field in ('id', *self_fields)]},
         {'_id': 0, 'minor_status': 1, 'birthdate': 1, 'age': 1}).to_list(length=None)
     for record in records:
-        explicit = record.get('minor_status')
-        if explicit is not None and str(explicit).strip() and str(explicit).strip().lower() != 'adult':
+        if is_minor_account(record):
             return True
         born = record.get('birthdate')
+        if isinstance(born, str):
+            born = born.strip()
         if born:
-            if minor_status_from_birthdate(born) != 'adult':
-                return True
-            if supplied_birthdate and str(born)[:10] != supplied_birthdate:
+            if supplied_birthdate and str(born).strip()[:10] != supplied_birthdate:
                 return True
         elif record.get('age') is not None:
             try:

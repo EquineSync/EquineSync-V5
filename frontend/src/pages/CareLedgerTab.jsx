@@ -31,6 +31,7 @@ import PendingWrites from "../components/PendingWrites";
 import SyncConflictsCard from "../components/SyncConflictsCard";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
+import CareChecklistPanel from "../components/CareChecklistPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
 import { useAuth } from "../context/AuthContext";
 import useProtectedDraft from "../hooks/useProtectedDraft";
@@ -659,6 +660,8 @@ export default function CareLedgerTab({ horseId }) {
       {STAFF_ROLES.has(role) && !isOwner ? (
         <CarePlanChangesPanel horseId={horseId} canEdit={canEdit} className="mt-6" />
       ) : null}
+
+      {canEdit && !isOwner ? <CareChecklistPanel horseId={horseId} /> : null}
 
       {/* History — Phase HorseOps-1D. Staff-only. */}
       {STAFF_ROLES.has(role) && !isOwner ? (

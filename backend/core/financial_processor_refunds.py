@@ -49,7 +49,7 @@ async def _refund(db, user, invoice, body, *, authorize, client):
     plan = quote(invoice, body['payment_entry_id'], body['amount_cents'])
     existing = next((entry for entry in invoice['financial_ledger']['entries'] if entry.get('request_id') == body['request_id'] and entry.get('recorded_by') == user['id']), None)
     if existing: return {'id': invoice['id'], 'state': 'completed'}
-    claim = await commands.claim(db, invoice, actor_id=user['id'], kind='ledger_processor_refund', details={
+    claim = await commands.claim(db, invoice, actor_id=user['id'], actor=user, kind='ledger_processor_refund', details={
         'request_id': body['request_id'], 'payment_entry_id': body['payment_entry_id'], 'amount_cents': body['amount_cents'], 'service_refund_cents': plan['service_refund_cents'], 'plan': plan, 'reason': body['reason']})
     try: await authorize(invoice)
     except HTTPException:
@@ -71,10 +71,23 @@ async def finalize(db, invoice, claim, actor_id, body, plan, result):
     ledger = deepcopy(invoice['financial_ledger'])
     stamp = datetime.now(timezone.utc).isoformat()
     if not any(entry['id'] == 'processor-refund:' + result['id'] for entry in ledger['entries']):
-        ledger['entries'].append({'id': 'processor-refund:' + result['id'], 'kind': 'processor_refund', 'currency': 'USD',
+        entry = {'id': 'processor-refund:' + result['id'], 'kind': 'processor_refund', 'currency': 'USD',
             'amount_cents': plan['service_refund_cents'], 'charged_refund_cents': plan['payer_refund_cents'], 'fee_refund_cents': plan['fee_refund_cents'],
             'related_entry_id': body['payment_entry_id'], 'evidence_reference': result['id'], 'reason': body['reason'], 'recorded_at': stamp,
-            'recorded_by': actor_id, 'request_id': body['request_id'], 'payment_basis': 'verified_processor_refund'})
+            'recorded_by': actor_id, 'request_id': body['request_id'], 'payment_basis': 'verified_processor_refund'}
+        # Preserve the original command actor/source even if a later reader's
+        # current role differs. Missing historical capture remains unavailable.
+        from core import financial_evidence as evidence
+        saved = await db[commands.COLLECTION].find_one({'_id':claim['id'], 'invoice_id':invoice['id'], 'barn_id':invoice['barn_id'], 'actor_id':actor_id})
+        captured = (saved or {}).get('evidence')
+        if isinstance(captured, dict) and captured.get('version') == evidence.VERSION:
+            captured = deepcopy(captured)
+            captured.update(action='invoice.processor_refund', state='completed', amount_cents=plan['service_refund_cents'])
+            captured['links'] = {**captured.get('links', {}), 'entry_id':entry['id'], 'refund_id':result['id'], 'payment_intent_id':plan['payment_intent']}
+            captured['times'] = {'source_at':result.get('created') if type(result.get('created')) is int else None, 'effective_at':None, 'recorded_at':stamp}
+            captured['provider'] = {'object_id':result['id'], 'source_created':captured['times']['source_at'], 'received_at':stamp, 'authenticity':'authenticated_provider_response', 'parse_result':'matched_exact_refund'}
+            entry['evidence'] = captured
+        ledger['entries'].append(entry)
     balance = journal.position({**invoice, 'financial_ledger': ledger})
     changed = await db.invoices.update_one({'id': invoice['id'], 'barn_id': invoice['barn_id'], 'financial_command.id': claim['id']},
         {'$set': {'financial_ledger': ledger, 'status': 'paid' if balance['remaining_service_cents'] == 0 else 'open'}})

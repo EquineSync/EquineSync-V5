@@ -26,6 +26,9 @@ OPENAI_FILES_URL = "https://api.openai.com/v1/files"
 
 
 AI_SOURCE_TYPES = {
+    "billing_context",
+    "care_evidence",
+    "care_checklist",
     "invoice",
     "service_invoice",
     "ride_data",
@@ -147,16 +150,20 @@ INVOICE_CANDIDATE_TEMPLATE = {
     "notes": [],
 }
 
+INVOICE_PAYMENT_REVIEW_BOUNDARY = {
+    "requires_human_confirmation": True,
+    "official_payment_status_change_allowed": False,
+    "invoice_finalization_allowed": False,
+    "subscription_entitlement_change_allowed": False,
+}
+
 INVOICE_PAYMENT_REVIEW_TEMPLATE = {
     "candidate_status": "review_required",
     "confidence": None,
     "basis": [],
     "matched_processor_event": None,
     "matched_manual_payment_record": None,
-    "requires_human_confirmation": True,
-    "official_payment_status_change_allowed": False,
-    "invoice_finalization_allowed": False,
-    "subscription_entitlement_change_allowed": False,
+    **INVOICE_PAYMENT_REVIEW_BOUNDARY,
 }
 
 SCHEDULE_REVIEW_BOUNDARY_TEMPLATE = {
@@ -244,6 +251,23 @@ def draft_system_instruction() -> str:
 
 
 def output_schema_hint(source_type: str) -> str:
+    if source_type == "care_evidence":
+        return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "care_plan_change", "administration", "care_completion", "assignment", "notification"], "care_evidence": {
+            "observations": [{"text": "Exact visible text or cautious visual observation", "horse_text": None,
+                "uncertainties": ["Do not identify the horse or choose an instruction"]}],
+            "selected_horse": None, "selected_dose": None, "care_performed": False}})
+    if source_type == "care_checklist":
+        return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "care_plan_change", "administration", "care_completion", "assignment", "notification"], "care_checklist": {
+            "items": [{"source_ids": ["Copy exact selected source IDs"], "stage": "preparation",
+                "questions": ["Missing schedule or unresolved instruction requiring a human"]}],
+            "conflicts": [], "ambiguities": [], "missing_information": [],
+            "selected_horse": None, "selected_dose": None, "care_applied": False, "care_performed": False},
+            "instructions": "Group only selected source IDs into preparation checklist items. Preserve each conflicting source. Never select a dose, horse or winning instruction; never propose administration or completion. Text questions are unverified suggestions."})
+    if source_type == "billing_context":
+        return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS,
+            "source_category": "billing_context", "draft_billing_lines": [{"source_key": None,
+                "description": None, "questions": []}], "review_questions": [],
+            "blocked_actions": ["rate_or_billability_decision", "payer_authority", "invoice_issue", "send", "payment", "debt_determination"]})
     if source_type in {"invoice", "service_invoice"}:
         return json.dumps({
             "draft_only": True,
@@ -262,7 +286,7 @@ def output_schema_hint(source_type: str) -> str:
             "draft_payment_status_candidate": {
                 "status": "review_required",
                 "basis": [],
-                "official_payment_status_change_allowed": False,
+                **INVOICE_PAYMENT_REVIEW_BOUNDARY,
             },
             "draft_payment_review": INVOICE_PAYMENT_REVIEW_TEMPLATE,
             "draft_reconciliation_questions": [],
@@ -491,6 +515,29 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
         if action not in parsed["blocked_actions"]:
             parsed["blocked_actions"].append(action)
 
+    if source_type in {"care_evidence", "care_checklist"}:
+        # A separate curated shape: model authority-like keys never become care commands.
+        def texts(value, limit=20):
+            return [v[:1000] for v in value[:limit] if isinstance(v, str)] if isinstance(value, list) else []
+        raw = parsed.get(source_type)
+        raw = raw if isinstance(raw, dict) else {}
+        boundary = {"selected_horse": None, "selected_dose": None, "care_applied": False, "care_performed": False}
+        if source_type == "care_evidence":
+            observations = raw.get("observations")
+            observations = observations if isinstance(observations, list) else []
+            shape = {"observations": [{"text": row["text"][:2000],
+                "horse_text": row.get("horse_text")[:200] if isinstance(row.get("horse_text"), str) else None,
+                "uncertainties": texts(row.get("uncertainties"))} for row in observations[:30]
+                if isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"].strip()]}
+        else:
+            items = raw.get("items")
+            items = items if isinstance(items, list) else []
+            shape = {"items": [{"source_ids": texts(row.get("source_ids"), 8), "stage": "preparation",
+                "questions": texts(row.get("questions"))} for row in items[:30] if isinstance(row, dict)],
+                **{key: texts(raw.get(key)) for key in ("conflicts", "ambiguities", "missing_information")}}
+        parsed[source_type] = {**shape, **boundary}
+        for action in ("care_plan_change", "administration", "care_completion", "assignment", "notification"):
+            if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
     if source_type == "health_observation":
         parsed["not_diagnosis"] = True
         if not isinstance(parsed.get("draft_health_observation"), dict):
@@ -591,17 +638,15 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
                 "basis": [],
                 "official_payment_status_change_allowed": False,
             }
-        parsed["draft_payment_status_candidate"]["official_payment_status_change_allowed"] = False
+        # Both model shapes carry the same non-authoritative review boundary.
+        parsed["draft_payment_status_candidate"].update(INVOICE_PAYMENT_REVIEW_BOUNDARY)
         if not isinstance(parsed.get("draft_payment_review"), dict):
             parsed["draft_payment_review"] = {}
         payment_review = dict(INVOICE_PAYMENT_REVIEW_TEMPLATE)
         payment_review.update(parsed["draft_payment_review"])
         if not isinstance(payment_review.get("basis"), list):
             payment_review["basis"] = [] if payment_review.get("basis") in (None, "") else [str(payment_review["basis"])]
-        payment_review["requires_human_confirmation"] = True
-        payment_review["official_payment_status_change_allowed"] = False
-        payment_review["invoice_finalization_allowed"] = False
-        payment_review["subscription_entitlement_change_allowed"] = False
+        payment_review.update(INVOICE_PAYMENT_REVIEW_BOUNDARY)
         parsed["draft_payment_review"] = payment_review
         if not isinstance(parsed.get("draft_reconciliation_questions"), list):
             parsed["draft_reconciliation_questions"] = []
@@ -758,8 +803,34 @@ class AIStorageClient:
             response["Body"].close()
 
 
+AI_PROVIDER_FAILURE_CATEGORIES = frozenset({
+    "provider_refused", "provider_incomplete", "provider_output_invalid",
+})
+
+
 class AIProviderResultNotReady(RuntimeError):
-    """A provider refusal or unfinished result must never become a usable draft."""
+    """A received unusable result, with an optional application-owned category."""
+
+    def __init__(self, message: str, *, failure_category: Optional[str] = None):
+        self.failure_category = (
+            failure_category if isinstance(failure_category, str)
+            and failure_category in AI_PROVIDER_FAILURE_CATEGORIES else None
+        )
+        super().__init__(message)
+
+
+def _invalid_provider_output():
+    return AIProviderResultNotReady(
+        "AI output was not valid structured JSON", failure_category="provider_output_invalid",
+    )
+
+
+def _provider_response_json(response):
+    try:
+        return response.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        # Do not retain a raw provider response in the public exception chain.
+        raise _invalid_provider_output() from None
 
 
 class AIProviderOutcomeUnknown(RuntimeError):
@@ -836,38 +907,70 @@ class OpenAIDraftExtractor:
                 json={**payload, "store": False},
             )
             response.raise_for_status()
-            return response.json()
+            return _provider_response_json(response)
 
     def _parse_output(self, response: Dict[str, Any], *, source_type: str) -> Dict[str, Any]:
-        # Check provider metadata before accepting even syntactically complete JSON.
-        # Metadata-free payloads remain supported for existing local parser callers.
-        if (
-            ("status" in response and response["status"] != "completed")
-            or response.get("error")
-            or response.get("incomplete_details")
-        ):
+        # Provider metadata is authoritative even beside syntactically valid JSON.
+        # Metadata-free objects remain compatible with existing local callers.
+        if not isinstance(response, dict):
+            raise _invalid_provider_output()
+        if response.get("error"):
             raise AIProviderResultNotReady("AI provider response is not complete")
-        for item in response.get("output") or []:
+        if response.get("status") == "incomplete" or response.get("incomplete_details"):
+            raise AIProviderResultNotReady(
+                "AI provider response is not complete", failure_category="provider_incomplete",
+            )
+        if "status" in response and response["status"] != "completed":
+            raise AIProviderResultNotReady("AI provider response is not complete")
+        output = response.get("output")
+        if output is None:
+            output = []
+        if not isinstance(output, list):
+            raise _invalid_provider_output()
+        contents = []
+        for item in output:
+            if not isinstance(item, dict):
+                raise _invalid_provider_output()
             if "status" in item and item["status"] != "completed":
-                raise AIProviderResultNotReady("AI provider output is not complete")
-            for content in item.get("content") or []:
-                if content.get("type") == "refusal":
-                    raise AIProviderResultNotReady("AI provider refused the extraction")
-
-        text = response.get("output_text") or ""
+                raise AIProviderResultNotReady(
+                    "AI provider output is not complete",
+                    failure_category="provider_incomplete" if item["status"] == "incomplete" else None,
+                )
+            content = item.get("content")
+            if content is None:
+                content = []
+            if not isinstance(content, list) or any(not isinstance(c, dict) for c in content):
+                raise _invalid_provider_output()
+            for c in content:
+                if c.get("type") == "refusal":
+                    raise AIProviderResultNotReady(
+                        "AI provider refused the extraction", failure_category="provider_refused",
+                    )
+            contents.extend(content)
+        text = response.get("output_text")
+        if text is None:
+            text = ""
+        if not isinstance(text, str):
+            raise _invalid_provider_output()
         if not text:
-            for item in response.get("output") or []:
-                for content in item.get("content") or []:
-                    if content.get("type") == "output_text":
-                        text += content.get("text") or ""
+            parts = [c.get("text") for c in contents if c.get("type") == "output_text"]
+            if any(not isinstance(part, str) for part in parts):
+                raise _invalid_provider_output()
+            text = "".join(parts)
         try:
             parsed = json.loads(text)
         except json.JSONDecodeError:
-            start = text.find("{")
-            end = text.rfind("}")
+            # Preserve the existing fenced-object compatibility without guessing
+            # a successful result from malformed JSON or starting PDF fallback.
+            start, end = text.find("{"), text.rfind("}")
             if start < 0 or end <= start:
-                raise RuntimeError("AI output was not valid JSON")
-            parsed = json.loads(text[start:end + 1])
+                raise _invalid_provider_output() from None
+            try:
+                parsed = json.loads(text[start:end + 1])
+            except json.JSONDecodeError:
+                raise _invalid_provider_output() from None
+        if not isinstance(parsed, dict):
+            raise _invalid_provider_output()
         return normalize_draft_payload(parsed, source_type=source_type)
 
     async def _extract_text(self, *, source_type: str, prompt: str, text: str) -> Dict[str, Any]:
@@ -1037,7 +1140,7 @@ class OpenAIDraftExtractor:
                     },
                 )
                 response.raise_for_status()
-                parsed = self._parse_output(response.json(), source_type=source_type)
+                parsed = self._parse_output(_provider_response_json(response), source_type=source_type)
                 return parsed
             except AIProviderOutcomeUnknown:
                 outcome_unknown = True

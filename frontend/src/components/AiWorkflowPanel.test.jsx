@@ -178,3 +178,29 @@ test("role-only suggestion also requires explicit unassignment and clears both a
   fireEvent.click(screen.getByLabelText("Leave this ticket unassigned.")); fireEvent.click(screen.getByText("Save private review for Work"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1)); expect(api.post.mock.calls[0][1].payload.items[0].fields).toMatchObject({ assigned_user_id: null, assigned_role: null });
 });
+
+
+test.each([
+  ["provider_refused", "The provider declined to prepare this suggestion."],
+  ["provider_incomplete", "The provider returned an incomplete suggestion."],
+  ["provider_output_invalid", "The returned suggestion could not be validated."],
+])("failure classification %s appears on the persisted A4 source", async (failure_category, copy) => {
+  current = workflow({ units: [], sources: [source({ state: "failed", job: { id: "failed-job", status: "extraction_failed", failure_category, draft_result: null } })] });
+  await open();
+  const failure = screen.getByTestId("ai-extraction-failure-failed-job");
+  expect(failure).toHaveTextContent(copy); expect(failure).toHaveTextContent(/manual/i);
+  expect(screen.getByText("Review selected items")).toBeDisabled();
+  fireEvent.click(screen.getByText("Refresh workflow"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+  expect(screen.getByTestId("ai-extraction-failure-failed-job")).toHaveTextContent(copy);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("failure classification never turns A4 provider uncertainty into retry guidance", async () => {
+  current = workflow({ units: [], sources: [source({ state: "outcome_unknown", capabilities: { can_generate: false, can_cancel: true }, job: { id: "held-job", status: "extraction_outcome_unknown", failure_category: "provider_refused" } })] });
+  await open();
+  expect(screen.getByTestId("ai-extraction-failure-held-job")).toHaveTextContent("outcome is unknown");
+  expect(screen.queryByText("Request extraction")).not.toBeInTheDocument();
+  expect(screen.queryByText("The provider declined to prepare this suggestion.")).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});

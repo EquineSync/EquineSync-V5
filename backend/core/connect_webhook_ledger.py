@@ -34,7 +34,7 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-async def claim(db, collection: str, event: Dict[str, Any]) -> str:
+async def claim(db, collection: str, event: Dict[str, Any], *, delivery_evidence: Optional[Dict[str, Any]] = None) -> str:
     """Record the delivery. Returns CLAIM_DUPLICATE when the event already
     processed (ok or ignored), CLAIM_REPLAY when a prior delivery failed or
     never finished (the row is reclaimed and retry_count incremented), else
@@ -43,9 +43,13 @@ async def claim(db, collection: str, event: Dict[str, Any]) -> str:
     if not event_id:
         return CLAIM_NEW
     coll = db[collection]
-    existing = await coll.find_one({"id": event_id}, {"_id": 0, "processing_status": 1})
+    existing = await coll.find_one({"id": event_id}, {"_id": 0, "processing_status": 1, "first_delivery": 1})
     now = _now_iso()
     if existing:
+        if delivery_evidence is not None:
+            # A replay never rewrites the first received facts, including a
+            # historically absent integrity reference. Last attempt is separate.
+            await coll.update_one({"id": event_id}, {"$set": {"last_delivery": delivery_evidence, "last_delivery_matches_first": (existing.get("first_delivery", {}).get("raw_sha256") == delivery_evidence.get("raw_sha256")) if existing.get("first_delivery") else None}, "$inc": {"delivery_count": 1}})
         status = existing.get("processing_status")
         if status in REPLAYABLE:
             await coll.update_one({"id": event_id}, {"$set": {"processing_status": STATUS_PROCESSING, "updated_at": now}, "$inc": {"retry_count": 1}})
@@ -53,6 +57,7 @@ async def claim(db, collection: str, event: Dict[str, Any]) -> str:
         return CLAIM_DUPLICATE
     obj = (event.get("data") or {}).get("object") or {}
     await coll.insert_one({
+        **({"first_delivery": delivery_evidence, "last_delivery": delivery_evidence, "delivery_count": 1} if delivery_evidence is not None else {}),
         "id": event_id,
         "type": event.get("type") or "",
         "received_at": now,
