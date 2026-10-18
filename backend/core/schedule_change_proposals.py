@@ -1,0 +1,219 @@
+"""Reviewed scheduling handoff; confirmation never moves a lesson or sends mail.
+
+The immutable, author-scoped proposal is an operational agreement record, not
+an applied schedule. Current authority is checked on every read. Draft inputs
+stay in the existing encrypted input-recovery store; no retention is invented.
+"""
+from copy import deepcopy
+from datetime import date, datetime, time, timedelta, timezone
+import hashlib
+import json
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pymongo.errors import DuplicateKeyError
+from core.ai_workflows import current_actor
+from core.permissions import require_permission
+from core.tenancy import barn_filter, resolve_barn_id
+from core import barn_grants
+
+SCHEMA = 'schedule-change:v1'
+COLLECTION = 'lesson_change_proposals'
+PRIVATE = {'Cache-Control': 'private, no-store', 'Vary': 'Authorization, X-Active-Barn'}
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def fail(message, status=409):
+    raise HTTPException(status, {'code': 'schedule_change_unavailable', 'message': message}, headers=PRIVATE)
+
+
+class Selection(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    job_id: str = Field(min_length=1, max_length=100)
+    lesson_id: str = Field(min_length=1, max_length=100)
+    candidate_index: int = Field(strict=True, ge=0, le=99)
+    proposed_date: str
+    proposed_time: str
+    duration_min: int = Field(strict=True, ge=1, le=480)
+    arena_name: str = Field(min_length=1, max_length=100)
+    reason: str = Field(min_length=1, max_length=2000)
+
+    @field_validator('proposed_date')
+    @classmethod
+    def valid_date(cls, value):
+        if date.fromisoformat(value).isoformat() != value: raise ValueError('Use YYYY-MM-DD.')
+        return value
+
+    @field_validator('proposed_time')
+    @classmethod
+    def valid_time(cls, value):
+        parsed = time.fromisoformat(value)
+        if parsed.strftime('%H:%M') != value: raise ValueError('Use local HH:MM.')
+        return value
+
+    @field_validator('arena_name', 'reason')
+    @classmethod
+    def not_blank(cls, value):
+        if not value.strip(): raise ValueError('A reviewed value is required.')
+        return value.strip()
+
+
+class Confirm(Selection):
+    request_id: str = Field(min_length=8, max_length=100, pattern=r'^[A-Za-z0-9_-]+$')
+    expected_output_version: str = Field(pattern=r'^[a-f0-9]{64}$')
+    context_version: str = Field(pattern=r'^[a-f0-9]{64}$')
+    confirm_review: bool = Field(strict=True)
+
+
+async def authorize(db, user, lesson_id=None):
+    actor = await current_actor(db, user)
+    require_permission(actor, 'training:write')
+    if lesson_id is None: return actor, None
+    query = barn_filter(actor, {'id': lesson_id})
+    if actor.get('role') == 'trainer':
+        ids = [actor['id']] + await barn_grants.cover_grantor_ids(db, actor)
+        query['$or'] = [{'trainer_id': {'$in': ids}}, {'trainer_user_id': {'$in': ids}}]
+    lesson = await db.lessons.find_one(query, {'_id': 0})
+    if not lesson: fail('This lesson is unavailable in your current scheduling scope.', 404)
+    return actor, lesson
+
+
+def arena_request(body):
+    start = datetime.combine(date.fromisoformat(body.proposed_date), time.fromisoformat(body.proposed_time))
+    end = start + timedelta(minutes=body.duration_min)
+    if end.date() != start.date(): fail('Review a change within one local arena day.', 422)
+    return {'date': body.proposed_date, 'start_time': body.proposed_time, 'end_time': end.strftime('%H:%M'),
+            'arena_name': body.arena_name, 'booking_mode': 'exclusive'}
+
+
+def candidate_projection(candidate):
+    if not isinstance(candidate, dict): fail('The selected schedule candidate is unavailable.', 422)
+    # Model values are evidence, never authority or executable parameters.
+    return {k: deepcopy(candidate.get(k)) for k in ('date', 'start_time', 'duration', 'rider', 'horse', 'trainer', 'location', 'conflicts_or_capacity_notes')}
+
+
+class Proposals:
+    def __init__(self, db, domain_context):
+        self.db, self.domain_context = db, domain_context
+
+    async def job(self, actor, job_id):
+        from routes.ai_assistant import _output_version
+        from core.ai_original_sources import _removed
+        query = {'id': job_id, 'user_id': actor['id'], 'barn_id': resolve_barn_id(actor), 'source_type': 'lesson_schedule'}
+        job = await self.db.ai_draft_jobs.find_one(query, {'_id': 0})
+        if not job or _removed(job) or job.get('review_status') == 'rejected' or job.get('status') not in {'draft_ready', 'draft_needs_manual_review'}:
+            fail('This private schedule extraction is unavailable.', 404)
+        source = await self.db.ai_draft_sources.find_one({'id': job.get('source_id'), 'user_id': actor['id'], 'barn_id': resolve_barn_id(actor)}, {'_id': 0})
+        if not source or _removed(source) or source.get('status') not in {'uploaded', 'inline_ready'} or source.get('source_type') != 'lesson_schedule' or source.get('sha256') != job.get('source_sha256'):
+            fail('The retained schedule source changed or is unavailable.', 404)
+        return job, source, _output_version(job)
+
+    async def sources(self, user):
+        actor, _ = await authorize(self.db, user)
+        rows = await self.db.ai_draft_jobs.find({'user_id': actor['id'], 'barn_id': resolve_barn_id(actor), 'source_type': 'lesson_schedule', 'deleted_at': None,
+            'status': {'$in': ['draft_ready', 'draft_needs_manual_review']}}, {'_id': 0}).sort('created_at', -1).limit(30).to_list(30)
+        result = []
+        for row in rows:
+            try: job, _, version = await self.job(actor, row['id'])
+            except HTTPException as exc:
+                if exc.status_code == 404: continue
+                raise
+            candidates = (job.get('draft_result') or {}).get('draft_schedule_candidates') or []
+            result.append({'id': job['id'], 'output_version': version, 'created_at': job.get('created_at'),
+                'candidates': [candidate_projection(c) for c in candidates[:100]]})
+        await authorize(self.db, user)
+        return {'jobs': result}
+
+    async def context(self, user, body):
+        actor, lesson = await authorize(self.db, user, body.lesson_id)
+        if lesson.get('status') in {'cancelled', 'completed'} or lesson.get('cancelled') or lesson.get('completed'):
+            fail('This lesson cannot be proposed for rescheduling.')
+        job, source, output_version = await self.job(actor, body.job_id)
+        candidates = (job.get('draft_result') or {}).get('draft_schedule_candidates') or []
+        if body.candidate_index >= len(candidates): fail('Select an existing schedule candidate.', 422)
+        candidate = candidate_projection(candidates[body.candidate_index])
+        domain = await self.domain_context(actor, lesson, arena_request(body))
+        selection = Selection.model_validate(body.model_dump(include=set(Selection.model_fields))).model_dump()
+        bound = {'actor_id': actor['id'], 'role': actor['role'], 'barn_id': resolve_barn_id(actor), 'lesson': lesson,
+            'source': source, 'output_version': output_version, 'domain': domain['version_material'], 'selection': selection}
+        _, latest_lesson = await authorize(self.db, user, body.lesson_id)
+        latest_job, latest_source, latest_version = await self.job(actor, body.job_id)
+        if latest_lesson != lesson or latest_job != job or latest_source != source or latest_version != output_version:
+            fail('The schedule or source changed. Reload the proposal before confirming.')
+        return {'context_version': digest(bound), 'output_version': output_version, 'candidate': candidate,
+            'lesson': {k: lesson.get(k) for k in ('id', 'start_time', 'duration_min', 'rider_id', 'horse_id')},
+            'selection': selection, 'guardian': domain['guardian'], 'arena': domain['arena'],
+            'blockers': ['scheduling_agreement_required'] + domain['blockers'],
+            'communications': {'status': 'not_approved', 'guardian_review_required': True, 'recipient_review_required': True, 'content_review_required': True, 'send_allowed': False},
+            'calendar_changed': False, 'effect': 'pending_scheduling_agreement_only'}
+
+    def key(self, actor, request_id):
+        return 'sc_' + digest([resolve_barn_id(actor), actor['id'], request_id])
+
+    async def receipt(self, user, request_id):
+        actor, _ = await authorize(self.db, user)
+        row = await self.db[COLLECTION].find_one({'_id': self.key(actor, request_id), 'actor_id': actor['id'], 'barn_id': resolve_barn_id(actor)})
+        if not row: fail('The original proposal receipt is not available. Retain the original request.', 404)
+        await authorize(self.db, user, row['lesson_id'])
+        return {k: deepcopy(v) for k, v in row.items() if k not in {'_id', 'body_hash'}}
+
+    async def confirm(self, user, body):
+        actor, _ = await authorize(self.db, user, body.lesson_id)
+        query = {'_id': self.key(actor, body.request_id)}
+        previous = await self.db[COLLECTION].find_one(query)
+        body_hash = digest(body.model_dump())
+        if previous:
+            if previous.get('body_hash') != body_hash: fail('This request already belongs to different reviewed input.')
+            return await self.receipt(user, body.request_id)
+        if body.confirm_review is not True: fail('Review the exact proposed change before confirming.', 422)
+        state, message = 'held_for_agreement', 'Reviewed proposal retained for scheduling agreement.'
+        try:
+            view = await self.context(user, body)
+            if body.context_version != view['context_version'] or body.expected_output_version != view['output_version']:
+                fail('The source, schedule or agreement state changed. Review its current version.')
+            # A second current read narrows the review race. This held proposal
+            # is not an atomic approval over external guardian/arena writers.
+            again = await self.context(user, body)
+            if again != view: fail('The scheduling context changed before confirmation.')
+        except HTTPException as exc:
+            if exc.status_code not in {404, 409, 422}: raise
+            # Record only a definite pre-effect source rejection. Never infer
+            # this disposition from a timeout, failed insert or unknown receipt.
+            await authorize(self.db, user, body.lesson_id)
+            state, message = 'rejected', 'The source or agreement context changed. Reload and review before making another proposal.'
+            view = {'selection': Selection.model_validate(body.model_dump(include=set(Selection.model_fields))).model_dump(),
+                'context_version': body.context_version, 'output_version': body.expected_output_version,
+                'blockers': ['current_review_required'], 'effect': 'rejected_without_schedule_change'}
+        row = {'_id': query['_id'], 'id': query['_id'], 'request_id': body.request_id, 'body_hash': body_hash,
+            'actor_id': actor['id'], 'barn_id': resolve_barn_id(actor), 'lesson_id': body.lesson_id,
+            'state': state, 'message': message, 'created_at': datetime.now(timezone.utc).isoformat(),
+            'reviewed_context': view, 'calendar_changed': False, 'messages_sent': False}
+        try: await self.db[COLLECTION].insert_one(row)
+        except DuplicateKeyError:
+            previous = await self.db[COLLECTION].find_one(query)
+            if not previous or previous.get('body_hash') != body_hash: fail('The original request needs reconciliation.')
+        return await self.receipt(user, body.request_id)
+
+    async def recent(self, user):
+        actor, _ = await authorize(self.db, user)
+        rows = await self.db[COLLECTION].find({'actor_id': actor['id'], 'barn_id': resolve_barn_id(actor)}, {'_id': 0, 'body_hash': 0}).sort('created_at', -1).limit(30).to_list(30)
+        result = []
+        for row in rows:
+            try:
+                await authorize(self.db, user, row['lesson_id'])
+                current = await self.context(user, Selection.model_validate(row['reviewed_context']['selection']))
+                row['current_context'] = current
+                row['source_current'] = current['context_version'] == row['reviewed_context']['context_version']
+            except HTTPException as exc:
+                if exc.status_code in {401, 403}: raise
+                # Do not release inaccessible lesson records through history.
+                try: await authorize(self.db, user, row['lesson_id'])
+                except HTTPException: continue
+                row['source_current'] = False
+                row['current_context'] = None
+            result.append(row)
+        await authorize(self.db, user)
+        return {'proposals': result}

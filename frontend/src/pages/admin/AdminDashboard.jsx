@@ -6,6 +6,7 @@ import AdminKpiCards from "./AdminKpiCards";
 import AdminSubscriptionHealth from "./AdminSubscriptionHealth";
 import AdminActivityFeed from "./AdminActivityFeed";
 import OperationalProofPanel from "../../components/OperationalProofPanel";
+import ContextualAssistantAvailability from "../../components/ContextualAssistantAvailability";
 
 /**
  * Admin-2 — read-only platform dashboard.
@@ -70,6 +71,8 @@ export default function AdminDashboard() {
           Numbers update every 30 seconds; the dashboard is intentionally read-only.
         </p>
       </div>
+
+      <ContextualAssistantAvailability lane="founder_executive" user={user} />
 
       {meErr && (
         <div

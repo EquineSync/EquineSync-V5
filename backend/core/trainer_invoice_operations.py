@@ -25,23 +25,29 @@ def period(version, start, end):
     if not exact: raise HTTPException(409, 'This service period is not one complete contracted price period; an explicit reviewed adjustment is required')
 
 
-async def resolve(db, user, body):
+async def resolve(db, user, body, *, action='issue_invoice'):
     agreement = await db[tba.AGREEMENTS].find_one(barn_filter(user, {'id': body['agreement_id'], 'program_id': body['program_id']}), {'_id': 0})
     selected = next((v for v in (agreement or {}).get('versions', []) if v['version'] == body['agreement_version']), None)
     if not selected: raise HTTPException(404, 'Agreement version unavailable')
     record = {'trainer_program_id': body['program_id'], 'trainer_agreement_id': body['agreement_id'], 'trainer_agreement_version': body['agreement_version'],
               'owner_id': selected['payer_user_id'], 'beneficiary': selected['beneficiary']}
-    result = await tba.resolve_binding(db, user, record, action='issue_invoice', service_from=body['service_from'], service_through=body['service_through'])
+    result = await tba.resolve_binding(db, user, record, action=action, service_from=body['service_from'], service_through=body['service_through'])
     period(result['version'], body['service_from'], body['service_through'])
     if date.fromisoformat(body['due_date']) < date.fromisoformat(body['service_from']):
         raise HTTPException(422, 'The invoice due date cannot precede the selected service period')
     return record, result
 
 
+def invoice_identity(user, body):
+    return 'tbi_' + hashlib.sha256(f"{resolve_barn_id(user)}:{body['program_id']}:{body['agreement_id']}:{body['service_from']}:{body['service_through']}".encode()).hexdigest()
+
+
 async def issue(db, user, body):
     if not body.get('confirmed'): raise HTTPException(422, 'Confirm the exact agreement version, period and amount')
     record, resolved = await resolve(db, user, body)
-    invoice_id = 'tbi_' + hashlib.sha256(f"{resolve_barn_id(user)}:{body['program_id']}:{body['agreement_id']}:{body['service_from']}:{body['service_through']}".encode()).hexdigest()
+    invoice_id = invoice_identity(user, body)
+    from core import trainer_invoice_drafts as drafts
+    await drafts.check_issue(db, user, body, resolved)
     existing = await db.invoices.find_one({'_id': invoice_id}, {'_id': 0})
     if existing:
         if existing.get('trainer_agreement_version') != body['agreement_version'] or existing.get('due_date') != body['due_date']:
@@ -49,6 +55,7 @@ async def issue(db, user, body):
         return {'id': invoice_id, 'status': existing['status'], 'state': 'completed', 'created': False}
     async with authority_lock(db, user, body['program_id'], action='issue_invoice', request_id=body['request_id']):
         record, resolved = await resolve(db, user, body)
+        await drafts.check_issue(db, user, body, resolved)
         if body.get('_schedule_id'):
             active = await db.trainer_invoice_schedules.find_one({'id': body['_schedule_id'], 'version': body['_schedule_revision'], 'enabled': True})
             if not active: raise HTTPException(409, 'The scheduled-run authority changed')
@@ -67,6 +74,10 @@ async def issue(db, user, body):
                'online_payment_state': 'requires_current_payer_and_payee_readiness',
                'delivery': {'inbox': 'not_requested', 'email': {'status': 'not_requested'}}}
         row['financial_ledger'] = financial_journal.initialize(row)
+        if body.get('_draft_id'):
+            from core.finance_editor_commands import stamp_creation
+            row.update(trainer_draft_id=body['_draft_id'], trainer_draft_version=body['_draft_version'], trainer_draft_source_hash=body['_draft_source_hash'])
+            stamp_creation(row)
         try: await db.invoices.insert_one(row)
         except DuplicateKeyError:
             existing = await db.invoices.find_one({'_id': invoice_id}, {'_id': 0})
@@ -88,7 +99,7 @@ async def issue(db, user, body):
 async def list_invoices(db, user):
     await tba.current_actor(db, user)
     rows = await db.invoices.find(barn_filter(user, {'issuer_kind': 'trainer_program'}), {'_id': 0}).sort('created_at', -1).to_list(length=1000)
-    visible = []
+    authorized = []
     for row in rows:
         try:
             if row.get('owner_id') == user['id']:
@@ -101,12 +112,18 @@ async def list_invoices(db, user):
                 if accepted.get('payer_user_id') != user['id'] or accepted.get('accepted_source_hash') != row.get('agreement_source_hash'): continue
             else: await tba.require_action(db, user, row['trainer_program_id'], 'read_issuer')
         except HTTPException: continue
-        from core.billing_projection import project_invoice
+        authorized.append(row)
+    # Keep duplicate and linked-credit holds on the complete authorized raw
+    # set. Payer minimization below must not precede financial projection.
+    from core.billing_projection import enrich_invoices
+    projected = await enrich_invoices(db, authorized)
+    visible = []
+    for row, enriched in zip(authorized, projected):
         issuer_view = {key: value for key, value in row.items() if key not in {'editor_proofs', 'legacy_program_binding'}}
         if row.get('legacy_program_binding'):
             issuer_view['legacy_program_binding'] = {key: value for key, value in row['legacy_program_binding'].items() if key != 'original'}
         safe = issuer_view if row.get('owner_id') != user['id'] else {key: row.get(key) for key in ('id', 'barn_id', 'owner_id', 'invoice_number', 'currency', 'total', 'subtotal', 'items', 'status', 'due_date', 'created_at', 'issued_at', 'sent_at', 'issuer_kind', 'issuer_id', 'issuer_name', 'trainer_program_id', 'service_from', 'service_through')}
-        visible.append({**safe, 'financial_projection': project_invoice(row)})
+        visible.append({**safe, 'financial_projection': enriched['financial_projection']})
     return visible
 
 

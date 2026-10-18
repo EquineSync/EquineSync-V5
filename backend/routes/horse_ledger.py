@@ -702,12 +702,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # barn_filter already enforced via the horse fetch.
 
     async def _emit_audit(horse_id, barn_id, user, *, section, action,
-                          field_paths, sensitivity):
+                          field_paths, sensitivity, store=None):
         """Append a privacy-first audit row. NO before/after, NO notes,
         NO hay-net instructions, NO behavior warnings — field-path
         only + section + sensitivity enum."""
         import uuid as _uuid
-        await db.horse_ledger_audit.insert_one({
+        await (store if store is not None else db).horse_ledger_audit.insert_one({
             "id": f"hla_{_uuid.uuid4().hex[:24]}",
             "horse_id": horse_id, "barn_id": barn_id,
             "ts": datetime.now(timezone.utc).isoformat(),
@@ -895,8 +895,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         },
     }
 
-    async def _load_horse_or_404(horse_id, user):
-        horse = await db.horses.find_one(
+    async def _load_horse_or_404(horse_id, user, *, store=None):
+        horse = await (store if store is not None else db).horses.find_one(
             barn_filter(user, {"id": horse_id}), {"_id": 0},
         )
         if not horse:
@@ -1574,13 +1574,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
     _EXP_GATED_CHECK_TYPES = {"feed", "hay", "hay_net", "water", "bedding"}
     _EXP_GATE_403 = "Insufficient permission for this care action."
 
-    async def _enforce_experience_gate(user, horse, check_type):
+    async def _enforce_experience_gate(user, horse, check_type, *, store=None):
         role = (user.get("role") or "").strip().lower()
         if role in {"admin", "barn_manager"}:
             return
         if check_type not in _EXP_GATED_CHECK_TYPES:
             return
-        prof = await db.horse_care_profiles.find_one(
+        prof = await (store if store is not None else db).horse_care_profiles.find_one(
             {"horse_id": horse["id"]}, {"_id": 0, "handling_behavior": 1},
         )
         required = ((prof or {}).get("handling_behavior") or {}).get(
@@ -1648,7 +1648,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             severity = severity or "attention"
         return (severity, triggers)
 
-    async def _mint_alert_for_check(horse, check_doc):
+    async def _mint_alert_for_check(horse, check_doc, *, store=None):
         """Idempotent alert minting from a daily-check row. Dedupe key
         is `(horse_id, alert_type, status != "closed")`. Repeats bump
         `occurrence_count` and `last_seen_at`; severity may upgrade.
@@ -1656,6 +1656,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ROW, but it MAY upgrade the existing alert's severity and
         merge new triggers (Round-1 fix — a PATCH amend that flips
         `feed.given` from true to false must escalate the alert)."""
+        store = store if store is not None else db
         severity, triggers = _derive_alert_triggers(
             check_doc["check_type"], check_doc["status"], check_doc.get("payload"),
         )
@@ -1670,7 +1671,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         #    Do NOT bump occurrence_count (it's the same source), but
         #    DO upgrade severity and merge triggers so a PATCH amend
         #    that worsens the condition is reflected on the alert.
-        existing_exact = await db.horse_ledger_alerts.find_one(
+        existing_exact = await store.horse_ledger_alerts.find_one(
             {"horse_id": horse_id, "alert_type": alert_type,
              "source_check_id": source_check_id},
             {"_id": 0},
@@ -1689,10 +1690,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             }
             if updates["severity"] != existing_exact.get("severity") or \
                merged != (existing_exact.get("triggers") or []):
-                await db.horse_ledger_alerts.update_one(
+                await store.horse_ledger_alerts.update_one(
                     {"id": existing_exact["id"]}, {"$set": updates},
                 )
-                await db.horse_ledger_alert_events.insert_one({
+                await store.horse_ledger_alert_events.insert_one({
                     "id": f"hlae_{uuid.uuid4().hex[:24]}",
                     "alert_id": existing_exact["id"],
                     "horse_id": horse_id, "barn_id": barn_id, "ts": now_iso,
@@ -1705,7 +1706,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return
         # 2. Open/acknowledged alert exists for this (horse, type) →
         #    update last_seen + occurrence_count + merge triggers.
-        existing_open = await db.horse_ledger_alerts.find_one(
+        existing_open = await store.horse_ledger_alerts.find_one(
             {"horse_id": horse_id, "alert_type": alert_type,
              "status": {"$in": ["open", "acknowledged"]}},
             {"_id": 0},
@@ -1717,7 +1718,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             sev_to_set = severity if new_rank > cur_rank else existing_open["severity"]
             sev_rank   = _SEVERITY_RANK[sev_to_set]
             merged = sorted(set((existing_open.get("triggers") or []) + triggers))
-            await db.horse_ledger_alerts.update_one(
+            await store.horse_ledger_alerts.update_one(
                 {"id": existing_open["id"]},
                 {"$set": {
                     "last_seen_at": now_iso,
@@ -1728,7 +1729,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 },
                  "$inc": {"occurrence_count": 1}},
             )
-            await db.horse_ledger_alert_events.insert_one({
+            await store.horse_ledger_alert_events.insert_one({
                 "id": f"hlae_{uuid.uuid4().hex[:24]}",
                 "alert_id": existing_open["id"],
                 "horse_id": horse_id, "barn_id": barn_id, "ts": now_iso,
@@ -1741,7 +1742,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return
         # 3. Otherwise create a new alert.
         alert_id = f"hla_{uuid.uuid4().hex[:24]}"
-        await db.horse_ledger_alerts.insert_one({
+        await store.horse_ledger_alerts.insert_one({
             "id": alert_id,
             "horse_id": horse_id, "barn_id": barn_id,
             "alert_type": alert_type,
@@ -1759,7 +1760,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "resolution_note": None,
             "next_escalation_at": None,  # informational only, populated by manual escalate
         })
-        await db.horse_ledger_alert_events.insert_one({
+        await store.horse_ledger_alert_events.insert_one({
             "id": f"hlae_{uuid.uuid4().hex[:24]}",
             "alert_id": alert_id,
             "horse_id": horse_id, "barn_id": barn_id, "ts": now_iso,
@@ -1923,8 +1924,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     compare_keys=("status", "notes", "payload"), item_label=body["check_type"],
                 )
                 return JSONResponse(status_code=202, content=_fr.conflict_response(conflict))
+        return await _record_daily_check(db, horse, user, body)
+
+    async def _record_daily_check(store, horse, user, body, *, check_id=None, provenance=None):
+        # One owning persistence path for manual input and explicitly reviewed
+        # AI candidates. Handoff callers supply a transaction-bound store.
+        horse_id = horse["id"]
+        task_id = body.get("task_id")
+        client_write_id = body.get("client_write_id")
+        now_iso = datetime.now(timezone.utc).isoformat()
+        checked_at = body.get("checked_at") or now_iso
         import uuid as _uuid
-        check_id = f"hdcl_{_uuid.uuid4().hex[:24]}"
+        check_id = check_id or f"hdcl_{_uuid.uuid4().hex[:24]}"
         doc = {
             "id": check_id,
             "horse_id": horse_id,
@@ -1943,19 +1954,27 @@ def build_router(*, db, get_current_user) -> APIRouter:
             doc["client_write_id"] = client_write_id
             if body.get("queued_at"):
                 doc["queued_at"] = body["queued_at"]
-        await db.horse_daily_check_logs.insert_one(doc)
+        if provenance is not None:
+            doc["_id"] = check_id
+            doc["ai_care_review"] = provenance
+        await store.horse_daily_check_logs.insert_one(doc)
         sensitivity = "operational" if body["check_type"] == "feed" else "staff_only"
         await _emit_audit(
             horse_id, horse["barn_id"], user,
             section="daily_checks", action="created",
             field_paths=_check_field_paths(body),
-            sensitivity=sensitivity,
+            sensitivity=sensitivity, store=store,
         )
         # Phase 1-D: mint/update alert side-effect AFTER the daily-check
         # row + audit row are persisted, so the alert is always linked
         # to a real source_check_id.
-        await _mint_alert_for_check(horse, doc)
+        await _mint_alert_for_check(horse, doc, store=store)
         return {"ok": True, "id": check_id}
+
+    from core.ai_care_handoffs import register as register_care_handoffs
+    register_care_handoffs(router, db=db, get_current_user=get_current_user,
+        load_horse=_load_horse_or_404, require_creator=_require_check_creator,
+        experience_gate=_enforce_experience_gate, record_check=_record_daily_check)
 
     @router.get("/horse-ledger/{horse_id}/daily-checks")
     async def list_daily_checks(horse_id: str,

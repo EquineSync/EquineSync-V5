@@ -4,6 +4,7 @@ import { Plus, GraduationCap, RotateCcw, XCircle, ShieldAlert, CheckCircle2, Cal
 import { toast } from "sonner";
 import { activeBarn, api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
+import ScheduleChangeProposalPanel from "../components/ScheduleChangeProposalPanel";
 import TrainerPackagesPanel from "../components/TrainerPackagesPanel";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
@@ -201,6 +202,8 @@ function LessonsWorkspace() {
           </button>
         }
       />
+
+      <ScheduleChangeProposalPanel lessons={lessons} />
 
       {isTrainer && <TrainerPackagesPanel className="mb-6" />}
 

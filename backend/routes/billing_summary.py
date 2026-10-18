@@ -5,6 +5,7 @@ authority, not the staff invoice list. Designated non-owner payer capability
 must be implemented separately before it is enabled here.
 """
 from datetime import date, datetime, timezone
+from collections import Counter
 from fastapi import APIRouter, Depends, HTTPException
 
 from core import invoice_aging, billing_access, billing_responsibility as br, platform_service_fee as psf
@@ -30,8 +31,11 @@ def summarize_invoices(rows, *, barn_id, as_of=None):
     # The endpoint supplies projections enriched with linked credit evidence.
     # Pure callers get the same deterministic row projection.
     projected = project_rows(rows)
+    identities = Counter((row.get('barn_id', 'primary'), row['id']) for row in rows if row.get('id'))
     for row, computed in zip(rows, projected):
         p = row.get("financial_projection") or computed["financial_projection"]
+        if row.get('id') and identities[(row.get('barn_id', 'primary'), row['id'])] > 1:
+            p = computed['financial_projection']
         if row.get("status") == "draft":
             continue
         visible_count += 1
@@ -104,12 +108,16 @@ def build_router(*, db, get_current_user):
         # Current aging uses one server instant in each issuer timezone. An
         # explicit report day is labeled separately and never changes status.
         now = datetime.now(timezone.utc)
-        rows = await br.personal_invoices(db, user)
+        rows = await enrich_invoices(db, await br.personal_invoices(db, user), now=now, report_day=as_of_date)
         from core.billing_age import eligible
         if await eligible(db, user):
             from core.trainer_invoice_operations import list_invoices
-            rows += [row for row in await list_invoices(db, user) if row.get('owner_id') == user['id']]
-        result = summarize_invoices(await enrich_invoices(db, rows, now=now, report_day=as_of_date), barn_id=resolve_barn_id(user), as_of=as_of_date)
+            # The trainer owner already computed financial truth before
+            # removing its private ledger/source fields from payer rows.
+            # Reprojecting that minimized row invents a missing-ledger hold.
+            trainer_rows = [row for row in await list_invoices(db, user) if row.get('owner_id') == user['id']]
+            rows += await invoice_aging.enrich(db, trainer_rows, now=now, report_day=as_of_date)
+        result = summarize_invoices(rows, barn_id=resolve_barn_id(user), as_of=as_of_date)
         result["as_of_instant"] = now.isoformat()
         barn = await find_barn_doc(db, result["barn_id"], {"_id": 0, "name": 1}) or {}
         result["facility_name"] = barn.get("name") or "Current facility"

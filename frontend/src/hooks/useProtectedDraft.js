@@ -122,6 +122,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       flush, discard, submit: () => callbacks.current.onSubmit?.() });
   }, [context, enabled, label, flush, discard]);
   const guardLeave = useCallback((action) => context?.requestLeave ? context.requestLeave(action) : action(), [context]);
+  const guardLocalLeave = useCallback((action) => context?.requestLeave ? context.requestLeave(action, registrationId.current) : action(), [context]);
   const loadConflicts = useCallback(async () => {
     const current = session.current;
     const available = () => current && current === session.current && !current.locked && !current.sealing;
@@ -141,5 +142,5 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       setConflicts(null); setState((old) => ({ ...old, restored: true, ready: true, retainedCopies: true }));
     } catch (error) { if (available()) setState((old) => ({ ...old, error: error.message || "The retained copy could not be selected." })); }
   }, []);
-  return { ...state, update, preserve, flush, discard, complete, guardLeave, conflicts, loadConflicts, chooseConflict, dirty: dirty.current };
+  return { ...state, update, preserve, flush, discard, complete, guardLeave, guardLocalLeave, conflicts, loadConflicts, chooseConflict, dirty: dirty.current };
 }

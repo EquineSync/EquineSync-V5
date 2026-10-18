@@ -6,8 +6,9 @@ import { api } from "../lib/api";
 import { normalizeStaffDirectory, staffNameById } from "../lib/staffDirectory";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
+import MigrationSourceReview from "./onboarding/MigrationSourceReview";
 
-const TYPES = [["invoice", "Invoice"], ["service_invoice", "Service invoice"], ["photo_inventory", "Inventory photo"], ["ride_data", "Ride data"], ["lesson_schedule", "Lesson schedule"], ["training_note", "Training note"], ["voice_transcript", "Voice transcript"], ["health_observation", "Health observation"]];
+const TYPES = [["care_evidence", "Care instructions — photo, CSV or text"], ["invoice", "Invoice"], ["service_invoice", "Service invoice"], ["photo_inventory", "Inventory photo"], ["ride_data", "Ride data"], ["lesson_schedule", "Lesson schedule"], ["training_note", "Training note"], ["voice_transcript", "Voice transcript"], ["health_observation", "Health observation"]];
 const LANES = { inventory_supply: "Inventory", work_task_repair: "Work ticket" };
 const TERMINAL = new Set(["completed", "partial", "rejected", "cancelled"]);
 const human = (value) => String(value || "Unavailable").replace(/_/g, " ");
@@ -33,10 +34,13 @@ function Cleanup({ cleanup }) {
 
 // Workflow recovery is separate from the legacy whole-job atomic save. The
 // record binding is stable across revisions; command identities survive restore.
-function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged }) {
+function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guidedMigration }) {
   const [workflow, setWorkflow] = useState(null);
   const [title, setTitle] = useState("");
-  const [sources, setSources] = useState(() => workflowId ? [] : [newSource()]);
+  const [sources, setSources] = useState(() => workflowId ? [] : guidedMigration ? [
+    { ...newSource(), label: "Handwritten feed board", source_type: "care_evidence" },
+    { ...newSource(), label: "Care spreadsheet", source_type: "care_evidence" },
+  ] : [newSource()]);
   const [edits, setEdits] = useState({});
   const [selectedUnitIds, setSelected] = useState([]);
   const [attempts, setAttempts] = useState({});
@@ -114,6 +118,10 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged }) {
       const ids = new Set(entry.body.payload.items.map((item) => item.unit_id));
       setEdits((old) => Object.fromEntries(Object.entries(old).filter(([key]) => !ids.has(key))));
     }
+    if (entry.action === "clarify" && command.state === "completed") {
+      const source = data.workflow.sources.find(row => row.id === entry.body.payload.source_slot_id);
+      if (source) setSources(old => old.map(row => row.client_id === source.client_id ? { ...row, clarification: "" } : row));
+    }
     if (entry.action === "confirm") { setSelected([]); onRecordsChanged?.(); }
     setMessage(command.state === "partial" ? "Part of this request completed. Review each item’s receipt; remaining items were not automatically retried."
       : command.state === "rejected" ? "This request was rejected. Refresh and review the current values before choosing a new action."
@@ -161,6 +169,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged }) {
     if (attachment && !file && attachment.status !== "confirmed") { setMessage("Reattach the incomplete source file before explicitly requesting extraction. No bytes are stored in private recovery."); return; }
     try {
       if (file) {
+        if (/\.(xlsx?|ods|numbers)$/i.test(file.name)) { setMessage("Native spreadsheet files are not supported here. Export the relevant sheet as CSV, or paste its rows; the original file has not been uploaded."); return; }
         busyRef.current.add(`upload:${source.id}`); setBusy((old) => ({ ...old, [`upload:${source.id}`]: true }));
         if (!await retain((current) => current, epoch) || epoch !== generation.current) return;
         const type = mimeFor(file);
@@ -289,12 +298,25 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged }) {
           <label className="block">Source text for {source.label}<textarea maxLength={16000} className={input} value={local.source_text || ""} onChange={(event) => { delete files.current[source.client_id]; changeSource(source, { source_text: event.target.value, attachment: null }); }} /></label>
           <label className="block">File for {source.label}<input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.json,.txt" onChange={(event) => { const file = event.target.files?.[0]; if (file) { files.current[source.client_id] = file; changeSource(source, { source_text: "", attachment: { name: file.name, size: file.size, type: file.type, status: "selected" } }); } }} /></label>
           {local.attachment && <p>{local.attachment.name}: {human(local.attachment.status)}. File bytes are not retained in private recovery.</p>}
-          <label className="block">Instructions for {source.label}<textarea maxLength={1200} className={input} value={local.prompt || ""} onChange={(event) => changeSource(source, { prompt: event.target.value })} /></label>
+          <label className="block">{source.source_type === "care_evidence" ? "How can the assistant help with" : "Instructions for"} {source.label}<textarea maxLength={1200} className={input} value={local.prompt || ""} onChange={(event) => changeSource(source, { prompt: event.target.value })} /></label>
           <button className={button} onClick={() => generate(source)}>{source.attempt_count ? "Request another extraction" : "Request extraction"}</button>
           <p>Each explicit extraction may use AI allowance. No automatic retry occurs.</p>
           {local.attachment?.status === "upload_failed" && <button className={button} onClick={() => command("source_failed", { source_slot_id: source.id, expected_source_version: source.version, reason: "upload_failed" }, `source_failed:${source.id}`)}>Record failed upload</button>}
         </fieldset>}
         {source.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || Boolean(attempts[`cancel_source:${source.id}`])} onClick={() => command("cancel", { sources: [{ source_slot_id: source.id, expected_source_version: source.version, ...(source.generation_request_id ? { generation_request_id: source.generation_request_id } : {}) }], units: [] }, `cancel_source:${source.id}`)}>Cancel remaining work for {source.label}</button>}
+        {source.source_type === "care_evidence" && <>
+          <p>Only this supplied source is available to the assistant. Inbox searches require a separately authorized connection and are unavailable here.</p>
+          {(source.conversation || []).map((turn, index) => <details key={turn.job_id || index}><summary>Earlier response and clarification {index + 1}</summary>
+            {turn.job ? <MigrationSourceReview job={turn.job} previous /> : <p>The earlier response is unavailable.</p>}
+            <p>Your clarification: {turn.clarification}</p><details><summary>Context excerpt used for this follow-up</summary><p className="break-words">{turn.context_excerpt}</p></details>
+          </details>)}
+          <MigrationSourceReview job={source.job} />
+          {source.capabilities?.can_clarify && <fieldset disabled={!recovery.ready || Boolean(generating)} className="space-y-2">
+            <label className="block">Clarification for {source.label}<textarea className={input} maxLength={400} value={local.clarification || ""} onChange={event => changeSource(source, { clarification: event.target.value })} /></label>
+            <p>A follow-up uses the same supplied source and a bounded excerpt of the previous response. It may use AI allowance; it does not apply care instructions. At most three extraction attempts are available for this source.</p>
+            <button className={button} disabled={!local.clarification?.trim() || local.clarification.length > 400 || !source.job?.output_version} onClick={() => command("clarify", { source_slot_id: source.id, expected_source_version: source.version, expected_output_version: source.job.output_version, clarification: local.clarification }, `generate:${source.id}`)}>Ask follow-up for {source.label}</button>
+          </fieldset>}
+        </>}
         {source.job && <details><summary>Private source result</summary><pre className="whitespace-pre-wrap break-words text-xs">{JSON.stringify(source.job.draft_result || {}, null, 2)}</pre></details>}
       </section>; })}
       <h4 className="font-semibold">Review individual items</h4>
@@ -345,7 +367,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged }) {
   </div>;
 }
 
-export default function AiWorkflowPanel({ enabled = true, onRecordsChanged }) {
+export default function AiWorkflowPanel({ enabled = true, onRecordsChanged, guidedMigration = false }) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState(null);
   const [rows, setRows] = useState([]);
@@ -359,10 +381,16 @@ export default function AiWorkflowPanel({ enabled = true, onRecordsChanged }) {
   };
   if (!enabled) return null;
   return <section aria-label="AI workflows" className="mb-6 border rounded p-4">
-    <h2 className="font-display text-2xl">Review several sources together</h2>
+    <h2 className="font-display text-2xl">{guidedMigration ? "Migrate your existing records with AI" : "Review several sources together"}</h2>
+    {guidedMigration && <div className="space-y-2 my-3">
+      <p>Start with the records you have. Add a feed-board photo and a care spreadsheet, tell the assistant what needs clarification, then review its source-based response. You can ask a deliberate follow-up using the same source.</p>
+      <p>Upload PNG, JPEG, WebP, PDF or CSV, or paste text. Export spreadsheets as CSV; native Excel, Numbers and OpenDocument files are not supported here.</p>
+      <p>Inbox search is unavailable here. No email account is connected through this guide. Inbox access requires a separately authorized connection; you can supply selected email text or screenshots yourself.</p>
+      <p>Care instructions remain private review candidates. Only existing authorized inventory and work-ticket destinations offer separate official-save controls. Setup readiness changes only when owning records are actually saved.</p>
+    </div>}
     <p>Keep source progress and item receipts together. Select and confirm only the individual inventory or work-ticket items you have reviewed.</p>
     {!open ? <button className={button} onClick={() => { setOpen(true); refresh(); }}>Open private workflows</button>
-      : selected !== null ? <WorkflowEditor key={selected} workflowId={selected === "new" ? null : selected} onCreated={setSelected} onBack={() => { setSelected(null); refresh(); }} onRecordsChanged={onRecordsChanged} />
+      : selected !== null ? <WorkflowEditor key={selected} workflowId={selected === "new" ? null : selected} onCreated={setSelected} onBack={() => { setSelected(null); refresh(); }} onRecordsChanged={onRecordsChanged} guidedMigration={guidedMigration} />
         : <div className="space-y-3 mt-3">{error && <p role="status">{error}</p>}<button className="btn-primary" onClick={() => setSelected("new")}>New workflow</button><button className={button} onClick={refresh}>Refresh workflows</button>{rows.map((row) => <button key={row.id} className={`${button} block`} onClick={() => setSelected(row.id)}>Open {row.title || "private workflow"} — {human(row.state)}</button>)}{!rows.length && !error && <p>No private workflows are listed.</p>}</div>}
   </section>;
 }

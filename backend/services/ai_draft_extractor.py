@@ -415,6 +415,7 @@ def output_schema_hint(source_type: str) -> str:
             },
             "draft_tasks": [],
             "draft_work_ticket_candidates": [WORK_TICKET_CANDIDATE_TEMPLATE],
+            "draft_care_candidates": [{"kind": "feed_completed | observation | unsupported", "horse_name": None, "source_quote": "Exact statement about one horse only; planned feeding is not completed feeding. Medication, uncertain actions and instructions are unsupported."}],
             "draft_inventory_candidates": [INVENTORY_CANDIDATE_TEMPLATE],
             "draft_inventory_notes": [],
             "draft_invoice_candidates": [INVOICE_CANDIDATE_TEMPLATE],
@@ -651,6 +652,8 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
         if not isinstance(parsed.get("draft_reconciliation_questions"), list):
             parsed["draft_reconciliation_questions"] = []
     if source_type == "voice_transcript":
+        from core.ai_care_handoffs import candidates as care_candidates
+        parsed["draft_care_candidates"] = care_candidates(parsed)
         # This intake receives transcript text/documents, not authenticated
         # microphone or device-state evidence. Model claims cannot prove capture.
         context = parsed.get("voice_capture_context")

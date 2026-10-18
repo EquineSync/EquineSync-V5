@@ -50,13 +50,18 @@ export function InputRecoveryProvider({ children }) {
   const [error, setError] = useState(null);
   const dialogRef = useRef(null);
   const priorFocus = useRef(null);
-  const dirtyEntries = useCallback(() => [...entries.current.values()].filter((entry) => entry.dirty()), []);
-  const requestLeave = useCallback(async (action) => {
-    if (bypass.current || dirtyEntries().length === 0) return action();
+  const dirtyEntries = useCallback((entryId) => {
+    const selected = entryId === undefined ? [...entries.current.values()] : [entries.current.get(entryId)].filter(Boolean);
+    return selected.filter((entry) => entry.dirty());
+  }, []);
+  // A local editor close may select its own registration. Navigation and
+  // sign-out omit the selection and continue protecting every dirty editor.
+  const requestLeave = useCallback(async (action, entryId) => {
+    if (bypass.current || dirtyEntries(entryId).length === 0) return action();
     if (pending.current) return Promise.resolve(false);
-    const decision = new Promise((resolve, reject) => { pending.current = { action, resolve, reject }; });
+    const decision = new Promise((resolve, reject) => { pending.current = { action, resolve, reject, entryId }; });
     priorFocus.current = document.activeElement;
-    setError(null); setDialog(dirtyEntries().map((entry) => entry.label));
+    setError(null); setDialog(dirtyEntries(entryId).map((entry) => entry.label));
     return decision;
   }, [dirtyEntries]);
   // A leave decision belongs to the account which opened it. Signing out or
@@ -149,7 +154,7 @@ export function InputRecoveryProvider({ children }) {
     if (!continuation || busy) return;
     setBusy(true); setError(null);
     try {
-      for (const entry of dirtyEntries()) {
+      for (const entry of dirtyEntries(continuation.entryId)) {
         if (!isCurrent()) return;
         if (choice === "save") await entry.flush();
         if (choice === "delete") await entry.discard();
@@ -157,7 +162,8 @@ export function InputRecoveryProvider({ children }) {
       }
       if (!isCurrent()) return;
       const previousBypass = bypass.current;
-      bypass.current = true;
+      // A local close cannot grant permission to leave other editors.
+      if (continuation.entryId === undefined) bypass.current = true;
       try {
         const result = await continuation.action();
         if (!isCurrent()) return;
