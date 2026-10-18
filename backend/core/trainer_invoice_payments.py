@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from core import trainer_billing_authority as tba, invoice_financial_commands as commands, platform_service_fee as psf
 from core import provider_kyc as kyc
 from core import connect_webhook_ledger as events
-from core.billing_projection import project_invoice
+from core.billing_projection import enrich_invoices, project_invoice
 from core.financial_journal import position
 from core.tenancy import barn_filter
 from core.stripe_client import stripe_client, stripe_live_session_enabled
@@ -40,11 +40,34 @@ async def require_payer(db, user, row, *, pay=False):
     return prog
 
 
+async def current_payment_projection(db, user, row):
+    """Authorize fresh raw evidence before the shared linked-credit lookup.
+
+    Duplicate identities are a hold, even when the other row is not disclosed
+    to this payer. This is a point-in-time read, not a lock on legacy credits.
+    The owning invoice CAS still guards its exact ledger and payment fields.
+    """
+    current = await db.invoices.find_one(barn_filter(user, {'id': row['id'], 'issuer_kind': 'trainer_program'}), {'_id': 0})
+    if not current:
+        raise HTTPException(404, 'Invoice unavailable')
+    prog = await require_payer(db, user, current, pay=True)
+    identities = await db.invoices.find(barn_filter(user, {'id': current['id']}), {'_id': 0}).to_list(length=2)
+    if not identities:
+        raise HTTPException(404, 'Invoice unavailable')
+    if len(identities) != 1:
+        prog = await require_payer(db, user, current, pay=True)
+        return current, prog, project_invoice(current, duplicate=True)
+    current = identities[0]
+    prog = await require_payer(db, user, current, pay=True)
+    projection = (await enrich_invoices(db, [current]))[0]['financial_projection']
+    prog = await require_payer(db, user, current, pay=True)
+    return current, prog, projection
+
+
 async def preview(db, user, row):
-    prog = await require_payer(db, user, row, pay=True)
+    row, prog, projection = await current_payment_projection(db, user, row)
     trainer = await tba.br.require_adult(db, user, prog['trainer_user_id'])
     hold = kyc.checkout_block_reason(trainer)
-    projection = project_invoice(row)
     return {'invoice_id': row['id'], 'financial_projection': projection, 'collection_hold': projection['collection_hold'] or hold,
         'payment_options': psf.payment_options(stripe_live_session_enabled('trainer_agreement_ach')),
         'collectable': projection['collectable'] and not hold,
@@ -75,17 +98,13 @@ async def reject_pending_observation(db, user, row, expected):
     acquiring any lock or effect, including when expiry wins the read race.
     This is a point-in-time observation, not a reservation of pending state.
     """
-    current = await db.invoices.find_one(barn_filter(user, {'id': row['id'], 'issuer_kind': 'trainer_program'}), {'_id': 0})
-    if not current:
-        raise HTTPException(404, 'Invoice unavailable')
-    prog = await require_payer(db, user, current, pay=True)
+    current, prog, projection = await current_payment_projection(db, user, row)
     trainer = await tba.br.require_adult(db, user, prog['trainer_user_id'])
     hold = kyc.checkout_block_reason(trainer)
     if hold:
         raise HTTPException(409, hold.replace('provider', 'trainer'))
     if current.get('issuer_connect_account_id') and current['issuer_connect_account_id'] != trainer.get('stripe_connect_account_id'):
         raise HTTPException(409, 'The trainer payout account changed; the issuer must review this invoice')
-    projection = project_invoice(current)
     observed = pending_claim_observation(current, projection)
     if observed is None or observed != expected:
         raise HTTPException(409, {'code': 'payment_observation_changed',
@@ -101,14 +120,18 @@ async def checkout(db, user, row, body, request, *, payment_guard, client=None):
     if rail == psf.RAIL_BANK_TRANSFER and not stripe_live_session_enabled('trainer_agreement_ach'): raise HTTPException(409, 'Bank transfer is not available; choose card')
     if 'expected_pending_claim' in body:
         await reject_pending_observation(db, user, row, body['expected_pending_claim'])
-    async with authority_lock(db, user, row['trainer_program_id'], action='payer_checkout') as program_command:
-        prog = await require_payer(db, user, row, pay=True)
+    row, _, projection = await current_payment_projection(db, user, row)
+    if not projection['collectable']: raise HTTPException(409, projection['collection_hold'] or 'This invoice has no collectable balance')
+    program_id = row['trainer_program_id']
+    async with authority_lock(db, user, program_id, action='payer_checkout') as program_command:
+        row, prog, projection = await current_payment_projection(db, user, row)
+        if row['trainer_program_id'] != program_id:
+            raise HTTPException(409, 'The invoice program changed; refresh this bill before payment')
         trainer = await tba.br.require_adult(db, user, prog['trainer_user_id'])
         hold = kyc.checkout_block_reason(trainer)
         if hold: raise HTTPException(409, hold.replace('provider','trainer'))
         account = trainer.get('stripe_connect_account_id')
         if row.get('issuer_connect_account_id') and row['issuer_connect_account_id'] != account: raise HTTPException(409, 'The trainer payout account changed; the issuer must review this invoice')
-        projection = project_invoice(row)
         if not projection['collectable']: raise HTTPException(409, projection['collection_hold'] or 'This invoice has no collectable balance')
         beneficiary = row['beneficiary']
         guarded = {**row, {'horse': 'horse_id', 'rider': 'rider_id', 'student': 'student_profile_id'}[beneficiary['kind']]: beneficiary['id'], 'billing_agreement_id': row['trainer_agreement_id']}

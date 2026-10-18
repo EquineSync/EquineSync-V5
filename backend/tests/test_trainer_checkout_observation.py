@@ -193,7 +193,7 @@ def test_omitted_guard_keeps_ordinary_pending_projection_denial(monkeypatch):
     monkeypatch.setattr(payments, 'authority_lock', lock)
     result = asyncio.run(request(db, actor, monkeypatch, body={'payment_rail': 'card'}, trap_lock=False))
     assert result.status_code == 409 and result.json() == {'detail': commands.BUSY}
-    assert entered == ['payer_checkout']
+    assert entered == []  # Current financial holds now deny before the program lock.
 
 
 @pytest.mark.parametrize('claim', ['malformed', {'id': 'bad', 'kind': 'checkout', 'state': 'provider_pending'}])
