@@ -1,7 +1,8 @@
 from datetime import date
 from typing import Literal
+from uuid import UUID
 from fastapi import APIRouter, Depends, Request, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from core import trainer_invoice_operations as ops
 
 class IssueIn(BaseModel):
@@ -27,9 +28,22 @@ class ScheduleIn(BaseModel):
     expected_revision: int | None = Field(None, gt=0, strict=True)
     confirmed: bool
 
+class PendingClaimIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    financial_revision: int = Field(gt=0, strict=True)
+
 class CheckoutIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     payment_rail: Literal["card", "bank_transfer"] = "card"
+    expected_pending_claim: PendingClaimIn | None = None
+
+    @field_validator('expected_pending_claim', mode='before')
+    @classmethod
+    def explicit_observation_cannot_be_null(cls, value):
+        if value is None:
+            raise ValueError('An explicit pending payment observation is required')
+        return value
 
 def build_router(*, db, get_current_user, payment_guard):
     router = APIRouter()
@@ -56,7 +70,7 @@ def build_router(*, db, get_current_user, payment_guard):
         return await payments.preview(db,user,await payable_invoice(user,invoice_id))
     @router.post('/billing/trainer-invoices/{invoice_id}/checkout')
     async def checkout(invoice_id: str, body: CheckoutIn, request: Request, user=Depends(get_current_user)):
-        return await payments.checkout(db,user,await payable_invoice(user,invoice_id),body.model_dump(),request,payment_guard=payment_guard)
+        return await payments.checkout(db,user,await payable_invoice(user,invoice_id),body.model_dump(mode='json', exclude_none=True),request,payment_guard=payment_guard)
     from core.finance_editor_commands import register
     register(router, db, get_current_user, "trainer_invoice")
     return router

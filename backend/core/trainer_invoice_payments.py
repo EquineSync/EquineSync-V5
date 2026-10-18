@@ -6,6 +6,7 @@ kill switches; the existing signed trainer webhook dispatches distinct metadata.
 import os
 from copy import deepcopy
 from datetime import date, datetime, timezone
+from uuid import UUID
 from fastapi import HTTPException
 from core import trainer_billing_authority as tba, invoice_financial_commands as commands, platform_service_fee as psf
 from core import provider_kyc as kyc
@@ -46,7 +47,51 @@ async def preview(db, user, row):
     projection = project_invoice(row)
     return {'invoice_id': row['id'], 'financial_projection': projection, 'collection_hold': projection['collection_hold'] or hold,
         'payment_options': psf.payment_options(stripe_live_session_enabled('trainer_agreement_ach')),
-        'collectable': projection['collectable'] and not hold}
+        'collectable': projection['collectable'] and not hold,
+        'pending_claim': pending_claim_observation(row, projection)}
+
+
+def pending_claim_observation(row, projection):
+    """Minimal concurrency metadata, only after the caller's payer authorization."""
+    command = row.get('financial_command') or {}
+    revision = row.get('financial_revision')
+    if (not isinstance(command, dict) or command.get('kind') != 'checkout' or command.get('state') not in {'processing', 'provider_pending'}
+            or row.get('status') not in {'open', 'overdue'}
+            or row.get('settlement_status') not in {None, 'awaiting_authorization', 'processing'}
+            or type(revision) is not int or revision <= 0
+            or projection.get('state') != 'pending_confirmation' or projection.get('collection_hold') != commands.BUSY):
+        return None
+    try:
+        key = str(UUID(command['id']))
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return None
+    return {'id': key, 'financial_revision': revision}
+
+
+async def reject_pending_observation(db, user, row, expected):
+    """A pending observation cannot become permission to start a new attempt.
+
+    Re-read the invoice and its current authority. Every exit denies before
+    acquiring any lock or effect, including when expiry wins the read race.
+    This is a point-in-time observation, not a reservation of pending state.
+    """
+    current = await db.invoices.find_one(barn_filter(user, {'id': row['id'], 'issuer_kind': 'trainer_program'}), {'_id': 0})
+    if not current:
+        raise HTTPException(404, 'Invoice unavailable')
+    prog = await require_payer(db, user, current, pay=True)
+    trainer = await tba.br.require_adult(db, user, prog['trainer_user_id'])
+    hold = kyc.checkout_block_reason(trainer)
+    if hold:
+        raise HTTPException(409, hold.replace('provider', 'trainer'))
+    if current.get('issuer_connect_account_id') and current['issuer_connect_account_id'] != trainer.get('stripe_connect_account_id'):
+        raise HTTPException(409, 'The trainer payout account changed; the issuer must review this invoice')
+    projection = project_invoice(current)
+    observed = pending_claim_observation(current, projection)
+    if observed is None or observed != expected:
+        raise HTTPException(409, {'code': 'payment_observation_changed',
+            'message': 'The observed payment attempt changed. Refresh this bill before reviewing any further action.'})
+    # Use the same authoritative projection and denial as ordinary Checkout.
+    raise HTTPException(409, projection['collection_hold'])
 
 
 async def checkout(db, user, row, body, request, *, payment_guard, client=None):
@@ -54,6 +99,8 @@ async def checkout(db, user, row, body, request, *, payment_guard, client=None):
     if not stripe_live_session_enabled('trainer_agreement_invoices'): raise HTTPException(503, 'Live trainer agreement payments require separate readiness activation')
     rail = body['payment_rail']
     if rail == psf.RAIL_BANK_TRANSFER and not stripe_live_session_enabled('trainer_agreement_ach'): raise HTTPException(409, 'Bank transfer is not available; choose card')
+    if 'expected_pending_claim' in body:
+        await reject_pending_observation(db, user, row, body['expected_pending_claim'])
     async with authority_lock(db, user, row['trainer_program_id'], action='payer_checkout') as program_command:
         prog = await require_payer(db, user, row, pay=True)
         trainer = await tba.br.require_adult(db, user, prog['trainer_user_id'])
