@@ -159,13 +159,43 @@ def test_same_uploaded_source_reference_is_retained_without_requiring_a_second_u
     assert turn['job_id'] == slot['job']['id'] and len(ex.calls) == 1
 
 
-def test_deleted_prior_response_is_not_released_in_conversation_projection():
+@pytest.mark.parametrize('mutation', ['deleted', 'discarded', 'rejected', 'changed', 'foreign_slot', 'missing'])
+def test_unavailable_or_changed_prior_response_text_is_absent_from_full_projection(mutation):
     db, actor, ex, c, w = setup(); w = first(c, w); previous = w['sources'][0]['job']['id']
+    distinctive = 'Earlier-only private migration explanation 8675309'
+    row = next(row for row in db.ai_draft_jobs.rows if row['id'] == previous)
+    row['draft_result']['review_summary'] = distinctive
+    w = c.get('/api/ai/workflows/' + w['id']).json()['workflow']
     assert clarify(c, w).json()['command']['state'] == 'completed'
-    for row in db.ai_draft_jobs.rows:
-        if row['id'] == previous: row['deleted_at'] = 'now'
-    turn = c.get('/api/ai/workflows/' + w['id']).json()['workflow']['sources'][0]['conversation'][0]
-    assert turn['job'] is None
+    private_turn = db.ai_workflows.rows[0]['sources'][0]['conversation'][0]
+    assert distinctive in private_turn['context_excerpt']
+    if mutation == 'deleted': row['deleted_at'] = 'now'
+    if mutation == 'discarded': row['discarded_at'] = 'now'
+    if mutation == 'rejected': row['review_status'] = 'rejected'
+    if mutation == 'changed': row['draft_result']['review_summary'] = 'Replacement output must not impersonate the prior turn'
+    if mutation == 'foreign_slot': row['workflow_source_slot_id'] = 'different_slot'
+    if mutation == 'missing': db.ai_draft_jobs.rows.remove(row)
+    response = c.get('/api/ai/workflows/' + w['id'])
+    turn = response.json()['workflow']['sources'][0]['conversation'][0]
+    assert turn['job'] is None and turn['context_excerpt'] is None
+    assert distinctive not in response.text and 'Replacement output must not impersonate' not in response.text
+    assert distinctive in private_turn['context_excerpt']  # no destructive history mutation
+
+
+@pytest.mark.parametrize('field', ['user_id', 'barn_id'])
+def test_uploaded_followup_cannot_reuse_another_owners_source(field):
+    import asyncio
+    from fastapi import HTTPException
+    from core.ai_migration_followup import prepare
+    db, actor, ex, c, w = setup(); w = first(c, w); slot = w['sources'][0]
+    original = db.ai_draft_sources.rows[0]
+    original.update(status='uploaded', mime_type='image/jpeg', filename='supplied.jpg')
+    original[field] = 'another_authorized_context'
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(prepare(db, db.ai_workflows.rows[0], slot,
+            {'expected_output_version': slot['job']['output_version'], 'clarification': 'Confirm units.'}, None))
+    assert caught.value.detail['code'] == 'workflow_source_changed'
+    assert len(ex.calls) == 1
 
 
 @pytest.mark.parametrize('mime,content', [('text/csv',b'Horse,Feed,Amount\nValencia,Grain,1\nClover,Hay,free access\nLadybug,Grain,2'), ('image/jpeg',b'synthetic-image')])

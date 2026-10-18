@@ -261,7 +261,15 @@ class Coordinator:
                 previous = await self.db.ai_draft_jobs.find_one({"id": turn["job_id"],
                     "workflow_id": w["id"], "workflow_source_slot_id": s["id"],
                     "barn_id": w["barn_id"], "user_id": w["user_id"]}, {"_id": 0})
-                turn["job"] = policy()._job_projection(previous) if previous and not previous.get("deleted_at") and not previous.get("discarded_at") else None
+                available = bool(previous and not previous.get("deleted_at")
+                    and not previous.get("discarded_at") and previous.get("review_status") != "rejected"
+                    and policy()._output_version(previous) == turn.get("output_version"))
+                turn["job"] = policy()._job_projection(previous) if available else None
+                # The retained excerpt is a copy of the original output, not an
+                # independent grant to disclose it after removal or replacement.
+                # Only this response projection changes; retain private history.
+                if not available:
+                    turn["context_excerpt"] = None
             task = await self.db[CLEANUP].find_one(
                 {
                     "_id": w["id"]
