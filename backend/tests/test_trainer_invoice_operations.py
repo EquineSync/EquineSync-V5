@@ -57,6 +57,123 @@ def test_authority_revoke_is_serialized_with_invoice_commit(monkeypatch):
     asyncio.run(scenario(run,monkeypatch))
 
 
+@pytest.mark.parametrize('pending', [False, True])
+def test_personal_summary_keeps_trainer_projection_after_private_fields_are_removed(monkeypatch, pending):
+    async def run(c, db, actors, holder):
+        binding = await accepted(c, actors, holder)
+        monkeypatch.setattr('routes.billing.notify_owner_billing', AsyncMock(return_value={'inbox': True, 'email': {'status': 'disabled'}}))
+        issued = await c.post('/api/billing/trainer-invoices', json=invoice_body(binding))
+        assert issued.status_code == 200, issued.text
+        if pending:
+            await db.invoices.update_one({'id': issued.json()['id']}, {'$set': {'financial_command': {'id': 'synthetic-pending', 'kind': 'checkout'}}})
+        holder['actor'] = actors['payer']
+        listed = (await c.get('/api/billing/trainer-invoices')).json()
+        assert len(listed) == 1 and 'financial_ledger' not in listed[0]
+        projection = listed[0]['financial_projection']
+        summary = await c.get('/api/billing/my-summary')
+        assert summary.status_code == 200, summary.text
+        body = summary.json()
+        assert 'financial_ledger' not in summary.text and 'accepted_source_hash' not in summary.text
+        if pending:
+            assert projection['state'] == 'pending_confirmation'
+            assert body['groups'] == [] and len(body['reconciliation']) == 1
+            assert body['reconciliation'][0]['state'] == projection['state']
+            assert body['reconciliation'][0]['reason'] == projection['collection_hold']
+        else:
+            assert projection['state'] == 'payable' and body['status'] == 'ready'
+            assert len(body['groups']) == 1 and body['groups'][0]['invoice_count'] == 1
+            assert body['groups'][0]['amount_due_cents'] == projection['quote']['buyer_price_cents'] == 32100
+            assert body['groups'][0]['issuer_kind'] == 'trainer_program'
+        holder['actor'] = actors['guardian']
+        foreign = await c.get('/api/billing/my-summary')
+        assert foreign.status_code == 200 and not foreign.json()['has_invoices']
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_trainer_summary_duplicate_identity_remains_held(monkeypatch):
+    async def run(c, db, actors, holder):
+        binding = await accepted(c, actors, holder)
+        monkeypatch.setattr('routes.billing.notify_owner_billing', AsyncMock(return_value={'inbox': True, 'email': {'status': 'disabled'}}))
+        issued = await c.post('/api/billing/trainer-invoices', json=invoice_body(binding))
+        assert issued.status_code == 200, issued.text
+        row = await db.invoices.find_one({'id': issued.json()['id']})
+        await db.invoices.insert_one({**row, '_id': 'legacy-duplicate-row'})
+        holder['actor'] = actors['payer']
+        listed = await c.get('/api/billing/trainer-invoices')
+        assert listed.status_code == 200 and len(listed.json()) == 2
+        assert all(r['financial_projection']['collection_hold'] == 'Duplicate invoice identity needs issuer reconciliation.' for r in listed.json())
+        response = await c.get('/api/billing/my-summary')
+        assert response.status_code == 200
+        assert response.json()['groups'] == [] and response.json()['status'] == 'review_required'
+        assert len(response.json()['reconciliation']) == 2
+        assert 'financial_ledger' not in listed.text + response.text
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_combined_summary_holds_duplicate_identity_across_invoice_families(monkeypatch):
+    async def run(c, db, actors, holder):
+        binding = await accepted(c, actors, holder)
+        monkeypatch.setattr('routes.billing.notify_owner_billing', AsyncMock(return_value={'inbox': True, 'email': {'status': 'disabled'}}))
+        issued = await c.post('/api/billing/trainer-invoices', json=invoice_body(binding))
+        assert issued.status_code == 200, issued.text
+        row = await db.invoices.find_one({'id': issued.json()['id']})
+        facility = {k: v for k, v in row.items() if k not in {'trainer_program_id', 'trainer_agreement_id', 'trainer_agreement_version'}}
+        facility.update(_id='legacy-facility-collision', issuer_kind='facility', issuer_id='barn')
+        await db.invoices.insert_one(facility)
+        actors['payer']['role'] = 'horse_owner'
+        await db.users.update_one({'id': 'payer'}, {'$set': {'role': 'horse_owner'}})
+        holder['actor'] = actors['payer']
+        response = await c.get('/api/billing/my-summary')
+        assert response.status_code == 200, response.text
+        assert response.json()['groups'] == [] and response.json()['status'] == 'review_required'
+        assert len(response.json()['reconciliation']) == 2
+        assert all(r['reason'] == 'Duplicate invoice identity needs issuer reconciliation.' for r in response.json()['reconciliation'])
+    asyncio.run(scenario(run, monkeypatch))
+
+
+@pytest.mark.parametrize('allocation', ['unallocated', 'exact', 'changed_source'])
+def test_trainer_summary_retains_hidden_linked_credit_safety(monkeypatch, allocation):
+    async def run(c, db, actors, holder):
+        from core.financial_journal import credit_note_identity
+        binding = await accepted(c, actors, holder)
+        monkeypatch.setattr('routes.billing.notify_owner_billing', AsyncMock(return_value={'inbox': True, 'email': {'status': 'disabled'}}))
+        issued = await c.post('/api/billing/trainer-invoices', json=invoice_body(binding))
+        assert issued.status_code == 200, issued.text
+        key = issued.json()['id']
+        # This legacy credit is not itself disclosed to the rider payer by
+        # the facility invoice authority. It still affects safe collection.
+        note = {'id': 'legacy-private-credit', 'barn_id': 'barn', 'owner_id': 'payer',
+                'currency': 'USD', 'total': -10, 'status': 'credit', 'credit_for_invoice_id': key}
+        await db.invoices.insert_one(dict(note))
+        if allocation != 'unallocated':
+            row = await db.invoices.find_one({'id': key})
+            ledger = deepcopy(row['financial_ledger'])
+            ledger['entries'].append({'id': 'reviewed-credit', 'kind': 'credit', 'currency': 'USD',
+                'amount_cents': 1000, 'credit_note_id': note['id'], 'credit_note_identity': credit_note_identity(note)})
+            await db.invoices.update_one({'id': key}, {'$set': {'financial_ledger': ledger}})
+        if allocation == 'changed_source':
+            await db.invoices.update_one({'id': note['id']}, {'$set': {'total': -20}})
+        before = await db.invoices.find({}).sort('_id', 1).to_list(length=None)
+        holder['actor'] = actors['payer']
+        listed = await c.get('/api/billing/trainer-invoices')
+        assert listed.status_code == 200 and len(listed.json()) == 1
+        projection = listed.json()[0]['financial_projection']
+        summary = await c.get('/api/billing/my-summary')
+        assert summary.status_code == 200, summary.text
+        for private in ['financial_ledger', note['id'], 'credit_note_identity', 'accepted_source_hash']:
+            assert private not in listed.text + summary.text
+        if allocation == 'exact':
+            assert projection['state'] == 'payable' and projection['remaining_service_amount_cents'] == 29000
+            assert summary.json()['status'] == 'ready' and len(summary.json()['groups']) == 1
+            assert summary.json()['groups'][0]['amount_due_cents'] == projection['quote']['buyer_price_cents']
+        else:
+            assert projection['collection_hold'] == 'An account credit needs issuer allocation before another payment.'
+            assert summary.json()['status'] == 'review_required' and summary.json()['groups'] == []
+            assert summary.json()['reconciliation'][0]['reason'] == projection['collection_hold']
+        assert before == await db.invoices.find({}).sort('_id', 1).to_list(length=None)
+    asyncio.run(scenario(run, monkeypatch))
+
+
 def test_regrant_preserves_history_and_never_revives_stale_version(monkeypatch):
     async def run(c,db,actors,holder):
         binding=await accepted(c,actors,holder)

@@ -120,7 +120,8 @@ def test_setup_entry_points_use_named_setup_route_not_legacy_onboarding_navigati
     settings = _read(FRONTEND / "pages" / "Settings.jsx")
 
     assert 'SETUP_ROUTE } from "./roleLanding";' in role_nav
-    assert role_nav.count('item(SETUP_ROUTE, "Setup", "sparkles")') == 2
+    # Facility admins, barn owners, and barn managers can reach facility setup.
+    assert role_nav.count('item(SETUP_ROUTE, "Setup", "sparkles")') == 3
     assert '"/onboarding"' not in role_nav
 
     assert 'import { SETUP_ROUTE } from "../lib/roleLanding";' in accept_invite

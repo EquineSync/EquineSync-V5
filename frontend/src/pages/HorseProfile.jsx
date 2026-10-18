@@ -14,6 +14,7 @@ import HorseFeedPanel from "../components/HorseFeedPanel";
 import HorseIdentityPanel from "../components/HorseIdentityPanel";
 import CareLedgerTab from "./CareLedgerTab";
 import { useAuth } from "../context/AuthContext";
+import ContextualAssistantAvailability from "../components/ContextualAssistantAvailability";
 
 const BASE_TABS = ["Overview", "Care Ledger", "Timeline", "Feed", "Training", "Health", "Injuries", "Medications", "Wellness", "Billing", "Owner"];
 
@@ -99,6 +100,8 @@ function HorseProfileBody({id,user}) {
           </div>
         </Card>
       </div>
+
+      {horse.id === id && <ContextualAssistantAvailability lane="horse_intelligence" user={user} horseId={id} />}
 
       {/* Tabs — horizontally scrollable on mobile; ≥44px hit targets */}
       <div className="relative mb-6">

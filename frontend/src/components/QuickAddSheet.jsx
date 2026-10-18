@@ -90,7 +90,7 @@ function QuickAddEditor({
     onLock: () => { setForm({}); setSubmission(null); setEdited(false); onClose?.(); },
     onSubmit: () => submit(), onDiscard: () => { setForm({ ...(initialValues || {}) }); setSubmission(null); },
   });
-  const close = () => { if (!saving) recovery.guardLeave(() => onClose?.()); };
+  const close = () => { if (!saving) recovery.guardLocalLeave(() => onClose?.()); };
   const persistDraft = recovery.update;
 
   // Reset + smart-default + draft-restore on open (or when initial values change in *value*).

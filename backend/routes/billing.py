@@ -805,6 +805,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     from routes.billing_summary import build_router as build_summary_router
     router.include_router(build_summary_router(db=db, get_current_user=get_current_user))
+    from routes.financial_import_observations import build_router as build_import_review_router
+    router.include_router(build_import_review_router(db=db, get_current_user=get_current_user))
     from routes.billing_responsibilities import build_router as build_responsibility_router
     router.include_router(build_responsibility_router(db=db, get_current_user=get_current_user))
 

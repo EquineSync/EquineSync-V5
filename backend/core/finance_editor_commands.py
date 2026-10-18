@@ -38,7 +38,7 @@ from core.tenancy import barn_filter
 
 SOURCES = {
     'trainer_legacy_binding': [('trainer_billing_programs', {}), ('trainer_billing_agreements', {}), ('trainer_billing_action_grants', {})],
-    'trainer_financial_operations': [('trainer_billing_programs', {}), ('trainer_billing_agreements', {}), ('trainer_billing_action_grants', {}), ('trainer_invoice_schedules', {})],
+    'trainer_financial_operations': [('trainer_billing_programs', {}), ('trainer_billing_agreements', {}), ('trainer_billing_action_grants', {}), ('trainer_invoice_schedules', {}), ('trainer_invoice_drafts', {})],
     'financial_reconciliation': [('invoices', {})],
     'financial_disclosure': [('invoices', {}), ('financial_disclosure_grants', {})],
     'finance_catalog': [('invoice_quick_items', {})],
@@ -55,7 +55,8 @@ SOURCES = {
 # forwarding; unavailable endpoints fail registration, not silently succeed.
 REGISTRY = {
     'trainer_legacy': [('trainer_legacy_binding', 'legacy_bind', '/billing/trainer-legacy/{invoice_id}/bind', 'POST')],
-    'trainer_invoice': [('trainer_financial_operations', 'issue', '/billing/trainer-invoices', 'POST'), ('trainer_financial_operations', 'schedule', '/billing/trainer-invoice-schedules', 'POST')],
+    'trainer_invoice': [('trainer_financial_operations', 'issue', '/billing/trainer-invoices', 'POST'), ('trainer_financial_operations', 'schedule', '/billing/trainer-invoice-schedules', 'POST'),
+        ('trainer_financial_operations', 'draft', '/billing/trainer-invoice-drafts', 'POST'), ('trainer_financial_operations', 'issue_draft', '/billing/trainer-invoice-drafts/{draft_id}/issue', 'POST')],
     'trainer_grants': [('trainer_financial_operations', 'grant', '/billing/trainer-bindings/programs/{program_id}/grants', 'POST'), ('trainer_financial_operations', 'revoke_grant', '/billing/trainer-bindings/grants/{grant_id}/revoke', 'POST')],
     'reconciliation': [
         ('financial_reconciliation', 'adjust', '/invoices/{invoice_id}/financial-adjustments', 'POST'),
@@ -169,7 +170,7 @@ def _register_action(router, db, get_current_user, adapter, action, route):
     async def preflight(parsed, user, context, base_version):
         if bool(path_names) != bool(parsed.target_id): raise HTTPException(422, 'This action requires its exact target')
         if adapter in {'trainer_financial_operations', 'trainer_legacy_binding'}:
-            if action in {'issue', 'schedule', 'legacy_bind'} and parsed.payload.program_id != context['subject_id']: raise HTTPException(409, 'The selected program changed')
+            if action in {'issue', 'schedule', 'legacy_bind', 'draft', 'issue_draft'} and parsed.payload.program_id != context['subject_id']: raise HTTPException(409, 'The selected program changed')
             if action == 'grant' and parsed.target_id != context['subject_id']: raise HTTPException(409, 'The selected program changed')
         if adapter == 'financial_disclosure' and action == 'revoke':
             if not await db.financial_disclosure_grants.find_one(barn_filter(user, {'id': parsed.target_id, 'invoice_id': context['record_id']}), {'_id': 0, 'id': 1}): raise HTTPException(409, 'The disclosure does not belong to this invoice')
@@ -186,6 +187,12 @@ def _register_action(router, db, get_current_user, adapter, action, route):
         expected = await source_records(db, user, context)
         if base_version != version(expected):
             raise HTTPException(409, 'The source changed. Retain your input and review the current record before submitting.')
+        if adapter == 'trainer_financial_operations' and action in {'draft', 'issue_draft'}:
+            from core import trainer_invoice_drafts
+            if action == 'draft':
+                await trainer_invoice_drafts.current_terms(db, user, parsed.payload.model_dump(mode='json'), action='draft_invoice')
+            else:
+                await trainer_invoice_drafts.selected(db, user, parsed.target_id, parsed.payload.model_dump(mode='json'))
         if adapter == 'financial_reconciliation' and action == 'adjust' and parsed.payload.kind == 'external_payment':
             from core.financial_journal import reject_duplicate_payment_reference
             for invoice in expected.get('invoices', []):
@@ -260,8 +267,11 @@ def _register_action(router, db, get_current_user, adapter, action, route):
         if adapter in {'trainer_financial_operations', 'trainer_legacy_binding'} and action == 'schedule':
             row = await db.trainer_invoice_schedules.find_one(barn_filter(user, {'program_id': context['subject_id'], 'request_id': request_id, 'activated_by': user['id']}), {'_id': 0, 'id': 1})
             if row: return await completed({'ok': True, 'id': row['id']})
-        if adapter in {'trainer_financial_operations', 'trainer_legacy_binding'} and action == 'issue':
-            row = await db.invoices.find_one(barn_filter(user, {'trainer_program_id': context['subject_id'], 'request_id': request_id, 'issued_by_user_id': user['id']}), {'_id': 0, 'id': 1, 'status': 1})
+        if adapter in {'trainer_financial_operations', 'trainer_legacy_binding'} and action in {'issue', 'issue_draft'}:
+            query = {'trainer_program_id': context['subject_id'], 'request_id': request_id, 'issued_by_user_id': user['id']}
+            if action == 'issue_draft':
+                query['editor_proofs'] = {'$elemMatch': {'request_id': request_id, 'actor_id': user['id'], 'adapter': adapter, 'action': action}}
+            row = await db.invoices.find_one(barn_filter(user, query), {'_id': 0, 'id': 1, 'status': 1})
             if row: return await completed({'ok': True, 'id': row['id'], 'status': row['status']})
         if adapter == 'finance_recurring' and action == 'board_move':
             horse = await db.horses.find_one(barn_filter(user, {'board_move_command.id': request_id, 'board_move_command.actor_id': user['id']}), {'_id': 0})

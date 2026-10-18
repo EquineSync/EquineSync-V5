@@ -32,6 +32,7 @@ import SyncConflictsCard from "../components/SyncConflictsCard";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import CareChecklistPanel from "../components/CareChecklistPanel";
+import CarePlanSnapshot from "../components/CarePlanSnapshot";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
 import { useAuth } from "../context/AuthContext";
 import useProtectedDraft from "../hooks/useProtectedDraft";
@@ -1478,7 +1479,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
                 </span>
                 <StatusBadge status={c.status} />
                 <span className="text-equine-silver/75 text-[12.5px]">
-                  {fmtWhen(c.checked_at)}
+                  {c.ai_care_review ? "Report recorded " : ""}{fmtWhen(c.checked_at)}
                 </span>
                 {c.notes ? (
                   <span className="basis-full sm:basis-auto text-equine-platinum/55 text-[12px] break-words"
@@ -1486,6 +1487,12 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
                     · {c.notes}
                   </span>
                 ) : null}
+                {c.ai_care_review && <details className="basis-full text-xs" data-testid={`daily-check-ai-review-${c.id}`}>
+                  <summary>Reviewed transcript and original care plan</summary>
+                  <p>This item was individually confirmed. It did not complete a task or record medication administration. Later amendments do not replace this original review.</p>
+                  <p className="font-semibold mt-2">Original reported action</p><p>{c.ai_care_review.actual_snapshot?.notes}</p><p>Actual care time was not recorded or inferred from the transcript.</p>
+                  <p className="font-semibold mt-2">Plan at confirmation</p><CarePlanSnapshot plan={c.ai_care_review.planned_snapshot} />
+                </details>}
               </div>
               {canAmend(c) ? (
                 <button
