@@ -60,6 +60,7 @@ export const MANAGER_NAVIGATION = [
     label: "Manager",
     items: [
       item(DASHBOARD_PATHS.manager, "Dashboard", "dashboard", { end: true }),
+      item(SETUP_ROUTE, "Setup", "sparkles"),
       item("/today", "Tasks", "tasks"),
       item("/horses", "Horses", "horse"),
       item("/staff", "Staff", "team"),
