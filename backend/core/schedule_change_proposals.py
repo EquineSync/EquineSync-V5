@@ -101,12 +101,13 @@ class Proposals:
 
     async def job(self, actor, job_id):
         from routes.ai_assistant import _output_version
+        from core.ai_original_sources import _removed
         query = {'id': job_id, 'user_id': actor['id'], 'barn_id': resolve_barn_id(actor), 'source_type': 'lesson_schedule'}
         job = await self.db.ai_draft_jobs.find_one(query, {'_id': 0})
-        if not job or job.get('deleted_at') or job.get('review_status') == 'rejected' or job.get('status') not in {'draft_ready', 'draft_needs_manual_review'}:
+        if not job or _removed(job) or job.get('review_status') == 'rejected' or job.get('status') not in {'draft_ready', 'draft_needs_manual_review'}:
             fail('This private schedule extraction is unavailable.', 404)
         source = await self.db.ai_draft_sources.find_one({'id': job.get('source_id'), 'user_id': actor['id'], 'barn_id': resolve_barn_id(actor)}, {'_id': 0})
-        if not source or source.get('deleted_at') or source.get('status') not in {'uploaded', 'inline_ready'} or source.get('source_type') != 'lesson_schedule' or source.get('sha256') != job.get('source_sha256'):
+        if not source or _removed(source) or source.get('status') not in {'uploaded', 'inline_ready'} or source.get('source_type') != 'lesson_schedule' or source.get('sha256') != job.get('source_sha256'):
             fail('The retained schedule source changed or is unavailable.', 404)
         return job, source, _output_version(job)
 

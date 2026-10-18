@@ -170,6 +170,30 @@ def test_foreign_owned_job_and_deleted_source_are_denied():
     assert client.post(ROOT+'/context',json=selection()).status_code==404
 
 
+@pytest.mark.parametrize('collection', ['ai_draft_jobs', 'ai_draft_sources'])
+@pytest.mark.parametrize('after_review', [False, True])
+def test_discarded_source_or_job_cannot_support_a_new_proposal(collection, after_review):
+    db, _, client = setup()
+    command = body(client) if after_review else None
+    before_lessons = deepcopy(db.lessons.rows)
+    before_arena = deepcopy(db.arena_schedule_blocks.rows)
+    # Discard is an independent marker; legacy ready/uploaded status may remain.
+    db[collection].rows[0]['discarded_at'] = '2026-10-18T00:00:00Z'
+    assert client.get(ROOT+'/sources').json() == {'jobs': []}
+    assert client.post(ROOT+'/context', json=selection()).status_code == 404
+    assert db.writes == []
+    if command:
+        response = client.post(ROOT+'/confirm', json=command)
+        assert response.status_code == 201, response.text
+        assert response.json()['state'] == 'rejected'
+        assert response.json()['calendar_changed'] is False
+        assert response.json()['messages_sent'] is False
+        assert len(db.writes) == 1 and db.writes[0][0] == sc.COLLECTION
+        replay = client.get(ROOT+'/receipts/'+command['request_id'])
+        assert replay.json() == response.json() and len(db.writes) == 1
+    assert db.lessons.rows == before_lessons and db.arena_schedule_blocks.rows == before_arena
+
+
 @pytest.mark.parametrize('changes',[{'candidate_index':True},{'duration_min':0},{'proposed_time':'11:00Z'},{'proposed_date':'2026-02-30'},{'arena_name':' '},{'proposed_time':'23:45','duration_min':60}])
 def test_malformed_or_overnight_proposal_no_effect(changes):
     db,_,client=setup(); response=client.post(ROOT+'/context',json=selection(**changes))
