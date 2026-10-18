@@ -14,6 +14,7 @@ import AiOriginalSource from "../components/AiOriginalSource";
 import AiHistoricalDraftReview from "../components/AiHistoricalDraftReview";
 import AiWorkflowPanel from "../components/AiWorkflowPanel";
 import CareHandoffPanel from "../components/CareHandoffPanel";
+import { FinancialObservationHandoff } from "../components/FinancialImportObservations";
 import AiProviderPersistence, { AiPersistenceDisclosure } from "../components/AiProviderPersistence";
 
 // G1 A15 (V5F-137): where a draft came from, without the filename or the text.
@@ -1290,6 +1291,7 @@ function AiWorkspace({ recoveryUser }) {
                           )}
                         </div>
                       )}
+                      {invoicePaymentReviewFor(job) && !sourceAccessLocks[job.id] && <FinancialObservationHandoff job={job} />}
                     </div>
                   </div>
                 </div>

@@ -111,6 +111,9 @@ SOFT_DELETE_COLLECTIONS: tuple = (
 LEGAL_RECORD_COLLECTIONS: Dict[str, str] = {
     "audit_log": "ts",
     "billing_actions": "created_at",
+    # Explicit financial import review attestations; never payment allocations.
+    # Existing section-2 legal/audit class, with the same seven-year/hold rules.
+    "financial_import_observations": "created_at",
     "provider_billing_actions": "created_at",
     "digital_forms": "created_at",
     "expenses": "created_at",
