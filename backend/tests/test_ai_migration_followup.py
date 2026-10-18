@@ -159,7 +159,7 @@ def test_same_uploaded_source_reference_is_retained_without_requiring_a_second_u
     assert turn['job_id'] == slot['job']['id'] and len(ex.calls) == 1
 
 
-@pytest.mark.parametrize('mutation', ['deleted', 'discarded', 'rejected', 'changed', 'foreign_slot', 'missing'])
+@pytest.mark.parametrize('mutation', ['deleted', 'discarded', 'status_deleted', 'status_discarded', 'rejected', 'changed', 'foreign_slot', 'missing'])
 def test_unavailable_or_changed_prior_response_text_is_absent_from_full_projection(mutation):
     db, actor, ex, c, w = setup(); w = first(c, w); previous = w['sources'][0]['job']['id']
     distinctive = 'Earlier-only private migration explanation 8675309'
@@ -171,6 +171,7 @@ def test_unavailable_or_changed_prior_response_text_is_absent_from_full_projecti
     assert distinctive in private_turn['context_excerpt']
     if mutation == 'deleted': row['deleted_at'] = 'now'
     if mutation == 'discarded': row['discarded_at'] = 'now'
+    if mutation.startswith('status_'): row['status'] = mutation.removeprefix('status_')
     if mutation == 'rejected': row['review_status'] = 'rejected'
     if mutation == 'changed': row['draft_result']['review_summary'] = 'Replacement output must not impersonate the prior turn'
     if mutation == 'foreign_slot': row['workflow_source_slot_id'] = 'different_slot'
@@ -180,6 +181,16 @@ def test_unavailable_or_changed_prior_response_text_is_absent_from_full_projecti
     assert turn['job'] is None and turn['context_excerpt'] is None
     assert distinctive not in response.text and 'Replacement output must not impersonate' not in response.text
     assert distinctive in private_turn['context_excerpt']  # no destructive history mutation
+
+
+@pytest.mark.parametrize('status', ['deleted', 'discarded'])
+def test_status_only_removed_current_response_disables_and_refuses_clarification(status):
+    db, actor, ex, c, w = setup(); w = first(c, w)
+    db.ai_draft_jobs.rows[0]['status'] = status
+    projected = c.get('/api/ai/workflows/' + w['id']).json()['workflow']
+    assert projected['sources'][0]['capabilities']['can_clarify'] is False
+    assert clarify(c, w).json()['command']['state'] == 'rejected'
+    assert len(ex.calls) == 1
 
 
 @pytest.mark.parametrize('field', ['user_id', 'barn_id'])

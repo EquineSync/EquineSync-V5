@@ -213,6 +213,7 @@ class Coordinator:
             )
 
     async def projection(self, w, user):
+        from core.ai_original_sources import _removed
         out = {
             k: deepcopy(w.get(k))
             for k in (
@@ -256,13 +257,12 @@ class Coordinator:
             )
             s["job"] = policy()._job_projection(job) if job else None
             s["capabilities"]["can_clarify"] = bool(s["capabilities"]["can_clarify"] and job
-                and not job.get("deleted_at") and not job.get("discarded_at") and job.get("review_status") != "rejected")
+                and not _removed(job) and job.get("review_status") != "rejected")
             for turn in s.get("conversation", []):
                 previous = await self.db.ai_draft_jobs.find_one({"id": turn["job_id"],
                     "workflow_id": w["id"], "workflow_source_slot_id": s["id"],
                     "barn_id": w["barn_id"], "user_id": w["user_id"]}, {"_id": 0})
-                available = bool(previous and not previous.get("deleted_at")
-                    and not previous.get("discarded_at") and previous.get("review_status") != "rejected"
+                available = bool(previous and not _removed(previous) and previous.get("review_status") != "rejected"
                     and policy()._output_version(previous) == turn.get("output_version"))
                 turn["job"] = policy()._job_projection(previous) if available else None
                 # The retained excerpt is a copy of the original output, not an
