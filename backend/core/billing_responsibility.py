@@ -152,7 +152,7 @@ async def personal_invoices(db, user):
 
 async def capabilities(db, user):
     empty = {'draft_invoices': False, 'manage_invoices': False, 'manage_responsibilities': False, 'my_bills': False, 'review_responsibility': False, 'trainer_agreements': False, 'historical_bills': False}
-    if billing_access.is_minor_account(user):
+    if billing_access.is_minor_account(user) or await billing_age.age_conflict(db, user):
         return empty
     pending = await db[COLLECTION].find_one(barn_filter(user, {'payer_user_id': user['id'], 'status': 'pending'}), {'_id': 0, 'id': 1})
     active = await db[COLLECTION].find(barn_filter(user, {'payer_user_id': user['id'], 'status': 'active'}), {'_id': 0}).to_list(length=None)

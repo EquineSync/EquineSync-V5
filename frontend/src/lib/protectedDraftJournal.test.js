@@ -355,3 +355,103 @@ test('missing discard acknowledgment retains all copies', async () => {
   await expect(f.session.discard()).rejects.toThrow('context');
   expect(f.records.size).toBe(1); expect(f.journal.removeDiscarded).not.toHaveBeenCalled();
 });
+
+test("committed mirror with lost acknowledgment keeps its exact write identity before newer local edits", async () => {
+  const f = fixture(); await open(f.session);
+  const realPut = f.api.put.getMockImplementation();
+  f.api.put.mockImplementation(async (url, body) => {
+    if (body.write_id === f.server.write_id) return { data: { revision: f.server.revision, replayed: true } };
+    return realPut(url, body);
+  });
+  f.api.put.mockImplementationOnce(async (...args) => { await realPut(...args); throw new Error("Response lost after commit"); });
+  await f.session.write({ sourceText: "first", pendingConfirmation: { request_id: "original-domain-id" } });
+  await f.session.mirror();
+  const original = clone(f.api.put.mock.calls[0][1]);
+  await f.session.write({ sourceText: "latest", pendingConfirmation: null });
+  await f.session.synchronize();
+  expect(f.session.conflicted).toBe(false);
+  expect(f.api.put.mock.calls[1][1]).toEqual(original);
+  expect(f.api.put.mock.calls.map(([, body]) => body.expected_revision)).toEqual([0, 0, 1]);
+  expect(await decryptDraft(f.session.key, binding, f.server.snapshot)).toEqual({ sourceText: "latest", pendingConfirmation: null });
+  await f.session.seal();
+});
+
+test("edits during a lost acknowledgment stay local without an automatic replacement mirror", async () => {
+  const f = fixture(); await open(f.session);
+  const failure = deferred();
+  const realPut = f.api.put.getMockImplementation();
+  f.api.put.mockImplementation(async (url, body) => body.write_id === f.server.write_id ?
+    { data: { revision: f.server.revision, replayed: true } } : realPut(url, body));
+  f.api.put.mockImplementationOnce(async (...args) => { await realPut(...args); await failure.promise; throw new Error("Unknown response"); });
+  await f.session.write({ sourceText: "committed" });
+  await f.session.write({ sourceText: "newer while pending" });
+  await actTick(() => failure.resolve());
+  expect(f.api.put).toHaveBeenCalledTimes(1);
+  expect(f.session.conflicted).toBe(false);
+  await f.session.retryMirror(); await f.session.synchronize();
+  expect(f.api.put.mock.calls[1][1]).toEqual(f.api.put.mock.calls[0][1]);
+  expect(await decryptDraft(f.session.key, binding, f.server.snapshot)).toEqual({ sourceText: "newer while pending" });
+  await f.session.seal();
+});
+
+const actTick = async (fn) => { fn(); await new Promise((resolve) => setTimeout(resolve, 10)); };
+
+test("an external writer after our unknown commit remains a real conflict until explicit copy selection", async () => {
+  const f = fixture(); await open(f.session);
+  const realPut = f.api.put.getMockImplementation();
+  f.api.put.mockImplementationOnce(async (...args) => { await realPut(...args); throw new Error("Lost acknowledgment"); });
+  await f.session.write({ sourceText: "our old input" }); await f.session.mirror();
+  const first = clone(f.api.put.mock.calls[0][1]);
+  const external = { sourceText: "another writer" };
+  f.server.revision += 1; f.server.write_id = "external";
+  f.server.snapshot = { revision: f.server.revision, ...await encryptDraft(f.session.key, binding, f.server.revision, external) };
+  await f.session.write({ sourceText: "our latest input" }); await f.session.mirror();
+  expect(f.api.put.mock.calls[1][1]).toEqual(first);
+  expect(f.session.conflicted).toBe(true);
+  expect(await decryptDraft(f.session.key, binding, f.server.snapshot)).toEqual(external);
+  const choices = await f.session.readConflicts({ sourceText: "our latest input" });
+  const ours = choices.find((choice) => choice.value.sourceText === "our latest input");
+  expect(ours).toBeDefined();
+  await f.session.resolveConflict(ours.id); await f.session.synchronize();
+  expect(f.session.conflicted).toBe(false);
+  expect(await decryptDraft(f.session.key, binding, f.server.snapshot)).toEqual({ sourceText: "our latest input" });
+  expect([...f.records.values()].some((row) => row.conflict_archive)).toBe(true);
+  await f.session.seal();
+});
+
+test("revoked authority on exact private retry locks newer input without another request", async () => {
+  const f = fixture(); await open(f.session);
+  const realPut = f.api.put.getMockImplementation();
+  f.api.put.mockImplementationOnce(async (...args) => { await realPut(...args); throw new Error("Lost acknowledgment"); });
+  await f.session.write({ sourceText: "first" }); await f.session.mirror();
+  f.api.put.mockRejectedValueOnce({ response: { status: 403 } });
+  await f.session.write({ sourceText: "newer retained" }); await f.session.mirror();
+  expect(f.api.put.mock.calls[1][1]).toEqual(f.api.put.mock.calls[0][1]);
+  expect(f.session.locked).toBe(true); expect(f.session.key).toBeNull();
+  await expect(f.session.write({ sourceText: "forbidden" })).rejects.toThrow();
+  expect(await f.session.retryMirror()).toBe(false);
+  expect(f.api.put).toHaveBeenCalledTimes(2);
+});
+
+test("an uncommitted transport failure retries the exact private write before the latest value", async () => {
+  const f = fixture(); await open(f.session);
+  f.api.put.mockRejectedValueOnce(new Error("No transport acknowledgment"));
+  await f.session.write({ sourceText: "first" }); await f.session.mirror();
+  await f.session.write({ sourceText: "latest" }); await f.session.synchronize();
+  expect(f.api.put.mock.calls[1][1]).toEqual(f.api.put.mock.calls[0][1]);
+  expect(f.api.put.mock.calls.map(([, body]) => body.expected_revision)).toEqual([0, 0, 1]);
+  expect(await decryptDraft(f.session.key, binding, f.server.snapshot)).toEqual({ sourceText: "latest" });
+  await f.session.seal();
+});
+
+test("known schema rejection permits a corrected private value without replaying invalid ciphertext", async () => {
+  const f = fixture(); await open(f.session);
+  f.api.put.mockRejectedValueOnce({ response: { status: 422 } });
+  await f.session.write({ sourceText: "invalid private shape" }); await f.session.mirror();
+  const refused = f.api.put.mock.calls[0][1].write_id;
+  await f.session.write({ sourceText: "corrected private shape" }); await f.session.synchronize();
+  expect(f.api.put.mock.calls[1][1].write_id).not.toBe(refused);
+  expect(f.session.conflicted).toBe(false);
+  expect(await decryptDraft(f.session.key, binding, f.server.snapshot)).toEqual({ sourceText: "corrected private shape" });
+  await f.session.seal();
+});

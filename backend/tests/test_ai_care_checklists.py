@@ -1,0 +1,298 @@
+"""Private care source and review boundaries; actual routes/parser with in-memory DB."""
+import asyncio
+import base64
+from copy import deepcopy
+import hashlib
+import json
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from core import ai_care_checklists as care, input_recovery
+from services.ai_draft_extractor import OpenAIDraftExtractor, normalize_draft_payload
+from test_ai_draft_pipeline import FakeDb, FakeCollection, FakeCursor, app_for
+
+
+def field(row, key):
+    for part in key.split('.'):
+        if not isinstance(row, dict): return None
+        row = row.get(part)
+    return row
+
+
+def matches(row, query):
+    for k, v in query.items():
+        actual = field(row, k)
+        if k == '$or':
+            if not any(matches(row, q) for q in v): return False
+        elif isinstance(v, dict) and set(v) == {'$in'}:
+            if actual not in v['$in']: return False
+        elif isinstance(v, dict) and set(v) == {'$nin'}:
+            if any(x in v['$nin'] for x in (actual if isinstance(actual,list) else [actual])): return False
+        elif isinstance(v, dict) and set(v) == {'$exists'}:
+            if (actual is not None) != v['$exists']: return False
+        elif actual != v: return False
+    return True
+
+
+class Collection(FakeCollection):
+    async def find_one(self, query, projection=None, **kwargs):
+        for row in self.rows:
+            if matches(row, query):
+                out = deepcopy(row)
+                if projection:
+                    if any(v == 1 for v in projection.values()): out = {k:v for k,v in out.items() if projection.get(k) == 1}
+                    else:
+                        for k, v in projection.items():
+                            if v == 0: out.pop(k, None)
+                return out
+    def find(self, query, projection=None, **kwargs):
+        return FakeCursor([deepcopy(r) for r in self.rows if matches(r, query)])
+
+
+class DB(FakeDb):
+    def __getattr__(self, name): return self[name]
+    def __getitem__(self, name):
+        if name not in self: self[name] = Collection()
+        return dict.__getitem__(self, name)
+
+
+class Extractor:
+    def __init__(self): self.calls = []; self.bad_ref = False
+    async def extract(self, **kwargs):
+        self.calls.append(deepcopy(kwargs))
+        return normalize_draft_payload({'care_checklist': {'items': [{'source_ids': ['invented'] if self.bad_ref else ['profile:feeding', 'legacy:feeding'], 'stage': 'administer', 'dose': 'model-chosen-dose'}],
+            'conflicts': ['Recorded amounts disagree'], 'selected_horse': 'guess', 'selected_dose': 999, 'care_performed': True}}, source_type='care_checklist')
+
+
+@pytest.fixture(autouse=True)
+def environment(monkeypatch):
+    monkeypatch.setenv('INPUT_RECOVERY_ENABLED', 'true')
+    monkeypatch.setenv('INPUT_RECOVERY_RETENTION_POLICY_ID', 'test-only-not-production-authority')
+    monkeypatch.setenv('INPUT_RECOVERY_ACTIVE_KEY_ID', 'k1')
+    monkeypatch.setenv('INPUT_RECOVERY_KEYRING_JSON', json.dumps({'k1': base64.b64encode(bytes(range(32))).decode()}))
+    monkeypatch.setenv('AI_DAILY_JOB_LIMIT', '30')
+
+
+def setup():
+    db=DB(); actor={'id':'manager', 'barn_id':'barn', 'role':'barn_manager','email_verified':True}
+    db.users.rows=[deepcopy(actor)]; db.barns.rows=[{'id':'barn','status':'active'}]
+    db.horses.rows=[{'id':'horse','barn_id':'barn','name':'Cedar','feed_plan':'Legacy: 2 scoops each morning', 'unrelated_private_field':'excluded'}]
+    db.horse_care_profiles.rows=[{'horse_id':'horse','barn_id':'barn','feeding':{'amount_value':1,'amount_unit':'scoop','schedule':'morning','unsafe_unknown':'excluded'}}]
+    extractor=Extractor(); client=TestClient(app_for(db, actor, extractor=extractor))
+    return db,actor,extractor,client
+
+
+ROOT='/api/ai/care-checklists/horse'
+
+def prepare(client, **changes):
+    context=client.get(ROOT+'/context'); assert context.status_code==200,context.text
+    body={'request_id':'care-request-one','source_version':context.json()['source_version'], 'source_ids':['profile:feeding','legacy:feeding'], **changes}
+    response=client.post(ROOT+'/prepare',json=body); assert response.status_code==201,response.text
+    job=response.json()['job']; result=client.get(ROOT+'/create-receipts/'+body['request_id']); assert result.status_code==200,result.text
+    return job,result.json(),body
+
+
+def review_body(view, **changes):
+    return {'request_id':'private-review-one','source_version':view['original']['source_version'], 'expected_output_version':view['job']['output_version'],
+        'clarifications':{r['id']:'Verified with the authorized instruction owner.' for r in view['required_clarifications']}, 'confirm_private_review':True, **changes}
+
+
+def test_separate_sources_generated_through_existing_pipeline_and_encrypted_original():
+    db,user,extractor,c=setup();job,view,body=prepare(c)
+    assert len(extractor.calls)==1 and extractor.calls[0]['source_type']=='care_checklist'
+    original=json.loads(extractor.calls[0]['text']);assert len(original['sources'])==2
+    assert 'excluded' not in json.dumps(original)
+    assert view['proposal']['selected_horse'] is None and view['proposal']['selected_dose'] is None
+    assert view['proposal']['items'][0]['stage']=='preparation'
+    assert len(view['proposal']['items'][0]['sources'])==2 and 'dose' not in view['proposal']['items'][0]
+    assert {x['id'] for x in view['required_clarifications']}=={'instruction_conflict','source_currentness'}
+    source=db.ai_draft_sources.rows[0];assert 'inline_original' in source and original['sources'][1]['values']['text'] not in json.dumps(source)
+    assert c.get(ROOT+'/jobs/'+job['id']).headers['cache-control']=='private, no-store'
+    assert len(db.ai_usage_daily.rows)==1
+    assert not any(db[name].rows for name in ['inventory','ai_work_repair_tickets','invoices','care_checks','care_plan_changes','notifications'])
+
+
+@pytest.mark.parametrize('mutation', ['missing','short','unconfirmed','stale_source','stale_output','extra'])
+def test_unresolved_or_stale_private_confirmation_is_durable_rejection(mutation):
+    db,_,_,c=setup();job,view,_=prepare(c);body=review_body(view)
+    if mutation=='missing': body['clarifications']={}
+    if mutation=='short': body['clarifications']={k:'?' for k in body['clarifications']}
+    if mutation=='unconfirmed': body['confirm_private_review']=False
+    if mutation=='stale_source': db.horses.rows[0]['feed_plan']='new current amount'
+    if mutation=='stale_output': body['expected_output_version']='0'*64
+    if mutation=='extra': body['clarifications']['invented']='not an authorized field'
+    response=c.post(ROOT+'/jobs/'+job['id']+'/review',json=body);assert response.status_code==200,response.text
+    assert response.json()['receipt']['state']=='rejected'
+    assert db.ai_draft_jobs.rows[0]['review_status']=='pending_review'
+    assert c.get(ROOT+'/jobs/'+job['id']+'/reviews/'+body['request_id']).json()==response.json()
+
+
+def test_private_review_receipt_atomic_exact_replay_no_care_effects():
+    db,_,_,c=setup();job,view,_=prepare(c);before=deepcopy(db.horses.rows+db.horse_care_profiles.rows)
+    body=review_body(view);r=c.post(ROOT+'/jobs/'+job['id']+'/review',json=body)
+    assert r.status_code==200 and r.json()['receipt']['state']=='completed'
+    assert c.post(ROOT+'/jobs/'+job['id']+'/review',json=body).json()==r.json()
+    assert len(db.ai_care_checklist_reviews.rows)==1 and db.horses.rows+db.horse_care_profiles.rows==before
+    assert r.json()['receipt']['care_applied'] is False and r.json()['receipt']['care_performed'] is False
+    assert 'Verified with' not in json.dumps(db.ai_care_checklist_reviews.rows)
+    assert 'Verified with' not in json.dumps(db.ai_draft_jobs.rows)
+    reopened=c.get(ROOT+'/jobs/'+job['id']).json()
+    assert reopened['reviewed_clarifications']==body['clarifications']
+    assert reopened['review_receipt']==r.json()['receipt']
+    assert c.post(ROOT+'/jobs/'+job['id']+'/review',json={**body,'confirm_private_review':False}).status_code==409
+
+
+@pytest.mark.parametrize('role',['rider','horse_owner','trainer','groom'])
+def test_current_manager_authority_denies_before_care_sources(role):
+    db,user,_,c=setup();db.users.rows[0]['role']=role
+    response=c.get(ROOT+'/context'); assert response.status_code==403,response.text
+    assert 'Legacy:' not in response.text
+
+
+@pytest.mark.parametrize('mutation',['role','disabled','horse','removed'])
+def test_revocation_hides_job_original_recovery_and_private_receipt(mutation):
+    db,user,_,c=setup();job,view,_=prepare(c)
+    if mutation=='role': db.users.rows[0]['role']='trainer'
+    if mutation=='disabled': db.users.rows[0]['disabled']=True
+    if mutation=='horse': db.horses.rows[0]['barn_id']='other'
+    if mutation=='removed': db.horses.rows[0]['removed_custodian_user_ids']=['manager']
+    for path in [ROOT+'/jobs/'+job['id'], '/api/ai/draft-jobs/'+job['id']+'/original-source']:
+        r=c.get(path);assert r.status_code in {403,404} and 'Legacy:' not in r.text
+    with pytest.raises(Exception): asyncio.run(input_recovery.authorize(db,user,{'adapter':'ai_care_review','subject_id':'horse','record_id':job['id'],'source_version':care.SCHEMA}))
+
+
+def test_internal_checklist_cannot_bypass_owner_or_generic_review():
+    db,_,_,c=setup();job,view,_=prepare(c)
+    assert c.post('/api/ai/draft-jobs',json={'source_type':'care_checklist','source_text':'private','requested_output':'private_care_checklist'}).status_code==403
+    assert c.get('/api/ai/draft-jobs/'+job['id']).status_code==404
+    assert c.get('/api/ai/draft-jobs/create-receipts/care-request-one').status_code==404
+    assert c.get('/api/ai/draft-jobs').json()['jobs']==[]
+    r=c.post('/api/ai/draft-jobs/'+job['id']+'/review',json={'action':'approved_no_save','expected_output_version':view['job']['output_version']});assert r.status_code==404,r.text
+    with pytest.raises(Exception): asyncio.run(input_recovery.authorize(db,db.users.rows[0],{'adapter':'ai_review','record_id':job['id'],'source_version':view['job']['output_version']}))
+
+
+def test_invalid_model_source_reference_cannot_be_confirmed():
+    db,_,extractor,c=setup();extractor.bad_ref=True;job,view,_=prepare(c)
+    assert not view['proposal']['source_references_valid'] and view['proposal']['items']==[]
+    assert c.post(ROOT+'/jobs/'+job['id']+'/review',json=review_body(view)).json()['receipt']['state']=='rejected'
+
+
+def test_same_key_replay_does_not_generate_again():
+    db,_,extractor,c=setup();_,_,body=prepare(c)
+    assert c.post(ROOT+'/prepare',json=body).status_code==201
+    assert len(extractor.calls)==1 and len(db.ai_draft_jobs.rows)==1
+
+
+def test_photo_parser_uses_actual_image_request_and_forces_non_authority():
+    class Image(OpenAIDraftExtractor):
+        async def _responses(self, body):
+            self.body=body
+            return {'status':'completed','output_text':json.dumps({'care_evidence':{'observations':[{'text':'Feed 2 scoops; horse name C?','horse_text':'C?','uncertainties':['Name unreadable']}], 'selected_horse':'Cedar','selected_dose':2,'care_performed':True}})}
+    extractor=Image(api_key='synthetic')
+    result=asyncio.run(extractor.extract(source_type='care_evidence',prompt='Read visible observations only',file_bytes=b'image-synthetic',mime_type='image/jpeg',filename='test.jpg'))
+    assert extractor.body['store'] is False
+    assert any(v['type']=='input_image' for v in extractor.body['input'][0]['content'])
+    assert result['care_evidence']['selected_horse'] is None and result['care_evidence']['selected_dose'] is None
+    assert result['care_evidence']['care_performed'] is False
+    assert result['care_evidence']['observations'][0]['horse_text']=='C?'
+
+
+def test_owned_photo_version_retains_link_and_requires_identity_clarification():
+    from routes.ai_assistant import _output_version
+    db,user,_,c=setup()
+    photo={'id':'photojob','user_id':user['id'],'barn_id':'barn','source_id':'photo','source_sha256':'a'*64,'source_type':'care_evidence','status':'draft_ready','draft_result':{'care_evidence':{'observations':[{'text':'C? 2 scoops'}]}}}
+    db.ai_draft_jobs.rows=[photo];db.ai_draft_sources.rows=[{'id':'photo','user_id':user['id'],'barn_id':'barn','source_type':'care_evidence','sha256':'a'*64,'status':'uploaded','mime_type':'image/jpeg'}]
+    job,view,_=prepare(c,photo_job_id='photojob',photo_output_version=_output_version(photo))
+    assert view['original']['photo']['job_id']=='photojob'
+    assert 'horse_identity' in {r['id'] for r in view['required_clarifications']}
+    photo['draft_result']['care_evidence']['observations'][0]['text']='changed'
+    r=c.get(ROOT+'/jobs/'+job['id']);assert r.status_code==200 and not r.json()['source_current']
+
+
+def test_foreign_photo_refuses_before_generation():
+    _,_,extractor,c=setup();ctx=c.get(ROOT+'/context').json()
+    response=c.post(ROOT+'/prepare',json={'request_id':'foreign-photo','source_version':ctx['source_version'],'source_ids':['profile:feeding'],'photo_job_id':'foreign','photo_output_version':'a'*64})
+    assert response.status_code==404 and not extractor.calls
+
+
+def test_recovery_retains_raw_clarifications_not_confirmation_authority():
+    payload={'clarifications':{'instruction_conflict':'Unfinished question'},'pendingConfirmation':None}
+    input_recovery.validate_payload('ai_care_review',payload)
+    with pytest.raises(Exception): input_recovery.validate_payload('ai_care_review',{**payload,'approved':True})
+    with pytest.raises(Exception): input_recovery.validate_payload('ai_care_intake',{'pendingCreate':{'body':{'request_id':'bad'}}})
+
+
+@pytest.mark.parametrize('kind',['care_evidence','care_checklist'])
+def test_no_generic_official_save_lane_for_care_source(kind):
+    from routes.ai_assistant import _output_version
+    db,user,_,c=setup()
+    row={'id':'care-job','user_id':user['id'],'barn_id':'barn','source_type':kind,'source_id':'s','source_sha256':'a'*64,'status':'draft_ready','draft_result':{},'review_status':'pending_review'}
+    db.ai_draft_jobs.rows=[row]
+    response=c.post('/api/ai/draft-jobs/care-job/official-save',json={'expected_output_version':_output_version(row),'idempotency_key':'no-care-adoption','lane':'inventory_supply','items':[{'name':'Feed','quantity':2,'unit':'bag','category':'Feed','review_status':'reviewed'}]})
+    assert response.status_code==(404 if kind=='care_checklist' else 422),response.text
+    assert not db.inventory.rows and not db.ai_work_repair_tickets.rows
+
+
+def test_atomic_private_review_write_failure_rolls_back_job(monkeypatch):
+    db,_,_,c=setup();job,view,_=prepare(c)
+    async def failed(*args,**kwargs): raise RuntimeError('synthetic receipt write failure')
+    monkeypatch.setattr(db.ai_care_checklist_reviews,'insert_one',failed)
+    with pytest.raises(RuntimeError): c.post(ROOT+'/jobs/'+job['id']+'/review',json=review_body(view))
+    assert db.ai_draft_jobs.rows[0]['review_status']=='pending_review'
+    assert not db.ai_draft_jobs.rows[0].get('care_review_receipt')
+
+
+def test_recovery_schema_allows_exact_pending_but_never_side_effect_fields():
+    db,user,_,c=setup();job,view,body=prepare(c)
+    value={'sourceIds':body['source_ids'],'sourceVersion':body['source_version'],'pendingCreate':{'body':body}}
+    input_recovery.validate_payload('ai_care_intake',value)
+    asyncio.run(input_recovery.authorize(db,user,{'adapter':'ai_care_intake','subject_id':'horse','record_id':'new','source_version':care.SCHEMA}))
+    input_recovery.validate_payload('ai_care_review',{'clarifications':{},'pendingConfirmation':{'body':review_body(view)}})
+    with pytest.raises(Exception): input_recovery.validate_payload('ai_care_review',{'care_performed':True})
+    with pytest.raises(Exception): asyncio.run(input_recovery.authorize(db,user,{'adapter':'ai_care_review','subject_id':'foreign','record_id':job['id'],'source_version':care.SCHEMA}))
+
+
+@pytest.mark.parametrize('adapter', ['ai_care_intake', 'ai_care_review'])
+def test_actual_encrypted_recovery_roundtrip_keeps_pending_request_and_blocks_discard(adapter):
+    from test_input_recovery import client, open_draft, encrypted, put, Collection as RecoveryCollection
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    db,user,_,c=setup();job,view,body=prepare(c)
+    db[input_recovery.COLLECTION]=RecoveryCollection()
+    rc,_,_=client(db,user)
+    record='new' if adapter=='ai_care_intake' else job['id']
+    opened=open_draft(rc,adapter,subject_id='horse',record_id=record,source_version=care.SCHEMA)
+    payload=({'suppliedDetails':'Private unresolved instructions', 'pendingCreate':{'body':body}} if adapter=='ai_care_intake'
+        else {'clarifications':{'instruction_conflict':'Private unresolved instructions'},'pendingConfirmation':{'body':review_body(view)}})
+    saved=put(rc,opened,encrypted(opened,payload));assert saved.status_code==200,saved.text
+    restored=open_draft(rc,adapter,subject_id='horse',record_id=record,source_version=care.SCHEMA)
+    snap=restored['snapshot']
+    text=AESGCM(input_recovery.unb64(restored['key_b64'])).decrypt(input_recovery.unb64(snap['nonce_b64']),input_recovery.unb64(snap['ciphertext_b64']),input_recovery.canonical({**restored['binding'],'revision':restored['revision']}))
+    assert json.loads(text)==payload
+    assert 'Private unresolved instructions' not in json.dumps(db[input_recovery.COLLECTION].rows)
+    denied=rc.delete('/api/recovery-drafts/'+restored['draft_id'],params={'expected_revision':restored['revision']})
+    assert denied.status_code==409,denied.text
+    assert len(db.ai_draft_jobs.rows)==1 and not db.ai_care_checklist_reviews.rows
+
+
+def test_care_metadata_change_during_original_read_refuses_content():
+    db,user,_,c=setup();job,_,_=prepare(c)
+    original=db.ai_draft_sources.find_one
+    async def read_and_change(*args,**kwargs):
+        result=await original(*args,**kwargs)
+        db.ai_draft_jobs.rows[0]['care_checklist_context']['horse_id']='changed'
+        return result
+    db.ai_draft_sources.find_one=read_and_change
+    response=c.get('/api/ai/draft-jobs/'+job['id']+'/original-source')
+    assert response.status_code==409 and 'Legacy:' not in response.text
+
+
+def test_removed_photo_prevents_reopening_embedded_original():
+    from routes.ai_assistant import _output_version
+    db,user,_,c=setup()
+    photo={'id':'photojob','user_id':user['id'],'barn_id':'barn','source_id':'photo','source_sha256':'a'*64,'source_type':'care_evidence','status':'draft_ready','draft_result':{'care_evidence':{'observations':[{'text':'C? 2 scoops'}]}}}
+    db.ai_draft_jobs.rows=[photo];db.ai_draft_sources.rows=[{'id':'photo','user_id':user['id'],'barn_id':'barn','source_type':'care_evidence','sha256':'a'*64,'status':'uploaded','mime_type':'image/jpeg'}]
+    job,_,_=prepare(c,photo_job_id='photojob',photo_output_version=_output_version(photo))
+    db.ai_draft_sources.rows[0]['deleted_at']='2026-10-17T00:00:00Z'
+    for path in [ROOT+'/jobs/'+job['id'],'/api/ai/draft-jobs/'+job['id']+'/original-source']:
+        response=c.get(path);assert response.status_code==404 and 'C? 2 scoops' not in response.text

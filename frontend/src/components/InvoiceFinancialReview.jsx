@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import useFinanceEditor from "../hooks/useFinanceEditor";
 import FinanceRecovery from "./FinanceRecovery";
+import InvoiceFinancialEvidence from "./InvoiceFinancialEvidence";
 
 const emptyAdjustment = { kind: "external_payment", payment_method: "", received_date: "", amount_cents: "", reason: "", evidence_reference: "", related_entry_id: "", credit_note_id: "", legacy_entries: [] };
 const emptyDisclosure = { invoice_id: "", recipient_id: "", source_reference: "", reason: "", effective_through: "" };
@@ -48,6 +49,7 @@ export default function InvoiceFinancialReview({ invoice, onChanged, reviewReque
       <ul>{form.legacy_entries.map(entry => <li key={entry.id}>{entry.kind.replaceAll("_", " ")} · {amount(entry.amount_cents)} · {entry.evidence_reference} <button type="button" onClick={() => { setConfirmed(false); setForm(value => ({ ...value, legacy_entries: value.legacy_entries.filter(item => item.id !== entry.id) })); }}>Remove entry</button></li>)}</ul>
       <p>The reason and evidence reference above apply to this entire reconciliation.</p><button type="button" disabled={!confirmed || form.reason.trim().length < 3 || form.evidence_reference.trim().length < 3} onClick={() => editor.execute("reconcile_legacy", { target_id: invoice.id, payload: { request_id: "replaced-by-command", entries: form.legacy_entries, reason: form.reason, evidence_reference: form.evidence_reference, confirmed: true } })}>Save reviewed historical ledger</button>
     </fieldset></details>}
+    <InvoiceFinancialEvidence invoiceId={invoice.id} contextKey={JSON.stringify([editor.user?.id, editor.barnId, editor.user?.role])} capture={capture} requestConfig={requestConfig} locked={editor.locked} />
     <HistoricalDisclosure invoice={invoice} />
   </section>;
 }

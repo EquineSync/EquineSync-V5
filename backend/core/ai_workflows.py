@@ -1021,6 +1021,7 @@ class Coordinator:
                         "status",
                         "draft_result",
                         "error_code",
+                        "failure_category",
                         "updated_at",
                         "completed_at",
                         "source_sha256",

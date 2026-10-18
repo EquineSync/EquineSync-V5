@@ -48,6 +48,7 @@ from urllib.parse import urlencode, quote
 
 import stripe
 from core import invoice_aging
+from core import invoice_documents
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -1069,6 +1070,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         attempts = db.invoice_send_attempts
         previous = await attempts.find_one({"_id": attempt_key})
         if previous:
+            from core import financial_evidence as evidence
+            await evidence.record_audit(db, existing, action="invoice.send_receipt_checked", user=user,
+                metadata={"request_id":request_id, "command_id":attempt_key}, outcome="receipt_check")
             return replay_attempt(previous)
         if existing.get("status") == "draft":
             try:
@@ -1097,10 +1101,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if existing.get("status") == "draft" and invoice_aging.facility(existing):
             first_basis = await invoice_aging.reviewed_basis(db, existing.get("barn_id"), body.aging_basis_version)
         now = _now_utc()
+        from core import financial_evidence as evidence
+        send_evidence = evidence.envelope(existing, action="invoice.send", operation_id=attempt_key, user=user,
+            links={"request_id":request_id, "command_id":attempt_key}, amount_cents=_cents(existing['total']))
         try:
             await attempts.insert_one({"_id": attempt_key, "request_id": request_id,
                                        "invoice_id": invoice_id, "barn_id": user.get("barn_id") or "primary",
-                                       "command": command, "status": "processing", "created_at": _iso(now)})
+                                       "command": command, "status": "processing", "created_at": _iso(now), "evidence": send_evidence})
         except DuplicateKeyError:
             return replay_attempt(await attempts.find_one({"_id": attempt_key}) or {})
         update = {"sent_at": _iso(now), "status": "open" if existing.get("status") == "draft" else existing.get("status")}
@@ -1110,6 +1117,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             update["issue_date"] = body.issue_date
         if body.due_date:
             update["due_date"] = body.due_date
+        if existing.get("status") == "draft" and invoice_aging.facility(existing):
+            update[invoice_documents.REFERENCE] = await invoice_documents.freeze(
+                db, {**existing, **update}, actor_id=user["id"], command_id=attempt_key)
         # A draft may have a prospective payer change while Send is open.
         # Fence the payer/version so a stale sender never notifies the old adult.
         from core.billing_payer_changes import BINDING, revision_filter
@@ -1119,6 +1129,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # source even when another writer omits a payer revision increment.
         issue_scope.update({key: existing[key] if key in existing else {"$exists": False}
                             for key in (*service_periods.FIELDS, "items")})
+        if invoice_documents.REFERENCE in update:
+            issue_scope.update({key: existing[key] if key in existing else {"$exists": False}
+                                for key in invoice_documents.SOURCE_FIELDS})
         if existing.get("attachments"):
             issue_scope["attachment_version"] = existing.get("attachment_version")
             issue_scope["attachments"] = existing["attachments"]
@@ -1132,6 +1145,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             detail = {"code": "invoice_send_rejected",
                       "message": "The invoice changed before sending. Refresh its status before starting a new send."}
             await attempts.update_one({"_id": attempt_key}, {"$set": {"status": "rejected", "detail": detail}})
+            await evidence.record_audit(db, existing, action="invoice.send_rejected", user=user, outcome="rejected", metadata={"command_id":attempt_key,"request_id":request_id})
             raise HTTPException(409, detail)
         invoice = {**existing, **update}
         delivery = await _notify_owner_barn_invoice(invoice, actor=user, request_id=request_id)
@@ -1156,6 +1170,30 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         except Exception:
             logger.exception("invoice send audit unavailable invoice_id=%s", invoice_id)
         return response
+
+    @router.get("/invoices/{invoice_id}/document")
+    async def invoice_document(invoice_id: str, download: bool = False, user=Depends(get_current_user)):
+        from core import billing_draft_preparation as draft
+        billing_access.require_not_minor(user)
+        person = await draft.current_adult(db, user)
+        existing = await _load_facility_invoice(barn_filter(person, {"id": invoice_id}))
+        if not existing or not invoice_aging.facility(existing):
+            raise HTTPException(404, "Facility invoice not found")
+        if person.get("role") in _FEE_PREVIEW_STAFF_ROLES:
+            pass
+        elif person.get("id") == existing.get("owner_id") and existing.get("status") != "draft":
+            await br.require_personal(db, person, existing)
+        else:
+            await draft.require(db, person)
+            draft.project(person, existing)
+            await draft.validate_payer(db, person, existing)
+        document = await invoice_documents.read(db, existing)
+        content = invoice_documents.pdf(document, existing)
+        disposition = "attachment" if download else "inline"
+        return Response(content, media_type="application/pdf", headers={
+            "Content-Disposition": f'{disposition}; filename="{invoice_documents.filename(document["body"])}"',
+            "Cache-Control": "private, no-store", "Pragma": "no-cache", "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox", "Referrer-Policy": "no-referrer"})
 
     @router.post("/invoices/{invoice_id}/notifications/inbox/reconcile")
     async def reconcile_invoice_inbox(invoice_id: str, body: dict, user=Depends(get_current_user)):
@@ -1183,6 +1221,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if recipient.get('role') not in billing_access.PAYER_ROLES:
                 raise HTTPException(409, 'Current adult payer responsibility is required')
         delivery = await invoice_notices.repair(db, attempt, user)
+        from core import financial_evidence as evidence
+        await evidence.record_audit(db, invoice, action='invoice.inbox_reconciled', user=user,
+            metadata={'request_id':request_id}, outcome=delivery.get('in_app', {}).get('status', 'unknown'))
         return {'invoice_id': invoice_id, 'request_id': request_id, 'delivery': delivery,
                 'email_attempted_by_reconciliation': False}
 
@@ -1238,11 +1279,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             scope = barn_filter(user, {"id": invoice_id, "owner_id": user["id"]})
             # First view wins, even when two requests read the unviewed bill.
             # Bind the write to the payer responsibility that was authorized.
-            await db.invoices.update_one({**scope, "viewed_at": {"$in": [None, ""]},
+            from core import financial_evidence as evidence
+            viewed_at = _iso(_now_utc())
+            view_evidence = evidence.envelope(existing, action="invoice.first_view", operation_id="first-view:" + invoice_id, user=user, amount_cents=_cents(existing['total']), effective_at=viewed_at, state="completed")
+            changed = await db.invoices.update_one({**scope, "viewed_at": {"$in": [None, ""]},
                 "status": {"$ne": "draft"}, "payer_assignment_id": existing.get("payer_assignment_id"),
                 "payer_assignment_version": existing.get("payer_assignment_version"),
                 "trainer_program_id": existing.get("trainer_program_id")},
-                {"$set": {"viewed_at": _iso(_now_utc())}})
+                {"$set": {"viewed_at": viewed_at, "view_evidence": view_evidence}})
+            if changed.matched_count == 1:
+                await evidence.record_audit(db, existing, action="invoice.first_view", user=user, metadata={"operation_id":"first-view:" + invoice_id})
             existing = await _load_facility_invoice(scope)
             if not existing:
                 raise HTTPException(404, "Invoice not found")
@@ -1447,8 +1493,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 result = {**result, "invoice": draft.project(user, result["invoice"])}
         return result
 
-    @router.post("/invoices")
-    async def create_invoice(body: InvoiceIn, request: Request, user=Depends(get_current_user)):
+    async def _create_invoice(body: InvoiceIn, request: Request, user, *, ai_recurring_source=False):
         from core import billing_draft_preparation as draft
         delegated = user.get("role") not in _FEE_PREVIEW_STAFF_ROLES
         if delegated:
@@ -1539,6 +1584,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if delegated:
                 await draft.require(db, user)
                 await draft.validate_payer(db, user, doc)
+            if ai_recurring_source:
+                from core.ai_invoice_drafts import claim_recurring_period
+                doc.update(await claim_recurring_period(db, user, body, invoice_id))
+            if doc.get("status") != "draft" and invoice_aging.facility(doc):
+                doc[invoice_documents.REFERENCE] = await invoice_documents.freeze(
+                    db, doc, actor_id=user["id"], command_id=receipt_key or invoice_id)
+            from core import financial_evidence as evidence
+            doc['creation_evidence'] = evidence.envelope(doc, action='invoice.created', operation_id=receipt_key or invoice_id, user=user,
+                links={'request_id':body.request_id}, amount_cents=_cents(total), effective_at=doc['created_at'], state='completed')
             await db.invoices.insert_one(doc)
             await audit.record(
                 action="invoice.created", user=user, request=request,
@@ -1568,6 +1622,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await draft.validate_payer(db, user, result)
             return draft.project(user, result)
         return result
+
+    @router.post("/invoices")
+    async def create_invoice(body: InvoiceIn, request: Request, user=Depends(get_current_user)):
+        reserved = {"ai_invoice_source_key", "ai_preparation_id", "ai_job_id", "ai_output_version", "reviewed_unit_version"}
+        if any(reserved.intersection(line.model_dump()) for line in body.items):
+            raise HTTPException(422, "AI provenance is recorded only by the reviewed Billing preparation workflow")
+        return await _create_invoice(body, request, user)
 
     @router.post("/invoices/{invoice_id}/pay")
     async def pay_invoice(invoice_id: str, request: Request, user=Depends(get_current_user)):
@@ -1812,7 +1873,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             session_params["payment_method_options"] = dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS)
         # Re-read responsibility immediately before the provider effect.
         await br.require_personal(db, user, existing, action="pay_assigned", expected_version=body.payer_assignment_version if body else None)
-        command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="checkout", details={
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], actor=user, kind="checkout", details={
             "payer_id": user["id"], "payer_assignment_id": existing.get("payer_assignment_id"),
             "payer_assignment_version": existing.get("payer_assignment_version"),
             "destination_account_id": connect_account_id, "amount_cents": amount_cents,
@@ -1873,6 +1934,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             metadata={
                 "amount_cents": amount_cents, "fee_cents": fee_cents, "is_live": is_live,
                 "payment_rail": rail, "proceeds_cents": fee_view["amount_cents"],
+                "command_id": command["id"], "checkout_session_id": session_obj["id"],
                 "fee_bps": fee_view["bps"], "fee_policy_mode": fee_view["mode"], "fee_policy_source": fee_view["source"],
             },
         )
@@ -1909,7 +1971,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return existing  # idempotent no-op
         if existing.get("status") == "paid":
             raise HTTPException(409, "A paid invoice cannot be voided; issue a refund instead.")
-        command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="void")
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], actor=user, kind="void")
         await db.invoices.update_one({**scope, "financial_command.id": command["id"]}, {"$set": {
             "status": "void",
             "voided_at": _iso(_now_utc()),
@@ -1954,7 +2016,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 raise HTTPException(422, f"Refund amount must be between 0 and the remaining refundable balance ({remaining})")
             new_refunded = _money(already_refunded + amount)
             new_status = "refunded" if new_refunded >= total else "paid"
-            command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="record_refund")
+            command = await financial_commands.claim(db, existing, actor_id=user["id"], actor=user, kind="record_refund")
             guard = {**scope, "financial_command.id": command["id"]}
             guard["refunded_amount"] = stored_refunded if stored_refunded else {"$in": [None, 0]}
             result = await db.invoices.update_one(guard, {"$set": {
@@ -1992,7 +2054,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         amount = _money(body.amount) if body.amount is not None else _money(existing.get("total") or 0)
         if amount <= 0:
             raise HTTPException(422, "Credit amount must be positive")
-        command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="credit")
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], actor=user, kind="credit")
         credit_id = new_id()
         credit_doc = {
             "id": credit_id,
@@ -2018,6 +2080,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "source": "credit",
         }
         stamp_barn(user, credit_doc)
+        from core import financial_evidence as evidence
+        credit_doc['creation_evidence'] = evidence.envelope(credit_doc, action='invoice.credit_created', operation_id=command['id'], user=user,
+            links={'command_id':command['id']}, amount_cents=-_cents(amount), effective_at=credit_doc['created_at'], state='completed')
         await db.invoices.insert_one(credit_doc)
         await financial_commands.finish(db, existing, command)
         await audit.record(
@@ -2111,7 +2176,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         idempotency_key = (
             f"invoice-refund:{invoice_id}:{_cents(already_refunded)}:{_cents(refund_amount)}"
         )
-        command = await financial_commands.claim(db, existing, actor_id=user["id"], kind="processor_refund", details={
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], actor=user, kind="processor_refund", details={
             "amount_cents":params["amount"],"payment_intent":payment_intent_id,"charge":charge_id,"reason":reason,
             "initial_refunded_cents":_cents(already_refunded),"charged_cents":_cents(invoice_total),
             "platform_fee_cents":existing.get("platform_fee_cents"),"platform_fee_refunded_cents":existing.get("platform_fee_refunded_cents"),
@@ -2143,4 +2208,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     router.include_router(trainer_invoice_router(db=db, get_current_user=get_current_user, payment_guard=_enforce_payment_guard))
     from routes.trainer_legacy_binding import build_router as trainer_legacy_router
     router.include_router(trainer_legacy_router(db=db, get_current_user=get_current_user))
+    async def create_ai_invoice_draft(body, request, user):
+        # Internal owner adapter; AI cannot smuggle issuance, another payee,
+        # attachments, totals, or notification actions into this entry point.
+        br.require_issuer(user)
+        tba.hold_program_invoice(body.model_dump())
+        if body.status != "draft" or body.attachment_refs or str(body.billing_agreement_id or "").startswith("tba_"):
+            raise HTTPException(409, "AI may prepare facility invoice drafts only")
+        recurring = any(line.model_dump().get("source_kind") == "recurring_charge" for line in body.items)
+        return await _create_invoice(body, request, user, ai_recurring_source=recurring)
+
+    router.create_ai_invoice_draft = create_ai_invoice_draft
     return router

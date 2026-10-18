@@ -229,7 +229,7 @@ const BN17D_DIRECT_ROUTE_ROLES = {
   trainingWorkflow: ["admin", "barn_owner", "barn_manager", "trainer"],
   careWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"],
   inventoryWorkflow: ["admin", "barn_owner", "barn_manager"],
-  aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner"],
+  aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom", "working_student"],
   operationalMessaging: ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"],
   checkoutReturn: [
     "admin",

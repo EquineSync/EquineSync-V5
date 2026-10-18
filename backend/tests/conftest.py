@@ -112,6 +112,12 @@ TEST_ENV_DEFAULTS = {
     # Rate limiting keyed on a shared in-process counter makes ordering-
     # dependent failures; tests that exercise it enable it explicitly.
     "RATE_LIMIT_ENABLED": "false",
+    # Inline AI originals now require explicit encrypted custody before dispatch.
+    # Synthetic fixtures only: never a generated or production fallback key.
+    "INPUT_RECOVERY_ENABLED": "true",
+    "INPUT_RECOVERY_RETENTION_POLICY_ID": "test-only-not-production-authority",
+    "INPUT_RECOVERY_ACTIVE_KEY_ID": "test-inline-original",
+    "INPUT_RECOVERY_KEYRING_JSON": '{"test-inline-original":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="}',
     # Third-party integrations must never be reached from a test run. These are
     # obvious non-credentials so a real call fails loudly rather than silently
     # hitting someone's sandbox.

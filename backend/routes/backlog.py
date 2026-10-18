@@ -2615,8 +2615,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         invoices = await db.invoices.find(invoice_q, {"_id": 0}).sort("due_date", -1).to_list(100)
         payment_profiles = await db.payment_profiles.find(payment_q, {"_id": 0}).sort("updated_at", -1).to_list(50)
         recurring_rules = await db.recurring_billing_rules.find(recurring_q, {"_id": 0}).sort("data.next_run_date", 1).to_list(100)
+        from core.financial_evidence import public_invoice
         return {
-            "invoices": invoices,
+            "invoices": [public_invoice(row) for row in invoices],
             "payment_profiles": payment_profiles,
             "recurring_rules": recurring_rules,
             "payment_provider": "stripe_ready",

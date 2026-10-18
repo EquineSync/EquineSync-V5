@@ -17,11 +17,14 @@ import { normalizeInvoiceForDisplay, isPastDue, statusTone } from "../lib/invoic
 import ConnectStatusPanel from "../components/ConnectStatusPanel";
 import BarnCatalogCard from "../components/BarnCatalogCard";
 import BarnRecurringChargesCard from "../components/BarnRecurringChargesCard";
+import AiInvoiceDraftPanel from "../components/AiInvoiceDraftPanel";
 import { invoiceDraftSubtotal, validateInvoiceDraftLine } from "../lib/invoiceDraftLines";
 import { invoiceFinancialProjection, invoiceMoney, recordedPaymentSummary } from "../lib/invoiceFinancialProjection";
 import { useAuth } from "../context/AuthContext";
+import { isMinorAccount } from "../lib/billingAccess";
 import InvoiceDraftAttachments from "../components/InvoiceDraftAttachments";
 import InvoiceAttachments, { InvoiceAttachmentReview, invoiceAttachmentList } from "../components/InvoiceAttachments";
+import InvoiceDocumentActions from "../components/InvoiceDocumentActions";
 
 const todayIso = localInvoiceDate;
 const isInvoiceDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "") && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
@@ -100,8 +103,16 @@ const deliveryTone = (inv) => {
   return statusTone(isPastDue(inv) ? "overdue" : inv.status === "overdue" ? "open" : inv.status);
 };
 
-function InvoiceRow({ inv, onSend, sending, onChanged }) {
+function InvoiceRow({ inv, onSend, sending, onChanged, focusRequest, onFocused }) {
   const [open, setOpen] = useState(false);
+  const rowRef = useRef(null);
+  useEffect(() => {
+    if (!focusRequest || !rowRef.current) return;
+    setOpen(true);
+    rowRef.current.focus({ preventScroll: true });
+    rowRef.current.scrollIntoView?.({ block: "center", behavior: "auto" });
+    onFocused?.();
+  }, [focusRequest, onFocused]);
   const [reviewRequest, setReviewRequest] = useState(0);
   const repairing = useRef(false);
   const [repairBusy, setRepairBusy] = useState(false);
@@ -128,7 +139,7 @@ function InvoiceRow({ inv, onSend, sending, onChanged }) {
   const sendable = ["draft", "open", "overdue"].includes(inv.status);
 
   return (
-    <div className="hairline" data-testid={`invoice-row-${inv.id}`}>
+    <div ref={rowRef} tabIndex={-1} className="hairline" data-testid={`invoice-row-${inv.id}`}>
       <div className="py-4 flex items-center gap-4">
         <button onClick={() => setOpen((v) => !v)} data-testid={`invoice-expand-${inv.id}`} aria-expanded={open} className="flex-1 flex items-start gap-3 text-left min-w-0">
           <ChevronDown strokeWidth={1.5} className={`w-4 h-4 mt-1 shrink-0 text-equine-inkSoft transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
@@ -167,6 +178,7 @@ function InvoiceRow({ inv, onSend, sending, onChanged }) {
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines.map((line, index) => ({ ...line, sourceLabel: inv.items[index]?.catalog_item_id ? "Catalogue item" : "No catalogue link" }))} showSources />
           <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel={inv.status === "draft" ? "Draft total" : "Original invoice total"} />
           <InvoiceAttachments invoiceId={inv.id} attachments={inv.attachments} />
+          <InvoiceDocumentActions invoiceId={inv.id} invoiceNumber={inv.invoice_number} />
           {inv.status !== "draft" && <InvoiceFinancialReview invoice={inv} onChanged={onChanged} reviewRequest={reviewRequest} />}
         </div>
       )}
@@ -639,8 +651,20 @@ const groupKey = (inv, by) => (by === "horse" ? (inv.horse_id || "none") : (inv.
 const groupName = (inv, by) => (by === "horse" ? (inv.horse_name || (inv.horse_id ? inv.horse_id : "No horse")) : (inv.owner_name || inv.owner_id || "Unknown owner"));
 
 export default function Billing() {
+  const user = useAuth()?.user;
+  if (isMinorAccount(user) || user?.billing_capabilities?.manage_invoices === false) {
+    return <div role="status" className="p-6">
+      <h1 className="font-display text-2xl">Billing is unavailable for this account</h1>
+      <p className="mt-2 text-sm">Contact a facility manager if you need help with billing access.</p>
+    </div>;
+  }
+  return <BillingWorkspace />;
+}
+
+function BillingWorkspace() {
   const [invoices, setInvoices] = useState([]);
   const [invoiceLoadStatus, setInvoiceLoadStatus] = useState("loading");
+  const [draftFocus, setDraftFocus] = useState(null);
   const [groupBy, setGroupBy] = useState("owner");
   const [expanded, setExpanded] = useState({});
   const [pendingSend, setPendingSend] = useState(null);
@@ -662,6 +686,16 @@ export default function Billing() {
     }).catch(() => setInvoiceLoadStatus("error"));
   };
   useEffect(() => { load(); }, []);
+
+  const openPreparedDraft = async (id) => {
+    const { data } = await api.get("/invoices");
+    const rows = Array.isArray(data) ? data : [];
+    const target = rows.find((invoice) => invoice.id === id);
+    if (!target) throw new Error("This saved draft is not available in the current invoice list.");
+    setInvoices(rows); setInvoiceLoadStatus("ready");
+    setExpanded((old) => ({ ...old, [groupKey(target, groupBy)]: true }));
+    setDraftFocus((old) => ({ id, request: (old?.request || 0) + 1 }));
+  };
 
 
   const doSend = async (inv, issueDate, dueDate, attachmentReviewHash, agingBasisVersion) => {
@@ -740,6 +774,7 @@ export default function Billing() {
         <RecoveryStatus recovery={sendRecovery} />
       </div>}
       <NewInvoiceForm onCreated={load} onSendInvoice={send} catalogVersion={catalogVersion} />
+      <AiInvoiceDraftPanel onCreated={load} onOpenDraft={openPreparedDraft} />
 
       <BarnCatalogCard onChange={() => setCatalogVersion((v) => v + 1)} />
       <BarnRecurringChargesCard catalogVersion={catalogVersion} onGenerated={load} />
@@ -796,7 +831,7 @@ export default function Billing() {
                 <div className="text-[12.5px] text-equine-inkMuted">Outstanding service</div>
                 <div className="font-display text-xl text-equine-ink min-w-24 text-right"><OutstandingBalance summary={g.outstanding} testId={`invoice-group-balance-${g.key}`} /></div>
               </button>
-              {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onChanged={load} onSend={send} sending={sending[inv.id]} />)}</div>}
+              {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onChanged={load} onSend={send} sending={sending[inv.id]} focusRequest={draftFocus?.id === inv.id ? draftFocus.request : null} onFocused={() => setDraftFocus(null)} />)}</div>}
             </div>
           );
         })}

@@ -108,6 +108,19 @@ def build_router(*, db, get_current_user, payment_guard):
         return {'invoice_id': invoice_id, 'credit_notes': credits, 'has_ledger': bool(row.get('financial_ledger')), 'entries': (row.get('financial_ledger') or {}).get('entries', []),
                 'projection': (await enrich_invoices(db, [row]))[0]['financial_projection']}
 
+    @router.get('/invoices/{invoice_id}/financial-evidence')
+    async def financial_evidence(invoice_id: str, response: Response, user=Depends(get_current_user)):
+        from core import financial_evidence as evidence
+        row = await invoice_for_issuer(user, invoice_id)
+        result = await evidence.project(db, row)
+        current = await invoice_for_issuer(user, invoice_id)
+        # A delayed join cannot survive a changed payer/program/source.
+        from core.editor_commands import version
+        if version(current) != version(row):
+            raise HTTPException(409, 'Invoice evidence changed. Load its current history.')
+        response.headers['Cache-Control'] = 'private, no-store'
+        return result
+
     @router.get('/invoices/{invoice_id}/financial-receipts/{request_id}')
     async def receipt(invoice_id: str, request_id: str, response: Response, user=Depends(get_current_user)):
         row = await invoice_for_issuer(user, invoice_id)

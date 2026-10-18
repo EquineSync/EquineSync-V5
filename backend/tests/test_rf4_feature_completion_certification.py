@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import pytest
 
@@ -54,10 +55,12 @@ def test_rf4_role_navigation_does_not_expose_generic_feature_shells():
 
 @pytest.mark.parametrize("path,old,new", [
     ("frontend/src/lib/roleNavigation.js", '"AI Drafts"', '"AI Assistant"'),
-    ("frontend/src/lib/roleNavigation.js", 'export const STAFF_NAVIGATION = [',
-     'export const STAFF_NAVIGATION = [item("/ai-automation", "AI Drafts", "sparkles"),'),
+    ("frontend/src/lib/roleNavigation.js", 'export const GUARDIAN_NAVIGATION = [',
+     'export const GUARDIAN_NAVIGATION = [item("/ai-automation", "AI Drafts", "sparkles"),'),
     ("frontend/src/lib/roleNavigation.js", 'item("/ai-automation", "AI Drafts", "sparkles"),', ""),
-    ("frontend/src/App.js", 'aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner"]',
+    ("frontend/src/App.js", 'aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom", "working_student"]',
+     'aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom", "working_student", "parent"]'),
+    ("frontend/src/App.js", 'aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom", "working_student"]',
      'aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom"]'),
     ("frontend/src/App.js", 'permit(<AiAutomation />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)', '<AiAutomation />'),
     ("frontend/src/App.js", 'permit(<AiAutomation />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)',
@@ -151,3 +154,13 @@ def test_rf4_report_renders_ready_without_blockers():
     assert "## Founder Decision Rows" in rendered
     assert "user_facing_phase_copy_removed" in rendered
     assert "RF17 remains responsible" in rendered
+
+
+def test_ai_entry_roles_match_existing_server_draft_authority():
+    from routes.ai_assistant import AI_DRAFT_ALLOWED_ROLES
+
+    route = re.search(r"aiDraftWorkflow:\s*\[([^\]]+)\]", _read("frontend/src/App.js"))
+    assert route is not None
+    assert set(re.findall(r'"([a-z_]+)"', route[1])) == AI_DRAFT_ALLOWED_ROLES
+    assert {"groom", "working_student"}.issubset(AI_DRAFT_ALLOWED_ROLES)
+    assert not {"rider", "parent", "veterinarian", "farrier", "service_provider"} & AI_DRAFT_ALLOWED_ROLES

@@ -11,6 +11,22 @@ jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () =
   status: "ready", ready: true, preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true),
 }) }));
 const view = () => <MemoryRouter initialEntries={["/my-bills"]}><MyBills /></MemoryRouter>;
+
+test.each(["checking", "paid"])("return payment=%s only enables bounded reads for checking", async payment => {
+  jest.useFakeTimers();
+  try {
+    let trainerReads = 0;
+    const invoice = { id: "trainer-return", owner_id: "mixed", invoice_number: "Return", status: "open", total: 100, currency: "USD", items: [], financial_projection: { settlement_status: "processing", collectable: false, remaining_service_amount_cents: 10000 } };
+    api.get.mockImplementation(url => Promise.resolve({ data: url === "/billing/capabilities" ? { my_bills: false }
+      : url === "/billing/trainer-invoices" ? [{ ...invoice, status: ++trainerReads > 1 ? "paid" : "open" }] : [] }));
+    render(<MemoryRouter initialEntries={[`/my-bills?payment=${payment}`]}><MyBills /></MemoryRouter>);
+    await act(async () => {});
+    expect(screen.getByText(/USD 100.00 · open/)).toBeInTheDocument();
+    await act(async () => { jest.advanceTimersByTime(5000); });
+    expect(trainerReads).toBe(payment === "checking" ? 2 : 1); expect(api.post).not.toHaveBeenCalled();
+  } finally { jest.clearAllTimers(); jest.useRealTimers(); }
+});
+
 beforeEach(() => {
   jest.clearAllMocks();
   mockUser = { id: "mixed", role: "barn_manager", barn_id: "barn", minor_status: "adult" };
