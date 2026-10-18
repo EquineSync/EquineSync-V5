@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
 import { requestRecoveryLeave } from "../lib/recoveryLifecycle";
 import useSetupPageScope from "../hooks/useSetupPageScope";
+import AiWorkflowPanel from "../components/AiWorkflowPanel";
 
 import { STEP_META } from "../lib/onboardingMeta";
 import BarnStep from "../components/onboarding/BarnStep";
@@ -198,6 +199,8 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
           </div>
         }
       />
+
+      <AiWorkflowPanel guidedMigration onRecordsChanged={refreshReadiness} />
 
       {pageError && <p role="alert" className="mb-4">{pageError}</p>}
       <SetupCompletePanel progress={progress} loadError={loadError || loading} blockers={readinessBlockers} />

@@ -92,3 +92,34 @@ test("clean synchronous navigation failures reach the caller rejection handler",
   expect(leave).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
 });
+
+let localEntry, nestedLeave;
+function LocalForm() {
+  const recovery = useInputRecovery();
+  useEffect(() => recovery.register("local", localEntry), [recovery]);
+  return <button onClick={() => recovery.requestLeave(
+    nestedLeave ? () => recovery.requestLeave(nestedLeave) : leave, "local",
+  ).catch(() => {})}>Close local</button>;
+}
+const mountLocal = () => render(<InputRecoveryProvider><Form /><LocalForm /></InputRecoveryProvider>);
+test("a local decision does not adopt another editor that becomes dirty while saving", async () => {
+  let resolve; let parentDirty = false;
+  entry.dirty = () => parentDirty;
+  nestedLeave = null;
+  localEntry = { ...entry, label: "Local editor", dirty: () => true, flush: jest.fn(() => new Promise(done => { resolve = done; })) };
+  mountLocal(); fireEvent.click(screen.getByText("Close local")); fireEvent.click(screen.getByText("Save draft"));
+  parentDirty = true;
+  await act(async () => resolve(true));
+  expect(entry.flush).not.toHaveBeenCalled(); expect(leave).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText("Leave"));
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Draft");
+});
+test("a local continuation cannot bypass the remaining editor's global navigation guard", async () => {
+  nestedLeave = jest.fn(async () => true);
+  localEntry = { ...entry, label: "Local editor", flush: jest.fn(async () => true) };
+  mountLocal(); fireEvent.click(screen.getByText("Close local")); fireEvent.click(screen.getByText("Save draft"));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+  expect(nestedLeave).not.toHaveBeenCalled(); expect(entry.flush).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Leave"));
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Draft");
+});

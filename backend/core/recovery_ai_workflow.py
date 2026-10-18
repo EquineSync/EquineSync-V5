@@ -40,8 +40,11 @@ def validate(payload):
                 "source_text",
                 "prompt",
                 "attachment",
+                "clarification",
             },
         )
+        if "clarification" in s and (not isinstance(s["clarification"], str) or len(s["clarification"]) > 400):
+            invalid()
         if s.get("attachment") is not None:
             obj(
                 s["attachment"],

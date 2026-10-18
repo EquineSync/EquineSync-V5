@@ -79,7 +79,7 @@ class Create(Strict):
 
 class Command(Strict):
     request_id: str = Field(min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
-    action: Literal["generate", "source_failed", "review_units", "confirm", "cancel"]
+    action: Literal["generate", "clarify", "source_failed", "review_units", "confirm", "cancel"]
     payload: dict
 
 
@@ -213,6 +213,7 @@ class Coordinator:
             )
 
     async def projection(self, w, user):
+        from core.ai_original_sources import _removed
         out = {
             k: deepcopy(w.get(k))
             for k in (
@@ -236,6 +237,10 @@ class Coordinator:
                 and not s.get("generation_in_flight")
                 and s["attempt_count"] < 3,
                 "can_cancel": s["state"] not in {"cancelled", "obsolete"},
+                "can_clarify": s["source_type"] == "care_evidence"
+                and s["state"] in {"ready", "manual_review"}
+                and not s.get("provider_unknown") and not s.get("generation_in_flight")
+                and s["attempt_count"] < 3,
             }
             job = (
                 await self.db.ai_draft_jobs.find_one(
@@ -251,6 +256,20 @@ class Coordinator:
                 else None
             )
             s["job"] = policy()._job_projection(job) if job else None
+            s["capabilities"]["can_clarify"] = bool(s["capabilities"]["can_clarify"] and job
+                and not _removed(job) and job.get("review_status") != "rejected")
+            for turn in s.get("conversation", []):
+                previous = await self.db.ai_draft_jobs.find_one({"id": turn["job_id"],
+                    "workflow_id": w["id"], "workflow_source_slot_id": s["id"],
+                    "barn_id": w["barn_id"], "user_id": w["user_id"]}, {"_id": 0})
+                available = bool(previous and not _removed(previous) and previous.get("review_status") != "rejected"
+                    and policy()._output_version(previous) == turn.get("output_version"))
+                turn["job"] = policy()._job_projection(previous) if available else None
+                # The retained excerpt is a copy of the original output, not an
+                # independent grant to disclose it after removal or replacement.
+                # Only this response projection changes; retain private history.
+                if not available:
+                    turn["context_excerpt"] = None
             task = await self.db[CLEANUP].find_one(
                 {
                     "_id": w["id"]
@@ -423,6 +442,7 @@ class Coordinator:
                 fail("workflow_payload_invalid", "Unsupported command field.", 422)
 
         allowed = {
+            "clarify": ("source_slot_id", "expected_source_version", "expected_output_version", "clarification"),
             "generate": (
                 "source_slot_id",
                 "expected_source_version",
@@ -447,10 +467,10 @@ class Coordinator:
             c = self.new_command(w, body)
             untouched = deepcopy(w)
             try:
-                if action in {"generate", "source_failed"}:
+                if action in {"generate", "clarify", "source_failed"}:
                     s = self.source(w, payload.get("source_slot_id"))
                     self.expect(s, payload.get("expected_source_version"))
-                    if (
+                    if action != "clarify" and (
                         s["state"]
                         not in {
                             "empty",
@@ -483,13 +503,19 @@ class Coordinator:
                                 422,
                             )
                         # Shape validation happens before accepting the command.
-                        draft_body = policy().DraftJobCreateIn(
-                            source_type=s["source_type"],
-                            idempotency_key="wf_" + digest([w["id"], c["request_id"]]),
-                            source_id=payload.get("source_id"),
-                            source_text=payload.get("source_text"),
-                            prompt=payload.get("prompt"),
-                        )
+                        if action == "clarify":
+                            from core.ai_migration_followup import prepare
+                            draft_body, turn = await prepare(self.db, w, s, payload, session)
+                            draft_body.idempotency_key = "wf_" + digest([w["id"], c["request_id"]])
+                            s["conversation"] = [*s.get("conversation", []), turn]
+                        else:
+                            draft_body = policy().DraftJobCreateIn(
+                                source_type=s["source_type"],
+                                idempotency_key="wf_" + digest([w["id"], c["request_id"]]),
+                                source_id=payload.get("source_id"),
+                                source_text=payload.get("source_text"),
+                                prompt=payload.get("prompt"),
+                            )
                         if bool(draft_body.source_id) == bool(draft_body.source_text):
                             fail(
                                 "workflow_payload_invalid",
@@ -626,7 +652,7 @@ class Coordinator:
             return c, True
 
         c, fresh = await self.transaction(claim)
-        if fresh and c["state"] == "running" and action == "generate":
+        if fresh and c["state"] == "running" and action in {"generate", "clarify"}:
             await self.generate(workflow_id, c, request, user)
         elif fresh and c["state"] == "running" and action == "confirm":
             await self.apply_plan(workflow_id, c, user)

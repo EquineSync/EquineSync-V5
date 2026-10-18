@@ -1694,4 +1694,33 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     from core.service_editor_commands import register as register_service_editors
     register_service_editors(router,db,get_current_user,create_sr,approve_sr,decline_sr,ServiceRequestIn,DeclineSRBody,_validate_service_request)
+    # Review creates only a scheduling agreement proposal; existing lesson and
+    # arena owners retain every calendar/approval/communication action.
+    async def schedule_change_context(actor, lesson, arena_data):
+        rider = await db.riders.find_one(barn_filter(actor, {"id": lesson.get("rider_id")}), {"_id": 0})
+        students = await _students_for_subjects(user=actor, student_profile_id=lesson.get("student_profile_id"), rider=rider)
+        if not students:
+            students = [{"id": "unresolved-lesson-participant", "barn_id": resolve_barn_id(actor), "minor_status": MINOR_STATUS_UNKNOWN}]
+        scope = _guarded_scope_reference(WORKFLOW_LESSON_READY, students, lesson.get("guardian_guard_scope_reference"), f"lesson:{lesson['id']}")
+        policy = lesson.get("guardian_guard_policy_version") or "lesson-ready-v1"
+        links, consents = await load_guardian_minor_authority_rows(db, barn_id=resolve_barn_id(actor),
+            student_profile_ids=[s.get("id") for s in students], workflow=WORKFLOW_LESSON_READY)
+        gate = guardian_minor_workflow_gate(workflow=WORKFLOW_LESSON_READY, students=students,
+            guardian_links=links, workflow_consents=consents, barn_id=resolve_barn_id(actor),
+            scope_reference=scope, policy_version=policy, action="lesson.change_proposal")
+        rows = await db.arena_schedule_blocks.find(barn_filter(actor), {"_id": 0}).sort("id", 1).limit(1001).to_list(1001)
+        if len(rows) > 1000:
+            raise HTTPException(409, "Arena review exceeds its safe bound. Review the arena schedule manually.")
+        arena = _classify_arena_conflicts(arena_data, rows)
+        blocked = []
+        if gate["decision"] != DECISION_ALLOW: blocked.append("guardian_agreement_required")
+        if arena["requires_review"]: blocked.append("arena_agreement_required")
+        return {"version_material": {"rider": rider, "students": students,
+                "links": sorted(links, key=lambda r: str(r.get("id"))), "consents": sorted(consents, key=lambda r: str(r.get("id"))), "arena_rows": rows},
+            "guardian": {"decision": gate["decision"], "public_code": gate.get("public_code"), "change_agreement_approved": False},
+            "arena": {"state": arena["state"], "conflict_count": len(arena["overlaps"]), "requires_review": arena["requires_review"]},
+            "blockers": blocked}
+
+    from routes.schedule_change_proposals import build_router as schedule_proposals_router
+    router.include_router(schedule_proposals_router(db=db, get_current_user=get_current_user, domain_context=schedule_change_context))
     return router

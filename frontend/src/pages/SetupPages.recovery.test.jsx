@@ -37,6 +37,15 @@ beforeEach(() => {
   api.patch.mockImplementation(async (_, body) => { progress = { ...progress, steps: { ...progress.steps, ...(body.step_id ? { [body.step_id]: body.status } : {}) }, current_step: body.current_step || progress.current_step }; return { data: progress }; });
 });
 const view = (Page, path) => <MemoryRouter initialEntries={[path]}><InputRecoveryProvider><Page /></InputRecoveryProvider></MemoryRouter>;
+test('normal setup exposes migration without requesting AI or changing readiness', async () => {
+  render(view(Onboarding, '/setup/facility')); await screen.findByLabelText('barn raw');
+  expect(screen.getByRole('heading', { name: 'Migrate your existing records with AI' })).toBeInTheDocument();
+  expect(api.get.mock.calls.every(([path]) => path.startsWith('/onboarding/'))).toBe(true);
+  await userEvent.click(screen.getByText('Open private workflows'));
+  await screen.findByText('New workflow'); expect(api.get).toHaveBeenCalledWith('/ai/workflows');
+  expect(api.post).not.toHaveBeenCalled(); expect(api.patch).not.toHaveBeenCalled();
+  expect(progress.completed).toBe(false);
+});
 test('wizard navigation retains private work with no domain submission', async () => {
   render(view(Onboarding, '/setup/facility')); await userEvent.type(await screen.findByLabelText('barn raw'), 'Unfinished barn');
   await userEvent.click(screen.getByTestId('step-nav-locations')); await screen.findByRole('alertdialog'); expect(screen.queryByLabelText('locations raw')).toBeNull();

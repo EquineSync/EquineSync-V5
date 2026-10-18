@@ -25,6 +25,7 @@ import { isMinorAccount } from "../lib/billingAccess";
 import InvoiceDraftAttachments from "../components/InvoiceDraftAttachments";
 import InvoiceAttachments, { InvoiceAttachmentReview, invoiceAttachmentList } from "../components/InvoiceAttachments";
 import InvoiceDocumentActions from "../components/InvoiceDocumentActions";
+import FinancialImportObservations from "../components/FinancialImportObservations";
 
 const todayIso = localInvoiceDate;
 const isInvoiceDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "") && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
@@ -775,6 +776,7 @@ function BillingWorkspace() {
       </div>}
       <NewInvoiceForm onCreated={load} onSendInvoice={send} catalogVersion={catalogVersion} />
       <AiInvoiceDraftPanel onCreated={load} onOpenDraft={openPreparedDraft} />
+      <FinancialImportObservations />
 
       <BarnCatalogCard onChange={() => setCatalogVersion((v) => v + 1)} />
       <BarnRecurringChargesCard catalogVersion={catalogVersion} onGenerated={load} />

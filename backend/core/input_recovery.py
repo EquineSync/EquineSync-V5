@@ -64,8 +64,10 @@ FORM_FIELDS = {
 }
 # Per-feature allowlists and current-authority checks remain with their owners.
 from core import recovery_profiles, recovery_communications, recovery_onboarding
+from core import recovery_ai_care_handoff
 from core import recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors
-REGISTERED_EDITOR_MODULES = (recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors)
+from core import recovery_schedule_change
+REGISTERED_EDITOR_MODULES = (recovery_schedule_change, recovery_ai_care_handoff, recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors)
 for module in REGISTERED_EDITOR_MODULES:
     FIELDS.update(module.FIELDS)
     FORM_FIELDS.update(module.FORM_FIELDS)
@@ -696,7 +698,7 @@ class RecoveryStore:
         # Metadata only. Every candidate receives current authorization;
         # plaintext input, wrapped keys and key material are never listed.
         configuration()
-        if adapter not in {"ai_review", "owner_update_edit", "owner_update_review"}:
+        if adapter not in {"ai_review", "ai_care_handoff", "owner_update_edit", "owner_update_review"}:
             fail(422, "recovery_adapter_unknown", "Discovery is not registered for this form.")
         query = {"user_id": user["id"], "barn_id": resolve_barn_id(user), "adapter": adapter, "state": "active"}
         if after:
