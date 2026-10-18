@@ -65,7 +65,8 @@ FORM_FIELDS = {
 # Per-feature allowlists and current-authority checks remain with their owners.
 from core import recovery_profiles, recovery_communications, recovery_onboarding
 from core import recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors
-REGISTERED_EDITOR_MODULES = (recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors)
+from core import recovery_schedule_change
+REGISTERED_EDITOR_MODULES = (recovery_schedule_change, recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors)
 for module in REGISTERED_EDITOR_MODULES:
     FIELDS.update(module.FIELDS)
     FORM_FIELDS.update(module.FORM_FIELDS)
