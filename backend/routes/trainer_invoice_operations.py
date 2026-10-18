@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Literal
 from uuid import UUID
-from fastapi import APIRouter, Depends, Request, HTTPException
+from fastapi import APIRouter, Depends, Request, Response, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from core import trainer_invoice_operations as ops
 
@@ -33,6 +33,17 @@ class PendingClaimIn(BaseModel):
     id: UUID
     financial_revision: int = Field(gt=0, strict=True)
 
+class DraftIssueIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    request_id: str = Field(min_length=8, max_length=128)
+    program_id: str
+    expected_version: int = Field(gt=0, strict=True)
+    expected_source_hash: str = Field(pattern=r'^[a-f0-9]{64}$')
+    confirmed: bool = Field(strict=True)
+
+class DraftIn(IssueIn):
+    confirmed: bool = Field(strict=True)
+
 class CheckoutIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     payment_rail: Literal["card", "bank_transfer"] = "card"
@@ -53,6 +64,17 @@ def build_router(*, db, get_current_user, payment_guard):
     @router.post('/billing/trainer-invoices')
     async def issue(body: IssueIn, user=Depends(get_current_user)):
         return await ops.issue(db, user, body.model_dump(mode='json'))
+    from core import trainer_invoice_drafts as drafts
+    @router.get('/billing/trainer-invoice-drafts')
+    async def retained_drafts(program_id: str, response: Response, user=Depends(get_current_user)):
+        response.headers['Cache-Control'] = 'private, no-store'
+        return await drafts.list_drafts(db, user, program_id)
+    @router.post('/billing/trainer-invoice-drafts')
+    async def save_draft(body: DraftIn, user=Depends(get_current_user)):
+        return await drafts.save(db, user, body.model_dump(mode='json'))
+    @router.post('/billing/trainer-invoice-drafts/{draft_id}/issue')
+    async def issue_draft(draft_id: str, body: DraftIssueIn, user=Depends(get_current_user)):
+        return await drafts.issue(db, user, draft_id, body.model_dump(mode='json'))
     @router.post('/billing/trainer-invoice-schedules')
     async def schedule(body: ScheduleIn, user=Depends(get_current_user)):
         return await ops.configure_schedule(db, user, body.model_dump(mode='json'))
