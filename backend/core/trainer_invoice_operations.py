@@ -88,7 +88,7 @@ async def issue(db, user, body):
 async def list_invoices(db, user):
     await tba.current_actor(db, user)
     rows = await db.invoices.find(barn_filter(user, {'issuer_kind': 'trainer_program'}), {'_id': 0}).sort('created_at', -1).to_list(length=1000)
-    visible = []
+    authorized = []
     for row in rows:
         try:
             if row.get('owner_id') == user['id']:
@@ -101,12 +101,18 @@ async def list_invoices(db, user):
                 if accepted.get('payer_user_id') != user['id'] or accepted.get('accepted_source_hash') != row.get('agreement_source_hash'): continue
             else: await tba.require_action(db, user, row['trainer_program_id'], 'read_issuer')
         except HTTPException: continue
-        from core.billing_projection import project_invoice
+        authorized.append(row)
+    # Keep duplicate and linked-credit holds on the complete authorized raw
+    # set. Payer minimization below must not precede financial projection.
+    from core.billing_projection import enrich_invoices
+    projected = await enrich_invoices(db, authorized)
+    visible = []
+    for row, enriched in zip(authorized, projected):
         issuer_view = {key: value for key, value in row.items() if key not in {'editor_proofs', 'legacy_program_binding'}}
         if row.get('legacy_program_binding'):
             issuer_view['legacy_program_binding'] = {key: value for key, value in row['legacy_program_binding'].items() if key != 'original'}
         safe = issuer_view if row.get('owner_id') != user['id'] else {key: row.get(key) for key in ('id', 'barn_id', 'owner_id', 'invoice_number', 'currency', 'total', 'subtotal', 'items', 'status', 'due_date', 'created_at', 'issued_at', 'sent_at', 'issuer_kind', 'issuer_id', 'issuer_name', 'trainer_program_id', 'service_from', 'service_through')}
-        visible.append({**safe, 'financial_projection': project_invoice(row)})
+        visible.append({**safe, 'financial_projection': enriched['financial_projection']})
     return visible
 
 
