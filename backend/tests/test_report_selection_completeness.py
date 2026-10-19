@@ -184,3 +184,20 @@ def test_matching_stream_stops_at_the_2001st_authorized_match():
     rows,covered=asyncio.run(selection.select_records(coll,{},'id',lambda r:True,lambda r:r,until=selection.deadline()))
     assert len(rows)==2000 and covered['state']=='partial_due_to_source_cap'
     assert coll.cursor.position==2001 and coll.cursor.closed
+
+
+@pytest.mark.parametrize('filters',[{}, {'start_date':'2026-01-01','end_date':'2026-12-31'}])
+@pytest.mark.parametrize('source,date_field',[
+    ('provider_invoices','created_at'),('provider_visit_notes','visit_date'),
+    ('vet_records','date'),('farrier_history','date'),('horses',None),
+    ('horse_provider_assignments','last_service_date'),
+])
+def test_provider_source_context_keeps_identity_with_and_without_date_boundaries(source,date_field,filters):
+    expected=selection.coverage(1,True)
+    result=selection.source_context(source,'Synthetic source',expected,date_field=date_field,filters=filters)
+    assert result['source_key']==source
+    assert result['coverage']==expected and result['date_basis']['field']==date_field
+    if date_field:
+        assert result['date_basis']['start_date']==filters.get('start_date','')
+        assert result['date_basis']['end_date']==filters.get('end_date','')
+    else:assert set(result['date_basis'])=={'field','rule'}

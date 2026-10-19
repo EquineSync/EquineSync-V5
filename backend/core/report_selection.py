@@ -121,9 +121,9 @@ def source_context(key, label, result, *, date_field=None, filters=None):
     selected = filters or {}
     dates = {}
     if date_field:
-        for key in ('start_date','end_date'):
-            raw = str(selected.get(key) or '')
-            dates[key] = raw[:10] if re.fullmatch(r'\d{4}-\d{2}-\d{2}', raw[:10]) else ('Boundary description withheld' if raw else '')
+        for date_key in ('start_date','end_date'):
+            raw = str(selected.get(date_key) or '')
+            dates[date_key] = raw[:10] if re.fullmatch(r'\d{4}-\d{2}-\d{2}', raw[:10]) else ('Boundary description withheld' if raw else '')
     return {'source_key': key, 'label': label, 'coverage': result,
             'date_basis': {'field': date_field, 'rule': 'Inclusive lexical first ten characters; no timezone conversion' if date_field else 'No date range applied', **dates}}
 
