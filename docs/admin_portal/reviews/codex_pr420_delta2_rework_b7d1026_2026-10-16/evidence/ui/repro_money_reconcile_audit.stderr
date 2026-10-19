@@ -1,0 +1,30 @@
+JWT_SECRET is missing or insecure in development; using an EPHEMERAL secret generated for this process only. Sessions will be invalidated on restart. Set JWT_SECRET in backend/.env for stable dev sessions.
+operation reconcile-audit-ok uncertain after effect started
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr420-b7d1026/source/backend/core/operations.py", line 392, in operation
+    yield op
+  File "/private/tmp/equinesync-pr420-b7d1026/source/backend/routes/admin_billing_actions.py", line 906, in credit_subscription
+    txn = client.v1.customers.balance_transactions.create(
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_admin_audit_durability_p01e.py", line 589, in _create
+    raise TimeoutError("synthetic lost provider response after committed credit")
+TimeoutError: synthetic lost provider response after committed credit
+operation reconcile-audit-fail uncertain after effect started
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr420-b7d1026/source/backend/core/operations.py", line 392, in operation
+    yield op
+  File "/private/tmp/equinesync-pr420-b7d1026/source/backend/routes/admin_billing_actions.py", line 906, in credit_subscription
+    txn = client.v1.customers.balance_transactions.create(
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_admin_audit_durability_p01e.py", line 589, in _create
+    raise TimeoutError("synthetic lost provider response after committed credit")
+TimeoutError: synthetic lost provider response after committed credit
+audit.record_required failed (fail-closed) action=admin.billing.credit.reconcile
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr420-b7d1026/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/equinesync-pr420-b7d1026/evidence/ui/repro_money_reconcile_audit.py", line 11, in insert_one
+    raise RuntimeError('synthetic reconciliation outcome write failure')
+RuntimeError: synthetic reconciliation outcome write failure
+audit outcome row lost (action already performed) action=admin.billing.credit.reconcile action_id=dbfe57f691f043cfabd23da79d95f77c

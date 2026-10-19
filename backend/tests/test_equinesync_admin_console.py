@@ -41,6 +41,7 @@ from test_owner_sees_everything import _RichDB  # noqa: E402
 from core import platform_assist as assist  # noqa: E402
 from core.constants import ROLE_LABELS  # noqa: E402
 from core.rf4_feature_completion_certification import FEATURE_MODULE_CLASSIFICATIONS  # noqa: E402
+from core import audit as audit_mod  # noqa: E402
 from routes.admin_portal import build_router  # noqa: E402
 from routes.admin_portal._helpers import SECTION_CAPABILITIES  # noqa: E402
 
@@ -127,7 +128,15 @@ def _quiet_audit(monkeypatch):
     async def record(**kwargs):
         captured.append(kwargs)
 
+    # P01-E (D-08): the Assist customer-data reads use the fail-closed tier;
+    # capture it in the same shape so _assist_reads sees every read.
+    async def record_required(**kwargs):
+        captured.append(kwargs)
+        kwargs.pop("_db", None)
+        return audit_mod.build_entry(**kwargs)
+
     monkeypatch.setattr("core.audit.record", record)
+    monkeypatch.setattr("core.audit.record_required", record_required)
     return captured
 
 

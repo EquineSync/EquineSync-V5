@@ -46,6 +46,7 @@ from test_owner_sees_everything import _RichDB  # noqa: E402
 
 from core import platform_assist as assist  # noqa: E402
 from core.helpers import USER_SECRET_FIELDS  # noqa: E402
+from core import audit as audit_mod  # noqa: E402
 from routes.admin_portal import build_router  # noqa: E402
 
 FORBIDDEN = (set(USER_SECRET_FIELDS) | set(assist.SENSITIVE_KEYS)) - {"_id"}
@@ -225,7 +226,15 @@ def _captured_audit(monkeypatch):
     async def record(**kwargs):
         captured.append(kwargs)
 
+    # P01-E (D-08): the Assist customer-data reads use the fail-closed tier;
+    # capture it in the same shape so the assertions below see every read.
+    async def record_required(**kwargs):
+        captured.append(kwargs)
+        kwargs.pop("_db", None)
+        return audit_mod.build_entry(**kwargs)
+
     monkeypatch.setattr("core.audit.record", record)
+    monkeypatch.setattr("core.audit.record_required", record_required)
     return captured
 
 

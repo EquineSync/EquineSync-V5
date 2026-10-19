@@ -1,0 +1,49 @@
+{
+  "head": "f90678981fa43d7e9f7bde7a743207aa8a21e813",
+  "base": "a97a1c07018a88bad728a7d1f2ac6a7ad3f3e3b4",
+  "previous_reviewed_head_rebased": "c9be95dc01582d984d3c8065e805826c329b69ac",
+  "head_tree": "49b8dba883999b0aba9034c005dd3e8283e492c9",
+  "base_tree": "581d1ef2008bac3672a61a1420f3ad800b78bd82",
+  "captured_utc": "2026-10-17T06:19:47.627777+00:00",
+  "authored_files": [
+    "backend/routes/admin_billing_actions.py",
+    "backend/tests/test_admin_audit_durability_p01e.py",
+    "docs/admin_portal/APG_BACKLOG.csv",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/PACKET_P01-E_ADM-005.md",
+    "docs/admin_portal/evidence/P01-E/P01-E_BUILD_RECORD_2026-10-15.md"
+  ],
+  "snapshot_files": [
+    {
+      "path": "backend/routes/admin_billing_actions.py",
+      "sha256": "c2749b5fba4eeea07a82a3ea5b9fce81ce1b022435928d44bc59d7d04e225ca4",
+      "matches_git_head": true
+    },
+    {
+      "path": "backend/tests/test_admin_audit_durability_p01e.py",
+      "sha256": "4ece7202dd18fa701de82e084f43cb8540d21c6b875a627583e05cc0f2dc1315",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/APG_BACKLOG.csv",
+      "sha256": "1d40108378e49d3637557a634ba2977ec3db5d75b9393fc2cd20fba4f24d696a",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/HANDOFF.md",
+      "sha256": "f27d28e25b52f35807e7298fbdebd7e7717fbc0ad9971715841cf25ec7d83c16",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/PACKET_P01-E_ADM-005.md",
+      "sha256": "d104f5f80ac86e72eceecaf53d3ffcc4f209cf1b493f2d7b5ea0f681ba3279a8",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/evidence/P01-E/P01-E_BUILD_RECORD_2026-10-15.md",
+      "sha256": "f3691dcab4402990484854cee69b9bb5215feb8c22ba786703fa4dda85ac8ce4",
+      "matches_git_head": true
+    }
+  ],
+  "builder_worktree_tracked_status": ""
+}

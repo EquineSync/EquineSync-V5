@@ -15,6 +15,25 @@ collection. Deliberately mirrors the analytics ``_track`` pattern:
 v1 is **WRITE-ONLY**: there is no read/list API (deferred to Phase 5D, which
 will also audit reads of the audit log itself). Retention is **indefinite** in
 v1 — no TTL index. See ``docs/AUDIT_LOGGING.md``.
+
+P01-E (ADM-005, decision D-08, 15 Oct 2026) adds a second, **fail-closed**
+tier beside the fail-open ``record``:
+
+* ``record_required`` — the row must be acknowledged by the store before the
+  caller continues; otherwise ``AuditUnavailable`` (HTTP 503) is raised and
+  nothing is disclosed or started. Used by the Assist customer-data reads.
+* ``required_action`` — an async context manager for money, messaging and
+  critical actions: an *intent* row is required before the action starts; an
+  *outcome* row (success / refused / failed / uncertain) is written afterwards
+  and linked by one ``action_id``. The outcome row is best-effort: once an
+  external call has been made it cannot be undone, so an outcome-row failure
+  is reported on the handle (``outcome_recorded`` False), never hidden and
+  never presented as proof that the charge or email did not happen.
+* ``health`` — process-local degraded state (recent failures in a window) that
+  ``/admin/portal/health`` exposes for the portal's audit-degraded indication.
+  Which routes are fail-closed, routine (fail-open) or still unresolved is
+  declared in ``core/audit_policy.py``; ``core/audit_route.py`` records the
+  403 denials those routers raise (F-06-4).
 """
 from __future__ import annotations
 
@@ -22,10 +41,13 @@ import asyncio
 import logging
 import re
 import uuid
+from collections import deque
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, AsyncIterator, Deque, Dict, Optional, Tuple
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 from core.db import db
 from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
@@ -160,7 +182,12 @@ async def record(
     metadata: Optional[Dict[str, Any]] = None,
     _db: Any = None,
 ) -> None:
-    """Append one audit entry. **Fail-open** — never raises to the caller."""
+    """Append one audit entry. **Fail-open** — never raises to the caller.
+
+    Only the routes in ``core.audit_policy.ROUTINE_READS`` (and the
+    unresolved ones, until classified) may rely on this; a lost row is
+    counted in ``health()`` so the portal can show that audit is degraded.
+    """
     try:
         entry = build_entry(
             action=action, user=user, actor_email=actor_email,
@@ -169,8 +196,299 @@ async def record(
             outcome=outcome, status_code=status_code, metadata=metadata,
         )
         await (_db if _db is not None else db).audit_log.insert_one(entry)
+        _note_success()
     except Exception:
+        _note_failure()
         logger.exception("audit.record failed (fail-open) action=%s", action)
+
+
+# ---------------------------------------------------------------------------
+# P01-E (ADM-005, D-08): degraded state, fail-closed writes, intent → outcome
+# ---------------------------------------------------------------------------
+
+HEALTH_WINDOW_SECONDS = 600  # "recent" for the degraded indication
+
+_state: Dict[str, Any] = {
+    "failures_total": 0,
+    "successes_total": 0,
+    "last_failure_at": None,
+    "last_success_at": None,
+    "recent_failures": deque(),  # datetimes of failures inside the window
+}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _note_success() -> None:
+    _state["successes_total"] += 1
+    _state["last_success_at"] = _now().isoformat()
+
+
+def _note_failure() -> None:
+    now = _now()
+    _state["failures_total"] += 1
+    _state["last_failure_at"] = now.isoformat()
+    _state["recent_failures"].append(now)
+
+
+def _prune(now: datetime) -> None:
+    recent: Deque[datetime] = _state["recent_failures"]
+    while recent and (now - recent[0]).total_seconds() > HEALTH_WINDOW_SECONDS:
+        recent.popleft()
+
+
+def health(now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Process-local audit-store health for the portal's degraded indication.
+
+    ``degraded`` is true while any write failed inside the window. The
+    counters are per API process (not shared across instances or restarts);
+    the response says so (``scope``) rather than implying a platform view.
+    """
+    now = now or _now()
+    _prune(now)
+    recent = len(_state["recent_failures"])
+    return {
+        "degraded": recent > 0,
+        "failures_in_window": recent,
+        "window_seconds": HEALTH_WINDOW_SECONDS,
+        "failures_total": _state["failures_total"],
+        "successes_total": _state["successes_total"],
+        "last_failure_at": _state["last_failure_at"],
+        "last_success_at": _state["last_success_at"],
+        "scope": "process",
+    }
+
+
+def reset_health_for_tests() -> None:
+    _state.update({"failures_total": 0, "successes_total": 0, "last_failure_at": None,
+                   "last_success_at": None, "recent_failures": deque()})
+
+
+class AuditUnavailable(HTTPException):
+    """The audit store did not acknowledge a required row: nothing is disclosed or started."""
+
+    def __init__(self, action: str, action_id: Optional[str] = None):
+        super().__init__(
+            status_code=503,
+            detail={
+                "code": "audit_unavailable",
+                "message": "The audit store did not confirm this action's record, so it was not performed. "
+                           "Nothing was disclosed, charged or sent. Try again once audit is healthy.",
+                "action": action,
+                "action_id": action_id,
+            },
+        )
+        self.action = action
+        self.action_id = action_id
+
+
+async def record_required(
+    *,
+    action: str,
+    user: Optional[Dict[str, Any]] = None,
+    actor_email: Optional[str] = None,
+    actor_role: Optional[str] = None,
+    barn_id: Optional[str] = None,
+    request: Optional[Request] = None,
+    resource_type: Optional[str] = None,
+    resource_id: Optional[str] = None,
+    outcome: str = "success",
+    status_code: Optional[int] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    _db: Any = None,
+) -> Dict[str, Any]:
+    """Append one entry and **require** the store's acknowledgement.
+
+    Raises ``AuditUnavailable`` (503) when the insert fails or is not
+    acknowledged. The caller must call this *before* disclosing data or
+    starting an action, so a refusal here means nothing happened.
+    """
+    entry = build_entry(
+        action=action, user=user, actor_email=actor_email,
+        actor_role=actor_role, barn_id=barn_id, request=request,
+        resource_type=resource_type, resource_id=resource_id,
+        outcome=outcome, status_code=status_code, metadata=metadata,
+    )
+    try:
+        result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+        if not getattr(result, "acknowledged", True):
+            raise RuntimeError("audit insert not acknowledged")
+    except Exception:
+        _note_failure()
+        logger.exception("audit.record_required failed (fail-closed) action=%s", action)
+        raise AuditUnavailable(action, action_id=(metadata or {}).get("action_id"))
+    _note_success()
+    return entry
+
+
+# The action_id of the ``required_action`` block currently running on this task,
+# so a write made inside it (the editor adapter's atomic proof, R-420-03) can be
+# stamped with the id without the caller threading it through.
+current_action_id: ContextVar[Optional[str]] = ContextVar("audit_current_action_id", default=None)
+
+
+class ActionHandle:
+    """What a ``required_action`` block can see and report."""
+
+    def __init__(self, action: str, action_id: str, intent_entry: Dict[str, Any], operation_id: Optional[str] = None):
+        self.action = action
+        self.action_id = action_id
+        self.operation_id = operation_id
+        self.intent_entry = intent_entry
+        self.external_started_at: Optional[str] = None
+        self.outcome: Optional[str] = None
+        self.outcome_recorded: Optional[bool] = None
+        self.outcome_metadata: Dict[str, Any] = {}
+        # A normal exit records "success" unless the route says the effect is not
+        # a success yet (a pending provider result) or at all (a failed one).
+        self.outcome_override: Optional[str] = None
+        self.status_override: Optional[int] = None   # the HTTP status the route will answer with
+
+    def effect_started(self) -> None:
+        """Call immediately before the first call or write that can commit an effect:
+        a provider call, a mail send, a delete, **or a local database update**
+        (R-420-02). After this point an exception means the effect may exist, so the
+        outcome is recorded ``uncertain``, never ``failed``."""
+        self.external_started_at = _now().isoformat()
+
+    # kept for callers written before R-420-02; same meaning
+    external_started = effect_started
+
+    def note(self, **metadata: Any) -> None:
+        self.outcome_metadata.update(metadata)
+
+    def summary(self) -> Dict[str, Any]:
+        """For the response: the stable id and whether the outcome row was confirmed.
+        ``audit_outcome_recorded`` False means the store lost the outcome row *after*
+        the action; it never means the action did not happen."""
+        return {
+            "audit_action_id": self.action_id,
+            "audit_intent_recorded": True,
+            "audit_outcome": self.outcome,
+            "audit_outcome_recorded": self.outcome_recorded,
+            **({"operation_id": self.operation_id} if self.operation_id else {}),
+        }
+
+
+async def _record_outcome(handle: ActionHandle, *, outcome: str, status_code: Optional[int],
+                          user, request, resource_type, resource_id, _db) -> None:
+    """The linked outcome row, written through ``record_required`` so it leaves
+    by the same seam as the intent row. Its loss is reported on the handle and
+    counted; it is never raised, because the action has already happened."""
+    handle.outcome = outcome
+    try:
+        await record_required(
+            action=handle.action, user=user, request=request,
+            resource_type=resource_type, resource_id=resource_id,
+            outcome=outcome, status_code=status_code,
+            metadata={**handle.outcome_metadata, "action_id": handle.action_id, "phase": "outcome",
+                      "external_started_at": handle.external_started_at,
+                      **({"operation_id": handle.operation_id} if handle.operation_id else {})},
+            _db=_db,
+        )
+        handle.outcome_recorded = True
+    except AuditUnavailable:
+        handle.outcome_recorded = False
+        logger.error("audit outcome row lost (action already performed) action=%s action_id=%s",
+                     handle.action, handle.action_id)
+
+
+@asynccontextmanager
+async def required_action(
+    *,
+    action: str,
+    user: Optional[Dict[str, Any]],
+    request: Optional[Request] = None,
+    resource_type: Optional[str] = None,
+    resource_id: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    operation_id: Optional[str] = None,
+    _db: Any = None,
+) -> AsyncIterator[ActionHandle]:
+    """Fail-closed intent, then a linked outcome, for money / messaging / critical actions.
+
+    * Before the block runs, an ``<action>.intent`` row with a fresh
+      ``action_id`` must be acknowledged, or ``AuditUnavailable`` is raised and
+      the block never runs.
+    * After the block: ``success``; an ``HTTPException`` raised before
+      ``external_started()`` is ``refused``; any other exception is ``failed``
+      before the external call and ``uncertain`` after it (the side effect may
+      have happened: reconcile, do not assume). The outcome row is best-effort
+      and its fate is on the handle.
+    """
+    action_id = uuid.uuid4().hex
+    intent = await record_required(
+        action=f"{action}.intent", user=user, request=request,
+        resource_type=resource_type, resource_id=resource_id,
+        outcome="intent", status_code=None,
+        metadata={**(metadata or {}), "action_id": action_id, "phase": "intent",
+                  **({"operation_id": operation_id} if operation_id else {})},
+        _db=_db,
+    )
+    handle = ActionHandle(action, action_id, intent, operation_id=operation_id)
+    token = current_action_id.set(action_id)
+    try:
+        yield handle
+    except HTTPException as exc:
+        outcome = "uncertain" if handle.external_started_at else "refused"
+        await _record_outcome(handle, outcome=outcome, status_code=exc.status_code, user=user,
+                              request=request, resource_type=resource_type, resource_id=resource_id, _db=_db)
+        raise
+    except BaseException:
+        outcome = "uncertain" if handle.external_started_at else "failed"
+        await _record_outcome(handle, outcome=outcome, status_code=None, user=user, request=request,
+                              resource_type=resource_type, resource_id=resource_id, _db=_db)
+        raise
+    else:
+        await _record_outcome(handle, outcome=handle.outcome_override or "success",
+                              status_code=handle.status_override or 200, user=user,
+                              request=request, resource_type=resource_type, resource_id=resource_id, _db=_db)
+    finally:
+        current_action_id.reset(token)
+
+
+async def outcome_status(action_id: str, _db: Any = None) -> Dict[str, Any]:
+    """Read back whether the outcome row of an action exists (R-420-03 reconciliation).
+    Reads the audit store only; it never re-runs the action. Returns
+    ``audit_outcome_recorded`` True with the outcome, False when no outcome row is
+    stored, or ``None`` when the store could not be read."""
+    try:
+        row = await (_db if _db is not None else db).audit_log.find_one(
+            {"metadata.action_id": action_id, "metadata.phase": "outcome"}, {"_id": 0, "outcome": 1})
+    except Exception:
+        logger.exception("audit.outcome_status read failed action_id=%s", action_id)
+        return {"audit_action_id": action_id, "audit_outcome_recorded": None}
+    if row:
+        return {"audit_action_id": action_id, "audit_outcome": row.get("outcome"), "audit_outcome_recorded": True}
+    return {"audit_action_id": action_id, "audit_outcome_recorded": False}
+
+
+async def record_denial_awaited(user: Optional[Dict[str, Any]], *, capability: str, message: str,
+                                request: Optional[Request] = None) -> None:
+    """Awaited (not fire-and-forget) denial row; fail-open, counted in ``health``."""
+    await record(
+        action="permission.denied", user=user, request=request, resource_type="capability",
+        resource_id=capability, outcome="denied", status_code=403,
+        metadata={"capability": capability, "message": message},
+    )
+
+
+async def job_pass(name: str, coro) -> Any:
+    """Audit one background-loop pass (fail-open): the loops cannot refuse, but each
+    pass leaves a ``job.<name>`` row with its stats or its failure (F-06-1 for the
+    automatic dunning tick and email pass)."""
+    try:
+        result = await coro
+    except Exception as exc:
+        await record(action=f"job.{name}", actor_role="system", resource_type="job", resource_id=name,
+                     outcome="failed", metadata={"error_type": type(exc).__name__})
+        raise
+    stats = result.get("stats", result) if isinstance(result, dict) else {}
+    await record(action=f"job.{name}", actor_role="system", resource_type="job", resource_id=name,
+                 outcome="success", metadata={"stats": stats} if isinstance(stats, dict) else {})
+    return result
 
 
 def record_denial(user: Dict[str, Any], capability: str, message: str) -> None:

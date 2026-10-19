@@ -1,0 +1,16 @@
+{
+  "old_crlf": 53,
+  "new_crlf": 0,
+  "rows": 52,
+  "changed_rows": [
+    {
+      "row_number": 6,
+      "id": "ADM-005",
+      "changed_columns": [
+        "status",
+        "verification_status",
+        "technical_review_status"
+      ]
+    }
+  ]
+}

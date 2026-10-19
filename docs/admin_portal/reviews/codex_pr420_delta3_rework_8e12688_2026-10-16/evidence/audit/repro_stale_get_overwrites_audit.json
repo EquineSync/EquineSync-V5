@@ -1,0 +1,27 @@
+{
+  "old_reconciliation_id": "dc24ac1f09574728bf053429a5250f37",
+  "latest_reconciliation_id": "a882c48d3ad648beb5dbcdb997580953",
+  "before_delayed_GET_write": {
+    "audit_action_id": "a882c48d3ad648beb5dbcdb997580953",
+    "audit_intent_recorded": true,
+    "audit_outcome": "success",
+    "audit_outcome_recorded": false,
+    "operation_id": "stale-audit-get"
+  },
+  "after_delayed_GET_write": {
+    "audit_action_id": "dc24ac1f09574728bf053429a5250f37",
+    "audit_outcome": "success",
+    "audit_outcome_recorded": true,
+    "operation_id": "stale-audit-get",
+    "recovered_from": "audit_store"
+  },
+  "GET_result": {
+    "audit_action_id": "dc24ac1f09574728bf053429a5250f37",
+    "audit_outcome": "success",
+    "audit_outcome_recorded": true,
+    "operation_id": "stale-audit-get",
+    "recovered_from": "audit_store"
+  },
+  "operation_state": "succeeded",
+  "provider_calls": 1
+}

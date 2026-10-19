@@ -1,0 +1,23 @@
+{
+  "head": "f90678981fa43d7e9f7bde7a743207aa8a21e813",
+  "command": [
+    "/usr/local/bin/node",
+    "/Users/rianray/EquineSync-V5/frontend/node_modules/@craco/craco/dist/bin/craco.js",
+    "test",
+    "--watchAll=false",
+    "--ci",
+    "--runInBand",
+    "--no-cache",
+    "--runTestsByPath",
+    "src/hooks/useRegisteredEditor.test.jsx",
+    "src/hooks/useRegisteredEditor.audit.test.jsx",
+    "src/hooks/useFinanceEditor.test.jsx",
+    "src/pages/admin/AdminLayout.auditDegraded.test.jsx",
+    "--json",
+    "--outputFile",
+    "/tmp/equinesync-pr420-f906789/evidence/frontend_focused.json"
+  ],
+  "started_utc": "2026-10-17T06:16:17.025633+00:00",
+  "exit_code": 0,
+  "finished_utc": "2026-10-17T06:16:21.615318+00:00"
+}

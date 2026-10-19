@@ -1,0 +1,11 @@
+LEASE_CAS={"claimants_admitted": 1, "lease_version": 4}
+.STALE_OWNER={"terminal_state_preserved": true, "stale_audit_write_refused": true}
+.LEDGER_CONCURRENCY={"writers": 8, "durable_rows": 1, "json_safe_returns": true}
+.
+=============================== warnings summary ===============================
+../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+3 passed, 1 warning in 0.76s

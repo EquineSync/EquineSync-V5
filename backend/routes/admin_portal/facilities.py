@@ -505,21 +505,19 @@ def register(router, ctx) -> None:
             # Always set the field (cleared on re-enable) for predictability.
             update_doc["disabled_reason_details"] = ""
 
-        await db.barns.update_one({"id": barn_id}, {"$set": update_doc})
-
-        await audit.record(
-            action="admin.facility.disabled",
-            user=user, request=request,
-            resource_type="facility", resource_id=barn_id,
-            outcome="success", status_code=200,
-            metadata={
-                "barn_id": barn_id,
-                "reason_category": category,
-                "reason_provided": bool(details),
-                "actor_role": platform_role(user),
-            },
-        )
-        return {"ok": True, "barn_id": barn_id, "status": "disabled"}
+        # P01-E (D-08): a critical action. The intent row must be acknowledged
+        # before the write; the admin.facility.disabled row is the linked outcome.
+        facts = {"barn_id": barn_id, "reason_category": category, "reason_provided": bool(details),
+                 "actor_role": platform_role(user)}
+        async with audit.required_action(
+            action="admin.facility.disabled", user=user, request=request,
+            resource_type="facility", resource_id=barn_id, metadata=facts,
+        ) as act:
+            act.effect_started()  # R-420-02: the write may commit before an acknowledgement is lost
+            await db.barns.update_one({"id": barn_id}, {"$set": update_doc})
+            after = await db.barns.find_one({"id": barn_id}, {"_id": 0, "status": 1})
+            act.note(**facts, after_status=(after or {}).get("status"))
+        return {"ok": True, "barn_id": barn_id, "status": "disabled", **act.summary()}
 
     @router.post("/admin/portal/facilities/{barn_id}/reenable")
     async def reenable_facility(barn_id: str, request: Request,

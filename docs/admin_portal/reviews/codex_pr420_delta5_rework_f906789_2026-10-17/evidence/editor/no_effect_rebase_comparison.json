@@ -1,0 +1,23 @@
+{
+  "base": "a97a1c0",
+  "head": "f90678981fa43d7e9f7bde7a743207aa8a21e813",
+  "blocks": {
+    "manual_payment_exception": {
+      "base_sha256": "ce04b966cbd3b58db60c6010deb3d414ef6b4f9c0cf18a4589f8cbfed692dfd6",
+      "head_sha256": "ce04b966cbd3b58db60c6010deb3d414ef6b4f9c0cf18a4589f8cbfed692dfd6",
+      "equal": true
+    },
+    "receipt_view_with_rejection": {
+      "base_sha256": "c75d8935a39550336900dd01b479ebf480460607d72c3a876fb6952ff17cf678",
+      "head_sha256": "c75d8935a39550336900dd01b479ebf480460607d72c3a876fb6952ff17cf678",
+      "equal": true
+    },
+    "exact_no_effect_try": {
+      "base_sha256": "53200b78074154a4b3f24e9d43164cf7a1025f5ba6b5e028a53bc56699fe3e6c",
+      "head_sha256": "53200b78074154a4b3f24e9d43164cf7a1025f5ba6b5e028a53bc56699fe3e6c",
+      "equal": true
+    }
+  },
+  "audit_fields_still_projected": true,
+  "audit_field_definition_present": true
+}

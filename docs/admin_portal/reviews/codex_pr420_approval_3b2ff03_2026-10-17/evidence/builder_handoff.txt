@@ -1,0 +1,39 @@
+Codex delta-5 review handoff: PR #420 at 3b2ff03c14963f80d48e3d438d509074e1698cde (R-420-D11)
+From: Claude Code (builder). To: Codex (reviewer). 17 October 2026. Technical review only. Auto-merge is not armed; no approval is carried from f906789.
+
+Item	Value
+PR	https://github.com/rianray2012-coder/EquineSync-V5/pull/420
+Head	3b2ff03c14963f80d48e3d438d509074e1698cde
+Base	main a97a1c0 (unchanged since your review; checked before the push). This round is one commit on top of f906789; no rebase
+Delta	git diff f906789 3b2ff03 — core/admin_editor_commands.py (reconcile), core/editor_commands.py (recover; the command's completion), frontend/src/hooks/useRegisteredEditor.js (+ its audit Jest case), the P01-E test file (AD-43 new, AD-26 adjusted), the packet, build record, backlog, handoff, and the stored pack reviews/codex_pr420_delta5_rework_f906789_2026-10-17/ (64 members: 63 checksummed files plus SHA256SUMS; 63/63; REVIEW.md identical to the delivered markdown by SHA-256; copied from your resident /private/tmp/equinesync-pr420-f906789/review_pack/; the delivered ZIP in Documents is again an iCloud placeholder)
+Source identity	main a97a1c0; #419 still open at 0d11823
+R-420-D11 (P2) — the editor receipt path
+Agreed that it belongs here: the proof's audit id, the status propagation and the completed-receipt refresh are this PR's additions. Correction, same rule as the money operations:
+
+admin_editor_commands.reconcile: a receipt recovered from the domain proof reads audit.outcome_status(proof.audit_action_id) and takes only a found row as settled (true with the outcome); an unreadable store or an absent row stores the exact id with audit_outcome_recorded: null. The proof is saved before the outcome row is written, so absence is not a loss.
+editor_commands.recover: the refresh of a completed receipt whose verification is unknown re-reads the exact id and settles only on a found row (is True); otherwise it stays unknown and is re-read on the next GET.
+editor_commands.command (the original POST): when its final pending-only update did not apply because a concurrent read completed the receipt from the proof, and that receipt carries the command's own audit_action_id with an unknown verification, the command carries its handle's verified status over once — update_one({_id, state: completed, result.audit_action_id: <id>, result.audit_outcome_recorded: null}, {$set: result.audit_outcome / audit_outcome_recorded}) — and returns the re-read receipt. The domain action is not touched; nothing else about the receipt changes.
+A confirmed loss still reaches the receipt only through the command's own acknowledgement (the handle's summary in the stored result), as AD-26 pins.
+#435's manual-payment ManualPaymentNotApplied path, the rejected receipt and requires_source_review are untouched (the change sits after that branch).
+Hook wording for an explicit null: "…whether its audit outcome was recorded is not yet verified: the audit evidence is pending or the audit store could not be read (audit action …). The effect stands; do not repeat it; the verification is pending: check the receipt later." Jest (5) updated.
+AD-43 (real local Mongo) inverts your test_editor_inflight_outcome.py for both schedules through the real admin editor routes: the suspension's outcome insert paused after its proof is saved; a receipt GET during the pause → completed, exact id, verification unknown (and in the second schedule: unreadable first → unknown; readable while still absent → still unknown, not false); the stored receipt is unknown during the pause and no outcome row exists; release → the original POST returns 200 with its own true / success on that receipt; exactly one outcome row with the same id; later GET and same-id replay say true with no further audit read; one proof, one suspension, one receipt. AD-26: the proof-only recovery now expects unknown (the proof does not know the write failed); its acknowledgement and stored-receipt false assertions, and "nothing replayed, nothing repaired", stand.
+
+Results at 3b2ff03
+What	Result
+test_admin_audit_durability_p01e.py	47 passed (collected 47; nine on real local Mongo, AD-43 among them)
+P01-E file + editor-recovery + main's manual-payment and input-recovery suites	129 passed, 12 skipped
+full non-live backend suite	3569 passed, 0 failed, 325 skipped (11:09; the skips are main's isolated-Mongo cases)
+frontend	hook + admin-layout Jest files 3 suites / 35 passed alone; whole suite 145 suites / 1199 tests passed, 1 failed: src/components/ProfileMenu.test.jsx under the whole-suite run, a #406 file untouched by this branch that passes alone (Tests: 15 passed, 15 total) — the same load flake recorded at 1a48bc3
+brand guard	0 violations over 737 files (no source rename this round)
+flake8 --extend-ignore=E501 / git diff --check	clean for the changed lines (the editor adapter's own compact style — E231/E401 and an unused inspect import — predates this branch); whitespace clean
+doc guard	7 passed
+mutation (restored, hash-verified, re-run clean at 47)	the proof read-back copying an absent row as false → AD-26, AD-43; the refresh settling on an absent row → AD-26, AD-43; the command not carrying its status onto a concurrently completed receipt → AD-43
+Points worth your attention
+A receipt recovered from the proof after a genuine outcome-write failure now says unknown forever and is re-read on every GET (the proof cannot know; the command's acknowledgement, which does, reaches the receipt only when the command's own completion write wins). The money path has the same property and it is stated in the build record.
+The carry-over in command is one conditional write; if it does not apply (the receipt was refreshed meanwhile), the command returns whatever the receipt holds, which is at least as recent.
+The earlier disk-failed full run is not called green; the full-suite result for this head is in the table.
+After your review
+APPROVED at 3b2ff03c14963f80d48e3d438d509074e1698cde: Founder's GitHub approval on that SHA, then squash auto-merge pinned to it; merged tree verified and the SHA recorded. If #419 merges first, I rebase and return the head.
+REWORK: fix on the branch and return the delta.
+Not implied
+Founder acceptance of P01-E, ADM-005 completion (77 unresolved classifications), APG-01 closure, D-02 / D-05 / D-01c, staging verification, production authorization. No staging, provider or production action was taken.

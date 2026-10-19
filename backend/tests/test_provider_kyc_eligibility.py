@@ -40,6 +40,7 @@ BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
+from core import audit as audit_mod  # noqa: E402
 from core import provider_kyc as kyc  # noqa: E402
 from core import provider_payments as pp  # noqa: E402
 from routes.admin_billing_actions import build_router as build_admin_router  # noqa: E402
@@ -252,7 +253,17 @@ def _capture_audit(monkeypatch) -> List[Dict[str, Any]]:
     async def record(**kwargs):
         captured.append(kwargs)
 
+    # P01-E (D-08): the KYC reminders run is a fail-closed messaging action;
+    # capture its tier in the same shape and give its outcome row a store.
+    async def record_required(**kwargs):
+        captured.append(kwargs)
+        kwargs.pop("_db", None)
+        return audit_mod.build_entry(**kwargs)
+
+    from audit_test_support import fake_audit_store
+    fake_audit_store(monkeypatch)
     monkeypatch.setattr("core.audit.record", record)
+    monkeypatch.setattr("core.audit.record_required", record_required)
     return captured
 
 

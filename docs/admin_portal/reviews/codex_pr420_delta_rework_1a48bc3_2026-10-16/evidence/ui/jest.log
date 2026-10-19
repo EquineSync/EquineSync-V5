@@ -1,0 +1,29 @@
+
+> frontend@0.1.0 test
+> craco test --watchAll=false --runInBand --runTestsByPath src/pages/admin/AdminLayout.auditDegraded.test.jsx src/hooks/useRegisteredEditor.audit.test.jsx
+
+FAIL src/hooks/useRegisteredEditor.audit.test.jsx
+  ● review regression: unknown recovered audit status remains visibly unknown
+
+    expect(jest.fn()).toHaveBeenCalledTimes(expected)
+
+    Expected number of calls: 1
+    Received number of calls: 0
+
+      57 |   await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+      58 |   expect(api.post).toHaveBeenCalledTimes(1);
+    > 59 |   expect(toast.warning).toHaveBeenCalledTimes(1);
+         |                         ^
+      60 |   expect(screen.getByTestId("notice")).not.toHaveTextContent("none");
+      61 | });
+      62 |
+
+      at Object.<anonymous> (src/hooks/useRegisteredEditor.audit.test.jsx:59:25)
+
+PASS src/pages/admin/AdminLayout.auditDegraded.test.jsx
+
+Test Suites: 1 failed, 1 passed, 2 total
+Tests:       1 failed, 9 passed, 10 total
+Snapshots:   0 total
+Time:        1.819 s
+Ran all test suites within paths "src/pages/admin/AdminLayout.auditDegraded.test.jsx", "src/hooks/useRegisteredEditor.audit.test.jsx".

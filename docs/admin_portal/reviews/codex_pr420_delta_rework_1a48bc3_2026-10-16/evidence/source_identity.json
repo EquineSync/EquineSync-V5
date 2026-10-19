@@ -1,0 +1,35 @@
+{
+  "head": "1a48bc365730c73cf12b0f6604d24782b7e07f72",
+  "prior_reviewed": "cfe76c441df75365e88e5f2e2cc3fda907ff000c",
+  "base": "7bbcf8bac5a0914dd521a1d46f39b7a5984f602a",
+  "head_tree": "ec1d88deec1b3f30c718de253b1b487b21016cbe",
+  "commits": [
+    "1a48bc365730c73cf12b0f6604d24782b7e07f72 cfe76c441df75365e88e5f2e2cc3fda907ff000c P01-E: Codex R-420-01..05 and N-420-01 corrections; money operations carry a stable identity; local writes inside the effect boundary; the editor adapters keep the outcome-audit status; the editor routes inventoried; alerts unresolved",
+    "cfe76c441df75365e88e5f2e2cc3fda907ff000c e68f1f537cd64576108bca534443454fb37e3561 P01-E after the rebase onto 7bbcf8b (#406 merged): classify the two retention recovery routes #406 added as unresolved",
+    "e68f1f537cd64576108bca534443454fb37e3561 7bbcf8bac5a0914dd521a1d46f39b7a5984f602a P01-E: durable audit for privileged operations; fail closed for Assist reads and named money, messaging and critical actions (ADM-005, D-08)"
+  ],
+  "authored_changed_files": [
+    "backend/core/admin_editor_commands.py",
+    "backend/core/audit.py",
+    "backend/core/audit_policy.py",
+    "backend/core/editor_commands.py",
+    "backend/core/operations.py",
+    "backend/routes/admin_billing_actions.py",
+    "backend/routes/admin_portal/facilities.py",
+    "backend/routes/admin_portal/users.py",
+    "backend/routes/retention.py",
+    "backend/tests/test_admin_audit_durability_p01e.py",
+    "backend/tests/test_provider_payment_refund_void.py",
+    "backend/tests/test_provider_practice_payee.py",
+    "backend/tests/test_refund_void_credit_authority.py",
+    "backend/tests/test_store_subscriptions_admin.py",
+    "docs/admin_portal/APG_BACKLOG.csv",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/PACKET_P01-E_ADM-005.md",
+    "docs/admin_portal/evidence/P01-E/P01-E_BUILD_RECORD_2026-10-15.md",
+    "frontend/src/hooks/useRegisteredEditor.audit.test.jsx",
+    "frontend/src/hooks/useRegisteredEditor.js",
+    "frontend/src/pages/admin/AdminLayout.auditDegraded.test.jsx",
+    "frontend/src/pages/admin/AdminLayout.jsx"
+  ]
+}

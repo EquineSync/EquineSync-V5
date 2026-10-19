@@ -1,0 +1,11 @@
+CONCURRENT_RETRY={"entered": [{"caller": "a", "attempt": 2, "replay": false}, {"caller": "b", "attempt": 2, "replay": false}], "synthetic_effects": 2}
+.FAILED_CLAIM={"state_when_body_entered": ["failed"]}
+.UNPERSISTED_CONTEXT={"effect_started": true, "durable_context": {}}
+.
+=============================== warnings summary ===============================
+../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+3 passed, 1 warning in 0.62s

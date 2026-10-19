@@ -1,0 +1,67 @@
+{
+  "head": "3b2ff03c14963f80d48e3d438d509074e1698cde",
+  "base": "a97a1c07018a88bad728a7d1f2ac6a7ad3f3e3b4",
+  "previous_reviewed_head": "f90678981fa43d7e9f7bde7a743207aa8a21e813",
+  "head_tree": "eb44a0149e5acccc36e3f179298ce83fa1b13dbb",
+  "base_tree": "581d1ef2008bac3672a61a1420f3ad800b78bd82",
+  "captured_utc": "2026-10-17T08:13:16.734059+00:00",
+  "authored_files": [
+    "backend/core/admin_editor_commands.py",
+    "backend/core/editor_commands.py",
+    "backend/tests/test_admin_audit_durability_p01e.py",
+    "docs/admin_portal/APG_BACKLOG.csv",
+    "docs/admin_portal/HANDOFF.md",
+    "docs/admin_portal/PACKET_P01-E_ADM-005.md",
+    "docs/admin_portal/evidence/P01-E/P01-E_BUILD_RECORD_2026-10-15.md",
+    "frontend/src/hooks/useRegisteredEditor.audit.test.jsx",
+    "frontend/src/hooks/useRegisteredEditor.js"
+  ],
+  "snapshot_files": [
+    {
+      "path": "backend/core/admin_editor_commands.py",
+      "sha256": "043e3cda56f934d74183c5a6bbeecd85856fd299fc2852924de078147f47f9e5",
+      "matches_git_head": true
+    },
+    {
+      "path": "backend/core/editor_commands.py",
+      "sha256": "89416fc52bec7e60049a369aa701d1811a2cd25006b437a1ce9c9d15c782ceeb",
+      "matches_git_head": true
+    },
+    {
+      "path": "backend/tests/test_admin_audit_durability_p01e.py",
+      "sha256": "5a8583547b152c77f24431c9eb03ced0e046a093617474b83ee774bec67288df",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/APG_BACKLOG.csv",
+      "sha256": "422b3eadc07a772dca17e099f910f0c7041bbf553136a3bc76db97778dd7ac49",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/HANDOFF.md",
+      "sha256": "5e94f8d0ea0b90fff99b42329ffe04860839720da7fbe844d816f0832c951671",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/PACKET_P01-E_ADM-005.md",
+      "sha256": "f0dad32c4fc66d98b9a39ccb6e5b787df04f015d0c401d73a86bd946dc572a2b",
+      "matches_git_head": true
+    },
+    {
+      "path": "docs/admin_portal/evidence/P01-E/P01-E_BUILD_RECORD_2026-10-15.md",
+      "sha256": "b6c7259bd483bbf4c6490fdca64ebe21ef4e85de41b94cd0e0ce9e9aaa59cb71",
+      "matches_git_head": true
+    },
+    {
+      "path": "frontend/src/hooks/useRegisteredEditor.audit.test.jsx",
+      "sha256": "44f359f8d329cb122ca7313c8efd1cb60aec2f35813cd9019460712cc3109900",
+      "matches_git_head": true
+    },
+    {
+      "path": "frontend/src/hooks/useRegisteredEditor.js",
+      "sha256": "b4d428db803ae4dce1fb50362ff1ed26fc8ecf4d7578f451876568710d424411",
+      "matches_git_head": true
+    }
+  ],
+  "builder_worktree_tracked_status": ""
+}

@@ -1,0 +1,184 @@
+CREDIT_MISMATCH_REPEAT={"actual_provider_amount": -50, "first_reason": "amount_mismatch", "first_verdict": "insufficient_evidence", "ledger_amount": 1000, "second_provider_reads": 0, "second_verdict": "succeeded"}
+.PINNED_TARGET_DRIFT={"ledger_pi": "pi_new", "local_totals": {"pi_new": 1000, "pi_x": 0}, "provider_pi": "pi_x", "recovery_context_pi": "pi_new", "retry": 200}
+.REFUND_STATUS_RACE={"a": 200, "b": 200, "final_status": "succeeded", "paid": 5000, "provider_calls": 2, "refunded": 5000, "status_before_resume": "refunded"}
+.PENDING_DIRECT={"first": 200, "operation_state": "succeeded", "provider_reads": 0, "provider_status": "pending", "reconcile": "already_succeeded", "refunded": 1000}
+.REAL_MONGO_STATUS_RACE={"a": 500, "b": 500, "final_status": "succeeded", "markers": ["mongo-status-a", "mongo-status-b"], "paid": 5000, "provider_calls": 2, "refunded": 5000, "status_before_resume": "refunded"}
+F
+=================================== FAILURES ===================================
+____________ test_real_mongo_distinct_refunds_rewind_derived_status ____________
+
+env = (<test_owner_sees_everything._RichDB object at 0x10a0ad690>, <starlette.testclient.TestClient object at 0x109ed3dd0>, ...bility_p01e._FakeStripeOps object at 0x10a141250>, <test_admin_audit_durability_p01e._AuditColl object at 0x10a0af390>)
+
+    def test_real_mongo_distinct_refunds_rewind_derived_status(env):
+        from fastapi import FastAPI
+        from test_onboarding_recovery_commands import run_db
+        _, _, fake, _ = env
+    
+        async def check(raw):
+            await raw.subscriptions.insert_one({'id':'s1','stripe_subscription_id':'sub_x','status':'active',
+                                  'billing_provider':'stripe','stripe_customer_id':'cus_x'})
+            await raw.payments.insert_one({'id':'p1','subscription_id':'sub_x','status':'succeeded','amount_cents':5000,
+                           'refunded_amount_cents':0,'stripe_payment_intent_id':'pi_x','processed_at':'2026-10-15T00:00:00+00:00'})
+            paused, release = asyncio.Event(), asyncio.Event()
+            class Payments:
+                def __getattr__(self, key):
+                    return getattr(raw.payments, key)
+                async def find_one(self, query, projection=None):
+                    row = await raw.payments.find_one(query, projection)
+                    if projection == {'_id':0,'amount_cents':1,'refunded_amount_cents':1} and row['refunded_amount_cents'] == 1000:
+                        paused.set()
+                        await release.wait()
+                    return row
+            class DB:
+                def __getitem__(self, key):
+                    return Payments() if key == 'payments' else raw[key]
+                def __getattr__(self, key):
+                    return self[key]
+            async def current():
+                return dict(s.PA)
+            app = FastAPI()
+            app.include_router(billing.build_router(db=DB(), get_current_user=current), prefix='/api')
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app,raise_app_exceptions=False),base_url='http://test') as client:
+                a = asyncio.create_task(client.post(s.REFUND,json={'operation_id':'mongo-status-a','amount_cents':1000,'reason':'A'}))
+                try:
+                    await asyncio.wait_for(paused.wait(),5)
+                    b = await client.post(s.REFUND,json={'operation_id':'mongo-status-b','amount_cents':4000,'reason':'B'})
+                    between = (await raw.payments.find_one({}))['status']
+                finally:
+                    release.set()
+                ar = await a
+            row = await raw.payments.find_one({})
+            print('REAL_MONGO_STATUS_RACE=' + json.dumps({'a':ar.status_code,'b':b.status_code,'status_before_resume':between,
+                  'final_status':row['status'],'refunded':row['refunded_amount_cents'],'paid':row['amount_cents'],
+                  'markers':sorted(row['refund_operations']),'provider_calls':len(fake.refund_calls)}, sort_keys=True))
+            assert ar.status_code == 200 and b.status_code == 200
+            assert between == 'refunded' and row['status'] == 'succeeded' and row['refunded_amount_cents'] == 5000
+>       run_db(check)
+
+/tmp/equinesync-pr420-b7d1026/evidence/actions/test_followup_actions.py:153: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_onboarding_recovery_commands.py:23: in run_db
+    asyncio.run(run())
+/opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/asyncio/runners.py:190: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/asyncio/runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.11/3.11.16/Frameworks/Python.framework/Versions/3.11/lib/python3.11/asyncio/base_events.py:654: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests/test_onboarding_recovery_commands.py:21: in run
+    try: await check(client[name])
+         ^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+raw = AsyncIOMotorDatabase(Database(MongoClient(host=['localhost:27017'], document_class=dict, tz_aware=False, connect=False...erInfo(name='Motor', version='3.3.1', platform='asyncio')), 'es_onboarding_recovery_318480e9f3df4dbf931e52b7490172b3'))
+
+    async def check(raw):
+        await raw.subscriptions.insert_one({'id':'s1','stripe_subscription_id':'sub_x','status':'active',
+                              'billing_provider':'stripe','stripe_customer_id':'cus_x'})
+        await raw.payments.insert_one({'id':'p1','subscription_id':'sub_x','status':'succeeded','amount_cents':5000,
+                       'refunded_amount_cents':0,'stripe_payment_intent_id':'pi_x','processed_at':'2026-10-15T00:00:00+00:00'})
+        paused, release = asyncio.Event(), asyncio.Event()
+        class Payments:
+            def __getattr__(self, key):
+                return getattr(raw.payments, key)
+            async def find_one(self, query, projection=None):
+                row = await raw.payments.find_one(query, projection)
+                if projection == {'_id':0,'amount_cents':1,'refunded_amount_cents':1} and row['refunded_amount_cents'] == 1000:
+                    paused.set()
+                    await release.wait()
+                return row
+        class DB:
+            def __getitem__(self, key):
+                return Payments() if key == 'payments' else raw[key]
+            def __getattr__(self, key):
+                return self[key]
+        async def current():
+            return dict(s.PA)
+        app = FastAPI()
+        app.include_router(billing.build_router(db=DB(), get_current_user=current), prefix='/api')
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app,raise_app_exceptions=False),base_url='http://test') as client:
+            a = asyncio.create_task(client.post(s.REFUND,json={'operation_id':'mongo-status-a','amount_cents':1000,'reason':'A'}))
+            try:
+                await asyncio.wait_for(paused.wait(),5)
+                b = await client.post(s.REFUND,json={'operation_id':'mongo-status-b','amount_cents':4000,'reason':'B'})
+                between = (await raw.payments.find_one({}))['status']
+            finally:
+                release.set()
+            ar = await a
+        row = await raw.payments.find_one({})
+        print('REAL_MONGO_STATUS_RACE=' + json.dumps({'a':ar.status_code,'b':b.status_code,'status_before_resume':between,
+              'final_status':row['status'],'refunded':row['refunded_amount_cents'],'paid':row['amount_cents'],
+              'markers':sorted(row['refund_operations']),'provider_calls':len(fake.refund_calls)}, sort_keys=True))
+>       assert ar.status_code == 200 and b.status_code == 200
+E       assert (500 == 200)
+E        +  where 500 = <Response [500 Internal Server Error]>.status_code
+
+/tmp/equinesync-pr420-b7d1026/evidence/actions/test_followup_actions.py:151: AssertionError
+=============================== warnings summary ===============================
+../../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+tests/test_admin_audit_durability_p01e.py:850
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_admin_audit_durability_p01e.py:850: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_admin_audit_durability_p01e.py:953
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_admin_audit_durability_p01e.py:953: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_admin_audit_durability_p01e.py:1003
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_admin_audit_durability_p01e.py:1003: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+tests/test_admin_audit_durability_p01e.py:1226
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_admin_audit_durability_p01e.py:1226: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+test_followup_actions.py::test_real_mongo_distinct_refunds_rewind_derived_status
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_onboarding_recovery_commands.py:88: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+test_followup_actions.py::test_real_mongo_distinct_refunds_rewind_derived_status
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_onboarding_recovery_commands.py:127: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+test_followup_actions.py::test_real_mongo_distinct_refunds_rewind_derived_status
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_onboarding_recovery_commands.py:150: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+test_followup_actions.py::test_real_mongo_distinct_refunds_rewind_derived_status
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_onboarding_recovery_commands.py:176: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+test_followup_actions.py::test_real_mongo_distinct_refunds_rewind_derived_status
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_onboarding_recovery_commands.py:197: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+test_followup_actions.py::test_real_mongo_distinct_refunds_rewind_derived_status
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_onboarding_recovery_commands.py:224: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+test_followup_actions.py::test_real_mongo_distinct_refunds_rewind_derived_status
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_onboarding_recovery_commands.py:239: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+test_followup_actions.py::test_real_mongo_distinct_refunds_rewind_derived_status
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_onboarding_recovery_commands.py:282: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+test_followup_actions.py::test_real_mongo_distinct_refunds_rewind_derived_status
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_onboarding_recovery_commands.py:300: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+test_followup_actions.py::test_real_mongo_distinct_refunds_rewind_derived_status
+  /private/tmp/equinesync-pr420-b7d1026/source/backend/tests/test_onboarding_recovery_commands.py:328: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.requires_mongo
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED ../../../../../tmp/equinesync-pr420-b7d1026/evidence/actions/test_followup_actions.py::test_real_mongo_distinct_refunds_rewind_derived_status
+1 failed, 4 passed, 15 warnings in 1.41s

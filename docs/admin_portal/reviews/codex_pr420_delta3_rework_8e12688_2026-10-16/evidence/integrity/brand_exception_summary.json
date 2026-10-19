@@ -1,0 +1,16 @@
+{
+  "raw_evidence": "brand_exception_repro.json",
+  "count_field_meaning": "Number of source files examined by scan(), not findings.",
+  "base_files_examined": 5,
+  "base_finding_count": 5,
+  "head_files_examined": 5,
+  "head_finding_count": 0,
+  "newly_missed_display_copy_files": [
+    "backend/copy/new_dynamic.py",
+    "backend/copy/new_heading.py",
+    "frontend/src/pages/NewDynamic.jsx",
+    "frontend/src/pages/NewHeading.jsx"
+  ],
+  "legitimate_machine_key_file": "backend/keys/new_idempotency.py",
+  "interpretation": "The new exception correctly permits one machine key but also suppresses all four genuine display-copy violations that the base guard detected."
+}

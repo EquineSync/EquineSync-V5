@@ -1,0 +1,27 @@
+{
+  "head": "8e126880f12f3cbfb1c3d40a558e48314940d497",
+  "base": "5612d7ed27af3d08cdb01491d417361507cfd627",
+  "command": [
+    "/Users/rianray/EquineSync-V5/.venv/bin/python",
+    "-m",
+    "pytest",
+    "/tmp/equinesync-pr420-8e12688/evidence/test_owner_fencing_review.py",
+    "-s",
+    "-m",
+    "not live",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "--basetemp",
+    "/tmp/equinesync-pr420-8e12688/owner_fencing_tmp",
+    "--junitxml",
+    "/tmp/equinesync-pr420-8e12688/evidence/owner_fencing.xml"
+  ],
+  "source": "/tmp/equinesync-pr420-8e12688/source",
+  "started_utc": "2026-10-16T19:50:15.538655+00:00",
+  "scope": "Local isolated test database, synthetic nonfunctional Stripe placeholder and other provider credentials empty, background loops disabled",
+  "exit_code": 0,
+  "primary_database_removed": true,
+  "mongo_version": "8.3.4",
+  "finished_utc": "2026-10-16T19:50:16.859460+00:00"
+}

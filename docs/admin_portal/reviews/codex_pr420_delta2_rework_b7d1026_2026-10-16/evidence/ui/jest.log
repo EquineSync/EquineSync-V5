@@ -1,0 +1,13 @@
+
+> frontend@0.1.0 test
+> craco test --watchAll=false --runInBand --runTestsByPath src/hooks/useRegisteredEditor.audit.test.jsx src/pages/admin/AdminLayout.auditDegraded.test.jsx src/pages/admin/AdminAuditConsumer.review.test.jsx
+
+PASS src/hooks/useRegisteredEditor.audit.test.jsx
+PASS src/pages/admin/AdminLayout.auditDegraded.test.jsx
+PASS src/pages/admin/AdminAuditConsumer.review.test.jsx
+
+Test Suites: 3 passed, 3 total
+Tests:       12 passed, 12 total
+Snapshots:   0 total
+Time:        2.24 s
+Ran all test suites within paths "src/hooks/useRegisteredEditor.audit.test.jsx", "src/pages/admin/AdminLayout.auditDegraded.test.jsx", "src/pages/admin/AdminAuditConsumer.review.test.jsx".

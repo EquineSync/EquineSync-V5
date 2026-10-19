@@ -48,6 +48,7 @@ for p in (BACKEND, BACKEND / "tests", BACKEND / "scripts"):
 import apg_p01a_staging_specimens as s  # noqa: E402
 from test_owner_sees_everything import _RichDB  # noqa: E402
 
+from core import audit as audit_mod  # noqa: E402
 from core import platform_assist  # noqa: E402
 from core.helpers import USER_SECRET_FIELDS  # noqa: E402
 from routes.admin_portal import build_router  # noqa: E402
@@ -185,8 +186,19 @@ class FakeHTTP:
         async def record(**kw):
             captured.append(kw)
 
+        # P01-E (D-08): the Assist customer-data reads use the fail-closed tier;
+        # capture it in the same shape so the audit readback sees every read.
+        async def record_required(**kw):
+            captured.append(kw)
+            kw = dict(kw)
+            kw.pop("_db", None)
+            return audit_mod.build_entry(**kw)
+
         if monkeypatch is not None:
+            from audit_test_support import fake_audit_store
+            fake_audit_store(monkeypatch)
             monkeypatch.setattr("core.audit.record", record)
+            monkeypatch.setattr("core.audit.record_required", record_required)
         self.captured = captured
 
     async def post(self, path, json=None, headers=None):
