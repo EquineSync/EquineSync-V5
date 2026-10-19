@@ -455,3 +455,20 @@ test("known schema rejection permits a corrected private value without replaying
   expect(await decryptDraft(f.session.key, binding, f.server.snapshot)).toEqual({ sourceText: "corrected private shape" });
   await f.session.seal();
 });
+
+test("completion review is opt-in and follows decrypt plus competing-branch checks", async () => {
+ const f = fixture(); await open(f.session); await f.session.write({ sourceText: "completed input" }); await f.session.synchronize(); await f.session.complete();
+ const explicit = new ProtectedDraftSession({ api: f.api, journal: f.journal }); const result = await explicit.open(descriptor, "user-a", "barn-a", { reviewCompletion: true });
+ expect(result).toMatchObject({ restored: false, completionReviewed: true, retainedCopies: false });
+ expect(f.api.delete).not.toHaveBeenCalled(); expect(f.server.deleted).toBe(false); await explicit.seal();
+ const defaults = new ProtectedDraftSession({ api: f.api, journal: f.journal }); const original = await open(defaults);
+ expect(original).not.toHaveProperty("completionReviewed"); await defaults.seal();
+});
+test("opt-in completion review cannot bypass a pending encrypted offline branch", async () => {
+ const f = fixture(); await open(f.session); await f.session.write({ sourceText: "sent input" }); await f.session.synchronize();
+ const other = new ProtectedDraftSession({ api: f.api, journal: f.journal }); await open(other); const realPut = f.api.put.getMockImplementation(); f.api.put.mockRejectedValue(new Error("offline"));
+ await other.write({ sourceText: "offline unsent branch", pendingCreate: null }); await f.session.complete(); f.api.put.mockImplementation(realPut);
+ const next = new ProtectedDraftSession({ api: f.api, journal: f.journal }); const result = await next.open(descriptor, "user-a", "barn-a", { reviewCompletion: true });
+ expect(result).toEqual({ conflict: true }); expect(result).not.toHaveProperty("completionReviewed"); expect((await next.readConflicts()).some(c => c.value.sourceText === "offline unsent branch")).toBe(true);
+ expect(f.api.delete).not.toHaveBeenCalled(); await next.seal(); await other.seal();
+});

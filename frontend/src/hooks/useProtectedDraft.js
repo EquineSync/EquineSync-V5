@@ -7,7 +7,7 @@ import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 
 // value contains only the adapter's registered raw fields. onSubmit must
 // return true only after its own validation/confirmation and known outcome.
-export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, resetToken = 0, enabled = true, value, onRestore, onSubmit, label = "This form", dirty: dirtyOverride, onDiscard, onLock }) {
+export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, label = "This form", dirty: dirtyOverride, onDiscard, onLock }) {
   const auth = useAuth();
   const user = auth?.user;
   const context = useInputRecovery();
@@ -24,7 +24,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const [conflicts, setConflicts] = useState(null);
   const userId = user?.id || null;
   const barnId = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || null;
-  const identity = JSON.stringify([userId, barnId, adapter, subjectId, recordId, sourceVersion, enabled, resetToken]);
+  const identity = JSON.stringify([userId, barnId, adapter, subjectId, recordId, sourceVersion, enabled, resetToken, reviewCompletion]);
   const update = useCallback((next) => {
     if (session.current?.completed) { dirty.current = false; return Promise.resolve(false); }
     const serialized = JSON.stringify(next);
@@ -59,9 +59,9 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       if (alive && opened.current === current && current.key && !current.locked && !current.completed) current.retryMirror().catch(() => {});
     };
     window.addEventListener("online", reconnect);
-    current.open({ adapter, subject_id: subjectId, record_id: recordId, source_version: sourceVersion }, userId, barnId).then((result) => {
+    current.open({ adapter, subject_id: subjectId, record_id: recordId, source_version: sourceVersion }, userId, barnId, { reviewCompletion }).then((result) => {
       if (!alive || current.locked || current.sealing || !result || result.conflict || result.completed) return;
-      setState((old) => ({ ...old, retainedCopies: Boolean(result.retainedCopies) }));
+      setState((old) => ({ ...old, retainedCopies: Boolean(result.retainedCopies), ...(reviewCompletion ? { completionReviewed: result.completionReviewed === true } : {}) }));
       if (result.restored) {
         if (callbacks.current.dirtyOverride === true || (callbacks.current.dirtyOverride === undefined && JSON.stringify(callbacks.current.value) !== baseline.current)) {
           current.conflicted = true; current.state("conflict", "New input and an existing private draft both exist. Keep this page open while resolving them."); return;
