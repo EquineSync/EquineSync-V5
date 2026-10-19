@@ -1,0 +1,43 @@
+import React from "react";
+
+// Only known care display fields are rendered. Receiving a larger record never
+// turns arbitrary note, contact, billing, actor, or internal keys into UI fields.
+const FIELDS = {
+  identity: { name: "Name", barn_name: "Barn name", registered_name: "Registered name", show_name: "Show name", breed: "Breed", color: "Color", age: "Age", dob: "Birth date", sex: "Sex", height_hands: "Height (hands)", markings: "Markings", microchip_number: "Microchip", tattoo_number: "Tattoo", registry_numbers: "Registry numbers" },
+  feeding: { grain_feed_type: "Feed", amount: "Amount", amount_value: "Amount", amount_unit: "Unit", schedule: "Schedule", prep_instructions: "Preparation instructions", soaking: "Soaking instructions", supplements: "Supplements", water_source: "Water source", water_check_required: "Water check required", special_handling_notes: "Handling instructions", horse_preferences: "Preferences", sensitivities: "Sensitivities" },
+  hay_access: { access_type: "Access type", hay_type: "Hay type", quantity_per_feeding: "Per feeding", quantity_value: "Quantity", quantity_unit: "Unit", target_level: "Target level", source_location: "Storage location", allergy_restriction_notes: "Restrictions", slow_feeder_used: "Slow feeder", hay_nets: "Hay nets" },
+  stall_bedding: { stall_number: "Stall", barn_aisle_section: "Barn / aisle", stall_type: "Housing type", bedding_type: "Bedding", bedding_type_other: "Other bedding", bedding_depth_preference: "Bedding depth", banked_bedding_required: "Banked bedding", dust_sensitivity: "Dust sensitivity", respiratory_restriction_notes: "Respiratory restrictions", bedding_allergy_notes: "Bedding allergies", spot_clean_frequency: "Spot cleaning", muck_schedule: "Mucking schedule", full_strip_schedule: "Full strip schedule", add_bedding_threshold: "Add bedding when", stall_safety_notes: "Stall safety", water_bucket_check_required: "Water bucket checks", automatic_waterer_present: "Automatic waterer" },
+  turnout: { pasture_paddock_assignment: "Pasture or paddock", turnout_group: "Group", schedule: "Schedule", required_apparel: "Required gear", buddies: "Turnout companions", avoid: "Keep separate from", grass_restrictions: "Grass restrictions", mud_restrictions: "Mud restrictions", weather_rules: "Weather instructions", injury_risk_notes: "Safety precautions", catching_notes: "Catching instructions" },
+  handling_behavior: { catching_notes: "Catching", grooming_sensitivities: "Grooming sensitivities", tacking_preferences: "Tacking", trailer_loading_notes: "Trailer loading", clipping_notes: "Clipping", injection_behavior: "Injections", farrier_behavior: "Farrier handling", vet_behavior: "Veterinary handling", known_risks: "Known risks" },
+  riding_training: { discipline: "Discipline", current_level: "Level", goals_short_term: "Short-term goals", goals_long_term: "Long-term goals", weekly_work_plan: "Weekly work plan", ride_schedule: "Ride schedule", lesson_schedule: "Lesson schedule", exercise_restrictions: "Exercise restrictions", conditioning_plan: "Conditioning plan", competition_goals: "Competition goals" },
+};
+const TITLES = { identity: "Identity", feeding: "Feeding", hay_access: "Hay & access", stall_bedding: "Stall & bedding", turnout: "Turnout", handling_behavior: "Handling & behavior", riding_training: "Riding & training" };
+const ITEM_FIELDS = { name: "Name", label: "Description", time: "Time", amount: "Amount", amount_value: "Amount", amount_unit: "Unit", quantity: "Quantity", unit: "Unit", duration: "Duration", paddock: "Paddock", type: "Type", schedule: "Schedule", instructions: "Instructions", category: "Category", storage_location: "Storage location", dosage: "Recorded dosage", frequency: "Frequency", route: "Route", title: "Title", date: "Date", status: "Status", score: "Score", summary: "Summary" };
+const present = value => value != null && value !== "" && !(Array.isArray(value) && value.length === 0);
+function Value({ value }) {
+  if (!present(value)) return <span>Not recorded</span>;
+  if (Array.isArray(value)) return <ul className="space-y-1">{value.map((item, index) => <li key={index}><Value value={item} /></li>)}</ul>;
+  if (typeof value === "object") {
+    const entries = Object.entries(ITEM_FIELDS).filter(([key]) => present(value[key]));
+    return entries.length ? <dl className="space-y-1">{entries.map(([key, label]) => <div key={key} className="flex flex-wrap gap-x-2"><dt>{label}:</dt><dd><Value value={value[key]} /></dd></div>)}</dl> : <span>Details are recorded. Ask the barn to review the current instructions.</span>;
+  }
+  return <span>{typeof value === "boolean" ? value ? "Yes" : "No" : String(value)}</span>;
+}
+function Rows({ record, fields }) {
+  const entries = Object.entries(fields).filter(([key]) => present(record?.[key]));
+  return entries.length ? <dl className="space-y-3">{entries.map(([key, label]) => <div key={key} className="grid gap-1 sm:grid-cols-[180px_1fr] text-sm"><dt className="text-equine-inkMuted">{label}</dt><dd className="min-w-0 break-words"><Value value={record[key]} /></dd></div>)}</dl> : <p className="text-sm text-equine-inkMuted">No care details are available in this section.</p>;
+}
+function Section({ name, children }) {
+  return <section className="rounded-lg border border-equine-hairline bg-equine-card p-5 space-y-3" data-testid={`owner-care-detail-${name}`}><h3 className="font-display text-2xl">{TITLES[name] || name}</h3>{children}</section>;
+}
+export default function OwnerCareDetails({ sections }) {
+  if (!sections || typeof sections !== "object") return <p role="status">Care details are not available. Ask the barn to review the current instructions.</p>;
+  return <section className="space-y-4" aria-labelledby="owner-care-details-title" data-testid="owner-care-details">
+    <div><h2 id="owner-care-details-title" className="font-display text-3xl">Current care instructions</h2><p className="text-sm text-equine-inkMuted mt-1">Care completion is recorded separately. To request a change, use Ask the barn.</p></div>
+    {Object.entries(FIELDS).map(([name, fields]) => <Section key={name} name={name}><Rows record={name === "identity" ? sections[name] : sections[name]?.structured} fields={fields} />
+      {sections[name]?.legacy && <p className="text-sm text-equine-inkMuted">Earlier text instructions are recorded. Ask the barn to review the current plan.</p>}
+    </Section>)}
+    <Section name="Equipment"><Value value={sections.equipment} /></Section>
+    <Section name="Health"><Rows record={sections.health} fields={{ medications: "Recorded medications", vet_records_recent: "Recent veterinary records", injuries_active: "Active injuries", wellness_latest: "Latest wellness record", allergies_legacy: "Allergies" }} /></Section>
+  </section>;
+}

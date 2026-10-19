@@ -165,8 +165,8 @@ export const OWNER_NAVIGATION = [
   {
     label: "My Horse",
     items: [
-      item(dashboardFor("owner"), "My Horse", "heart", { end: true }),
-      item(dashboardFor("owner"), "Daily Care", "health"),
+      item("/my-horses", "My Horses", "heart", { end: true }),
+      item("/my-horses/care", "Daily Care", "health"),
       item("/arena-schedule", "Barn Schedule", "calendar"),
       item("/my-lessons", "My Lessons", "training"),
       item(dashboardFor("owner"), "Training Notes", "training"),
@@ -190,8 +190,8 @@ export const INDIVIDUAL_OWNER_NAVIGATION = [
   {
     label: "My Horse",
     items: [
-      item(dashboardFor("owner"), "My Horse", "heart", { end: true }),
-      item(dashboardFor("owner"), "Daily Care", "health"),
+      item("/my-horses", "My Horses", "heart", { end: true }),
+      item("/my-horses/care", "Daily Care", "health"),
       item(dashboardFor("owner"), "Training Notes", "training"),
       item(dashboardFor("owner"), "Health", "health"),
       item(dashboardFor("owner"), "Schedule", "calendar"),
