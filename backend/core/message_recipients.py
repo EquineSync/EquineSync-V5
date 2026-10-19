@@ -14,13 +14,15 @@ import re
 from fastapi import HTTPException
 from core import barn_scope, minor_communication as minors, minor_contact_restrictions as restrictions
 from core.communication_commands import require_active
+from core.account_context import memberships_for_user_or_fallback
+from core.horse_ledger_grants import REMOVED_FIELD
 from core.horse_documents import owner_user_ids
 from core.horse_scope import horse_read_filter
 from core.tenancy import resolve_barn_id
 
 OPEN_TASK_STATES = ["scheduled", "due", "overdue", "in_progress"]
 PERSON_FIELDS = {"_id": 0, "id": 1, "full_name": 1, "role": 1, "barn_id": 1,
-                 "status": 1, "account_status": 1, "disabled": 1}
+                 "status": 1, "account_status": 1, "disabled": 1, "role_status": 1, "workspace": 1}
 
 
 def ids(values):
@@ -29,9 +31,21 @@ def ids(values):
     return sorted({str(value) for value in values or [] if value})
 
 
-def require_actor(user):
+async def current_facility_memberships(db, user, barn_id):
+    memberships = await memberships_for_user_or_fallback(db, user)
+    return [membership for membership in memberships
+            if membership.get("account_type") == "facility"
+            and (membership.get("barn_id") or membership.get("account_id")) == barn_id
+            and membership.get("membership_status") == "active"
+            and str(membership.get("role_status") or "active").lower() == "active"]
+
+
+async def require_actor(db, user):
     require_active(user)
     barn_scope.require_barn_staff(user, "This communication context is unavailable.")
+    current = await current_facility_memberships(db, user, resolve_barn_id(user))
+    if not any(membership.get("role") == barn_scope.role_of(user) for membership in current):
+        raise HTTPException(403, "This communication context is unavailable.")
 
 
 async def rows(db, collection, query, projection=None, limit=500):
@@ -54,15 +68,24 @@ async def members(db, barn_id, *, named_ids, care_roles):
     linked = {str(row["user_id"]): row for row in memberships if row.get("user_id")}
     if linked:
         for row in await rows(db, "users", {"id": {"$in": list(linked)}}, PERSON_FIELDS):
-            membership = linked[str(row["id"])]
-            people[str(row["id"])] = {**row, "role": membership.get("role") or row.get("role")}
+            people[str(row["id"])] = row
     active = {}
     for uid, row in people.items():
         try:
             require_active(row)
         except HTTPException:
             continue
-        active[uid] = row
+        # Explicit membership rows, including revocations, take precedence
+        # over a stale users.barn_id/role mirror. Use the canonical fallback
+        # only when no rows exist (account_context owns that compatibility).
+        current = await current_facility_memberships(db, row, barn_id)
+        if not current:
+            continue
+        relevant = [membership for membership in current if membership.get("role") in roles]
+        matching = next((membership for membership in relevant or current
+                         if membership.get("role") == row.get("role")), None)
+        membership = matching or (relevant or current)[0]
+        active[uid] = {**row, "role": membership.get("role") or row.get("role")}
     return active
 
 
@@ -74,7 +97,7 @@ async def care_tasks(db, user, horse_id=None):
 
 
 async def authorized_horses(db, user, *, horse_id=None, search=None):
-    require_actor(user)
+    await require_actor(db, user)
     query = horse_read_filter(user, {"archived_at": {"$in": [None, ""]}, "deleted_at": {"$in": [None, ""]}})
     role = barn_scope.role_of(user)
     if role == "trainer":
@@ -150,6 +173,8 @@ async def recipient_scope(db, user, horse_id):
     named_ids = ids([*relations, *(task.get("assignee_user_id") for task in tasks)])
     care_roles = ids(task.get("assignee_role") for task in tasks if not task.get("assignee_user_id"))
     people = await members(db, resolve_barn_id(user), named_ids=named_ids, care_roles=care_roles)
+    removed = set(ids(horse.get(REMOVED_FIELD)))
+    people = {uid: person for uid, person in people.items() if uid not in removed}
     for uid, person in people.items():
         if barn_scope.is_barn_management(person):
             relations.setdefault(uid, "barn_management")
@@ -166,6 +191,8 @@ async def recipient_scope(db, user, horse_id):
             continue
         # Current employment alone is not involvement with this horse.
         person = people[uid]
+        if relation == "trainer" and barn_scope.role_of(person) != "trainer":
+            continue
         if relation not in {"owner", "trainer", "barn_management"} and not barn_scope.is_barn_staff(person):
             continue
         contact = await preview_contact(db, user, person, relation, horse)

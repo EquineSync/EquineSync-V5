@@ -236,3 +236,50 @@ def test_guardian_only_self_delivery_is_held_instead_of_creating_a_barn_notice()
     response = client.post("/api/messages", json=send_body(preview(client)))
     assert response.status_code == 409, response.text
     assert not db.messages.rows
+
+
+@pytest.mark.parametrize("revocation", ["horse_custodian_removed", "facility_membership_revoked", "only_other_facility_membership", "trainer_role_changed"])
+def test_explicit_recipient_revocation_dominates_stale_horse_and_home_profile(revocation):
+    db, client = world(); old = preview(client)
+    assert "trainer" in {contact["user_id"] for contact in old["contacts"]}
+    if revocation == "horse_custodian_removed":
+        db.horses.rows[0]["removed_custodian_user_ids"] = ["trainer"]
+    else:
+        db.account_memberships.rows = [{"user_id": "trainer", "membership_status": "active" if revocation != "facility_membership_revoked" else "revoked", "account_type": "facility", "barn_id": "barn-2" if revocation == "only_other_facility_membership" else "barn-1", "role": "horse_owner" if revocation == "trainer_role_changed" else "trainer"}]
+    fresh = preview(client)
+    assert "trainer" not in {contact["user_id"] for contact in fresh["contacts"]}
+    assert fresh["context_version"] != old["context_version"]
+    assert client.post("/api/messages", json=send_body(old, ["trainer"])).status_code == 409
+    assert client.post("/api/messages", json=send_body(fresh, ["trainer"], request_id="forged-after-revocation")).status_code == 409
+    assert db.messages.rows == []
+
+
+def test_active_canonical_membership_retains_current_role_without_home_profile_grant():
+    db, client = world()
+    trainer = next(row for row in db.users.rows if row["id"] == "trainer")
+    trainer.update({"barn_id": "barn-2", "role": "horse_owner"})
+    db.account_memberships.rows = [{"user_id": "trainer", "membership_status": "active", "account_type": "facility", "barn_id": "barn-1", "role": "trainer"}]
+    scope = preview(client)
+    assert next(contact for contact in scope["contacts"] if contact["user_id"] == "trainer")["role"] == "trainer"
+    assert client.post("/api/messages", json=send_body(scope, ["trainer"])).status_code == 200
+
+
+def test_private_workspace_mirror_and_pending_membership_never_grant_facility_contact():
+    db, client = world()
+    next(row for row in db.users.rows if row["id"] == "owner")["workspace"] = "private"
+    db.account_memberships.rows = [{"user_id": "trainer", "membership_status": "active", "role_status": "pending_review", "account_type": "facility", "barn_id": "barn-1", "role": "trainer"}]
+    assert {contact["user_id"] for contact in preview(client)["contacts"]} == {"groom"}
+
+
+@pytest.mark.parametrize("membership", [
+    {"membership_status": "revoked", "role": "barn_manager", "barn_id": "barn-1"},
+    {"membership_status": "active", "role": "horse_owner", "barn_id": "barn-1"},
+    {"membership_status": "active", "role": "barn_manager", "barn_id": "barn-2"},
+])
+def test_stale_sender_home_role_cannot_override_explicit_membership_authority(membership):
+    db, client = world(); old = preview(client)
+    db.account_memberships.rows = [{"user_id": "manager", "account_type": "facility", **membership}]
+    assert client.get("/api/messages/recipient-contexts").status_code == 403
+    assert client.get("/api/messages/recipients", params={"horse_id": "horse"}).status_code == 403
+    assert client.post("/api/messages", json=send_body(old)).status_code == 403
+    assert not db.messages.rows
