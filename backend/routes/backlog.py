@@ -1715,18 +1715,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             data = _normalize_handoff_report_data(data)
         _validate_record(mod, data)
         conflict = None
-        if module_key == "arena-schedule":
-            existing_records = await db[mod["collection"]].find(
-                {"barn_id": barn_id, "archived_at": {"$exists": False}},
-                {"_id": 0},
-            ).to_list(500)
-            conflict = _classify_arena_conflicts(data, existing_records)
-            if conflict["requires_review"]:
-                raise HTTPException(409, {"code": "calendar_conflict_review_required", **conflict})
-            data = {**data, "conflict_state": conflict["state"], "conflict_details": conflict}
         doc = _base_doc(user=user, new_id=new_id, data=data)
         if financial_automation:doc["financial_context"] = True
-        await db[mod["collection"]].insert_one(doc)
+        if module_key == "arena-schedule":
+            from core import arena_admission
+            doc = await arena_admission.create(db, doc)
+            conflict = doc["data"]["conflict_details"]
+        else:
+            await db[mod["collection"]].insert_one(doc)
         clean = _clean_doc(doc)
         if module_key == "handoff-reports":
             await _sync_handoff_links(db, new_id=new_id, user=user, record=clean)
@@ -1766,26 +1762,18 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             data = _normalize_handoff_report_data(data)
         _validate_record(mod, data)
         conflict = None
-        if module_key == "arena-schedule":
-            existing_records = await db[mod["collection"]].find(
-                {
-                    "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
-                    "id": {"$ne": record_id},
-                    "archived_at": {"$exists": False},
-                },
-                {"_id": 0},
-            ).to_list(500)
-            conflict = _classify_arena_conflicts(data, existing_records, exclude_record_id=record_id)
-            if conflict["requires_review"]:
-                raise HTTPException(409, {"code": "calendar_conflict_review_required", **conflict})
-            data = {**data, "conflict_state": conflict["state"], "conflict_details": conflict}
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
-        await commands.cas_fields(db[mod["collection"]], write_scope, existing,
-            {"data": data, "updated_at": _now_iso(), "updated_by": user["id"],
-             **({"financial_context": True} if financial_automation else {})})
-        updated = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+        fields = {"data": data, "updated_at": _now_iso(), "updated_by": user["id"],
+                  **({"financial_context": True} if financial_automation else {})}
+        if module_key == "arena-schedule":
+            from core import arena_admission
+            updated = await arena_admission.update(db, existing, fields)
+            conflict = updated["data"]["conflict_details"]
+        else:
+            await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
+            updated = await db[mod["collection"]].find_one(source_query, {"_id": 0})
         if module_key == automation_access.MODULE and (not updated or not automation_access.visible(user, updated)):
             raise HTTPException(409, "The record changed while this action was being submitted.")
         if module_key == "handoff-reports":
@@ -1822,9 +1810,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
-        await commands.cas_fields(db[mod["collection"]], write_scope, existing,
-            {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]})
-        archived = await db[mod["collection"]].find_one({"id": record_id}, {"_id": 0})
+        fields = {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]}
+        if module_key == "arena-schedule":
+            from core import arena_admission
+            archived = await arena_admission.update(db, existing, fields)
+        else:
+            await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
+            archived = await db[mod["collection"]].find_one({"id": record_id}, {"_id": 0})
         await write_audit(
             action="record_archived",
             user=user,

@@ -136,18 +136,5 @@ async def repair_arena_projection(db,user,row):
     If another booking now conflicts, restore the request to review and return
     that explicit outcome instead of reporting an approved reservation.
     """
-    projection=row.get('arena_projection') or {}
-    if projection.get('state')=='review_required':return 'reservation_review_required'
-    query={'barn_id':row['barn_id'],'data.source_request_id':row['id']}
-    block=await db.arena_schedule_blocks.find_one(query)
-    if block:return 'approved'
-    if row.get('status')!='approved' or projection.get('state')!='pending':return None
-    block=projection['block']
-    try:await check_arena_availability(db,row['barn_id'],block['data'])
-    except HTTPException as error:
-        if error.status_code!=409:raise
-        await db.service_requests.update_one({'id':row['id'],'barn_id':row['barn_id'],'arena_projection.state':'pending','recovery_decision':row.get('recovery_decision')},{'$set':{'status':'pending','arena_projection.state':'review_required','last_approval_outcome':'reservation_review_required'}})
-        return 'reservation_review_required'
-    await db.arena_schedule_blocks.update_one({'_id':block['_id']},{'$setOnInsert':block},upsert=True)
-    await db.service_requests.update_one({'id':row['id'],'barn_id':row['barn_id'],'arena_projection.state':'pending'},{'$set':{'arena_projection.state':'complete'}})
-    return 'approved'
+    from core import arena_admission
+    return await arena_admission.repair_request(db,row)

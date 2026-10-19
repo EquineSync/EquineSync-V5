@@ -1388,15 +1388,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "notes": existing.get("details") or "",
                 "source_request_id": sr_id,
             }
-            barn_id = existing.get("barn_id") or user.get("barn_id") or "primary"
-            existing_blocks = await db.arena_schedule_blocks.find(
-                {"barn_id": barn_id, "archived_at": {"$exists": False}},
-                {"_id": 0},
-            ).to_list(500)
-            conflict = _classify_arena_conflicts(arena_data, existing_blocks)
-            if conflict["requires_review"]:
-                raise HTTPException(409, {"code": "calendar_conflict_review_required", **conflict})
-            arena_data = {**arena_data, "conflict_state": conflict["state"], "conflict_details": conflict}
         if (existing.get("type") or "").strip().lower() in {"event_signup", "community_program_signup"}:
             horse = None
             if existing.get("horse_id"):
@@ -1423,22 +1414,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             )
         from core.service_editor_commands import active_command
         command=active_command.get()
-        from core.service_editor_commands import version as service_version,repair_arena_projection
+        from core.service_editor_commands import version as service_version
         projection=None
         if arena_data:
             block_id=service_version([existing.get('barn_id'),sr_id,'approved-arena-reservation'])
             projection={'state':'pending','block':{'_id':block_id,'id':block_id,'barn_id':existing.get('barn_id') or resolve_barn_id(user),'data':arena_data,'created_at':now,'updated_at':now,'created_by':user['id'],'updated_by':user['id']}}
-        changed = await db.service_requests.update_one(
-            {**scope,"status":"pending"},
-            {"$set": {**({"recovery_decision":command} if command else {}),"status": "approved",
-                      "approved_at": now,
-                      "approved_by_user_id": user["id"],**({"arena_projection":projection} if projection else {})}},
-        )
-        if not changed.matched_count:raise HTTPException(409,"The request changed before approval")
+        fields = {**({"recovery_decision":command} if command else {}),"status": "approved",
+                  "approved_at": now,"approved_by_user_id": user["id"]}
         if projection:
-            persisted=await db.service_requests.find_one(scope)
-            outcome=await repair_arena_projection(db,user,persisted)
-            if outcome=='reservation_review_required':return {'id':sr_id,'status':outcome}
+            from core import arena_admission
+            await arena_admission.approve_request(db,existing,fields,projection)
+        else:
+            changed = await db.service_requests.update_one({**scope,"status":"pending"}, {"$set": fields})
+            if not changed.matched_count:raise HTTPException(409,"The request changed before approval")
         await audit.record(
             action="service_request.approved", user=user, request=request,
             resource_type="service_request", resource_id=sr_id,
