@@ -46,7 +46,7 @@ def own_request_note_is_bounded(source: str) -> bool:
     return all(marker in recent for marker in (
         "requests.map(request", "{request.message}", "{request.staff_note}",
         'typeof request.staff_note === "string"', "request.staff_note.trim()", "barn team note",
-    )) and "json.stringify" not in recent and _all_request_callers_are_scoped(outside)
+    )) and "json.stringify" not in recent and _all_request_callers_are_scoped(source)
 
 
 def _all_request_callers_are_scoped(source: str) -> bool:
@@ -57,9 +57,12 @@ def _all_request_callers_are_scoped(source: str) -> bool:
     closing call shapes hold the report; this is not a complete JSX parser.
     """
     calls = list(re.finditer(r"<RecentOwnerRequests\b", source))
-    # A further named reference could alias/re-export the component and evade
-    # the direct JSX audit. Unknown use is held rather than assumed safe.
-    if not calls or len(re.findall(r"\bRecentOwnerRequests\b", source)) != len(calls):
+    # Audit the entire module, including recursive JSX inside the component.
+    # Only its one declaration may be a non-call reference; an alias/re-export
+    # or another unknown use holds rather than evading the direct JSX audit.
+    definitions = list(re.finditer(r"\bfunction RecentOwnerRequests\(", source))
+    if (not calls or len(definitions) != 1
+            or len(re.findall(r"\bRecentOwnerRequests\b", source)) != len(calls) + 1):
         return False
     request = r"requests\s*=\s*\{\s*data\s*\.\s*recent_owner_requests\s*\}"
     allowed = rf"\s+(?:{request}(?:\s+showEmpty)?|showEmpty\s+{request})\s*"
