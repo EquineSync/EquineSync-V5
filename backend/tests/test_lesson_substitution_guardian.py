@@ -204,6 +204,7 @@ def test_registered_editor_replay_is_once_and_next_change_rechecks_current_autho
     assert repeated.status_code == 200 and repeated.json() == first.json(), repeated.text
     assert db.lessons.find_one({"id": original["id"]}, {"_id": 0}) == saved
     assert db.lesson_training_events.count_documents({"event_type": "lesson.substituted"}) == 1
+
     fresh = client.get("/api/editor-sources/lesson_action", headers=headers(), params=params)
     assert fresh.status_code == 200, fresh.text
     # Lesson source bytes remain unchanged while current consent is revoked.
@@ -214,3 +215,49 @@ def test_registered_editor_replay_is_once_and_next_change_rechecks_current_autho
     assert held.status_code == 409, held.text
     assert db.lessons.find_one({"id": original["id"]}, {"_id": 0}) == saved
     assert db.lesson_training_events.count_documents({"event_type": "lesson.substituted"}) == 1
+
+
+@pytest.mark.parametrize("subject", ["rider", "horse"])
+def test_current_stop_on_retained_replacement_blocks_trainer_only_change(client, isolated_app_database, subject):
+    db = isolated_app_database; seed(db)
+    original = create(client)
+    assert substitute(client, original["id"], substitute_rider_id="minor", substitute_horse_id="horse").status_code == 200
+    db.safety_stops.insert_one({"id": "current-stop", "barn_id": BARN,
+        "subject_id": "minor" if subject == "rider" else "horse", "subject_type": subject, "status": "active"})
+    before = db.lessons.find_one({"id": original["id"]}, {"_id": 0})
+    events = db.lesson_training_events.count_documents({})
+    response = substitute(client, original["id"], substitute_trainer_id="trainer")
+    assert response.status_code == 409, response.text
+    assert db.lessons.find_one({"id": original["id"]}, {"_id": 0}) == before
+    assert db.lesson_training_events.count_documents({}) == events
+
+
+def test_concurrent_substitutions_bind_replacement_source_even_with_same_timestamp(client, isolated_app_database, monkeypatch):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timezone
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from routes import operations
+    db = isolated_app_database; seed(db)
+    monkeypatch.setattr(operations, "_now_utc", lambda: datetime(2026, 11, 2, 12, tzinfo=timezone.utc))
+    original = create(client)
+    assert substitute(client, original["id"], substitute_horse_id="horse").status_code == 200
+    db.horses.insert_many([{"id": hid, "barn_id": BARN, "name": hid} for hid in ["horse-two", "horse-three"]])
+    prior_events = db.lesson_training_events.count_documents({})
+    read = AsyncIOMotorCollection.find_one
+    release = asyncio.Event()
+    count = [0]
+    async def same_source(self, query, *args, **kwargs):
+        row = await read(self, query, *args, **kwargs)
+        if self.name == "lessons" and query.get("id") == original["id"] and count[0] < 2:
+            count[0] += 1
+            if count[0] == 2:
+                release.set()
+            await asyncio.wait_for(release.wait(), timeout=5)
+        return row
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", same_source)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda hid: substitute(client, original["id"], substitute_horse_id=hid), ["horse-two", "horse-three"]))
+    assert count[0] == 2
+    assert sorted(response.status_code for response in responses) == [200, 409], [response.text for response in responses]
+    assert db.lesson_training_events.count_documents({}) == prior_events + 1
